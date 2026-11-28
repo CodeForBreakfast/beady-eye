@@ -36,7 +36,6 @@ import {
   Bead,
   type BeadId,
   CommentCount,
-  type ConfigUnreadable,
   type Down,
   type Freshness,
   type Heard,
@@ -45,6 +44,7 @@ import {
   type Row,
   type Said,
   type SessionId,
+  SocketDown,
   StatusWord,
   WatchedProjects,
   type WatcherLocation,
@@ -313,22 +313,33 @@ const newsOf = (
 
 const named = ({ project, id }: Bead) => `${id} in ${project}`
 
-const whyDown = (why: Down) =>
-  typeof why === 'string'
-    ? whyTheWatcherIsDown[why]
-    : `the bdi config at ${why.config} cannot be read: ${why.reason}`
+const whyDown = (why: Down) => {
+  if (why === 'nowhere') {
+    return 'the bdi config names no watcher socket, and there is no runtime directory to look for one in'
+  }
+  if (why instanceof SocketDown) return howTheSocketLetItDown[why.why]
+  return `the bdi config at ${why.config} cannot be read: ${why.reason}`
+}
 
-const whyTheWatcherIsDown: Record<Exclude<Down, ConfigUnreadable>, string> = {
-  nowhere:
-    'the bdi config names no watcher socket, and there is no runtime directory to look for one in',
-  refused: 'nothing at its socket took the connection',
+const howTheSocketLetItDown: Record<SocketDown['why'], string> = {
+  refused: 'nothing there took the connection',
   untrusted:
-    "the file at its socket is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
+    "the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
   closed: 'it closed the connection',
   wedged: 'it stopped sending lines',
   protocol:
     'it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one',
 }
+
+/** The watcher, named by the socket the plugin dialled where that socket let
+ * it down. */
+const theWatcher = (why: Down) =>
+  why instanceof SocketDown ? `The watcher at ${why.at}` : 'The watcher'
+
+/** Why the watcher is down, in a sentence. */
+const isDown = (why: Down) => `${theWatcher(why)} is down: ${whyDown(why)}.`
+
+const speaksAnotherProtocol = (why: Down) => why instanceof SocketDown && why.why === 'protocol'
 
 /** Why the watcher will not watch `bead`, given the reason it sent. */
 const whyRefused = (bead: Bead, reason: string) =>
@@ -340,7 +351,7 @@ const listed = (beads: readonly Bead[]) => beads.map((bead) => `- ${named(bead)}
 
 const watcherDown = (why: Down, beads: readonly Bead[]): Omit<News, 'told'> => ({
   content: [
-    `The watcher is down: ${whyDown(why)}.`,
+    isDown(why),
     'These beads are not watched until it is back:',
     ...listed(beads),
     'Their watches are kept, and this session will be told when the watcher is back.',
@@ -562,7 +573,7 @@ export const makeWatches: Effect.Effect<
         : []
     })
     const why =
-      untold.find(({ connection }) => connection.why === 'protocol')?.connection.why ??
+      untold.find(({ connection }) => speaksAnotherProtocol(connection.why))?.connection.why ??
       untold[0]?.connection.why
     if (why === undefined) return Effect.void
     for (const { known, connection } of untold) known.connection = { ...connection, toldDown: true }
@@ -674,7 +685,7 @@ export const makeWatches: Effect.Effect<
           known.connection = { is: 'down', why, outage, toldDown: toldDownOf(was) }
           yield* inAMinute(Effect.suspend(() => (stillDownIn(outage) ? tellDown : Effect.void)))
         }
-        if (why === 'protocol') yield* tellDown
+        if (speaksAnotherProtocol(why)) yield* tellDown
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {
@@ -929,7 +940,7 @@ export const makeWatches: Effect.Effect<
       )
       if (Result.isFailure(asked)) {
         return yield* refuse(
-          `The watcher is down, so the project holding ${id} cannot be found: ${whyDown(asked.failure.why)}. Name its project to watch it from when the watcher answers.`,
+          `${theWatcher(asked.failure.why)} is down, so the project holding ${id} cannot be found: ${whyDown(asked.failure.why)}. Name its project to watch it from when the watcher answers.`,
         )
       }
       const answers = [...asked.success]
@@ -1008,11 +1019,10 @@ export const makeWatches: Effect.Effect<
         if (down === undefined) {
           return told(`Watching ${named(bead)}: ${describe(watch)}.`)
         }
-        const isDown = `The watcher is down: ${whyDown(down)}.`
         if (standing.is === 'unheard') {
-          return told(`Watching ${named(bead)} from when the watcher answers. ${isDown}`)
+          return told(`Watching ${named(bead)} from when the watcher answers. ${isDown(down)}`)
         }
-        return told(`Watching ${named(bead)}: ${describe(watch)}, as last known. ${isDown}`)
+        return told(`Watching ${named(bead)}: ${describe(watch)}, as last known. ${isDown(down)}`)
       }).pipe(answering),
 
     unwatch: (id, project) =>
@@ -1062,7 +1072,7 @@ export const makeWatches: Effect.Effect<
       return told(
         [
           down !== undefined
-            ? `The watcher is down: ${whyDown(down)}. Each bead's status is the last one known.`
+            ? `${isDown(down)} Each bead's status is the last one known.`
             : answered
               ? 'The watcher is answering.'
               : "The watcher has not answered yet. Each bead's status is the last one known.",

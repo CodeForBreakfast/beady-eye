@@ -128,6 +128,10 @@ export const aWatcherAt = async (at: string, { predatingAgentSessions = false } 
       server.close()
       for (const connection of held) connection.destroy()
     },
+    /** Close every connection the watcher holds, and go on listening. */
+    hangUp: () => {
+      for (const connection of held.splice(0)) connection.destroy()
+    },
     next: beads.next,
     /** The next connection watching every project. */
     nextEveryProject: everyProject.next,
