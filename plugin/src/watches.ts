@@ -113,18 +113,36 @@ type Standing =
   | Told
   | { readonly is: 'refused'; readonly reason: string; readonly heard: Option.Option<Told> }
 
-/** Whether the watcher is watching a bead. `toldDown` says the session has
- * been told the watcher cannot watch it, and not yet that it is back: while
- * it answers again, the bead waits for the others the session was told of. */
+/** What the session has been told of an outage at a bead, from the first
+ * message saying the watcher cannot watch it until the one saying it is back:
+ * the reason in the latest message, which may still be on its way, and the
+ * reason in the latest message the session was sent. */
+interface Telling {
+  latest: Down
+  sent: Down | undefined
+}
+
+/** Whether the watcher is watching a bead. `toldDown` is what the session
+ * has been told of an outage, where it has not yet been told that it is back:
+ * while it answers again, the bead waits for the others the session was told
+ * of. */
 type Connection =
   | { readonly is: 'connecting' }
-  | { readonly is: 'answering'; readonly toldDown: boolean }
+  | { readonly is: 'answering'; readonly toldDown: Telling | undefined }
   | {
       readonly is: 'down'
       readonly why: Down
       /** Which outage the connection is down in. */
       readonly outage: number
-      readonly toldDown: boolean
+      /** Which reason the connection is down for, counted afresh each time
+       * the reason changes. */
+      readonly reason: number
+      /** Which reason the latest message to the session gave, whether or not
+       * it was sent. */
+      readonly inMessage: number | undefined
+      /** Whether `why` has held for a minute. */
+      readonly due: boolean
+      readonly toldDown: Telling | undefined
     }
 
 /** What is known of a watched bead from its connection. */
@@ -140,7 +158,16 @@ interface Known {
 const downBecause = (connection: Connection) =>
   connection.is === 'down' ? connection.why : undefined
 
-const toldDownOf = (connection: Connection) => connection.is !== 'connecting' && connection.toldDown
+const toldDownOf = (connection: Connection) =>
+  connection.is === 'connecting' ? undefined : connection.toldDown
+
+/** Whether the session is to hear why the watcher cannot watch a bead whose
+ * connection is down: it has not been told of the outage, or was told another
+ * reason than one that has held for a minute or that connecting again cannot
+ * mend. */
+const toTell = ({ why, due, toldDown }: Extract<Connection, { is: 'down' }>) =>
+  toldDown === undefined ||
+  (!Equal.equals(toldDown.latest, why) && (due || speaksAnotherProtocol(why)))
 
 /** Whether the session has been told it watches a bead. Only a watch it has
  * not been told of can still be refused. An accepting watch's `answer` is done
@@ -341,6 +368,21 @@ const isDown = (why: Down) => `${theWatcher(why)} is down: ${whyDown(why)}.`
 
 const speaksAnotherProtocol = (why: Down) => why instanceof SocketDown && why.why === 'protocol'
 
+/** The socket that let a connection down, where one did. */
+const socketOf = (why: Down) => (why instanceof SocketDown ? why.at : undefined)
+
+/** Why the watcher is down, in a sentence for each socket that let `downs`
+ * down. A socket's sentence gives a protocol the plugin does not speak where
+ * any of its downs gave that, since connecting again cannot mend it. */
+const areDown = (downs: readonly Down[]) => {
+  const sockets = new Map<string | undefined, Down>()
+  for (const why of downs) {
+    const socket = socketOf(why)
+    if (!sockets.has(socket) || speaksAnotherProtocol(why)) sockets.set(socket, why)
+  }
+  return [...sockets.values()].map(isDown).join(' ')
+}
+
 /** Why the watcher will not watch `bead`, given the reason it sent. */
 const whyRefused = (bead: Bead, reason: string) =>
   reason === 'unknown-project'
@@ -349,9 +391,9 @@ const whyRefused = (bead: Bead, reason: string) =>
 
 const listed = (beads: readonly Bead[]) => beads.map((bead) => `- ${named(bead)}`)
 
-const watcherDown = (why: Down, beads: readonly Bead[]): Omit<News, 'told'> => ({
+const watcherDown = (downs: readonly Down[], beads: readonly Bead[]): Omit<News, 'told'> => ({
   content: [
-    isDown(why),
+    areDown(downs),
     'These beads are not watched until it is back:',
     ...listed(beads),
     'Their watches are kept, and this session will be told when the watcher is back.',
@@ -561,48 +603,57 @@ export const makeWatches: Effect.Effect<
     check.pipe(Effect.delay(timing.quietFor), Effect.forkIn(scope))
 
   const outages = yield* Ref.make(0)
+  const reasons = yield* Ref.make(0)
 
-  /** Tell the session of every watched bead the watcher cannot watch and
-   * the session has not been told of, in one message. */
+  /** Tell the session of every watched bead the watcher cannot watch, where
+   * the session is to hear why, in one message. A message that is never sent
+   * leaves the session believing the last one it was sent. */
   const tellDown = Effect.suspend(() => {
     const untold = [...watches.values()].flatMap((watch) => {
       const { bead, known } = watch
       const { connection } = known
-      return isAccepted(watch) && connection.is === 'down' && !connection.toldDown
-        ? [{ bead, known, connection }]
-        : []
+      if (!isAccepted(watch) || connection.is !== 'down' || !toTell(connection)) return []
+      const { why, toldDown } = connection
+      const telling = toldDown ?? { latest: why, sent: undefined }
+      telling.latest = why
+      known.connection = { ...connection, toldDown: telling, inMessage: connection.reason }
+      return [{ bead, known, why, telling }]
     })
-    const why =
-      untold.find(({ connection }) => speaksAnotherProtocol(connection.why))?.connection.why ??
-      untold[0]?.connection.why
-    if (why === undefined) return Effect.void
-    for (const { known, connection } of untold) known.connection = { ...connection, toldDown: true }
-    return tell(
-      watcherDown(
-        why,
+    if (untold.length === 0) return Effect.void
+    return Queue.offer(news, {
+      ...watcherDown(
+        untold.map(({ why }) => why),
         untold.map(({ bead }) => bead),
       ),
-      Effect.sync(() => {
-        for (const { known, connection } of untold) {
+      told: Effect.sync(() => {
+        for (const { why, telling } of untold) telling.sent = why
+      }),
+      unsent: Effect.sync(() => {
+        for (const { known, why, telling } of untold) {
+          if (telling.latest !== why) continue
+          if (telling.sent !== undefined) {
+            telling.latest = telling.sent
+            continue
+          }
           const now = known.connection
-          if (now.is === 'answering' || (now.is === 'down' && now.outage === connection.outage)) {
-            known.connection = { ...now, toldDown: false }
+          if (now.is !== 'connecting' && now.toldDown === telling) {
+            known.connection = { ...now, toldDown: undefined }
           }
         }
       }),
-    )
+    })
   })
 
   /** Once every bead the session was told is down is back, tell the session
    * so in one message, with what changed in each since it was last told. */
   const tellBackOnceAllAre = Effect.suspend(() => {
     const all = [...watches.values()]
-    const back = all.filter(({ known }) => toldDownOf(known.connection))
+    const back = all.filter(({ known }) => toldDownOf(known.connection) !== undefined)
     if (back.length === 0 || back.some(({ known }) => known.connection.is === 'down')) {
       return Effect.void
     }
     const changed = back.flatMap(({ bead, known }) => {
-      known.connection = { is: 'answering', toldDown: false }
+      known.connection = { is: 'answering', toldDown: undefined }
       const { told } = known
       const heard = heardOf(known.standing)
       const said =
@@ -678,11 +729,31 @@ export const makeWatches: Effect.Effect<
     const goDown = (why: Down) =>
       Effect.gen(function* () {
         const was = known.connection
+        if (was.is === 'down' && Equal.equals(was.why, why)) return
+        const reason = yield* Ref.updateAndGet(reasons, Num.increment)
         if (was.is === 'down') {
-          known.connection = { ...was, why }
+          known.connection = { ...was, why, reason, due: false }
+          yield* inAMinute(
+            Effect.suspend(() => {
+              const now = known.connection
+              const pending = now.is === 'down' && now.reason === reason && now.inMessage !== reason
+              if (!stillDownIn(was.outage) || !pending) return Effect.void
+              known.connection = { ...now, due: true }
+              return tellDown
+            }),
+          )
         } else {
           const outage = yield* Ref.updateAndGet(outages, Num.increment)
-          known.connection = { is: 'down', why, outage, toldDown: toldDownOf(was) }
+          const toldDown = toldDownOf(was)
+          known.connection = {
+            is: 'down',
+            why,
+            outage,
+            reason,
+            inMessage: undefined,
+            due: false,
+            toldDown,
+          }
           yield* inAMinute(Effect.suspend(() => (stillDownIn(outage) ? tellDown : Effect.void)))
         }
         if (speaksAnotherProtocol(why)) yield* tellDown
@@ -692,7 +763,7 @@ export const makeWatches: Effect.Effect<
         known.connection = { is: 'answering', toldDown: toldDownOf(known.connection) }
         if (batch.is === 'answer') yield* trackerIn(batch.freshness, bead.project)
         const said = yield* takeIn(batch, bead, known)
-        if (!toldDownOf(known.connection)) {
+        if (toldDownOf(known.connection) === undefined) {
           if (said !== undefined) yield* Queue.offer(news, said)
           return
         }
@@ -1067,12 +1138,12 @@ export const makeWatches: Effect.Effect<
       if (all.length === 0) return told('This session watches no beads.')
       const down = all
         .map(({ known }) => downBecause(known.connection))
-        .find(Predicate.isNotUndefined)
+        .filter(Predicate.isNotUndefined)
       const answered = all.some(({ known }) => known.connection.is === 'answering')
       return told(
         [
-          down !== undefined
-            ? `${isDown(down)} Each bead's status is the last one known.`
+          down.length > 0
+            ? `${areDown(down)} Each bead's status is the last one known.`
             : answered
               ? 'The watcher is answering.'
               : "The watcher has not answered yet. Each bead's status is the last one known.",
