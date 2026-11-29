@@ -512,7 +512,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
             &through_the_watcher(
                 &cfg,
                 where_this_machine_watches(&cfg).as_deref(),
-                &bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+                &bd::Cli::new(&RealRunner)
+                    .waiting_at_most(cfg.bd.deadline())
+                    .caching_environments(EnvironmentCache::here()),
             ),
             filter,
             Utc::now(),
@@ -591,7 +593,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
     let trackers = Arc::new(Through::staying(
         watcher_at.as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+        bd::Cli::new(&RealRunner)
+            .waiting_at_most(cfg.bd.deadline())
+            .caching_environments(EnvironmentCache::here()),
         heard_from_the_watcher,
         cfg.tui.refresh(),
     ));
@@ -673,6 +677,7 @@ fn read_for_each_bead(
             cfg,
             watcher_at,
             &bd::Cli::new(runner)
+                .waiting_at_most(cfg.bd.deadline())
                 .for_unfinished_work()
                 .caching_environments(cache),
         ),
@@ -869,6 +874,7 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
     let outstanding = Outstanding::for_a_run(cfg.tui.unanswered_after());
     let mut collection = crate::app::Collection::default();
     let trackers = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
     let reads: Reads = Box::new(move |wanted, now, told| {

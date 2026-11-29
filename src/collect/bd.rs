@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::Deserialize;
@@ -380,15 +381,84 @@ impl Slots {
     /// `run` once a slot is free, holding the slot until it returns or
     /// panics.
     fn run<T>(&self, run: impl FnOnce() -> T) -> T {
-        let mut taken = self
+        let taken = self
             .freed
             .wait_while(self.taken.lock().unwrap(), |taken| *taken >= MOST_AT_ONCE)
             .unwrap();
-        *taken += 1;
-        drop(taken);
-        let _slot = Slot(self);
+        let _slot = self.took(taken);
         run()
     }
+
+    /// As [`run`](Self::run), unless no slot comes free before `by`.
+    fn run_by<T>(&self, by: Instant, run: impl FnOnce() -> T) -> Option<T> {
+        let (taken, waited) = self
+            .freed
+            .wait_timeout_while(
+                self.taken.lock().unwrap(),
+                by.saturating_duration_since(Instant::now()),
+                |taken| *taken >= MOST_AT_ONCE,
+            )
+            .unwrap();
+        if waited.timed_out() {
+            return None;
+        }
+        let slot = self.took(taken);
+        (Instant::now() < by).then(|| {
+            let _slot = slot;
+            run()
+        })
+    }
+
+    fn took(&self, mut taken: MutexGuard<'_, usize>) -> Slot<'_> {
+        *taken += 1;
+        Slot(self)
+    }
+}
+
+/// How long one bd call is waited for, and how soon a failed dial of the
+/// tracker's server is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Patience {
+    /// Past this, bd is stopped and the tracker reads as not answering, so
+    /// a call that never returns gives its slot back. Under a load of 53 to
+    /// 79 the slowest bd calls measured took about 42s.
+    deadline: Duration,
+    /// The wait before a failed dial is tried again. Each wait after it is
+    /// twice the one before, while the deadline has room for it.
+    first_retry: Duration,
+    /// How long after a tracker is opened its failed dials are still tried
+    /// again, shared by every call its read makes. A watcher's client waits
+    /// 60s for its first answer, and this with the slowest call measured
+    /// still fits inside that.
+    retrying_for: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            deadline: Duration::from_secs(60),
+            first_retry: Duration::from_secs(1),
+            retrying_for: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Whether `failure` is a dial of the tracker's server that failed, refused
+/// or timed out, which the next dial may get through. A server at its cap
+/// refuses a few connections in each heavy read and takes the next.
+fn dial_failed(failure: &RunFailure) -> bool {
+    failure.kind == FailureKind::Unavailable
+        && failure.ran.as_ref().is_some_and(|ran| ran.unanswered)
+}
+
+/// Which failures of a bd call are tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retrying {
+    /// A failed dial, for a read, which is the same read however often it
+    /// is made.
+    FailedDials,
+    /// None, for a write.
+    Never,
 }
 
 /// A slot taken, which frees itself however the call holding it ends.
@@ -415,6 +485,8 @@ pub struct Cli<'r> {
     refusing_sql: Mutex<BTreeSet<String>>,
     /// The slots every bd process this CLI runs takes one of.
     slots: Slots,
+    /// How long each of those processes is waited for.
+    patience: Patience,
     /// Whether a project claiming an events journal has it read. Only a
     /// watcher asks, because only a watcher passes the records on.
     reading_journals: bool,
@@ -436,6 +508,7 @@ impl<'r> Cli<'r> {
             ambient: environment::ambient_credential(),
             refusing_sql: Mutex::default(),
             slots: Slots::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
@@ -469,6 +542,17 @@ impl<'r> Cli<'r> {
         Self { cache, ..self }
     }
 
+    /// The same CLI, waiting for each bd call no longer than `deadline`.
+    pub fn waiting_at_most(self, deadline: Duration) -> Self {
+        Self {
+            patience: Patience {
+                deadline,
+                ..self.patience
+            },
+            ..self
+        }
+    }
+
     /// The same CLI, reading every bead but a finished bead's free text, for
     /// a run that never shows that text. Every bead is still read, so every
     /// tree is placed as before.
@@ -496,6 +580,8 @@ impl Cli<'_> {
             env,
             refusing_sql: &self.refusing_sql,
             slots: &self.slots,
+            patience: self.patience,
+            opened: Instant::now(),
             journal: self.reading_journals && project.events_journal,
             unfinished_work: self.unfinished_work,
             probed: Mutex::default(),
@@ -745,6 +831,10 @@ struct Reader<'r> {
     refusing_sql: &'r Mutex<BTreeSet<String>>,
     /// The CLI's slots, shared with every reader it opens.
     slots: &'r Slots,
+    /// How long each call is waited for.
+    patience: Patience,
+    /// When the tracker was opened, which its retries are counted from.
+    opened: Instant,
     /// Whether this tracker's events journal is read.
     journal: bool,
     unfinished_work: bool,
@@ -790,25 +880,70 @@ impl Reader<'_> {
     /// `changed_since`, which composes in a commit hash and refuses anything
     /// but letters and digits.
     fn asked(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&["--readonly"], subcommand)
+        self.run(&["--readonly"], subcommand, Retrying::FailedDials)
             .map_err(|failure| failure.reading(subcommand[0]))
     }
 
     /// One write to the tracker, which only `Settling` makes. It is `asked`
     /// without `--readonly`, so bd's veto on mutating subcommands is lifted
-    /// for this call alone.
+    /// for this call alone. It is never tried again, because a write whose
+    /// reply was lost may have landed.
     fn written(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&[], subcommand)
+        self.run(&[], subcommand, Retrying::Never)
     }
 
     /// `subcommand` run against this tracker and no other, under `flags`.
-    fn run(&self, flags: &[&str], subcommand: &[&str]) -> Result<String, RunFailure> {
+    fn run(
+        &self,
+        flags: &[&str],
+        subcommand: &[&str],
+        retrying: Retrying,
+    ) -> Result<String, RunFailure> {
         let named = self.path.to_string_lossy();
         let mut argv = vec!["-C", named.as_ref()];
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
-        self.slots
-            .run(|| self.runner.run("bd", &argv, Some(&self.path), &self.env))
+        self.answered_in_time(&argv, retrying)
+    }
+
+    /// bd run with `argv` and waited for no longer than the deadline, which
+    /// runs from the first try. Where `retrying` allows, a failed dial is
+    /// tried again while both the deadline and the read's time for retries
+    /// have room for the wait before the next try. Each try takes a slot and
+    /// gives it back before the wait, so a read waiting to try again holds up
+    /// no other read, and a try that gets no slot while both still have room
+    /// is not made.
+    fn answered_in_time(&self, argv: &[&str], retrying: Retrying) -> Result<String, RunFailure> {
+        let (mut ran, by) = self.slots.run(|| {
+            let by = Instant::now() + self.patience.deadline;
+            (self.tried(argv, by), by)
+        });
+        let retrying_by = by.min(self.opened + self.patience.retrying_for);
+        let mut wait = self.patience.first_retry;
+        loop {
+            match ran {
+                Err(failure)
+                    if retrying == Retrying::FailedDials
+                        && dial_failed(&failure)
+                        && Instant::now() + wait < retrying_by =>
+                {
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                    ran = self
+                        .slots
+                        .run_by(retrying_by, || self.tried(argv, by))
+                        .unwrap_or(Err(failure));
+                }
+                ran => return ran,
+            }
+        }
+    }
+
+    /// bd run once with `argv`, and stopped at `by`.
+    fn tried(&self, argv: &[&str], by: Instant) -> Result<String, RunFailure> {
+        let left = by.saturating_duration_since(Instant::now());
+        self.runner
+            .run_within("bd", argv, Some(&self.path), &self.env, left)
     }
 
     /// Every table's hash in the Dolt working set bar `leases`, folded into
@@ -2122,7 +2257,7 @@ mod tests {
     }
 
     use crate::collect::environment::CREDENTIAL_VAR;
-    use crate::collect::run::testing::FakeRunner;
+    use crate::collect::run::testing::{a_dropped_connection, a_failed_dial, FakeRunner};
     use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
     use crate::config::{Command, Project};
@@ -2156,6 +2291,8 @@ mod tests {
             env: credentialled(),
             refusing_sql: Box::leak(Box::default()),
             slots: Box::leak(Box::default()),
+            patience: Patience::default(),
+            opened: Instant::now(),
             journal: false,
             unfinished_work: false,
             probed: Mutex::default(),
@@ -2190,6 +2327,7 @@ mod tests {
             ambient: ambient.map(str::to_string),
             refusing_sql: Mutex::default(),
             slots: Slots::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
@@ -2263,6 +2401,398 @@ mod tests {
                 free_one.send(()).unwrap();
             }
         });
+    }
+
+    /// The tracker under `project_dir()`, opened on its credential and
+    /// waiting for each call as `patience` says.
+    fn opened_waiting<'r>(runner: &'r FakeRunner, patience: Patience) -> Reader<'r> {
+        Reader {
+            patience,
+            ..opened(runner)
+        }
+    }
+
+    /// Patience short enough for a test to run out of, with retries close
+    /// enough together that several fit inside the deadline.
+    const IMPATIENT: Patience = Patience {
+        deadline: std::time::Duration::from_millis(150),
+        first_retry: std::time::Duration::from_millis(5),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A deadline nothing in a test reaches, with retries that cost nothing.
+    const UNHURRIED: Patience = Patience {
+        deadline: GIVING_UP,
+        first_retry: std::time::Duration::from_millis(1),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A server at its cap refuses a few connections in each heavy read and
+    /// takes the next. A dial that failed is tried again, and the tracker is
+    /// read.
+    #[test]
+    fn a_dial_that_fails_is_tried_again_inside_the_deadline_and_its_answer_is_read() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![
+                Err(a_failed_dial(&listed)),
+                Err(a_failed_dial(&listed)),
+                Ok("[]".to_string()),
+            ],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 3, "{:?}", runner.calls());
+    }
+
+    /// A server at its cap also drops a connection it has just taken, and the
+    /// driver bd reaches it through says so in words of its own. That too is
+    /// a dial that failed, and is tried again.
+    #[test]
+    fn a_connection_the_server_drops_at_its_cap_is_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![Err(a_dropped_connection(&listed)), Ok("[]".to_string())],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 2, "{:?}", runner.calls());
+    }
+
+    /// A dial that never succeeds is tried again only while the deadline has
+    /// room for the wait before the next try, and then reads as the tracker
+    /// not answering, in bd's own words.
+    #[test]
+    fn a_dial_that_keeps_failing_reads_as_not_answering_once_the_deadline_has_no_room_left() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_failed_dial(&listed));
+        let started = std::time::Instant::now();
+
+        let failure = opened_waiting(&runner, IMPATIENT)
+            .asked(&["list", "--json"])
+            .expect_err("the dial never succeeds");
+
+        assert_eq!(failure, a_failed_dial(&listed));
+        assert!(
+            runner.calls().len() > 1,
+            "the dial was not tried again: {:?}",
+            runner.calls()
+        );
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past its deadline of {:?}",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
+    }
+
+    /// A read is several calls in turn, each with a deadline of its own, and
+    /// a server refusing every dial would have each retry for as long as its
+    /// deadline allows. The calls share one budget for trying again, so the
+    /// read answers once that is spent, however many calls it makes.
+    #[test]
+    fn a_read_of_a_server_refusing_every_dial_answers_once_its_retries_are_spent() {
+        let asked = ["list --json", "ready --json", "blocked --json"].map(spelled);
+        let runner = asked.iter().fold(FakeRunner::default(), |runner, argv| {
+            runner.failing(argv, a_failed_dial(argv))
+        });
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(5),
+            retrying_for: std::time::Duration::from_millis(150),
+        };
+        let reader = opened_waiting(&runner, patience);
+
+        for subcommand in ["list", "ready", "blocked"] {
+            let failure = reader
+                .asked(&[subcommand, "--json"])
+                .expect_err("the server refuses every dial");
+            assert!(dial_failed(&failure), "{failure:?}");
+        }
+
+        let lasted = reader.opened.elapsed();
+        assert!(
+            lasted < patience.retrying_for + LONG_ENOUGH_TO_START,
+            "the read lasted {lasted:?}, past its retries' {:?}",
+            patience.retrying_for
+        );
+        assert!(
+            runner.calls().len() > asked.len(),
+            "no dial was tried again: {:?}",
+            runner.calls()
+        );
+    }
+
+    /// Only a failed dial says the next try may be answered. A refused
+    /// credential, or a failure nothing places, answers the same again.
+    #[test]
+    fn a_failure_that_is_not_a_failed_dial_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let refused = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error 1045 (28000): Access denied for user 'arkham'",
+        );
+        let runner = FakeRunner::default().failing(&listed, refused.clone());
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the credential is refused");
+
+        assert_eq!(failure, refused);
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A read waiting to try a failed dial again runs no bd, so it holds no
+    /// slot while it waits, and a read of another tracker runs meanwhile.
+    #[test]
+    fn a_read_waiting_to_try_again_leaves_its_slot_to_another_read() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .with(&blocked, "[]"),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let waiting_long = Patience {
+            deadline: GIVING_UP * 4,
+            first_retry: GIVING_UP * 2,
+            retrying_for: GIVING_UP * 4,
+        };
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, waiting_long)
+                };
+                let _ = reader.asked(&["list", "--json"]);
+            });
+        }
+        let started = std::time::Instant::now();
+        while runner.calls().len() < MOST_AT_ONCE {
+            assert!(started.elapsed() < GIVING_UP, "the reads never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, UNHURRIED)
+            };
+            let _ = answered.send(reader.asked(&["blocked", "--json"]));
+        });
+
+        assert_eq!(
+            answer.recv_timeout(GIVING_UP).ok(),
+            Some(Ok("[]".to_string())),
+            "the reads waiting to try again held every slot"
+        );
+    }
+
+    /// A read waiting for a slot to try a failed dial again is still held
+    /// to its deadline, and answers with the dial that failed once the
+    /// deadline passes, rather than running bd with no time left.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_at_its_deadline() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: std::time::Duration::from_secs(1),
+            first_retry: std::time::Duration::from_millis(500),
+            retrying_for: GIVING_UP,
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.deadline * 3,
+            "the read waited {lasted:?} for a slot, past its deadline of {:?}",
+            patience.deadline
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(dialled, 1, "the read ran bd again with no time left");
+    }
+
+    /// A read waiting for a slot to try a failed dial again is held to its
+    /// read's time for retries as well as to its deadline, so a retry does
+    /// not start once the read has stopped trying again.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_once_its_retries_are_spent() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(200),
+            retrying_for: std::time::Duration::from_millis(500),
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.retrying_for * 3,
+            "the read waited {lasted:?} for a slot, past its retries' {:?}",
+            patience.retrying_for
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(
+            dialled, 1,
+            "the read tried again once its retries were spent"
+        );
+    }
+
+    /// A write whose reply timed out may have landed, and a second try would
+    /// make it twice, so a write is tried once whatever bd said.
+    #[test]
+    fn a_write_whose_dial_failed_is_not_tried_again() {
+        let added = format!(
+            "bd -C {} comments add ark-1 merged",
+            project_dir().display()
+        );
+        let runner = FakeRunner::default().failing(&added, a_failed_dial(&added));
+
+        let failure = Settling {
+            reader: opened_waiting(&runner, UNHURRIED),
+            project: arkham(),
+            watcher: None,
+        }
+        .comment("ark-1", "merged")
+            .expect_err("the dial fails");
+
+        assert_eq!(failure, a_failed_dial(&added));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A bd call that never returns would hold its slot for good, and
+    /// [`MOST_AT_ONCE`] of them would stall every read. Stopped at its
+    /// deadline, each gives its slot back, so a call past the bound runs.
+    #[test]
+    fn a_call_stopped_at_its_deadline_gives_its_slot_back() {
+        let listed = spelled("list --json");
+        let runner: &'static FakeRunner =
+            Box::leak(Box::new(FakeRunner::default().stalling(&listed)));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let (answered, answers) = std::sync::mpsc::channel();
+
+        for _ in 0..=MOST_AT_ONCE {
+            let answered = answered.clone();
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, IMPATIENT)
+                };
+                let _ = answered.send(reader.asked(&["list", "--json"]));
+            });
+        }
+
+        for call in 0..=MOST_AT_ONCE {
+            let failure = answers
+                .recv_timeout(GIVING_UP)
+                .unwrap_or_else(|_| panic!("call {call} of {} never finished", MOST_AT_ONCE + 1))
+                .expect_err("the call stalls");
+            assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+        }
+        assert_eq!(
+            runner.calls().len(),
+            MOST_AT_ONCE + 1,
+            "a call stopped at its deadline was tried again"
+        );
+    }
+
+    /// A CLI told a deadline reads every tracker it opens by that deadline,
+    /// rather than by the one a CLI is born with.
+    #[test]
+    fn a_tracker_is_waited_for_no_longer_than_the_deadline_its_cli_was_given() {
+        let runner = FakeRunner::default()
+            .stalling(&spelled("ready --brief --limit 0 --json"))
+            .with(&spelled("ready --type gate --brief --limit 0 --json"), "[]");
+        let cli = launched_with(&runner, Some("hunter2")).waiting_at_most(IMPATIENT.deadline);
+        let tracker = cli
+            .of(&ambient_project())
+            .expect("nothing is run to open an ambient project");
+        let started = std::time::Instant::now();
+
+        tracker.ready().expect_err("the tracker never answers");
+
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past the deadline of {:?} it was given",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
     }
 
     /// The seam's promise: a tracker opened for a project is read in the

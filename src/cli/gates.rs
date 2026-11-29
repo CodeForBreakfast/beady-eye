@@ -120,6 +120,7 @@ pub(super) fn settle(
         None => None,
     };
     let trackers = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
         .caching_environments(EnvironmentCache::here())
         .reading_gates_through(&watcher);
     let reading_github = Arc::new(AtomicBool::new(true));

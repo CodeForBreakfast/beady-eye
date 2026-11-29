@@ -1896,8 +1896,29 @@ against a server already near its cap, and the server refused some of them,
 measured 2026-11-28. So every bd call `bdi` makes to read a tracker or
 settle a gate first waits for one of sixteen slots. The bound is one
 process's share: other processes on the machine, and other machines, hold
-connections to the same server, and it can still refuse one. A bd call that
-never returns keeps its slot, so sixteen of them stall every read.
+connections to the same server, and it can still refuse one.
+
+**Each bd call is waited for no longer than `[bd] deadline_seconds`, 60s by
+default, and a failed dial is tried again inside that time.** The deadline is
+configured because a tracker whose calls always take longer than it would
+never be read. A call still running at its deadline is stopped,
+and its tracker reads as not answering, so a call that never returns gives
+its slot back rather than holding it. Without the deadline, sixteen stalled
+calls would stall every read. Under a load of 53 to 79 the slowest bd calls
+measured took about 42s, on 2026-11-28. A call whose dial of the server
+failed, refused or timed out, or whose connection the server dropped, is
+made again after 1s, and each wait after
+that is twice the one before, while the deadline has room for it. A server
+at its cap refuses a few connections in each heavy read and takes the next.
+Each try takes a slot and gives it back before the wait, so a read waiting
+to try again holds up no other read. A project's read is several calls in
+turn, and they share 15s for trying again, counted from when the tracker is
+opened. So a server refusing every dial still answers well inside the minute
+a client of `bdi watch` waits for its first answer. A read that spends them
+all and then makes a call as slow as the slowest measured still answers
+inside that minute. A try that gets no slot before the
+deadline or the end of those 15s is not made, and the read
+answers with the dial that failed.
 
 Measured 2026-09-01 against this project's tracker with bd 1.2.2, when the
 probe was the whole working root, `dolt_hashof_db()`: the probe 0.203–0.205 s

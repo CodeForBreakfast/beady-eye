@@ -6,11 +6,12 @@ A file that does not parse leaves the previous config in force and says so at
 the foot until it is fixed. `bdi web` re-reads it the same way. It has no foot,
 so it says so on stderr instead.
 
-Two things in the file wait for a restart, in the view and in `bdi web`
-alike. Each is a connection the run makes when it starts. The run goes on
+Three things in the file wait for a restart, in the view and in `bdi web`
+alike. Two are connections the run makes when it starts. The run goes on
 listening on the `[changes] socket` it opened and reading through the
 `[watcher] socket` it found. A project added while it runs is still asked of
 that watcher, and read directly only where the watcher does not answer for it.
+The third is `[bd] deadline_seconds`, which the run keeps from its start.
 
 The view also keeps the agent providers it started with, so adding or
 removing an `[hc]` table takes effect at the next start.
@@ -95,6 +96,9 @@ actor = "carter"
 
 [anomalies]
 stale_claim_days = 30
+
+[bd]
+deadline_seconds = 60
 
 [tui]
 refresh_seconds = 30
@@ -970,6 +974,21 @@ when = { labels = "human" }
 [[anomalies.unwatched]]
 when = { labels = "human-move", issue_type = "gate" }
 ```
+
+## `[bd]`
+
+`deadline_seconds` is how long `bdi` waits for one `bd` call before it stops
+`bd` and reads its tracker as not answering. A `bd` that could not connect to
+its server, or whose connection the server dropped, is tried again inside
+this time, first after one second and then after twice as long each time.
+The calls of one project's read stop trying again 15 seconds after the read
+starts, so a read of a server that refuses every connection ends soon after.
+The default is 60, and 0 is refused. Raise it where a loaded
+server leaves a healthy call slower than that, because a tracker whose calls
+always take longer is never read.
+
+The view, `bdi web`, `bdi watch` and `bdi gates` all use it. Each keeps the
+deadline it started with, so a change takes effect at the next start.
 
 ## `[tui]`
 
