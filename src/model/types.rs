@@ -436,12 +436,12 @@ pub mod testing {
         }
     }
 
-    /// A bd the operating system would not start, as a watcher out of file
-    /// descriptors meets it.
+    /// A bd the operating system would not start, as one without its
+    /// execute bit meets it.
     pub fn an_unstarted() -> TrackerFailure {
         TrackerFailure::InstalledUnstartable {
             command: Some(A_COMMAND.to_string()),
-            error: Some("Too many open files (os error 24)".to_string()),
+            error: Some("Permission denied (os error 13)".to_string()),
         }
     }
 

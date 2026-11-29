@@ -654,7 +654,9 @@ fn root_of<'a>(
 /// only one whose kind the screen reads.
 pub(super) fn open_failure(failure: &OpenFailure) -> TrackerFailure {
     match failure {
-        OpenFailure::NoEnvironment => TrackerFailure::NoEnvironment,
+        OpenFailure::NoEnvironment { error } => TrackerFailure::NoEnvironment {
+            error: error.clone(),
+        },
         OpenFailure::NoCredential => TrackerFailure::NoCredential,
         OpenFailure::Refused(refusal) => tracker_failure(refusal),
     }
@@ -2653,7 +2655,7 @@ dunwich = ["dun-404"]
 
         assert_eq!(
             snap.failed_projects[0].tracker,
-            TrackerFailure::NoEnvironment
+            TrackerFailure::NoEnvironment { error: None }
         );
         assert_eq!(snap.failed_projects[0].project, "dunwich");
     }

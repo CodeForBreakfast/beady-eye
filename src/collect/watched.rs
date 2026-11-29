@@ -868,7 +868,11 @@ impl Tracker for Answered {
 /// it: each kind back to the one that is drawn as it.
 fn reached_as(failure: &TrackerFailure) -> OpenFailure {
     let (kind, command, why) = match failure {
-        TrackerFailure::NoEnvironment => return OpenFailure::NoEnvironment,
+        TrackerFailure::NoEnvironment { error } => {
+            return OpenFailure::NoEnvironment {
+                error: error.clone(),
+            }
+        }
         TrackerFailure::NoCredential => return OpenFailure::NoCredential,
         TrackerFailure::Auth { command } => (FailureKind::Auth, command, &None),
         TrackerFailure::Unavailable { command, said, .. } => {
@@ -1661,7 +1665,10 @@ path = "/srv/work/ferry"
     #[test]
     fn every_failure_the_watcher_reports_is_the_failure_the_run_reports() {
         let every = [
-            TrackerFailure::NoEnvironment,
+            TrackerFailure::NoEnvironment { error: None },
+            TrackerFailure::NoEnvironment {
+                error: Some("Too many open files (os error 24)".to_string()),
+            },
             TrackerFailure::NoCredential,
             TrackerFailure::Auth { command: None },
             TrackerFailure::Auth {

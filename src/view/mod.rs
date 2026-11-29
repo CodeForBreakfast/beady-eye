@@ -535,9 +535,9 @@ mod tests {
     /// Every way a tracker can refuse to be read. See [`every_failure_kind`].
     pub(super) fn every_tracker_failure() -> impl Iterator<Item = TrackerFailure> {
         std::iter::successors(
-            Some(TrackerFailure::NoEnvironment),
+            Some(TrackerFailure::NoEnvironment { error: None }),
             |failure| match failure {
-                TrackerFailure::NoEnvironment => Some(TrackerFailure::NoCredential),
+                TrackerFailure::NoEnvironment { .. } => Some(TrackerFailure::NoCredential),
                 TrackerFailure::NoCredential => Some(TrackerFailure::Auth { command: None }),
                 TrackerFailure::Auth { .. } => Some(TrackerFailure::Unavailable {
                     command: None,
