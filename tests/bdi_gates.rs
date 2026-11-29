@@ -1392,8 +1392,9 @@ fn bd_lists_the_gate_on_42(tracker: &ShimmedTracker) {
 
 /// The watcher reads arkham through a `bd` of its own, so every call the
 /// `bd` that `bdi gates` runs is asked is one `bdi gates` made. It reads
-/// the gate from bd only once GitHub says the pull request merged. arkham
-/// does not poll, which would read it from bd too.
+/// the gate from bd only once GitHub says the pull request merged, and
+/// arkham's next read after the close is from bd. arkham does not poll,
+/// which would read it from bd too.
 #[test]
 fn a_gate_a_running_bdi_watch_holds_is_read_from_bd_only_to_settle_it() {
     let home = arkham_unpolled("watched-pr", 3600);
@@ -1409,9 +1410,11 @@ fn a_gate_a_running_bdi_watch_holds_is_read_from_bd_only_to_settle_it() {
     let settling = Settling::started(&home, &tracker, &github);
 
     settling.says("example/ark#42 merged: arkham closed gate ark-4mm");
-    assert_eq!(
-        tracker.calls(),
-        [LISTING_4MM, HELD_BACK_BY_4MM, RESOLVING_4MM]
+    let calls = tracker.calls();
+    assert_eq!(calls[..3], [LISTING_4MM, HELD_BACK_BY_4MM, RESOLVING_4MM]);
+    assert!(
+        calls[3..].iter().all(|call| call == LISTING_4MM),
+        "{calls:?}"
     );
 }
 
@@ -1540,6 +1543,58 @@ fn a_bead_gate_on_a_gate_this_run_closed_closes_while_the_watcher_holds_it_open(
     settling.says("example/ark#42 merged: arkham closed gate ark-4mm");
 
     settling.says("Bead ark-4mm in arkham closed: arkham closed gate ark-d64");
+}
+
+/// ark-d64 awaits ark-06g, a timer gate that has run out. The watcher hears
+/// nothing of `bdi gates` closing ark-06g, and still holds it open, so the
+/// next look reads arkham from bd, where it is closed, before anything else.
+#[test]
+fn a_bead_gate_on_a_timer_gate_this_run_closed_closes_while_the_watcher_holds_it_open() {
+    let home = arkham_unpolled("watched-gate-on-a-timer", 1);
+    let timer_rows: Vec<serde_json::Value> =
+        serde_json::from_str(TIMER).expect("a capture of bd gate list --json");
+    let bead_rows: Vec<serde_json::Value> =
+        serde_json::from_str(LISTING_THE_GATE_ON_DUN_SKI).expect("a capture of bd list --json");
+    let mut d64 = bead_rows[0].clone();
+    d64["await_id"] = "ark-06g".into();
+    let listing =
+        |rows: &[&serde_json::Value]| serde_json::to_string(rows).expect("rows serialise");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", &listing(&[&timer_rows[0], &d64, &bead_rows[1]]));
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &listing(&[&timer_rows[0], &d64]));
+    let closing = closing_06g("2026-10-12 09:32:28");
+    tracker.answers_for("arkham", &closing, "✓ Gate resolved: ark-06g\n");
+    let mut closed_06g = timer_rows[0].clone();
+    closed_06g["status"] = "closed".into();
+    tracker.answers_for(
+        "arkham",
+        &AWAITING_DUN_SKI.replace("dun-ski", "ark-06g"),
+        &listing(&[&closed_06g]),
+    );
+    let closing_d64 = "gate resolve ark-d64 --reason Bead ark-06g in arkham closed.";
+    tracker.answers_for("arkham", closing_d64, "✓ Gate resolved: ark-d64\n");
+    tracker.hang_on("gate resolve");
+    let github = ShimmedGitHub::beside(&home);
+    let settling = Settling::started(&home, &tracker, &github);
+    tracker.wait_until_holding(GIVING_UP);
+    tracker.answers_for("arkham", LISTING_GATES, &listing(&[&d64]));
+    tracker.let_go();
+
+    settling.says("Bead ark-06g in arkham closed: arkham closed gate ark-d64");
+    let awaiting_06g = AWAITING_DUN_SKI.replace("dun-ski", "ark-06g");
+    assert_eq!(
+        tracker.calls()[..6],
+        [
+            LISTING_GATES,
+            &closing,
+            LISTING_GATES,
+            &awaiting_06g,
+            LISTING_GATES,
+            closing_d64
+        ]
+    );
 }
 
 /// The watcher holds no gates in arkham and bd holds the captured ones.

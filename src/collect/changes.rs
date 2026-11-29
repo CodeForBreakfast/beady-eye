@@ -139,6 +139,14 @@ pub enum Heard {
 pub trait Report: Send + Sync + 'static {
     /// Whether anything is left to take the report.
     fn report(&self, heard: Heard) -> bool;
+
+    /// As [`Self::report`], of a watcher no longer answering for `project`,
+    /// which is for the run to read for itself, and which says nothing of
+    /// whether a producer covers it. A change, where nothing tells the two
+    /// apart.
+    fn unanswered(&self, project: String) -> bool {
+        self.report(Heard::Changed(project))
+    }
 }
 
 impl Report for Sender<Heard> {
@@ -148,7 +156,8 @@ impl Report for Sender<Heard> {
 }
 
 impl Heard {
-    fn project(&self) -> &str {
+    /// The project it is said of.
+    pub fn project(&self) -> &str {
         match self {
             Heard::Changed(project) | Heard::Covered(project) | Heard::Written(project) => project,
         }

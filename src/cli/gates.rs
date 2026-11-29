@@ -235,12 +235,7 @@ pub(super) fn settle(
                 Err(_) => continue,
             }
         };
-        kept.settled(&settling);
-        if settling
-            .found
-            .iter()
-            .any(|found| matches!(found, Found::Moved { .. }))
-        {
+        if kept.settled(&settling) {
             change_waiting.raise();
         }
         match settling.github {
@@ -298,6 +293,9 @@ enum Teller {
     /// A producer on this run's own socket, which the watcher may not have
     /// heard.
     AProducerHere,
+    /// The watcher, no longer answering for a project, which says nothing
+    /// of whether a producer covers it.
+    TheWatcherLettingGo,
 }
 
 impl Passing {
@@ -326,6 +324,14 @@ impl changes::Report for Passing {
             self.wake.try_send(Woken::Changed),
             Err(mpsc::TrySendError::Disconnected(_))
         )
+    }
+
+    fn unanswered(&self, project: String) -> bool {
+        Self {
+            teller: Teller::TheWatcherLettingGo,
+            ..self.clone()
+        }
+        .report(changes::Heard::Changed(project))
     }
 }
 
@@ -379,6 +385,7 @@ fn hear(kept: &mut Kept, heard: &mpsc::Receiver<(Teller, changes::Heard)>, now: 
         match teller {
             Teller::TheWatcher => kept.heard(&heard, now),
             Teller::AProducerHere => kept.heard_here(&heard, now),
+            Teller::TheWatcherLettingGo => kept.unanswered(heard.project()),
         }
     }
 }
@@ -979,6 +986,24 @@ mod tests {
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
         assert!(waiting.taken());
         assert!(!waiting.taken());
+    }
+
+    #[test]
+    fn a_project_the_watcher_no_longer_answers_for_is_heard_as_its_letting_go_and_wakes_the_loop() {
+        let (wake, woken) = mpsc::sync_channel(1);
+        let (passing, heard, waiting) = passing_on(wake);
+
+        assert!(passing.unanswered("arkham".to_string()));
+
+        assert_eq!(
+            heard.try_recv(),
+            Ok((
+                Teller::TheWatcherLettingGo,
+                changes::Heard::Changed("arkham".to_string())
+            ))
+        );
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
     }
 
     /// The producer is answered once its report is reported, so a delivery

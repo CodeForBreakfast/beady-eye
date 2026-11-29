@@ -106,12 +106,29 @@ enum Moved {
     Watches(String),
 }
 
+/// What the run is told of one project.
+enum Telling {
+    Heard(Heard),
+    /// The watcher no longer answers for it.
+    Unanswered(String),
+}
+
+impl Telling {
+    /// Whether anything is left to take this from `report`.
+    fn to(self, report: &dyn Report) -> bool {
+        match self {
+            Telling::Heard(heard) => report.report(heard),
+            Telling::Unanswered(project) => report.unanswered(project),
+        }
+    }
+}
+
 impl Tells {
     /// What the run is told of `moved`, as the watcher now holds `said`.
-    fn of(&self, said: &Watcher, moved: &Moved) -> Option<Heard> {
+    fn of(&self, said: &Watcher, moved: &Moved) -> Option<Telling> {
         match (self, moved) {
             (Tells::EveryMove(_), Moved::Answer(project) | Moved::Watches(project)) => {
-                Some(Heard::Changed(project.clone()))
+                Some(Telling::Heard(Heard::Changed(project.clone())))
             }
             (Tells::WhatAProducerWould { .. }, Moved::Watches(_)) => None,
             (
@@ -131,29 +148,32 @@ impl Tells {
                 if !vouches {
                     return vouched_at
                         .remove(project)
-                        .map(|_| Heard::Changed(project.clone()));
+                        .map(|_| Telling::Unanswered(project.clone()));
                 }
                 let before = vouched_at.insert(project.clone(), told.change);
-                Some(if before == Some(told.change) {
+                Some(Telling::Heard(if before == Some(told.change) {
                     Heard::Covered(project.clone())
                 } else {
                     Heard::Changed(project.clone())
-                })
+                }))
             }
         }
     }
 
     /// What the run is told of the watcher going, which had answered for
     /// each of `projects`.
-    fn of_going(&self, projects: Vec<String>) -> Vec<Heard> {
+    fn of_going(&self, projects: Vec<String>) -> Vec<Telling> {
         match self {
-            Tells::EveryMove(_) => projects.into_iter().map(Heard::Changed).collect(),
+            Tells::EveryMove(_) => projects
+                .into_iter()
+                .map(|project| Telling::Heard(Heard::Changed(project)))
+                .collect(),
             Tells::WhatAProducerWould { vouched_at, .. } => {
                 let mut vouched_at = vouched_at.lock().unwrap_or_else(PoisonError::into_inner);
                 projects
                     .into_iter()
                     .filter(|project| vouched_at.remove(project).is_some())
-                    .map(Heard::Changed)
+                    .map(Telling::Unanswered)
                     .collect()
             }
         }
@@ -176,9 +196,10 @@ impl AsAProducer {
     /// config does not reach, one the watcher could not read, and one it
     /// holds since its own producer fell silent leave the project for the
     /// run to read for itself. The first of them after a vouch is reported
-    /// as a change, so the run reads it, and the rest as nothing, as is who
-    /// watches a bead. The first answer to vouch after them is a change. The
-    /// watcher going is a change to each project it vouched for, since the
+    /// as the watcher no longer answering for the project, so the run reads
+    /// it, and the rest as nothing, as is who watches a bead. The first
+    /// answer to vouch after them is a change. The watcher going is reported
+    /// as it no longer answering for each project it vouched for, since the
     /// run reads each for itself from then on.
     pub fn heard_from(
         at: Option<&Path>,
@@ -820,8 +841,8 @@ fn hear(at: &Path, shared: &Arc<Shared>, patience: Duration, staying: Option<&Ar
             return;
         };
         if heard {
-            for heard in staying.tells.of_going(gone) {
-                if !staying.report.report(heard) {
+            for telling in staying.tells.of_going(gone) {
+                if !telling.to(staying.report.as_ref()) {
                     return;
                 }
             }
@@ -890,8 +911,8 @@ fn watch(
         if taken.is_none() {
             return;
         }
-        if let Some((staying, heard)) = telling {
-            if !staying.report.report(heard) {
+        if let Some((staying, telling)) = telling {
+            if !telling.to(staying.report.as_ref()) {
                 return;
             }
         }
@@ -2882,6 +2903,40 @@ path = "/srv/work/dunwich"
         (heard, told)
     }
 
+    /// A run's report, keeping a project the watcher no longer answers for
+    /// apart from what it hears.
+    struct Apart {
+        heard: mpsc::Sender<Heard>,
+        unanswered: mpsc::Sender<String>,
+    }
+
+    impl Report for Apart {
+        fn report(&self, heard: Heard) -> bool {
+            self.heard.send(heard).is_ok()
+        }
+
+        fn unanswered(&self, project: String) -> bool {
+            self.unanswered.send(project).is_ok()
+        }
+    }
+
+    /// As [`as_a_producer`], with each project the watcher no longer
+    /// answers for told apart.
+    fn as_a_producer_apart(
+        at: &Path,
+        cfg: &Config,
+    ) -> (AsAProducer, mpsc::Receiver<Heard>, mpsc::Receiver<String>) {
+        let (heard, told) = mpsc::channel();
+        let (unanswered, unanswering) = mpsc::channel();
+        let producer = AsAProducer::heard_from(
+            Some(at),
+            &cfg.projects,
+            Apart { heard, unanswered },
+            A_MOMENT,
+        );
+        (producer, told, unanswering)
+    }
+
     fn covered(project: &str) -> Heard {
         Heard::Covered(project.to_string())
     }
@@ -3008,9 +3063,10 @@ path = "/srv/work/dunwich"
     }
 
     /// A tracker the watcher stops reaching is the run's to read for itself
-    /// from then on, so the run is told of it as a change, which it reads.
+    /// from then on, so the run is told the watcher no longer answers for it,
+    /// which it reads.
     #[test]
-    fn heard_as_a_producer_a_tracker_the_watcher_stops_reaching_is_a_change() {
+    fn heard_as_a_producer_a_tracker_the_watcher_stops_reaching_is_no_longer_answered_for() {
         let at = a_watcher_saying(
             "producer-stops-reaching",
             vec![
@@ -3020,10 +3076,14 @@ path = "/srv/work/dunwich"
         );
         let cfg = projects();
 
-        let (_heard, told) = as_a_producer(&at, &cfg);
+        let (_heard, told, unanswered) = as_a_producer_apart(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(unanswered.recv_timeout(A_MOMENT), Ok("dunwich".to_string()));
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
     }
 
     /// A run that waits on a call to its tracker for less than the watcher's
@@ -3149,10 +3209,10 @@ path = "/srv/work/dunwich"
     }
 
     /// The run holds what the watcher said of each project it vouched for,
-    /// and reads each for itself once the watcher has gone, so each is told
-    /// as a change, once.
+    /// and reads each for itself once the watcher has gone, so it is told
+    /// once of each that the watcher no longer answers for it.
     #[test]
-    fn heard_as_a_producer_a_watcher_that_goes_is_a_change_to_each_project_it_vouched_for() {
+    fn heard_as_a_producer_a_watcher_that_goes_no_longer_answers_for_each_project_it_vouched_for() {
         let at = a_socket("producer-goes");
         let watcher = UnixListener::bind(&at).expect("the socket is ours");
         let (hang_up, hanging_up) = mpsc::channel::<()>();
@@ -3162,15 +3222,16 @@ path = "/srv/work/dunwich"
             let _ = hanging_up.recv();
         });
         let cfg = projects();
-        let (_heard, told) = as_a_producer(&at, &cfg);
+        let (_heard, told, unanswered) = as_a_producer_apart(&at, &cfg);
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
 
         drop(hang_up);
 
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(unanswered.recv_timeout(A_MOMENT), Ok("dunwich".to_string()));
         assert_eq!(
-            told.recv_timeout(Duration::from_secs(1)),
+            unanswered.recv_timeout(Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Timeout)
         );
+        assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 }

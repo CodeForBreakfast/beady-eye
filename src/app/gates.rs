@@ -182,8 +182,9 @@ struct KeptGates {
     /// Whether a producer has told this run itself of a change, which the
     /// watcher may never hear.
     told_here: bool,
-    /// Whether bd held a gate otherwise than it was read when it came to be
-    /// closed, since the last read from bd.
+    /// Whether bd may hold a gate otherwise than the watcher does, since the
+    /// last read from bd: this run wrote to the tracker, or found a gate in
+    /// bd otherwise than it was read when it came to be closed.
     ahead_of_the_watcher: bool,
     /// Where `read` came from.
     answered: Source,
@@ -344,6 +345,14 @@ impl Kept {
         }
     }
 
+    /// Read `project` again, as the watcher no longer answers for it. That
+    /// says nothing of whether a producer covers it.
+    pub fn unanswered(&mut self, project: &str) {
+        if let Some(at) = self.projects.iter().position(|each| each.name == project) {
+            self.kept[at].stale = true;
+        }
+    }
+
     /// As [`Self::heard`], from a producer telling this run itself, so the
     /// project it reports a change in is read from bd from then on.
     pub fn heard_here(&mut self, heard: &Heard, now: Instant) {
@@ -356,10 +365,12 @@ impl Kept {
         }
     }
 
-    /// Mark every project `settling` wrote to, to be read again on the next
-    /// look. A bead gate that would not close has its bead asked after again
-    /// then too.
-    pub fn settled(&mut self, settling: &Settling) {
+    /// Mark every project `settling` wrote to, or found a gate moved in, to
+    /// be read again from bd, since the watcher may not hear of either, and
+    /// say whether a gate moved, which has its project read at once. A bead
+    /// gate that would not close has its bead asked after again then too.
+    pub fn settled(&mut self, settling: &Settling) -> bool {
+        let mut moved = false;
         for found in &settling.found {
             let (Found::Ended { project, .. }
             | Found::Settling { project, .. }
@@ -372,7 +383,8 @@ impl Kept {
                     continue;
                 }
                 kept.stale = true;
-                kept.ahead_of_the_watcher |= matches!(found, Found::Moved { .. });
+                kept.ahead_of_the_watcher = true;
+                moved |= matches!(found, Found::Moved { .. });
                 if let Found::Ended {
                     gate, done: Err(_), ..
                 } = found
@@ -381,6 +393,7 @@ impl Kept {
                 }
             }
         }
+        moved
     }
 
     /// Read again each tracker that is due, then settle every gate kept, as
@@ -2914,6 +2927,27 @@ mod tests {
         assert!(look_at(&mut kept, &runner, silent).contains(&vouched));
         assert!(!look_at(&mut kept, &runner, silent).contains(&vouched));
         assert_eq!(gate_lists_read(&runner), 1);
+    }
+
+    #[test]
+    fn a_watcher_no_longer_answering_for_a_lapsed_tracker_has_it_read_and_still_lapsed() {
+        let runner = quiet();
+        let mut kept = arkham();
+        let start = Instant::now();
+        kept.heard(&covered(), start);
+        let silent = start + COVERED_FOR + Duration::from_secs(1);
+        look_at(&mut kept, &runner, silent);
+
+        kept.unanswered("arkham");
+        let found = look_at(&mut kept, &runner, silent);
+
+        assert!(
+            !found.contains(&Found::Vouched {
+                project: "arkham".to_string(),
+            }),
+            "{found:?}"
+        );
+        assert_eq!(gate_lists_read(&runner), 2);
     }
 
     fn arkham_polling(poll: Poll) -> Kept {
