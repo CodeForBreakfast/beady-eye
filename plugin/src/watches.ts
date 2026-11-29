@@ -849,7 +849,7 @@ export const makeWatches: Effect.Effect<
 
   /** Stop watching the beads the session no longer holds and did not ask
    * for, and keep that. Stopping is forked, because the fiber letting a bead
-   * go can be the bead's own connection. */
+   * go can be the bead's own watch. */
   const letGo = (gone: readonly Watch[]) =>
     gone.length === 0
       ? Effect.void
@@ -859,10 +859,10 @@ export const makeWatches: Effect.Effect<
         )
 
   /** Whether the session is done with a watch it did not ask for: the work
-   * it holds no longer asks for the bead, and either the bead's connection
+   * it holds no longer asks for the bead, and either the bead's own watch
    * has heard it close or go, or the watch on every project has heard it
-   * open and the bead's connection has heard the status that watch heard.
-   * The bead is let go only once its own connection has said so, so the
+   * open and the bead's own watch has heard the status that watch heard.
+   * The bead is let go only once its own watch has said so, so the
    * session is told of the change of status that came with letting it go. */
   const doneWith = ({ bead, asked, known: { standing } }: Watch) => {
     if (asked || wanted.has(keyOf(bead))) return false

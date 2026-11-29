@@ -60,7 +60,7 @@ export const WatcherTiming = Context.Reference<Timing>('beady-eye/WatcherTiming'
 })
 
 /**
- * Why a bead's connection is not watching: the bdi config that says where the
+ * Why the connection to the watcher is not watching: the bdi config that says where the
  * watcher is cannot be read, there is no path to look for a watcher at,
  * nothing at the path would take the connection, what is at the path could
  * not be believed, the watcher closed it, it carried no line for too long, or
