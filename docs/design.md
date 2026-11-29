@@ -2859,8 +2859,10 @@ later answer that finds nothing moved is a vouch, and stands down a poll that
 waits to be covered.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
-vouched for its beads, so they may be out of date, and `bdi gates` reads it
-from bd when it is next due, as it would with no watcher.
+vouched for its beads, so they may be out of date. The watcher's answer that
+lapses it, or that says it could not read the tracker, is taken as a change,
+so `bdi gates` reads the project from bd at once and then as it would with no
+watcher.
 
 **It watches every project it settles, and takes each answer as a producer's
 line.** An answer that brings bead or gone lines says the project changed, so

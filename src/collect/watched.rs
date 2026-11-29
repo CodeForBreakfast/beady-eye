@@ -115,8 +115,9 @@ impl Tells {
                         .is_some_and(|reach| told.reach.as_ref() == Some(reach));
                 let mut vouched_at = vouched_at.lock().unwrap_or_else(PoisonError::into_inner);
                 if !vouches {
-                    vouched_at.remove(project);
-                    return None;
+                    return vouched_at
+                        .remove(project)
+                        .map(|_| Heard::Changed(project.clone()));
                 }
                 if told.answers_this_runs_ask && vouched_at.get(project) == Some(&told.change) {
                     return None;
@@ -156,10 +157,11 @@ impl AsAProducer {
     /// Watch each of `projects` on the watcher at `at`, and report to
     /// `report` an answer that brought beads as a change and one that
     /// brought none as a vouch. An answer from a tracker the project's
-    /// config does not reach, one the watcher could not read, one it holds
-    /// since its own producer fell silent, and who watches a bead are
-    /// reported as nothing, and the first answer to vouch after them as a
-    /// change.
+    /// config does not reach, one the watcher could not read, and one it
+    /// holds since its own producer fell silent leave the project for the
+    /// run to read for itself. The first of them after a vouch is reported
+    /// as a change, so the run reads it, and the rest as nothing, as is who
+    /// watches a bead. The first answer to vouch after them is a change.
     pub fn heard_from(
         at: Option<&Path>,
         projects: &[Project],
@@ -566,7 +568,12 @@ impl Shared {
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
-                said.hang_up();
+                // A watcher that answered the project before is slow to read
+                // it again, and its connection hangs up for itself where it
+                // falls silent.
+                if !said.current.contains_key(project) {
+                    said.hang_up();
+                }
                 return None;
             };
             said = self
@@ -2721,6 +2728,46 @@ path = "/srv/work/dunwich"
         );
     }
 
+    /// A tracker the watcher stops reaching is the run's to read for itself
+    /// from then on, so the run is told of it as a change, which it reads.
+    #[test]
+    fn heard_as_a_producer_a_tracker_the_watcher_stops_reaching_is_a_change() {
+        let at = a_watcher_saying(
+            "producer-stops-reaching",
+            vec![
+                fresh("dunwich", json!("ok")),
+                fresh("dunwich", json!({ "unreachable": { "reason": "auth" } })),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+    }
+
+    /// A watcher still talking past a write it has not answered is slow to
+    /// read the project, not gone, so the run reads that project for itself
+    /// and keeps the watcher for the rest.
+    #[test]
+    fn a_write_the_watcher_is_slow_to_answer_leaves_it_connected() {
+        let (at, _saying, send) =
+            a_watcher_hearing("slow-to-answer", vec![fresh("dunwich", json!("ok"))]);
+        let reach = project(&projects(), "dunwich").reach();
+        let watcher = listening(Some(&at), ["dunwich"], A_MOMENT / 5, None);
+        assert!(watcher.answer_for("dunwich", &reach).is_some());
+        watcher.said().written("dunwich");
+        thread::spawn(move || {
+            while send.send(r#"{"line":"alive"}"#.to_string()).is_ok() {
+                thread::sleep(A_MOMENT / 20);
+            }
+        });
+
+        assert!(watcher.answer_for("dunwich", &reach).is_none());
+        assert!(watcher.said().writing.is_some());
+    }
+
     /// A producer may report a change to the run alone, which the watcher
     /// then has not heard of.
     #[test]
@@ -2892,6 +2939,11 @@ path = "/srv/work/dunwich"
         let (_heard, told) = as_a_producer(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            Ok(changed("dunwich")),
+            "the lapse"
+        );
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
     }
@@ -2915,6 +2967,11 @@ path = "/srv/work/dunwich"
         let (_heard, told) = as_a_producer(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            Ok(changed("dunwich")),
+            "the lapse"
+        );
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
     }
