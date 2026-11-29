@@ -621,6 +621,7 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             read_at: BTreeMap::from([("summit-works".to_string(), read_at())]),
             speaks_until: BTreeMap::new(),
         }

@@ -330,6 +330,7 @@ pub fn build(
         conflicts: joined.conflicts.clone(),
         projects_named_without_git: cfg.projects_named_without_git(),
         unanswered_by_the_watcher: Vec::new(),
+        watcher_down: false,
         collected: trees,
         out_of_focus: BTreeSet::new(),
         read_at,

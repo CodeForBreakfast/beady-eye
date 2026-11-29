@@ -452,6 +452,7 @@ impl Collection {
                         .filter(|name| unanswered.contains(*name))
                         .cloned()
                         .collect();
+                    snapshot.watcher_down = trackers.the_watcher_is_down();
                     return snapshot;
                 }
                 Err(needed) => {
@@ -1577,6 +1578,40 @@ mod tests {
         let snap = run(&two_projects(), &no_panes(), &trackers, Filter::All, now());
 
         assert_eq!(snap.unanswered_by_the_watcher, ["dunwich", "ferry"]);
+    }
+
+    /// Trackers whose watcher has gone.
+    struct WatcherDown(Fakes);
+
+    impl Trackers for WatcherDown {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.0.of(project)
+        }
+
+        fn the_watcher_is_down(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_snapshot_says_the_watcher_is_down() {
+        let down = run(
+            &two_projects(),
+            &no_panes(),
+            &WatcherDown(colliding_trackers()),
+            Filter::All,
+            now(),
+        );
+        let answering = run(
+            &two_projects(),
+            &no_panes(),
+            &colliding_trackers(),
+            Filter::All,
+            now(),
+        );
+
+        assert!(down.watcher_down);
+        assert!(!answering.watcher_down);
     }
 
     /// Trackers whose watcher says which agent sessions watch dunwich's

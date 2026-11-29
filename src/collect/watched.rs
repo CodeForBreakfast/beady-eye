@@ -10,6 +10,7 @@
 //! has the design.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -66,13 +67,26 @@ struct Staying {
     again_every: Duration,
 }
 
+/// How long a view holds what a watcher that has gone last said of a
+/// project, before it reads the project itself.
+#[derive(Debug, Clone, Copy)]
+struct Holding {
+    at_least: Duration,
+    /// The hold ends at a point drawn within this past `at_least`, so the
+    /// views that lost one watcher together do not read their trackers
+    /// together.
+    staggered_over: Duration,
+}
+
 /// What a run that stays is told of what the watcher moved.
 enum Tells {
     /// A view's: each project whose answer closed or whose watches moved,
     /// as changed, since the view draws what the watcher holds. Once the
     /// watcher goes, each project it answered for is changed too, since the
-    /// view reads it for itself from then on.
-    EveryMove,
+    /// view now draws it as held. Each project still unanswered when the
+    /// hold is up is changed again, since the view reads it for itself from
+    /// then on.
+    EveryMove(Holding),
     /// A run reading its trackers for itself: the watcher heard as a
     /// producer covering each project, which the run's config `reaches` as
     /// it says.
@@ -97,7 +111,7 @@ impl Tells {
     /// What the run is told of `moved`, as the watcher now holds `said`.
     fn of(&self, said: &Watcher, moved: &Moved) -> Option<Heard> {
         match (self, moved) {
-            (Tells::EveryMove, Moved::Answer(project) | Moved::Watches(project)) => {
+            (Tells::EveryMove(_), Moved::Answer(project) | Moved::Watches(project)) => {
                 Some(Heard::Changed(project.clone()))
             }
             (Tells::WhatAProducerWould { .. }, Moved::Watches(_)) => None,
@@ -133,7 +147,7 @@ impl Tells {
     /// each of `projects`.
     fn of_going(&self, projects: Vec<String>) -> Vec<Heard> {
         match self {
-            Tells::EveryMove => projects.into_iter().map(Heard::Changed).collect(),
+            Tells::EveryMove(_) => projects.into_iter().map(Heard::Changed).collect(),
             Tells::WhatAProducerWould { .. } => Vec::new(),
         }
     }
@@ -200,9 +214,12 @@ impl<O: Trackers> Through<O> {
 
     /// As [`Self::watcher_at`], for a run that stays. Each answer the
     /// watcher closes is said on `telling`, as a producer's report is. A
-    /// watcher that goes has every project it answered for said there too,
-    /// since each is read through `otherwise` from then on, and it is looked
-    /// for again every `again_every`, as one that was not there is.
+    /// watcher that goes is looked for again every `again_every`, as one
+    /// that was not there is. What it last said of each project stands
+    /// until it has been gone as long as a run waits on a watcher to answer,
+    /// and a point within `again_every` past that. Each project no watcher
+    /// has answered by then is said on `telling`, and read through
+    /// `otherwise` from then on.
     pub fn staying<'p>(
         at: Option<&Path>,
         projects: impl IntoIterator<Item = &'p str>,
@@ -212,7 +229,10 @@ impl<O: Trackers> Through<O> {
     ) -> Self {
         let staying = Staying {
             report: Box::new(telling),
-            tells: Tells::EveryMove,
+            tells: Tells::EveryMove(Holding {
+                at_least: WEDGED_AFTER,
+                staggered_over: again_every,
+            }),
             again_every,
         };
         Self::hearing(at, projects, otherwise, WEDGED_AFTER, Some(staying))
@@ -299,6 +319,7 @@ fn listening<'p>(
     if let Some(at) = at {
         let at = at.to_path_buf();
         let hearing = Arc::clone(&watcher);
+        let staying = staying.map(Arc::new);
         thread::spawn(move || hear(&at, &hearing, patience, staying.as_ref()));
     }
     watcher
@@ -327,10 +348,15 @@ impl<O: Trackers> Trackers for Through<O> {
     fn watches(&self, project: &str) -> Option<Watches> {
         let said = self.watcher.said();
         let told = said.current.get(project)?;
-        (!said.around.contains(project)).then(|| Watches {
+        let answering = !said.around.contains(project) && !said.held.contains(project);
+        answering.then(|| Watches {
             agent_sessions: said.watches.get(project).cloned().unwrap_or_default(),
             whole: told.watching,
         })
+    }
+
+    fn the_watcher_is_down(&self) -> bool {
+        self.watcher.said().down
     }
 }
 
@@ -368,6 +394,19 @@ struct Watcher {
     /// Whether the run reads its trackers for itself, and so holds none of
     /// the beads it is sent, only that they came.
     forgets_beads: bool,
+    /// The projects a watcher that has gone answered for and none has
+    /// answered for since, each held in `current` as it last stood.
+    held: BTreeSet<String>,
+    /// The projects whose hold is up, which this run reads for itself until
+    /// a watcher answers for them again.
+    given_up: BTreeSet<String>,
+    /// The hold running on `held`, numbered so that a hold the watcher's
+    /// answers already ended ends nothing when its time is up.
+    hold: Option<u64>,
+    holds: u64,
+    /// Whether a watcher this run reached has gone, with none answering
+    /// since.
+    down: bool,
 }
 
 /// One project as the watcher last said it stood.
@@ -460,6 +499,9 @@ impl Shared {
     fn answer_for(&self, project: &str) -> Option<Arc<Told>> {
         let mut said = self.said();
         said.ask(project);
+        if said.given_up.contains(project) {
+            return None;
+        }
         let giving_up = Instant::now() + said.patience;
         loop {
             if let Some(told) = said.current.get(project) {
@@ -542,20 +584,66 @@ impl Watcher {
         }
     }
 
-    /// The watcher has gone. A run that stays forgets every answer, which
-    /// it can no longer keep current, and is told which projects to read
-    /// some other way.
-    fn gone(&mut self, staying: bool) -> Vec<String> {
+    /// The watcher has gone, having taken the connection where `reached`.
+    /// A view holds every answer as it stands, and any other run that stays
+    /// forgets them, since it can no longer keep them current. Either is
+    /// told which projects have moved.
+    fn gone(&mut self, staying: Option<&Staying>, reached: bool) -> Vec<String> {
         self.hang_up();
-        if !staying {
+        let Some(staying) = staying else {
             return Vec::new();
-        }
+        };
+        self.down |= reached;
         self.arriving.clear();
         self.refused.clear();
         self.watches.clear();
         let mut changed = std::mem::take(&mut self.around);
-        changed.extend(std::mem::take(&mut self.current).into_keys());
+        match staying.tells {
+            Tells::EveryMove(_) => {
+                self.held.extend(self.current.keys().cloned());
+                changed.extend(self.current.keys().cloned());
+            }
+            Tells::WhatAProducerWould { .. } => {
+                changed.extend(std::mem::take(&mut self.current).into_keys());
+            }
+        }
         changed.into_iter().collect()
+    }
+
+    /// The hold to run on what is held, where none is running already.
+    fn hold_begins(&mut self) -> Option<u64> {
+        if self.held.is_empty() || self.hold.is_some() {
+            return None;
+        }
+        self.holds += 1;
+        self.hold = Some(self.holds);
+        self.hold
+    }
+
+    /// `hold` is up, so each project it still held is this run's to read,
+    /// and is named. Nothing where a watcher's answers ended it first.
+    fn hold_ends(&mut self, hold: u64) -> Vec<String> {
+        if self.hold != Some(hold) {
+            return Vec::new();
+        }
+        self.hold = None;
+        let given_up = std::mem::take(&mut self.held);
+        for project in &given_up {
+            self.current.remove(project);
+        }
+        self.given_up.extend(given_up.iter().cloned());
+        given_up.into_iter().collect()
+    }
+
+    /// A watcher has answered for `project`, so nothing holds it and it is
+    /// no longer this run's to read.
+    fn answered(&mut self, project: &str) {
+        self.down = false;
+        self.held.remove(project);
+        self.given_up.remove(project);
+        if self.held.is_empty() {
+            self.hold = None;
+        }
     }
 
     /// Take one line into what has been said, and say which project's
@@ -591,7 +679,7 @@ impl Watcher {
                 if protocol != Some(PROTOCOL) {
                     return None;
                 }
-                let standing = self.current.get(&project).map(|told| (**told).clone());
+                let standing = self.standing(&project);
                 let mut told = match (self.arriving.remove(&project), standing) {
                     (None, Some(standing)) => standing,
                     (arrived, _) => {
@@ -611,6 +699,7 @@ impl Watcher {
                     _ => None,
                 };
                 self.current.insert(project.clone(), Arc::new(told));
+                self.answered(&project);
                 return Some(Some(Moved::Answer(project)));
             }
             Line::Refused { asked } => {
@@ -638,30 +727,38 @@ impl Watcher {
     /// The answer for `project` that has begun, beginning it from what was
     /// last said of the project where it has not.
     fn arriving(&mut self, project: &str) -> &mut Told {
-        let current = &self.current;
-        self.arriving.entry(project.to_string()).or_insert_with(|| {
-            current
-                .get(project)
-                .map(|told| (**told).clone())
-                .unwrap_or_default()
-        })
+        if !self.arriving.contains_key(project) {
+            let begun = self.standing(project).unwrap_or_default();
+            self.arriving.insert(project.to_string(), begun);
+        }
+        self.arriving.get_mut(project).expect("begun above")
+    }
+
+    /// What `project`'s next answer begins from: what was last said of it on
+    /// this connection. An answer a watcher that has gone gave is not one,
+    /// because a watch starts from every bead the project holds.
+    fn standing(&self, project: &str) -> Option<Told> {
+        if self.held.contains(project) {
+            return None;
+        }
+        self.current.get(project).map(|told| (**told).clone())
     }
 }
 
 /// Connect to the watcher at `at` and hear it until it goes, then look for
 /// it again where the run stays.
-fn hear(at: &Path, shared: &Shared, patience: Duration, staying: Option<&Staying>) {
+fn hear(at: &Path, shared: &Arc<Shared>, patience: Duration, staying: Option<&Arc<Staying>>) {
     loop {
         let connection = connected_to(at, patience);
         let heard = connection.is_some_and(|(to, from)| {
             let watching = shared.said().connected(to);
             shared.moved.notify_all();
             watching && {
-                watch(from, shared, patience, staying);
+                watch(from, shared, patience, staying.map(Arc::as_ref));
                 true
             }
         });
-        let gone = shared.said().gone(staying.is_some());
+        let gone = shared.said().gone(staying.map(Arc::as_ref), heard);
         shared.moved.notify_all();
         let Some(staying) = staying else {
             return;
@@ -673,11 +770,43 @@ fn hear(at: &Path, shared: &Shared, patience: Duration, staying: Option<&Staying
                 }
             }
         }
+        if let Tells::EveryMove(holding) = staying.tells {
+            let hold = shared.said().hold_begins();
+            if let Some(hold) = hold {
+                let up_in = holding.at_least + a_point_within(holding.staggered_over);
+                let shared = Arc::clone(shared);
+                let staying = Arc::clone(staying);
+                thread::spawn(move || hold_until(up_in, hold, &shared, &staying));
+            }
+        }
         thread::sleep(staying.again_every);
         if shared.said().stopped {
             return;
         }
     }
+}
+
+/// Wait out `hold`, then tell the run of each project it still held, which
+/// the run reads for itself from then on.
+fn hold_until(up_in: Duration, hold: u64, shared: &Shared, staying: &Staying) {
+    thread::sleep(up_in);
+    let given_up = shared.said().hold_ends(hold);
+    shared.moved.notify_all();
+    for project in given_up {
+        if !staying.report.report(Heard::Changed(project)) {
+            return;
+        }
+    }
+}
+
+/// A point drawn at random within `over`, fresh at every draw and in every
+/// process.
+fn a_point_within(over: Duration) -> Duration {
+    // A float has 53 bits of mantissa, so the top 53 bits of the draw divide
+    // to a fraction that cannot round up to one.
+    const BITS: u32 = 53;
+    let drawn = RandomState::new().hash_one(()) >> (u64::BITS - BITS);
+    over.mul_f64(drawn as f64 / (1u64 << BITS) as f64)
 }
 
 /// Take every line the watcher sends on `from` until it goes, wedges or
@@ -1107,10 +1236,25 @@ path = "/srv/work/ferry"
         assert_eq!(ids(&midway), ["dun-1"]);
     }
 
+    /// A hold no test outlasts unless it waits for it.
+    const A_LONG_HOLD: Holding = Holding {
+        at_least: Duration::from_secs(600),
+        staggered_over: Duration::ZERO,
+    };
+
     fn staying<'t>(
         at: &Path,
         own: &'t Fakes,
         again_every: Duration,
+    ) -> (Through<&'t Fakes>, mpsc::Receiver<Heard>) {
+        holding(at, own, again_every, A_LONG_HOLD)
+    }
+
+    fn holding<'t>(
+        at: &Path,
+        own: &'t Fakes,
+        again_every: Duration,
+        holding: Holding,
     ) -> (Through<&'t Fakes>, mpsc::Receiver<Heard>) {
         let (telling, told) = mpsc::channel();
         let through = Through::hearing(
@@ -1120,11 +1264,25 @@ path = "/srv/work/ferry"
             A_MOMENT,
             Some(Staying {
                 report: Box::new(telling),
-                tells: Tells::EveryMove,
+                tells: Tells::EveryMove(holding),
                 again_every,
             }),
         );
         (through, told)
+    }
+
+    /// Each of `projects` heard changed, in any order, within a moment each.
+    fn heard_changed(told: &mpsc::Receiver<Heard>, projects: &[&str]) -> BTreeSet<String> {
+        (0..projects.len())
+            .filter_map(|_| match told.recv_timeout(A_MOMENT) {
+                Ok(Heard::Changed(project)) => Some(project),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn named(projects: &[&str]) -> BTreeSet<String> {
+        projects.iter().map(|project| project.to_string()).collect()
     }
 
     fn changed(project: &str) -> Heard {
@@ -1322,31 +1480,222 @@ path = "/srv/work/ferry"
         assert!(heard.contains(&changed("ferry")), "{heard:?}");
     }
 
-    /// Its answers would go stale with nothing to say so, so it reads every
-    /// project itself, and is told to at once rather than at its next poll.
-    #[test]
-    fn a_run_that_stays_reads_for_itself_once_its_watcher_goes() {
-        let at = a_socket("watched-staying-goes");
+    /// A watcher that answers the first connection with `lines` and hangs
+    /// up, then answers each later one with `again` and holds it open.
+    fn a_watcher_going_and_coming_back(
+        named: &str,
+        lines: Vec<String>,
+        again: Vec<String>,
+    ) -> PathBuf {
+        let at = a_socket(named);
         let watcher = UnixListener::bind(&at).expect("the socket is ours");
         thread::spawn(move || {
             let (mut connection, _) = watcher.accept().expect("the run connects");
-            writeln!(connection, "{}", bead("dunwich", "dun-1", true, &[])).expect("sent");
-            writeln!(connection, "{}", fresh("dunwich", json!("ok"))).expect("sent");
+            for line in &lines {
+                writeln!(connection, "{line}").expect("the run reads");
+            }
+            drop(connection);
+            for connection in watcher.incoming() {
+                let Ok(mut connection) = connection else {
+                    return;
+                };
+                let again = again.clone();
+                thread::spawn(move || {
+                    for line in again {
+                        let _ = writeln!(connection, "{line}");
+                    }
+                    let _ = connection.read_to_end(&mut Vec::new());
+                });
+            }
         });
+        at
+    }
+
+    /// Every view on a host would otherwise read every tracker at the
+    /// moment its watcher went. It draws what the watcher last said, aged as
+    /// the watcher dated it, and reads for itself only once the hold is up.
+    #[test]
+    fn a_run_that_stays_draws_what_its_watcher_last_said_until_the_hold_is_up() {
+        let hold = Duration::from_millis(700);
+        let at = a_watcher_going_and_coming_back(
+            "watched-staying-holds",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+                fresh("ferry", json!("ok")),
+            ],
+            Vec::new(),
+        );
         let own = own_trackers();
         let cfg = projects();
-        let (through, told) = staying(&at, &own, 2 * A_MOMENT);
+        let (through, told) = holding(
+            &at,
+            &own,
+            Duration::from_millis(20),
+            Holding {
+                at_least: hold,
+                staggered_over: Duration::ZERO,
+            },
+        );
+        assert_eq!(
+            heard_changed(&told, &["dunwich", "ferry"]),
+            named(&["dunwich", "ferry"])
+        );
+        let went = Instant::now();
+        assert_eq!(
+            heard_changed(&told, &["dunwich", "ferry"]),
+            named(&["dunwich", "ferry"])
+        );
 
-        let heard: Vec<Heard> = (0..2)
-            .filter_map(|_| told.recv_timeout(A_MOMENT).ok())
-            .collect();
+        let held = through
+            .of(project(&cfg, "dunwich"))
+            .unwrap_or_else(|_| panic!("held"));
+        assert_eq!(ids(held.as_ref()), ["dun-1"]);
+        assert_eq!(
+            held.as_of(),
+            Some("2026-08-30T11:59:30Z".parse().expect("an instant"))
+        );
+        assert!(through.the_watcher_is_down());
+        assert!(own.tracker("dunwich").asked().is_empty());
+
+        assert_eq!(
+            heard_changed(&told, &["dunwich", "ferry"]),
+            named(&["dunwich", "ferry"])
+        );
+        let given_up_after = went.elapsed();
         let read = through
             .of(project(&cfg, "dunwich"))
             .map(|tracker| ids(tracker.as_ref()));
 
-        assert_eq!(heard, [changed("dunwich"), changed("dunwich")]);
+        assert!(
+            given_up_after >= hold - Duration::from_millis(100),
+            "held for {given_up_after:?}"
+        );
         assert_eq!(read, Ok(Vec::new()));
         assert!(!own.tracker("dunwich").asked().is_empty());
+        assert!(through.the_watcher_is_down());
+    }
+
+    /// A watcher back within the hold answers for what it answers, and the
+    /// run reads for itself only the projects it has not answered.
+    #[test]
+    fn a_watcher_back_within_the_hold_leaves_only_what_it_has_not_answered() {
+        let at = a_watcher_going_and_coming_back(
+            "watched-staying-back",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+                fresh("ferry", json!("ok")),
+            ],
+            vec![
+                bead("dunwich", "dun-2", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+        let (through, told) = holding(
+            &at,
+            &own,
+            Duration::from_millis(20),
+            Holding {
+                at_least: Duration::from_millis(700),
+                staggered_over: Duration::ZERO,
+            },
+        );
+        let heard: Vec<Heard> = (0..6)
+            .filter_map(|_| told.recv_timeout(A_MOMENT).ok())
+            .collect();
+
+        let dunwich = through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()));
+        let ferry = through
+            .of(project(&cfg, "ferry"))
+            .map(|tracker| ids(tracker.as_ref()));
+
+        assert_eq!(heard.last(), Some(&changed("ferry")), "{heard:?}");
+        assert_eq!(
+            dunwich,
+            Ok(vec!["dun-2".to_string()]),
+            "dun-1 went while it was away"
+        );
+        assert_eq!(ferry, Ok(Vec::new()));
+        assert!(own.tracker("dunwich").asked().is_empty());
+        assert!(!own.tracker("ferry").asked().is_empty());
+        assert!(!through.the_watcher_is_down());
+    }
+
+    /// A watcher that keeps taking the connection and answering nothing does
+    /// not keep the run waiting: the hold runs from the watcher going.
+    #[test]
+    fn a_watcher_that_comes_back_answering_nothing_does_not_lengthen_the_hold() {
+        let at = a_watcher_going_and_coming_back(
+            "watched-staying-flaps",
+            vec![fresh("dunwich", json!("ok"))],
+            Vec::new(),
+        );
+        let own = own_trackers();
+        let cfg = projects();
+        let (through, told) = holding(
+            &at,
+            &own,
+            Duration::from_millis(20),
+            Holding {
+                at_least: Duration::from_millis(300),
+                staggered_over: Duration::ZERO,
+            },
+        );
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        let read = through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()));
+        assert_eq!(read, Ok(Vec::new()));
+    }
+
+    /// Who watches a held project's beads went with the watcher.
+    #[test]
+    fn who_watches_a_held_project_is_unknown() {
+        let at = a_watcher_going_and_coming_back(
+            "watched-staying-held-watches",
+            vec![
+                watching("dunwich", "dun-1", &["sess-a"]),
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+            Vec::new(),
+        );
+        let own = own_trackers();
+        let (through, told) = holding(&at, &own, Duration::from_millis(20), A_LONG_HOLD);
+        for _ in 0..3 {
+            told.recv_timeout(A_MOMENT).expect("heard");
+        }
+
+        assert_eq!(through.watches("dunwich"), None);
+    }
+
+    /// A view that never found a watcher has none to say is down.
+    #[test]
+    fn a_watcher_never_found_is_not_down() {
+        let at = a_socket("watched-staying-never");
+        let own = own_trackers();
+        let (through, _told) = staying(&at, &own, Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(100));
+
+        assert!(!through.the_watcher_is_down());
+    }
+
+    #[test]
+    fn a_hold_ends_at_a_point_within_its_stagger() {
+        let over = Duration::from_secs(30);
+        let points: BTreeSet<Duration> = (0..50).map(|_| a_point_within(over)).collect();
+
+        assert!(points.iter().all(|point| *point < over), "{points:?}");
+        assert!(points.len() > 1, "every view would end its hold together");
+        assert_eq!(a_point_within(Duration::ZERO), Duration::ZERO);
     }
 
     /// Nothing moving is not a watcher gone: the alive line it sends every
@@ -1372,7 +1721,7 @@ path = "/srv/work/ferry"
         let (telling, told) = mpsc::channel();
         let staying = Staying {
             report: Box::new(telling),
-            tells: Tells::EveryMove,
+            tells: Tells::EveryMove(A_LONG_HOLD),
             again_every: A_MOMENT,
         };
         let through = Through::hearing(Some(&at), ["dunwich"], &own, patience, Some(staying));
@@ -2318,7 +2667,13 @@ path = "/srv/work/dunwich"
                 fresh("dunwich", json!("ok")),
             ],
         );
-        watcher.gone(true);
+        let (telling, _told) = mpsc::channel();
+        let staying = Staying {
+            report: Box::new(telling),
+            tells: Tells::EveryMove(A_LONG_HOLD),
+            again_every: A_MOMENT,
+        };
+        watcher.gone(Some(&staying), true);
 
         let again = taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
 

@@ -183,6 +183,9 @@ pub fn notice(notice: &Notice) -> String {
                 projects.join(", ")
             )
         }
+        Notice::WatcherDown => {
+            "the watcher is down · bdi reads for itself once it has been gone a minute".to_string()
+        }
         Notice::ReportsNotTaken(why) => {
             format!("bdi cannot take reports of changes · {why} · it keeps trying")
         }
@@ -220,6 +223,7 @@ pub fn brief_notice(notice: &Notice) -> String {
         Notice::UnansweredByTheWatcher(projects) => {
             format!("reading {} itself", projects.join(", "))
         }
+        Notice::WatcherDown => "watcher down".to_string(),
         // What survives the cut is that changes are not reaching the view.
         // Why is in the full phrase, and too long to keep here.
         Notice::ReportsNotTaken(_) => "reports not taken".to_string(),
@@ -2694,6 +2698,17 @@ mod tests {
         );
         assert_eq!(brief_notice(&one), "reading dunwich itself");
         assert_eq!(brief_notice(&two), "reading dunwich, ferry itself");
+    }
+
+    /// The reader is told the rows are the watcher's last word, and when that
+    /// stops being so.
+    #[test]
+    fn a_watcher_that_has_gone_is_said_to_be_down() {
+        assert_eq!(
+            notice(&Notice::WatcherDown),
+            "the watcher is down · bdi reads for itself once it has been gone a minute"
+        );
+        assert_eq!(brief_notice(&Notice::WatcherDown), "watcher down");
     }
 
     #[test]

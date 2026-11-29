@@ -92,6 +92,7 @@ coin one — and say so.**
 | **unplaced** | *coined* | a failure bd exited non-zero with that no phrase `bdi` knows places, so `bdi` can name nothing about it but the command and what bd said. Neither project classifies bd's failures. |
 | **freshness** | *coined* | how stale one project's rows are, said beside its name: a mark for how the read of it is going, and how long ago the rows were last read. Neither `bd` nor herdr has a word for it. |
 | **armed** | *coined* | a project set to ask to be read again at a known instant. Neither project names it: the ask is `bdi`'s own. Armed by the read that came back and disarmed by the ask it makes, so a project always has a read outstanding or an ask armed — a project with neither is a project nothing will ever read again. A project with a producer and no poll is never armed. |
+| **hold** | *coined* | the minute a view goes on drawing what a watcher that has gone last said of each project, before it reads the project itself (see *A view reads through the watcher*). Neither project has a watcher to lose. |
 | **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, and the server and database where the entry names a database in place of a checkout. Together they decide the tracker bd reaches. Neither project names them together. |
 | **written** | *coined* | a project `bdi` has just made a light-touch write to: a `written <project>` line on the watcher's socket. The watcher reads the project again, and tells no watch of it how current it is until a read begun since the line has come back. Neither project names this: the channel is `bdi`'s own. |
 | **covered** | *coined* | a project something outside `bdi` has said it is watching, with nothing changed: a `covered <project>` line on the inbound channel. A covered line, and a read of the project coming back, each vouch for its rows for `[changes] covered_for_seconds`. The first covered line stands down the poll of a project that says nothing about `poll`, for the rest of the run. A project that does not poll and that nothing has vouched for in that time has **lapsed**, and its mark says so. Neither project names this: the channel is `bdi`'s own. |
@@ -2765,12 +2766,27 @@ describes. A setup that starts no watcher loses nothing by it. One that
 starts one has each tracker read once on a machine, however many views,
 one-shots and other consumers are looking at it.
 
-**A view whose watcher goes away reads every project itself at once**,
-rather than waiting for each project's next poll, because the answers it
-holds would go stale with nothing to say so. It looks for a watcher again
-every `refresh_seconds`, which is as long as a project read by the view
-itself waits for its next poll. A view that started with no watcher looks
-for one the same way.
+**A view whose watcher goes away holds what the watcher last said for a
+minute**, and reads no tracker itself until then. Every view on a machine
+loses the watcher at the same moment, and each reading every project then
+would put every view's reads on the trackers at once, which is the load the
+watcher is there to spare them. While it holds, the view draws each project
+as the watcher last said it, each project's freshness shows its age, and the
+foot says the watcher is down. The minute is the one a one-shot and the
+plugin already allow a watcher to answer in. It runs from the watcher going,
+so a watcher that comes back and answers nothing does not lengthen it. Each
+project a watcher answers for in the meantime is the watcher's again. Once
+the minute is up, the view reads for itself every project no watcher has
+answered for since, from then on, and each of those is read at once rather
+than at its next poll. Each view ends its hold at a point drawn at random
+within the `refresh_seconds` after the minute, so the views that lost one
+watcher together do not read their trackers together. `bdi web` holds the
+same way.
+
+A view looks for a watcher again every `refresh_seconds`, which is as long as
+a project read by the view itself waits for its next poll. A view that
+started with no watcher looks for one the same way, and reads every project
+itself from the start, since it holds nothing a watcher said.
 
 **A one-shot reads for itself every project the watcher does not answer
 for.** The watcher answers for a project when its freshness line arrives
@@ -3199,7 +3215,8 @@ freshness line's `protocol` is what keeps them honest.
   "unconfigured": [ { "pane": { "session": "default", "id": "wCM:pF" }, "cwd": "/srv/spike", "pane_status": "idle" } ],
   "conflicts": [],
   "projects_named_without_git": [],
-  "unanswered_by_the_watcher": []
+  "unanswered_by_the_watcher": [],
+  "watcher_down": false
 }
 ```
 
@@ -3299,6 +3316,10 @@ run.
 answered from a tracker it reaches another way, or would not answer for at
 all, so the run read it with bd itself. It is `[]` where the watcher answered
 every project and where no watcher was running.
+`watcher_down` is true where a watcher the run read through has gone and none
+has answered since, so each project it answered for is drawn as it last said
+until the run reads the project itself. A one-shot reads once and does not
+stay to lose its watcher, so it is false there.
 
 `unattributed` and `unconfigured` are the two ways a live pane resolves to no
 bead, and a consumer tells them apart by the `project` key: an `unattributed`
@@ -3509,7 +3530,8 @@ of a fact, and every fact it makes one of is already a field: the provider that
 would not answer is `agents.state`, the session that would not is
 `agents.sessions`, a project name git did not give is
 `projects_named_without_git`, and a project the view reads itself while a
-watcher reads the rest is `unanswered_by_the_watcher`. Both mouths read those
+watcher reads the rest is `unanswered_by_the_watcher`, and a watcher that has
+gone is `watcher_down`. Both mouths read those
 fields — the foot draws its notices from the same snapshot `--json` prints — so
 a screen and a document of
 the same moment cannot qualify a run differently. Publishing the sentences

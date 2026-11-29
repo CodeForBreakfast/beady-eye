@@ -679,6 +679,11 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// Whether a watcher this run read through has gone, with none answering
+    /// since, so that each project it answered for is drawn as it last said
+    /// until the run reads it itself. False where a watcher is answering and
+    /// where none was ever found.
+    pub watcher_down: bool,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -776,6 +781,7 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             read_at: BTreeMap::new(),
