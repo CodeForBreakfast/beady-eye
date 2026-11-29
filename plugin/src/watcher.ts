@@ -552,6 +552,10 @@ interface Live {
    * that went can come back before its project is read again, so only the
    * watcher says it is gone. */
   readonly heard: Map<string, BeadLine>
+  /** Each bead heard gone that has not come back since. A watcher that does
+   * not take `unwatch` never tells a connection a bead is gone twice, so a
+   * new watch on one of these asks it on a new connection. */
+  readonly gone: Set<string>
   /** Whether the watcher has said it takes an `unwatch` line. */
   takesUnwatch: boolean
   /** Done to close the connection and open another carrying what is
@@ -612,9 +616,13 @@ export const shareTheWatcher = (
           Queue.offerUnsafe(wanted, undefined)
           return
         }
+        const { bead } = watching
+        if (bead !== undefined && !live.takesUnwatch && live.gone.has(keyOf(bead))) {
+          startAgain(live)
+          return
+        }
         const line = lineFor(watching, live.session)
         live.asked.set(watch, line)
-        const { bead } = watching
         watching.seeds = [...live.heard.values()].filter(
           (heard) => bead === undefined || tellsOf(heard, bead),
         )
@@ -665,8 +673,15 @@ export const shareTheWatcher = (
         const { freshness, lines } = batch
         connection.takesUnwatch = freshness.unwatch === true
         for (const said of lines) {
-          if (said.line === 'bead') connection.heard.set(keyOf({ ...said, id: said.row.id }), said)
-          if (said.line === 'gone') connection.heard.delete(keyOf(said))
+          if (said.line === 'bead') {
+            const key = keyOf({ ...said, id: said.row.id })
+            connection.heard.set(key, said)
+            connection.gone.delete(key)
+          }
+          if (said.line === 'gone') {
+            connection.heard.delete(keyOf(said))
+            connection.gone.add(keyOf(said))
+          }
         }
         for (const watching of carried.values()) {
           const { bead, seeds } = watching
@@ -699,6 +714,7 @@ export const shareTheWatcher = (
         sending: yield* Queue.unbounded<string>(),
         asked: new Map(order.map(([watch, watching]) => [watch, lineFor(watching, naming)])),
         heard: new Map(),
+        gone: new Set(),
         takesUnwatch: false,
         again: yield* Deferred.make<void>(),
       }

@@ -764,23 +764,23 @@ test('a refusal reaches only the watch whose line it refused', async () => {
   expect(harbour.heard()).toEqual([])
 })
 
-test('a bead the connection last heard was gone is answered by the watcher, not by that', async () => {
+test('a bead the connection last heard was gone is answered by a watcher that takes unwatch, not by that', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
   const { theWatcher, watching } = aSharedConnection(path)
   const everyProject = watching(theWatcher.everyProject)
   const { connection } = await watcher.nextEveryProject()
-  connection.write(said(beadLine, freshness))
+  connection.write(said(beadLine, takingUnwatch))
   await everyProject.next()
-  connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, freshness))
+  connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, takingUnwatch))
   await everyProject.next()
 
   const session = watching()
   await watcher.next()
-  connection.write(said(freshness))
+  connection.write(said(takingUnwatch))
 
   expect(await session.next()).toEqual(
-    Result.succeed({ is: 'answer', lines: [], freshness: freshnessHeard }),
+    Result.succeed({ is: 'answer', lines: [], freshness: { ...freshnessHeard, unwatch: true } }),
   )
 })
 
@@ -849,6 +849,23 @@ test('a watch on every project that joins the connection is answered with the be
   connection.write(said(freshness))
 
   expect(await everyProject.next()).toEqual(answerHeard)
+})
+
+test('a bead an older watcher has said is gone is watched on a new connection, which that watcher answers afresh', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const first = await watcher.nextEveryProject()
+  first.connection.write(said(beadLine, freshness))
+  await everyProject.next()
+  first.connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, freshness))
+  await everyProject.next()
+
+  watching()
+  const again = await watcher.next()
+
+  expect(again.connection).not.toBe(first.connection)
 })
 
 test('a bead heard on a connection that closed is not handed to the next one', async () => {

@@ -2940,7 +2940,10 @@ watches it. The plugin keeps the last line it heard of each bead and hands it
 to a new watch with its project's next freshness line, and hands a new watch
 on every project each bead it has heard. It forgets a bead it hears has gone,
 because the bead can come back before its project is read again. The watcher
-answers a line naming such a bead from its next read, gone or not. A bead the connection
+answers a line naming such a bead from its next read, gone or not. A watcher
+that does not take `unwatch` never says a bead is gone twice on one
+connection, so against one of those the plugin asks for such a bead on a new
+connection. A bead the connection
 has never been sent, such as a closed one, can have a batch for its project
 that was already on its way arrive ahead of its answer. The `watch` tool then
 answers that the bead is not heard of yet, and the next batch for the project
