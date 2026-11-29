@@ -1529,8 +1529,11 @@ fn writing(
         environment::EnvironmentCache::here().as_ref(),
     )
     .map_err(|failure| match failure {
-        OpenFailure::NoEnvironment => {
+        OpenFailure::NoEnvironment { error: None } => {
             anyhow::anyhow!("could not set up {}'s environment", project.name)
+        }
+        OpenFailure::NoEnvironment { error: Some(error) } => {
+            anyhow::anyhow!("could not set up {}'s environment: {error}", project.name)
         }
         OpenFailure::NoCredential => {
             anyhow::anyhow!("{}'s credential command failed", project.name)
@@ -2754,7 +2757,7 @@ mod tests {
             .err()
             .expect("the project cannot be opened");
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
         assert!(
             runner
                 .calls()

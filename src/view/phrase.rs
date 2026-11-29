@@ -49,7 +49,8 @@ macro_rules! bd_floor {
 /// to `redacted` but its command line.
 pub fn tracker_failure(failure: &TrackerFailure) -> String {
     let (command, why) = match failure {
-        TrackerFailure::NoEnvironment | TrackerFailure::NoCredential => (None, None),
+        TrackerFailure::NoEnvironment { error } => (None, error.as_deref()),
+        TrackerFailure::NoCredential => (None, None),
         TrackerFailure::Auth { command }
         | TrackerFailure::NotInstalled { command }
         | TrackerFailure::UnknownFlag { command } => (command.as_deref(), None),
@@ -125,7 +126,7 @@ pub fn spelled_out(line: &str) -> String {
 /// user on stderr whenever it refuses a credential.
 fn redacted(failure: &TrackerFailure) -> &'static str {
     match failure {
-        TrackerFailure::NoEnvironment => concat!(
+        TrackerFailure::NoEnvironment { .. } => concat!(
             "could not set up this project's environment · ",
             "nothing was read"
         ),
@@ -2374,6 +2375,19 @@ mod tests {
         assert_eq!(
             tracker_failure(&an_unstarted()),
             "bd is installed but could not be started · bd --readonly list --json · \
+             Permission denied (os error 13)"
+        );
+    }
+
+    /// An environment command the system would not start says the system's
+    /// error, which is the whole of what the reader has to go on.
+    #[test]
+    fn an_environment_command_that_never_started_says_the_systems_error() {
+        assert_eq!(
+            tracker_failure(&TrackerFailure::NoEnvironment {
+                error: Some("Too many open files (os error 24)".to_string()),
+            }),
+            "could not set up this project's environment · nothing was read · \
              Too many open files (os error 24)"
         );
     }
@@ -2553,7 +2567,7 @@ mod tests {
     /// to their own configuration instead.
     #[test]
     fn a_project_with_no_environment_is_not_reported_as_a_fault_in_bd() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         says(said, "environment");
         says(said, "nothing was read");
@@ -2610,7 +2624,7 @@ mod tests {
     /// `bdi` reporting its own inference to somebody who never mentioned it.
     #[test]
     fn the_environment_failure_names_no_program() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         for program in ["direnv", "nix", "mise", "sh "] {
             assert!(
