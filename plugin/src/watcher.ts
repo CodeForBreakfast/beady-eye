@@ -493,18 +493,23 @@ const talkTo = (asking: readonly string[], sending?: Queue.Dequeue<string>) =>
     }),
   )
 
-/** Each answer, closed by its freshness line, and each refused line on its
- * own. */
+/** Each answer, closed by its own project's freshness line, and each refused
+ * line on its own. A project waiting for the read after a write is sent lines
+ * without a freshness line, so another project's can come first. */
 const answersIn = <E, R>(lines: Stream.Stream<Said, E, R>) =>
   lines.pipe(
     Stream.mapAccum(
-      (): readonly AnswerLine[] => [],
-      (answer, said): [readonly AnswerLine[], readonly Batch[]] => {
-        if (said.line === 'refused') return [answer, [{ is: 'refused', refused: said }]]
+      (): ReadonlyMap<ProjectName, readonly AnswerLine[]> => new Map(),
+      (pending, said): [ReadonlyMap<ProjectName, readonly AnswerLine[]>, readonly Batch[]] => {
+        if (said.line === 'refused') return [pending, [{ is: 'refused', refused: said }]]
+        const waiting = new Map(pending)
+        const answer = pending.get(said.project) ?? []
         if (said.line === 'freshness') {
-          return [[], [{ is: 'answer', lines: answer, freshness: said }]]
+          waiting.delete(said.project)
+          return [waiting, [{ is: 'answer', lines: answer, freshness: said }]]
         }
-        return [[...answer, said], []]
+        waiting.set(said.project, [...answer, said])
+        return [waiting, []]
       },
     ),
   )

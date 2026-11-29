@@ -666,6 +666,18 @@ const harbourLine = {
   row: { id: 'hbr-7', title: 'the quay lights stay on', status: 'open' },
 }
 const harbourFreshness = { ...freshness, project: 'harbour' }
+/** What a watch on the harbour bead hears of `harbourLine`. */
+const harbourHeard = Result.succeed({
+  is: 'answer',
+  lines: [
+    {
+      ...beadHeard,
+      project: aProject('harbour'),
+      row: { id: anId('hbr-7'), title: 'the quay lights stay on', status: aStatus('open') },
+    },
+  ],
+  freshness: { ...freshnessHeard, project: aProject('harbour') },
+} as const)
 /** A freshness line from a watcher that takes an `unwatch` line. */
 const takingUnwatch = { ...freshness, unwatch: true }
 const otherBead = { project: aProject('summit-works'), id: anId('smt-4kd3p.13') }
@@ -704,19 +716,7 @@ test("each bead hears only what is said of it, closed by its own project's fresh
   connection.write(said(beadLine, otherLine, freshness, harbourLine, harbourFreshness))
 
   expect(await summitWorks.next()).toEqual(answerHeard)
-  expect(await harbour.next()).toEqual(
-    Result.succeed({
-      is: 'answer',
-      lines: [
-        {
-          ...beadHeard,
-          project: aProject('harbour'),
-          row: { id: anId('hbr-7'), title: 'the quay lights stay on', status: aStatus('open') },
-        },
-      ],
-      freshness: { ...freshnessHeard, project: aProject('harbour') },
-    }),
-  )
+  expect(await harbour.next()).toEqual(harbourHeard)
   expect(await everyProject.next()).toEqual(
     Result.succeed({
       is: 'answer',
@@ -726,6 +726,21 @@ test("each bead hears only what is said of it, closed by its own project's fresh
   )
   expect(summitWorks.heard()).toEqual([])
   expect(harbour.heard()).toEqual([])
+})
+
+test("a project's lines wait for its own freshness line, whatever another project's says first", async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  connection.write(said(harbourLine, beadLine, freshness, harbourFreshness))
+
+  expect(await summitWorks.next()).toEqual(answerHeard)
+  expect(await harbour.next()).toEqual(harbourHeard)
 })
 
 test('a refusal reaches only the watch whose line it refused', async () => {
