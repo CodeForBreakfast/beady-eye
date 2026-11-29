@@ -3012,21 +3012,37 @@ refused, closed or wedged is down, as *A quiet watcher, and one that has gone*
 says. The plugin connects again with a growing pause and says nothing for the
 first minute, because the watcher restarts on each upgrade and each edit to
 its config. Past that minute it sends one message naming the beads it cannot
-watch, and saying that the watches are kept and the session will be told when
-the watcher is back. When it is back, one message says so, with any watched
-bead that changed meanwhile. bd's event records from the gap are not replayed,
-so a comment made while the watcher was down arrives as a count and not as
-text, and the message says so.
+watch, the socket it dialled and why, and saying that the watches are kept and
+the session will be told when the watcher is back. When it is back, one
+message says so, with any watched bead that changed meanwhile. bd's event
+records from the gap are not replayed, so a comment made while the watcher was
+down arrives as a count and not as text, and the message says so.
 
-**A protocol the plugin does not know is said at once.** Connecting again
-cannot mend it. The message says the plugin and the watcher need releases that
-speak the same protocol.
+**Each message says what the session is to do.** A watcher refused, closed or
+wedged is usually restarting, so nothing needs doing. Connecting again cannot
+mend a protocol the plugin does not know, a socket it does not believe or a
+config it cannot read, so the session is to tell its user. A protocol mismatch
+also says the plugin and the watcher need releases that speak the same
+protocol. Either way, a change to the beads reaches the session only when it
+reads them with bd until the watcher is back.
+
+**A session told the watcher is down is told again when the reason changes.**
+A bead told of as down is told of again once the watcher lets it down another
+way, at another socket or for another reason, and the new reason has held for
+a minute, so a config that cannot be read for a moment during an edit sends
+nothing. The first message is timed from the start of the outage, however often
+its reason changes. Beads let down at two sockets at once get a sentence for
+each socket in the one message. A message the session could not be sent leaves
+it believing the last one it was sent. Its reason goes with the next message,
+but never sends one of its own, so a session that cannot be sent messages is
+not sent more.
 
 **A tracker the watcher cannot reach is told the same way.** A watched bead's
 project whose freshness line has said `unreachable` for a minute sends one
 message, and its first `ok` after that sends another. The message quotes the
 bd command that failed, and what bd said or the system's error where the
-reason carries one.
+reason carries one. It says nothing needs doing, and that bd may not reach the
+tracker either.
 
 **A watch the watcher refuses after accepting it is told at once.** The
 watcher can refuse a bead it watched before, for instance when its project has

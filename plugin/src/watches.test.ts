@@ -39,6 +39,24 @@ const timing: Timing = {
   answeredWithin: Duration.seconds(30),
   quietFor: Duration.millis(300),
 }
+/** How a message saying the watcher is down ends where connecting again can
+ * mend it, and where it cannot. */
+const keptTrying = [
+  'Their watches are kept, and this session will be told when the watcher is back.',
+  'Nothing needs doing, since the plugin keeps trying to connect.',
+  'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
+]
+const tellTheUser = [
+  'Their watches are kept, and this session will be told when the watcher is back.',
+  'Connecting again will not mend this, so tell the user.',
+  'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
+]
+/** How a message saying the watcher cannot reach a tracker ends. */
+const trackerKeptTrying = [
+  'This session will be told when it can.',
+  'Nothing needs doing, since the watcher keeps trying. Until then bd may not reach the tracker either.',
+]
+
 /** A deadline short enough to wait out, for a test about the deadline. */
 const answeringWithin = { ...timing, answeredWithin: Duration.seconds(2) }
 const session = Schema.decodeSync(SessionId)('6f1c2d3e-4a5b-4c6d-8e7f-901234567890')
@@ -1488,7 +1506,7 @@ const watcherDown = ({ at }: Place, why: string) => ({
     'These beads are not watched until it is back:',
     '- smt-4kd3p.20 in summit-works',
     '- smt-4kd3p.20 in harbour',
-    'Their watches are kept, and this session will be told when the watcher is back.',
+    ...keptTrying,
   ].join('\n'),
   meta: { watcher: 'down' },
 })
@@ -1673,7 +1691,7 @@ test('beads let down at two sockets are told of in one message naming both socke
       'These beads are not watched until it is back:',
       `- ${watched}`,
       '- smt-4kd3p.20 in harbour',
-      'Their watches are kept, and this session will be told when the watcher is back.',
+      ...keptTrying,
     ].join('\n'),
     meta: { watcher: 'down' },
   })
@@ -1688,12 +1706,12 @@ test('beads let down at two sockets are told of in one message naming both socke
 
 /** What the session is told when the watcher at `place` cannot watch
  * smt-4kd3p.20 in summit-works, and why. */
-const oneBeadDown = ({ at }: Place, why: string) => ({
+const oneBeadDown = ({ at }: Place, why: string, ending = keptTrying) => ({
   content: [
     `The watcher at ${at} is down: ${why}.`,
     'These beads are not watched until it is back:',
     `- ${watched}`,
-    'Their watches are kept, and this session will be told when the watcher is back.',
+    ...ending,
   ].join('\n'),
   meta: { watcher: 'down' },
 })
@@ -1757,7 +1775,7 @@ test('a bead told of as down is told of again once the watcher lets it down anot
   expect(await use.nextMessage()).toEqual(answeringAgain)
 })
 
-test('a bead told of as down is told at once that the watcher now speaks another protocol', async () => {
+test('a bead told of as down is told that the watcher now speaks another protocol once it has for a minute', async () => {
   const place = aPlace()
   const quietFor = Duration.seconds(1)
   const watcher = await aWatcherAt(place.at as string)
@@ -1777,9 +1795,10 @@ test('a bead told of as down is told at once that the watcher now speaks another
     oneBeadDown(
       place,
       'it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one',
+      tellTheUser,
     ),
   )
-  expect(performance.now() - spoken).toBeLessThan(Duration.toMillis(quietFor))
+  expect(performance.now() - spoken).toBeGreaterThanOrEqual(Duration.toMillis(quietFor))
 })
 
 test('a reason is told once it has held for a minute, whatever came before it', async () => {
@@ -1891,15 +1910,16 @@ test('a watcher back after an outage wakes the session once, with what changed m
   )
 })
 
-test('a watcher speaking a protocol the plugin does not know is said at once', async () => {
+test('a watcher speaking a protocol the plugin does not know is told once it has for a minute', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
-  const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+  const use = await aServer(place, ['summit-works'], timing)
   const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
   const { connection } = await watcher.next()
   connection.write(said(theBead(), freshness('summit-works')))
   await answer
 
+  const spoken = performance.now()
   connection.write(said(startedLine, { ...freshness('summit-works'), protocol: 2 }))
 
   expect(await use.nextMessage()).toEqual({
@@ -1907,10 +1927,11 @@ test('a watcher speaking a protocol the plugin does not know is said at once', a
       `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one.`,
       'These beads are not watched until it is back:',
       '- smt-4kd3p.20 in summit-works',
-      'Their watches are kept, and this session will be told when the watcher is back.',
+      ...tellTheUser,
     ].join('\n'),
     meta: { watcher: 'down' },
   })
+  expect(performance.now() - spoken).toBeGreaterThanOrEqual(Duration.toMillis(timing.quietFor))
 })
 
 test('a line without a field its kind carries is a watcher speaking another protocol', async () => {
@@ -1926,7 +1947,7 @@ test('a line without a field its kind carries is a watcher speaking another prot
   ]) {
     const place = aPlace()
     const watcher = await aWatcherAt(place.at as string)
-    const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+    const use = await aServer(place, ['summit-works'], timing)
     const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
     const { connection } = await watcher.next()
     connection.write(said(theBead(), freshness('summit-works')))
@@ -1945,7 +1966,7 @@ test('a comment count that is not a whole number of comments is a watcher speaki
   for (const comment_count of [-3, 2.5]) {
     const place = aPlace()
     const watcher = await aWatcherAt(place.at as string)
-    const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+    const use = await aServer(place, ['summit-works'], timing)
     const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
     const { connection } = await watcher.next()
     connection.write(said(theBead(), freshness('summit-works')))
@@ -1989,7 +2010,7 @@ test('a tracker the watcher cannot reach for a minute wakes the session, and aga
       'The watcher cannot reach the tracker of summit-works: auth.',
       'These beads keep their last known status until it can:',
       '- smt-4kd3p.20 in summit-works',
-      'This session will be told when it can.',
+      ...trackerKeptTrying,
     ].join('\n'),
     meta: { project: 'summit-works', tracker: 'unreachable' },
   })
@@ -2013,7 +2034,7 @@ const toldUnreachable = (reason: string, bd: string) => ({
     bd,
     'These beads keep their last known status until it can:',
     '- smt-4kd3p.20 in summit-works',
-    'This session will be told when it can.',
+    ...trackerKeptTrying,
   ].join('\n'),
   meta: { project: 'summit-works', tracker: 'unreachable' },
 })
