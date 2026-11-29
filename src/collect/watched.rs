@@ -904,6 +904,7 @@ fn reached_as(failure: &TrackerFailure) -> OpenFailure {
             command: command.clone(),
             why: why.clone(),
             unanswered,
+            at_cap: false,
         })
     });
     OpenFailure::Refused(RunFailure {
