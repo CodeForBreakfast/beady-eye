@@ -2930,8 +2930,15 @@ the lines about its bead, closed by its project's freshness line.
 
 **`unwatch` takes a watch back with an `unwatch` line, where the watcher's
 freshness line has said it takes one.** Otherwise the plugin closes the
-connection and opens another that carries the watches that are left, so the
-plugin's releases and `bdi`'s can go out in either order.
+connection and opens another that carries the watches that are left.
+
+**The watcher is upgraded and restarted before the plugin.** A watcher that
+does not take `unwatch` hangs up on a connection with 64 answers waiting, and
+drops them. The plugin sends every watch at once when its connection opens,
+so a session with about that many watches is hung up on each time it
+connects. A connection that has heard fewer answers than the watches it
+carries does not count as answering, so the pause before each new attempt
+grows as it does while the watcher is down.
 
 **A watch on a bead the connection has already been sent starts from what it
 was sent.** The watcher sends a bead once on a connection, however many lines
@@ -2963,8 +2970,7 @@ A watch made before the plugin knew any id moves the same way.
 the line as `malformed` and changes nothing else on the connection, so the
 plugin sends `watch <project> <id>` on the same connection and the bead is
 watched as before. The next connection names the agent session again, because
-the watcher it reaches may have been upgraded meanwhile. So the plugin's
-releases and `bdi`'s can go out in either order.
+the watcher it reaches may have been upgraded meanwhile.
 
 **A session's watches outlive its server.** Claude Code restarts an MCP server
 under a live session, and a session can be resumed later under the same id. So

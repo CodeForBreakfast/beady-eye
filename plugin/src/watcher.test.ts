@@ -614,6 +614,32 @@ test('a watcher that answered is tried again after the shortest pause', async ()
   expect(Date.now() - downAt).toBeLessThan(200)
 })
 
+test('a watcher that hangs up before answering every watch is tried again after a growing pause', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(50),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path, slowly)
+  watching()
+  await watcher.next()
+  watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  const pauses: number[] = []
+  let hungUpAt = 0
+  for (let connection = 0; connection < 4; connection += 1) {
+    const answering = await watcher.nextConnection()
+    if (connection > 0) pauses.push(Date.now() - hungUpAt)
+    answering.end(said(freshness))
+    hungUpAt = Date.now()
+  }
+
+  expect(pauses[2]).toBeGreaterThanOrEqual(150)
+})
+
 test('the watch that opened the shared connection does not cut short the pause once it is down', async () => {
   const slowly: Timing = {
     ...timing,

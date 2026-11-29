@@ -558,6 +558,10 @@ interface Live {
   readonly gone: Set<string>
   /** Whether the watcher has said it takes an `unwatch` line. */
   takesUnwatch: boolean
+  /** How many answers the connection has heard. One that has heard fewer
+   * than the watches it carries may be one a watcher hung up on for falling
+   * behind, which drops the answers it had not yet sent. */
+  answers: number
   /** Done to close the connection and open another carrying what is
    * watched then. */
   readonly again: Deferred.Deferred<void>
@@ -669,7 +673,8 @@ export const shareTheWatcher = (
           }
           return
         }
-        yield* Ref.set(failures, 0)
+        connection.answers += 1
+        if (connection.answers >= connection.asked.size) yield* Ref.set(failures, 0)
         const { freshness, lines } = batch
         connection.takesUnwatch = freshness.unwatch === true
         for (const said of lines) {
@@ -718,6 +723,7 @@ export const shareTheWatcher = (
         heard: new Map(),
         gone: new Set(),
         takesUnwatch: false,
+        answers: 0,
         again,
       }
       live = connection
