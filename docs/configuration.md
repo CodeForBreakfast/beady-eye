@@ -1409,8 +1409,10 @@ watcher that brings beads says the project changed. An answer that brings
 none vouches for the project, and stands its poll down as a producer covering
 it would. Three kinds of answer say nothing: one the watcher could not read,
 one it holds since its own producer fell silent, and one from a tracker that
-this config gives another `path`, `environment_command` or `server`. A watcher
-that is not running, or stops, is looked for again every `poll_seconds`.
+this config gives another `path`, `environment_command` or `server`. The
+first answer to vouch after one of those says the project changed, since
+beads may have arrived in the answer that said nothing. A watcher that is not
+running, or stops, is looked for again every `poll_seconds`.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

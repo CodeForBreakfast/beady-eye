@@ -2781,7 +2781,9 @@ down, which is the load this exists to remove.
 **An answer that vouches for nothing `bdi gates` reads says nothing.** These
 are an unreachable tracker, a project the watcher holds as lapsed, a `reach`
 other than the run's own config gives, and a watching line. Silence is what
-lapses the project, as it lapses one whose producer has gone quiet.
+lapses the project, as it lapses one whose producer has gone quiet. Beads
+that arrived in such an answer are still unread, so the next answer that
+vouches counts as a change even when it brings no beads.
 
 **A watcher that goes says nothing either.** A view reads every project
 again at once, because it was drawing the watcher's answers. `bdi gates` read
