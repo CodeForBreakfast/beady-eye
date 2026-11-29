@@ -445,10 +445,14 @@ impl Default for Patience {
 
 /// Whether `failure` is a dial of the tracker's server that failed, refused
 /// or timed out, which the next dial may get through. A server at its cap
-/// refuses a few connections in each heavy read and takes the next.
+/// drops a few connections in each heavy read and takes the next, while one
+/// that says it is at its cap is not tried again.
 fn dial_failed(failure: &RunFailure) -> bool {
     failure.kind == FailureKind::Unavailable
-        && failure.ran.as_ref().is_some_and(|ran| ran.unanswered)
+        && failure
+            .ran
+            .as_ref()
+            .is_some_and(|ran| ran.unanswered && !ran.at_cap)
 }
 
 /// Which failures of a bd call are tried again.
@@ -2360,7 +2364,9 @@ mod tests {
     }
 
     use crate::collect::environment::CREDENTIAL_VAR;
-    use crate::collect::run::testing::{a_dropped_connection, a_failed_dial, FakeRunner};
+    use crate::collect::run::testing::{
+        a_dropped_connection, a_failed_dial, a_server_at_its_cap, FakeRunner,
+    };
     use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
     use crate::config::{Command, Project};
@@ -2649,6 +2655,23 @@ mod tests {
             .expect_err("the credential is refused");
 
         assert_eq!(failure, refused);
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A server that says it is at its cap has not answered, and is not
+    /// tried again, because a pooling proxy says so only once its own
+    /// queue has waited.
+    #[test]
+    fn a_server_that_says_it_is_at_its_cap_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_server_at_its_cap(&listed));
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the server is at its cap");
+
+        assert_eq!(failure, a_server_at_its_cap(&listed));
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
         assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
     }
 
