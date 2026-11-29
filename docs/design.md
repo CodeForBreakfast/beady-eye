@@ -2833,9 +2833,11 @@ can be older than bd's record of a gate. The gate may have closed since, its
 timer may have been extended, or it may now wait on another pull request,
 issue or bead. So `bdi gates` lists the project's gates from bd before it
 closes one, and closes the gate only where bd still lists it open and waiting
-on what settled it. The gates a pull request settles are listed from bd
-before GitHub's answer is weighed, so a gate moved to another pull request is
-not settled on the old one. Gates close rarely, so these reads are rare too.
+on what settled it. A bead the watcher holds closed is read from bd before
+a gate awaiting it closes, since it may have reopened. The gates a pull
+request settles are listed from bd before GitHub's answer is weighed, so a
+gate moved to another pull request is not settled on the old one. Gates close
+rarely, so these reads are rare too.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
@@ -2853,8 +2855,9 @@ record each close is checked against.
 or because its last read failed, lists its gates from bd whatever the
 watcher holds, and reads the beads its bead gates await from bd too. A poll
 is what `poll` or `--poll` asked for, and the watcher may not poll the
-project itself. A change a producer reports on `bdi gates`' own socket is
-read from bd for the same reason, since the watcher may not have heard it.
+project itself. A change a producer reports on `bdi gates`' own socket has
+its project's gates and the beads they await read from bd for the same
+reason, since the watcher may not have heard it.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date. The watcher's answer that

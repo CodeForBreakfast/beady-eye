@@ -630,15 +630,16 @@ impl Cli<'_> {
     /// Each of `ids` that `project`'s tracker holds, of any status and any
     /// kind bd hides from a listing by default: gates, infrastructure beads,
     /// wisps and templates. An id it does not hold is left out. Where the
-    /// watcher answers for the project, each it holds comes from there, and
-    /// only the rest from bd.
+    /// watcher answers for the project, each it holds open comes from there,
+    /// and the rest from bd. A bead the watcher holds closed may have
+    /// reopened since it read it, and a closed bead is what closes a gate.
     pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
         let Some(held) = self.held_by_the_watcher(project) else {
             return self.awaited_listed(project, ids);
         };
         let mut found: Vec<Bead> = held
             .iter()
-            .filter(|bead| ids.contains(&bead.id))
+            .filter(|bead| ids.contains(&bead.id) && bead.status != Status::Closed)
             .map(|bead| Bead::clone(bead))
             .collect();
         let unheld: Vec<String> = ids

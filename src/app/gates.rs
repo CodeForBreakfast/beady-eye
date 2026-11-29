@@ -179,6 +179,9 @@ struct KeptGates {
     /// Whether a producer told this run itself of a change since the last
     /// read from bd. The watcher may not have heard of it.
     told_here: bool,
+    /// Whether `read` was last read from bd whatever the watcher holds, so
+    /// the beads its bead gates await are read from bd too.
+    listed_by_bd: bool,
 }
 
 impl KeptGates {
@@ -196,6 +199,7 @@ impl KeptGates {
         }
         self.read = cli.gates(project, |repo| settles.settles(repo.and_then(gate::owner)));
         self.stale = self.read.is_err();
+        self.listed_by_bd = false;
     }
 
     /// As [`Self::read`], from bd whatever the watcher holds, which a poll, a
@@ -205,6 +209,7 @@ impl KeptGates {
         self.read = cli.gates_listed(project, |repo| settles.settles(repo.and_then(gate::owner)));
         self.stale = self.read.is_err();
         self.told_here = self.stale && self.told_here;
+        self.listed_by_bd = true;
     }
 
     /// The deadline of each timer gate kept that has one.
@@ -268,6 +273,7 @@ impl Kept {
                 lapsed: false,
                 asked: BTreeSet::new(),
                 told_here: false,
+                listed_by_bd: false,
             })
             .collect();
         Self { projects, kept }
@@ -448,7 +454,8 @@ impl Kept {
     /// those that appeared since their tracker was last read and of those
     /// whose bead's tracker `read_again` says was just read, one listing per
     /// tracker. A tracker that does not answer is read again on the next look.
-    /// A tracker on the clock is read with bd, as its gates are. A gate whose
+    /// A tracker on the clock, or whose gates were last read with bd, is
+    /// read with bd. A gate whose
     /// bead has closed is asked about again at the next look that still
     /// holds it open, since what the watcher holds can be older than the
     /// close, and bd says whether it is.
@@ -481,7 +488,7 @@ impl Kept {
             }
             let holder_name = self.projects[holder].name.clone();
             let holding = &self.projects[holder];
-            let listed = if self.kept[holder].on_the_clock() {
+            let listed = if self.kept[holder].on_the_clock() || self.kept[holder].listed_by_bd {
                 cli.awaited_listed(holding, &beads)
             } else {
                 cli.awaited(holding, &beads)

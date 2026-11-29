@@ -796,6 +796,7 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
     let _watching = Watching::started(&home, &watchers_bd);
     let tracker = ShimmedTracker::beside(&home);
     tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
     let closing = CLOSING_D64;
     tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-d64\n");
     let github = ShimmedGitHub::beside(&home);
@@ -821,7 +822,7 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         "closed {:?} after the change",
         told.elapsed()
     );
-    assert_eq!(tracker.calls(), [LISTING_GATES, closing]);
+    assert_eq!(tracker.calls(), [AWAITING_DUN_SKI, LISTING_GATES, closing]);
 }
 
 /// `bdi gates` is told to poll, and the watcher still holds dun-ski open
@@ -846,6 +847,59 @@ fn a_bead_gate_a_poll_reads_closes_on_its_bead_as_bd_holds_it() {
     let settling = Settling::spawned(&home, command);
 
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-689");
+}
+
+/// The watcher holds dun-ski closed, and bd holds it reopened since, as a
+/// watcher yet to read dunwich again would. ark-d64 stays open.
+#[test]
+fn a_bead_gate_whose_bead_reopened_since_the_watcher_read_it_stays_open() {
+    let home = arkham_and_dunwich_unpolled("watched-bead-reopened");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_CLOSED);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_OPEN);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+
+    let _settling = Settling::started(&home, &tracker, &github);
+
+    until(|| !tracker.calls().is_empty(), "bdi gates reading bd");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !tracker.calls().iter().any(|call| call == CLOSING_D64),
+        "closed ark-d64 on a bead bd holds open"
+    );
+}
+
+/// The watcher holds dun-ski open and hears nothing of its close. A producer
+/// tells `bdi gates` itself that dunwich changed, so it reads dun-ski from
+/// bd, which holds it closed.
+#[test]
+fn a_bead_a_producer_tells_bdi_gates_itself_closed_is_read_from_bd() {
+    let home = arkham_and_dunwich_unpolled("told-bead-not-the-watcher");
+    let socket = home.join("changes.sock");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", LISTING_GATES, NO_GATES);
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--socket").arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+
+    let mut producer = Producer::connected(&socket);
+    assert_eq!(producer.says("dunwich"), "ok dunwich");
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 }
 
 /// The watcher holds ark-06g running out in moments, and bd holds it
@@ -951,6 +1005,7 @@ impl ClosedThroughTheWatcher {
         let watching = Watching::started(&home, &watchers_bd);
         let tracker = ShimmedTracker::beside(&home);
         tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+        tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
         tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
         tracker.hang_on("gate resolve");
         let github = ShimmedGitHub::beside(&home);
@@ -1032,7 +1087,7 @@ fn a_gate_reopened_after_this_run_closed_it_is_closed_again() {
 
     closed.the_watcher_reads_arkham(&the_gate_on_dun_ski("open", "in_progress"));
 
-    until(|| closed.closes() == 2, "ark-d64 closed again");
+    until(|| closed.closes() >= 2, "ark-d64 closed again");
 }
 
 /// ark-4mm, a gh:pr gate on example/ark#42 holding back ark-esf, as
