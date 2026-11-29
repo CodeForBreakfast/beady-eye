@@ -79,11 +79,12 @@ pub struct Retained {
 /// text that is never kept cannot leak into the output.
 ///
 /// `ran` is the exception, and says which command failed. It holds the
-/// command's own words only where no phrase places the failure: a placed
-/// failure is acted on by its kind, and the reader of an unplaced one has
-/// nothing to act on but those words. They are kept with the tracker's
-/// password taken out, so the database and the user can reach the person
-/// running `bdi` and the password cannot.
+/// command's own words where no phrase places the failure, and where the
+/// tracker did not answer: a placed failure is acted on by its kind, the
+/// reader of an unplaced one has nothing to act on but those words, and only
+/// the words say which of the ways not to answer a tracker took. They are
+/// kept with the tracker's password taken out, so the database and the user
+/// can reach the person running `bdi` and the password cannot.
 ///
 /// `unreadable` is the one thing a failure carries past its classification,
 /// and only a `Parse` has it. Nothing was on stderr for it to have come from:
@@ -105,9 +106,14 @@ pub struct Ran {
     /// them, on one line: `--readonly list --json --limit 0`.
     pub command: String,
     /// Why it failed, beyond the failure's kind. That is what the program
-    /// wrote to stderr where no phrase places the failure, and the
-    /// operating system's error where the program was never started.
+    /// wrote to stderr where no phrase places the failure or the tracker did
+    /// not answer, and the operating system's error where the program was
+    /// never started.
     pub why: Option<String>,
+    /// The failure was placed as the tracker not answering, so `why` says
+    /// how it did not answer rather than standing for a failure `bdi`
+    /// cannot place.
+    pub unanswered: bool,
 }
 
 /// What bd's client says when the server refuses the credential. Measured
@@ -482,9 +488,18 @@ impl RunFailure {
             ran: Some(Box::new(Ran {
                 command: the_command(args, env),
                 why: why.map(|why| cut_short(&printable(&without_password(why, env)))),
+                unanswered: false,
             })),
             ..self
         }
+    }
+
+    /// This failure, marked as the tracker not answering.
+    fn unanswered(mut self) -> Self {
+        if let Some(ran) = self.ran.as_mut() {
+            ran.unanswered = true;
+        }
+        self
     }
 
     /// The read is left blank here and named by `reading`, because the two
@@ -522,10 +537,14 @@ impl RunFailure {
     }
 
     /// As [`from_exit`](Self::from_exit), but the failure keeps the command
-    /// line `args`, and one no phrase places keeps what the command said,
-    /// each with no password left in it.
+    /// line `args`, and one no phrase places or placed as the tracker not
+    /// answering keeps what the command said, each with no password left in
+    /// it.
     fn exited(program: &str, args: &[&str], env: &Env, code: Option<i32>, stderr: &str) -> Self {
         match Self::placed(program, stderr) {
+            Some(placed) if placed.kind == FailureKind::Unavailable => {
+                placed.ran_as(args, env, Some(stderr)).unanswered()
+            }
             Some(placed) => placed.ran_as(args, env, None),
             None if stderr.trim().is_empty() => {
                 Self::unplaced(program, code).ran_as(args, env, Some(&said_nothing(code)))
@@ -548,7 +567,8 @@ impl RunFailure {
         }
     }
 
-    /// The failure a phrase on stderr places, where one does.
+    /// The failure a phrase on stderr places, where one does. The tracker not
+    /// answering is the one it places as `Unavailable`.
     fn placed(program: &str, stderr: &str) -> Option<Self> {
         let said = stderr.to_lowercase();
         let (kind, detail) = if said.contains(REFUSAL) {
@@ -1248,6 +1268,9 @@ mod tests {
     /// database, a host and a user the output must never carry.
     const REFUSED: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1045 (28000): Access denied for user 'arkham'"#;
     const UNREACHABLE: &str = "Error: failed to open database: Dolt server unreachable at nosuchhost.invalid:3306: dial tcp: lookup nosuchhost.invalid: no such host";
+    /// A server that is there and too slow to take the connection.
+    const DIAL_TIMEOUT: &str =
+        "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n";
 
     /// bd's refusal of `bd sql` on its embedded Dolt, as `CANNOT_RUN` was
     /// measured from.
@@ -1620,6 +1643,7 @@ mod tests {
                 command: r#"-c 'echo '\''  Error: the ledger is sealed  '\'' >&2; exit 3'"#
                     .to_string(),
                 why: Some("Error: the ledger is sealed".to_string()),
+                unanswered: false,
             }))
         );
     }
@@ -1641,6 +1665,7 @@ mod tests {
             Some(Ran {
                 command: "-c 'exit 3'".to_string(),
                 why: Some("<nothing, and exited 3>".to_string()),
+                unanswered: false,
             })
         );
         assert_eq!(
@@ -1649,12 +1674,13 @@ mod tests {
         );
     }
 
-    /// Every failure a phrase places is acted on by its kind, and keeps the
-    /// command it failed on but nothing of what was said: a refused
-    /// credential is the one whose words name the database and the user.
+    /// Every failure a phrase places but the tracker not answering is acted
+    /// on by its kind, and keeps the command it failed on but nothing of
+    /// what was said: a refused credential is the one whose words name the
+    /// database and the user.
     #[test]
     fn a_failure_bdi_places_keeps_its_command_and_none_of_what_it_said() {
-        for said in [REFUSED, UNREACHABLE, EMBEDDED, NO_SUCH_FLAG, PRUNED] {
+        for said in [REFUSED, EMBEDDED, NO_SUCH_FLAG, PRUNED] {
             let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
 
             assert_eq!(
@@ -1662,10 +1688,51 @@ mod tests {
                 Some(Box::new(Ran {
                     command: "list".to_string(),
                     why: None,
+                    unanswered: false,
                 })),
                 "on {said:?}"
             );
         }
+    }
+
+    /// A tracker can fail to answer four ways, and only bd's words say
+    /// which. A failure placed as not answering keeps them beside its
+    /// command, as an unplaced one does.
+    #[test]
+    fn a_tracker_that_did_not_answer_keeps_what_bd_said() {
+        for said in [UNREACHABLE, DIAL_TIMEOUT] {
+            let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+            assert_eq!(failure.kind, FailureKind::Unavailable, "on {said:?}");
+            assert_eq!(
+                failure.ran.and_then(|ran| ran.why).as_deref(),
+                Some(said.trim_end()),
+                "on {said:?}"
+            );
+        }
+    }
+
+    /// What a tracker that did not answer said is kept under the rules an
+    /// unplaced failure's words are: the handed password is taken out where
+    /// it stands, and words that may hold another are withheld.
+    #[test]
+    fn no_password_survives_into_what_a_tracker_that_did_not_answer_said() {
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), "hunter2".to_string())]);
+        let why = |said: &str| {
+            RunFailure::exited("bd", &["list"], &env, Some(1), said)
+                .ran
+                .and_then(|ran| ran.why)
+        };
+
+        assert_eq!(
+            why("Error: dial tcp 192.0.2.7:3306: i/o timeout as hunter2\n").as_deref(),
+            Some("Error: dial tcp 192.0.2.7:3306: i/o timeout as <redacted>")
+        );
+        assert_eq!(
+            why("Error: dial tcp arkham:s3s4me@tcp(db.example.invalid:3306): i/o timeout\n")
+                .as_deref(),
+            Some(WITHHELD)
+        );
     }
 
     /// A program the operating system would not start keeps the command it
@@ -1696,6 +1763,7 @@ mod tests {
             Some(Box::new(Ran {
                 command: "--readonly list --as '<redacted>'".to_string(),
                 why: Some("Permission denied (os error 13)".to_string()),
+                unanswered: false,
             }))
         );
     }

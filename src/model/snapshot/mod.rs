@@ -167,8 +167,9 @@ pub enum Filter {
 /// draws.
 ///
 /// `Unavailable` carries bd's own words only where `bdi` cannot name the
-/// failure, because then they are all the reader has. They go to whoever runs
-/// `bdi`, whose database and user they are, with the password taken out.
+/// failure, because then they are all the reader has, and where the tracker
+/// did not answer, because only they say how. They go to whoever runs `bdi`,
+/// whose database and user they are, with the password taken out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "kebab-case")]
 pub enum TrackerFailure {
@@ -210,13 +211,18 @@ pub enum TrackerFailure {
         command: Option<String>,
     },
     /// The tracker did not answer, or bd failed for a reason `bdi` cannot
-    /// place. Only the second carries what bd `said`, with the password
-    /// taken out, which is all a reader has to go on.
+    /// place. A tracker that did not answer is `unanswered` where bd said
+    /// so, and is the only kind besides the second that carries what bd
+    /// `said`, because only those words say how it did not answer. The second
+    /// carries them because they are all a reader has to go on. Each has the
+    /// password taken out.
     Unavailable {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unanswered: bool,
     },
     /// Nothing is installed under bd's name for the tracker to be read with.
     NotInstalled {
@@ -261,9 +267,8 @@ impl TrackerFailure {
         self.as_failed() == other.as_failed()
     }
 
-    /// `self` without its command or what was said of it, keeping whether bd
-    /// said anything, which tells a failure `bdi` cannot place from a tracker
-    /// that did not answer.
+    /// `self` without its command or what was said of it, keeping whether
+    /// it is a failure `bdi` cannot place or a tracker that did not answer.
     fn as_failed(&self) -> Self {
         let mut failed = self.clone();
         match &mut failed {
@@ -271,9 +276,14 @@ impl TrackerFailure {
             Self::Auth { command }
             | Self::NotInstalled { command }
             | Self::UnknownFlag { command } => *command = None,
-            Self::Unavailable { command, said } => {
+            Self::Unavailable {
+                command,
+                said,
+                unanswered,
+            } => {
                 *command = None;
-                *said = said.as_ref().map(|_| String::new());
+                *said = (said.is_some() && !*unanswered).then(String::new);
+                *unanswered = false;
             }
             Self::Unstartable { command, error }
             | Self::InstalledUnstartable { command, error } => {

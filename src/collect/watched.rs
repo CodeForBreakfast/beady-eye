@@ -704,7 +704,9 @@ fn reached_as(failure: &TrackerFailure) -> OpenFailure {
         TrackerFailure::NoEnvironment => return OpenFailure::NoEnvironment,
         TrackerFailure::NoCredential => return OpenFailure::NoCredential,
         TrackerFailure::Auth { command } => (FailureKind::Auth, command, &None),
-        TrackerFailure::Unavailable { command, said } => (FailureKind::Unavailable, command, said),
+        TrackerFailure::Unavailable { command, said, .. } => {
+            (FailureKind::Unavailable, command, said)
+        }
         TrackerFailure::NotInstalled { command } => (FailureKind::NotInstalled, command, &None),
         TrackerFailure::Unstartable { command, error } => {
             (FailureKind::Unstartable, command, error)
@@ -719,10 +721,18 @@ fn reached_as(failure: &TrackerFailure) -> OpenFailure {
         TrackerFailure::Parse(unreadable) => Some(Box::new(unreadable.clone())),
         _ => None,
     };
+    let unanswered = matches!(
+        failure,
+        TrackerFailure::Unavailable {
+            unanswered: true,
+            ..
+        }
+    );
     let ran = command.as_ref().map(|command| {
         Box::new(Ran {
             command: command.clone(),
             why: why.clone(),
+            unanswered,
         })
     });
     OpenFailure::Refused(RunFailure {
@@ -1490,10 +1500,12 @@ path = "/srv/work/ferry"
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
             TrackerFailure::Unavailable {
                 command: Some(A_COMMAND.to_string()),
                 said: None,
+                unanswered: false,
             },
             an_unplaced(),
             TrackerFailure::NotInstalled { command: None },
