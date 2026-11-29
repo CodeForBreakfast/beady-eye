@@ -881,6 +881,42 @@ fn a_bdi_gates_told_to_poll_has_the_watcher_read_again_at_each_look() {
     assert_eq!(tracker.calls(), [RESOLVING_4MM]);
 }
 
+/// The gate on example/ark#42 goes from arkham after the watcher has read
+/// it, and arkham's config says not to poll it, so the watcher still holds
+/// the gate when `bdi gates` asks GitHub. The watcher's next read of arkham
+/// is the one `bdi gates` has it make before settling.
+#[test]
+fn a_gate_gone_since_the_watcher_read_it_is_not_closed_on_its_old_pull_request() {
+    let home = a_home_looking_every("watched-gone-gate", &["arkham"], 3600);
+    let config = home.join("config.toml");
+    let stated =
+        std::fs::read_to_string(&config).expect("the config was ours to write") + "poll = false\n";
+    std::fs::write(&config, stated).expect("the config is ours to write");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_42);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let listings = || {
+        watchers_bd
+            .calls_for("arkham")
+            .iter()
+            .filter(|call| call.as_str() == "list --all --include-gates --limit 0 --json")
+            .count()
+    };
+    until(|| listings() == 1, "the watcher reading arkham");
+    watchers_bd.holds_for("arkham", "[]");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", RESOLVING_4MM, "✓ Gate resolved: ark-4mm\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(42), &answer(42, MERGED));
+
+    let settling = Settling::started(&home, &tracker, &github);
+    until(|| listings() == 2, "the watcher reading arkham again");
+    std::thread::sleep(Duration::from_secs(1));
+
+    assert!(!settling.said().contains("closed gate"), "{}", settling.said());
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
 /// The watcher holds no gates in arkham and bd holds the captured ones, so a
 /// gate settled is one `bdi gates` read from bd once the watcher had gone.
 /// arkham polls, so no vouch from the watcher stands its poll down, and the

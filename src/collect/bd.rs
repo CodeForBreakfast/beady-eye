@@ -789,17 +789,19 @@ pub struct Settling<'r> {
 }
 
 impl Settling<'_> {
-    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from
-    /// what the watcher holds of it where it answers for the project.
+    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, as it
+    /// stands now: from a read of it the watcher begins now where it answers
+    /// for the project, since a gate can have moved to another pull request
+    /// since the watcher last read it.
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
         let wanted = |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted);
-        match self
-            .watcher
-            .and_then(|watcher| watcher.holds(&self.project))
-        {
+        match self.watcher.and_then(|watcher| {
+            watcher.reads_again(&self.project);
+            watcher.holds(&self.project)
+        }) {
             Some(Ok(held)) => pr_gates_of(
                 &open_gates_among(&held),
                 |gate| Ok(held_back_among(&held, gate)),
