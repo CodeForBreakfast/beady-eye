@@ -235,10 +235,13 @@ const aSession = (seed: number) => {
       backLost.delete(bead)
       connections.set(bead, sent(connection, message.id, why))
     }
+    if (!reaches) tellBack()
   }
 
   /** What must hold of each bead whatever has happened. */
   const check = () => {
+    const owed = backNow(connections)
+    if (owed.length > 0) fail(`the session was not told ${owed.join(' and ')} is back`)
     for (const bead of beads) {
       const connection = connections.get(bead) as Connection
       if (connection.is !== 'down') continue

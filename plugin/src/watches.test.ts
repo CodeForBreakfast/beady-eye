@@ -1737,6 +1737,32 @@ test('beads let down at one socket in different ways are each told of under why,
   })
 })
 
+test('beads a restarting watcher let down at one socket in different ways are each told of under why', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  watcher.hangUp()
+  watcher.stop()
+  await use('watch', { id: 'smt-4kd3p.20', project: 'harbour' })
+
+  expect(await use.nextMessage()).toEqual({
+    content: [
+      `The watcher at ${place.at} is down: it closed the connection.`,
+      'These beads are not watched until it is back:',
+      `- ${watched}`,
+      `The watcher at ${place.at} is down: nothing there took the connection.`,
+      'These beads are not watched until it is back:',
+      '- smt-4kd3p.20 in harbour',
+      ...keptTrying,
+    ].join('\n'),
+    meta: { watcher: 'down' },
+  })
+})
+
 test('beads let down at one socket in two ways the user must hear of are each told of under why', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
@@ -2449,6 +2475,42 @@ test('an outage none of whose reasons the session could be sent is not told as o
     is: 'bead',
     status: 'in_progress',
   })
+})
+
+test('a bead whose every message was lost stops holding back the news that the watcher is back', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(
+    place.directory,
+    place.at,
+    ['summit-works', 'harbour'],
+    timing,
+  )
+  await Effect.runPromise(watches.learn(session))
+  const answer = Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  watcher.stop()
+  await run((await nextNews(watches))?.told)
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('harbour')))
+  const inHarbourDown = await nextNews(watches)
+  expect(inHarbourDown?.content).toContain('- smt-4kd3p.20 in harbour')
+  const back = await aWatcherAt(place.at as string)
+  for (;;) {
+    const { connection, asked } = await back.next()
+    if (!asked.includes('summit-works')) continue
+    connection.write(said(theBead(), freshness('summit-works')))
+    break
+  }
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await run(inHarbourDown?.unsent)
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
 })
 
 test('a tracker outage the session could not be told of is not told as over', async () => {

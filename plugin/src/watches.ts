@@ -385,17 +385,12 @@ interface BeadDown {
   readonly why: Down
 }
 
-/** `downs` gathered by why each is down. A socket's beads that connecting
- * again can mend share one reason, and each reason it cannot mend has its own
- * beads, so the session can tell which to tell the user of. */
+/** `downs` gathered by why each is down, so the session can tell which to
+ * tell the user of. */
 const byWhy = (downs: readonly BeadDown[]) => {
-  const sameWay = (one: Down, other: Down) =>
-    mendsItself(one) && mendsItself(other)
-      ? socketOf(one) === socketOf(other)
-      : Equal.equals(one, other)
   const groups: { readonly why: Down; readonly beads: Bead[] }[] = []
   for (const { bead, why } of downs) {
-    const group = groups.find((each) => sameWay(each.why, why))
+    const group = groups.find((each) => Equal.equals(each.why, why))
     if (group === undefined) groups.push({ why, beads: [bead] })
     else group.beads.push(bead)
   }
@@ -668,7 +663,7 @@ export const makeWatches: Effect.Effect<
         }),
         unsent: Effect.sync(() => {
           for (const { known } of downs) known.connection = lost(known.connection, id)
-        }),
+        }).pipe(Effect.andThen(tellBackOnceAllAre)),
       })
     })
 

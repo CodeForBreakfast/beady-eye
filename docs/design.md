@@ -3033,13 +3033,13 @@ a minute, so a config that cannot be read for a moment during an edit sends
 nothing. The new reason waits its own minute even when a message about another
 bead goes out first. The first message is timed from the start of the outage,
 however often its reason changes. One message tells of every bead with
-something new to tell, each listed under why it is down. A socket's beads that
-connecting again can mend share a sentence, and each reason it cannot mend has
-its own, so where only some beads need the user the message says which. A message the session could not be sent leaves
+something new to tell, each listed under why it is down, so where only some
+beads need the user the message says which. A message the session could not be sent leaves
 it believing the last one it was sent. Its reason goes with the next message
 while it holds, but never sends one of its own, so a session that cannot be
 sent messages is not sent more. A reason that clears and comes back waits its
-minute like a new one.
+minute like a new one. A bead none of whose messages reached the session does
+not hold back the message saying the watcher is back.
 
 **A tracker the watcher cannot reach is told the same way.** A watched bead's
 project whose freshness line has said `unreachable` for a minute sends one
