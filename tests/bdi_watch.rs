@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 #[cfg(target_os = "linux")]
-use terminal::descriptors::{limit_open_files, lowest_free_descriptor, open_files};
+use terminal::descriptors::{
+    descriptors_held, limit_open_files, lowest_free_descriptor, open_files,
+};
 use terminal::driver::{Driven, GIVING_UP as THE_SCREEN_GIVING_UP};
 use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
 use terminal::{
@@ -1568,6 +1570,28 @@ impl BdServe {
     fn hangs_up(&mut self) {
         self.streaming = None;
     }
+
+    /// Hang up with a reset rather than an orderly close, as a `bd serve`
+    /// that dies does.
+    #[cfg(target_os = "linux")]
+    fn resets(&mut self) {
+        use std::os::fd::AsRawFd;
+        let streaming = self.streaming.take().expect("a stream is open");
+        let at_once = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        let set = unsafe {
+            libc::setsockopt(
+                streaming.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                std::ptr::from_ref(&at_once).cast(),
+                std::mem::size_of_val(&at_once) as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
 }
 
 /// A watcher following arkham's stream from the journal's head at 7, and a
@@ -1586,13 +1610,15 @@ fn a_watcher_following_a_stream(named: &str) -> (BdServe, ShimmedTracker, Watche
 fn until_told_closed(consumer: &mut Consumer, id: &str) {
     loop {
         let answer = consumer.hears_an_answer();
-        let closed = answer.iter().any(|line| {
-            line["line"] == "bead" && line["row"]["id"] == id && line["row"]["status"] == "closed"
-        });
-        if closed {
+        if answer.iter().any(|line| sends_closed(line, id)) {
             return;
         }
     }
+}
+
+/// Whether `line` sends `id` closed.
+fn sends_closed(line: &Value, id: &str) -> bool {
+    line["line"] == "bead" && line["row"]["id"] == id && line["row"]["status"] == "closed"
 }
 
 /// The record stands for a write by any bd client, on this machine or
@@ -1680,4 +1706,305 @@ fn a_stream_the_journal_was_pruned_under_is_read_in_full_and_followed_from_its_h
     until_told_closed(&mut consumer, "dun-0tp.9");
     serve.opens_the_stream_after(31);
     stopped(watcher);
+}
+
+/// How many times each kind of client comes and goes: enough that a
+/// descriptor kept for any one kind stands well clear of the few a read holds
+/// for a moment.
+#[cfg(target_os = "linux")]
+const COMINGS_AND_GOINGS: usize = 20;
+
+/// Consumers, producers and a tracker's stream coming and going, each again
+/// and again, cleanly and abruptly. The consumer watching from the
+/// start stays connected, so the count it is held to includes its own
+/// connection and nothing else that came and went, beside the tracker's
+/// stream. A change sent on that stream after the last count reaches that
+/// consumer, which shows both were still connected.
+///
+/// Linux only, because the descriptors a run holds are read off `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_holds_no_more_descriptors_once_consumers_reads_and_streams_have_come_and_gone() {
+    let mut serve = BdServe::listening();
+    let (home, tracker, watcher) = a_watcher_over("watch-descriptors", &serve.named(), |_| {});
+    serve.answers_the_head(7);
+    serve.opens_the_stream_after(7);
+    let at = watching_at(&home);
+    let mut staying = Consumer::connected_to(&at);
+    staying.sends("watch arkham").hears_an_answer();
+    until(
+        || reads_in_full(&tracker) == 2,
+        "the read the journal's head asked for",
+    );
+    let at_rest = descriptors_held_reading_nothing(watcher.pid(), &tracker);
+    staying
+        .watching
+        .get_ref()
+        .set_read_timeout(None)
+        .expect("a consumer may wait on the watcher for as long as it likes");
+    let (passing_on, staying_heard) = mpsc::channel();
+    let staying = std::thread::spawn(move || {
+        while let Some(line) = staying.hears() {
+            let _ = passing_on.send(line);
+        }
+    });
+
+    for round in 0..COMINGS_AND_GOINGS {
+        Consumer::connected_to(&at)
+            .sends("watch arkham")
+            .hears_an_answer();
+        let mut hanging_up_mid_answer = Consumer::connected_to(&at);
+        hanging_up_mid_answer.sends("watch arkham").hears();
+        drop(hanging_up_mid_answer);
+        Consumer::connected_to(&at)
+            .sends(&format!("watch arkham dun-0tp.9 session-{round}"))
+            .hears_an_answer();
+        let mut half_closed = Consumer::connected_to(&at);
+        half_closed.sends("watch arkham");
+        half_closed
+            .speaking
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the connection is ours to half-close");
+        half_closed.hears_an_answer();
+        a_consumer_killed_mid_answer(&at);
+        drop(UnixStream::connect(&at).expect("the watcher takes connections"));
+        let before = reads_in_full(&tracker);
+        Producer::connected_to(&at).says("arkham");
+        until(
+            || reads_in_full(&tracker) > before,
+            "the read the report asked for",
+        );
+    }
+    let crowded = the_described_subtree_and_a_crowd();
+    the_tracker_now_holds(&home, &tracker, &crowded);
+    let mut told_of_the_crowd = Consumer::connected_to(&at);
+    told_of_the_crowd.sends("watch arkham");
+    while !beads_in(&told_of_the_crowd.hears_an_answer()).contains(&"dun-crowd-0") {}
+    drop(told_of_the_crowd);
+    a_consumer_killed_while_the_watcher_writes_to_it(&at, watcher.pid(), crowded.len());
+
+    let before = reads_in_full(&tracker);
+    serve.sends("id: 8\ndata: {\"seq\":8}\n\n");
+    until(
+        || reads_in_full(&tracker) > before,
+        "the read the event asked for",
+    );
+    serve.hangs_up();
+    serve.opens_the_stream_after(8);
+    serve.sends("id: 9\ndata: {\"se");
+    serve.hangs_up();
+    serve.opens_the_stream_after(8);
+    let before = reads_in_full(&tracker);
+    serve.sends("id: 9\ndata: {\"seq\":9}\n\n");
+    until(
+        || reads_in_full(&tracker) > before,
+        "the read the event asked for",
+    );
+    serve.resets();
+    serve.opens_the_stream_after(9);
+
+    let mut held = descriptors_held(watcher.pid());
+    let giving_up = Instant::now() + GIVING_UP;
+    while held > at_rest && Instant::now() < giving_up {
+        std::thread::sleep(Duration::from_millis(20));
+        held = descriptors_held(watcher.pid());
+    }
+    let still_open = descriptors_open(watcher.pid());
+    tracker.holds(&the_described_subtree_with(|rows| {
+        closing(rows, "dun-0tp.9")
+    }));
+    serve.sends("id: 10\ndata: {\"seq\":10}\n\n");
+    until_passed_on_closed(&staying_heard, "dun-0tp.9");
+    let out = stopped(watcher);
+    staying
+        .join()
+        .expect("the staying consumer hears the watcher out");
+    assert!(
+        held <= at_rest,
+        "the watcher held {at_rest} descriptors at rest and {held} once everything had gone: {still_open:#?}"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+/// Every line `heard` passes on from a consumer until one sends `id` closed.
+#[cfg(target_os = "linux")]
+fn until_passed_on_closed(heard: &Receiver<Value>, id: &str) {
+    loop {
+        let line = heard
+            .recv_timeout(GIVING_UP)
+            .expect("the consumer is still told of changes");
+        if sends_closed(&line, id) {
+            return;
+        }
+    }
+}
+
+/// How many descriptors `pid` holds while it runs no `bd`. A read holds its
+/// pipes until the `bd` it ran is reaped, so the count is taken between two
+/// moments when `pid` has no child, with no call to `tracker` made in between.
+#[cfg(target_os = "linux")]
+fn descriptors_held_reading_nothing(pid: u32, tracker: &ShimmedTracker) -> usize {
+    let giving_up = Instant::now() + GIVING_UP;
+    loop {
+        let calls = tracker.calls().len();
+        if !has_a_child(pid) {
+            let held = descriptors_held(pid);
+            if !has_a_child(pid) && tracker.calls().len() == calls {
+                return held;
+            }
+        }
+        assert!(
+            Instant::now() < giving_up,
+            "the watcher never stopped reading"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether any process running now is `pid`'s child.
+#[cfg(target_os = "linux")]
+fn has_a_child(pid: u32) -> bool {
+    let parent = format!("PPid:\t{pid}");
+    std::fs::read_dir("/proc")
+        .expect("the processes are ours to list")
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("status")).ok())
+        .any(|status| status.lines().any(|line| line == parent))
+}
+
+/// What each descriptor `pid` holds is open on.
+#[cfg(target_os = "linux")]
+fn descriptors_open(pid: u32) -> Vec<PathBuf> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("the run is ours to read")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .collect()
+}
+
+/// A consumer in a process of its own, killed with the rest of an answer
+/// still unread, so its end of the connection is closed by the kernel rather
+/// than by anything it does.
+#[cfg(target_os = "linux")]
+fn a_consumer_killed_mid_answer(at: &Path) {
+    let mut killed = Consumer::connected_to(at);
+    killed.sends("watch arkham").hears();
+    let Consumer { speaking, watching } = killed;
+    drop(watching);
+    let mut holding = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(speaking)))
+        .spawn()
+        .expect("sleep runs");
+    holding.kill().expect("the consumer is ours to kill");
+    holding.wait().expect("the consumer is reaped");
+}
+
+/// How many open beads a crowd adds to the described subtree: enough that an
+/// answer holding them is several times what a connection's buffer holds.
+#[cfg(target_os = "linux")]
+const A_CROWD: usize = 500;
+
+/// The described subtree with a crowd of open beads beside it.
+#[cfg(target_os = "linux")]
+fn the_described_subtree_and_a_crowd() -> String {
+    the_described_subtree_with(|rows| {
+        let open = rows
+            .iter()
+            .find(|row| row["status"] == "open")
+            .expect("the capture holds an open bead")
+            .clone();
+        rows.extend((0..A_CROWD).map(|n| {
+            let mut row = open.clone();
+            row["id"] = json!(format!("dun-crowd-{n}"));
+            row
+        }));
+    })
+}
+
+/// A consumer in a process of its own that reads nothing, killed while the
+/// watcher is blocked writing an answer far larger than the connection's
+/// buffer, so the watcher's write is the thing the kill interrupts.
+#[cfg(target_os = "linux")]
+fn a_consumer_killed_while_the_watcher_writes_to_it(
+    at: &Path,
+    watcher: u32,
+    answer_at_least: usize,
+) {
+    let mut killed = UnixStream::connect(at).expect("the watcher takes connections");
+    writeln!(killed, "watch arkham").expect("the watch is ours to send");
+    let unread = unread_once_the_watcher_is_blocked_writing(&killed, watcher);
+    assert!(
+        unread < answer_at_least / 2,
+        "the watcher finished writing an answer of at least {answer_at_least} bytes, with {unread} unread"
+    );
+    let mut holding = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(killed)))
+        .spawn()
+        .expect("sleep runs");
+    holding.kill().expect("the consumer is ours to kill");
+    holding.wait().expect("the consumer is reaped");
+}
+
+/// How many bytes wait unread on `connection` once `watcher` is blocked
+/// writing to it: some have come, two counts a moment apart agree, and a
+/// thread of `watcher` is in a write to a socket at both.
+#[cfg(target_os = "linux")]
+fn unread_once_the_watcher_is_blocked_writing(connection: &UnixStream, watcher: u32) -> usize {
+    use std::os::fd::AsRawFd;
+    let unread = || {
+        let mut waiting: libc::c_int = 0;
+        let asked = unsafe { libc::ioctl(connection.as_raw_fd(), libc::FIONREAD, &mut waiting) };
+        assert_eq!(asked, 0, "{}", std::io::Error::last_os_error());
+        usize::try_from(waiting).expect("a count of bytes is not negative")
+    };
+    let giving_up = Instant::now() + GIVING_UP;
+    let mut was = (unread(), writing_to_a_socket(watcher));
+    loop {
+        assert!(
+            Instant::now() < giving_up,
+            "the watcher never blocked writing to the consumer"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let now = (unread(), writing_to_a_socket(watcher));
+        if now.0 > 0 && now.1 && now == was {
+            return now.0;
+        }
+        was = now;
+    }
+}
+
+/// Whether a thread of `pid` is in a write to a socket, as its `syscall`
+/// file under `/proc` gives the call it is in and the descriptor it is on.
+#[cfg(target_os = "linux")]
+fn writing_to_a_socket(pid: u32) -> bool {
+    const WRITES: [libc::c_long; 4] = [
+        libc::SYS_write,
+        libc::SYS_writev,
+        libc::SYS_sendto,
+        libc::SYS_sendmsg,
+    ];
+    let on_a_socket = |descriptor: &str| {
+        u64::from_str_radix(descriptor.trim_start_matches("0x"), 16).is_ok_and(|descriptor| {
+            std::fs::read_link(format!("/proc/{pid}/fd/{descriptor}"))
+                .is_ok_and(|open_on| open_on.to_string_lossy().starts_with("socket:"))
+        })
+    };
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the run is ours to read")
+        .filter_map(
+            |task| match std::fs::read_to_string(task.ok()?.path().join("syscall")) {
+                Ok(syscall) => Some(syscall),
+                Err(why) if why.kind() == ErrorKind::PermissionDenied => panic!(
+                    "reading the call a thread of {pid} is in needs leave to trace it ({why})"
+                ),
+                Err(_) => None,
+            },
+        )
+        .any(|syscall| {
+            let mut call = syscall.split_whitespace();
+            call.next()
+                .and_then(|number| number.parse().ok())
+                .is_some_and(|number| WRITES.contains(&number))
+                && call.next().is_some_and(on_a_socket)
+        })
 }

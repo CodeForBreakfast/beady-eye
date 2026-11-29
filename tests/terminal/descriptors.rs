@@ -40,6 +40,13 @@ pub fn limit_open_files(pid: u32, soft: libc::rlim_t) {
     assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
+/// How many descriptors `pid` holds open.
+pub fn descriptors_held(pid: u32) -> usize {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("the run is ours to read")
+        .count()
+}
+
 /// The descriptor `pid` would be given next. A soft limit at it refuses the
 /// next one, since a descriptor has to be below the limit.
 pub fn lowest_free_descriptor(pid: u32) -> libc::rlim_t {
