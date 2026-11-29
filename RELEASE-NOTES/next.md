@@ -14,13 +14,13 @@ Minor release, **0.47.0 → 0.48.0**.
 
 **A slow tracker no longer holds back every other project in `bdi watch`.** When the watcher reads every project, as it does on starting, it answers each project as soon as that project's tracker has been read. A bead waiting on a bead in a project not yet read reads as not ready until that project's tracker answers.
 
-**`bdi gates` reads its gates from `bdi watch` on a machine that runs both.** For each project the watcher answers for, `bdi gates` takes the gates, the beads they hold back and the beads a bead gate waits on from what the watcher holds, so it no longer runs `bd` to read that tracker. It still runs `bd` to close a gate or comment on a bead, and to read a bead's comments before telling it something new. It tells the watcher of each write it makes, and with `--poll` it has the watcher read each project again at every look. Once the watcher stops, `bdi gates` reads every tracker with `bd` again.
+**`bdi gates` reads its gates from `bdi watch` on a machine that runs both.** For each project the watcher answers for, `bdi gates` takes the gates, the beads they hold back and the beads a bead gate waits on from what the watcher holds, so it no longer runs `bd` to read that tracker. It still runs `bd` to close a gate or comment on a bead, to list a project's pull-request gates before settling one, and to read a bead's comments before telling it something new. A project that polls, or that `--poll` polls, is read with `bd` at every look. Once the watcher stops, `bdi gates` reads every tracker with `bd` again.
 
 **`bdi watch` keeps taking connections on a host that starts it with a low open-files limit.** It raises its own limit as far as the system allows, and says so on its error output if the system refuses.
 
 ## Upgrading
 
-**Restart `bdi watch` after upgrading.** A watcher started before the upgrade cannot say which beads nobody watches, so until it restarts bdi flags none of them. It also does not answer the writes `bdi gates` tells it of in order, so until it restarts `bdi gates` can settle a gate up to a minute late.
+**Restart `bdi watch` after upgrading if you use the new flag.** A watcher started before the upgrade cannot say which beads nobody watches, so until it restarts bdi flags none of them.
 
 ## Maintenance
 

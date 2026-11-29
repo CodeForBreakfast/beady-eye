@@ -119,9 +119,6 @@ impl Tells {
                         .remove(project)
                         .map(|_| Heard::Changed(project.clone()));
                 }
-                if told.answers_this_runs_ask && vouched_at.get(project) == Some(&told.change) {
-                    return None;
-                }
                 let before = vouched_at.insert(project.clone(), told.change);
                 Some(if before == Some(told.change) {
                     Heard::Covered(project.clone())
@@ -149,8 +146,6 @@ impl Tells {
 /// hangs up.
 pub struct AsAProducer {
     watcher: Arc<Shared>,
-    /// How the config reaches each project's tracker.
-    reaches: Arc<BTreeMap<String, Reach>>,
 }
 
 impl AsAProducer {
@@ -168,14 +163,14 @@ impl AsAProducer {
         report: impl Report,
         again_every: Duration,
     ) -> Self {
-        let reaches: BTreeMap<String, Reach> = projects
+        let reaches = projects
             .iter()
             .map(|project| (project.name.clone(), project.reach()))
             .collect();
         let staying = Staying {
             report: Box::new(report),
             tells: Tells::WhatAProducerWould {
-                reaches: reaches.clone(),
+                reaches,
                 vouched_at: Mutex::default(),
             },
             again_every,
@@ -183,7 +178,6 @@ impl AsAProducer {
         let names = projects.iter().map(|project| project.name.as_str());
         Self {
             watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
-            reaches: Arc::new(reaches),
         }
     }
 
@@ -200,7 +194,7 @@ impl AsAProducer {
     ) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
         let told = self
             .watcher
-            .answer_within(&project.name, &project.reach(), waiting_at_most)
+            .answer_within(&project.name, waiting_at_most)
             .filter(|told| !told.lapsed && told.reach.as_ref() == Some(&project.reach()))?;
         Some(match &told.unreachable {
             Some(failure) => Err(reached_as(failure)),
@@ -210,52 +204,6 @@ impl AsAProducer {
                 .map(|listed| Arc::clone(&listed.bead))
                 .collect()),
         })
-    }
-
-    /// Tell the watcher this run has just written to `project`, so that
-    /// what [`Self::holds`] answers for it comes from a read made since.
-    pub fn written(&self, project: &Project) {
-        self.watcher
-            .said()
-            .written_through(&project.name, &project.reach());
-    }
-
-    /// Have the watcher read `project` again, so that what [`Self::holds`]
-    /// answers for it comes from that read. The watcher reads a project
-    /// again on being told of a write, and answers it only from a read begun
-    /// since, which is what is wanted here too.
-    pub fn reads_again(&self, project: &Project) {
-        self.watcher
-            .said()
-            .written_through(&project.name, &project.reach());
-    }
-
-    /// `report`, with each change a producer reports told to the watcher
-    /// first, as this run's own write is, since the producer may have
-    /// reported it to this run alone.
-    pub fn told_first(&self, report: impl Report) -> impl Report {
-        ToldFirst {
-            watcher: Arc::clone(&self.watcher),
-            reaches: Arc::clone(&self.reaches),
-            report,
-        }
-    }
-}
-
-struct ToldFirst<R> {
-    watcher: Arc<Shared>,
-    reaches: Arc<BTreeMap<String, Reach>>,
-    report: R,
-}
-
-impl<R: Report> Report for ToldFirst<R> {
-    fn report(&self, heard: Heard) -> bool {
-        if let Heard::Changed(project) | Heard::Written(project) = &heard {
-            if let Some(reach) = self.reaches.get(project) {
-                self.watcher.said().written_through(project, reach);
-            }
-        }
-        self.report.report(heard)
     }
 }
 
@@ -382,7 +330,7 @@ fn listening<'p>(
 
 impl<O: Trackers> Trackers for Through<O> {
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
-        let told = self.watcher.answer_for(&project.name, &project.reach());
+        let told = self.watcher.answer_for(&project.name);
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
         self.watcher
             .said()
@@ -441,15 +389,6 @@ struct Watcher {
     /// How many answers have changed what a project holds, over every
     /// connection, which numbers each project's beads.
     changes: u64,
-    /// How many of the writes this run has said of each project the
-    /// watcher has yet to answer. It answers on the connection its answers
-    /// come on, and withholds every answer after it until a read begun
-    /// since comes back, so only an answer that closes after the last of
-    /// them holds the beads as the writes left them.
-    unanswered: BTreeMap<String, usize>,
-    /// The projects whose next answer is the watcher's to the writes this
-    /// run said, which it read again because this run asked.
-    answering: BTreeSet<String>,
 }
 
 /// One project as the watcher last said it stood.
@@ -470,12 +409,6 @@ struct Told {
     /// Whether the watcher said the project has lapsed since it was last
     /// vouched for.
     lapsed: bool,
-    /// Whether the answer may hold the beads as they were before a write
-    /// this run said, which the watcher had not answered when it closed.
-    before_a_write: bool,
-    /// Whether the answer is the watcher's to the writes this run said, a
-    /// read it made because this run asked.
-    answers_this_runs_ask: bool,
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -524,12 +457,6 @@ enum Line {
         id: String,
         agent_sessions: BTreeSet<String>,
     },
-    /// The watcher's answer to a line a producer says, which this run says
-    /// only of a write.
-    #[serde(skip)]
-    Answered {
-        project: String,
-    },
     #[serde(other)]
     Other,
 }
@@ -550,32 +477,21 @@ impl Shared {
 
     /// What the watcher says of `project`, waiting until it has said it.
     /// Nothing where it will not say, which leaves the project to be read
-    /// some other way. An answer from a tracker other than the one `reach`
-    /// reaches is taken at once, since no read the watcher makes of that
-    /// tracker answers for the run.
-    fn answer_for(&self, project: &str, reach: &Reach) -> Option<Arc<Told>> {
-        self.answer_within(project, reach, Duration::MAX)
+    /// some other way.
+    fn answer_for(&self, project: &str) -> Option<Arc<Told>> {
+        self.answer_within(project, Duration::MAX)
     }
 
     /// As [`Self::answer_for`], waiting no longer than `waiting_at_most`
     /// where that is less than the watcher's patience. A wait that ends
     /// before the patience runs out leaves the watcher connected.
-    fn answer_within(
-        &self,
-        project: &str,
-        reach: &Reach,
-        waiting_at_most: Duration,
-    ) -> Option<Arc<Told>> {
+    fn answer_within(&self, project: &str, waiting_at_most: Duration) -> Option<Arc<Told>> {
         let mut said = self.said();
         said.ask(project);
         let wedged = waiting_at_most >= said.patience;
         let giving_up = Instant::now() + waiting_at_most.min(said.patience);
         loop {
-            if let Some(told) = said
-                .current
-                .get(project)
-                .filter(|told| !told.before_a_write || told.reach.as_ref() != Some(reach))
-            {
+            if let Some(told) = said.current.get(project) {
                 return Some(Arc::clone(told));
             }
             let watching = said.connecting || said.writing.is_some();
@@ -586,11 +502,9 @@ impl Shared {
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
-                // A watcher that answered the project before is slow to read
-                // it again, and its connection hangs up for itself where it
-                // falls silent. A wait shorter than the patience does not
-                // say the watcher is wedged.
-                if wedged && !said.current.contains_key(project) {
+                // A wait shorter than the patience does not say the watcher
+                // is wedged.
+                if wedged {
                     said.hang_up();
                 }
                 return None;
@@ -625,40 +539,6 @@ impl Watcher {
         }
     }
 
-    /// Say on the connection to the watcher that this run has just written
-    /// to `project`, or on the next one where there is none, and take no
-    /// answer for it closed before the watcher answers that.
-    fn written(&mut self, project: &str) {
-        *self.unanswered.entry(project.to_string()).or_default() += 1;
-        if let Some(told) = self.current.get_mut(project) {
-            Arc::make_mut(told).before_a_write = true;
-        }
-        self.say_written(project);
-    }
-
-    /// [`Self::written`], unless the watcher has answered for `project`
-    /// from a tracker other than the one `reach` reaches, whose read would
-    /// be no answer for the run.
-    fn written_through(&mut self, project: &str, reach: &Reach) {
-        let elsewhere = self
-            .current
-            .get(project)
-            .is_some_and(|told| told.reach.as_ref() != Some(reach));
-        if !elsewhere {
-            self.written(project);
-        }
-    }
-
-    fn say_written(&mut self, project: &str) {
-        let sent = self
-            .writing
-            .as_mut()
-            .map(|to| writeln!(to, "{}", Heard::Written(project.to_string()).line()).is_ok());
-        if sent == Some(false) {
-            self.hang_up();
-        }
-    }
-
     /// Send the watch line for `project`, where there is a connection to
     /// send it on.
     fn watch(&mut self, project: &str) {
@@ -682,14 +562,6 @@ impl Watcher {
         self.writing = Some(to);
         for project in self.asked.clone() {
             self.watch(&project);
-        }
-        // The watcher that went may not have heard them, and answers once
-        // for any number of the same write.
-        for unanswered in self.unanswered.values_mut() {
-            *unanswered = 1;
-        }
-        for project in self.unanswered.keys().cloned().collect::<Vec<_>>() {
-            self.say_written(&project);
         }
         true
     }
@@ -762,24 +634,12 @@ impl Watcher {
                 told.reach = reach;
                 told.watching = watching;
                 told.lapsed = lapsed;
-                told.before_a_write = self.unanswered.contains_key(&project);
-                told.answers_this_runs_ask =
-                    !told.before_a_write && self.answering.remove(&project);
                 told.unreachable = match tracker {
                     TrackerState::Unreachable(failure) => Some(failure),
                     _ => None,
                 };
                 self.current.insert(project.clone(), Arc::new(told));
                 return Some(Some(Moved::Answer(project)));
-            }
-            Line::Answered { project } => {
-                if let Some(unanswered) = self.unanswered.get_mut(&project) {
-                    *unanswered -= 1;
-                    if *unanswered == 0 {
-                        self.unanswered.remove(&project);
-                        self.answering.insert(project);
-                    }
-                }
             }
             Line::Refused { asked } => {
                 let project = asked.strip_prefix(WATCH_ALL)?.trim();
@@ -950,22 +810,7 @@ fn answered(from: &mut BufReader<UnixStream>, patience: Duration) -> bool {
 /// `giving_up`. Nothing where it finished none, closed the connection, or
 /// sent something that is not a line about a watch.
 fn next(from: &mut BufReader<UnixStream>, giving_up: Instant) -> Option<Line> {
-    line_of(&finished_before(from, giving_up)?)
-}
-
-/// What `line` from the watcher says, where it is a line about a watch or
-/// the watcher's answer to a write. The watcher answers a project it does
-/// not read as unknown, and refuses the watch of it too.
-fn line_of(line: &[u8]) -> Option<Line> {
-    let answered = line
-        .strip_prefix(b"ok ")
-        .or_else(|| line.strip_prefix(b"unknown "));
-    match answered {
-        Some(project) => Some(Line::Answered {
-            project: String::from_utf8(project.to_vec()).ok()?,
-        }),
-        None => serde_json::from_slice(line).ok(),
-    }
+    serde_json::from_slice(&finished_before(from, giving_up)?).ok()
 }
 
 /// The next line the watcher finishes sending on `from` before
@@ -2620,49 +2465,12 @@ path = "/srv/work/dunwich"
         (at, saying, send)
     }
 
-    /// The written line goes on the connection the answers come on, so
-    /// that every answer after the watcher's answer to it is one the
-    /// watcher gave once it knew of the write.
-    #[test]
-    fn heard_as_a_producer_a_write_is_said_on_the_watch_and_answered_there() {
-        let (at, saying, send) = a_watcher_hearing(
-            "producer-writes-on-the-watch",
-            vec![
-                bead("dunwich", "dun-1", true, &[]),
-                fresh("dunwich", json!("ok")),
-            ],
-        );
-        let cfg = projects();
-        let (heard, told) = as_a_producer(&at, &cfg);
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-        assert!(heard.holds(project(&cfg, "dunwich"), A_MOMENT).is_some());
-
-        heard.written(project(&cfg, "dunwich"));
-
-        let mut lines = std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok());
-        assert!(lines.any(|line| line == "written dunwich"));
-        send.send("ok dunwich".to_string())
-            .expect("the watcher sends");
-        send.send(bead("dunwich", "dun-2", true, &[]))
-            .expect("the watcher sends");
-        send.send(fresh("dunwich", json!("ok")))
-            .expect("the watcher sends");
-        let held = heard
-            .holds(project(&cfg, "dunwich"), A_MOMENT)
-            .expect("the watcher answers for dunwich")
-            .expect("and reaches it");
-        let mut ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
-        ids.sort_unstable();
-        assert_eq!(ids, ["dun-1", "dun-2"]);
-    }
-
     /// A watcher reading another tracker under the project's name has no
-    /// read to give the run, so a write, a poll or a producer's change is
-    /// not said to it, and the run reads the project for itself at once.
+    /// read to give the run, so the run reads the project for itself.
     #[test]
-    fn heard_as_a_producer_a_project_the_watcher_reaches_another_way_is_not_said_written() {
-        let (at, saying, _send) = a_watcher_hearing(
-            "producer-writes-elsewhere",
+    fn heard_as_a_producer_a_project_the_watcher_reaches_another_way_is_not_held() {
+        let (at, _saying, _send) = a_watcher_hearing(
+            "producer-elsewhere",
             vec![
                 bead("dunwich", "dun-1", true, &[]),
                 fresh_reaching(
@@ -2674,77 +2482,8 @@ path = "/srv/work/dunwich"
         );
         let cfg = projects();
         let (heard, _told) = as_a_producer(&at, &cfg);
-        let dunwich = project(&cfg, "dunwich");
-        assert!(heard.holds(dunwich, A_MOMENT).is_none());
-        let (passed, _passing) = mpsc::channel();
-        let reporting = heard.told_first(passed);
 
-        heard.written(dunwich);
-        heard.reads_again(dunwich);
-        reporting.report(changed("dunwich"));
-
-        let started = Instant::now();
-        assert!(heard.holds(dunwich, A_MOMENT).is_none());
-        assert!(started.elapsed() < A_MOMENT, "read for itself at once");
-        assert!(!heard.watcher.said().unanswered.contains_key("dunwich"));
-        let lines: Vec<String> =
-            std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok()).collect();
-        assert!(
-            !lines.iter().any(|line| line.starts_with("written")),
-            "{lines:?}"
-        );
-    }
-
-    /// A write said before the watcher first answered may be answered from
-    /// another tracker, which no read the write asks for can make an answer
-    /// for the run, so the run reads the project for itself at once.
-    #[test]
-    fn heard_as_a_producer_a_first_answer_from_another_tracker_is_not_waited_past() {
-        let (at, _saying, send) = a_watcher_hearing("producer-first-elsewhere", Vec::new());
-        let cfg = projects();
-        let (heard, _told) = as_a_producer(&at, &cfg);
-        let dunwich = project(&cfg, "dunwich");
-        heard.written(dunwich);
-
-        send.send(fresh_reaching(
-            "dunwich",
-            json!("ok"),
-            json!({ "path": "/srv/old/dunwich", "environment_command": null }),
-        ))
-        .expect("the watcher sends");
-        let started = Instant::now();
-
-        assert!(heard.holds(dunwich, A_MOMENT).is_none());
-        assert!(started.elapsed() < A_MOMENT, "read for itself at once");
-    }
-
-    /// The watcher reads a project again because the run asked it to, so
-    /// its vouch for that read says nothing covers the project, and stands
-    /// no poll down. A vouch after it does.
-    #[test]
-    fn heard_as_a_producer_a_vouch_answering_the_runs_own_ask_is_not_told() {
-        let (at, _saying, send) =
-            a_watcher_hearing("producer-own-vouch", vec![fresh("dunwich", json!("ok"))]);
-        let cfg = projects();
-        let (heard, told) = as_a_producer(&at, &cfg);
-        let dunwich = project(&cfg, "dunwich");
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-
-        heard.reads_again(dunwich);
-        for line in [
-            "ok dunwich".to_string(),
-            fresh("dunwich", json!("ok")),
-            fresh("dunwich", json!("ok")),
-        ] {
-            send.send(line).expect("the watcher sends");
-        }
-
-        assert!(heard.holds(dunwich, A_MOMENT).is_some());
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
-        assert_eq!(
-            told.recv_timeout(A_MOMENT / 4),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        assert!(heard.holds(project(&cfg, "dunwich"), A_MOMENT).is_none());
     }
 
     /// A tracker the watcher stops reaching is the run's to read for itself
@@ -2766,27 +2505,6 @@ path = "/srv/work/dunwich"
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
     }
 
-    /// A watcher still talking past a write it has not answered is slow to
-    /// read the project, not gone, so the run reads that project for itself
-    /// and keeps the watcher for the rest.
-    #[test]
-    fn a_write_the_watcher_is_slow_to_answer_leaves_it_connected() {
-        let (at, _saying, send) =
-            a_watcher_hearing("slow-to-answer", vec![fresh("dunwich", json!("ok"))]);
-        let reach = project(&projects(), "dunwich").reach();
-        let watcher = listening(Some(&at), ["dunwich"], A_MOMENT / 5, None);
-        assert!(watcher.answer_for("dunwich", &reach).is_some());
-        watcher.said().written("dunwich");
-        thread::spawn(move || {
-            while send.send(r#"{"line":"alive"}"#.to_string()).is_ok() {
-                thread::sleep(A_MOMENT / 20);
-            }
-        });
-
-        assert!(watcher.answer_for("dunwich", &reach).is_none());
-        assert!(watcher.said().writing.is_some());
-    }
-
     /// A run that waits on a call to its tracker for less than the watcher's
     /// patience waits on the watcher no longer, and reads the tracker itself
     /// instead. The watcher has said nothing yet, and its patience has not
@@ -2794,118 +2512,13 @@ path = "/srv/work/dunwich"
     #[test]
     fn a_wait_shorter_than_the_watchers_patience_ends_at_it_and_leaves_the_watcher_connected() {
         let (at, _saying, _send) = a_watcher_hearing("short-wait", vec![]);
-        let reach = project(&projects(), "dunwich").reach();
         let watcher = listening(Some(&at), ["dunwich"], 4 * A_MOMENT, None);
         let asked = Instant::now();
 
-        assert!(watcher
-            .answer_within("dunwich", &reach, A_MOMENT / 10)
-            .is_none());
+        assert!(watcher.answer_within("dunwich", A_MOMENT / 10).is_none());
         assert!(asked.elapsed() < A_MOMENT, "waited {:?}", asked.elapsed());
         let said = watcher.said();
         assert!(said.connecting || said.writing.is_some());
-    }
-
-    /// A producer may report a change to the run alone, which the watcher
-    /// then has not heard of.
-    #[test]
-    fn a_change_a_producer_reports_is_said_to_the_watcher_before_the_run_hears_it() {
-        let (at, saying, _send) =
-            a_watcher_hearing("producer-told-first", vec![fresh("dunwich", json!("ok"))]);
-        let cfg = projects();
-        let (heard, told) = as_a_producer(&at, &cfg);
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-        let (passed, passing) = mpsc::channel();
-
-        let reporting = heard.told_first(passed);
-
-        assert!(reporting.report(changed("dunwich")));
-        assert_eq!(passing.try_recv(), Ok(changed("dunwich")));
-        assert!(heard.watcher.said().unanswered.contains_key("dunwich"));
-        let mut lines = std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok());
-        assert!(lines.any(|line| line == "written dunwich"));
-    }
-
-    /// An answer that closed before the watcher answered the run's write
-    /// may hold the beads as they were before it, so it is not taken. One
-    /// that closed after is.
-    #[test]
-    fn an_answer_closed_before_the_watcher_answered_a_write_is_not_taken_and_one_after_is() {
-        let mut watcher = Watcher::default();
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-        assert!(!watcher.current["dunwich"].before_a_write);
-
-        watcher.written("dunwich");
-        let flagged_at_once = watcher.current["dunwich"].before_a_write;
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-        let flagged_before_the_answer = watcher.current["dunwich"].before_a_write;
-        watcher
-            .take(Line::Answered {
-                project: "dunwich".to_string(),
-            })
-            .expect("an answer this run reads");
-        let flagged_by_the_answer = watcher.current["dunwich"].before_a_write;
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-
-        assert!(flagged_at_once);
-        assert!(flagged_before_the_answer);
-        assert!(flagged_by_the_answer);
-        assert!(!watcher.current["dunwich"].before_a_write);
-    }
-
-    /// Two writes before the watcher answers either leave answers untaken
-    /// until it has answered both.
-    #[test]
-    fn an_answer_closed_between_the_answers_to_two_writes_is_not_taken() {
-        let mut watcher = Watcher::default();
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-        watcher.written("dunwich");
-        watcher.written("dunwich");
-        let answered = || Line::Answered {
-            project: "dunwich".to_string(),
-        };
-
-        watcher.take(answered()).expect("an answer this run reads");
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-        let between = watcher.current["dunwich"].before_a_write;
-        watcher.take(answered()).expect("an answer this run reads");
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
-
-        assert!(between);
-        assert!(!watcher.current["dunwich"].before_a_write);
-    }
-
-    /// A write the watcher went before answering is said again on the next
-    /// connection, since the watcher may never have heard it.
-    #[test]
-    fn a_write_unanswered_when_the_watcher_went_is_said_again_on_reconnecting() {
-        let mut watcher = Watcher::default();
-        watcher.written("dunwich");
-        watcher.written("dunwich");
-        let (ours, theirs) = UnixStream::pair().expect("a pair");
-
-        assert!(watcher.connected(ours));
-
-        drop(watcher);
-        let mut said = String::new();
-        BufReader::new(theirs)
-            .read_to_string(&mut said)
-            .expect("what was said");
-        assert_eq!(said, "written dunwich\n");
-    }
-
-    /// The watcher answers each line a producer says, naming the project.
-    #[test]
-    fn a_watcher_answering_a_write_is_read_as_its_answer() {
-        assert!(matches!(
-            line_of(b"ok dunwich"),
-            Some(Line::Answered { project }) if project == "dunwich"
-        ));
-        assert!(matches!(
-            line_of(b"unknown dunwich"),
-            Some(Line::Answered { project }) if project == "dunwich"
-        ));
-        assert!(line_of(b"malformed").is_none());
     }
 
     /// Dropping what hears the watcher is the run being done with it.

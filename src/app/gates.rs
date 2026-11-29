@@ -192,11 +192,10 @@ impl KeptGates {
         self.stale = self.read.is_err();
     }
 
-    /// As [`Self::read`], from a read begun now, which a poll and a read
-    /// tried again after failing both want.
-    fn read_again(&mut self, cli: &Cli, project: &Project, settles: &Gates) {
-        self.read =
-            cli.gates_read_again(project, |repo| settles.settles(repo.and_then(gate::owner)));
+    /// As [`Self::read`], from bd whatever the watcher holds, which a poll
+    /// and a read tried again after failing both want.
+    fn read_from_bd(&mut self, cli: &Cli, project: &Project, settles: &Gates) {
+        self.read = cli.gates_listed(project, |repo| settles.settles(repo.and_then(gate::owner)));
         self.stale = self.read.is_err();
     }
 
@@ -328,7 +327,7 @@ impl Kept {
         for (project, kept) in self.projects.iter().zip(&mut self.kept) {
             let due = kept.due();
             if kept.on_the_clock() || kept.read.is_err() {
-                kept.read_again(cli, project, settles);
+                kept.read_from_bd(cli, project, settles);
             } else if due {
                 kept.read(cli, project, settles);
             }

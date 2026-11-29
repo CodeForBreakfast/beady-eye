@@ -110,7 +110,7 @@ pub(super) fn settle(
             changes::watch(
                 Some(at.clone()),
                 &covering,
-                watcher.told_first(heard_by),
+                heard_by,
                 not_taking_connections("bdi gates", at.clone()),
             )
             .map_err(|refused| {

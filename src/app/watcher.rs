@@ -328,31 +328,6 @@ impl Hold {
         }
     }
 
-    /// Answer a producer on `consumer`'s connection, which said at `at` what
-    /// `answer` answers, after recording a write it said. The answer goes
-    /// ahead of anything the read it asks for brings back, so whoever wrote
-    /// can take what follows its answer as that read. False where the
-    /// connection has gone or is too far behind to be answered, and is hung
-    /// up on.
-    pub fn answer_a_producer(
-        &mut self,
-        consumer: u64,
-        answer: &changes::Answer,
-        at: DateTime<Utc>,
-    ) -> bool {
-        if let changes::Answer::Watched(Heard::Written(project)) = answer {
-            self.written(project, at);
-        }
-        let answered = self
-            .consumers
-            .get(&consumer)
-            .is_some_and(|asking| asking.tells(vec![answer.to_string()]));
-        if !answered {
-            self.hang_up(vec![consumer]);
-        }
-        answered
-    }
-
     /// A connection that will watch beads, sent its lines on `telling`.
     pub fn connect(
         &mut self,
@@ -669,21 +644,26 @@ pub fn serve(
     let consumer = locked(hold).connect(telling.clone(), Arc::clone(&connection));
 
     changes::each_line(&*connection, |message| {
-        match message.map(|line| (line, watching::asked(line))) {
+        let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|watch| locked(hold).watch(consumer, &watch, Utc::now()))
                 .err()
-                .map(|refusal| watching::refused_line(line, refusal))
-                .is_none_or(|refused| telling.send(vec![refused]).is_ok()),
+                .map(|refusal| watching::refused_line(line, refusal)),
             _ => {
                 let told_at = Utc::now();
-                // Held while the source is told and the producer answered,
-                // so the read a write asks for comes back after both.
+                // Held while the source is told, so the read a write asks
+                // for cannot come back before the write is recorded.
                 let mut held = locked(hold);
-                changes::answered(message, reported, changed)
-                    .is_some_and(|answer| held.answer_a_producer(consumer, &answer, told_at))
+                let Some(answer) = changes::answered(message, reported, changed) else {
+                    return false;
+                };
+                if let changes::Answer::Watched(Heard::Written(project)) = &answer {
+                    held.written(project, told_at);
+                }
+                Some(answer.to_string())
             }
-        }
+        };
+        answer.is_none_or(|answer| telling.send(vec![answer]).is_ok())
     });
     locked(hold).forget(consumer);
 }
@@ -1258,69 +1238,6 @@ mod tests {
             .expect("dunwich is read");
 
         assert_eq!(kinds(&told), [["bead", "freshness"]]);
-    }
-
-    fn written_to_dunwich() -> changes::Answer {
-        changes::Answer::Watched(Heard::Written("dunwich".to_string()))
-    }
-
-    /// A connection that wrote is answered ahead of the read its write asks
-    /// for, so what it hears after the answer is that read.
-    #[test]
-    fn a_write_is_answered_on_its_connection_before_the_read_it_asks_for() {
-        let (mut hold, consumer, told, _theirs) = a_consumer(4);
-        hold.take(read("dunwich", now(), &["dun-1"]));
-        hold.watch(consumer, &watching_dunwich(), later(1))
-            .expect("dunwich is read");
-        let _ = told.try_iter().count();
-
-        let answered = hold.answer_a_producer(consumer, &written_to_dunwich(), later(2));
-        hold.take(read("dunwich", later(3), &["dun-1"]));
-
-        assert!(answered);
-        let lines: Vec<String> = told.try_iter().flatten().collect();
-        assert_eq!(lines.first().map(String::as_str), Some("ok dunwich"));
-        let after: Vec<serde_json::Value> = lines[1..]
-            .iter()
-            .map(|line| serde_json::from_str(line).expect("JSON"))
-            .collect();
-        assert_eq!(
-            after.last().map(|line| line["line"].as_str()),
-            Some(Some("freshness")),
-            "the read the write asked for is told after its answer: {lines:?}"
-        );
-    }
-
-    /// The answer records the write, so a read begun before it is no answer.
-    #[test]
-    fn answering_a_write_holds_back_a_read_begun_before_it() {
-        let (mut hold, consumer, told, _theirs) = a_consumer(4);
-        hold.take(read("dunwich", now(), &["dun-1"]));
-        hold.watch(consumer, &watching_dunwich(), later(1))
-            .expect("dunwich is read");
-        let _ = told.try_iter().count();
-
-        hold.answer_a_producer(consumer, &written_to_dunwich(), later(2));
-        let _ = told.try_recv();
-        hold.take(read("dunwich", later(1), &["dun-1"]));
-
-        assert_eq!(kinds(&told), Vec::<Vec<String>>::new());
-    }
-
-    /// A producer too far behind to take its answer is hung up on, as a
-    /// watch is.
-    #[test]
-    fn a_producer_too_far_behind_to_be_answered_is_hung_up_on() {
-        let (mut hold, consumer, told, _theirs) = a_consumer(1);
-        hold.take(read("dunwich", now(), &["dun-1"]));
-        hold.watch(consumer, &watching_dunwich(), later(1))
-            .expect("dunwich is read");
-
-        let answered = hold.answer_a_producer(consumer, &written_to_dunwich(), later(2));
-
-        assert!(!answered);
-        assert!(hold.consumers.is_empty());
-        drop(told);
     }
 
     /// Each line sent so far, as its kind and the project it is about.

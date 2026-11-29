@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -501,8 +501,12 @@ pub struct Cli<'r> {
     /// with while direnv says entering its directory would produce the same.
     cache: Option<environment::EnvironmentCache>,
     /// The running watcher a project's gates are read from where it answers
-    /// for the project, and which is told of each write settling makes.
+    /// for the project.
     watcher: Option<&'r AsAProducer>,
+    /// The gates of each project this CLI has closed that the watcher has
+    /// yet to answer with closed. An answer read before the close still
+    /// holds such a gate open.
+    closed: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl<'r> Cli<'r> {
@@ -517,12 +521,12 @@ impl<'r> Cli<'r> {
             unfinished_work: false,
             cache: None,
             watcher: None,
+            closed: Mutex::default(),
         }
     }
 
     /// The same CLI, reading a project's gates from what `watcher` holds of
-    /// it wherever it answers for the project, and telling it of each write
-    /// settling makes.
+    /// it wherever it answers for the project.
     pub fn reading_gates_through(self, watcher: &'r AsAProducer) -> Self {
         Self {
             watcher: Some(watcher),
@@ -592,44 +596,62 @@ impl Cli<'_> {
         })
     }
 
-    /// As [`Self::gates`], from a read of the tracker begun now: a watcher
-    /// answering for the project is asked to read it again, and only that
-    /// read is taken. A poll is this, since the watcher may not poll the
-    /// project itself.
-    pub fn gates_read_again(
-        &self,
-        project: &Project,
-        wanted: impl Fn(Option<&str>) -> bool,
-    ) -> Result<OpenGates, OpenFailure> {
-        if let Some(watcher) = self.watcher {
-            watcher.reads_again(project);
-        }
-        self.gates(project, wanted)
-    }
-
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
     /// whose repo is `wanted`: from what the watcher holds of it where it
     /// answers for the project with its beads, and otherwise from one
     /// listing of them. The watcher's read can fail on a call this one never
     /// makes, so a failure it met is no answer. A timer gate and a bead gate
     /// name no repo.
+    ///
+    /// The watcher's answer can come from a read made before this CLI
+    /// closed a gate, so a gate it closed is passed over until the watcher
+    /// answers with it closed. Open after that, it was reopened.
     pub fn gates(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
-        if let Some(held) = self.held_by_the_watcher(project) {
-            let listed = open_gates_among(&held);
-            return Ok(open_gates(
-                &listed,
-                |gate| Ok(held_back_among(&held, gate)),
-                wanted,
-            )?);
-        }
+        let Some(held) = self.held_by_the_watcher(project) else {
+            return self.gates_listed(project, wanted);
+        };
+        let listed = self.passing_over_the_closed(&project.name, open_gates_among(&held));
+        Ok(open_gates(
+            &listed,
+            |gate| Ok(held_back_among(&held, gate)),
+            wanted,
+        )?)
+    }
+
+    /// As [`Self::gates`], from one listing of them by bd, whatever the
+    /// watcher holds. A poll is this, since the watcher may not poll the
+    /// project itself.
+    pub fn gates_listed(
+        &self,
+        project: &Project,
+        wanted: impl Fn(Option<&str>) -> bool,
+    ) -> Result<OpenGates, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.listed_gates()?;
         let listed: Vec<&Bead> = listed.iter().collect();
         Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
+    }
+
+    /// The gates of `listed` but those this CLI closed in `project`, each of
+    /// which is forgotten once the watcher answers without it open.
+    fn passing_over_the_closed<'b>(&self, project: &str, listed: Vec<&'b Bead>) -> Vec<&'b Bead> {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(closing) = closed.get_mut(project) else {
+            return listed;
+        };
+        closing.retain(|gate| listed.iter().any(|open| open.id == *gate));
+        let passed: Vec<&Bead> = listed
+            .into_iter()
+            .filter(|open| !closing.contains(&open.id))
+            .collect();
+        if closing.is_empty() {
+            closed.remove(project);
+        }
+        passed
     }
 
     /// Each of `ids` that `project`'s tracker holds, of any status and any
@@ -691,8 +713,7 @@ impl Cli<'_> {
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
         Ok(Settling {
             reader: self.reader(project)?,
-            project: project.clone(),
-            watcher: self.watcher,
+            closed: &self.closed,
         })
     }
 }
@@ -782,37 +803,26 @@ fn pr_gates_of(
 /// everything else here is a read.
 pub struct Settling<'r> {
     reader: Reader<'r>,
-    project: Project,
-    /// The running watcher the gates are read from where it answers for the
-    /// project, and which is told of each write.
-    watcher: Option<&'r AsAProducer>,
+    /// The gates of each project the CLI has closed, which a close here
+    /// joins.
+    closed: &'r Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl Settling<'_> {
-    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, as it
-    /// stands now: from a read of it the watcher begins now where it answers
-    /// for the project, since a gate can have moved to another pull request
-    /// since the watcher last read it.
+    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from a
+    /// listing of them by bd. A gate can have moved to another pull request
+    /// since the watcher last read it, so what it holds is not taken here.
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
-        let wanted = |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted);
-        match self.watcher.and_then(|watcher| {
-            watcher.reads_again(&self.project);
-            watcher.holds(&self.project, self.reader.patience.deadline)
-        }) {
-            Some(Ok(held)) => pr_gates_of(
-                &open_gates_among(&held),
-                |gate| Ok(held_back_among(&held, gate)),
-                wanted,
-            ),
-            _ => {
-                let listed = self.reader.listed_gates()?;
-                let listed: Vec<&Bead> = listed.iter().collect();
-                pr_gates_of(&listed, |gate| self.reader.held_back(gate), wanted)
-            }
-        }
+        let listed = self.reader.listed_gates()?;
+        let listed: Vec<&Bead> = listed.iter().collect();
+        pr_gates_of(
+            &listed,
+            |gate| self.reader.held_back(gate),
+            |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
+        )
     }
 
     /// The text of every comment on `bead`, oldest first.
@@ -826,21 +836,22 @@ impl Settling<'_> {
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
     /// wrong id cannot close the work itself.
     pub fn resolve(&self, gate: &str, reason: &str) -> Result<(), RunFailure> {
-        self.written(&["gate", "resolve", gate, "--reason", reason])
+        self.reader
+            .written(&["gate", "resolve", gate, "--reason", reason])?;
+        self.closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(self.reader.name.clone())
+            .or_default()
+            .insert(gate.to_string());
+        Ok(())
     }
 
     /// Add `text` to `bead` as a comment.
     pub fn comment(&self, bead: &str, text: &str) -> Result<(), RunFailure> {
-        self.written(&["comments", "add", bead, text])
-    }
-
-    /// One write to the tracker, told to the watcher once it is made.
-    fn written(&self, subcommand: &[&str]) -> Result<(), RunFailure> {
-        self.reader.written(subcommand)?;
-        if let Some(watcher) = self.watcher {
-            watcher.written(&self.project);
-        }
-        Ok(())
+        self.reader
+            .written(&["comments", "add", bead, text])
+            .map(drop)
     }
 }
 
@@ -2450,6 +2461,7 @@ mod tests {
             unfinished_work: false,
             cache: None,
             watcher: None,
+            closed: Mutex::default(),
         }
     }
 
@@ -2861,8 +2873,7 @@ mod tests {
 
         let failure = Settling {
             reader: opened_waiting(&runner, UNHURRIED),
-            project: arkham(),
-            watcher: None,
+            closed: &Mutex::default(),
         }
         .comment("ark-1", "merged")
         .expect_err("the dial fails");

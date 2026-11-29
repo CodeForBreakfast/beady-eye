@@ -2828,43 +2828,29 @@ call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
 longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the
 project from bd once that runs out.
 
-**The gates a pull request settles come from a read begun after GitHub
-answered.** A gate can move to another pull request while `bdi gates` asks
-GitHub about the one it named. So before settling, `bdi gates` has the
-watcher read the project again, as a poll does, and settles the gates that
-read finds.
+**The gates a pull request settles are listed by bd.** A gate can move to
+another pull request between the watcher's last read and GitHub's answer, so
+`bdi gates` lists the gates from bd before it settles any. It settles only
+when GitHub says something new of a pull request, so the read is rare.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
 it since it started, so the read is rare and bounded.
 
-**Each write is told to the watcher, and no answer from before it is
-taken.** Once bd has taken a write settling makes, `bdi gates` says
-`written <project>` to the watcher, as `bdi bd` does, but on the connection
-it watches on. The watcher answers `ok <project>` there, among its answers,
-and withholds every answer for the project after that until a read begun
-since comes back. It queues the `ok` before its source can start that read,
-so the read never reaches `bdi gates` ahead of the `ok`. So `bdi gates` takes no answer for the project that closes
-before the watcher's `ok`, and waits for the next rather than read its gates
-from the beads as they were before the write. A gate it has just closed is
-not found open and closed again. A timestamp could not do this. A producer's
-vouch heard just before the write can carry a later `as_of` than any time
-`bdi gates` can take, and the read the write asks for can begin before
-`bdi gates` hears the watcher's answer. A write the watcher went before
-answering is said again on the next connection. A change a producer reports
-on `bdi gates`'s own socket is told to the watcher the same way before
-`bdi gates` acts on it, since the watcher may not have heard it. A project
-the watcher reads from another tracker is told nothing, since no read of
-that tracker answers for it, and `bdi gates` reads it from bd at once.
+**A gate `bdi gates` closed is passed over until the watcher answers with it
+closed.** The watcher's answer after a write can come from a read made
+before it, which still holds the gate open. `bdi gates` remembers each gate
+it closes, as it remembers what it told each bead, and passes over a gate it
+remembers wherever an answer holds it open. Once an answer holds the gate
+closed, or not at all, `bdi gates` forgets it. A gate open after that was
+reopened, and is settled again. The watcher catches up on its own, so
+nothing orders the answers around the write, and a bead gate or timer gate
+closed once is not closed again from an old answer.
 
-**A poll has the watcher read again.** A look that reads a project because
-the project polls, or because its last read failed, says `written <project>`
-in the same way and takes the read that answers it. The watcher may not poll
-the project itself, and the poll is what `poll` or `--poll` asked for. The
-watcher's answer to a write or poll `bdi gates` said is a read made because
-`bdi gates` asked, so it stands no poll down even where nothing moved. A
-later answer that finds nothing moved is a vouch, and stands down a poll that
-waits to be covered.
+**A poll reads bd.** A look that reads a project because the project polls,
+or because its last read failed, lists its gates from bd whatever the
+watcher holds. A poll is what `poll` or `--poll` asked for, and the watcher
+may not poll the project itself.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date. The watcher's answer that
@@ -2880,12 +2866,13 @@ stands an until-covered poll down and keeps the project from lapsing. Telling
 a change for a vouch would read bd on every vouch and never stand a poll
 down, which is the load this exists to remove.
 
-**An answer that vouches for nothing `bdi gates` reads says nothing.** These
-are an unreachable tracker, a project the watcher holds as lapsed, a `reach`
-other than the run's own config gives, and a watching line. Silence is what
-lapses the project, as it lapses one whose producer has gone quiet. The
-tracker may have moved while the watcher said nothing `bdi gates` reads, so
-the next answer that vouches counts as a change even when it brings no beads.
+**Past the first, an answer that vouches for nothing `bdi gates` reads says
+nothing.** These are an unreachable tracker, a project the watcher holds as
+lapsed, a `reach` other than the run's own config gives, and a watching
+line. Silence is what lapses the project, as it lapses one whose producer
+has gone quiet. The tracker may have moved while the watcher said nothing
+`bdi gates` reads, so the next answer that vouches counts as a change even
+when it brings no beads.
 
 **A watcher that goes says nothing either.** A view reads every project
 again at once, because it was drawing the watcher's answers. The gates
