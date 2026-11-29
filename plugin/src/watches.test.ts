@@ -2404,19 +2404,19 @@ test('a watcher outage the session could not be sent is told again with the next
 /** In a session `aSessionWatchingBead` made, take the watcher down, and once
  * the session has heard so, have it hang up instead. Gives back the two
  * messages, and the first connection after the second. */
-const downOneWayThenAnother = async ({
-  place,
-  watches,
-  watcher,
-}: Awaited<ReturnType<typeof aSessionWatchingBead>>) => {
+const downOneWayThenAnother = async (
+  { place, watches, watcher }: Awaited<ReturnType<typeof aSessionWatchingBead>>,
+  refusedReaches: boolean,
+) => {
   watcher.stop()
   const refused = await nextNews(watches)
+  await run(refusedReaches ? refused?.told : refused?.unsent)
   const told = nextNews(watches)
   const answering = hangUpUntil(await aWatcherAt(place.at as string), told)
   const closed = await told
   expect(refused?.content).toContain('nothing there took the connection')
   expect(closed?.content).toContain('it closed the connection')
-  return { refused, closed, answering: await answering }
+  return { closed, answering: await answering }
 }
 
 /** Run each of `steps`, as the server does once it has sent a message or
@@ -2426,9 +2426,9 @@ const run = (...steps: (Effect.Effect<void> | undefined)[]) =>
 
 test('a new reason for an outage the session could not be sent leaves it told of the outage', async () => {
   const session = await aSessionWatchingBead()
-  const { refused, closed, answering } = await downOneWayThenAnother(session)
+  const { closed, answering } = await downOneWayThenAnother(session, true)
 
-  await run(refused?.told, closed?.unsent)
+  await run(closed?.unsent)
   answering.write(said(theBead(), freshness('summit-works')))
 
   expect((await nextNews(session.watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
@@ -2455,9 +2455,9 @@ test('a message the session could not be sent leaves it to be told of the reason
 
 test('an older reason for an outage the session could not be sent does not undo a newer one', async () => {
   const session = await aSessionWatchingBead()
-  const { refused, closed, answering } = await downOneWayThenAnother(session)
+  const { closed, answering } = await downOneWayThenAnother(session, false)
 
-  await run(refused?.unsent, closed?.told)
+  await run(closed?.told)
   answering.write(said(theBead(), freshness('summit-works')))
 
   expect((await nextNews(session.watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
@@ -2465,9 +2465,9 @@ test('an older reason for an outage the session could not be sent does not undo 
 
 test('an outage none of whose reasons the session could be sent is not told as over', async () => {
   const session = await aSessionWatchingBead()
-  const { refused, closed, answering } = await downOneWayThenAnother(session)
+  const { closed, answering } = await downOneWayThenAnother(session, false)
 
-  await run(refused?.unsent, closed?.unsent)
+  await run(closed?.unsent)
   answering.write(said(theBead(), freshness('summit-works')))
   answering.write(said(startedLine, freshness('summit-works')))
 
@@ -2475,6 +2475,22 @@ test('an outage none of whose reasons the session could be sent is not told as o
     is: 'bead',
     status: 'in_progress',
   })
+})
+
+test('a reason that holds a minute while a message is on its way is told once that message reaches the session', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  const quietFor = Duration.toMillis(timing.quietFor)
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const aWhile = Bun.sleep(quietFor * 1.5)
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), aWhile)
+  await aWhile
+  await run(refused?.told)
+  const told = await Promise.race([nextNews(watches), Bun.sleep(quietFor).then(() => undefined)])
+  ;(await answering).end()
+
+  expect(told?.content).toContain('it closed the connection')
 })
 
 test('a reason that returns while a message giving it is on its way is told once that message is lost', async () => {

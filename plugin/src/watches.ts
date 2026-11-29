@@ -659,16 +659,19 @@ export const makeWatches: Effect.Effect<
       yield* Queue.offer(news, {
         ...watcherDown(downs),
         told: Effect.sync(() => {
-          for (const { known, why } of downs) known.connection = sent(known.connection, id, why)
-        }),
+          for (const { known } of downs) known.connection = sent(known.connection, id)
+        }).pipe(Effect.andThen(tellDueNow)),
         unsent: Effect.sync(() => {
           for (const { known } of downs) known.connection = lost(known.connection, id)
-        }).pipe(
-          Effect.andThen(Effect.flatMap(steadyNow, tellDownAt)),
-          Effect.andThen(tellBackOnceAllAre),
-        ),
+        }).pipe(Effect.andThen(tellDueNow), Effect.andThen(tellBackOnceAllAre)),
       })
     })
+
+  /** Tell the session of every bead that fell due while a message telling
+   * of it was on its way. */
+  const tellDueNow: Effect.Effect<void> = Effect.suspend(() =>
+    Effect.flatMap(steadyNow, tellDownAt),
+  )
 
   /** Once every bead the session was told is down is back, tell the session
    * so in one message, with what changed in each since it was last told. */

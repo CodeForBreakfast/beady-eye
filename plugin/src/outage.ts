@@ -74,17 +74,16 @@ export const answered = (connection: Connection): Connection => ({
 export const toldBack = (connection: Connection): Connection =>
   connection.is === 'answering' ? { is: 'answering', telling: undefined } : connection
 
-/** The reason the session will believe once the messages on their way have
- * reached it or been lost. */
-const toBelieve = ({ latest, sent }: Telling) => (latest.fate === 'lost' ? sent : latest.why)
-
 /** Whether a message would tell the session something new of why the bead
- * is down: it was told nothing of the outage, or will believe another reason
- * than this one. */
+ * is down: it was told nothing of the outage, or the last message to reach
+ * it gave another reason. A bead with a message on its way waits for that
+ * message to reach the session or be lost, so the session is not told a
+ * reason it already knows. */
 export const toTell = (connection: Connection) => {
   if (connection.is !== 'down') return false
   const { telling, why } = connection
-  return telling === undefined || !Equal.equals(toBelieve(telling), why)
+  if (telling === undefined) return true
+  return telling.latest.fate !== 'pending' && !Equal.equals(telling.sent, why)
 }
 
 /** When the bead is to have the session told why it is down, given how long
@@ -117,34 +116,25 @@ export const offered = (connection: Connection, id: MessageId): Connection => {
   }
 }
 
-const settling = (
-  connection: Connection,
-  id: MessageId,
-  settle: (telling: Telling) => Telling,
-): Connection => {
+/** The connection once message `id` has reached the session or been lost.
+ * It is the latest message telling of the bead, since a bead waits for the
+ * message on its way, unless it is from an earlier outage, which changes
+ * nothing. */
+const settled = (connection: Connection, id: MessageId, fate: 'sent' | 'lost'): Connection => {
   if (connection.is === 'connecting') return connection
   const { telling } = connection
   if (telling === undefined || id < telling.first) return connection
-  return { ...connection, telling: settle(telling) }
+  const latest = { ...telling.latest, fate }
+  const sent = fate === 'sent' ? latest.why : telling.sent
+  return { ...connection, telling: { ...telling, latest, sent } }
 }
 
-/** The connection once message `id`, which gave `why`, has reached the
- * session. */
-export const sent = (connection: Connection, id: MessageId, why: Down) =>
-  settling(connection, id, ({ first, latest }) => ({
-    first,
-    latest: latest.id === id ? { ...latest, fate: 'sent' } : latest,
-    sent: why,
-  }))
+/** The connection once message `id` has reached the session. */
+export const sent = (connection: Connection, id: MessageId) => settled(connection, id, 'sent')
 
 /** The connection once message `id` could not be sent, which leaves the
  * session believing the last message it was sent. */
-export const lost = (connection: Connection, id: MessageId) =>
-  settling(connection, id, (telling) =>
-    telling.latest.id === id
-      ? { ...telling, latest: { ...telling.latest, fate: 'lost' } }
-      : telling,
-  )
+export const lost = (connection: Connection, id: MessageId) => settled(connection, id, 'lost')
 
 /** Which of `connections` a message at `now` is to tell of: none until one of
  * them is due, and then every one with something new to tell, except a bead

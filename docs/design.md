@@ -3034,7 +3034,8 @@ nothing. The new reason waits its own minute even when a message about another
 bead goes out first. The first message is timed from the start of the outage,
 however often its reason changes. One message tells of every bead with
 something new to tell, each listed under why it is down, so where only some
-beads need the user the message says which. A message the session could not be sent leaves
+beads need the user the message says which. A bead is told of again only once
+the message on its way about it has reached the session or been lost. A message the session could not be sent leaves
 it believing the last one it was sent. Its reason goes with the next message
 while it holds, but never sends one of its own, so a session that cannot be
 sent messages is not sent more. A reason that clears and comes back waits its
