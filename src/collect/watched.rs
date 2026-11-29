@@ -404,8 +404,8 @@ struct Watcher {
     /// The hold the watcher's going began, which nothing times yet.
     untimed: Option<u64>,
     holds: u64,
-    /// Whether a watcher this run reached has gone, with none answering
-    /// since.
+    /// Whether a watcher that answered this run has gone, with none
+    /// answering since.
     down: bool,
 }
 
@@ -531,10 +531,12 @@ impl Watcher {
     /// Count `project` among the ones the watcher answers around where it
     /// is still answering this run and left the project unanswered. A
     /// watcher that has gone answers around nothing: every project is this
-    /// run's to read then.
+    /// run's to read then. One that has come back answers around each
+    /// project whose hold ran out until it answers for it.
     fn answered_around(&mut self, project: &str, unanswered: bool) {
         let answering = (self.current.contains_key(project) && !self.held.contains_key(project))
-            || self.refused.contains(project);
+            || self.refused.contains(project)
+            || (self.given_up.contains(project) && !self.down);
         if unanswered && answering {
             self.around.insert(project.to_string());
         } else {
@@ -594,7 +596,7 @@ impl Watcher {
         let Some(staying) = staying else {
             return Vec::new();
         };
-        self.down |= reached;
+        self.down |= reached && !self.current.is_empty();
         self.arriving.clear();
         self.refused.clear();
         self.watches.clear();
@@ -2727,6 +2729,54 @@ path = "/srv/work/dunwich"
 
         assert_eq!(first_up, ["ferry"]);
         assert_eq!(second_up, Some(vec!["dunwich".to_string()]));
+    }
+
+    /// A project whose hold ran out is one a watcher that has come back
+    /// answers around until it answers for it.
+    #[test]
+    fn a_project_given_up_on_is_answered_around_by_a_watcher_back() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+        taking(
+            &mut watcher,
+            &[fresh("dunwich", json!("ok")), fresh("ferry", json!("ok"))],
+        );
+        watcher.gone(Some(&staying), true);
+        let hold = watcher.hold_begins().expect("a hold");
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        watcher.hold_ends(hold);
+
+        watcher.answered_around("ferry", true);
+
+        assert_eq!(watcher.around, BTreeSet::from(["ferry".to_string()]));
+    }
+
+    /// With no watcher back, a project whose hold ran out is the run's to
+    /// read and no watcher's to answer around.
+    #[test]
+    fn a_project_given_up_on_with_no_watcher_back_is_not_answered_around() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        watcher.gone(Some(&staying), true);
+        let hold = watcher.hold_begins().expect("a hold");
+        watcher.hold_ends(hold);
+
+        watcher.answered_around("dunwich", true);
+
+        assert_eq!(watcher.around, BTreeSet::new());
+    }
+
+    /// A watcher that goes having answered nothing leaves the run nothing to
+    /// hold, so it reads for itself at once and is not waiting on the hold.
+    #[test]
+    fn a_watcher_gone_before_answering_is_not_down() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+
+        watcher.gone(Some(&staying), true);
+
+        assert!(!watcher.down);
     }
 
     /// A watcher that takes the connection and goes again without answering
