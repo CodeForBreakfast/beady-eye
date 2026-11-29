@@ -934,6 +934,7 @@ mod tests {
                         command: ALLOWED_OR_NOT.to_string(),
                         why: Some(refusal.to_string()),
                         unanswered: false,
+                        at_cap: false,
                     })),
                     ..RunFailure::unstartable("direnv", refusal)
                 },
