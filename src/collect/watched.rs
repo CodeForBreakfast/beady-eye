@@ -1680,6 +1680,35 @@ path = "/srv/work/ferry"
         assert_eq!(read, Ok(Vec::new()));
     }
 
+    /// A view's hold runs past its least by a point drawn within its
+    /// stagger. Drawn within an hour, a hold that ends within 300ms of its
+    /// least is about one in ten thousand.
+    #[test]
+    fn a_hold_runs_into_its_stagger() {
+        let at = a_watcher_going_and_coming_back(
+            "watched-staying-staggers",
+            vec![fresh("dunwich", json!("ok"))],
+            Vec::new(),
+        );
+        let own = own_trackers();
+        let (_through, told) = holding(
+            &at,
+            &own,
+            Duration::from_millis(20),
+            Holding {
+                at_least: Duration::ZERO,
+                staggered_over: Duration::from_secs(3600),
+            },
+        );
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        assert_eq!(
+            told.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+    }
+
     /// Who watches a held project's beads went with the watcher.
     #[test]
     fn who_watches_a_held_project_is_unknown() {
@@ -2793,11 +2822,14 @@ path = "/srv/work/dunwich"
         let mut watcher = Watcher::default();
         taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
         let first = watcher.gone(Some(&staying), true);
+        let timed = watcher.hold_begins();
 
         let again = watcher.gone(Some(&staying), true);
 
         assert_eq!(first, ["dunwich"]);
+        assert!(timed.is_some());
         assert_eq!(again, Vec::<String>::new());
+        assert_eq!(watcher.hold_begins(), None);
     }
 
     /// A watcher that has gone answers around nothing, even for a project
