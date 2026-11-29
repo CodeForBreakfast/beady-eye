@@ -807,17 +807,18 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
             .count()
     };
     until(
-        || reads_of_dun_ski() == 2,
-        "the first look's read of dun-ski, and the one the watcher's first answer has",
+        || reads_of_dun_ski() > 0,
+        "the first look's read of dun-ski",
     );
-    // The shim records a call before it answers it, so nothing observable
-    // says the last read is done.
+    // The watcher's first answers have dun-ski read again unless they came
+    // in time to fold into the first look, and the shim records a call
+    // before it answers it, so nothing observable says the reads are done.
     std::thread::sleep(Duration::from_secs(1));
     assert!(
         !tracker.calls().iter().any(|call| call == closing),
         "ark-689 stays open while dun-ski is"
     );
-    assert_eq!(reads_of_dun_ski(), 2, "nothing else had dun-ski read");
+    let read_before = reads_of_dun_ski();
 
     tracker.holds_for("dunwich", DUN_SKI_CLOSED);
     tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
@@ -831,7 +832,11 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         "closed {:?} after the change",
         told.elapsed()
     );
-    assert_eq!(reads_of_dun_ski(), 3, "the change had dun-ski read again");
+    assert_eq!(
+        reads_of_dun_ski(),
+        read_before + 1,
+        "the change had dun-ski read again"
+    );
 }
 
 #[test]
