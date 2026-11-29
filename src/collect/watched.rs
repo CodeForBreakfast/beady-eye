@@ -348,7 +348,7 @@ impl<O: Trackers> Trackers for Through<O> {
     fn watches(&self, project: &str) -> Option<Watches> {
         let said = self.watcher.said();
         let told = said.current.get(project)?;
-        let answering = !said.around.contains(project) && !said.held.contains(project);
+        let answering = !said.around.contains(project) && !said.held.contains_key(project);
         answering.then(|| Watches {
             agent_sessions: said.watches.get(project).cloned().unwrap_or_default(),
             whole: told.watching,
@@ -395,14 +395,14 @@ struct Watcher {
     /// the beads it is sent, only that they came.
     forgets_beads: bool,
     /// The projects a watcher that has gone answered for and none has
-    /// answered for since, each held in `current` as it last stood.
-    held: BTreeSet<String>,
+    /// answered for since, each held in `current` as it last stood, under
+    /// the hold that began when a watcher lost it.
+    held: BTreeMap<String, u64>,
     /// The projects whose hold is up, which this run reads for itself until
     /// a watcher answers for them again.
     given_up: BTreeSet<String>,
-    /// The hold running on `held`, numbered so that a hold the watcher's
-    /// answers already ended ends nothing when its time is up.
-    hold: Option<u64>,
+    /// The hold the watcher's going began, which nothing times yet.
+    untimed: Option<u64>,
     holds: u64,
     /// Whether a watcher this run reached has gone, with none answering
     /// since.
@@ -533,7 +533,8 @@ impl Watcher {
     /// watcher that has gone answers around nothing: every project is this
     /// run's to read then.
     fn answered_around(&mut self, project: &str, unanswered: bool) {
-        let answering = self.current.contains_key(project) || self.refused.contains(project);
+        let answering = (self.current.contains_key(project) && !self.held.contains_key(project))
+            || self.refused.contains(project);
         if unanswered && answering {
             self.around.insert(project.to_string());
         } else {
@@ -600,7 +601,18 @@ impl Watcher {
         let mut changed = std::mem::take(&mut self.around);
         match staying.tells {
             Tells::EveryMove(_) => {
-                self.held.extend(self.current.keys().cloned());
+                let lost: Vec<String> = self
+                    .current
+                    .keys()
+                    .filter(|project| !self.held.contains_key(*project))
+                    .cloned()
+                    .collect();
+                if !lost.is_empty() {
+                    self.holds += 1;
+                    self.untimed = Some(self.holds);
+                    self.held
+                        .extend(lost.into_iter().map(|project| (project, self.holds)));
+                }
                 changed.extend(self.current.keys().cloned());
             }
             Tells::WhatAProducerWould { .. } => {
@@ -610,29 +622,27 @@ impl Watcher {
         changed.into_iter().collect()
     }
 
-    /// The hold to run on what is held, where none is running already.
+    /// The hold to time on what the watcher's going newly held, where it
+    /// held anything a hold was not already running on.
     fn hold_begins(&mut self) -> Option<u64> {
-        if self.held.is_empty() || self.hold.is_some() {
-            return None;
-        }
-        self.holds += 1;
-        self.hold = Some(self.holds);
-        self.hold
+        self.untimed.take()
     }
 
-    /// `hold` is up, so each project it still held is this run's to read,
-    /// and is named. Nothing where a watcher's answers ended it first.
+    /// `hold` is up, so each project still held under it is this run's to
+    /// read, and is named.
     fn hold_ends(&mut self, hold: u64) -> Vec<String> {
-        if self.hold != Some(hold) {
-            return Vec::new();
-        }
-        self.hold = None;
-        let given_up = std::mem::take(&mut self.held);
+        let given_up: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(_, under)| **under == hold)
+            .map(|(project, _)| project.clone())
+            .collect();
         for project in &given_up {
+            self.held.remove(project);
             self.current.remove(project);
+            self.given_up.insert(project.clone());
         }
-        self.given_up.extend(given_up.iter().cloned());
-        given_up.into_iter().collect()
+        given_up
     }
 
     /// A watcher has answered for `project`, so nothing holds it and it is
@@ -641,9 +651,6 @@ impl Watcher {
         self.down = false;
         self.held.remove(project);
         self.given_up.remove(project);
-        if self.held.is_empty() {
-            self.hold = None;
-        }
     }
 
     /// Take one line into what has been said, and say which project's
@@ -738,7 +745,7 @@ impl Watcher {
     /// this connection. An answer a watcher that has gone gave is not one,
     /// because a watch starts from every bead the project holds.
     fn standing(&self, project: &str) -> Option<Told> {
-        if self.held.contains(project) {
+        if self.held.contains_key(project) {
             return None;
         }
         self.current.get(project).map(|told| (**told).clone())
@@ -2678,6 +2685,54 @@ path = "/srv/work/dunwich"
         let again = taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
 
         assert_ne!(fingerprint(&again), fingerprint(&before));
+    }
+
+    fn a_view_staying() -> Staying {
+        let (telling, _told) = mpsc::channel();
+        Staying {
+            report: Box::new(telling),
+            tells: Tells::EveryMove(A_LONG_HOLD),
+            again_every: A_MOMENT,
+        }
+    }
+
+    /// A project a watcher back within the hold answers for, and loses again
+    /// when that watcher goes, is held a whole hold from its going, while
+    /// one it never answered keeps the hold it had.
+    #[test]
+    fn a_project_lost_again_is_held_from_the_watcher_losing_it() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+        taking(
+            &mut watcher,
+            &[fresh("dunwich", json!("ok")), fresh("ferry", json!("ok"))],
+        );
+        watcher.gone(Some(&staying), true);
+        let first = watcher.hold_begins().expect("a hold on both");
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        watcher.gone(Some(&staying), true);
+        let second = watcher.hold_begins();
+
+        let first_up = watcher.hold_ends(first);
+        let second_up = second.map(|second| watcher.hold_ends(second));
+
+        assert_eq!(first_up, ["ferry"]);
+        assert_eq!(second_up, Some(vec!["dunwich".to_string()]));
+    }
+
+    /// A watcher that has gone answers around nothing, even for a project
+    /// whose answer it reached another way than the run does and the run
+    /// still holds.
+    #[test]
+    fn a_held_answer_reached_another_way_is_not_answered_around() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        watcher.gone(Some(&staying), true);
+
+        watcher.answered_around("dunwich", true);
+
+        assert_eq!(watcher.around, BTreeSet::new());
     }
 
     /// A watcher that says it is alive and never answers holds a write's

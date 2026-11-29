@@ -2775,7 +2775,8 @@ as the watcher last said it, each project's freshness shows its age, and the
 foot says the watcher is down. The minute is the one a one-shot and the
 plugin already allow a watcher to answer in. It runs from the watcher going,
 so a watcher that comes back and answers nothing does not lengthen it. Each
-project a watcher answers for in the meantime is the watcher's again. Once
+project a watcher answers for in the meantime is the watcher's again, and if
+that watcher goes too, the project is held a minute from its going. Once
 the minute is up, the view reads for itself every project no watcher has
 answered for since, from then on, and each of those is read at once rather
 than at its next poll. Each view ends its hold at a point drawn at random

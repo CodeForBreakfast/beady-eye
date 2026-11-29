@@ -1267,8 +1267,8 @@ fn a_view_beside_a_watcher_reads_no_tracker_until_the_watcher_has_been_gone_a_mi
     bdi.settle(Duration::from_millis(300), THE_SCREEN_GIVING_UP);
     let asked_while_watching = tracker.calls();
     let read_by_the_watcher = reads_in_full(&tracker);
-    stopped(watcher);
     let went = Instant::now();
+    stopped(watcher);
     bdi.read_until(WATCHER_DOWN, THE_SCREEN_GIVING_UP);
     let asked_once_it_went = tracker.calls();
 
@@ -1350,8 +1350,8 @@ fn a_web_beside_a_watcher_reads_no_tracker_until_the_watcher_has_been_gone_a_min
 
     let (_web, address) = a_web_beside(&home, &tracker);
     until(|| the_page_at(&address).contains("dun-0tp"), "the page");
-    stopped(watcher);
     let went = Instant::now();
+    stopped(watcher);
     until(
         || the_page_at(&address).contains("the watcher is down"),
         "the page saying the watcher is down",
