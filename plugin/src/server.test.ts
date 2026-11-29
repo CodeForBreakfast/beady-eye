@@ -28,9 +28,9 @@ import type { Block } from './watches'
 
 const pluginRoot = new URL('..', import.meta.url).pathname
 // Built from the source under test, beside rather than over the bundle the
-// plugin carries.
+// plugin carries, and named as a module since no package.json sits beside it.
 const bundleDirectory = mkdtempSync(join(tmpdir(), 'beady-eye-bundle-'))
-const bundle = join(bundleDirectory, 'server.js')
+const bundle = join(bundleDirectory, 'server.mjs')
 const session = '6f1c2d3e-4a5b-4c6d-8e7f-901234567890'
 const cleared = '0e1d2c3b-4a59-4876-9543-210fedcba987'
 
