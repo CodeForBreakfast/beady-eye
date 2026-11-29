@@ -5527,6 +5527,7 @@ mod tests {
                 crate::model::snapshot::TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             )],
             Vec::new(),
@@ -5551,6 +5552,7 @@ mod tests {
                 crate::model::snapshot::TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             )],
             Vec::new(),
@@ -6111,6 +6113,7 @@ mod tests {
             tracker: crate::model::snapshot::TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         }];
         ground
@@ -6121,6 +6124,7 @@ mod tests {
         phrase::tracker_failure(&crate::model::snapshot::TrackerFailure::Unavailable {
             command: None,
             said: None,
+            unanswered: false,
         })
     }
 
@@ -6234,6 +6238,7 @@ mod tests {
             tracker: crate::model::snapshot::TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         };
         assert!(

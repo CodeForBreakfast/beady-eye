@@ -46,6 +46,7 @@ pub(in crate::tui) fn a_snapshot() -> Snapshot {
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         )
     });

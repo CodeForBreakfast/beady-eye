@@ -450,7 +450,7 @@ mod tests {
     use crate::collect::run::{FailureKind, Retained};
     use crate::model::join::JoinSource;
     use crate::model::snapshot::TrackerFailure;
-    use crate::model::types::testing::{an_unplaced, an_unreadable, an_unstarted};
+    use crate::model::types::testing::{an_unanswered, an_unplaced, an_unreadable, an_unstarted};
     use chrono::{TimeDelta, TimeZone};
     use pretty_assertions::assert_eq;
 
@@ -542,11 +542,19 @@ mod tests {
                 TrackerFailure::Auth { .. } => Some(TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 }),
                 TrackerFailure::Unavailable { said: None, .. } => Some(an_unplaced()),
-                TrackerFailure::Unavailable { said: Some(_), .. } => {
-                    Some(TrackerFailure::NotInstalled { command: None })
-                }
+                TrackerFailure::Unavailable {
+                    said: Some(_),
+                    unanswered: false,
+                    ..
+                } => Some(an_unanswered()),
+                TrackerFailure::Unavailable {
+                    said: Some(_),
+                    unanswered: true,
+                    ..
+                } => Some(TrackerFailure::NotInstalled { command: None }),
                 TrackerFailure::NotInstalled { .. } => Some(TrackerFailure::Unstartable {
                     command: None,
                     error: None,
