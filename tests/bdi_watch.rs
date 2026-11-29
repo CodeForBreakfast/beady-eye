@@ -549,16 +549,19 @@ fn a_tracker_failing_for_a_reason_bdi_cannot_place_says_what_bd_said_and_never_t
 }
 
 /// A tracker bd could not reach is told to a watch and written to the log
-/// with the command bd failed on, and with nothing bd said.
+/// as not answering, with the command bd failed on and what bd said, which
+/// is the only thing that says how it was not reached. The password bd was
+/// handed reaches neither.
 #[test]
-fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on() {
+fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on_and_what_bd_said() {
     let home = a_home_naming_one_project_settled("watch-placed", NOT_POLLED);
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     tracker.refuses_with(
         READ_IN_FULL,
-        "Error: dial tcp 192.0.2.7:3306: i/o timeout\n",
+        &format!("Error: dial tcp 192.0.2.7:3306: i/o timeout as {PASSWORD}\n"),
     );
+    const SAID: &str = "Error: dial tcp 192.0.2.7:3306: i/o timeout as <redacted>";
 
     let (answer, logged) = told_and_logged(&home, &tracker, None);
 
@@ -568,15 +571,16 @@ fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on() {
         .as_str()
         .unwrap_or_else(|| panic!("the command is told: {unreachable}"));
     assert!(command.ends_with(READ_IN_FULL), "{command}");
-    assert_eq!(unreachable.get("said"), None, "{unreachable}");
+    assert_eq!(unreachable["said"], SAID, "{unreachable}");
+    assert_eq!(unreachable["unanswered"], true, "{unreachable}");
     assert!(
-        logged.contains(&format!("the tracker did not answer · bd {command}")),
-        "the log names the command: {logged}"
+        logged.contains(&format!(
+            "the tracker did not answer · bd {command} · {SAID}"
+        )),
+        "the log names the command and what bd said: {logged}"
     );
-    assert!(
-        !logged.contains("192.0.2.7"),
-        "bd's words are kept out: {logged}"
-    );
+    let told: Vec<String> = answer.iter().map(Value::to_string).collect();
+    never_the_password(told.iter().map(String::as_str).chain([logged.as_str()]));
 }
 
 /// A `bd` the operating system will not start is told to a watch, written to
