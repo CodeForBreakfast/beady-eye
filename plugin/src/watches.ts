@@ -348,15 +348,25 @@ const mendsItself = (why: Down) =>
   (why.why === 'refused' || why.why === 'closed' || why.why === 'wedged')
 
 /** Why the watcher is down, in a sentence for each socket that let `downs`
- * down. A socket's sentence gives a reason connecting again cannot mend where
- * any of its downs gave one, since that is what the user is to be told. */
+ * down. Where its downs gave reasons connecting again cannot mend, a socket
+ * has a sentence for each of those instead, since they are what the user is
+ * to be told. */
 const areDown = (downs: readonly Down[]) => {
-  const sockets = new Map<string | undefined, Down>()
+  const sockets = new Map<string | undefined, readonly Down[]>()
   for (const why of downs) {
     const socket = socketOf(why)
-    if (!sockets.has(socket) || !mendsItself(why)) sockets.set(socket, why)
+    const reasons = sockets.get(socket) ?? []
+    if (!reasons.some((reason) => Equal.equals(reason, why))) {
+      sockets.set(socket, [...reasons, why])
+    }
   }
-  return [...sockets.values()].map(isDown).join(' ')
+  return [...sockets.values()]
+    .flatMap((reasons) => {
+      const forTheUser = reasons.filter((why) => !mendsItself(why))
+      return forTheUser.length > 0 ? forTheUser : reasons.slice(0, 1)
+    })
+    .map(isDown)
+    .join(' ')
 }
 
 /** Why the watcher will not watch `bead`, given the reason it sent. */
@@ -589,6 +599,10 @@ export const makeWatches: Effect.Effect<
   const tell = (said: Omit<News, 'told'>, unsent: Effect.Effect<void> = Effect.void) =>
     Queue.offer(news, { ...said, told: Effect.void, unsent })
 
+  /** Milliseconds by a clock that setting the system's clock cannot move, so
+   * an outage's minute is a minute. */
+  const steadyNow = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+
   /** Run `check` once the watcher or a tracker has had a minute to come
    * back. */
   const inAMinute = (check: Effect.Effect<void>) =>
@@ -600,7 +614,7 @@ export const makeWatches: Effect.Effect<
    * cannot watch that it is to hear of, once one of them is due at `at`. */
   const tellDownAt = (at: number) =>
     Effect.gen(function* () {
-      const now = Math.max(yield* Clock.currentTimeMillis, at)
+      const now = Math.max(yield* steadyNow, at)
       const accepted = [...watches.values()].filter(isAccepted)
       const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]))
       const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor))
@@ -707,7 +721,7 @@ export const makeWatches: Effect.Effect<
     const firstHeard = Deferred.makeUnsafe<void>()
     const goDown = (why: Down) =>
       Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
+        const now = yield* steadyNow
         const was = known.connection
         known.connection = wentDown(was, why, now)
         if (known.connection === was) return

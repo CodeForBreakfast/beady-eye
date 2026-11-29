@@ -1656,6 +1656,14 @@ test('a running watcher that takes connections and never answers them wakes the 
   expect(await use.nextMessage()).toEqual(started)
 })
 
+/** Timing that leaves a bead down for longer than the minute, so another
+ * bead can go down another way meanwhile. */
+const slowToTryAgain: Timing = {
+  ...timing,
+  firstPause: Duration.seconds(5),
+  longestPause: Duration.seconds(5),
+}
+
 test('beads let down at two sockets are told of in one message naming both sockets', async () => {
   const first = aPlace()
   const second = aPlace()
@@ -1665,11 +1673,6 @@ test('beads let down at two sockets are told of in one message naming both socke
       '[[projects]]\nname = "summit-works"\n',
       '[[projects]]\nname = "harbour"\n',
     ].join('\n')
-  const slowToTryAgain = {
-    ...timing,
-    firstPause: Duration.seconds(5),
-    longestPause: Duration.seconds(5),
-  }
   const firstWatcher = await aWatcherAt(first.at as string)
   const use = await aServerReading(first, naming(first.at as string), slowToTryAgain)
   const inSummitWorks = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
@@ -1706,11 +1709,6 @@ test('beads let down at two sockets are told of in one message naming both socke
 
 test('a socket some beads cannot believe is told of by why, so the session tells the user', async () => {
   const place = aPlace()
-  const slowToTryAgain = {
-    ...timing,
-    firstPause: Duration.seconds(5),
-    longestPause: Duration.seconds(5),
-  }
   const watcher = await aWatcherAt(place.at as string)
   const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
   const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
@@ -1724,6 +1722,32 @@ test('a socket some beads cannot believe is told of by why, so the session tells
   expect(await use.nextMessage()).toEqual({
     content: [
       `The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      'These beads are not watched until it is back:',
+      `- ${watched}`,
+      '- smt-4kd3p.20 in harbour',
+      ...tellTheUser,
+    ].join('\n'),
+    meta: { watcher: 'down' },
+  })
+})
+
+test('a socket let down two ways the user must hear of says both', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  ;(await watcher.next()).connection.write(
+    said(theBead(), { ...freshness('summit-works'), protocol: 2 }),
+  )
+  await answer
+
+  watcher.stop()
+  writeFileSync(place.at as string, '')
+  await use('watch', { id: 'smt-4kd3p.20', project: 'harbour' })
+
+  expect(await use.nextMessage()).toEqual({
+    content: [
+      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one. The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
       'These beads are not watched until it is back:',
       `- ${watched}`,
       '- smt-4kd3p.20 in harbour',
