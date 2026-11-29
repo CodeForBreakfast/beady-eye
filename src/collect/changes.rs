@@ -117,7 +117,7 @@ pub enum Answer {
 }
 
 /// What a writer said of a project `bdi` watches.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Heard {
     /// Its work has moved, and it is read again. A bare name says this.
     Changed(String),

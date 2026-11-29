@@ -603,9 +603,14 @@ impl Cli<'_> {
     ) -> Option<Result<OpenGates, OpenFailure>> {
         let held = self.held_by_the_watcher(project)?;
         let listed = open_gates_among(&held);
+        let held_back = held_back_among(&held);
         Some(
-            open_gates(&listed, |gate| Ok(held_back_among(&held, gate)), wanted)
-                .map_err(OpenFailure::from),
+            open_gates(
+                &listed,
+                |gate| Ok(held_back.get(gate).cloned().unwrap_or_default()),
+                wanted,
+            )
+            .map_err(OpenFailure::from),
         )
     }
 
@@ -697,20 +702,22 @@ fn open_gates_among(beads: &[Arc<Bead>]) -> Vec<&Bead> {
         .collect()
 }
 
-/// The id of each of `beads` that `gate` holds back, as `bd dep list
-/// --direction=up --type blocks` answers it.
-fn held_back_among(beads: &[Arc<Bead>], gate: &str) -> Vec<String> {
-    beads
-        .iter()
-        .filter(|bead| {
-            bead.dependencies.iter().any(|dependency| {
-                dependency.on == gate
-                    && dependency.edge == Edge::Blocks
-                    && dependency.project.is_none()
-            })
-        })
-        .map(|bead| bead.id.clone())
-        .collect()
+/// The id of each of `beads` that each bead holds back, by the bead holding
+/// it back, as `bd dep list --direction=up --type blocks` answers for each.
+fn held_back_among(beads: &[Arc<Bead>]) -> BTreeMap<&str, Vec<String>> {
+    let mut held_back: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for bead in beads {
+        let mut holding: BTreeSet<&str> = BTreeSet::new();
+        for dependency in &bead.dependencies {
+            if dependency.edge == Edge::Blocks && dependency.project.is_none() {
+                holding.insert(&dependency.on);
+            }
+        }
+        for on in holding {
+            held_back.entry(on).or_default().push(bead.id.clone());
+        }
+    }
+    held_back
 }
 
 /// The gates among `listed` that `bdi gates` settles and whose repo is
@@ -1824,7 +1831,7 @@ mod tests {
             edge("ark-0i5", Edge::Blocks, None),
         ));
 
-        assert_eq!(held_back_among(&beads, "ark-4mm"), ["ark-esf"]);
+        assert_eq!(held_back_among(&beads)["ark-4mm"], ["ark-esf"]);
     }
 
     const JOINED: &str = include_str!("../../tests/fixtures/joined_bd_list.json");

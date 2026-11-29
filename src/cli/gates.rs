@@ -8,12 +8,12 @@
 //! closes a bead gate as soon as either says the tracker holding its bead
 //! changed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -276,17 +276,55 @@ impl From<Delivery> for Woken {
 /// waiting for the loop and the loop woken for it. A producer is never held
 /// up by a full queue of wakes, because the loop may be waiting on the
 /// watcher whose thread is reporting. The loop takes a waiting change at
-/// its next wake of any kind.
+/// its next wake of any kind. A report the loop has yet to take is not
+/// passed on again, since hearing it twice changes nothing.
 #[derive(Clone)]
 struct Passing {
-    heard: mpsc::Sender<(Teller, changes::Heard)>,
+    heard: mpsc::Sender<Report>,
+    unheard: Unheard,
     teller: Teller,
     wake: mpsc::SyncSender<Woken>,
     waiting: ChangeWaiting,
 }
 
+/// A producer's report, and who told it.
+type Report = (Teller, changes::Heard);
+
+/// The reports passed on to the loop that it has yet to take.
+#[derive(Clone, Default)]
+struct Unheard(Arc<Mutex<HashSet<Report>>>);
+
+impl Unheard {
+    fn reports(&self) -> std::sync::MutexGuard<'_, HashSet<Report>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The reports passed on to the loop, for it to take.
+struct Reports {
+    heard: mpsc::Receiver<Report>,
+    unheard: Unheard,
+}
+
+impl Reports {
+    /// The next report passed on, if one is waiting.
+    fn try_recv(&self) -> Result<Report, mpsc::TryRecvError> {
+        let report = self.heard.try_recv()?;
+        self.unheard.reports().remove(&report);
+        Ok(report)
+    }
+}
+
+impl Drop for Reports {
+    /// Pass on every report from now, so the reporter learns the loop has
+    /// gone.
+    fn drop(&mut self) {
+        self.unheard.reports().clear();
+    }
+}
+
 /// Who told this run of a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Teller {
     /// The watcher, as a producer heard through it.
     TheWatcher,
@@ -314,7 +352,11 @@ impl changes::Report for Passing {
             heard,
             changes::Heard::Changed(_) | changes::Heard::Written(_)
         );
-        if self.heard.send((self.teller, heard)).is_err() {
+        let report = (self.teller, heard);
+        if !self.unheard.reports().insert(report.clone()) {
+            return true;
+        }
+        if self.heard.send(report).is_err() {
             return false;
         }
         if !changed || self.waiting.0.swap(true, Ordering::SeqCst) {
@@ -357,31 +399,27 @@ impl ChangeWaiting {
     }
 }
 
-fn passing_on(
-    wake: mpsc::SyncSender<Woken>,
-) -> (
-    Passing,
-    mpsc::Receiver<(Teller, changes::Heard)>,
-    ChangeWaiting,
-) {
+fn passing_on(wake: mpsc::SyncSender<Woken>) -> (Passing, Reports, ChangeWaiting) {
     let (passed_on, heard) = mpsc::channel();
+    let unheard = Unheard::default();
     let waiting = ChangeWaiting::default();
     (
         Passing {
             heard: passed_on,
+            unheard: unheard.clone(),
             teller: Teller::TheWatcher,
             wake,
             waiting: waiting.clone(),
         },
-        heard,
+        Reports { heard, unheard },
         waiting,
     )
 }
 
 /// Take every report a producer has made since the last, `now`, so a
 /// delivery settles against what they said.
-fn hear(kept: &mut Kept, heard: &mpsc::Receiver<(Teller, changes::Heard)>, now: Instant) {
-    for (teller, heard) in heard.try_iter() {
+fn hear(kept: &mut Kept, reports: &Reports, now: Instant) {
+    while let Ok((teller, heard)) = reports.try_recv() {
         match teller {
             Teller::TheWatcher => kept.heard(&heard, now),
             Teller::AProducerHere => kept.heard_here(&heard, now),
@@ -1026,10 +1064,11 @@ mod tests {
         assert!(waiting.taken());
     }
 
+    /// The loop hears every report as it takes a waiting change.
     #[test]
     fn changes_reported_before_the_loop_takes_them_wake_it_once() {
         let (wake, woken) = mpsc::sync_channel(8);
-        let (passing, _heard, waiting) = passing_on(wake);
+        let (passing, heard, waiting) = passing_on(wake);
 
         assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
         assert!(passing.report(changes::Heard::Written("dunwich".to_string())));
@@ -1037,8 +1076,41 @@ mod tests {
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
         assert!(woken.try_recv().is_err());
         assert!(waiting.taken());
+        while heard.try_recv().is_ok() {}
         assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+    }
+
+    /// Hearing a report again before the loop takes anything else changes
+    /// nothing, so a producer reporting faster than the loop takes reports
+    /// leaves at most one of each waiting.
+    #[test]
+    fn a_report_already_waiting_for_the_loop_is_not_passed_on_again() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let arkham = || changes::Heard::Changed("arkham".to_string());
+
+        assert!(passing.report(arkham()));
+        assert!(passing.report(arkham()));
+        assert!(passing.told_here().report(arkham()));
+
+        assert_eq!(heard.try_recv(), Ok((Teller::TheWatcher, arkham())));
+        assert_eq!(heard.try_recv(), Ok((Teller::AProducerHere, arkham())));
+        assert!(heard.try_recv().is_err());
+        assert!(passing.report(arkham()));
+        assert_eq!(heard.try_recv(), Ok((Teller::TheWatcher, arkham())));
+    }
+
+    #[test]
+    fn a_reporter_whose_loop_has_gone_is_told_so_even_of_a_report_still_waiting() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let arkham = || changes::Heard::Changed("arkham".to_string());
+
+        assert!(passing.report(arkham()));
+        drop(heard);
+
+        assert!(!passing.report(arkham()));
     }
 
     #[test]
