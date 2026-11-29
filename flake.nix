@@ -3842,15 +3842,30 @@ and a second line"
                 "s|(github:CodeForBreakfast/beady-eye/)v[^\"[:space:]]+|\1v$version|g"
               ;;
             plugin)
+              manifests="plugin/.claude-plugin/plugin.json plugin/package.json"
+              for manifest in $manifests; do
+                cp "$manifest" "$manifest.unstamped"
+              done
+
               # Edited in place rather than through jq, which would reformat
               # each file whole. Only a top-level key sits two spaces in.
-              for manifest in plugin/.claude-plugin/plugin.json plugin/package.json; do
+              for manifest in $manifests; do
                 rewrite "$manifest" sed -E \
                   "s|^(  \"version\": )\"[^\"]*\"|\1\"$version\"|"
               done
 
               # The server reports the version, so its bundle is built again.
-              ${buildPluginBundle}/bin/build-plugin-bundle plugin || exit 1
+              # A bundle that does not build leaves the manifests as they were,
+              # so the same version can be stamped once the cause is fixed.
+              if ! ${buildPluginBundle}/bin/build-plugin-bundle plugin; then
+                for manifest in $manifests; do
+                  mv "$manifest.unstamped" "$manifest"
+                done
+                exit 1
+              fi
+              for manifest in $manifests; do
+                rm "$manifest.unstamped"
+              done
 
               rewrite README.md sed -E \
                 "s|(CodeForBreakfast/beady-eye[@#]plugin-v)[^[:space:]\`\"]+|\1$version|g"
@@ -4010,18 +4025,25 @@ and a second line"
           printf 'import { missing } from "./nowhere"\nconsole.log(missing)\n' > "$tree/plugin/src/main.ts"
           output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
           [ "$status" = 1 ] || fail "expected exit 1 for a server that does not build, got $status:"
+          output="$( claude-plugin-versions-agree "$tree" 2>&1 )" ||
+            fail "a refused stamp left the plugin's places disagreeing:"
 
           # The bundle is built with the dependencies this flake's lock
           # installs, so a tree locking others is refused rather than bundled
           # with the wrong ones.
           printf 'import { version } from "../package.json"\nconsole.log(version)\n' > "$tree/plugin/src/main.ts"
           echo '{}' > "$tree/plugin/bun.lock"
-          output="$( stamp-version plugin 1.2.0-rc.5 "$tree" 2>&1 )" && status=0 || status=$?
+          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
           [ "$status" = 1 ] || fail "expected exit 1 for a tree locking other dependencies, got $status:"
           case "$output" in
             *plugin/bun.lock*) ;;
             *) fail "the refusal did not name plugin/bun.lock:" ;;
           esac
+
+          # Once the cause is fixed, the same version stamps at once.
+          install -m 644 ${./plugin/bun.lock} "$tree/plugin/bun.lock"
+          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" ||
+            fail "a retry of the refused version was itself refused:"
 
           output="$( stamp-version 2>&1 )" && status=0 || status=$?
           [ "$status" = 2 ] || fail "expected exit 2 with no argument, got $status:"
