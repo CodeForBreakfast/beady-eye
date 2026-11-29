@@ -20,7 +20,7 @@ Minor release, **0.47.0 → 0.48.0**.
 
 ## Upgrading
 
-**Restart `bdi watch` after upgrading if you use the new flag.** A watcher started before the upgrade cannot say which beads nobody watches, so until it restarts bdi flags none of them.
+**Restart `bdi watch` after upgrading.** A watcher started before the upgrade cannot say which beads nobody watches, so until it restarts bdi flags none of them. It also does not answer the writes `bdi gates` tells it of in order, so until it restarts `bdi gates` can settle a gate up to a minute late.
 
 ## Maintenance
 
