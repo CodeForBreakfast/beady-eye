@@ -1445,9 +1445,9 @@ the same way. A look that reads a project because it polls, or because the
 last read failed, has the watcher read the project again and takes that read,
 so a project the watcher does not poll is still polled. It still reads a
 bead's comments with `bd`, and only before telling the bead something it has
-not told it since it started. A project the watcher
-does not answer for, one it holds as lapsed, and every project once the
-watcher stops are read with `bd` as they would be with no watcher.
+not told it since it started. A project the watcher does not answer for, one
+it holds as lapsed, one it could not read, and every project once the watcher
+stops are read with `bd` as they would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

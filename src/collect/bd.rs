@@ -609,15 +609,16 @@ impl Cli<'_> {
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
     /// whose repo is `wanted`: from what the watcher holds of it where it
-    /// answers for the project, and otherwise from one listing of them. A
-    /// timer gate and a bead gate name no repo.
+    /// answers for the project with its beads, and otherwise from one
+    /// listing of them. The watcher's read can fail on a call this one never
+    /// makes, so a failure it met is no answer. A timer gate and a bead gate
+    /// name no repo.
     pub fn gates(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
-        if let Some(held) = self.watcher.and_then(|watcher| watcher.holds(project)) {
-            let held = held?;
+        if let Some(held) = self.held_by_the_watcher(project) {
             let listed = open_gates_among(&held);
             return Ok(open_gates(
                 &listed,
@@ -637,10 +638,10 @@ impl Cli<'_> {
     /// watcher answers for the project, each it holds comes from there, and
     /// only the rest from bd.
     pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
-        let Some(held) = self.watcher.and_then(|watcher| watcher.holds(project)) else {
+        let Some(held) = self.held_by_the_watcher(project) else {
             return self.listed_by_id(project, ids);
         };
-        let mut found: Vec<Bead> = held?
+        let mut found: Vec<Bead> = held
             .iter()
             .filter(|bead| ids.contains(&bead.id))
             .map(|bead| Bead::clone(bead))
@@ -654,6 +655,12 @@ impl Cli<'_> {
             found.extend(self.listed_by_id(project, &unheld)?);
         }
         Ok(found)
+    }
+
+    /// The beads the watcher holds of `project`, where it answers for the
+    /// project with them rather than with a failure.
+    fn held_by_the_watcher(&self, project: &Project) -> Option<Vec<Arc<Bead>>> {
+        self.watcher?.holds(project)?.ok()
     }
 
     /// Each of `ids` that `project`'s tracker holds, from one listing, of any

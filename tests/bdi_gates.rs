@@ -911,6 +911,31 @@ fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
     settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
 }
 
+/// The watcher's read of arkham fails on a call `bdi gates` never makes, and
+/// bd answers the calls it does, so `bdi gates` reads its gates from bd and
+/// settles them as it would with no watcher.
+#[test]
+fn a_bdi_gates_whose_watcher_cannot_read_a_tracker_reads_its_gates_from_bd() {
+    let home = a_home_looking_every("watcher-failing", &["arkham"], 1);
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    watchers_bd.refuses_for(
+        "arkham",
+        "ready --brief --limit 0 --json",
+        "Error: no ready list today\n",
+    );
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    holds_the_captured_gates(&tracker, "arkham");
+    tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&queried(), QUERIED);
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
+}
+
 #[test]
 fn a_signed_delivery_settles_the_pull_request_it_names_between_looks() {
     let home = a_home_looking_every("delivered", &["arkham"], 3600);

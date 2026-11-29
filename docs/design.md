@@ -2823,6 +2823,8 @@ holds back are the beads whose `blocks` edges name it, as `bd dep list
 one the watcher holds under that id, and only an id it holds none under is
 asked of bd. A project the watcher does not answer for, and every project
 once the watcher has gone, is read from bd as it would be with no watcher.
+So is a project the watcher could not read, since its read can fail on a
+call `bdi gates` never makes.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
