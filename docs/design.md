@@ -2826,12 +2826,25 @@ it since it started, so the read is rare and bounded.
 
 **Each write is told to the watcher, and no answer from before it is
 taken.** Once bd has taken a write settling makes, `bdi gates` says
-`written <project>` to the watcher, as `bdi bd` does. Until the watcher
-vouches for the project as of the write or later, `bdi gates` waits for it
-rather than read its gates from the beads as they were before the write. So
-a gate it has just closed is not found open and closed again. A change a
+`written <project>` to the watcher, as `bdi bd` does, but on the connection
+it watches on. The watcher answers `ok <project>` there, among its answers,
+and withholds every answer for the project after that until a read begun
+since comes back. So `bdi gates` takes no answer for the project that closes
+before the watcher's `ok`, and waits for the next rather than read its gates
+from the beads as they were before the write. A gate it has just closed is
+not found open and closed again. A timestamp could not do this. A producer's
+vouch heard just before the write can carry a later `as_of` than any time
+`bdi gates` can take, and the read the write asks for can begin before
+`bdi gates` hears the watcher's answer. A write the watcher went before
+answering is said again on the next connection. A change a
 producer reports on `bdi gates`'s own socket is told to the watcher the same
 way before `bdi gates` acts on it, since the watcher may not have heard it.
+
+**A poll has the watcher read again.** A look that reads a project because
+the project polls, or because its last read failed, says `written <project>`
+in the same way and takes the read that answers it. The watcher may not poll
+the project itself, and the poll is what `poll` or `--poll` asked for. A read that finds nothing
+moved is a vouch, which stands down a poll that waits to be covered.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date, and `bdi gates` reads it

@@ -144,7 +144,6 @@ impl Tells {
 /// not there, or goes, is looked for again every `again_every`. Dropping it
 /// hangs up.
 pub struct AsAProducer {
-    at: Option<PathBuf>,
     watcher: Arc<Shared>,
 }
 
@@ -176,7 +175,6 @@ impl AsAProducer {
         };
         let names = projects.iter().map(|project| project.name.as_str());
         Self {
-            at: at.map(Path::to_path_buf),
             watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
         }
     }
@@ -204,7 +202,15 @@ impl AsAProducer {
     /// Tell the watcher this run has just written to `project`, so that
     /// what [`Self::holds`] answers for it comes from a read made since.
     pub fn written(&self, project: &Project) {
-        moved(self.at.as_deref(), &self.watcher, &project.name);
+        self.watcher.said().written(&project.name);
+    }
+
+    /// Have the watcher read `project` again, so that what [`Self::holds`]
+    /// answers for it comes from that read. The watcher reads a project
+    /// again on being told of a write, and answers it only from a read begun
+    /// since, which is what is wanted here too.
+    pub fn reads_again(&self, project: &Project) {
+        self.watcher.said().written(&project.name);
     }
 
     /// `report`, with each change a producer reports told to the watcher
@@ -212,7 +218,6 @@ impl AsAProducer {
     /// reported it to this run alone.
     pub fn told_first(&self, report: impl Report) -> impl Report {
         ToldFirst {
-            at: self.at.clone(),
             watcher: Arc::clone(&self.watcher),
             report,
         }
@@ -220,7 +225,6 @@ impl AsAProducer {
 }
 
 struct ToldFirst<R> {
-    at: Option<PathBuf>,
     watcher: Arc<Shared>,
     report: R,
 }
@@ -228,20 +232,10 @@ struct ToldFirst<R> {
 impl<R: Report> Report for ToldFirst<R> {
     fn report(&self, heard: Heard) -> bool {
         if let Heard::Changed(project) | Heard::Written(project) = &heard {
-            moved(self.at.as_deref(), &self.watcher, project);
+            self.watcher.said().written(project);
         }
         self.report.report(heard)
     }
-}
-
-/// Tell the watcher at `at` that `project` has just moved, and take no
-/// answer for it from before now.
-fn moved(at: Option<&Path>, watcher: &Shared, project: &str) {
-    watcher
-        .said()
-        .written_at
-        .insert(project.to_string(), Utc::now());
-    tell_of_a_change(at, project);
 }
 
 impl Drop for AsAProducer {
@@ -426,10 +420,12 @@ struct Watcher {
     /// How many answers have changed what a project holds, over every
     /// connection, which numbers each project's beads.
     changes: u64,
-    /// When this run last wrote to each project it has written to. An
-    /// answer the watcher vouched for before then holds the beads as they
-    /// were before the write, so it is not taken.
-    written_at: BTreeMap<String, DateTime<Utc>>,
+    /// How many of the writes this run has said of each project the
+    /// watcher has yet to answer. It answers on the connection its answers
+    /// come on, and withholds every answer after it until a read begun
+    /// since comes back, so only an answer that closes after the last of
+    /// them holds the beads as the writes left them.
+    unanswered: BTreeMap<String, usize>,
 }
 
 /// One project as the watcher last said it stood.
@@ -450,17 +446,9 @@ struct Told {
     /// Whether the watcher said the project has lapsed since it was last
     /// vouched for.
     lapsed: bool,
-}
-
-impl Told {
-    /// Whether this answer holds what a write at `written_at` left, which
-    /// it does once the watcher has vouched for it since. An unreachable
-    /// tracker holds nothing to be out of date.
-    fn since(&self, written_at: Option<&DateTime<Utc>>) -> bool {
-        written_at.is_none_or(|written_at| {
-            self.unreachable.is_some() || self.as_of.is_some_and(|as_of| as_of >= *written_at)
-        })
-    }
+    /// Whether the answer may hold the beads as they were before a write
+    /// this run said, which the watcher had not answered when it closed.
+    before_a_write: bool,
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -509,6 +497,10 @@ enum Line {
         id: String,
         agent_sessions: BTreeSet<String>,
     },
+    /// The watcher's answer to a line a producer says, which this run says
+    /// only of a write.
+    #[serde(skip)]
+    Answered { project: String },
     #[serde(other)]
     Other,
 }
@@ -538,7 +530,7 @@ impl Shared {
             if let Some(told) = said
                 .current
                 .get(project)
-                .filter(|told| told.since(said.written_at.get(project)))
+                .filter(|told| !told.before_a_write)
             {
                 return Some(Arc::clone(told));
             }
@@ -583,6 +575,27 @@ impl Watcher {
         }
     }
 
+    /// Say on the connection to the watcher that this run has just written
+    /// to `project`, or on the next one where there is none, and take no
+    /// answer for it closed before the watcher answers that.
+    fn written(&mut self, project: &str) {
+        *self.unanswered.entry(project.to_string()).or_default() += 1;
+        if let Some(told) = self.current.get_mut(project) {
+            Arc::make_mut(told).before_a_write = true;
+        }
+        self.say_written(project);
+    }
+
+    fn say_written(&mut self, project: &str) {
+        let sent = self
+            .writing
+            .as_mut()
+            .map(|to| writeln!(to, "{}", Heard::Written(project.to_string()).line()).is_ok());
+        if sent == Some(false) {
+            self.hang_up();
+        }
+    }
+
     /// Send the watch line for `project`, where there is a connection to
     /// send it on.
     fn watch(&mut self, project: &str) {
@@ -606,6 +619,14 @@ impl Watcher {
         self.writing = Some(to);
         for project in self.asked.clone() {
             self.watch(&project);
+        }
+        // The watcher that went may not have heard them, and answers once
+        // for any number of the same write.
+        for unanswered in self.unanswered.values_mut() {
+            *unanswered = 1;
+        }
+        for project in self.unanswered.keys().cloned().collect::<Vec<_>>() {
+            self.say_written(&project);
         }
         true
     }
@@ -678,12 +699,21 @@ impl Watcher {
                 told.reach = reach;
                 told.watching = watching;
                 told.lapsed = lapsed;
+                told.before_a_write = self.unanswered.contains_key(&project);
                 told.unreachable = match tracker {
                     TrackerState::Unreachable(failure) => Some(failure),
                     _ => None,
                 };
                 self.current.insert(project.clone(), Arc::new(told));
                 return Some(Some(Moved::Answer(project)));
+            }
+            Line::Answered { project } => {
+                if let Some(unanswered) = self.unanswered.get_mut(&project) {
+                    *unanswered -= 1;
+                    if *unanswered == 0 {
+                        self.unanswered.remove(&project);
+                    }
+                }
             }
             Line::Refused { asked } => {
                 let project = asked.strip_prefix(WATCH_ALL)?.trim();
@@ -854,7 +884,22 @@ fn answered(from: &mut BufReader<UnixStream>, patience: Duration) -> bool {
 /// `giving_up`. Nothing where it finished none, closed the connection, or
 /// sent something that is not a line about a watch.
 fn next(from: &mut BufReader<UnixStream>, giving_up: Instant) -> Option<Line> {
-    serde_json::from_slice(&finished_before(from, giving_up)?).ok()
+    line_of(&finished_before(from, giving_up)?)
+}
+
+/// What `line` from the watcher says, where it is a line about a watch or
+/// the watcher's answer to a write. The watcher answers a project it does
+/// not read as unknown, and refuses the watch of it too.
+fn line_of(line: &[u8]) -> Option<Line> {
+    let answered = line
+        .strip_prefix(b"ok ")
+        .or_else(|| line.strip_prefix(b"unknown "));
+    match answered {
+        Some(project) => Some(Line::Answered {
+            project: String::from_utf8(project.to_vec()).ok()?,
+        }),
+        None => serde_json::from_slice(line).ok(),
+    }
 }
 
 /// The next line the watcher finishes sending on `from` before
@@ -2469,25 +2514,76 @@ path = "/srv/work/dunwich"
         assert!(heard.holds(project(&cfg, "dunwich")).is_none());
     }
 
+    /// A watcher that holds `lines` of dunwich, connected to a run that
+    /// says what is sent on `saying`, line by line, then waits for the
+    /// test to say what to send next on `sending`.
+    fn a_watcher_hearing(
+        named: &str,
+        lines: Vec<String>,
+    ) -> (PathBuf, mpsc::Receiver<String>, mpsc::Sender<String>) {
+        let at = a_socket(named);
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (said, saying) = mpsc::channel();
+        let (send, sending) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            let (mut watching, _) = watcher.accept().expect("the run connects");
+            let reading = BufReader::new(watching.try_clone().expect("a second handle"));
+            thread::spawn(move || {
+                for line in reading.lines() {
+                    let Ok(line) = line else { return };
+                    if said.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+            for line in lines {
+                writeln!(watching, "{line}").expect("the run reads");
+            }
+            for line in sending {
+                writeln!(watching, "{line}").expect("the run reads");
+            }
+        });
+        (at, saying, send)
+    }
+
+    /// The written line goes on the connection the answers come on, so
+    /// that every answer after the watcher's answer to it is one the
+    /// watcher gave once it knew of the write.
+    #[test]
+    fn heard_as_a_producer_a_write_is_said_on_the_watch_and_answered_there() {
+        let (at, saying, send) = a_watcher_hearing(
+            "producer-writes-on-the-watch",
+            vec![bead("dunwich", "dun-1", true, &[]), fresh("dunwich", json!("ok"))],
+        );
+        let cfg = projects();
+        let (heard, told) = as_a_producer(&at, &cfg);
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert!(heard.holds(project(&cfg, "dunwich")).is_some());
+
+        heard.written(project(&cfg, "dunwich"));
+
+        let mut lines = std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok());
+        assert!(lines.any(|line| line == "written dunwich"));
+        send.send("ok dunwich".to_string()).expect("the watcher sends");
+        send.send(bead("dunwich", "dun-2", true, &[])).expect("the watcher sends");
+        send.send(fresh("dunwich", json!("ok"))).expect("the watcher sends");
+        let held = heard
+            .holds(project(&cfg, "dunwich"))
+            .expect("the watcher answers for dunwich")
+            .expect("and reaches it");
+        let mut ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["dun-1", "dun-2"]);
+    }
+
     /// A producer may report a change to the run alone, which the watcher
     /// then has not heard of.
     #[test]
-    fn a_change_a_producer_reports_is_told_to_the_watcher_before_the_run_hears_it() {
-        let at = a_socket("producer-told-first");
-        let watcher = UnixListener::bind(&at).expect("the socket is ours");
-        let (said, saying) = mpsc::channel();
-        thread::spawn(move || {
-            let (mut watching, _) = watcher.accept().expect("the run connects");
-            writeln!(watching, "{}", fresh("dunwich", json!("ok"))).expect("the run reads");
-            let (mut telling, _) = watcher.accept().expect("the run tells of the change");
-            let mut line = String::new();
-            BufReader::new(telling.try_clone().expect("a second handle"))
-                .read_line(&mut line)
-                .expect("a line");
-            said.send(line).expect("the test waits");
-            writeln!(telling, "ok").expect("the run reads");
-            let _ = watching.read_to_end(&mut Vec::new());
-        });
+    fn a_change_a_producer_reports_is_said_to_the_watcher_before_the_run_hears_it() {
+        let (at, saying, _send) = a_watcher_hearing(
+            "producer-told-first",
+            vec![fresh("dunwich", json!("ok"))],
+        );
         let cfg = projects();
         let (heard, told) = as_a_producer(&at, &cfg);
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
@@ -2496,39 +2592,92 @@ path = "/srv/work/dunwich"
         let reporting = heard.told_first(passed);
 
         assert!(reporting.report(changed("dunwich")));
-        assert_eq!(
-            saying.try_recv().map(|line| line.trim_end().to_string()),
-            Ok(Heard::Written("dunwich".to_string()).line())
-        );
         assert_eq!(passing.try_recv(), Ok(changed("dunwich")));
-        assert!(heard.watcher.said().written_at.contains_key("dunwich"));
+        assert!(heard.watcher.said().unanswered.contains_key("dunwich"));
+        let mut lines = std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok());
+        assert!(lines.any(|line| line == "written dunwich"));
     }
 
-    /// An answer the watcher vouched for before the run wrote holds the
-    /// beads as they were before the write.
+    /// An answer that closed before the watcher answered the run's write
+    /// may hold the beads as they were before it, so it is not taken. One
+    /// that closed after is.
     #[test]
-    fn an_answer_vouched_for_before_the_run_wrote_is_not_taken_and_one_since_is() {
-        let vouched = "2026-08-30T11:59:30Z".parse().expect("a time");
-        let answering = |written_at: DateTime<Utc>| {
-            let shared = Shared {
-                said: Mutex::new(Watcher {
-                    current: BTreeMap::from([(
-                        "dunwich".to_string(),
-                        Arc::new(Told {
-                            as_of: Some(vouched),
-                            ..Told::default()
-                        }),
-                    )]),
-                    written_at: BTreeMap::from([("dunwich".to_string(), written_at)]),
-                    ..Watcher::default()
-                }),
-                moved: Condvar::new(),
-            };
-            shared.answer_for("dunwich").is_some()
+    fn an_answer_closed_before_the_watcher_answered_a_write_is_not_taken_and_one_after_is() {
+        let mut watcher = Watcher::default();
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        assert!(!watcher.current["dunwich"].before_a_write);
+
+        watcher.written("dunwich");
+        let flagged_at_once = watcher.current["dunwich"].before_a_write;
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        let flagged_before_the_answer = watcher.current["dunwich"].before_a_write;
+        watcher
+            .take(Line::Answered {
+                project: "dunwich".to_string(),
+            })
+            .expect("an answer this run reads");
+        let flagged_by_the_answer = watcher.current["dunwich"].before_a_write;
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+
+        assert!(flagged_at_once);
+        assert!(flagged_before_the_answer);
+        assert!(flagged_by_the_answer);
+        assert!(!watcher.current["dunwich"].before_a_write);
+    }
+
+    /// Two writes before the watcher answers either leave answers untaken
+    /// until it has answered both.
+    #[test]
+    fn an_answer_closed_between_the_answers_to_two_writes_is_not_taken() {
+        let mut watcher = Watcher::default();
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        watcher.written("dunwich");
+        watcher.written("dunwich");
+        let answered = || Line::Answered {
+            project: "dunwich".to_string(),
         };
 
-        assert!(!answering(vouched + chrono::TimeDelta::seconds(1)));
-        assert!(answering(vouched));
+        watcher.take(answered()).expect("an answer this run reads");
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        let between = watcher.current["dunwich"].before_a_write;
+        watcher.take(answered()).expect("an answer this run reads");
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+
+        assert!(between);
+        assert!(!watcher.current["dunwich"].before_a_write);
+    }
+
+    /// A write the watcher went before answering is said again on the next
+    /// connection, since the watcher may never have heard it.
+    #[test]
+    fn a_write_unanswered_when_the_watcher_went_is_said_again_on_reconnecting() {
+        let mut watcher = Watcher::default();
+        watcher.written("dunwich");
+        watcher.written("dunwich");
+        let (ours, theirs) = UnixStream::pair().expect("a pair");
+
+        assert!(watcher.connected(ours));
+
+        drop(watcher);
+        let mut said = String::new();
+        BufReader::new(theirs)
+            .read_to_string(&mut said)
+            .expect("what was said");
+        assert_eq!(said, "written dunwich\n");
+    }
+
+    /// The watcher answers each line a producer says, naming the project.
+    #[test]
+    fn a_watcher_answering_a_write_is_read_as_its_answer() {
+        assert!(matches!(
+            line_of(b"ok dunwich"),
+            Some(Line::Answered { project }) if project == "dunwich"
+        ));
+        assert!(matches!(
+            line_of(b"unknown dunwich"),
+            Some(Line::Answered { project }) if project == "dunwich"
+        ));
+        assert!(line_of(b"malformed").is_none());
     }
 
     /// Dropping what hears the watcher is the run being done with it.

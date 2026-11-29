@@ -852,11 +852,46 @@ fn a_gate_a_running_bdi_watch_holds_is_settled_with_no_read_of_bd_by_bdi_gates()
     assert_eq!(tracker.calls(), [RESOLVING_4MM]);
 }
 
+/// arkham's config says not to poll it, so the watcher reads it only when
+/// asked, and nothing tells it of the gate that comes. `bdi gates` is told
+/// to poll, so each look has the watcher read arkham again.
+#[test]
+fn a_bdi_gates_told_to_poll_has_the_watcher_read_again_at_each_look() {
+    let home = a_home_looking_every("watched-poll", &["arkham"], 1);
+    let config = home.join("config.toml");
+    let stated = std::fs::read_to_string(&config).expect("the config was ours to write")
+        + "poll = false\n";
+    std::fs::write(&config, stated).expect("the config is ours to write");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", RESOLVING_4MM, "✓ Gate resolved: ark-4mm\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(42), &answer(42, MERGED));
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--poll");
+    let settling = Settling::spawned(&home, command);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    std::thread::sleep(Duration::from_secs(1));
+
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_42);
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-4mm");
+    assert_eq!(tracker.calls(), [RESOLVING_4MM]);
+}
+
 /// The watcher holds no gates in arkham and bd holds the captured ones, so a
 /// gate settled is one `bdi gates` read from bd once the watcher had gone.
+/// arkham polls, so no vouch from the watcher stands its poll down, and the
+/// first look after the watcher goes reads it.
 #[test]
 fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
     let home = a_home_looking_every("watcher-gone", &["arkham"], 1);
+    let config = home.join("config.toml");
+    let stated = std::fs::read_to_string(&config).expect("the config was ours to write")
+        + "poll = true\n";
+    std::fs::write(&config, stated).expect("the config is ours to write");
     let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
     watchers_bd.holds_for("arkham", "[]");
     let watching = Watching::started(&home, &watchers_bd);

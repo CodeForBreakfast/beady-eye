@@ -588,6 +588,21 @@ impl Cli<'_> {
         })
     }
 
+    /// As [`Self::gates`], from a read of the tracker begun now: a watcher
+    /// answering for the project is asked to read it again, and only that
+    /// read is taken. A poll is this, since the watcher may not poll the
+    /// project itself.
+    pub fn gates_read_again(
+        &self,
+        project: &Project,
+        wanted: impl Fn(Option<&str>) -> bool,
+    ) -> Result<OpenGates, OpenFailure> {
+        if let Some(watcher) = self.watcher {
+            watcher.reads_again(project);
+        }
+        self.gates(project, wanted)
+    }
+
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
     /// whose repo is `wanted`: from what the watcher holds of it where it
     /// answers for the project, and otherwise from one listing of them. A
