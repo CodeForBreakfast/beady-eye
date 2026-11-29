@@ -675,7 +675,7 @@ fn a_project_whose_credential_command_will_not_run_says_so_once_opened() {
 #[test]
 fn a_project_whose_environment_will_not_run_says_so_once_opened() {
     assert_eq!(
-        said_once_its_failed_project_is_opened(TrackerFailure::NoEnvironment),
+        said_once_its_failed_project_is_opened(TrackerFailure::NoEnvironment { error: None }),
         ["lunar: could not set up this project's environment · nothing was read"]
     );
 }

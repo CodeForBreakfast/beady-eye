@@ -3239,7 +3239,11 @@ names each project whose tracker could not be read at all, with the reason.
 Two of those reasons are not about bd, and they are the two ways opening a
 tracker fails. `no-environment` is a project that asked to be read in a captured
 environment — by the command its config names, or by the `.envrc` in its own
-directory — and did not get one. `no-credential` is a project whose
+directory — and did not get one. Where the system would not start that
+command, it carries `error`, the system's refusal, as `unstartable` does.
+Nothing the command wrote is kept, because it may produce the password
+itself, and `bdi` cannot take out a password it was never handed.
+`no-credential` is a project whose
 `credential_command` would not run. **No bd was run for either.** Every other
 reason is a program that ran and would not answer, and a consumer that treats
 them alike will report a bd fault on a machine whose bd is fine.

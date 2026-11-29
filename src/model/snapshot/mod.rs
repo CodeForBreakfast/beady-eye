@@ -182,7 +182,14 @@ pub enum TrackerFailure {
     /// `PATH` is not the bd the project asked to be read with, and opening a
     /// tracker with the wrong one migrates its schema wherever that bd is older
     /// than 1.3.0.
-    NoEnvironment,
+    ///
+    /// It carries the `error` the operating system refused to start the
+    /// environment command with, where it refused, and nothing the command
+    /// wrote.
+    NoEnvironment {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The project's own `credential_command` would not run, so the tracker
     /// was never opened.
     ///
@@ -239,8 +246,8 @@ pub enum TrackerFailure {
         error: Option<String>,
     },
     /// bd is there and never ran: no execute bit, a dangling symlink, a
-    /// project directory that is not there to run it in, or a `bdi` out of
-    /// file descriptors. It carries what `Unstartable` does.
+    /// project directory that is not there to run it in. It carries what
+    /// `Unstartable` does.
     InstalledUnstartable {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
@@ -272,7 +279,8 @@ impl TrackerFailure {
     fn as_failed(&self) -> Self {
         let mut failed = self.clone();
         match &mut failed {
-            Self::NoEnvironment | Self::NoCredential | Self::Parse(_) => {}
+            Self::NoCredential | Self::Parse(_) => {}
+            Self::NoEnvironment { error } => *error = None,
             Self::Auth { command }
             | Self::NotInstalled { command }
             | Self::UnknownFlag { command } => *command = None,

@@ -468,8 +468,8 @@ impl RunFailure {
     /// does not have would not start. The cost is named in
     /// `a_refusal_nothing_can_place_is_answered_by_the_search_that_completed`.
     ///
-    /// Each keeps the command line `args`, and each but `NotInstalled` keeps
-    /// the system's error too, with no password left in either.
+    /// Each keeps the command line `args` and the system's error, with no
+    /// password left in either.
     fn could_not_start(
         program: &str,
         args: &[&str],
@@ -482,9 +482,7 @@ impl RunFailure {
             UnderThatName::Something => {
                 Self::could_not_be_started(FailureKind::InstalledUnstartable, program, cause)
             }
-            UnderThatName::Nothing => {
-                return Self::not_installed(program, cause).ran_as(args, env, None);
-            }
+            UnderThatName::Nothing => Self::not_installed(program, cause),
             UnderThatName::Unestablished => Self::unstartable(program, cause),
         };
         failure.ran_as(args, env, Some(&cause.to_string()))
