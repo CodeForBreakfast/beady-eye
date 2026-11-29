@@ -17,11 +17,9 @@ import {
   FiberSet,
   FileSystem,
   Match,
-  Number as Num,
   Option,
   Predicate,
   Queue,
-  Ref,
   Result,
   Schema,
   type Scope,
@@ -638,8 +636,6 @@ export const makeWatches: Effect.Effect<
   const inAMinute = (check: Effect.Effect<void>) =>
     check.pipe(Effect.delay(timing.quietFor), Effect.forkIn(scope))
 
-  const messageIds = yield* Ref.make(0)
-
   /** Tell the session in one message of every watched bead the watcher
    * cannot watch that it is to hear of, once one of them is due at `at`. */
   const tellDownAt = (at: number): Effect.Effect<void> =>
@@ -649,28 +645,28 @@ export const makeWatches: Effect.Effect<
       const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]))
       const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor))
       if (told.length === 0) return
-      const id = yield* Ref.getAndUpdate(messageIds, Num.increment)
       const downs = told.flatMap(({ bead, known }) => {
         const { connection } = known
         if (connection.is !== 'down') return []
-        known.connection = offered(connection, id)
+        known.connection = offered(connection)
         return [{ bead, known, why: connection.why }]
       })
       yield* Queue.offer(news, {
         ...watcherDown(downs),
         told: Effect.sync(() => {
-          for (const { known } of downs) known.connection = sent(known.connection, id)
-        }).pipe(Effect.andThen(tellDueNow)),
+          for (const { known } of downs) known.connection = sent(known.connection)
+        }).pipe(Effect.andThen(tellWhatWasHeld)),
         unsent: Effect.sync(() => {
-          for (const { known } of downs) known.connection = lost(known.connection, id)
-        }).pipe(Effect.andThen(tellDueNow), Effect.andThen(tellBackOnceAllAre)),
+          for (const { known } of downs) known.connection = lost(known.connection)
+        }).pipe(Effect.andThen(tellWhatWasHeld)),
       })
     })
 
-  /** Tell the session of every bead that fell due while a message telling
-   * of it was on its way. */
-  const tellDueNow: Effect.Effect<void> = Effect.suspend(() =>
-    Effect.flatMap(steadyNow, tellDownAt),
+  /** Tell the session what waited for a message about the outage to reach
+   * it or be lost: each bead that fell due meanwhile, and that the watcher is
+   * back. */
+  const tellWhatWasHeld: Effect.Effect<void> = Effect.suspend(() =>
+    Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
   /** Once every bead the session was told is down is back, tell the session

@@ -158,7 +158,7 @@ const aSession = (seed: number) => {
         reasonSince: connection.reasonSince,
         lost: false,
       })
-      connections.set(bead, offered(connection, id))
+      connections.set(bead, offered(connection))
     }
     queue.push({ is: 'down', id, at: now, downs })
     history.push(`message ${id} tells of ${told.join(' and ')}`)
@@ -174,8 +174,7 @@ const aSession = (seed: number) => {
     if (stillDown.length > 0)
       fail(`the watcher was told back while ${stillDown.join(' and ')} is down`)
     for (const bead of back) {
-      const ahead = queue.some((message) => message.is === 'down' && message.downs.has(bead))
-      if (!believed.has(bead) && !ahead) fail(`${bead} was told back without being told down`)
+      if (!believed.has(bead)) fail(`${bead} was told back without being told down`)
       lastOffered.delete(bead)
       connections.set(bead, toldBack(connections.get(bead) as Connection))
     }
@@ -233,7 +232,7 @@ const aSession = (seed: number) => {
         lostAt.set(bead, now)
         const last = lastOffered.get(bead)
         if (last !== undefined && Equal.equals(last.why, why)) last.lost = true
-        connections.set(bead, lost(connection, message.id))
+        connections.set(bead, lost(connection))
         continue
       }
       const before = believed.get(bead)
@@ -243,10 +242,10 @@ const aSession = (seed: number) => {
       }
       believed.set(bead, why)
       backLost.delete(bead)
-      connections.set(bead, sent(connection, message.id))
+      connections.set(bead, sent(connection))
     }
     tellDue()
-    if (!reaches) tellBack()
+    tellBack()
   }
 
   /** What must hold of each bead whatever has happened. */

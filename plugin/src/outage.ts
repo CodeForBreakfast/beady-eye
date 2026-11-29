@@ -1,20 +1,12 @@
 import { Equal } from 'effect'
 import type { Down } from './watcher'
 
-/** A message telling the session the watcher cannot watch some beads. Ids
- * grow in the order the messages go to the session. */
-export type MessageId = number
-
 /** What the session has been told of an outage at a bead, from the first
  * message saying the watcher cannot watch it until the one saying it is
  * back. */
 export interface Telling {
-  /** The first message, so that word of a message from an earlier outage
-   * changes nothing. */
-  readonly first: MessageId
   /** The latest message, and whether it has reached the session. */
   readonly latest: {
-    readonly id: MessageId
     readonly why: Down
     /** When the connection went down for `why`, so that a reason which
      * clears and returns is told of as a new one. */
@@ -102,39 +94,33 @@ export const dueAt = (connection: Connection, quietFor: number) => {
     : reasonSince + quietFor
 }
 
-/** The connection once message `id` tells the session why it is down. */
-export const offered = (connection: Connection, id: MessageId): Connection => {
+/** The connection once a message tells the session why it is down. */
+export const offered = (connection: Connection): Connection => {
   if (connection.is !== 'down') return connection
   const { why, reasonSince, telling } = connection
   return {
     ...connection,
-    telling: {
-      first: telling?.first ?? id,
-      latest: { id, why, reasonSince, fate: 'pending' },
-      sent: telling?.sent,
-    },
+    telling: { latest: { why, reasonSince, fate: 'pending' }, sent: telling?.sent },
   }
 }
 
-/** The connection once message `id` has reached the session or been lost.
- * It is the latest message telling of the bead, since a bead waits for the
- * message on its way, unless it is from an earlier outage, which changes
- * nothing. */
-const settled = (connection: Connection, id: MessageId, fate: 'sent' | 'lost'): Connection => {
-  if (connection.is === 'connecting') return connection
+/** The connection once the message on its way telling of it has reached the
+ * session or been lost. A new outage's telling starts only once no message
+ * is on its way, so the message is always the latest. */
+const settled = (connection: Connection, fate: 'sent' | 'lost'): Connection => {
+  if (connection.is === 'connecting' || connection.telling === undefined) return connection
   const { telling } = connection
-  if (telling === undefined || id < telling.first) return connection
   const latest = { ...telling.latest, fate }
   const sent = fate === 'sent' ? latest.why : telling.sent
-  return { ...connection, telling: { ...telling, latest, sent } }
+  return { ...connection, telling: { latest, sent } }
 }
 
-/** The connection once message `id` has reached the session. */
-export const sent = (connection: Connection, id: MessageId) => settled(connection, id, 'sent')
+/** The connection once the message on its way has reached the session. */
+export const sent = (connection: Connection) => settled(connection, 'sent')
 
-/** The connection once message `id` could not be sent, which leaves the
- * session believing the last message it was sent. */
-export const lost = (connection: Connection, id: MessageId) => settled(connection, id, 'lost')
+/** The connection once the message on its way could not be sent, which
+ * leaves the session believing the last message it was sent. */
+export const lost = (connection: Connection) => settled(connection, 'lost')
 
 /** Which of `connections` a message at `now` is to tell of: none until one of
  * them is due, and then every one with something new to tell, except a bead
@@ -163,8 +149,14 @@ export const toTellAt = <K>(
 }
 
 /** Which of `connections` the session is now to be told are back: every one
- * it was told is down, once none of those is still down. */
+ * it was told is down, once none of those is still down or has a message on
+ * its way, so the session is never told the watcher is back by a message
+ * that overtakes one it could not be sent. */
 export const backNow = <K>(connections: ReadonlyMap<K, Connection>): readonly K[] => {
   const owing = [...connections].filter(([, connection]) => owesBack(connection))
-  return owing.some(([, connection]) => connection.is === 'down') ? [] : owing.map(([key]) => key)
+  const waiting = owing.some(
+    ([, connection]) =>
+      connection.is === 'down' || tellingOf(connection)?.latest.fate === 'pending',
+  )
+  return waiting ? [] : owing.map(([key]) => key)
 }

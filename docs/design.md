@@ -3039,8 +3039,9 @@ the message on its way about it has reached the session or been lost. A message 
 it believing the last one it was sent. Its reason goes with the next message
 while it holds, but never sends one of its own, so a session that cannot be
 sent messages is not sent more. A reason that clears and comes back waits its
-minute like a new one. A bead none of whose messages reached the session does
-not hold back the message saying the watcher is back.
+minute like a new one. The message saying the watcher is back waits for each
+message on its way saying it is down, and a bead none of whose messages
+reached the session does not hold it back.
 
 **A tracker the watcher cannot reach is told the same way.** A watched bead's
 project whose freshness line has said `unreachable` for a minute sends one

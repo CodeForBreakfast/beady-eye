@@ -2449,6 +2449,7 @@ test('a message the session could not be sent leaves it to be told of the reason
   ])
 
   expect(closed?.content).toContain('it closed the connection')
+  await run(closed?.told)
   ;(await answering).write(said(theBead(), freshness('summit-works')))
   expect((await nextNews(watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
 })
@@ -2475,6 +2476,41 @@ test('an outage none of whose reasons the session could be sent is not told as o
     is: 'bead',
     status: 'in_progress',
   })
+})
+
+/** A session told the watcher is down by a message still on its way when the
+ * watcher answers again, with the connection it answers on and the session's
+ * next message. */
+const backWhileDownIsOnItsWay = async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const { connection } = await (await aWatcherAt(place.at as string)).next()
+  connection.write(said(theBead(), freshness('summit-works')))
+  const next = nextNews(watches)
+  const early = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) / 3).then(() => 'nothing yet'),
+  ])
+  expect(early).toBe('nothing yet')
+  return { refused, connection, next }
+}
+
+test('the watcher answering again while a message saying it is down is on its way is told once that message reaches the session', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay()
+
+  await run(refused?.told)
+
+  expect((await next)?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('the watcher answering again while the only message saying it is down is on its way is not told once that message is lost', async () => {
+  const { refused, connection, next } = await backWhileDownIsOnItsWay()
+
+  await run(refused?.unsent)
+  connection.write(said(startedLine, freshness('summit-works')))
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
 })
 
 test('a reason that holds a minute while a message is on its way is told once that message reaches the session', async () => {
