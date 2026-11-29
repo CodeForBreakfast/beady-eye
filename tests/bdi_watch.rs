@@ -47,6 +47,11 @@ const GIVING_UP: Duration = Duration::from_secs(10);
 /// producer asked for.
 const NOT_POLLED: &str = "poll = false\n";
 
+/// A deadline on each `bd` call short enough that a tracker which never
+/// answers is told well inside a test's wait, and long enough that one which
+/// answers at once is never cut off.
+const A_SHORT_DEADLINE: &str = "[bd]\ndeadline_seconds = 3\n";
+
 fn watching_at(home: &Path) -> PathBuf {
     home.join("watcher.sock")
 }
@@ -556,7 +561,10 @@ fn a_tracker_failing_for_a_reason_bdi_cannot_place_says_what_bd_said_and_never_t
 /// handed reaches neither.
 #[test]
 fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on_and_what_bd_said() {
-    let home = a_home_naming_one_project_settled("watch-placed", NOT_POLLED);
+    let home = a_home_naming_one_project_settled(
+        "watch-placed",
+        &format!("{NOT_POLLED}{A_SHORT_DEADLINE}"),
+    );
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     tracker.refuses_with(

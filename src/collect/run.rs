@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use regex_lite::Regex;
 
@@ -125,11 +127,15 @@ const REFUSAL: &str = "error 1045";
 
 /// What it says when the server is not there. Measured the same day:
 /// `Dolt server unreachable at <host>: dial tcp: lookup <host>: no such host`.
-const NO_ANSWER: [&str; 4] = [
+/// A server at its cap also drops a connection it has just taken, and bd's
+/// driver says `invalid connection` after `unexpected EOF`. Measured
+/// 2026-11-28 against a server at its 200 connections.
+const NO_ANSWER: [&str; 5] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
+    "invalid connection",
 ];
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
@@ -553,6 +559,29 @@ impl RunFailure {
         }
     }
 
+    /// A run of `args` stopped at its deadline, `within`, while still
+    /// running: the tracker did not answer in time.
+    pub(crate) fn did_not_finish(
+        program: &str,
+        args: &[&str],
+        env: &Env,
+        within: Duration,
+    ) -> Self {
+        Self {
+            kind: FailureKind::Unavailable,
+            program: program.to_string(),
+            detail: format!("{program} did not finish within {within:?}"),
+            unreadable: None,
+            ran: None,
+        }
+        .ran_as(
+            args,
+            env,
+            Some(&format!("{program} was stopped after {within:?}")),
+        )
+        .unanswered()
+    }
+
     fn unplaced(program: &str, code: Option<i32>) -> Self {
         let detail = match code {
             Some(code) => format!("{program} exited {code} for a reason bdi cannot place"),
@@ -850,6 +879,22 @@ pub trait Runner: Sync {
         self.run(program, args, cwd, env).map_err(Printed::nothing)
     }
 
+    /// As [`run`](Runner::run), but a program still running `within` of
+    /// starting is stopped, and the run fails as the tracker not answering.
+    ///
+    /// A runner that starts nothing has nothing to stop, which is what the
+    /// default is for.
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &Env,
+        _within: Duration,
+    ) -> Result<String, RunFailure> {
+        self.run(program, args, cwd, env)
+    }
+
     /// As [`run`](Runner::run) with nothing laid over the environment, and
     /// `input` written to the program's stdin, which is then closed.
     ///
@@ -927,6 +972,73 @@ impl Runner for RealRunner {
         answered(program, args, env, out)
     }
 
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &Env,
+        within: Duration,
+    ) -> Result<String, RunFailure> {
+        let started = Instant::now();
+        let mut child = told(program, args, cwd, env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))?;
+        let (mut stdout, mut stderr) = match (
+            Unread::of(child.stdout.take()),
+            Unread::of(child.stderr.take()),
+        ) {
+            (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+            (Err(e), _) | (_, Err(e)) => {
+                let _ = child.kill();
+                std::thread::spawn(move || child.wait());
+                return Err(RunFailure::could_not_start(program, args, cwd, env, &e));
+            }
+        };
+        let mut poll = FIRST_POLL;
+        // The child is reaped only once its output has closed or it has been
+        // killed. Until then its id names it and no other process, however
+        // long ago it exited, so the kill is safe. A killed child is reaped
+        // on a thread of its own, because one stuck in uninterruptible I/O
+        // dies only once that I/O returns, and the call ends at its deadline
+        // regardless. A helper it started that still holds its output is left
+        // running, but nothing reads that output once the call has ended.
+        let status = loop {
+            stdout.read_what_is_there();
+            stderr.read_what_is_there();
+            let waited = if stdout.closed() && stderr.closed() {
+                child.try_wait()
+            } else {
+                Ok(None)
+            };
+            let left = within.saturating_sub(started.elapsed());
+            match waited {
+                Ok(Some(status)) => break status,
+                Ok(None) if !left.is_zero() => {
+                    until_either_speaks(&stdout, &stderr, poll.min(left));
+                    poll = (poll * 2).min(LONGEST_POLL);
+                }
+                waited => {
+                    let _ = child.kill();
+                    std::thread::spawn(move || child.wait());
+                    return Err(match waited {
+                        Err(e) => RunFailure::could_not_start(program, args, cwd, env, &e),
+                        _ => RunFailure::did_not_finish(program, args, env, within),
+                    });
+                }
+            }
+        };
+        let out = Output {
+            status,
+            stdout: stdout.said,
+            stderr: stderr.said,
+        };
+        answered(program, args, env, out).map_err(|printed| printed.failure)
+    }
+
     fn run_feeding(&self, program: &str, args: &[&str], input: &str) -> Result<String, RunFailure> {
         let env = Env::new();
         let mut child = told(program, args, None, &env)
@@ -997,6 +1109,90 @@ pub fn handed_over(
 
 /// A command as every child is told it: the environment `bdi` runs in, less
 /// what is never inherited, with `env` laid over it.
+/// How soon a command run with a deadline is first looked at to see whether
+/// it has finished, and the longest it goes unlooked at after that.
+const FIRST_POLL: Duration = Duration::from_millis(1);
+const LONGEST_POLL: Duration = Duration::from_millis(20);
+/// What Linux holds in a pipe by default.
+const PIPE_WORTH: usize = 64 * 1024;
+
+/// What a command has said on one pipe, read without ever blocking, so that
+/// one thread reads both of its pipes and can still stop at a deadline.
+/// Dropping it closes the pipe.
+struct Unread<P> {
+    pipe: Option<P>,
+    said: Vec<u8>,
+}
+
+impl<P: Read + AsRawFd> Unread<P> {
+    /// Refused where the pipe cannot be made nonblocking, because a read of
+    /// it could then outlast any deadline.
+    fn of(pipe: Option<P>) -> std::io::Result<Self> {
+        if let Some(pipe) = &pipe {
+            let fd = pipe.as_raw_fd();
+            // SAFETY: fcntl(2) on a pipe this owns, reading its flags and
+            // adding to them.
+            let set = unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags < 0 {
+                    flags
+                } else {
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK)
+                }
+            };
+            if set < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self {
+            pipe,
+            said: Vec::new(),
+        })
+    }
+
+    /// What has been written, up to one pipe's worth, so that a command
+    /// that never stops writing still leaves room to look at the clock. The
+    /// pipe is let go once it has closed.
+    fn read_what_is_there(&mut self) {
+        if let Some(pipe) = &mut self.pipe {
+            let mut read = [0; PIPE_WORTH];
+            match pipe.read(&mut read) {
+                Ok(0) => self.pipe = None,
+                Ok(n) => self.said.extend_from_slice(&read[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(_) => self.pipe = None,
+            }
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.pipe.is_none()
+    }
+
+    fn listened_for(&self) -> Option<libc::pollfd> {
+        self.pipe.as_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+    }
+}
+
+/// Waits up to `at_most` for either pipe to have more to say or to close.
+fn until_either_speaks(
+    stdout: &Unread<impl Read + AsRawFd>,
+    stderr: &Unread<impl Read + AsRawFd>,
+    at_most: Duration,
+) {
+    let mut open: Vec<libc::pollfd> = [stdout.listened_for(), stderr.listened_for()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let at_most = libc::c_int::try_from(at_most.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: poll(2) on pipes these own, with the length of the slice given.
+    unsafe { libc::poll(open.as_mut_ptr(), open.len() as libc::nfds_t, at_most) };
+}
+
 fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -1020,7 +1216,7 @@ fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command 
 #[cfg(test)]
 pub mod testing {
     use super::*;
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeSet, HashMap, VecDeque};
     use std::path::PathBuf;
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
@@ -1095,8 +1291,39 @@ pub mod testing {
     #[derive(Default)]
     pub struct FakeRunner {
         responses: HashMap<String, Result<String, Box<Printed>>>,
+        /// Answers given one per call, ahead of `responses`, for a call
+        /// answered differently each time it is made.
+        in_turn: Mutex<HashMap<String, VecDeque<Result<String, RunFailure>>>>,
+        /// Calls that never finish, for as long as they are waited for.
+        stalling: BTreeSet<String>,
         calls: Mutex<Vec<Call>>,
         meeting: Rendezvous,
+    }
+
+    /// What bd says when its dial of the tracker's server timed out, as a
+    /// run of `argv` reports it.
+    pub fn a_failed_dial(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n",
+        )
+    }
+
+    /// `argv` run against a server at its cap that took the connection and
+    /// dropped it, in the words of the driver bd reaches the server through.
+    pub fn a_dropped_connection(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "[mysql] 2026/01/01 00:00:00 packets.go:58 unexpected EOF\n\
+             Error: failed to open database: invalid connection\n",
+        )
+    }
+
+    fn exited_saying(argv: &str, stderr: &str) -> RunFailure {
+        let mut words = argv.split(' ');
+        let program = words.next().unwrap_or_default();
+        let args: Vec<&str> = words.collect();
+        RunFailure::exited(program, &args, &Env::new(), Some(1), stderr)
     }
 
     impl FakeRunner {
@@ -1134,6 +1361,22 @@ pub mod testing {
                 rows.trim().trim_start_matches('[').trim_end_matches(']')
             );
             self.responses.insert(argv.to_string(), Ok(joined));
+            self
+        }
+
+        /// `argv` answered with each of `answers` in turn, one per call,
+        /// and with whatever else it is staged with once they run out.
+        pub fn in_turn(self, argv: &str, answers: Vec<Result<String, RunFailure>>) -> Self {
+            self.in_turn
+                .lock()
+                .unwrap()
+                .insert(argv.to_string(), answers.into());
+            self
+        }
+
+        /// `argv` never finishes, so a run with a deadline is stopped at it.
+        pub fn stalling(mut self, argv: &str) -> Self {
+            self.stalling.insert(argv.to_string());
             self
         }
 
@@ -1207,6 +1450,28 @@ pub mod testing {
             })
         }
 
+        fn run_within(
+            &self,
+            program: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &Env,
+            within: Duration,
+        ) -> Result<String, RunFailure> {
+            let argv = format!("{program} {}", args.join(" "));
+            if !self.stalling.contains(&argv) {
+                return self.run(program, args, cwd, env);
+            }
+            self.calls.lock().unwrap().push(Call {
+                argv,
+                cwd: cwd.map(Path::to_path_buf),
+                env: env.clone(),
+                input: None,
+            });
+            std::thread::sleep(within);
+            Err(RunFailure::did_not_finish(program, args, env, within))
+        }
+
         fn run_feeding(
             &self,
             program: &str,
@@ -1228,6 +1493,15 @@ pub mod testing {
             let argv = call.argv.clone();
             self.calls.lock().unwrap().push(call);
             self.meeting.arrive(&argv);
+            if let Some(next) = self
+                .in_turn
+                .lock()
+                .unwrap()
+                .get_mut(&argv)
+                .and_then(VecDeque::pop_front)
+            {
+                return next.map_err(Printed::nothing);
+            }
             match self.responses.get(&argv) {
                 Some(Ok(out)) => Ok(out.clone()),
                 Some(Err(failure)) => Err(failure.clone()),
@@ -1363,6 +1637,241 @@ mod tests {
             printed.failure,
             RunFailure::exited("sh", &args, &Env::new(), Some(1), "gh: refused\n")
         );
+    }
+
+    /// Long enough for `sh` to start, run a builtin and exit on a loaded
+    /// machine.
+    const ROOM_TO_FINISH: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_command_that_finishes_inside_its_deadline_answers_as_it_would_without_one() {
+        let out = RealRunner
+            .run_within(
+                "sh",
+                &["-c", "printf 'hello'"],
+                None,
+                &Env::new(),
+                ROOM_TO_FINISH,
+            )
+            .expect("sh runs");
+
+        assert_eq!(out, "hello");
+    }
+
+    #[test]
+    fn a_command_that_fails_inside_its_deadline_fails_as_it_would_without_one() {
+        let args = [
+            "-c",
+            "printf 'dial tcp 192.0.2.7:3306: i/o timeout' >&2; exit 1",
+        ];
+        let failure = RealRunner
+            .run_within("sh", &args, None, &Env::new(), ROOM_TO_FINISH)
+            .expect_err("sh exits 1");
+
+        assert_eq!(
+            failure,
+            RunFailure::exited(
+                "sh",
+                &args,
+                &Env::new(),
+                Some(1),
+                "dial tcp 192.0.2.7:3306: i/o timeout"
+            )
+        );
+    }
+
+    /// A tracker that never answers holds its call for as long as it is
+    /// waited for. Stopped at the deadline, it reads as not answering, and
+    /// the call is over then rather than when the program would have ended.
+    #[test]
+    fn a_command_still_running_at_its_deadline_is_stopped_and_reads_as_not_answering() {
+        let args = ["-c", "exec sleep 60"];
+        let deadline = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within("sh", &args, None, &Env::new(), deadline)
+            .expect_err("sh is stopped before it finishes");
+
+        assert!(
+            started.elapsed() < ROOM_TO_FINISH,
+            "the call lasted {:?}, past its deadline of {deadline:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            failure,
+            RunFailure::did_not_finish("sh", &args, &Env::new(), deadline)
+        );
+        assert_eq!(failure.kind, FailureKind::Unavailable);
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+    }
+
+    /// A command stopped at its deadline is gone, rather than left running
+    /// with the connections it holds.
+    #[test]
+    fn a_command_stopped_at_its_deadline_is_no_longer_running() {
+        let said = std::env::temp_dir().join(format!("bdi-stopped-{}", std::process::id()));
+        let marker = said.to_str().expect("the temporary path is text");
+
+        RealRunner
+            .run_within(
+                "sh",
+                &["-c", r#"echo $$ > "$1"; exec sleep 60"#, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("sh is stopped before it finishes");
+
+        let pid: i32 = std::fs::read_to_string(&said)
+            .expect("sh said who it was")
+            .trim()
+            .parse()
+            .expect("a process id");
+        let _ = std::fs::remove_file(&said);
+        let started = std::time::Instant::now();
+        // Signal 0 asks only whether the process is there to be signalled.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                started.elapsed() < ROOM_TO_FINISH,
+                "the command was still running {ROOM_TO_FINISH:?} after its deadline"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A command run with a deadline is in `bdi`'s own process group, so an
+    /// interrupt typed at `bdi`'s terminal reaches it too.
+    #[test]
+    fn a_command_run_with_a_deadline_is_interrupted_with_bdi() {
+        let said = std::env::temp_dir().join(format!("bdi-grouped-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let marker = said
+            .to_str()
+            .expect("the temporary path is text")
+            .to_string();
+        std::thread::spawn(move || {
+            RealRunner.run_within(
+                "sh",
+                &["-c", r#"echo $$ > "$1"; exec sleep 60"#, "sh", &marker],
+                None,
+                &Env::new(),
+                ROOM_TO_FINISH,
+            )
+        });
+
+        let started = std::time::Instant::now();
+        let pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&said)
+                .ok()
+                .and_then(|said| said.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                started.elapsed() < ROOM_TO_FINISH,
+                "sh never said who it was"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = std::fs::remove_file(&said);
+
+        // SAFETY: getpgid(2) reads; 0 names this process.
+        let (its, ours) = unsafe { (libc::getpgid(pid), libc::getpgid(0)) };
+        // SAFETY: kill(2) on the id sh still holds, its deadline not yet up.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(its, ours, "the command is in a process group of its own");
+    }
+
+    /// A command that exits while a helper it started still holds its output
+    /// open has not finished, so the call ends at its deadline rather than
+    /// waiting for as long as the helper runs.
+    #[test]
+    fn a_command_whose_helper_holds_its_output_after_it_exits_is_given_up_at_its_deadline() {
+        let said = std::env::temp_dir().join(format!("bdi-outliving-{}", std::process::id()));
+        let marker = said.to_str().expect("the temporary path is text");
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within(
+                "sh",
+                &["-c", r#"sleep 60 & echo $! > "$1"; exit 0"#, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the output never closes");
+
+        let lasted = started.elapsed();
+        if let Some(helper) = std::fs::read_to_string(&said)
+            .ok()
+            .and_then(|said| said.trim().parse::<i32>().ok())
+        {
+            // SAFETY: kill(2) on the helper's id, which it holds for a minute.
+            unsafe { libc::kill(helper, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(&said);
+        assert!(lasted < ROOM_TO_FINISH, "the call lasted {lasted:?}");
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+    }
+
+    /// A command given up at its deadline is read no longer, so a helper
+    /// still holding its output finds nobody reading it, rather than keeping
+    /// a reader and the pipe alive for as long as the helper runs.
+    #[test]
+    fn a_command_given_up_at_its_deadline_leaves_nothing_reading_its_output() {
+        let said = std::env::temp_dir().join(format!("bdi-unread-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let marker = said.to_str().expect("the temporary path is text");
+        let script = r#"(trap '' PIPE; sleep 1; if echo still-there; then w=read; else w=unread; fi; echo $w > "$1") & exit 0"#;
+
+        RealRunner
+            .run_within(
+                "sh",
+                &["-c", script, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the output never closes");
+
+        let started = std::time::Instant::now();
+        let heard = loop {
+            match std::fs::read_to_string(&said) {
+                Ok(heard) if heard.ends_with('\n') => break heard,
+                _ => {
+                    assert!(started.elapsed() < ROOM_TO_FINISH, "the helper never wrote");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        let _ = std::fs::remove_file(&said);
+        assert_eq!(heard, "unread\n");
+    }
+
+    /// A command that never stops writing keeps its output open and busy,
+    /// and is still given up at its deadline. It writes at a shell's pace,
+    /// so what the call keeps is small however fast the machine.
+    #[test]
+    fn a_command_that_never_stops_writing_is_given_up_at_its_deadline() {
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within(
+                "sh",
+                &["-c", "while :; do echo still-talking; done"],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the loop never finishes");
+
+        let lasted = started.elapsed();
+        assert!(
+            lasted < Duration::from_secs(2),
+            "the call lasted {lasted:?}"
+        );
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
     }
 
     /// The leading risk in the design: a child inherits the parent's
