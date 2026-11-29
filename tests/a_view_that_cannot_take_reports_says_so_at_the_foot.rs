@@ -45,6 +45,13 @@ fn says_not_taken(frame: &[u8]) -> bool {
     contains(frame, NOT_TAKEN) || contains(frame, NOT_TAKEN_CUT)
 }
 
+/// What the view says once its collection has come back, from
+/// `view::phrase`. The home names a project with no tracker at its path, so
+/// the collection comes back saying it could not read it. A quiet spell alone
+/// does not say a collection has come back, since a view held off the
+/// processor goes quiet in the middle of one.
+const THE_COLLECTION_BACK: &[u8] = "1 project could not be read".as_bytes();
+
 /// Long enough without a frame that the view has stopped drawing and reading.
 const A_SILENCE: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -112,10 +119,18 @@ fn a_view_out_of_descriptors_answers_a_report_once_it_has_one_free() {
     let home = a_home_naming_one_project("view-out-of-descriptors-one-free");
     let environment = [a_socket_of_its_own(&home)];
     let mut bdi = Driven::bdi(ROWS, COLS, home.clone(), &environment);
-    bdi.read_until(THE_FIRST_FRAME, GIVING_UP);
     // Each frame the view draws and each read of its tracker holds a
     // descriptor for a moment. A view still drawing or reading can take the
     // one given back before the report's connection does.
+    let mut rows = ROWS;
+    let frame = whole_frames_until(&mut bdi, &mut rows, ROWS, COLS, GIVING_UP, |frame| {
+        contains(frame, THE_COLLECTION_BACK)
+    });
+    assert!(
+        contains(&frame, THE_COLLECTION_BACK),
+        "the collection comes back before the view is brought to its limit\n{}",
+        bdi.timeline()
+    );
     bdi.settle(A_SILENCE, GIVING_UP);
     let pid = bdi.pid() as u32;
 
@@ -124,7 +139,6 @@ fn a_view_out_of_descriptors_answers_a_report_once_it_has_one_free() {
     // The view turns a report away on its spare descriptor, and holds the
     // spare again only after the producer has seen the connection close. It
     // says so at the foot once it holds it.
-    let mut rows = ROWS;
     let frame = whole_frames_until(&mut bdi, &mut rows, ROWS, COLS, GIVING_UP, says_not_taken);
     assert!(
         says_not_taken(&frame),
