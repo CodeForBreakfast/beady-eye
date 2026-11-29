@@ -705,20 +705,25 @@ export const shareTheWatcher = (
      * the watcher sends a bead once on a connection: after a bead's own
      * answer, a project's answer to it would lack that bead. */
     const connectOnce = Effect.gen(function* () {
+      const naming = yield* SubscriptionRef.get(session)
+      const sending = yield* Queue.unbounded<string>()
+      const again = yield* Deferred.make<void>()
       const order = [...carried].sort(
         ([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined),
       )
-      const naming = yield* SubscriptionRef.get(session)
       const connection: Live = {
         session: naming,
-        sending: yield* Queue.unbounded<string>(),
+        sending,
         asked: new Map(order.map(([watch, watching]) => [watch, lineFor(watching, naming)])),
         heard: new Map(),
         gone: new Set(),
         takesUnwatch: false,
-        again: yield* Deferred.make<void>(),
+        again,
       }
       live = connection
+      // Each watch carried so far goes on this connection, so a wake-up one
+      // of them left would cut short the pause after it goes down.
+      yield* Queue.clear(wanted)
       yield* answersIn(talkTo([...connection.asked.values()], connection.sending)).pipe(
         Stream.interruptWhen(Deferred.await(connection.again)),
         Stream.runForEach((batch) => route(connection, batch)),

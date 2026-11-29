@@ -614,6 +614,34 @@ test('a watcher that answered is tried again after the shortest pause', async ()
   expect(Date.now() - downAt).toBeLessThan(200)
 })
 
+test('the watch that opened the shared connection does not cut short the pause once it is down', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(300),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const told = Effect.runSync(Queue.unbounded<Heard>())
+  const scope = Scope.makeUnsafe()
+  cleanUp.push(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+  Effect.runFork(
+    Effect.gen(function* () {
+      const theWatcher = yield* shareTheWatcher(
+        yield* SubscriptionRef.make<SessionId | undefined>(undefined),
+      )
+      yield* theWatcher.bead(bead).pipe(Stream.runForEach((heard) => Queue.offer(told, heard)))
+    }).pipe(Scope.provide(scope), at(path, slowly), Effect.provide(NodeFileSystem.layer)),
+  )
+
+  ;(await watcher.next()).connection.end()
+  expect(await Effect.runPromise(Queue.take(told))).toEqual(Result.fail('closed'))
+  const downAt = Date.now()
+  await watcher.next()
+
+  expect(Date.now() - downAt).toBeGreaterThanOrEqual(250)
+})
+
 test('a watch that stops closes its connection and is not tried again', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
