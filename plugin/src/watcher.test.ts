@@ -707,7 +707,13 @@ test("each bead hears only what is said of it, closed by its own project's fresh
   expect(await harbour.next()).toEqual(
     Result.succeed({
       is: 'answer',
-      lines: [{ ...beadHeard, project: aProject('harbour'), row: harbourLine.row }],
+      lines: [
+        {
+          ...beadHeard,
+          project: aProject('harbour'),
+          row: { id: anId('hbr-7'), title: 'the quay lights stay on', status: aStatus('open') },
+        },
+      ],
       freshness: { ...freshnessHeard, project: aProject('harbour') },
     }),
   )
