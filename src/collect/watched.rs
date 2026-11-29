@@ -342,7 +342,7 @@ impl<O: Trackers> Trackers for Through<O> {
     }
 
     fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
-        self.watcher.said().around.clone()
+        self.watcher.said().unanswered()
     }
 
     fn watches(&self, project: &str) -> Option<Watches> {
@@ -531,17 +531,26 @@ impl Watcher {
     /// Count `project` among the ones the watcher answers around where it
     /// is still answering this run and left the project unanswered. A
     /// watcher that has gone answers around nothing: every project is this
-    /// run's to read then. One that has come back answers around each
-    /// project whose hold ran out until it answers for it.
+    /// run's to read then.
     fn answered_around(&mut self, project: &str, unanswered: bool) {
         let answering = (self.current.contains_key(project) && !self.held.contains_key(project))
-            || self.refused.contains(project)
-            || (self.given_up.contains(project) && !self.down);
+            || self.refused.contains(project);
         if unanswered && answering {
             self.around.insert(project.to_string());
         } else {
             self.around.remove(project);
         }
+    }
+
+    /// The projects a watcher that is answering leaves to this run: those
+    /// it answers around, and each whose hold ran out and that it has not
+    /// answered for since.
+    fn unanswered(&self) -> BTreeSet<String> {
+        let mut unanswered = self.around.clone();
+        if !self.down {
+            unanswered.extend(self.given_up.iter().cloned());
+        }
+        unanswered
     }
 
     /// Watch `project` from now on, sending its watch line once.
@@ -2732,9 +2741,9 @@ path = "/srv/work/dunwich"
     }
 
     /// A project whose hold ran out is one a watcher that has come back
-    /// answers around until it answers for it.
+    /// leaves to the run until it answers for it, read since or not.
     #[test]
-    fn a_project_given_up_on_is_answered_around_by_a_watcher_back() {
+    fn a_project_given_up_on_is_left_to_the_run_by_a_watcher_back() {
         let staying = a_view_staying();
         let mut watcher = Watcher::default();
         taking(
@@ -2743,18 +2752,17 @@ path = "/srv/work/dunwich"
         );
         watcher.gone(Some(&staying), true);
         let hold = watcher.hold_begins().expect("a hold");
-        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
         watcher.hold_ends(hold);
 
-        watcher.answered_around("ferry", true);
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
 
-        assert_eq!(watcher.around, BTreeSet::from(["ferry".to_string()]));
+        assert_eq!(watcher.unanswered(), BTreeSet::from(["ferry".to_string()]));
     }
 
     /// With no watcher back, a project whose hold ran out is the run's to
-    /// read and no watcher's to answer around.
+    /// read and no watcher's to leave to it.
     #[test]
-    fn a_project_given_up_on_with_no_watcher_back_is_not_answered_around() {
+    fn a_project_given_up_on_is_left_to_the_run_by_no_watcher_while_none_is_back() {
         let staying = a_view_staying();
         let mut watcher = Watcher::default();
         taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
@@ -2762,9 +2770,7 @@ path = "/srv/work/dunwich"
         let hold = watcher.hold_begins().expect("a hold");
         watcher.hold_ends(hold);
 
-        watcher.answered_around("dunwich", true);
-
-        assert_eq!(watcher.around, BTreeSet::new());
+        assert_eq!(watcher.unanswered(), BTreeSet::new());
     }
 
     /// A watcher that goes having answered nothing leaves the run nothing to
