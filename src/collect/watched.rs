@@ -187,15 +187,20 @@ impl AsAProducer {
         }
     }
 
-    /// Every bead the watcher holds of `project`, waiting until it has said
-    /// them, or the failure it met reaching the tracker. Nothing where it
-    /// does not answer for the project from the tracker the project's config
-    /// reaches, or holds it as lapsed, which leaves the project to be read
-    /// some other way.
-    pub fn holds(&self, project: &Project) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
+    /// Every bead the watcher holds of `project`, waiting no longer than
+    /// `waiting_at_most` until it has said them, or the failure it met
+    /// reaching the tracker. Nothing where it does not answer for the
+    /// project from the tracker the project's config reaches in that time,
+    /// or holds it as lapsed, which leaves the project to be read some other
+    /// way.
+    pub fn holds(
+        &self,
+        project: &Project,
+        waiting_at_most: Duration,
+    ) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
         let told = self
             .watcher
-            .answer_for(&project.name, &project.reach())
+            .answer_within(&project.name, &project.reach(), waiting_at_most)
             .filter(|told| !told.lapsed && told.reach.as_ref() == Some(&project.reach()))?;
         Some(match &told.unreachable {
             Some(failure) => Err(reached_as(failure)),
@@ -549,9 +554,22 @@ impl Shared {
     /// reaches is taken at once, since no read the watcher makes of that
     /// tracker answers for the run.
     fn answer_for(&self, project: &str, reach: &Reach) -> Option<Arc<Told>> {
+        self.answer_within(project, reach, Duration::MAX)
+    }
+
+    /// As [`Self::answer_for`], waiting no longer than `waiting_at_most`
+    /// where that is less than the watcher's patience. A wait that ends
+    /// before the patience runs out leaves the watcher connected.
+    fn answer_within(
+        &self,
+        project: &str,
+        reach: &Reach,
+        waiting_at_most: Duration,
+    ) -> Option<Arc<Told>> {
         let mut said = self.said();
         said.ask(project);
-        let giving_up = Instant::now() + said.patience;
+        let wedged = waiting_at_most >= said.patience;
+        let giving_up = Instant::now() + waiting_at_most.min(said.patience);
         loop {
             if let Some(told) = said
                 .current
@@ -570,8 +588,9 @@ impl Shared {
             else {
                 // A watcher that answered the project before is slow to read
                 // it again, and its connection hangs up for itself where it
-                // falls silent.
-                if !said.current.contains_key(project) {
+                // falls silent. A wait shorter than the patience does not
+                // say the watcher is wedged.
+                if wedged && !said.current.contains_key(project) {
                     said.hang_up();
                 }
                 return None;
@@ -2547,7 +2566,7 @@ path = "/srv/work/dunwich"
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
         let held = heard
-            .holds(project(&cfg, "dunwich"))
+            .holds(project(&cfg, "dunwich"), A_MOMENT)
             .expect("the watcher answers for dunwich")
             .expect("and reaches it");
         let ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
@@ -2566,7 +2585,7 @@ path = "/srv/work/dunwich"
 
         let (heard, _told) = as_a_producer(&at, &cfg);
 
-        assert!(heard.holds(project(&cfg, "dunwich")).is_none());
+        assert!(heard.holds(project(&cfg, "dunwich"), A_MOMENT).is_none());
     }
 
     /// A watcher that holds `lines` of dunwich, connected to a run that
@@ -2616,7 +2635,7 @@ path = "/srv/work/dunwich"
         let cfg = projects();
         let (heard, told) = as_a_producer(&at, &cfg);
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-        assert!(heard.holds(project(&cfg, "dunwich")).is_some());
+        assert!(heard.holds(project(&cfg, "dunwich"), A_MOMENT).is_some());
 
         heard.written(project(&cfg, "dunwich"));
 
@@ -2629,7 +2648,7 @@ path = "/srv/work/dunwich"
         send.send(fresh("dunwich", json!("ok")))
             .expect("the watcher sends");
         let held = heard
-            .holds(project(&cfg, "dunwich"))
+            .holds(project(&cfg, "dunwich"), A_MOMENT)
             .expect("the watcher answers for dunwich")
             .expect("and reaches it");
         let mut ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
@@ -2656,7 +2675,7 @@ path = "/srv/work/dunwich"
         let cfg = projects();
         let (heard, _told) = as_a_producer(&at, &cfg);
         let dunwich = project(&cfg, "dunwich");
-        assert!(heard.holds(dunwich).is_none());
+        assert!(heard.holds(dunwich, A_MOMENT).is_none());
         let (passed, _passing) = mpsc::channel();
         let reporting = heard.told_first(passed);
 
@@ -2665,7 +2684,7 @@ path = "/srv/work/dunwich"
         reporting.report(changed("dunwich"));
 
         let started = Instant::now();
-        assert!(heard.holds(dunwich).is_none());
+        assert!(heard.holds(dunwich, A_MOMENT).is_none());
         assert!(started.elapsed() < A_MOMENT, "read for itself at once");
         assert!(!heard.watcher.said().unanswered.contains_key("dunwich"));
         let lines: Vec<String> =
@@ -2695,7 +2714,7 @@ path = "/srv/work/dunwich"
         .expect("the watcher sends");
         let started = Instant::now();
 
-        assert!(heard.holds(dunwich).is_none());
+        assert!(heard.holds(dunwich, A_MOMENT).is_none());
         assert!(started.elapsed() < A_MOMENT, "read for itself at once");
     }
 
@@ -2720,7 +2739,7 @@ path = "/srv/work/dunwich"
             send.send(line).expect("the watcher sends");
         }
 
-        assert!(heard.holds(dunwich).is_some());
+        assert!(heard.holds(dunwich, A_MOMENT).is_some());
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
         assert_eq!(
             told.recv_timeout(A_MOMENT / 4),
@@ -2766,6 +2785,25 @@ path = "/srv/work/dunwich"
 
         assert!(watcher.answer_for("dunwich", &reach).is_none());
         assert!(watcher.said().writing.is_some());
+    }
+
+    /// A run that waits on a call to its tracker for less than the watcher's
+    /// patience waits on the watcher no longer, and reads the tracker itself
+    /// instead. The watcher has said nothing yet, and its patience has not
+    /// run out, so it is not hung up on.
+    #[test]
+    fn a_wait_shorter_than_the_watchers_patience_ends_at_it_and_leaves_the_watcher_connected() {
+        let (at, _saying, _send) = a_watcher_hearing("short-wait", vec![]);
+        let reach = project(&projects(), "dunwich").reach();
+        let watcher = listening(Some(&at), ["dunwich"], 4 * A_MOMENT, None);
+        let asked = Instant::now();
+
+        assert!(watcher
+            .answer_within("dunwich", &reach, A_MOMENT / 10)
+            .is_none());
+        assert!(asked.elapsed() < A_MOMENT, "waited {:?}", asked.elapsed());
+        let said = watcher.said();
+        assert!(said.connecting || said.writing.is_some());
     }
 
     /// A producer may report a change to the run alone, which the watcher

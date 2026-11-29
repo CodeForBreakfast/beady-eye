@@ -17,7 +17,7 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -910,10 +910,14 @@ fn a_gate_gone_since_the_watcher_read_it_is_not_closed_on_its_old_pull_request()
     github.answers_with(&viewed(42), &answer(42, MERGED));
 
     let settling = Settling::started(&home, &tracker, &github);
-    until(|| listings() == 2, "the watcher reading arkham again");
+    until(|| listings() >= 2, "the watcher reading arkham again");
     std::thread::sleep(Duration::from_secs(1));
 
-    assert!(!settling.said().contains("closed gate"), "{}", settling.said());
+    assert!(
+        !settling.said().contains("closed gate"),
+        "{}",
+        settling.said()
+    );
     assert_eq!(tracker.calls(), Vec::<String>::new());
 }
 
@@ -961,6 +965,30 @@ fn a_bdi_gates_whose_watcher_cannot_read_a_tracker_reads_its_gates_from_bd() {
         "Error: no ready list today\n",
     );
     let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    holds_the_captured_gates(&tracker, "arkham");
+    tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&queried(), QUERIED);
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
+}
+
+/// The watcher's socket takes no connection, as a wedged watcher's does, and
+/// `bdi gates` gives up on it as it would give up on a call to bd. The
+/// gate closes well inside the minute the watcher has before it reads as
+/// wedged.
+#[test]
+fn a_bdi_gates_whose_watcher_wedges_waits_on_it_no_longer_than_its_bd_deadline() {
+    let home = a_home_looking_every("watcher-wedged", &["arkham"], 3600);
+    let config = home.join("config.toml");
+    let stated = "[bd]\ndeadline_seconds = 1\n\n".to_string()
+        + &std::fs::read_to_string(&config).expect("the config was ours to write");
+    std::fs::write(&config, stated).expect("the config is ours to write");
+    std::fs::create_dir_all(home.join("beady-eye")).expect("the directory is ours to make");
+    let _wedged = UnixListener::bind(Watching::socket(&home)).expect("the socket is ours");
     let tracker = ShimmedTracker::beside(&home);
     holds_the_captured_gates(&tracker, "arkham");
     tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");

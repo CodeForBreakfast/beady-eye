@@ -660,7 +660,7 @@ impl Cli<'_> {
     /// The beads the watcher holds of `project`, where it answers for the
     /// project with them rather than with a failure.
     fn held_by_the_watcher(&self, project: &Project) -> Option<Vec<Arc<Bead>>> {
-        self.watcher?.holds(project)?.ok()
+        self.watcher?.holds(project, self.patience.deadline)?.ok()
     }
 
     /// Each of `ids` that `project`'s tracker holds, from one listing, of any
@@ -800,7 +800,7 @@ impl Settling<'_> {
         let wanted = |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted);
         match self.watcher.and_then(|watcher| {
             watcher.reads_again(&self.project);
-            watcher.holds(&self.project)
+            watcher.holds(&self.project, self.reader.patience.deadline)
         }) {
             Some(Ok(held)) => pr_gates_of(
                 &open_gates_among(&held),

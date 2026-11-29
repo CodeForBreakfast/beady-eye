@@ -2824,7 +2824,15 @@ one the watcher holds under that id, and only an id it holds none under is
 asked of bd. A project the watcher does not answer for, and every project
 once the watcher has gone, is read from bd as it would be with no watcher.
 So is a project the watcher could not read, since its read can fail on a
-call `bdi gates` never makes.
+call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
+longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the
+project from bd once that runs out.
+
+**The gates a pull request settles come from a read begun after GitHub
+answered.** A gate can move to another pull request while `bdi gates` asks
+GitHub about the one it named. So before settling, `bdi gates` has the
+watcher read the project again, as a poll does, and settles the gates that
+read finds.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
