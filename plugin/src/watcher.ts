@@ -558,10 +558,13 @@ interface Live {
   readonly gone: Set<string>
   /** Whether the watcher has said it takes an `unwatch` line. */
   takesUnwatch: boolean
-  /** How many answers the connection has heard. One that has heard fewer
-   * than the watches it carries may be one a watcher hung up on for falling
-   * behind, which drops the answers it had not yet sent. */
+  /** How many answers the connection has heard, and from which projects. A
+   * watcher that hangs up on a connection for falling behind drops the
+   * answers it had not yet sent, so one that has heard fewer than one for
+   * each bead it watches and each project it has heard from may be one of
+   * those. */
   answers: number
+  readonly projectsAnswering: Set<ProjectName>
   /** Done to close the connection and open another carrying what is
    * watched then. */
   readonly again: Deferred.Deferred<void>
@@ -655,6 +658,16 @@ export const shareTheWatcher = (
         if (!everyProjectCarried) live.heard.delete(keyOf(bead))
       })
 
+    /** How many answers `connection` is owed for each of its watches to have
+     * been answered: one for each bead it watches, and one for each project
+     * where it watches every project. */
+    const answersOwed = (connection: Live) => {
+      const watches = [...connection.asked.keys()].map((watch) => carried.get(watch)?.bead)
+      const beads = watches.filter((bead) => bead !== undefined).length
+      const everyProject = watches.length > beads ? connection.projectsAnswering.size : 0
+      return beads + everyProject
+    }
+
     /** Hand each watch what `batch` says of what it watches. */
     const route = (connection: Live, batch: Batch) =>
       Effect.gen(function* () {
@@ -673,9 +686,10 @@ export const shareTheWatcher = (
           }
           return
         }
-        connection.answers += 1
-        if (connection.answers >= connection.asked.size) yield* Ref.set(failures, 0)
         const { freshness, lines } = batch
+        connection.answers += 1
+        connection.projectsAnswering.add(freshness.project)
+        if (connection.answers >= answersOwed(connection)) yield* Ref.set(failures, 0)
         connection.takesUnwatch = freshness.unwatch === true
         for (const said of lines) {
           if (said.line === 'bead') {
@@ -724,6 +738,7 @@ export const shareTheWatcher = (
         gone: new Set(),
         takesUnwatch: false,
         answers: 0,
+        projectsAnswering: new Set(),
         again,
       }
       live = connection

@@ -2936,9 +2936,10 @@ connection and opens another that carries the watches that are left.
 does not take `unwatch` hangs up on a connection with 64 answers waiting, and
 drops them. The plugin sends every watch at once when its connection opens,
 so a session with about that many watches is hung up on each time it
-connects. A connection that has heard fewer answers than the watches it
-carries does not count as answering, so the pause before each new attempt
-grows as it does while the watcher is down.
+connects. A connection counts as answering only once it has heard an
+answer for each bead it watches and for each project it has heard from, so
+against such a watcher the pause before each new attempt grows as it does
+while the watcher is down.
 
 **A watch on a bead the connection has already been sent starts from what it
 was sent.** The watcher sends a bead once on a connection, however many lines

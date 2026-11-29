@@ -640,6 +640,32 @@ test('a watcher that hangs up before answering every watch is tried again after 
   expect(pauses[2]).toBeGreaterThanOrEqual(150)
 })
 
+test('a watcher that hangs up after answering only the watch on every project is tried again after a growing pause, however many projects it answers', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(50),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path, slowly)
+  watching()
+  await watcher.next()
+  watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+
+  const pauses: number[] = []
+  let hungUpAt = 0
+  for (let connection = 0; connection < 4; connection += 1) {
+    const answering = await watcher.nextConnection()
+    if (connection > 0) pauses.push(Date.now() - hungUpAt)
+    answering.end(said(freshness, harbourFreshness))
+    hungUpAt = Date.now()
+  }
+
+  expect(pauses[2]).toBeGreaterThanOrEqual(150)
+})
+
 test('the watch that opened the shared connection does not cut short the pause once it is down', async () => {
   const slowly: Timing = {
     ...timing,
