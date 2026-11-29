@@ -1593,6 +1593,18 @@ mod tests {
         }
     }
 
+    /// Trackers lent by reference say what they say of their watcher.
+    #[test]
+    fn trackers_lent_by_reference_say_whether_the_watcher_is_down() {
+        let down = WatcherDown(colliding_trackers());
+        let answering = colliding_trackers();
+        let lent_down: &dyn Trackers = &&down;
+        let lent_answering: &dyn Trackers = &&answering;
+
+        assert!(lent_down.the_watcher_is_down());
+        assert!(!lent_answering.the_watcher_is_down());
+    }
+
     #[test]
     fn a_snapshot_says_the_watcher_is_down() {
         let down = run(

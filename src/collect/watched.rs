@@ -610,10 +610,11 @@ impl Watcher {
                 if !lost.is_empty() {
                     self.holds += 1;
                     self.untimed = Some(self.holds);
-                    self.held
-                        .extend(lost.into_iter().map(|project| (project, self.holds)));
                 }
-                changed.extend(self.current.keys().cloned());
+                for project in lost {
+                    self.held.insert(project.clone(), self.holds);
+                    changed.insert(project);
+                }
             }
             Tells::WhatAProducerWould { .. } => {
                 changed.extend(std::mem::take(&mut self.current).into_keys());
@@ -2726,6 +2727,21 @@ path = "/srv/work/dunwich"
 
         assert_eq!(first_up, ["ferry"]);
         assert_eq!(second_up, Some(vec!["dunwich".to_string()]));
+    }
+
+    /// A watcher that takes the connection and goes again without answering
+    /// moves nothing the run already holds.
+    #[test]
+    fn a_watcher_going_again_unanswered_moves_nothing_held() {
+        let staying = a_view_staying();
+        let mut watcher = Watcher::default();
+        taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
+        let first = watcher.gone(Some(&staying), true);
+
+        let again = watcher.gone(Some(&staying), true);
+
+        assert_eq!(first, ["dunwich"]);
+        assert_eq!(again, Vec::<String>::new());
     }
 
     /// A watcher that has gone answers around nothing, even for a project
