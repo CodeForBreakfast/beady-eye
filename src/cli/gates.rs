@@ -158,6 +158,7 @@ pub(super) fn settle(
     let mut rate_limited_until = Instant::now();
     let told = Told::default();
     let mut unseen = SaidUnseen::default();
+    let mut a_change_is_owed_a_turn = false;
     loop {
         let now = Instant::now();
         // ponytail: a report is timed when the loop next wakes, so a lapse is
@@ -179,6 +180,9 @@ pub(super) fn settle(
             settling
         } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
             kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
+        } else if std::mem::take(&mut a_change_is_owed_a_turn) && change_waiting.taken() {
+            hear(&mut kept, &heard, Instant::now());
+            kept.changed(&trackers, &cfg.gates)
         } else {
             let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
             let waiting = if change_waiting.waiting() {
@@ -186,7 +190,9 @@ pub(super) fn settle(
             } else {
                 wake - now
             };
-            match woken.recv_timeout(waiting) {
+            let received = woken.recv_timeout(waiting);
+            a_change_is_owed_a_turn = matches!(received, Ok(Woken::Delivered(_)));
+            match received {
                 Ok(Woken::Changed) => continue,
                 Ok(Woken::Delivered(Delivery { named, .. }))
                     if Instant::now() < rate_limited_until =>

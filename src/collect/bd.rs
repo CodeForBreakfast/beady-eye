@@ -592,30 +592,25 @@ impl Cli<'_> {
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
-    /// whose repo is `wanted`: from what the watcher holds of it where it
-    /// answers for the project with its beads, and otherwise from one
-    /// listing of them. The watcher's read can fail on a call this one never
-    /// makes, so a failure it met is no answer. A timer gate and a bead gate
-    /// name no repo.
-    pub fn gates(
+    /// whose repo is `wanted`, from what the watcher holds of it, or nothing
+    /// where the watcher does not answer for the project with its beads. The
+    /// watcher's read can fail on a call this one never makes, so a failure
+    /// it met is no answer. A timer gate and a bead gate name no repo.
+    pub fn gates_held(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
-    ) -> Result<OpenGates, OpenFailure> {
-        let Some(held) = self.held_by_the_watcher(project) else {
-            return self.gates_listed(project, wanted);
-        };
+    ) -> Option<Result<OpenGates, OpenFailure>> {
+        let held = self.held_by_the_watcher(project)?;
         let listed = open_gates_among(&held);
-        Ok(open_gates(
-            &listed,
-            |gate| Ok(held_back_among(&held, gate)),
-            wanted,
-        )?)
+        Some(
+            open_gates(&listed, |gate| Ok(held_back_among(&held, gate)), wanted)
+                .map_err(OpenFailure::from),
+        )
     }
 
-    /// As [`Self::gates`], from one listing of them by bd, whatever the
-    /// watcher holds. A poll is this, since the watcher may not poll the
-    /// project itself.
+    /// As [`Self::gates_held`], from one listing of them by bd, whatever the
+    /// watcher holds.
     pub fn gates_listed(
         &self,
         project: &Project,

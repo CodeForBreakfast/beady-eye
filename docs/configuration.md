@@ -1444,8 +1444,9 @@ where `bd` still lists it open and waiting on what settled it. A bead the
 watcher holds closed is read with `bd` before a gate awaiting it closes. It
 lists a project's pull-request gates with `bd` before settling any of them. A
 project is read with `bd`, its gates and the beads they await alike, while it
-polls, after its last read failed, and after a producer reports a change of
-it on `bdi gates`' own socket. It still reads a bead's comments with `bd`,
+polls and after its last read failed. Once a producer reports a change of a
+project on `bdi gates`' own socket, the project is read with `bd` for the rest
+of the run, since the watcher may never hear of it. It still reads a bead's comments with `bd`,
 and only before telling the bead something it has not told it since it
 started. A project the watcher does not answer for, one it holds as lapsed,
 one it could not read, and every project once the watcher stops are read

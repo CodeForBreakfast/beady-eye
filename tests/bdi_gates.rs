@@ -935,6 +935,87 @@ fn a_bead_gate_a_producer_tells_bdi_gates_itself_of_has_its_bead_read_from_bd() 
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 }
 
+/// A producer tells `bdi gates` itself that arkham changed, and the
+/// watcher hears nothing of it. bd holds ark-06g running out in moments and
+/// ark-d64 on dun-ski, which has closed, and the watcher holds neither.
+/// Closing ark-d64 has arkham read again before the timer runs out, and
+/// that read is from bd too, so the timer closes on time.
+#[test]
+fn a_tracker_a_producer_tells_bdi_gates_itself_of_is_read_from_bd_from_then_on() {
+    let home = arkham_and_dunwich_unpolled("told-then-read-again");
+    let socket = home.join("changes.sock");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let deadline = Utc::now()
+        .with_nanosecond(0)
+        .expect("a whole second is a time")
+        + TimeDelta::seconds(4);
+    let made = (deadline - TimeDelta::hours(2)).format("%Y-%m-%dT%H:%M:%SZ");
+    let mut listed: Vec<serde_json::Value> =
+        serde_json::from_str(&d64_as_bd_gate_list_lists_it()).expect("rows of bd gate list");
+    let timers: Vec<serde_json::Value> =
+        serde_json::from_str(&TIMER.replace("2026-10-12T07:32:28Z", &made.to_string()))
+            .expect("rows of bd gate list");
+    listed.extend(timers);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for(
+        "arkham",
+        LISTING_GATES,
+        &serde_json::to_string(&listed).expect("rows serialise"),
+    );
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let closing = closing_06g(&deadline.format("%Y-%m-%d %H:%M:%S").to_string());
+    tracker.answers_for("arkham", &closing, "✓ Gate resolved: ark-06g\n");
+    let github = ShimmedGitHub::beside(&home);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--socket").arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    // The first look waits for the watcher's answers, and nothing
+    // observable says it has had them.
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut producer = Producer::connected(&socket);
+    assert_eq!(producer.says("arkham"), "ok arkham");
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+    until(|| tracker.calls().contains(&closing), "ark-06g closed");
+    let late = Utc::now() - deadline;
+    assert!(
+        late < TimeDelta::seconds(3),
+        "closed {late} after its deadline"
+    );
+}
+
+/// The watcher cannot read arkham, so `bdi gates` reads arkham's gates from
+/// bd. The watcher holds dun-ski open and hears nothing of its close, and bd
+/// holds it closed. The bead a gate read from bd awaits is read from bd.
+#[test]
+fn a_bead_gate_read_from_bd_where_the_watcher_cannot_read_its_tracker_has_its_bead_read_from_bd() {
+    let home = arkham_and_dunwich_unpolled("unwatched-gate-watched-bead");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    watchers_bd.refuses_for(
+        "arkham",
+        "ready --brief --limit 0 --json",
+        "Error: no ready list today\n",
+    );
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+}
+
 /// arkham polls and dunwich does not. The watcher holds dun-ski open and
 /// hears nothing of its close, and bd holds it closed. arkham's poll reads
 /// the bead its bead gate awaits from bd.
@@ -1522,6 +1603,58 @@ fn a_delivery_is_settled_while_a_producer_reports_changes_without_pause() {
     settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
     reporting.store(false, Ordering::SeqCst);
     reporter.join().expect("the producer reported");
+}
+
+/// Deliveries about a commit that heads no open pull request arrive without
+/// pause, and a producer says dunwich changed once dun-ski has closed. The
+/// change is read between deliveries.
+#[test]
+fn a_change_is_read_while_deliveries_arrive_without_pause() {
+    let home = arkham_and_dunwich_unpolled("changed-amid-deliveries");
+    let socket = home.join("changes.sock");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", LISTING_GATES, NO_GATES);
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_OPEN);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(
+        &format!("api repos/example/ark/commits/{SHA}/pulls?per_page=100"),
+        "[]",
+    );
+    let mut command = gates(&home, &tracker, &github);
+    command
+        .args(["--listen", "127.0.0.1:0"])
+        .env("BDI_GATES_WEBHOOK_SECRET", SECRET)
+        .arg("--socket")
+        .arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    let address = settling.address();
+    until(
+        || tracker.calls().iter().any(|call| call == AWAITING_DUN_SKI),
+        "the first look",
+    );
+    let delivering = Arc::new(AtomicBool::new(true));
+    let deliverer = {
+        let delivering = Arc::clone(&delivering);
+        let body = format!(
+            r#"{{"action":"completed","check_suite":{{"head_sha":"{SHA}"}},"repository":{{"full_name":"example/ark"}}}}"#
+        );
+        std::thread::spawn(move || {
+            while delivering.load(Ordering::SeqCst) {
+                delivered(address, "check_suite", Some(&signed(SECRET, &body)), &body);
+            }
+        })
+    };
+    until(|| github.calls().len() > 5, "deliveries arriving");
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+
+    let mut producer = Producer::connected(&socket);
+    assert_eq!(producer.says("dunwich"), "ok dunwich");
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+    delivering.store(false, Ordering::SeqCst);
+    deliverer.join().expect("the deliveries were sent");
 }
 
 /// The producer's report reaches `bdi gates` while it waits for a delivery,

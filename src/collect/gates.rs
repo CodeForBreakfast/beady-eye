@@ -678,7 +678,7 @@ mod tests {
     }
 
     fn read(runner: &FakeRunner, project: &Project) -> Result<OpenGates, OpenFailure> {
-        Cli::new(runner).gates(project, |_| true)
+        Cli::new(runner).gates_listed(project, |_| true)
     }
 
     fn the_gate<'g>(gates: &'g [PrGate], id: &str) -> &'g PrGate {
@@ -790,7 +790,7 @@ mod tests {
     fn a_timer_gate_is_read_only_where_a_gate_naming_no_repo_is_wanted() {
         let runner = FakeRunner::default().with(&gate_list("arkham"), GATE_LIST_TIMER);
 
-        let read = Cli::new(&runner).gates(&project("arkham"), |repo| repo.is_some());
+        let read = Cli::new(&runner).gates_listed(&project("arkham"), |repo| repo.is_some());
 
         assert_eq!(read.expect("the tracker answered").timers, []);
     }
@@ -834,7 +834,7 @@ mod tests {
     fn a_bead_gate_is_read_only_where_a_gate_naming_no_repo_is_wanted() {
         let runner = FakeRunner::default().with(&gate_list("arkham"), GATE_LIST_BEAD);
 
-        let read = Cli::new(&runner).gates(&project("arkham"), |repo| repo.is_some());
+        let read = Cli::new(&runner).gates_listed(&project("arkham"), |repo| repo.is_some());
 
         assert_eq!(read.expect("the tracker answered").beads, []);
     }

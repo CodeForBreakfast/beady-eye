@@ -2879,12 +2879,14 @@ read each project from the watcher or from bd. It then takes the project's
 gates, the beads its bead gates await and any read again in that pass from
 that one source. Mixing the two let an older answer from one side undo a
 newer read from the other. A project is read from bd when it polls, when its
-last read failed, when a producer told `bdi gates` itself of a change, and
-when a gate was found moved. A poll is what `poll` or `--poll` asked for, and
-the watcher may not poll the project itself, or may not have heard the
-change. A bead is read from bd when either the gate's project or the bead's
-is, since the side reading bd is the one to trust. The checks with bd before
-a close are the one exception.
+last read failed, and when a gate was found moved since its last read from
+bd. A poll is what `poll` or `--poll` asked for, and the watcher may not poll
+the project itself. Once a producer tells `bdi gates` itself of a change in a
+project, the project is read from bd for the rest of the run, since the
+watcher may never hear of it. A bead is read from bd when the gate's project
+or the bead's came from bd in that pass, chosen or because the watcher did
+not answer for it, since the side reading bd is the one to trust. The checks
+with bd before a close are the one exception.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date. The watcher's answer that
