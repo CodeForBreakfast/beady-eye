@@ -224,10 +224,12 @@ nothing reports. bdi's own writes, through `bdi bd` and `bdi gates`, keep the
 journal wherever the key is set. Without the key the watcher sends no records,
 and tells each consumer `"events": "off"`.
 
-The watcher reads the whole journal once when it starts, to find where it
-ends, and sends none of it. Where bd has pruned the journal past a record the
-watcher had not yet read, the watcher tells each consumer once that the
-journal is unreadable, and then sends the records bd kept.
+When it starts, the watcher asks bd where the journal ends and sends nothing
+from before then. On a tracker in bd's embedded Dolt, which answers no
+`bd sql`, it reads the whole journal once to find that out. Where bd has
+pruned the journal past a record the watcher had not yet read, the watcher
+tells each consumer once that the journal is unreadable, and then sends the
+records bd kept.
 
 `bdi web` and the view do not use it. The journal gives the watcher the
 records it sends to consumers watching a bead, and a page or the view draws

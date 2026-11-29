@@ -353,7 +353,7 @@ impl Consumer {
                     ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
                 ) =>
             {
-                return Taken::Dropped
+                return Taken::Dropped;
             }
             Err(why) => panic!("the line is ours to send ({why})"),
         }
@@ -968,6 +968,30 @@ fn a_bead_whose_defer_until_passes_is_sent_again_marked_reached() {
 /// The journal's read past where it ended when the watcher first read it.
 const THE_JOURNAL_SINCE_IT_STARTED: &str = "events tail --since 0";
 
+/// Where the journal ends, spelled out rather than taken from the constant
+/// in `collect::bd`, so a change to the statement has to be made here too.
+const WHERE_THE_JOURNAL_ENDS: &str =
+    "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
+
+/// bd's answer for where a journal ends, with the head row where bd has
+/// journalled anything.
+fn the_journal_ends_at(head: u64) -> String {
+    if head == 0 {
+        "head\n".to_string()
+    } else {
+        format!("head\n{head}\n")
+    }
+}
+
+/// Every read of the journal's records the watcher made.
+fn records_read(tracker: &ShimmedTracker) -> Vec<String> {
+    tracker
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("events tail"))
+        .collect()
+}
+
 /// A comment on, a dependency added to and a close of `dun-0tp.7`, and an
 /// update to `dun-0tp.8`, written after the record `after`: the shape bd
 /// 1.3.0 writes, onto the described subtree's beads.
@@ -1000,7 +1024,10 @@ fn a_watch_on_a_bead_in_a_project_keeping_a_journal_is_sent_its_records_before_t
     let (home, tracker, watcher) = a_watcher_over(
         "watch-journal",
         &format!("{NOT_POLLED}events_journal = true\n"),
-        |tracker| tracker.answers_with(THE_JOURNAL_SINCE_IT_STARTED, ""),
+        |tracker| {
+            tracker.answers_with(WHERE_THE_JOURNAL_ENDS, &the_journal_ends_at(0));
+            tracker.answers_with(THE_JOURNAL_SINCE_IT_STARTED, "");
+        },
     );
     let mut consumer = Consumer::connected_to(&watching_at(&home));
     let first = consumer.sends("watch arkham dun-0tp.7").hears_an_answer();
@@ -1026,6 +1053,66 @@ fn a_watch_on_a_bead_in_a_project_keeping_a_journal_is_sent_its_records_before_t
         .map(|line| line["line"].as_str().expect("every line says its kind"))
         .collect();
     assert_eq!(kinds, ["event", "event", "event", "bead", "freshness"]);
+}
+
+/// A restarted watcher is sent the records written from when it watches, so
+/// it asks bd where the journal ends rather than reading what it held, which
+/// on a long journal held up every project's first answer.
+#[test]
+fn a_watcher_started_on_a_journal_holding_records_reads_none_of_them() {
+    let (home, tracker, watcher) = a_watcher_over(
+        "watch-journal-held",
+        &format!("{NOT_POLLED}events_journal = true\n"),
+        |tracker| {
+            tracker.answers_with(WHERE_THE_JOURNAL_ENDS, &the_journal_ends_at(9_120));
+            tracker.answers_with("events tail --since 9120", "");
+        },
+    );
+    let mut consumer = Consumer::connected_to(&watching_at(&home));
+    let first = consumer.sends("watch arkham dun-0tp.7").hears_an_answer();
+    let read_at_start = records_read(&tracker);
+
+    tracker.answers_with("events tail --since 9120", &the_journal_of_dun_0tp_7(9_120));
+    the_tracker_now_holds(
+        &home,
+        &tracker,
+        &the_described_subtree_with(|rows| closing(rows, "dun-0tp.7")),
+    );
+    let answer = consumer.hears_an_answer();
+
+    stopped(watcher);
+    assert_eq!(first.last().expect("an answer ends")["events"], "ok");
+    assert_eq!(read_at_start, Vec::<String>::new());
+    assert_eq!(events_in(&answer), ["comment", "dep_add", "close"]);
+    assert_eq!(answer[0]["event"]["seq"], 9_121);
+}
+
+/// A bd that keeps no counter has changed what a journal is, which a read
+/// of the whole journal in its place would hide.
+#[test]
+fn a_tracker_without_bds_journal_counter_is_said_to_have_a_journal_bdi_cannot_read() {
+    let (home, tracker, watcher) = a_watcher_over(
+        "watch-journal-uncounted",
+        &format!("{NOT_POLLED}events_journal = true\n"),
+        |tracker| {
+            tracker.refuses_with(
+                WHERE_THE_JOURNAL_ENDS,
+                "Error: query error: Error 1146 (HY000): table not found: bd_events_seq\n",
+            );
+            tracker.answers_with(THE_JOURNAL_SINCE_IT_STARTED, "");
+        },
+    );
+    let mut consumer = Consumer::connected_to(&watching_at(&home));
+
+    let first = consumer.sends("watch arkham dun-0tp.7").hears_an_answer();
+
+    stopped(watcher);
+    let events = &first.last().expect("an answer ends")["events"];
+    let said = events["unreadable"]["said"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the journal is unreadable: {events}"));
+    assert!(said.contains("table not found: bd_events_seq"), "{said}");
+    assert_eq!(records_read(&tracker), Vec::<String>::new());
 }
 
 /// A home whose config tells every run where the watcher is, as a setup
