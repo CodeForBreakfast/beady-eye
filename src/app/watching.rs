@@ -17,6 +17,18 @@ use crate::model::types::Printed;
 
 use super::watcher::{BeadReadiness, Held};
 
+/// What one line asks of the watcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Watch(Watch),
+    /// `unwatch <project> <id>`: take back the line on this connection that
+    /// named the bead, with every agent session it named.
+    Unwatch {
+        project: String,
+        id: String,
+    },
+}
+
 /// What one line asks the watcher to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Watch {
@@ -40,16 +52,18 @@ pub enum Watch {
 pub enum Refusal {
     /// A project the watcher does not read.
     UnknownProject,
-    /// A `watch` or `watch-all` in none of the five forms.
+    /// A `watch` or `watch-all` in none of the five forms, or an `unwatch`
+    /// naming anything but one bead.
     Malformed,
 }
 
 const WATCH: &str = "watch";
 const WATCH_ALL: &str = "watch-all";
+const UNWATCH: &str = "unwatch";
 
-/// What `line` asks, where it is a watch line at all. Any other line is a
-/// producer's.
-pub fn asked(line: &str) -> Option<Result<Watch, Refusal>> {
+/// What `line` asks, where it is a watch or unwatch line at all. Any other
+/// line is a producer's.
+pub fn asked(line: &str) -> Option<Result<Asked, Refusal>> {
     let mut words = line.split_whitespace();
     let first = words.next()?;
     let rest: Vec<&str> = words.collect();
@@ -73,10 +87,16 @@ pub fn asked(line: &str) -> Option<Result<Watch, Refusal>> {
             id: id.to_string(),
             agent_session: Some(agent_session.to_string()),
         },
-        (WATCH | WATCH_ALL, _) => return Some(Err(Refusal::Malformed)),
+        (UNWATCH, [project, id]) => {
+            return Some(Ok(Asked::Unwatch {
+                project: project.to_string(),
+                id: id.to_string(),
+            }));
+        }
+        (WATCH | WATCH_ALL | UNWATCH, _) => return Some(Err(Refusal::Malformed)),
         _ => return None,
     };
-    Some(Ok(watch))
+    Some(Ok(Asked::Watch(watch)))
 }
 
 /// What one connection watches in one project, and what it has been told of
@@ -129,6 +149,22 @@ impl Interest {
             }
         }
         self.starting = true;
+    }
+
+    /// Take back the line that named bead `id`. A whole-project watch still
+    /// covers it.
+    pub fn narrow(&mut self, id: &str) {
+        self.named.remove(id);
+        self.undecided.remove(id);
+        self.told_gone.remove(id);
+        if !self.whole {
+            self.known.remove(id);
+        }
+    }
+
+    /// Whether any line on the connection still watches the project.
+    pub fn watches_anything(&self) -> bool {
+        self.whole || !self.named.is_empty()
     }
 
     /// Whether a named bead is still waiting on a read that began after it
@@ -320,6 +356,7 @@ pub fn freshness_line(
         "lapsed": lapsed,
         "events": events,
         "protocol": PROTOCOL,
+        "unwatch": true,
         "watching": watching,
         "reach": reach,
     })
@@ -410,17 +447,18 @@ mod tests {
 
     #[test]
     fn each_of_the_five_forms_is_a_watch() {
-        assert_eq!(asked("watch\n"), Some(Ok(Watch::Everything)));
-        assert_eq!(asked("watch dunwich"), Some(Ok(project(false))));
-        assert_eq!(asked("watch-all dunwich"), Some(Ok(project(true))));
-        assert_eq!(asked("watch dunwich dun-1"), Some(Ok(bead("dun-1"))));
+        let watching = |watch| Some(Ok(Asked::Watch(watch)));
+        assert_eq!(asked("watch\n"), watching(Watch::Everything));
+        assert_eq!(asked("watch dunwich"), watching(project(false)));
+        assert_eq!(asked("watch-all dunwich"), watching(project(true)));
+        assert_eq!(asked("watch dunwich dun-1"), watching(bead("dun-1")));
         assert_eq!(
             asked("watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
-            Some(Ok(Watch::Bead {
+            watching(Watch::Bead {
                 project: "dunwich".to_string(),
                 id: "dun-1".to_string(),
                 agent_session: Some("5a1c9f30-6b28-4d17-9e04-71fb3c8ad952".to_string()),
-            }))
+            })
         );
     }
 
@@ -431,6 +469,28 @@ mod tests {
             "watch-all dunwich dun-1",
             "watch-all dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952",
             "watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952 c47e02b6-9d51-4a83-b6f2-08ac5e13d740",
+        ] {
+            assert_eq!(asked(line), Some(Err(Refusal::Malformed)), "{line}");
+        }
+    }
+
+    #[test]
+    fn unwatch_names_one_bead() {
+        assert_eq!(
+            asked("unwatch dunwich dun-1\n"),
+            Some(Ok(Asked::Unwatch {
+                project: "dunwich".to_string(),
+                id: "dun-1".to_string(),
+            }))
+        );
+    }
+
+    #[test]
+    fn an_unwatch_naming_anything_but_one_bead_is_malformed() {
+        for line in [
+            "unwatch",
+            "unwatch dunwich",
+            "unwatch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952",
         ] {
             assert_eq!(asked(line), Some(Err(Refusal::Malformed)), "{line}");
         }
@@ -748,6 +808,77 @@ mod tests {
     }
 
     #[test]
+    fn a_bead_unwatched_is_sent_nothing_more() {
+        let mut interest = watching(&[bead("dun-1"), bead("dun-2")]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open"), ("dun-2", "open")]));
+
+        interest.narrow("dun-1");
+        let lines = interest.catch_up(
+            "dunwich",
+            &beads(&[("dun-1", "in_progress"), ("dun-2", "in_progress")]),
+        );
+        let after_it_goes = interest.catch_up("dunwich", &beads(&[("dun-2", "in_progress")]));
+
+        assert_eq!(said(&lines), ["bead dun-2"]);
+        assert_eq!(said(&after_it_goes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bead_unwatched_before_any_read_is_not_told_gone() {
+        let mut interest = watching(&[bead("dun-9")]);
+
+        interest.narrow("dun-9");
+
+        assert!(!interest.awaits_a_read());
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &beads(&[]))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_bead_unwatched_and_watched_again_starts_over() {
+        let held = beads(&[("dun-1", "open")]);
+        let mut interest = watching(&[bead("dun-1")]);
+        interest.catch_up("dunwich", &held);
+
+        interest.narrow("dun-1");
+        interest.widen(&bead("dun-1"), DateTime::<Utc>::MIN_UTC);
+
+        assert_eq!(said(&interest.catch_up("dunwich", &held)), ["bead dun-1"]);
+    }
+
+    /// An unwatch takes back only the line naming the bead.
+    #[test]
+    fn a_bead_unwatched_that_the_project_watch_covers_is_still_sent() {
+        let mut interest = watching(&[project(false), bead("dun-1")]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open")]));
+
+        interest.narrow("dun-1");
+
+        assert!(interest.covers("dun-1"));
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &beads(&[("dun-1", "in_progress")]))),
+            ["bead dun-1"]
+        );
+    }
+
+    #[test]
+    fn a_project_whose_last_named_bead_is_unwatched_is_watched_no_more() {
+        let mut named = watching(&[bead("dun-1"), bead("dun-2")]);
+        let mut whole = watching(&[project(false), bead("dun-1")]);
+
+        named.narrow("dun-1");
+        let one_left = named.watches_anything();
+        named.narrow("dun-2");
+        whole.narrow("dun-1");
+
+        assert!(one_left);
+        assert!(!named.watches_anything());
+        assert!(whole.watches_anything());
+    }
+
+    #[test]
     fn freshness_says_how_the_watcher_reaches_the_tracker() {
         let reach = Reach {
             path: "/srv/work/dunwich".into(),
@@ -771,7 +902,7 @@ mod tests {
 
         assert_eq!(
             line,
-            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "protocol": 1, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
+            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
         );
     }
 

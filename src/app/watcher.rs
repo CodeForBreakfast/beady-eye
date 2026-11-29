@@ -23,7 +23,7 @@ use crate::config::Reach;
 use crate::model::snapshot::TrackerFailure;
 use crate::model::types::Bead;
 
-use super::watching::{self, Events, Interest, Refusal, Watch, ALIVE_LINE};
+use super::watching::{self, Asked, Events, Interest, Refusal, Watch, ALIVE_LINE};
 
 /// One bead as the watcher holds it: the bead its tracker's row was read
 /// into, and the readiness `bdi --beads` gives it.
@@ -437,6 +437,33 @@ impl Hold {
         Ok(())
     }
 
+    /// Have `consumer` stop watching bead `id` of `project` by name. A
+    /// whole-project watch on the connection still covers it, and a view is
+    /// told where an agent session the connection named stops watching it.
+    pub fn unwatch(&mut self, consumer: u64, project: &str, id: &str) -> Result<(), Refusal> {
+        if !self.projects.contains_key(project) {
+            return Err(Refusal::UnknownProject);
+        }
+        let Some(connection) = self.consumers.get_mut(&consumer) else {
+            return Ok(());
+        };
+        if let Some(interest) = connection.interests.get_mut(project) {
+            interest.narrow(id);
+            if !interest.watches_anything() {
+                connection.interests.remove(project);
+            }
+        }
+        let bead = (project.to_string(), id.to_string());
+        let Some(agent_sessions) = connection.agent_sessions.remove(&bead) else {
+            return Ok(());
+        };
+        if !agent_sessions.is_subset(&self.agent_sessions_watching(project, id)) {
+            let behind = self.tell_views_who_watches(project, id, None);
+            self.hang_up(behind);
+        }
+        Ok(())
+    }
+
     /// Stop telling a connection that has gone.
     pub fn forget(&mut self, consumer: u64) {
         self.hang_up(vec![consumer]);
@@ -646,7 +673,10 @@ pub fn serve(
     changes::each_line(&*connection, |message| {
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
-                .and_then(|watch| locked(hold).watch(consumer, &watch, Utc::now()))
+                .and_then(|asked| match asked {
+                    Asked::Watch(watch) => locked(hold).watch(consumer, &watch, Utc::now()),
+                    Asked::Unwatch { project, id } => locked(hold).unwatch(consumer, &project, &id),
+                })
                 .err()
                 .map(|refusal| watching::refused_line(line, refusal)),
             _ => {
@@ -1678,6 +1708,125 @@ mod tests {
         assert!(!hold.consumers.contains_key(&named.consumer));
     }
 
+    // ---- unwatching a bead ----------------------------------------------
+
+    fn named(id: &str) -> Watch {
+        Watch::Bead {
+            project: "dunwich".to_string(),
+            id: id.to_string(),
+            agent_session: None,
+        }
+    }
+
+    #[test]
+    fn an_unwatch_in_a_project_the_watcher_does_not_read_is_refused() {
+        let (mut hold, consumer, _told, _theirs) = a_consumer(4);
+
+        assert_eq!(
+            hold.unwatch(consumer, "ferry", "fer-1"),
+            Err(Refusal::UnknownProject)
+        );
+    }
+
+    #[test]
+    fn a_bead_unwatched_beside_another_leaves_the_other_watched() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1", "dun-2"]));
+        hold.watch(consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+        hold.watch(consumer, &named("dun-2"), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        let unwatching = kinds(&told);
+        hold.take(read("dunwich", later(10), &["dun-2"]));
+
+        assert_eq!(unwatching, Vec::<Vec<String>>::new());
+        assert_eq!(kinds(&told), [["freshness"]], "dun-1 is not told gone");
+    }
+
+    #[test]
+    fn a_project_whose_every_bead_is_unwatched_is_sent_nothing_more() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        hold.watch(consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        hold.take(said("dunwich", Said::Vouched { at: later(10) }));
+
+        assert_eq!(kinds(&told), Vec::<Vec<String>>::new());
+    }
+
+    #[test]
+    fn a_bead_never_watched_is_unwatched_without_a_word() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        hold.take(said("dunwich", Said::Vouched { at: later(10) }));
+
+        assert_eq!(kinds(&told), [["freshness"]], "the project watch stands");
+    }
+
+    #[test]
+    fn a_view_is_told_an_agent_session_unwatched_a_bead() {
+        let (mut hold, view) = a_view();
+        let session = connected(&mut hold, 4);
+        hold.watch(
+            session.consumer,
+            &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+        hold.watch(
+            session.consumer,
+            &from_agent_session("dun-2", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+        let _ = who_watches(&view.told);
+
+        hold.unwatch(session.consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+
+        assert_eq!(
+            who_watches(&view.told),
+            [("dun-1".to_string(), agent_sessions(&[]))]
+        );
+        assert!(hold.consumers.contains_key(&session.consumer));
+    }
+
+    /// Another connection naming the same agent session keeps it watching.
+    #[test]
+    fn an_unwatch_on_one_connection_leaves_another_connections_watch() {
+        let (mut hold, view) = a_view();
+        let first = connected(&mut hold, 4);
+        let second = connected(&mut hold, 4);
+        for connection in [&first, &second] {
+            hold.watch(
+                connection.consumer,
+                &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+                now(),
+            )
+            .expect("dunwich is read");
+        }
+        let _ = who_watches(&view.told);
+
+        hold.unwatch(first.consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+
+        assert_eq!(who_watches(&view.told), Vec::new());
+    }
+
     // ---- bd's events -------------------------------------------------------
 
     fn record(seq: u64, op: &str, id: &str) -> serde_json::Value {
@@ -1990,5 +2139,40 @@ mod tests {
             stopped_watching,
             serde_json::json!({ "line": "watching", "project": "dunwich", "id": "dun-1", "agent_sessions": [] })
         );
+    }
+
+    /// One connection can take back a watch on one bead and keep the rest.
+    #[test]
+    fn an_unwatch_on_the_socket_ends_that_watch_and_the_connection_goes_on() {
+        let hold = dunwich_holding(&["dun-1", "dun-2"]);
+        let mut view = served(&hold);
+        view.sends("watch-all dunwich").hears_an_answer();
+        let mut session = served(&hold);
+        session
+            .sends("watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952")
+            .hears_an_answer();
+        view.hears();
+
+        let unknown = session.sends("unwatch innsmouth inn-1").hears();
+        let malformed = session.sends("unwatch dunwich").hears();
+        session.sends("unwatch dunwich dun-1");
+        let stopped_watching = view.hears();
+        let still_served = session.sends("watch dunwich dun-2").hears_an_answer();
+
+        assert_eq!(
+            unknown,
+            serde_json::json!({ "line": "refused", "asked": "unwatch innsmouth inn-1", "reason": "unknown-project" })
+        );
+        assert_eq!(
+            malformed,
+            serde_json::json!({ "line": "refused", "asked": "unwatch dunwich", "reason": "malformed" })
+        );
+        assert_eq!(
+            stopped_watching,
+            serde_json::json!({ "line": "watching", "project": "dunwich", "id": "dun-1", "agent_sessions": [] })
+        );
+        let kinds: Vec<&serde_json::Value> =
+            still_served.iter().map(|line| &line["line"]).collect();
+        assert_eq!(kinds, ["bead", "freshness"]);
     }
 }
