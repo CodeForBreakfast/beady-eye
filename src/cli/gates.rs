@@ -94,7 +94,7 @@ pub(super) fn settle(
         })
         .collect();
     let (to_settle, woken) = mpsc::sync_channel(webhook::MOST_WAITING);
-    let (heard_by, heard) = passing_on(to_settle.clone());
+    let (heard_by, heard, change_waiting) = passing_on(to_settle.clone());
     let covering = changes::Reported::watching(projects.iter().map(|each| each.name.clone()));
     let watcher_at = where_this_machine_watches(&cfg);
     let watcher = AsAProducer::heard_from(
@@ -110,7 +110,7 @@ pub(super) fn settle(
             changes::watch(
                 Some(at.clone()),
                 &covering,
-                heard_by,
+                watcher.told_first(heard_by),
                 not_taking_connections("bdi gates", at.clone()),
             )
             .map_err(|refused| {
@@ -179,13 +179,13 @@ pub(super) fn settle(
             settling
         } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
             kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
+        } else if change_waiting.taken() {
+            hear(&mut kept, &heard, Instant::now());
+            kept.changed(&trackers, &cfg.gates)
         } else {
             let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
             match woken.recv_timeout(wake - now) {
-                Ok(Woken::Changed) => {
-                    hear(&mut kept, &heard, Instant::now());
-                    kept.changed(&trackers, &cfg.gates)
-                }
+                Ok(Woken::Changed) => continue,
                 Ok(Woken::Delivered(Delivery { named, .. }))
                     if Instant::now() < rate_limited_until =>
                 {
@@ -258,14 +258,16 @@ impl From<Delivery> for Woken {
     }
 }
 
-/// What producers report, kept for the loop as it was, with the loop woken
-/// for each report of a change. A wake waits for room behind GitHub's
-/// deliveries rather than being dropped, because no other wake reads a
-/// change.
+/// What producers report, kept for the loop as it was, with a change kept
+/// waiting for the loop and the loop woken for it. A producer is never held
+/// up by a full queue of wakes, because the loop may be waiting on the
+/// watcher whose thread is reporting. The loop takes a waiting change at
+/// its next wake of any kind.
 #[derive(Clone)]
 struct Passing {
     heard: mpsc::Sender<changes::Heard>,
     wake: mpsc::SyncSender<Woken>,
+    waiting: ChangeWaiting,
 }
 
 impl changes::Report for Passing {
@@ -274,18 +276,43 @@ impl changes::Report for Passing {
             heard,
             changes::Heard::Changed(_) | changes::Heard::Written(_)
         );
-        self.heard.send(heard).is_ok() && (!changed || self.wake.send(Woken::Changed).is_ok())
+        if self.heard.send(heard).is_err() {
+            return false;
+        }
+        if !changed || self.waiting.0.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        !matches!(
+            self.wake.try_send(Woken::Changed),
+            Err(mpsc::TrySendError::Disconnected(_))
+        )
     }
 }
 
-fn passing_on(wake: mpsc::SyncSender<Woken>) -> (Passing, mpsc::Receiver<changes::Heard>) {
+/// Whether a producer has reported a change the loop has not yet taken.
+#[derive(Clone, Default)]
+struct ChangeWaiting(Arc<AtomicBool>);
+
+impl ChangeWaiting {
+    /// Whether a change was waiting, which the loop now takes.
+    fn taken(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+fn passing_on(
+    wake: mpsc::SyncSender<Woken>,
+) -> (Passing, mpsc::Receiver<changes::Heard>, ChangeWaiting) {
     let (passed_on, heard) = mpsc::channel();
+    let waiting = ChangeWaiting::default();
     (
         Passing {
             heard: passed_on,
             wake,
+            waiting: waiting.clone(),
         },
         heard,
+        waiting,
     )
 }
 
@@ -867,25 +894,28 @@ mod tests {
         assert_eq!(refused(&Heard::Ignored), None);
     }
 
-    /// Such as when GitHub's deliveries fill the queue: the change is read on
-    /// no other wake.
+    /// Such as when GitHub's deliveries fill the queue, or the loop is
+    /// waiting on the watcher whose thread is reporting: the producer is
+    /// not held up, and the loop takes the change at its next wake.
     #[test]
-    fn a_change_reported_while_the_loop_has_wakes_waiting_still_wakes_it() {
+    fn a_change_reported_while_the_loop_has_wakes_waiting_is_answered_and_kept_for_it() {
         let (wake, woken) = mpsc::sync_channel(1);
         wake.try_send(Woken::Changed).expect("room for one");
-        let (passing, heard) = passing_on(wake);
+        let (passing, heard, waiting) = passing_on(wake);
 
-        let reporting = std::thread::spawn(move || {
-            passing.report(changes::Heard::Changed("arkham".to_string()))
+        let (answered, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answered.send(passing.report(changes::Heard::Changed("arkham".to_string())));
         });
-        heard.recv().expect("the report");
-        woken.recv().expect("the wake already waiting");
 
-        assert!(matches!(
-            woken.recv_timeout(Duration::from_secs(5)),
-            Ok(Woken::Changed)
-        ));
-        assert!(reporting.join().expect("the report finishes"));
+        assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert_eq!(
+            heard.try_recv(),
+            Ok(changes::Heard::Changed("arkham".to_string()))
+        );
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
+        assert!(!waiting.taken());
     }
 
     /// The producer is answered once its report is reported, so a delivery
@@ -893,7 +923,7 @@ mod tests {
     #[test]
     fn a_change_is_heard_and_wakes_the_loop_before_the_producer_is_answered() {
         let (wake, woken) = mpsc::sync_channel(1);
-        let (passing, heard) = passing_on(wake);
+        let (passing, heard, waiting) = passing_on(wake);
 
         assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
 
@@ -902,6 +932,37 @@ mod tests {
             Ok(changes::Heard::Changed("arkham".to_string()))
         );
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
+    }
+
+    #[test]
+    fn changes_reported_before_the_loop_takes_them_wake_it_once() {
+        let (wake, woken) = mpsc::sync_channel(8);
+        let (passing, _heard, waiting) = passing_on(wake);
+
+        assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
+        assert!(passing.report(changes::Heard::Written("dunwich".to_string())));
+
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(woken.try_recv().is_err());
+        assert!(waiting.taken());
+        assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+    }
+
+    #[test]
+    fn a_vouch_neither_wakes_the_loop_nor_waits_for_it() {
+        let (wake, woken) = mpsc::sync_channel(1);
+        let (passing, heard, waiting) = passing_on(wake);
+
+        assert!(passing.report(changes::Heard::Covered("arkham".to_string())));
+
+        assert_eq!(
+            heard.try_recv(),
+            Ok(changes::Heard::Covered("arkham".to_string()))
+        );
+        assert!(woken.try_recv().is_err());
+        assert!(!waiting.taken());
     }
 
     #[test]

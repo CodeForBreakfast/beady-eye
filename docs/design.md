@@ -2829,7 +2829,13 @@ taken.** Once bd has taken a write settling makes, `bdi gates` says
 `written <project>` to the watcher, as `bdi bd` does. Until the watcher
 vouches for the project as of the write or later, `bdi gates` waits for it
 rather than read its gates from the beads as they were before the write. So
-a gate it has just closed is not found open and closed again.
+a gate it has just closed is not found open and closed again. A change a
+producer reports on `bdi gates`'s own socket is told to the watcher the same
+way before `bdi gates` acts on it, since the watcher may not have heard it.
+
+**A project the watcher holds as lapsed is read from bd.** Nothing has
+vouched for its beads, so they may be out of date, and `bdi gates` reads it
+from bd when it is next due, as it would with no watcher.
 
 **It watches every project it settles, and takes each answer as a producer's
 line.** An answer that brings bead or gone lines says the project changed, so

@@ -1440,10 +1440,11 @@ Wherever the watcher answers for a project, `bdi gates` reads the project's
 gates, the beads they hold back and the beads a bead gate awaits from what
 the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
 and tells the watcher of each, so that its next read of the project shows the
-write. It still reads a bead's comments with `bd`, and only before telling the
+write. It tells the watcher of each change a producer reports on its socket in
+the same way. It still reads a bead's comments with `bd`, and only before telling the
 bead something it has not told it since it started. A project the watcher
-does not answer for, or every project once the watcher stops, is read with
-`bd` as it would be with no watcher.
+does not answer for, one it holds as lapsed, and every project once the
+watcher stops are read with `bd` as they would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

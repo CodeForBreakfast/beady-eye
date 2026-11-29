@@ -184,12 +184,13 @@ impl AsAProducer {
     /// Every bead the watcher holds of `project`, waiting until it has said
     /// them, or the failure it met reaching the tracker. Nothing where it
     /// does not answer for the project from the tracker the project's config
-    /// reaches, which leaves the project to be read some other way.
+    /// reaches, or holds it as lapsed, which leaves the project to be read
+    /// some other way.
     pub fn holds(&self, project: &Project) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
         let told = self
             .watcher
             .answer_for(&project.name)
-            .filter(|told| told.reach.as_ref() == Some(&project.reach()))?;
+            .filter(|told| !told.lapsed && told.reach.as_ref() == Some(&project.reach()))?;
         Some(match &told.unreachable {
             Some(failure) => Err(reached_as(failure)),
             None => Ok(told
@@ -203,12 +204,44 @@ impl AsAProducer {
     /// Tell the watcher this run has just written to `project`, so that
     /// what [`Self::holds`] answers for it comes from a read made since.
     pub fn written(&self, project: &Project) {
-        self.watcher
-            .said()
-            .written_at
-            .insert(project.name.clone(), Utc::now());
-        tell_of_a_change(self.at.as_deref(), &project.name);
+        moved(self.at.as_deref(), &self.watcher, &project.name);
     }
+
+    /// `report`, with each change a producer reports told to the watcher
+    /// first, as this run's own write is, since the producer may have
+    /// reported it to this run alone.
+    pub fn told_first(&self, report: impl Report) -> impl Report {
+        ToldFirst {
+            at: self.at.clone(),
+            watcher: Arc::clone(&self.watcher),
+            report,
+        }
+    }
+}
+
+struct ToldFirst<R> {
+    at: Option<PathBuf>,
+    watcher: Arc<Shared>,
+    report: R,
+}
+
+impl<R: Report> Report for ToldFirst<R> {
+    fn report(&self, heard: Heard) -> bool {
+        if let Heard::Changed(project) | Heard::Written(project) = &heard {
+            moved(self.at.as_deref(), &self.watcher, project);
+        }
+        self.report.report(heard)
+    }
+}
+
+/// Tell the watcher at `at` that `project` has just moved, and take no
+/// answer for it from before now.
+fn moved(at: Option<&Path>, watcher: &Shared, project: &str) {
+    watcher
+        .said()
+        .written_at
+        .insert(project.to_string(), Utc::now());
+    tell_of_a_change(at, project);
 }
 
 impl Drop for AsAProducer {
@@ -2419,6 +2452,56 @@ path = "/srv/work/dunwich"
             .expect("and reaches it");
         let ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
         assert_eq!(ids, ["dun-1"]);
+    }
+
+    /// Nothing has vouched for a project the watcher holds as lapsed, so
+    /// the run reads it itself when it is due.
+    #[test]
+    fn heard_as_a_producer_a_project_the_watcher_holds_as_lapsed_is_not_held() {
+        let at = a_watcher_saying(
+            "producer-lapsed",
+            vec![bead("dunwich", "dun-1", true, &[]), lapsed("dunwich")],
+        );
+        let cfg = projects();
+
+        let (heard, _told) = as_a_producer(&at, &cfg);
+
+        assert!(heard.holds(project(&cfg, "dunwich")).is_none());
+    }
+
+    /// A producer may report a change to the run alone, which the watcher
+    /// then has not heard of.
+    #[test]
+    fn a_change_a_producer_reports_is_told_to_the_watcher_before_the_run_hears_it() {
+        let at = a_socket("producer-told-first");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (said, saying) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut watching, _) = watcher.accept().expect("the run connects");
+            writeln!(watching, "{}", fresh("dunwich", json!("ok"))).expect("the run reads");
+            let (mut telling, _) = watcher.accept().expect("the run tells of the change");
+            let mut line = String::new();
+            BufReader::new(telling.try_clone().expect("a second handle"))
+                .read_line(&mut line)
+                .expect("a line");
+            said.send(line).expect("the test waits");
+            writeln!(telling, "ok").expect("the run reads");
+            let _ = watching.read_to_end(&mut Vec::new());
+        });
+        let cfg = projects();
+        let (heard, told) = as_a_producer(&at, &cfg);
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        let (passed, passing) = mpsc::channel();
+
+        let reporting = heard.told_first(passed);
+
+        assert!(reporting.report(changed("dunwich")));
+        assert_eq!(
+            saying.try_recv().map(|line| line.trim_end().to_string()),
+            Ok(Heard::Written("dunwich".to_string()).line())
+        );
+        assert_eq!(passing.try_recv(), Ok(changed("dunwich")));
+        assert!(heard.watcher.said().written_at.contains_key("dunwich"));
     }
 
     /// An answer the watcher vouched for before the run wrote holds the
