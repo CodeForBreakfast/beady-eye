@@ -1657,7 +1657,11 @@ environment_command = "nix develop -c"
   permission it refused the spawn on — so a machine with no bd at all can fail
   `EACCES`, and neither *installed* nor *not installed* may be said of it.
   `unstartable` is that answer, and it is also the one anything unable to tell
-  the three apart falls to, so what it claims stays true either way. The last
+  the three apart falls to, so what it claims stays true either way. It is
+  also the answer to `EMFILE` and `ENFILE`, the one place the error is read:
+  POSIX gives both one meaning everywhere, that `bdi`'s process or the
+  system has no descriptor left for the pipes, and neither is a verdict on
+  the bd it was starting. The last
   is bd refusing the command line before it runs, in cobra's words (`unknown
   flag`, `unknown shorthand flag`, `unknown command`): a bd older than a flag
   `bdi` uses, which is what a bd below README's floor looks like, and the
