@@ -145,15 +145,13 @@ impl Standing {
     /// than be told it is empty.
     ///
     /// Every interest is caught up whenever the beads are replaced, so one
-    /// whose beads have not been replaced since has nothing to catch up on.
+    /// whose beads have not been replaced since has only what widened it
+    /// since, and its named beads still undecided, to catch up on.
     fn told(&self, project: &str, interest: &mut Interest, replaced: bool) -> Option<Vec<String>> {
+        let as_of = self.read_at.unwrap_or(DateTime::<Utc>::MIN_UTC);
         let mut lines = match &self.beads {
-            Some(beads) if replaced || interest.awaits_a_read() => interest.catch_up_as_of(
-                project,
-                beads,
-                self.read_at.unwrap_or(DateTime::<Utc>::MIN_UTC),
-            ),
-            Some(_) => Vec::new(),
+            Some(beads) if replaced => interest.catch_up_as_of(project, beads, as_of),
+            Some(beads) => interest.catch_up_widened_as_of(project, beads, as_of),
             None if self.unreachable.is_some() => Vec::new(),
             None => return None,
         };
@@ -501,7 +499,7 @@ impl Hold {
             }
             lines.extend(
                 self.projects[&project]
-                    .told(&project, interest, true)
+                    .told(&project, interest, false)
                     .into_iter()
                     .flatten(),
             );
@@ -1932,6 +1930,87 @@ mod tests {
         hold.take(said("dunwich", Said::Vouched { at: later(10) }));
 
         assert_eq!(kinds(&told), Vec::<Vec<String>>::new());
+    }
+
+    /// dunwich read with `open` open and `closed` closed.
+    fn read_with_closed(open: &[&str], closed: &[&str]) -> Answer {
+        let mut answer = read("dunwich", now(), open);
+        let rows: Vec<String> = closed
+            .iter()
+            .map(|id| {
+                format!(r#"{{"id":"{id}","title":"take down the old mast","status":"closed"}}"#)
+            })
+            .collect();
+        let shut = crate::collect::bd::parse_shared_beads(&format!("[{}]", rows.join(",")))
+            .expect("the rows read");
+        if let Said::Read { beads, .. } = &mut answer.said {
+            for bead in shut {
+                let held = Held {
+                    bead: Arc::clone(&bead),
+                    ..a_bead()
+                };
+                beads.insert(bead.id.to_string(), held);
+            }
+        }
+        answer
+    }
+
+    /// A bead named on a connection that already watches every project is
+    /// caught up alone, rather than by another pass over its whole project.
+    #[test]
+    fn a_bead_named_beside_a_watch_on_every_project_is_caught_up_alone() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        let ids: Vec<String> = (1..=40).map(|n| format!("dun-{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        hold.take(read("dunwich", now(), &ids));
+        let session = connected(&mut hold, 64);
+        hold.watch(session.consumer, &Watch::Everything, now())
+            .expect("dunwich is read");
+        let examined =
+            |hold: &Hold| hold.consumers[&session.consumer].interests["dunwich"].examined();
+        let before = examined(&hold);
+
+        for id in ["dun-1", "dun-2", "dun-3"] {
+            hold.watch(session.consumer, &named(id), now())
+                .expect("dunwich is read");
+        }
+
+        assert_eq!(examined(&hold) - before, 3);
+    }
+
+    /// The watch on every project starts past a closed bead, so naming it
+    /// sends it, and naming a bead already sent sends only the freshness.
+    #[test]
+    fn a_closed_bead_named_beside_a_watch_on_every_project_is_sent() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read_with_closed(&["dun-1"], &["dun-9"]));
+        let session = connected(&mut hold, 64);
+        hold.watch(session.consumer, &Watch::Everything, now())
+            .expect("dunwich is read");
+        assert_eq!(heard(&session.told), [["bead", "freshness"]]);
+
+        hold.watch(session.consumer, &named("dun-9"), now())
+            .expect("dunwich is read");
+        hold.watch(session.consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+
+        let told: Vec<Vec<String>> = session.told.try_iter().collect();
+        let ids: Vec<Vec<String>> = told
+            .iter()
+            .map(|batch| {
+                batch
+                    .iter()
+                    .map(|line| {
+                        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                        let id = line["row"]["id"].as_str().unwrap_or_default();
+                        format!("{} {id}", line["line"].as_str().unwrap_or_default())
+                            .trim()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(ids, [vec!["bead dun-9", "freshness"], vec!["freshness"]]);
     }
 
     #[test]

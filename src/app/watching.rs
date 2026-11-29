@@ -120,6 +120,11 @@ pub struct Interest {
     /// caught up with, so the next beads it is given are where that watch
     /// starts rather than a change.
     starting: bool,
+    /// The beads named since the project's beads were last caught up with.
+    newly_named: BTreeSet<String>,
+    /// How many beads catching up has looked at, for a test to count.
+    #[cfg(test)]
+    examined: usize,
 }
 
 /// One bead as a connection knows it.
@@ -137,25 +142,30 @@ struct Known {
 impl Interest {
     pub fn widen(&mut self, watch: &Watch, at: DateTime<Utc>) {
         match watch {
-            Watch::Everything => self.whole = true,
+            Watch::Everything => {
+                self.whole = true;
+                self.starting = true;
+            }
             Watch::Project { closed_too, .. } => {
                 self.whole = true;
                 self.closed_too |= closed_too;
+                self.starting = true;
             }
             Watch::Bead { id, .. } => {
                 if self.named.insert(id.clone()) {
                     self.undecided.insert(id.clone(), at);
                     self.told_gone.remove(id);
+                    self.newly_named.insert(id.clone());
                 }
             }
         }
-        self.starting = true;
     }
 
     /// Take back the line that named bead `id`. A whole-project watch still
     /// covers it.
     pub fn narrow(&mut self, id: &str) {
         self.named.remove(id);
+        self.newly_named.remove(id);
         self.undecided.remove(id);
         self.told_gone.remove(id);
         if !self.whole {
@@ -191,32 +201,17 @@ impl Interest {
         as_of: DateTime<Utc>,
     ) -> Vec<String> {
         let starting = std::mem::take(&mut self.starting);
+        self.newly_named.clear();
         let mut lines = Vec::new();
+        #[cfg(test)]
+        {
+            self.examined += beads.len();
+        }
 
         for (id, held) in beads {
-            if !self.covers(id) {
-                continue;
+            if self.covers(id) {
+                lines.extend(self.catch_up_bead(project, id, held, as_of, starting));
             }
-            let starts_from = self.starts_from(id, held);
-            let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
-            let (tell, told_before) = match self.known.get(id) {
-                None => (!starting || starts_from, false),
-                Some(known) => (
-                    differs(&known.held, held)
-                        || known.reached != reached
-                        || (!known.told && starts_from),
-                    known.told,
-                ),
-            };
-            if tell {
-                lines.push(bead_line(project, held, reached));
-            }
-            let known = Known {
-                held: held.clone(),
-                reached,
-                told: tell || told_before,
-            };
-            self.known.insert(id.clone(), known);
         }
 
         let mut gone = BTreeSet::new();
@@ -241,10 +236,96 @@ impl Interest {
         lines
     }
 
+    /// The lines that bring this connection up to `beads`, the whole of what
+    /// `project` holds as of `as_of`, where nothing has moved since it was
+    /// last caught up but the lines that widened it. After a line watching
+    /// the whole project that is every bead, and otherwise only each bead
+    /// named since and each named bead still undecided.
+    pub fn catch_up_widened_as_of(
+        &mut self,
+        project: &str,
+        beads: &BTreeMap<String, Held>,
+        as_of: DateTime<Utc>,
+    ) -> Vec<String> {
+        if self.starting {
+            return self.catch_up_as_of(project, beads, as_of);
+        }
+        let mut named = std::mem::take(&mut self.newly_named);
+        named.extend(self.undecided.keys().cloned());
+        let mut lines = Vec::new();
+        let mut gone = BTreeSet::new();
+        for id in named {
+            #[cfg(test)]
+            {
+                self.examined += 1;
+            }
+            if let Some(held) = beads.get(&id) {
+                lines.extend(self.catch_up_bead(project, &id, held, as_of, false));
+                self.undecided.remove(&id);
+                self.told_gone.remove(&id);
+                continue;
+            }
+            if self.known.remove(&id).is_some_and(|known| known.told) {
+                gone.insert(id.clone());
+            }
+            let gone_by_now = self
+                .undecided
+                .get(&id)
+                .is_some_and(|named_at| *named_at <= as_of);
+            if gone_by_now {
+                self.undecided.remove(&id);
+                if !self.told_gone.contains(&id) {
+                    gone.insert(id);
+                }
+            }
+        }
+        lines.extend(gone.iter().map(|id| gone_line(project, id)));
+        self.told_gone.extend(gone);
+        lines
+    }
+
+    /// Bring what the connection knows of bead `id` up to `held`, and the
+    /// line that tells it so, where it is told. A bead it does not know yet
+    /// is told where it is new since the watch began, or where the watch
+    /// starts from it.
+    fn catch_up_bead(
+        &mut self,
+        project: &str,
+        id: &str,
+        held: &Held,
+        as_of: DateTime<Utc>,
+        starting: bool,
+    ) -> Option<String> {
+        let starts_from = self.starts_from(id, held);
+        let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
+        let (tell, told_before) = match self.known.get(id) {
+            None => (!starting || starts_from, false),
+            Some(known) => (
+                differs(&known.held, held)
+                    || known.reached != reached
+                    || (!known.told && starts_from),
+                known.told,
+            ),
+        };
+        let known = Known {
+            held: held.clone(),
+            reached,
+            told: tell || told_before,
+        };
+        self.known.insert(id.to_string(), known);
+        tell.then(|| bead_line(project, held, reached))
+    }
+
     /// Whether this is a view's `watch-all`, and so is told which agent
     /// sessions watch each bead.
     pub fn watches_all(&self) -> bool {
         self.closed_too
+    }
+
+    /// How many beads catching up has looked at.
+    #[cfg(test)]
+    pub fn examined(&self) -> usize {
+        self.examined
     }
 
     /// Whether this watches bead `id`, and so is sent bd's records about it.
@@ -849,6 +930,20 @@ mod tests {
             said(&interest.catch_up("dunwich", &beads(&[]))),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_bead_unwatched_before_it_was_caught_up_is_not_sent() {
+        let mut interest = watching(&[bead("dun-9")]);
+
+        interest.narrow("dun-9");
+
+        let lines = interest.catch_up_widened_as_of(
+            "dunwich",
+            &beads(&[("dun-9", "open")]),
+            DateTime::<Utc>::MAX_UTC,
+        );
+        assert_eq!(said(&lines), Vec::<String>::new());
     }
 
     #[test]
