@@ -14,12 +14,16 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[cfg(target_os = "linux")]
+use terminal::descriptors::{limit_open_files, lowest_free_descriptor, open_files};
 use terminal::driver::{Driven, GIVING_UP as THE_SCREEN_GIVING_UP};
-use terminal::shims::ShimmedTracker;
+use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
 use terminal::{
     a_home_naming_one_project_settled, a_socket_of_its_own, die_with, the_socket_under, Producer,
     ENTER_ALTERNATE_SCREEN, THE_DESCRIBED_SUBTREE,
@@ -79,6 +83,27 @@ impl Watcher {
     fn pid(&self) -> u32 {
         self.0.as_ref().expect("the watcher is still held").id()
     }
+
+    /// Each line the watcher says on stderr from here on, as it says it.
+    /// [`stopped`] then hands back none of them.
+    #[cfg(target_os = "linux")]
+    fn saying(&mut self) -> Receiver<String> {
+        let stderr = self
+            .0
+            .as_mut()
+            .and_then(|child| child.stderr.take())
+            .expect("the watcher's stderr is still ours to read");
+        let (saying, said) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let line = line.expect("the watcher says text");
+                if saying.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        said
+    }
 }
 
 impl Drop for Watcher {
@@ -103,12 +128,23 @@ fn a_watcher_over(
     settings: &str,
     staging: impl FnOnce(&ShimmedTracker),
 ) -> (PathBuf, ShimmedTracker, Watcher) {
+    a_watcher_saying_into(named, settings, staging, Stdio::piped())
+}
+
+/// The same, with the watcher's stderr going to `stderr`.
+fn a_watcher_saying_into(
+    named: &str,
+    settings: &str,
+    staging: impl FnOnce(&ShimmedTracker),
+    stderr: Stdio,
+) -> (PathBuf, ShimmedTracker, Watcher) {
     let home = a_home_naming_one_project_settled(named, settings);
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     staging(&tracker);
     let watcher = Watcher(Some(
         bdi_watch(&home, &tracker)
+            .stderr(stderr)
             .spawn()
             .expect("bdi watch starts"),
     ));
@@ -186,10 +222,73 @@ fn a_second_watcher_on_the_same_socket_will_not_start_and_says_where() {
     assert_eq!(reads_in_full(&tracker), 1, "the second read nothing");
 }
 
+/// Above what a watcher of one project holds open.
+#[cfg(target_os = "linux")]
+const A_LOW_OPEN_FILES_LIMIT: libc::rlim_t = 128;
+
+#[cfg(target_os = "linux")]
+fn open_files_limit_of(pid: u32) -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let read = unsafe {
+        libc::prlimit(
+            pid as libc::pid_t,
+            libc::RLIMIT_NOFILE,
+            std::ptr::null(),
+            &mut limit,
+        )
+    };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    limit
+}
+
+/// Linux only, because no other system answers for another process's limits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_started_under_a_low_open_files_limit_raises_it_to_the_hard_one() {
+    let home = a_home_naming_one_project_settled("watch-open-files", NOT_POLLED);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    let mut command = bdi_watch(&home, &tracker);
+    let mut inherited = open_files_limit_of(std::process::id());
+    inherited.rlim_cur = A_LOW_OPEN_FILES_LIMIT.min(inherited.rlim_max / 2);
+    unsafe {
+        command.pre_exec(
+            move || match libc::setrlimit(libc::RLIMIT_NOFILE, &inherited) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            },
+        )
+    };
+
+    let watcher = Watcher(Some(command.spawn().expect("bdi watch starts")));
+    until(|| watching_at(&home).exists(), "the socket");
+    let limit = open_files_limit_of(watcher.pid());
+
+    let out = stopped(watcher);
+    assert_eq!(limit.rlim_cur, inherited.rlim_max);
+    assert_eq!(limit.rlim_max, inherited.rlim_max);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
 /// Something outside `bdi` watching beads on the watcher's socket.
 struct Consumer {
     speaking: UnixStream,
     watching: BufReader<UnixStream>,
+}
+
+/// What a watcher did with a connection a consumer made.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+enum Taken {
+    /// It sent a line.
+    Answered,
+    /// It closed the connection unanswered.
+    Dropped,
+    /// It has done nothing with it yet.
+    Waiting,
 }
 
 impl Consumer {
@@ -206,7 +305,7 @@ impl Consumer {
                 }
                 connected => {
                     break connected
-                        .unwrap_or_else(|why| panic!("bdi watch is on {} ({why})", at.display()))
+                        .unwrap_or_else(|why| panic!("bdi watch is on {} ({why})", at.display()));
                 }
             }
         };
@@ -240,6 +339,41 @@ impl Consumer {
             Err(why) if why.kind() == ErrorKind::ConnectionReset => None,
             Err(why) => panic!("the watcher said nothing in time ({why})"),
         }
+    }
+
+    /// What the watcher did within `quiet` with `line`, sent on this
+    /// connection.
+    #[cfg(target_os = "linux")]
+    fn taken_within(&mut self, line: &str, quiet: Duration) -> Taken {
+        match writeln!(self.speaking, "{line}") {
+            Ok(()) => {}
+            Err(why)
+                if matches!(
+                    why.kind(),
+                    ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+                ) =>
+            {
+                return Taken::Dropped
+            }
+            Err(why) => panic!("the line is ours to send ({why})"),
+        }
+        self.watching
+            .get_ref()
+            .set_read_timeout(Some(quiet))
+            .expect("a read nothing answers is ours to give up on");
+        let mut line = String::new();
+        let taken = match self.watching.read_line(&mut line) {
+            Ok(0) => Taken::Dropped,
+            Ok(_) => Taken::Answered,
+            Err(why) if why.kind() == ErrorKind::ConnectionReset => Taken::Dropped,
+            Err(why) if why.kind() == ErrorKind::WouldBlock => Taken::Waiting,
+            Err(why) => panic!("the connection is ours to read ({why})"),
+        };
+        self.watching
+            .get_ref()
+            .set_read_timeout(Some(GIVING_UP))
+            .expect("a read nothing answers is ours to give up on");
+        taken
     }
 
     /// Every line up to and including the next freshness line: one answer
@@ -333,6 +467,185 @@ fn a_watch_is_sent_the_projects_beads_then_how_current_they_are() {
     assert!(freshness["reach"]["path"].is_string(), "{freshness}");
 }
 
+/// The password every watcher in the tests below is handed for bd.
+const PASSWORD: &str = "hunter2";
+
+/// What a watch of arkham is told, and what the watcher has logged, once a
+/// watcher over `tracker` in `home` has logged its first word on a tracker.
+/// The watcher is handed [`PASSWORD`], and runs on `path` where one is given.
+fn told_and_logged(
+    home: &Path,
+    tracker: &ShimmedTracker,
+    path: Option<&str>,
+) -> (Vec<Value>, String) {
+    let log = home.join("watcher.log");
+    let mut command = bdi_watch(home, tracker);
+    command
+        .env("BEADS_DOLT_PASSWORD", PASSWORD)
+        .stderr(std::fs::File::create(&log).expect("the log is ours to make"));
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let watcher = Watcher(Some(command.spawn().expect("bdi watch starts")));
+    let logged = || std::fs::read_to_string(&log).expect("the log is ours to read");
+    until(|| logged().ends_with('\n'), "the log line");
+    until(|| watching_at(home).exists(), "the socket");
+
+    let answer = Consumer::connected_to(&watching_at(home))
+        .sends("watch arkham")
+        .hears_an_answer();
+    stopped(watcher);
+    (answer, logged())
+}
+
+/// Why arkham's tracker could not be read, as the last line of `answer`
+/// tells a watch.
+fn unreachable(answer: &[Value]) -> &Value {
+    &answer.last().expect("an answer ends")["tracker"]["unreachable"]
+}
+
+fn never_the_password<'a>(told: impl IntoIterator<Item = &'a str>) {
+    for told in told {
+        assert!(
+            !told.contains(PASSWORD),
+            "the password survived into: {told}"
+        );
+    }
+}
+
+/// A tracker bd fails to read for a reason `bdi` cannot place is told to a
+/// watch with the command that failed and what bd said, and written where
+/// whoever supervises the watcher reads it. The password bd was handed
+/// reaches neither.
+#[test]
+fn a_tracker_failing_for_a_reason_bdi_cannot_place_says_what_bd_said_and_never_the_password() {
+    let home = a_home_naming_one_project_settled("watch-unplaced", NOT_POLLED);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    tracker.refuses_with(
+        READ_IN_FULL,
+        &format!("Error: the ledger is sealed\n(asked as arkham with {PASSWORD})\n"),
+    );
+
+    let (answer, logged) = told_and_logged(&home, &tracker, None);
+
+    let unreachable = unreachable(&answer);
+    assert_eq!(unreachable["reason"], "unavailable", "{unreachable}");
+    let command = unreachable["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the command is told: {unreachable}"));
+    assert!(command.ends_with(READ_IN_FULL), "{command}");
+    assert_eq!(
+        unreachable["said"],
+        "Error: the ledger is sealed\n(asked as arkham with <redacted>)"
+    );
+    assert!(
+        logged.contains(command)
+            && logged.contains("Error: the ledger is sealed (asked as arkham with <redacted>)"),
+        "the log says what bd said: {logged}"
+    );
+    let told: Vec<String> = answer.iter().map(Value::to_string).collect();
+    never_the_password(told.iter().map(String::as_str).chain([logged.as_str()]));
+}
+
+/// A tracker bd could not reach is told to a watch and written to the log
+/// with the command bd failed on, and with nothing bd said.
+#[test]
+fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on() {
+    let home = a_home_naming_one_project_settled("watch-placed", NOT_POLLED);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    tracker.refuses_with(
+        READ_IN_FULL,
+        "Error: dial tcp 192.0.2.7:3306: i/o timeout\n",
+    );
+
+    let (answer, logged) = told_and_logged(&home, &tracker, None);
+
+    let unreachable = unreachable(&answer);
+    assert_eq!(unreachable["reason"], "unavailable", "{unreachable}");
+    let command = unreachable["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the command is told: {unreachable}"));
+    assert!(command.ends_with(READ_IN_FULL), "{command}");
+    assert_eq!(unreachable.get("said"), None, "{unreachable}");
+    assert!(
+        logged.contains(&format!("the tracker did not answer · bd {command}")),
+        "the log names the command: {logged}"
+    );
+    assert!(
+        !logged.contains("192.0.2.7"),
+        "bd's words are kept out: {logged}"
+    );
+}
+
+/// A `bd` the operating system will not start is told to a watch, written to
+/// the log and written by `bdi --beads` with the command `bdi` asked it to
+/// run and the system's error. A file with no execute bit is one a test can
+/// make, and it is refused the way a watcher out of file descriptors is.
+/// The password bdi would have handed bd reaches none of them.
+#[test]
+fn a_bd_that_could_not_be_started_says_its_command_and_the_systems_error() {
+    let home = a_home_naming_one_project_settled("watch-unstarted", NOT_POLLED);
+    let tracker = ShimmedTracker::beside(&home);
+    let unrunnable = home.join("unrunnable");
+    std::fs::create_dir(&unrunnable).expect("the directory is ours to make");
+    std::fs::write(unrunnable.join("bd"), "#!/bin/sh\nexit 0\n").expect("bd is ours to write");
+    const REFUSED: &str = "Permission denied (os error 13)";
+
+    let (_, elsewhere) = shims_first_with_nothing_called("bd", &home);
+    let path = format!("{}:{elsewhere}", unrunnable.display());
+    let (answer, logged) = told_and_logged(&home, &tracker, Some(&path));
+
+    let unreachable = unreachable(&answer);
+    assert_eq!(
+        unreachable["reason"], "installed-unstartable",
+        "{unreachable}"
+    );
+    assert_eq!(unreachable["error"], REFUSED, "{unreachable}");
+    let command = unreachable["command"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the command is told: {unreachable}"));
+    assert!(command.ends_with(READ_IN_FULL), "{unreachable}");
+    assert!(
+        logged.contains(&format!(
+            "bd is installed but could not be started · bd {command} · {REFUSED}"
+        )),
+        "the log names the command and the error: {logged}"
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_bdi"))
+        .arg("--beads")
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env_remove("BEADS_DIR")
+        .env_remove("BDI_PROJECT")
+        .env("BEADS_DOLT_PASSWORD", PASSWORD)
+        .envs(tracker.environment())
+        .env("PATH", &path)
+        .output()
+        .expect("bdi runs");
+    let written = String::from_utf8_lossy(&out.stdout).into_owned();
+    let listing: Value = serde_json::from_str(&written).expect("bdi --beads writes JSON");
+    let failed = &listing["failed_projects"][0]["tracker"];
+    assert_eq!(failed["reason"], "installed-unstartable", "{listing}");
+    let read = "--readonly list --all --include-gates";
+    assert!(
+        failed["command"]
+            .as_str()
+            .is_some_and(|told| told.contains(read)),
+        "{listing}"
+    );
+    assert_eq!(failed["error"], REFUSED, "{listing}");
+
+    let told: Vec<String> = answer.iter().map(Value::to_string).collect();
+    never_the_password(
+        told.iter()
+            .map(String::as_str)
+            .chain([logged.as_str(), written.as_str()]),
+    );
+}
+
 /// What a consumer that acts only on what it is told relies on: a watcher
 /// that goes closes the connection, and the next connect is refused.
 #[test]
@@ -346,6 +659,276 @@ fn a_watcher_that_stops_closes_its_consumers_and_takes_no_more() {
     assert_eq!(consumer.hears(), None);
     assert!(UnixStream::connect(watching_at(&home)).is_err());
 }
+
+/// What a session whose connection dropped relies on: a watcher that runs
+/// out of descriptors answers it again once it has room, without a restart.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_out_of_descriptors_answers_a_new_watch_once_it_has_room_again() {
+    let (home, _tracker, mut watcher) = a_watcher("watch-out-of-descriptors");
+    let room = open_files(watcher.pid()).rlim_cur;
+    let _untaken = a_watch_out_of_descriptors(&home, &mut watcher);
+
+    limit_open_files(watcher.pid(), room);
+    let answer = a_new_watch_answered(&home);
+
+    stopped(watcher);
+    assert_eq!(beads_in(&answer), EVERY_DESCRIBED_BEAD);
+}
+
+/// The same once the watcher has a single descriptor free: the one it takes
+/// the connection on is all it needs to answer it, while the views' socket
+/// beside it has nothing waiting.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_out_of_descriptors_answers_a_new_watch_once_it_has_one_free() {
+    let (home, tracker) = a_home_with_a_watcher_configured("watch-out-of-descriptors-one-free");
+    let mut watcher = watching_in(&home, &tracker);
+    let _untaken = a_watch_out_of_descriptors(&home, &mut watcher);
+
+    limit_open_files(watcher.pid(), lowest_free_descriptor(watcher.pid()) + 1);
+    let answer = a_new_watch_answered(&home);
+
+    stopped(watcher);
+    assert_eq!(beads_in(&answer), EVERY_DESCRIBED_BEAD);
+}
+
+/// The same for a watcher whose stderr cannot be written, so that saying it
+/// cannot take connections fails too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_out_of_descriptors_that_cannot_say_so_answers_once_it_has_room_again() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("a device every write to fails");
+    a_watcher_out_of_descriptors_saying_into_answers_once_it_has_room_again(
+        "watch-out-of-descriptors-unsaid",
+        Stdio::from(full),
+    );
+}
+
+/// The same for a watcher whose stderr is a pipe nobody reads, so that
+/// saying it cannot take connections waits for ever.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_out_of_descriptors_that_nobody_hears_answers_once_it_has_room_again() {
+    let (_unread, full) = a_full_pipe();
+    a_watcher_out_of_descriptors_saying_into_answers_once_it_has_room_again(
+        "watch-out-of-descriptors-unheard",
+        Stdio::from(full),
+    );
+}
+
+/// A pipe with no room left in it, whose next write waits until its reader
+/// reads.
+#[cfg(target_os = "linux")]
+fn a_full_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
+    use std::os::fd::AsRawFd;
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let fd = writer.as_raw_fd();
+    let blocking = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(blocking >= 0, "{}", std::io::Error::last_os_error());
+    let set = unsafe { libc::fcntl(fd, libc::F_SETFL, blocking | libc::O_NONBLOCK) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    loop {
+        match writer.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(why) if why.kind() == ErrorKind::WouldBlock => break,
+            Err(why) => panic!("the pipe takes writes until it is full: {why}"),
+        }
+    }
+    let set = unsafe { libc::fcntl(fd, libc::F_SETFL, blocking) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    (reader, writer)
+}
+
+#[cfg(target_os = "linux")]
+fn a_watcher_out_of_descriptors_saying_into_answers_once_it_has_room_again(
+    named: &str,
+    stderr: Stdio,
+) {
+    let (home, _tracker, watcher) = a_watcher_saying_into(named, NOT_POLLED, |_| {}, stderr);
+    let room = open_files(watcher.pid()).rlim_cur;
+    let _answered = a_watch_past_the_limit(&home, &watcher);
+
+    limit_open_files(watcher.pid(), room);
+    let answer = a_new_watch_answered(&home);
+
+    stopped(watcher);
+    assert_eq!(beads_in(&answer), EVERY_DESCRIBED_BEAD);
+}
+
+/// What an operator relies on to learn why sessions cannot reach the
+/// watcher: it says so with the error, once however many watches it turns
+/// away.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_out_of_descriptors_says_so_once() {
+    let (home, _tracker, mut watcher) = a_watcher("watch-out-of-descriptors-says");
+    let room = open_files(watcher.pid()).rlim_cur;
+    let untaken = a_watch_out_of_descriptors(&home, &mut watcher);
+    for _ in 0..3 {
+        a_watch_turned_away(&home);
+    }
+
+    limit_open_files(watcher.pid(), room);
+    a_new_watch_answered(&home);
+
+    stopped(watcher);
+    assert_eq!(
+        untaken.told,
+        format!(
+            "bdi watch cannot take connections on {}, and keeps trying: {}",
+            watching_at(&home).display(),
+            std::io::Error::from_raw_os_error(libc::EMFILE)
+        )
+    );
+    assert_eq!(
+        untaken.saying.iter().collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
+}
+
+/// What the rest of the machine relies on while a watcher cannot open a
+/// descriptor at all, not even to turn a watch away: the watch waits, the
+/// watcher waits with it rather than spinning a core, and answers it once it
+/// has room.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_with_no_descriptor_to_spare_leaves_a_watch_waiting_without_spinning() {
+    let (home, _tracker, watcher) = a_watcher("watch-out-of-descriptors-idles");
+    let room = open_files(watcher.pid()).rlim_cur;
+    let mut answered = Consumer::connected_to(&watching_at(&home));
+    answered.sends("watch arkham").hears_an_answer();
+
+    limit_open_files(watcher.pid(), NONE_AT_ALL);
+    let mut waiting = Consumer::connected_to(&watching_at(&home));
+    let before = processor_time(watcher.pid());
+    let taken = waiting.taken_within("watch arkham", UNTAKEN_AFTER);
+    let spent_waiting = processor_time(watcher.pid()) - before;
+    limit_open_files(watcher.pid(), room);
+    let answer = waiting.hears_an_answer();
+
+    stopped(watcher);
+    assert_eq!(taken, Taken::Waiting);
+    assert!(
+        spent_waiting < UNTAKEN_AFTER / 5,
+        "the watcher spent {spent_waiting:?} of {UNTAKEN_AFTER:?} on the processor"
+    );
+    assert_eq!(beads_in(&answer), EVERY_DESCRIBED_BEAD);
+}
+
+/// A limit no descriptor is under, so the watcher can open none, however
+/// many it closes.
+#[cfg(target_os = "linux")]
+const NONE_AT_ALL: libc::rlim_t = 0;
+
+/// What a watcher out of descriptors has said of it, and the watches it
+/// answered before it had none.
+#[cfg(target_os = "linux")]
+struct Untaken {
+    /// What the watcher said on finding it could not take a watch.
+    told: String,
+    /// Every line the watcher says on stderr after that.
+    saying: Receiver<String>,
+    _answered: Vec<Consumer>,
+}
+
+/// A watcher whose soft limit is lowered to the lowest descriptor it has
+/// free, as reaching its limit does, and what it said of the watch it turned
+/// away.
+#[cfg(target_os = "linux")]
+fn a_watch_out_of_descriptors(home: &Path, watcher: &mut Watcher) -> Untaken {
+    let saying = watcher.saying();
+    let _answered = a_watch_past_the_limit(home, watcher);
+    let told = saying
+        .recv_timeout(GIVING_UP)
+        .expect("the watcher says it cannot take the watch");
+    Untaken {
+        told,
+        saying,
+        _answered,
+    }
+}
+
+/// The watches `watcher` answered once its soft limit was lowered to the
+/// lowest descriptor it has free, sent one at a time until it turned one
+/// away.
+///
+/// A read of the tracker can hold a descriptor for a moment as the limit is
+/// lowered, so the watcher can take a watch past the limit and answer it
+/// before it turns one away.
+#[cfg(target_os = "linux")]
+fn a_watch_past_the_limit(home: &Path, watcher: &Watcher) -> Vec<Consumer> {
+    let mut answered = Consumer::connected_to(&watching_at(home));
+    answered.sends("watch arkham").hears_an_answer();
+
+    limit_open_files(watcher.pid(), lowest_free_descriptor(watcher.pid()));
+    let mut taken_past_the_limit = vec![answered];
+    loop {
+        let mut consumer = Consumer::connected_to(&watching_at(home));
+        match consumer.taken_within("watch arkham", UNTAKEN_AFTER) {
+            Taken::Dropped => return taken_past_the_limit,
+            Taken::Answered => taken_past_the_limit.push(consumer),
+            Taken::Waiting => panic!("the watcher left a watch waiting rather than turn it away"),
+        }
+        assert!(
+            taken_past_the_limit.len() <= TAKEN_PAST_THE_LIMIT_AT_MOST,
+            "the watcher kept taking connections past its limit"
+        );
+    }
+}
+
+/// A watch sent to a watcher with no descriptor free, which it closes
+/// unanswered rather than leave waiting.
+#[cfg(target_os = "linux")]
+fn a_watch_turned_away(home: &Path) {
+    let mut consumer = Consumer::connected_to(&watching_at(home));
+    assert_eq!(
+        consumer.taken_within("watch arkham", UNTAKEN_AFTER),
+        Taken::Dropped
+    );
+}
+
+/// The answer to a watch sent on a new connection.
+#[cfg(target_os = "linux")]
+fn a_new_watch_answered(home: &Path) -> Vec<Value> {
+    Consumer::connected_to(&watching_at(home))
+        .sends("watch arkham")
+        .hears_an_answer()
+}
+
+/// The processor time `pid` has spent, in user and system time together.
+#[cfg(target_os = "linux")]
+fn processor_time(pid: u32) -> Duration {
+    let stat =
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the watcher is ours to read");
+    // The command name comes in parentheses and may hold spaces, so the
+    // fields are counted from after it: utime and stime are the 12th and
+    // 13th there.
+    let (_, fields) = stat.rsplit_once(')').expect("stat names the command");
+    let ticks: u64 = fields
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|field| field.parse::<u64>().expect("a time is a count of ticks"))
+        .sum();
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    assert!(per_second > 0, "{}", std::io::Error::last_os_error());
+    Duration::from_secs_f64(ticks as f64 / per_second as f64)
+}
+
+/// Long enough for a watcher that is going to take a connection to have
+/// taken it.
+#[cfg(target_os = "linux")]
+const UNTAKEN_AFTER: Duration = Duration::from_millis(500);
+
+/// More connections than a watcher with no descriptor free takes before an
+/// accept fails. It takes one on each descriptor a read lets go of as the
+/// limit is lowered.
+#[cfg(target_os = "linux")]
+const TAKEN_PAST_THE_LIMIT_AT_MOST: usize = 4;
 
 /// What a consumer waiting on a deferred bead relies on: nothing is written
 /// when its date passes, and the watcher still sends it again, marked as
@@ -459,6 +1042,17 @@ fn a_home_with_a_watcher_configured(named: &str) -> (PathBuf, ShimmedTracker) {
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     (home, tracker)
+}
+
+/// `home`'s config naming the watcher's own socket for the views' as well.
+fn the_views_socket_is_the_watchers_own(home: &Path) {
+    let config = home.join(".config/beady-eye/config.toml");
+    let mut text = std::fs::read_to_string(&config).expect("the config was just written");
+    text.push_str(&format!(
+        "\n[changes]\nsocket = \"{}\"\n",
+        watching_at(home).display()
+    ));
+    std::fs::write(&config, text).expect("the config is ours to write");
 }
 
 /// A watcher started in `home`, once it has answered for its first read of
@@ -759,13 +1353,7 @@ fn a_change_pushed_after_a_board_started_first_reaches_the_watchers_boards() {
 #[test]
 fn a_views_socket_named_as_the_watchers_own_stays_the_watchers() {
     let (home, tracker) = a_home_with_a_watcher_configured("watch-one-socket");
-    let config = home.join(".config/beady-eye/config.toml");
-    let mut text = std::fs::read_to_string(&config).expect("the config was just written");
-    text.push_str(&format!(
-        "\n[changes]\nsocket = \"{}\"\n",
-        watching_at(&home).display()
-    ));
-    std::fs::write(&config, text).expect("the config is ours to write");
+    the_views_socket_is_the_watchers_own(&home);
     let watcher = watching_in(&home, &tracker);
 
     let answer = Producer::connected_to(&watching_at(&home)).says("arkham");
