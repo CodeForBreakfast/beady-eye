@@ -658,7 +658,7 @@ impl Collection {
         draws_trees: &(dyn Fn(&str) -> bool + Sync),
         panes: &[Pane],
         now: DateTime<Utc>,
-        returned: &mut dyn FnMut(&mut Self, Vec<(&'a Project, Result<Refresh, OpenFailure>)>),
+        returned: &mut dyn FnMut(&mut Self, Vec<Returned<'a>>),
     ) {
         let compares = !self.once;
         std::thread::scope(|reads| {
@@ -1005,6 +1005,9 @@ impl Collection {
         (panes, provider, out_of_reach)
     }
 }
+
+/// A project whose read has returned, and what its tracker answered.
+type Returned<'a> = (&'a Project, Result<Refresh, OpenFailure>);
 
 /// One root's tree as a collection draws it: its project, its root, and the
 /// tree, or why there is none.
