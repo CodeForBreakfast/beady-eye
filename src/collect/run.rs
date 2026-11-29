@@ -116,6 +116,9 @@ pub struct Ran {
     /// how it did not answer rather than standing for a failure `bdi`
     /// cannot place.
     pub unanswered: bool,
+    /// The server said it is at its cap, so a dial straight after is
+    /// turned away the same.
+    pub at_cap: bool,
 }
 
 /// What bd's client says when the server refuses the credential. Measured
@@ -130,13 +133,20 @@ const REFUSAL: &str = "error 1045";
 /// A server at its cap also drops a connection it has just taken, and bd's
 /// driver says `invalid connection` after `unexpected EOF`. Measured
 /// 2026-11-28 against a server at its 200 connections.
-const NO_ANSWER: [&str; 5] = [
+const NO_ANSWER: [&str; 6] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
     "invalid connection",
+    AT_CAP,
 ];
+
+/// What a server at its cap says when it turns a connection away rather
+/// than dropping it: `Error 1040 (08004): Too many connections`. A pooling
+/// proxy in front of the server says the same once its queue has waited,
+/// in the words its design fixes for it, unmeasured until the proxy exists.
+const AT_CAP: &str = "error 1040";
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
 /// embedded Dolt, which has no server for the statement to reach. Measured
@@ -495,6 +505,7 @@ impl RunFailure {
                 command: the_command(args, env),
                 why: why.map(|why| cut_short(&printable(&without_password(why, env)))),
                 unanswered: false,
+                at_cap: false,
             })),
             ..self
         }
@@ -549,7 +560,11 @@ impl RunFailure {
     fn exited(program: &str, args: &[&str], env: &Env, code: Option<i32>, stderr: &str) -> Self {
         match Self::placed(program, stderr) {
             Some(placed) if placed.kind == FailureKind::Unavailable => {
-                placed.ran_as(args, env, Some(stderr)).unanswered()
+                let mut failure = placed.ran_as(args, env, Some(stderr)).unanswered();
+                if let Some(ran) = failure.ran.as_mut() {
+                    ran.at_cap = stderr.to_lowercase().contains(AT_CAP);
+                }
+                failure
             }
             Some(placed) => placed.ran_as(args, env, None),
             None if stderr.trim().is_empty() => {
@@ -1319,6 +1334,15 @@ pub mod testing {
         )
     }
 
+    /// `argv` run against a server at its cap that said so rather than
+    /// dropping the connection.
+    pub fn a_server_at_its_cap(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "Error: failed to open database: Error 1040 (08004): Too many connections\n",
+        )
+    }
+
     fn exited_saying(argv: &str, stderr: &str) -> RunFailure {
         let mut words = argv.split(' ');
         let program = words.next().unwrap_or_default();
@@ -1545,6 +1569,36 @@ mod tests {
     /// A server that is there and too slow to take the connection.
     const DIAL_TIMEOUT: &str =
         "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n";
+
+    /// What bd writes when a pooling proxy in front of the server turns its
+    /// connection away, in the words the proxy's design fixes: at its cap
+    /// once its queue has waited, with the server not answering it, and
+    /// with the credential refused.
+    const PROXY_AT_CAP: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1040 (08004): Too many connections"#;
+    const PROXY_UNREACHABLE: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 2003 (HY000): Dolt server unreachable through the pooling proxy: dial tcp 192.0.2.7:3306: i/o timeout"#;
+    const PROXY_REFUSED: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1045 (28000): Access denied for user 'arkham'"#;
+
+    /// A proxy at its cap and a proxy whose server did not answer are each
+    /// the tracker not answering, and only the second is a dial the next
+    /// try may get through.
+    #[test]
+    fn a_pooling_proxy_turning_a_connection_away_reads_as_the_tracker_not_answering() {
+        for (said, at_cap) in [(PROXY_AT_CAP, true), (PROXY_UNREACHABLE, false)] {
+            let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+            assert_eq!(failure.kind, FailureKind::Unavailable, "on {said:?}");
+            let ran = failure.ran.expect("the command it ran");
+            assert!(ran.unanswered, "on {said:?}");
+            assert_eq!(ran.at_cap, at_cap, "on {said:?}");
+        }
+    }
+
+    #[test]
+    fn a_pooling_proxy_refusing_the_credential_reads_as_a_refused_credential() {
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), PROXY_REFUSED);
+
+        assert_eq!(failure.kind, FailureKind::Auth);
+    }
 
     /// bd's refusal of `bd sql` on its embedded Dolt, as `CANNOT_RUN` was
     /// measured from.
@@ -2153,6 +2207,7 @@ mod tests {
                     .to_string(),
                 why: Some("Error: the ledger is sealed".to_string()),
                 unanswered: false,
+                at_cap: false,
             }))
         );
     }
@@ -2175,6 +2230,7 @@ mod tests {
                 command: "-c 'exit 3'".to_string(),
                 why: Some("<nothing, and exited 3>".to_string()),
                 unanswered: false,
+                at_cap: false,
             })
         );
         assert_eq!(
@@ -2198,6 +2254,7 @@ mod tests {
                     command: "list".to_string(),
                     why: None,
                     unanswered: false,
+                    at_cap: false,
                 })),
                 "on {said:?}"
             );
@@ -2273,6 +2330,7 @@ mod tests {
                 command: "--readonly list --as '<redacted>'".to_string(),
                 why: Some("Permission denied (os error 13)".to_string()),
                 unanswered: false,
+                at_cap: false,
             }))
         );
     }
