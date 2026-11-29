@@ -808,6 +808,7 @@ mod tests {
                 failure: TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             },
         ));
@@ -819,7 +820,8 @@ mod tests {
             standing.unreachable,
             Some(TrackerFailure::Unavailable {
                 command: None,
-                said: None
+                said: None,
+                unanswered: false,
             })
         );
     }
@@ -843,6 +845,7 @@ mod tests {
         let unplaced_again = TrackerFailure::Unavailable {
             command: Some("--readonly query --json".to_string()),
             said: Some("Error: the ledger is sealed at 12:00:20".to_string()),
+            unanswered: false,
         };
         let unreachable = |at, failure: &TrackerFailure| {
             said(
@@ -883,6 +886,44 @@ mod tests {
         );
     }
 
+    /// A tracker that did not answer fails the same way whatever bd said of
+    /// it, and another way from a failure `bdi` cannot place.
+    #[test]
+    fn a_tracker_that_did_not_answer_is_said_once_whatever_bd_said() {
+        let unanswered = crate::model::types::testing::an_unanswered();
+        let unanswered_again = TrackerFailure::Unavailable {
+            command: Some("--readonly query --json".to_string()),
+            said: Some("Error: dial tcp 192.0.2.7:3306: connection refused".to_string()),
+            unanswered: true,
+        };
+        let unplaced = crate::model::types::testing::an_unplaced();
+        let mut source = Saying(
+            [&unanswered, &unanswered_again, &unplaced]
+                .into_iter()
+                .enumerate()
+                .map(|(seconds, failure)| {
+                    said(
+                        "dunwich",
+                        Said::Unreachable {
+                            at: later(10 * (seconds as i64 + 1)),
+                            failure: failure.clone(),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
+        let mut reached = Vec::new();
+
+        hold(
+            &mut source,
+            &Mutex::new(Hold::default()),
+            &mut |_, failure| reached.push(failure.cloned()),
+        );
+
+        assert_eq!(reached, vec![Some(unanswered), Some(unplaced)]);
+    }
+
     #[test]
     fn a_read_after_a_failure_says_the_tracker_answers_again() {
         let mut hold = Hold::default();
@@ -893,6 +934,7 @@ mod tests {
                 failure: TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             },
         ));
@@ -1820,6 +1862,7 @@ mod tests {
             journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             })),
             ..read("dunwich", later(30), &["dun-1", "dun-2"])
         });

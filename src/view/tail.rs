@@ -777,6 +777,7 @@ mod tests {
             tracker: TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         }
     }

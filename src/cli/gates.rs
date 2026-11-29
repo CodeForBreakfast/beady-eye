@@ -641,7 +641,8 @@ mod tests {
                 "closed unmerged",
                 Err(TrackerFailure::Unavailable {
                     command: None,
-                    said: None
+                    said: None,
+                    unanswered: false,
                 })
             )
             .as_deref(),
@@ -708,7 +709,8 @@ mod tests {
                 project: "dunwich".to_string(),
                 failure: TrackerFailure::Unavailable {
                     command: None,
-                    said: None
+                    said: None,
+                    unanswered: false,
                 },
             })
             .as_deref(),

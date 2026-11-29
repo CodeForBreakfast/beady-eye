@@ -4919,6 +4919,7 @@ prefix = "kad"
             Some(Journal::Unreadable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             }))
         );
         assert_eq!(

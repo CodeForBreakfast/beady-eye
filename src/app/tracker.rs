@@ -670,7 +670,11 @@ pub(super) fn tracker_failure(failure: &RunFailure) -> TrackerFailure {
         | FailureKind::Busy
         | FailureKind::Unsupported
         | FailureKind::Pruned(_)
-        | FailureKind::RateLimited => TrackerFailure::Unavailable { command, said: why },
+        | FailureKind::RateLimited => TrackerFailure::Unavailable {
+            command,
+            said: why,
+            unanswered: failure.ran.as_ref().is_some_and(|ran| ran.unanswered),
+        },
         FailureKind::NotInstalled => TrackerFailure::NotInstalled { command },
         FailureKind::Unstartable => TrackerFailure::Unstartable {
             command,
@@ -2459,6 +2463,7 @@ dunwich = ["dun-404"]
                 TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             ),
             (
@@ -2488,6 +2493,7 @@ dunwich = ["dun-404"]
                 TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             ),
             (
@@ -2499,6 +2505,7 @@ dunwich = ["dun-404"]
                 TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             ),
         ];
@@ -2535,38 +2542,55 @@ dunwich = ["dun-404"]
     }
 
     /// Every failed run of bd keeps the command it ran. A
-    /// failure bd gave and `bdi` cannot place keeps what bd said too, and a
-    /// bd that never started keeps the system's error, because each is all
-    /// its reader has.
+    /// failure bd gave and `bdi` cannot place keeps what bd said too, and so
+    /// does a tracker that did not answer, still told apart from the first.
+    /// A bd that never started keeps the system's error, because each is
+    /// all its reader has.
     #[test]
     fn a_tracker_failing_keeps_the_command_bd_failed_on_and_why() {
         let command = || Some("--readonly list --json".to_string());
         let said = || Some("Error: the ledger is sealed".to_string());
-        for (kind, why, reported) in [
+        for (kind, why, unanswered, reported) in [
             (
                 FailureKind::Unavailable,
                 None,
+                false,
                 TrackerFailure::Unavailable {
                     command: command(),
                     said: None,
+                    unanswered: false,
                 },
             ),
             (
                 FailureKind::Unavailable,
                 said(),
+                false,
                 TrackerFailure::Unavailable {
                     command: command(),
                     said: said(),
+                    unanswered: false,
+                },
+            ),
+            (
+                FailureKind::Unavailable,
+                said(),
+                true,
+                TrackerFailure::Unavailable {
+                    command: command(),
+                    said: said(),
+                    unanswered: true,
                 },
             ),
             (
                 FailureKind::Auth,
                 None,
+                false,
                 TrackerFailure::Auth { command: command() },
             ),
             (
                 FailureKind::InstalledUnstartable,
                 said(),
+                false,
                 TrackerFailure::InstalledUnstartable {
                     command: command(),
                     error: said(),
@@ -2575,6 +2599,7 @@ dunwich = ["dun-404"]
             (
                 FailureKind::Unstartable,
                 said(),
+                false,
                 TrackerFailure::Unstartable {
                     command: command(),
                     error: said(),
@@ -2583,11 +2608,13 @@ dunwich = ["dun-404"]
             (
                 FailureKind::NotInstalled,
                 None,
+                false,
                 TrackerFailure::NotInstalled { command: command() },
             ),
             (
                 FailureKind::UnknownFlag,
                 None,
+                false,
                 TrackerFailure::UnknownFlag { command: command() },
             ),
         ] {
@@ -2595,6 +2622,7 @@ dunwich = ["dun-404"]
                 ran: Some(Box::new(Ran {
                     command: command().expect("a command"),
                     why,
+                    unanswered,
                 })),
                 ..failing(kind)
             };
@@ -2685,7 +2713,8 @@ dunwich = ["dun-404"]
                 project: "dunwich".to_string(),
                 tracker: TrackerFailure::Unavailable {
                     command: None,
-                    said: None
+                    said: None,
+                    unanswered: false,
                 },
             }]
         );
@@ -2757,7 +2786,8 @@ dunwich = ["dun-404"]
                 snap.failed_projects[0].tracker,
                 TrackerFailure::Unavailable {
                     command: None,
-                    said: None
+                    said: None,
+                    unanswered: false,
                 },
                 "on {question:?}"
             );

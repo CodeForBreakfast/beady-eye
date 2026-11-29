@@ -1055,6 +1055,7 @@ mod tests {
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = flatten(snapshot(
@@ -1138,6 +1139,7 @@ render = "{}"
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = opened(&snapshot(
@@ -1169,6 +1171,7 @@ render = "{}"
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = flatten(snapshot(
