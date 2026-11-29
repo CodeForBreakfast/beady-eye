@@ -2477,6 +2477,28 @@ test('an outage none of whose reasons the session could be sent is not told as o
   })
 })
 
+test('a reason that returns while a message giving it is on its way is told once that message is lost', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  const quietFor = Duration.toMillis(timing.quietFor)
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  expect(refused?.content).toContain('nothing there took the connection')
+  const hangingUp = await aWatcherAt(place.at as string)
+  const aMoment = Bun.sleep(quietFor / 3)
+  hangUpUntil(hangingUp, aMoment)
+  await aMoment
+  hangingUp.stop()
+  await Bun.sleep(quietFor * 1.5)
+  await run(refused?.unsent)
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(quietFor * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toContain('nothing there took the connection')
+})
+
 test('a bead whose every message was lost stops holding back the news that the watcher is back', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)

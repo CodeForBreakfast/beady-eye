@@ -55,21 +55,12 @@ export const owesBack = (connection: Connection) => {
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === 'pending')
 }
 
-/** `telling` once the connection has gone down for `why` at `now`: a message
- * on its way that gives `why` tells the session of this time too. */
-const goneDownAgain = (telling: Telling | undefined, why: Down, now: number) =>
-  telling?.latest.fate === 'pending' && Equal.equals(telling.latest.why, why)
-    ? { ...telling, latest: { ...telling.latest, reasonSince: now } }
-    : telling
-
 /** The connection once it has failed for `why` at `now`. */
 export const wentDown = (connection: Connection, why: Down, now: number): Connection => {
   if (connection.is === 'down') {
-    if (Equal.equals(connection.why, why)) return connection
-    const telling = goneDownAgain(connection.telling, why, now)
-    return { ...connection, why, reasonSince: now, telling }
+    return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
   }
-  const telling = owesBack(connection) ? goneDownAgain(tellingOf(connection), why, now) : undefined
+  const telling = owesBack(connection) ? tellingOf(connection) : undefined
   return { is: 'down', why, since: now, reasonSince: now, telling }
 }
 

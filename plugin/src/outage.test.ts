@@ -185,12 +185,6 @@ const aSession = (seed: number) => {
   const goDown = (bead: Bead, why: Down) => {
     const was = connections.get(bead) as Connection
     if (was.is !== 'down' && willBelieve(bead) === undefined) lastOffered.delete(bead)
-    const last = lastOffered.get(bead)
-    const onItsWay = queue.some((message) => message.is === 'down' && message.downs.has(bead))
-    const changed = was.is !== 'down' || !Equal.equals(was.why, why)
-    if (last !== undefined && onItsWay && changed && Equal.equals(last.why, why)) {
-      last.reasonSince = now
-    }
     const is = wentDown(was, why, now)
     connections.set(bead, is)
     if (is !== was) timers.push(now + quietFor)
@@ -235,7 +229,9 @@ const aSession = (seed: number) => {
       backLost.delete(bead)
       connections.set(bead, sent(connection, message.id, why))
     }
-    if (!reaches) tellBack()
+    if (reaches) return
+    tellDue()
+    tellBack()
   }
 
   /** What must hold of each bead whatever has happened. */

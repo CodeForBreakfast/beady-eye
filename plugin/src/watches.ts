@@ -642,7 +642,7 @@ export const makeWatches: Effect.Effect<
 
   /** Tell the session in one message of every watched bead the watcher
    * cannot watch that it is to hear of, once one of them is due at `at`. */
-  const tellDownAt = (at: number) =>
+  const tellDownAt = (at: number): Effect.Effect<void> =>
     Effect.gen(function* () {
       const now = Math.max(yield* steadyNow, at)
       const accepted = [...watches.values()].filter(isAccepted)
@@ -663,7 +663,10 @@ export const makeWatches: Effect.Effect<
         }),
         unsent: Effect.sync(() => {
           for (const { known } of downs) known.connection = lost(known.connection, id)
-        }).pipe(Effect.andThen(tellBackOnceAllAre)),
+        }).pipe(
+          Effect.andThen(Effect.flatMap(steadyNow, tellDownAt)),
+          Effect.andThen(tellBackOnceAllAre),
+        ),
       })
     })
 
