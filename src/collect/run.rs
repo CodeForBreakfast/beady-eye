@@ -112,8 +112,10 @@ pub struct Ran {
 
 /// What bd's client says when the server refuses the credential. Measured
 /// against this repo's own tracker on 2026-08-30:
-/// `Error 1045 (28000): Access denied for user '<user>'`.
-const REFUSAL: [&str; 2] = ["access denied", "error 1045"];
+/// `Error 1045 (28000): Access denied for user '<user>'`. The server says
+/// "access denied" under other codes to a credential it accepted, such as
+/// 1044 for a database the user may not use, so the code alone places it.
+const REFUSAL: &str = "error 1045";
 
 /// What it says when the server is not there. Measured the same day:
 /// `Dolt server unreachable at <host>: dial tcp: lookup <host>: no such host`.
@@ -549,7 +551,7 @@ impl RunFailure {
     /// The failure a phrase on stderr places, where one does.
     fn placed(program: &str, stderr: &str) -> Option<Self> {
         let said = stderr.to_lowercase();
-        let (kind, detail) = if REFUSAL.iter().any(|phrase| said.contains(phrase)) {
+        let (kind, detail) = if said.contains(REFUSAL) {
             (
                 FailureKind::Auth,
                 format!("{program} was refused the tracker's credential"),
@@ -1516,6 +1518,48 @@ mod tests {
         for (said, expected) in placed {
             assert_eq!(classified(said).kind, expected, "on {said:?}");
         }
+    }
+
+    /// The server's refusal of a credential it accepted for a database the
+    /// user may not use, in the MySQL wire format bd passes through. The
+    /// credential was good, so nothing about it is placed.
+    const NO_SUCH_GRANT: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1044 (42000): Access denied for user 'arkham'@'%' to database 'arkham'"#;
+
+    /// Only error 1045 is the server refusing the credential. Every other
+    /// error bd says "access denied" for came from a server that accepted
+    /// it, so placing one as a refused credential names the wrong error.
+    #[test]
+    fn only_a_refused_credential_is_placed_as_one() {
+        for denied in [
+            NO_SUCH_GRANT,
+            "Error 1142 (42000): SELECT command denied to user 'arkham'@'%' for table 'issues'",
+            "Error 1143 (42000): SELECT command denied to user 'arkham'@'%' for column 'id' in table 'issues'",
+            "Error 1227 (42000): Access denied; you need (at least one of) the SUPER privilege(s) for this operation",
+        ] {
+            assert_ne!(classified(denied).kind, FailureKind::Auth, "on {denied:?}");
+        }
+        assert_eq!(classified(REFUSED).kind, FailureKind::Auth);
+    }
+
+    /// A credential accepted for a database it may not use is a failure the
+    /// reader can act on only with bd's own words, so the failure keeps them.
+    #[test]
+    fn a_database_refused_to_a_good_credential_keeps_what_bd_said() {
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), NO_SUCH_GRANT);
+
+        assert_eq!(
+            failure.ran.and_then(|ran| ran.why).as_deref(),
+            Some(NO_SUCH_GRANT)
+        );
+    }
+
+    /// A retry that met no server and then a refusal the credential did not
+    /// cause is placed by the server that did not answer.
+    #[test]
+    fn a_retry_that_met_no_server_and_a_database_refusal_could_not_reach_the_tracker() {
+        let mixed = format!("{UNREACHABLE}\n{NO_SUCH_GRANT}");
+
+        assert_eq!(classified(&mixed).kind, FailureKind::Unavailable);
     }
 
     /// bd's failures name the database and the user it authenticated as.
