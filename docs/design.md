@@ -2850,8 +2850,11 @@ that tracker answers for it, and `bdi gates` reads it from bd at once.
 **A poll has the watcher read again.** A look that reads a project because
 the project polls, or because its last read failed, says `written <project>`
 in the same way and takes the read that answers it. The watcher may not poll
-the project itself, and the poll is what `poll` or `--poll` asked for. A read that finds nothing
-moved is a vouch, which stands down a poll that waits to be covered.
+the project itself, and the poll is what `poll` or `--poll` asked for. The
+watcher's answer to a write or poll `bdi gates` said is a read made because
+`bdi gates` asked, so it stands no poll down even where nothing moved. A
+later answer that finds nothing moved is a vouch, and stands down a poll that
+waits to be covered.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date, and `bdi gates` reads it

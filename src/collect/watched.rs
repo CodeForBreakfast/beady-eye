@@ -118,6 +118,9 @@ impl Tells {
                     vouched_at.remove(project);
                     return None;
                 }
+                if told.answers_this_runs_ask && vouched_at.get(project) == Some(&told.change) {
+                    return None;
+                }
                 let before = vouched_at.insert(project.clone(), told.change);
                 Some(if before == Some(told.change) {
                     Heard::Covered(project.clone())
@@ -190,7 +193,7 @@ impl AsAProducer {
     pub fn holds(&self, project: &Project) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
         let told = self
             .watcher
-            .answer_for(&project.name)
+            .answer_for(&project.name, &project.reach())
             .filter(|told| !told.lapsed && told.reach.as_ref() == Some(&project.reach()))?;
         Some(match &told.unreachable {
             Some(failure) => Err(reached_as(failure)),
@@ -372,7 +375,7 @@ fn listening<'p>(
 
 impl<O: Trackers> Trackers for Through<O> {
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
-        let told = self.watcher.answer_for(&project.name);
+        let told = self.watcher.answer_for(&project.name, &project.reach());
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
         self.watcher
             .said()
@@ -437,6 +440,9 @@ struct Watcher {
     /// since comes back, so only an answer that closes after the last of
     /// them holds the beads as the writes left them.
     unanswered: BTreeMap<String, usize>,
+    /// The projects whose next answer is the watcher's to the writes this
+    /// run said, which it read again because this run asked.
+    answering: BTreeSet<String>,
 }
 
 /// One project as the watcher last said it stood.
@@ -460,6 +466,9 @@ struct Told {
     /// Whether the answer may hold the beads as they were before a write
     /// this run said, which the watcher had not answered when it closed.
     before_a_write: bool,
+    /// Whether the answer is the watcher's to the writes this run said, a
+    /// read it made because this run asked.
+    answers_this_runs_ask: bool,
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -534,8 +543,10 @@ impl Shared {
 
     /// What the watcher says of `project`, waiting until it has said it.
     /// Nothing where it will not say, which leaves the project to be read
-    /// some other way.
-    fn answer_for(&self, project: &str) -> Option<Arc<Told>> {
+    /// some other way. An answer from a tracker other than the one `reach`
+    /// reaches is taken at once, since no read the watcher makes of that
+    /// tracker answers for the run.
+    fn answer_for(&self, project: &str, reach: &Reach) -> Option<Arc<Told>> {
         let mut said = self.said();
         said.ask(project);
         let giving_up = Instant::now() + said.patience;
@@ -543,7 +554,7 @@ impl Shared {
             if let Some(told) = said
                 .current
                 .get(project)
-                .filter(|told| !told.before_a_write)
+                .filter(|told| !told.before_a_write || told.reach.as_ref() != Some(reach))
             {
                 return Some(Arc::clone(told));
             }
@@ -726,6 +737,8 @@ impl Watcher {
                 told.watching = watching;
                 told.lapsed = lapsed;
                 told.before_a_write = self.unanswered.contains_key(&project);
+                told.answers_this_runs_ask =
+                    !told.before_a_write && self.answering.remove(&project);
                 told.unreachable = match tracker {
                     TrackerState::Unreachable(failure) => Some(failure),
                     _ => None,
@@ -738,6 +751,7 @@ impl Watcher {
                     *unanswered -= 1;
                     if *unanswered == 0 {
                         self.unanswered.remove(&project);
+                        self.answering.insert(project);
                     }
                 }
             }
@@ -2651,6 +2665,58 @@ path = "/srv/work/dunwich"
         assert!(
             !lines.iter().any(|line| line.starts_with("written")),
             "{lines:?}"
+        );
+    }
+
+    /// A write said before the watcher first answered may be answered from
+    /// another tracker, which no read the write asks for can make an answer
+    /// for the run, so the run reads the project for itself at once.
+    #[test]
+    fn heard_as_a_producer_a_first_answer_from_another_tracker_is_not_waited_past() {
+        let (at, _saying, send) = a_watcher_hearing("producer-first-elsewhere", Vec::new());
+        let cfg = projects();
+        let (heard, _told) = as_a_producer(&at, &cfg);
+        let dunwich = project(&cfg, "dunwich");
+        heard.written(dunwich);
+
+        send.send(fresh_reaching(
+            "dunwich",
+            json!("ok"),
+            json!({ "path": "/srv/old/dunwich", "environment_command": null }),
+        ))
+        .expect("the watcher sends");
+        let started = Instant::now();
+
+        assert!(heard.holds(dunwich).is_none());
+        assert!(started.elapsed() < A_MOMENT, "read for itself at once");
+    }
+
+    /// The watcher reads a project again because the run asked it to, so
+    /// its vouch for that read says nothing covers the project, and stands
+    /// no poll down. A vouch after it does.
+    #[test]
+    fn heard_as_a_producer_a_vouch_answering_the_runs_own_ask_is_not_told() {
+        let (at, _saying, send) =
+            a_watcher_hearing("producer-own-vouch", vec![fresh("dunwich", json!("ok"))]);
+        let cfg = projects();
+        let (heard, told) = as_a_producer(&at, &cfg);
+        let dunwich = project(&cfg, "dunwich");
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        heard.reads_again(dunwich);
+        for line in [
+            "ok dunwich".to_string(),
+            fresh("dunwich", json!("ok")),
+            fresh("dunwich", json!("ok")),
+        ] {
+            send.send(line).expect("the watcher sends");
+        }
+
+        assert!(heard.holds(dunwich).is_some());
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+        assert_eq!(
+            told.recv_timeout(A_MOMENT / 4),
+            Err(mpsc::RecvTimeoutError::Timeout)
         );
     }
 
