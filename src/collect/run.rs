@@ -338,9 +338,9 @@ fn the_child_entered(cwd: Option<&Path>) -> bool {
 /// Whether bdi's own call carries a fault of its own to report, which is a
 /// different question from anything the machine answered.
 ///
-/// Both members are about the call bdi built, which bdi controls. Neither is
-/// a list of the errors a `PATH` search can come back with: that list belongs
-/// to the platform, it is unspecified, and it was measured answering three
+/// Each member is about bdi's own side of the call. None is a list of the
+/// errors a `PATH` search can come back with: that list belongs to the
+/// platform, it is unspecified, and it was measured answering three
 /// different ways across two libcs.
 ///
 /// `std` refuses a `Command` carrying a NUL byte — in the program, an
@@ -358,8 +358,17 @@ fn the_child_entered(cwd: Option<&Path>) -> bool {
 /// glibc; one nothing may enter answers `EACCES`, as a program without its
 /// execute bit does. Measured in the same run. `lstat` tells those apart and
 /// the error cannot.
+///
+/// `EMFILE` and `ENFILE` are the one place the errno is read, because POSIX
+/// gives them one meaning everywhere: the process, or the system, has no
+/// descriptor left. That is bdi's own limit, met making the pipes before bd
+/// could run, and never a verdict on the program it was starting.
 fn ours_to_report(cause: &std::io::Error, cwd: Option<&Path>) -> bool {
-    cause.raw_os_error().is_none() || !the_child_entered(cwd)
+    match cause.raw_os_error() {
+        None => true,
+        Some(libc::EMFILE | libc::ENFILE) => true,
+        Some(_) => !the_child_entered(cwd),
+    }
 }
 
 /// Where a child looks for a program it was named without a path.
@@ -465,8 +474,8 @@ impl RunFailure {
     /// does not have would not start. The cost is named in
     /// `a_refusal_nothing_can_place_is_answered_by_the_search_that_completed`.
     ///
-    /// Each keeps the command line `args`, and each but `NotInstalled` keeps
-    /// the system's error too, with no password left in either.
+    /// Each keeps the command line `args` and the system's error, with no
+    /// password left in either.
     fn could_not_start(
         program: &str,
         args: &[&str],
@@ -479,9 +488,7 @@ impl RunFailure {
             UnderThatName::Something => {
                 Self::could_not_be_started(FailureKind::InstalledUnstartable, program, cause)
             }
-            UnderThatName::Nothing => {
-                return Self::not_installed(program, cause).ran_as(args, env, None);
-            }
+            UnderThatName::Nothing => Self::not_installed(program, cause),
             UnderThatName::Unestablished => Self::unstartable(program, cause),
         };
         failure.ran_as(args, env, Some(&cause.to_string()))
@@ -2804,6 +2811,21 @@ mod tests {
             "the spawn answered {:?}",
             failure.detail
         );
+    }
+
+    /// A process out of descriptors cannot make the pipes a child's output
+    /// comes back on, so the spawn fails in bdi before bd runs. The program
+    /// installed under the name is fine, and a reader told otherwise goes
+    /// looking for a bd to repair while the cause is bdi's own limit.
+    #[test]
+    fn a_spawn_refused_for_want_of_descriptors_says_nothing_of_the_program() {
+        for exhausted in [libc::EMFILE, libc::ENFILE] {
+            let refusal = std::io::Error::from_raw_os_error(exhausted);
+
+            let failure = RunFailure::could_not_start("sh", &[], None, &Env::new(), &refusal);
+
+            assert_eq!(failure.kind, FailureKind::Unstartable, "{refusal}");
+        }
     }
 
     /// The other half of the same errno, and the reason the probe is asked
