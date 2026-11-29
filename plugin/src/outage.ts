@@ -16,6 +16,9 @@ export interface Telling {
   readonly latest: {
     readonly id: MessageId
     readonly why: Down
+    /** When the connection went down for `why`, so that a reason which
+     * clears and returns is told of as a new one. */
+    readonly reasonSince: number
     readonly fate: 'pending' | 'sent' | 'lost'
   }
   /** The reason in the latest message that reached the session. */
@@ -52,12 +55,21 @@ export const owesBack = (connection: Connection) => {
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === 'pending')
 }
 
+/** `telling` once the connection has gone down for `why` at `now`: a message
+ * on its way that gives `why` tells the session of this time too. */
+const goneDownAgain = (telling: Telling | undefined, why: Down, now: number) =>
+  telling?.latest.fate === 'pending' && Equal.equals(telling.latest.why, why)
+    ? { ...telling, latest: { ...telling.latest, reasonSince: now } }
+    : telling
+
 /** The connection once it has failed for `why` at `now`. */
 export const wentDown = (connection: Connection, why: Down, now: number): Connection => {
   if (connection.is === 'down') {
-    return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
+    if (Equal.equals(connection.why, why)) return connection
+    const telling = goneDownAgain(connection.telling, why, now)
+    return { ...connection, why, reasonSince: now, telling }
   }
-  const telling = owesBack(connection) ? tellingOf(connection) : undefined
+  const telling = owesBack(connection) ? goneDownAgain(tellingOf(connection), why, now) : undefined
   return { is: 'down', why, since: now, reasonSince: now, telling }
 }
 
@@ -88,24 +100,27 @@ export const toTell = (connection: Connection) => {
  * the watcher has to come back: once the outage has lasted that long where
  * the session was told nothing of it, and once a new reason has held that
  * long where it was told another. A reason whose message could not be sent
- * goes with the next message but sends none itself, so a session that cannot
- * be sent messages is not sent more. */
+ * goes with the next message while it holds, but sends none itself, so a
+ * session that cannot be sent messages is not sent more. */
 export const dueAt = (connection: Connection, quietFor: number) => {
   if (!toTell(connection) || connection.is !== 'down') return undefined
   const { telling, why, since, reasonSince } = connection
   if (telling === undefined) return since + quietFor
-  return Equal.equals(telling.latest.why, why) ? undefined : reasonSince + quietFor
+  const { latest } = telling
+  return Equal.equals(latest.why, why) && latest.reasonSince === reasonSince
+    ? undefined
+    : reasonSince + quietFor
 }
 
 /** The connection once message `id` tells the session why it is down. */
 export const offered = (connection: Connection, id: MessageId): Connection => {
   if (connection.is !== 'down') return connection
-  const { why, telling } = connection
+  const { why, reasonSince, telling } = connection
   return {
     ...connection,
     telling: {
       first: telling?.first ?? id,
-      latest: { id, why, fate: 'pending' },
+      latest: { id, why, reasonSince, fate: 'pending' },
       sent: telling?.sent,
     },
   }

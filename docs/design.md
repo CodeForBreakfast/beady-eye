@@ -3035,9 +3035,10 @@ bead goes out first. The first message is timed from the start of the outage,
 however often its reason changes. Beads let down at two sockets at once get a
 sentence for each socket in the one message. Where beads at one socket were let
 down in ways the user is to be told of, the socket gets a sentence for each. A message the session could not be sent leaves
-it believing the last one it was sent. Its reason goes with the next message,
-but never sends one of its own, so a session that cannot be sent messages is
-not sent more.
+it believing the last one it was sent. Its reason goes with the next message
+while it holds, but never sends one of its own, so a session that cannot be
+sent messages is not sent more. A reason that clears and comes back waits its
+minute like a new one.
 
 **A tracker the watcher cannot reach is told the same way.** A watched bead's
 project whose freshness line has said `unreachable` for a minute sends one

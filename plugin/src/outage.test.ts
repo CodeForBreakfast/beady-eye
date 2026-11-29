@@ -62,9 +62,10 @@ const aSession = (seed: number) => {
   /** Beads whose message saying the watcher is back could not be sent, so
    * the session goes on believing them down. */
   const backLost = new Set<Bead>()
-  /** The reason in the latest message saying each bead is down, and whether
-   * it was lost, until the session is told the bead is back. */
-  const lastOffered = new Map<Bead, { why: Down; lost: boolean }>()
+  /** The reason in the latest message saying each bead is down, when the
+   * bead went down for it, and whether it was lost, until the session is told
+   * the bead is back. */
+  const lastOffered = new Map<Bead, { why: Down; reasonSince: number; lost: boolean }>()
   const queue: Message[] = []
   const history: string[] = []
   const timers: number[] = []
@@ -87,13 +88,22 @@ const aSession = (seed: number) => {
     return why
   }
 
+  /** Whether the bead is still down for the reason a lost message gave, and
+   * has been since that message. */
+  const lostWithItsReason = (bead: Bead, why: Down) => {
+    const last = lastOffered.get(bead)
+    const connection = connections.get(bead) as Connection
+    return (
+      last?.lost === true &&
+      Equal.equals(last.why, why) &&
+      connection.is === 'down' &&
+      connection.reasonSince === last.reasonSince
+    )
+  }
+
   const tellDue = () => {
     const told = toTellAt(connections, now, quietFor)
     if (told.length === 0) return
-    const lostWithItsReason = (bead: Bead, why: Down) => {
-      const last = lastOffered.get(bead)
-      return last?.lost === true && Equal.equals(last.why, why)
-    }
     /** Whether the bead was told of in this outage and its reason has since
      * changed, and not held a minute. */
     const settling = (bead: Bead) => {
@@ -127,7 +137,11 @@ const aSession = (seed: number) => {
       const connection = connections.get(bead) as Connection
       if (connection.is !== 'down') return fail(`${bead} was told of while not down`)
       downs.set(bead, connection.why)
-      lastOffered.set(bead, { why: connection.why, lost: false })
+      lastOffered.set(bead, {
+        why: connection.why,
+        reasonSince: connection.reasonSince,
+        lost: false,
+      })
       connections.set(bead, offered(connection, id))
     }
     queue.push({ is: 'down', id, at: now, downs })
@@ -171,6 +185,12 @@ const aSession = (seed: number) => {
   const goDown = (bead: Bead, why: Down) => {
     const was = connections.get(bead) as Connection
     if (was.is !== 'down' && willBelieve(bead) === undefined) lastOffered.delete(bead)
+    const last = lastOffered.get(bead)
+    const onItsWay = queue.some((message) => message.is === 'down' && message.downs.has(bead))
+    const changed = was.is !== 'down' || !Equal.equals(was.why, why)
+    if (last !== undefined && onItsWay && changed && Equal.equals(last.why, why)) {
+      last.reasonSince = now
+    }
     const is = wentDown(was, why, now)
     connections.set(bead, is)
     if (is !== was) timers.push(now + quietFor)
@@ -229,8 +249,7 @@ const aSession = (seed: number) => {
         fail(`${bead} has been down a minute and the session was told nothing`)
       }
       if (now < reasonSince + quietFor || telling === undefined) continue
-      const toBelieve = telling.latest.fate === 'lost' ? telling.sent : telling.latest.why
-      if (!Equal.equals(telling.latest.why, why) && !Equal.equals(toBelieve, why)) {
+      if (!Equal.equals(willBelieve(bead), why) && !lostWithItsReason(bead, why)) {
         fail(`${bead}'s reason has held a minute and the session was not told it`)
       }
     }
