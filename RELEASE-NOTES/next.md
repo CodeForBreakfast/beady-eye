@@ -14,6 +14,8 @@ Minor release, **0.47.0 → 0.48.0**.
 
 **A slow tracker no longer holds back every other project in `bdi watch`.** When the watcher reads every project, as it does on starting, it answers each project as soon as that project's tracker has been read. A bead waiting on a bead in a project not yet read reads as not ready until that project's tracker answers.
 
+**`bdi watch` can carry all of a Claude Code session's watches on one connection.** The beady-eye plugin's next release uses this, so the watcher holds one connection for each session rather than one for each bead a session watches.
+
 **`bdi watch` keeps taking connections on a host that starts it with a low open-files limit.** It raises its own limit as far as the system allows, and says so on its error output if the system refuses.
 
 ## Upgrading
