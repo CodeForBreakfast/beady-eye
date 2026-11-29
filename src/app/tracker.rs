@@ -197,10 +197,19 @@ pub(super) enum Refresh {
         at: Option<Box<ReadAt>>,
         work: Box<ProjectWork>,
         as_of: DateTime<Utc>,
-        /// bd's event records read just before `work`, where the tracker was
-        /// opened with its journal.
-        journal: Option<Result<Vec<Value>, RunFailure>>,
+        /// What the journal said just before `work` was read, where the
+        /// tracker was opened with its journal.
+        journal: Option<Result<Tailed, RunFailure>>,
     },
+}
+
+/// What one refresh read of a project's events journal.
+#[derive(Debug)]
+pub(super) enum Tailed {
+    /// Where the journal ends, which is all a first read asks for.
+    Head(u64),
+    /// bd's event records after where the last read ended, oldest first.
+    Records(Vec<Value>),
 }
 
 /// One project's refresh: what it looks like now, and the cascade only if
@@ -218,7 +227,9 @@ pub(super) enum Refresh {
 /// not ask for one at all.
 ///
 /// The journal is read after `since` before the beads are, so every record
-/// read has a bead read at least as new as it.
+/// read has a bead read at least as new as it. Until a read has found where
+/// the journal ends, `since` is `None` and the journal is asked only for its
+/// end.
 ///
 /// A project that `draws_trees` has its trees assembled. One read only for
 /// what other projects' trees reach in it has none.
@@ -231,7 +242,7 @@ pub(super) fn refresh_project(
     draws_trees: bool,
     standing: Option<&ReadAt>,
     probing: bool,
-    since: u64,
+    since: Option<u64>,
     now: DateTime<Utc>,
 ) -> Result<Refresh, OpenFailure> {
     let tracker = trackers.of(project)?;
@@ -257,7 +268,10 @@ pub(super) fn refresh_project(
             uncommitted: tracker.uncommitted()?,
         })
     });
-    let journal = tracker.events(since);
+    let journal = match since {
+        Some(since) => tracker.events(since).map(|read| read.map(Tailed::Records)),
+        None => tracker.events_head().map(|read| read.map(Tailed::Head)),
+    };
     let laid_over = standing.filter(|_| probed.is_some()).zip(stood_at.as_ref());
     let work = read_project(
         tracker.as_ref(),
@@ -1115,7 +1129,7 @@ dunwich = ["dun-4"]
             true,
             None,
             true,
-            0,
+            None,
             now(),
         )
         .expect("the tracker answers every call");
@@ -1131,7 +1145,7 @@ dunwich = ["dun-4"]
             true,
             at.as_deref(),
             true,
-            0,
+            None,
             now(),
         )
         .expect("the tracker answers every call");
@@ -1521,7 +1535,7 @@ dunwich = ["dun-c3"]
             true,
             None,
             true,
-            0,
+            None,
             now(),
         )
         .expect("the tracker answers every call") else {
@@ -1541,7 +1555,7 @@ dunwich = ["dun-c3"]
             true,
             Some(standing),
             true,
-            0,
+            None,
             now(),
         )
         .expect("the tracker answers every call") else {
@@ -1721,7 +1735,7 @@ dunwich = ["dun-c3"]
     #[test]
     fn a_read_whose_journal_would_not_answer_is_not_compared_against() {
         let trackers = dunwich_with(
-            dunwich_tracker().failing(Asked::Events(0), RunFailure::parse("bd", "a torn line")),
+            dunwich_tracker().failing(Asked::EventsHead, RunFailure::parse("bd", "a torn line")),
         );
         let cfg = one_project();
 
@@ -1733,7 +1747,7 @@ dunwich = ["dun-c3"]
             true,
             None,
             true,
-            0,
+            None,
             now(),
         )
         .expect("the beads are read");
