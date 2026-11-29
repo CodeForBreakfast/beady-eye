@@ -334,7 +334,9 @@ pub(super) fn web(
     let trackers = Arc::new(Through::staying(
         where_this_machine_watches(&cfg).as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+        bd::Cli::new(&RealRunner)
+            .waiting_at_most(cfg.bd.deadline())
+            .caching_environments(EnvironmentCache::here()),
         told.clone(),
         cfg.tui.refresh(),
     ));

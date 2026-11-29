@@ -120,7 +120,9 @@ pub(super) fn settle(
         ),
         None => None,
     };
-    let trackers = bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here());
+    let trackers = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here());
     let reading_github = Arc::new(AtomicBool::new(true));
     let listening = match (listen, secret) {
         (Some(address), Some(secret)) => Some(webhook::listen(
