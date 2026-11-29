@@ -72,10 +72,10 @@ struct Staying {
 #[derive(Debug, Clone, Copy)]
 struct Holding {
     at_least: Duration,
-    /// The hold ends at a point drawn within this past `at_least`, so the
-    /// views that lost one watcher together do not read their trackers
-    /// together.
-    staggered_over: Duration,
+    /// How far past `at_least` the hold ends, drawn once for each view so
+    /// that the views that lost one watcher together do not read their
+    /// trackers together.
+    staggered_by: Duration,
 }
 
 /// What a run that stays is told of what the watcher moved.
@@ -231,7 +231,7 @@ impl<O: Trackers> Through<O> {
             report: Box::new(telling),
             tells: Tells::EveryMove(Holding {
                 at_least: WEDGED_AFTER,
-                staggered_over: again_every,
+                staggered_by: a_point_within(again_every),
             }),
             again_every,
         };
@@ -792,7 +792,7 @@ fn hear(at: &Path, shared: &Arc<Shared>, patience: Duration, staying: Option<&Ar
         if let Tells::EveryMove(holding) = staying.tells {
             let hold = shared.said().hold_begins();
             if let Some(hold) = hold {
-                let up_in = holding.at_least + a_point_within(holding.staggered_over);
+                let up_in = holding.at_least + holding.staggered_by;
                 let shared = Arc::clone(shared);
                 let staying = Arc::clone(staying);
                 thread::spawn(move || hold_until(up_in, hold, &shared, &staying));
@@ -1263,7 +1263,7 @@ path = "/srv/work/ferry"
     /// A hold no test outlasts unless it waits for it.
     const A_LONG_HOLD: Holding = Holding {
         at_least: Duration::from_secs(600),
-        staggered_over: Duration::ZERO,
+        staggered_by: Duration::ZERO,
     };
 
     fn staying<'t>(
@@ -1558,7 +1558,7 @@ path = "/srv/work/ferry"
             Duration::from_millis(20),
             Holding {
                 at_least: hold,
-                staggered_over: Duration::ZERO,
+                staggered_by: Duration::ZERO,
             },
         );
         assert_eq!(
@@ -1624,7 +1624,7 @@ path = "/srv/work/ferry"
             Duration::from_millis(20),
             Holding {
                 at_least: Duration::from_millis(700),
-                staggered_over: Duration::ZERO,
+                staggered_by: Duration::ZERO,
             },
         );
         let heard: Vec<Heard> = (0..6)
@@ -1667,7 +1667,7 @@ path = "/srv/work/ferry"
             Duration::from_millis(20),
             Holding {
                 at_least: Duration::from_millis(300),
-                staggered_over: Duration::ZERO,
+                staggered_by: Duration::ZERO,
             },
         );
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
@@ -1680,9 +1680,7 @@ path = "/srv/work/ferry"
         assert_eq!(read, Ok(Vec::new()));
     }
 
-    /// A view's hold runs past its least by a point drawn within its
-    /// stagger. Drawn within an hour, a hold that ends within 300ms of its
-    /// least is about one in ten thousand.
+    /// A view's hold runs past its least by its stagger.
     #[test]
     fn a_hold_runs_into_its_stagger() {
         let at = a_watcher_going_and_coming_back(
@@ -1697,7 +1695,7 @@ path = "/srv/work/ferry"
             Duration::from_millis(20),
             Holding {
                 at_least: Duration::ZERO,
-                staggered_over: Duration::from_secs(3600),
+                staggered_by: Duration::from_secs(1),
             },
         );
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
