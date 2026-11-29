@@ -535,10 +535,10 @@ const tellsOf = (said: AnswerLine, bead: Bead) => {
 interface Carried {
   readonly bead: Bead | undefined
   readonly hears: Queue.Queue<Heard>
-  /** The bead as the connection last heard of it before the bead was
-   * carried, which goes with its project's next answer. The watcher sends a
-   * bead once on a connection, however many lines name it. */
-  seed: BeadLine | undefined
+  /** The beads it watches as the connection last heard of them before it
+   * was carried, each of which goes with its project's next answer. The
+   * watcher sends a bead once on a connection, however many lines name it. */
+  seeds: readonly BeadLine[]
 }
 
 /** A connection to the watcher that is up. */
@@ -614,7 +614,10 @@ export const shareTheWatcher = (
         }
         const line = lineFor(watching, live.session)
         live.asked.set(watch, line)
-        if (watching.bead !== undefined) watching.seed = live.heard.get(keyOf(watching.bead))
+        const { bead } = watching
+        watching.seeds = [...live.heard.values()].filter(
+          (heard) => bead === undefined || tellsOf(heard, bead),
+        )
         Queue.offerUnsafe(live.sending, line)
       })
 
@@ -666,18 +669,18 @@ export const shareTheWatcher = (
           if (said.line === 'gone') connection.heard.delete(keyOf(said))
         }
         for (const watching of carried.values()) {
-          const { bead } = watching
-          if (bead === undefined) {
-            yield* Queue.offer(watching.hears, Result.succeed(batch))
-            continue
-          }
-          if (bead.project !== freshness.project) continue
-          const told = lines.filter((said) => tellsOf(said, bead))
-          const seeded = watching.seed === undefined ? told : [watching.seed, ...told]
-          watching.seed = undefined
+          const { bead, seeds } = watching
+          if (bead !== undefined && bead.project !== freshness.project) continue
+          const told = bead === undefined ? lines : lines.filter((said) => tellsOf(said, bead))
+          const inProject = (seed: BeadLine) => seed.project === freshness.project
+          watching.seeds = seeds.filter((seed) => !inProject(seed))
           yield* Queue.offer(
             watching.hears,
-            Result.succeed({ is: 'answer', lines: seeded, freshness } as const),
+            Result.succeed({
+              is: 'answer',
+              lines: [...seeds.filter(inProject), ...told],
+              freshness,
+            } as const),
           )
         }
       })
@@ -708,7 +711,7 @@ export const shareTheWatcher = (
       Effect.ensuring(
         Effect.sync(() => {
           live = undefined
-          for (const watching of carried.values()) watching.seed = undefined
+          for (const watching of carried.values()) watching.seeds = []
         }),
       ),
     )
@@ -741,9 +744,7 @@ export const shareTheWatcher = (
           const hears = yield* Queue.unbounded<Heard>()
           const watch = nextWatch
           nextWatch += 1
-          yield* Effect.acquireRelease(carry(watch, { bead, hears, seed: undefined }), () =>
-            drop(watch),
-          )
+          yield* Effect.acquireRelease(carry(watch, { bead, hears, seeds: [] }), () => drop(watch))
           return Stream.fromQueue(hears)
         }),
       )

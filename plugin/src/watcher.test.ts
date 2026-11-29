@@ -835,6 +835,22 @@ test("a bead the connection has already heard of is answered with that, at its p
   expect(await session.next()).toEqual(answerHeard)
 })
 
+test('a watch on every project that joins the connection is answered with the beads it has already heard', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const session = watching()
+  const { connection } = await watcher.next()
+  connection.write(said(beadLine, freshness))
+  await session.next()
+
+  const everyProject = watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+  connection.write(said(freshness))
+
+  expect(await everyProject.next()).toEqual(answerHeard)
+})
+
 test('a bead heard on a connection that closed is not handed to the next one', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
