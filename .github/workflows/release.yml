@@ -227,7 +227,7 @@ jobs:
               ;;
             plugin)
               notes=RELEASE-NOTES/plugin/next.md name='beady-eye plugin' tag=plugin-v output=plugin_version
-              stamped=(plugin/.claude-plugin/plugin.json plugin/package.json plugin/.mcp.json README.md)
+              stamped=(plugin/.claude-plugin/plugin.json plugin/package.json plugin/dist/server.js README.md)
               ;;
           esac
 
@@ -768,8 +768,7 @@ jobs:
 
   # The Claude Code plugin releases on a version of its own, so a fix to the
   # plugin alone publishes no unchanged bdi. It takes nothing from bdi's jobs
-  # but the decision above, and what it publishes is the server the plugin's
-  # .mcp.json starts with npx.
+  # but the decision above, and it publishes the plugin's server to npm.
   plugin:
     name: publish plugin-v${{ needs.detect.outputs.plugin_version }}
     needs: detect
