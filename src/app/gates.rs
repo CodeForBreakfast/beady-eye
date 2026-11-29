@@ -2186,7 +2186,8 @@ mod tests {
                     project: "arkham".to_string(),
                     failure: TrackerFailure::Unavailable {
                         command: None,
-                        said: None
+                        said: None,
+                        unanswered: false,
                     },
                 },
                 no_number("dunwich"),

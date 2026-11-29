@@ -53,7 +53,9 @@ pub fn tracker_failure(failure: &TrackerFailure) -> String {
         TrackerFailure::Auth { command }
         | TrackerFailure::NotInstalled { command }
         | TrackerFailure::UnknownFlag { command } => (command.as_deref(), None),
-        TrackerFailure::Unavailable { command, said: why }
+        TrackerFailure::Unavailable {
+            command, said: why, ..
+        }
         | TrackerFailure::Unstartable {
             command,
             error: why,
@@ -132,10 +134,12 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
             "nothing was read"
         ),
         TrackerFailure::Auth { .. } => "the tracker rejected the credential",
-        TrackerFailure::Unavailable { said: None, .. } => "the tracker did not answer",
-        TrackerFailure::Unavailable { said: Some(_), .. } => {
-            "bd failed for a reason bdi cannot place"
-        }
+        TrackerFailure::Unavailable {
+            said: Some(_),
+            unanswered: false,
+            ..
+        } => "bd failed for a reason bdi cannot place",
+        TrackerFailure::Unavailable { .. } => "the tracker did not answer",
         TrackerFailure::NotInstalled { .. } => "bd is not installed",
         TrackerFailure::Unstartable { .. } => "bd could not be started",
         TrackerFailure::InstalledUnstartable { .. } => "bd is installed but could not be started",
@@ -1583,7 +1587,9 @@ fn saying(caption: &str) -> String {
 mod tests {
     use super::*;
     use crate::collect::run::RunFailure;
-    use crate::model::types::testing::{an_unplaced, an_unreadable, an_unstarted, key as pane_key};
+    use crate::model::types::testing::{
+        an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,
+    };
     use crate::model::types::Unreadable;
     use crate::view::fitted::columns;
     use crate::view::tests::{
@@ -2244,24 +2250,16 @@ mod tests {
 
     /// The constraint, end to end: a command fails with the text bd really
     /// writes, and none of it — nor the words the collector wrote about it —
-    /// can be found in anything this module can say.
+    /// can be found in anything this module can say. bd's words of a
+    /// tracker that did not answer are kept on purpose, so only what the
+    /// collector wrote about one is looked for.
     #[test]
     fn nothing_a_tool_wrote_reaches_a_phrase() {
-        let mut poison: Vec<String> = [
-            "arkham",
-            "db.example.invalid",
-            "nosuchhost.invalid",
-            "Access denied",
-            "1045",
-            "dial tcp",
-            "no such host",
-            "Dolt",
-        ]
-        .iter()
-        .map(|token| token.to_string())
-        .collect();
+        let mut poison: Vec<String> = ["arkham", "db.example.invalid", "Access denied", "1045"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
         poison.push(REFUSED.to_string());
-        poison.push(UNREACHABLE.to_string());
         poison.push(detail_of(REFUSED));
         poison.push(detail_of(UNREACHABLE));
 
@@ -2357,6 +2355,18 @@ mod tests {
         assert!(!said.contains('\n'), "{said:?}");
     }
 
+    /// A tracker that did not answer is said as not answering, with the bd
+    /// command and what bd said of it, which is the only thing that says
+    /// how it did not answer.
+    #[test]
+    fn a_tracker_that_did_not_answer_says_so_with_the_command_and_what_bd_said() {
+        assert_eq!(
+            tracker_failure(&an_unanswered()),
+            "the tracker did not answer · bd --readonly list --json · \
+             Error: dial tcp 192.0.2.7:3306: i/o timeout"
+        );
+    }
+
     /// A bd the operating system would not start says which bd command it
     /// was and the system's error, which is the whole of its cause.
     #[test]
@@ -2378,6 +2388,7 @@ mod tests {
             tracker_failure(&TrackerFailure::Unavailable {
                 command: command(),
                 said: None,
+                unanswered: false,
             }),
             "the tracker did not answer · bd --readonly list --json"
         );

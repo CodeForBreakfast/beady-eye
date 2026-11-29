@@ -422,6 +422,17 @@ pub mod testing {
         TrackerFailure::Unavailable {
             command: Some(A_COMMAND.to_string()),
             said: Some("Error: the ledger is sealed\n(asked with <redacted>)".to_string()),
+            unanswered: false,
+        }
+    }
+
+    /// A tracker that did not answer, as bd says of a server too slow to
+    /// take the connection.
+    pub fn an_unanswered() -> TrackerFailure {
+        TrackerFailure::Unavailable {
+            command: Some(A_COMMAND.to_string()),
+            said: Some("Error: dial tcp 192.0.2.7:3306: i/o timeout".to_string()),
+            unanswered: true,
         }
     }
 
