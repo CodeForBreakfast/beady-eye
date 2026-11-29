@@ -1657,7 +1657,11 @@ environment_command = "nix develop -c"
   permission it refused the spawn on — so a machine with no bd at all can fail
   `EACCES`, and neither *installed* nor *not installed* may be said of it.
   `unstartable` is that answer, and it is also the one anything unable to tell
-  the three apart falls to, so what it claims stays true either way. The last
+  the three apart falls to, so what it claims stays true either way. It is
+  also the answer to `EMFILE` and `ENFILE`, the one place the error is read:
+  POSIX gives both one meaning everywhere, that `bdi`'s process or the
+  system has no descriptor left for the pipes, and neither is a verdict on
+  the bd it was starting. The last
   is bd refusing the command line before it runs, in cobra's words (`unknown
   flag`, `unknown shorthand flag`, `unknown command`): a bd older than a flag
   `bdi` uses, which is what a bd below README's floor looks like, and the
@@ -3329,7 +3333,11 @@ names each project whose tracker could not be read at all, with the reason.
 Two of those reasons are not about bd, and they are the two ways opening a
 tracker fails. `no-environment` is a project that asked to be read in a captured
 environment — by the command its config names, or by the `.envrc` in its own
-directory — and did not get one. `no-credential` is a project whose
+directory — and did not get one. Where the system would not start that
+command, it carries `error`, the system's refusal, as `unstartable` does.
+Nothing the command wrote is kept, because it may produce the password
+itself, and `bdi` cannot take out a password it was never handed.
+`no-credential` is a project whose
 `credential_command` would not run. **No bd was run for either.** Every other
 reason is a program that ran and would not answer, and a consumer that treats
 them alike will report a bd fault on a machine whose bd is fine.
