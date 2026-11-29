@@ -683,11 +683,12 @@ export const shareTheWatcher = (
       })
 
     /** Carry what is watched over one connection, until it is down or is
-     * started again. A bead's line goes before the line watching every
-     * project, so a bead's first answer is its own. */
+     * started again. The line watching every project goes first, because
+     * the watcher sends a bead once on a connection: after a bead's own
+     * answer, a project's answer to it would lack that bead. */
     const connectOnce = Effect.gen(function* () {
       const order = [...carried].sort(
-        ([, one], [, other]) => Number(one.bead === undefined) - Number(other.bead === undefined),
+        ([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined),
       )
       const naming = yield* SubscriptionRef.get(session)
       const connection: Live = {

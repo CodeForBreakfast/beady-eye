@@ -784,6 +784,23 @@ test('a bead the connection last heard was gone is answered by the watcher, not 
   )
 })
 
+test('a connection opens with the watch on every project, so that watch hears each project whole first', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const arrived: string[] = []
+  void watcher
+    .nextConnection()
+    .then((connection) => connection.on('data', (chunk: string) => arrived.push(chunk)))
+
+  watching()
+  watching(theWatcher.everyProject)
+  await watcher.next()
+  await watcher.nextEveryProject()
+
+  expect(arrived.join('')).toBe(`watch\n${asked}`)
+})
+
 test('a watch started while the connection opens goes after the lines it opens with', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
