@@ -1783,7 +1783,12 @@ fn a_watcher_holds_no_more_descriptors_once_consumers_reads_and_streams_have_com
     drop(told_of_the_crowd);
     a_consumer_killed_while_the_watcher_writes_to_it(&at, watcher.pid(), crowded.len());
 
+    let before = reads_in_full(&tracker);
     serve.sends("id: 8\ndata: {\"seq\":8}\n\n");
+    until(
+        || reads_in_full(&tracker) > before,
+        "the read the event asked for",
+    );
     serve.hangs_up();
     serve.opens_the_stream_after(8);
     serve.sends("id: 9\ndata: {\"se");
