@@ -30,8 +30,8 @@
 //! * the screen put back together from what reached the wire, as the row a
 //!   word is on or as every row's text — [`row_of`], [`rows_of`],
 //!   [`rows_drawn`];
-//! * a run brought to its open-files limit from outside it —
-//!   [`descriptors`].
+//! * a run's open descriptors counted, and the run brought to its open-files
+//!   limit from outside it — [`descriptors`].
 //!
 //! The size is why this is a harness rather than a shell one-liner: `script
 //! -T` with stdout to a file gives a 0x0 pty, and ratatui then draws an empty
