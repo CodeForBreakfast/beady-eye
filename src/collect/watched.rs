@@ -500,7 +500,9 @@ enum Line {
     /// The watcher's answer to a line a producer says, which this run says
     /// only of a write.
     #[serde(skip)]
-    Answered { project: String },
+    Answered {
+        project: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -2553,7 +2555,10 @@ path = "/srv/work/dunwich"
     fn heard_as_a_producer_a_write_is_said_on_the_watch_and_answered_there() {
         let (at, saying, send) = a_watcher_hearing(
             "producer-writes-on-the-watch",
-            vec![bead("dunwich", "dun-1", true, &[]), fresh("dunwich", json!("ok"))],
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
         );
         let cfg = projects();
         let (heard, told) = as_a_producer(&at, &cfg);
@@ -2564,9 +2569,12 @@ path = "/srv/work/dunwich"
 
         let mut lines = std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok());
         assert!(lines.any(|line| line == "written dunwich"));
-        send.send("ok dunwich".to_string()).expect("the watcher sends");
-        send.send(bead("dunwich", "dun-2", true, &[])).expect("the watcher sends");
-        send.send(fresh("dunwich", json!("ok"))).expect("the watcher sends");
+        send.send("ok dunwich".to_string())
+            .expect("the watcher sends");
+        send.send(bead("dunwich", "dun-2", true, &[]))
+            .expect("the watcher sends");
+        send.send(fresh("dunwich", json!("ok")))
+            .expect("the watcher sends");
         let held = heard
             .holds(project(&cfg, "dunwich"))
             .expect("the watcher answers for dunwich")
@@ -2580,10 +2588,8 @@ path = "/srv/work/dunwich"
     /// then has not heard of.
     #[test]
     fn a_change_a_producer_reports_is_said_to_the_watcher_before_the_run_hears_it() {
-        let (at, saying, _send) = a_watcher_hearing(
-            "producer-told-first",
-            vec![fresh("dunwich", json!("ok"))],
-        );
+        let (at, saying, _send) =
+            a_watcher_hearing("producer-told-first", vec![fresh("dunwich", json!("ok"))]);
         let cfg = projects();
         let (heard, told) = as_a_producer(&at, &cfg);
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));

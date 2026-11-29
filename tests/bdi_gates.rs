@@ -859,8 +859,8 @@ fn a_gate_a_running_bdi_watch_holds_is_settled_with_no_read_of_bd_by_bdi_gates()
 fn a_bdi_gates_told_to_poll_has_the_watcher_read_again_at_each_look() {
     let home = a_home_looking_every("watched-poll", &["arkham"], 1);
     let config = home.join("config.toml");
-    let stated = std::fs::read_to_string(&config).expect("the config was ours to write")
-        + "poll = false\n";
+    let stated =
+        std::fs::read_to_string(&config).expect("the config was ours to write") + "poll = false\n";
     std::fs::write(&config, stated).expect("the config is ours to write");
     let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
     watchers_bd.holds_for("arkham", "[]");
@@ -889,8 +889,8 @@ fn a_bdi_gates_told_to_poll_has_the_watcher_read_again_at_each_look() {
 fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
     let home = a_home_looking_every("watcher-gone", &["arkham"], 1);
     let config = home.join("config.toml");
-    let stated = std::fs::read_to_string(&config).expect("the config was ours to write")
-        + "poll = true\n";
+    let stated =
+        std::fs::read_to_string(&config).expect("the config was ours to write") + "poll = true\n";
     std::fs::write(&config, stated).expect("the config is ours to write");
     let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
     watchers_bd.holds_for("arkham", "[]");
