@@ -15,7 +15,6 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::Value;
 
 use crate::collect::agents::Agents;
 use crate::collect::run::{FailureKind, RunFailure};
@@ -34,7 +33,7 @@ use crate::model::watching::{self, ProjectWatchers};
 
 use super::tracker::{
     open_failure, refresh_project, tracker_failure, with_own_edges_unprefixed, ProjectWork, ReadAt,
-    Refresh, RootUnread,
+    Refresh, RootUnread, Tailed,
 };
 use super::watcher::{self, Answer, BeadReadiness, Held};
 
@@ -249,50 +248,42 @@ struct ReachedFrom {
 /// One project's events journal as a collection has read it.
 #[derive(Default)]
 struct Journalled {
-    /// The last `seq` read. Nothing until the journal's end has been found,
-    /// which the first read of it does and sends none of, because a consumer
-    /// is sent the records from when it watches and none from before.
-    ///
-    /// ponytail: that first read is the whole journal, or bd's refusal of it
-    /// once bd has pruned the start, because bd offers no cheaper way to ask
-    /// where it ends. A head read from bd would lift it.
+    /// The last `seq` read. Nothing until a read has found where the journal
+    /// ends, which reads no record, because a consumer is sent the records
+    /// from when it watches and none from before.
     seq: Option<u64>,
     said: Option<watcher::Journal>,
 }
 
 impl Journalled {
-    fn read(&mut self, journal: Result<Vec<Value>, RunFailure>) {
-        let found_the_end = self.seq.is_some();
+    fn read(&mut self, journal: Result<Tailed, RunFailure>) {
         let records = match journal {
-            Ok(records) => records,
-            Err(failure) => match failure.kind {
-                FailureKind::Pruned(retained) if !found_the_end => {
-                    self.seq = Some(retained.head);
-                    Vec::new()
+            Ok(Tailed::Head(head)) => {
+                self.seq = Some(head);
+                Vec::new()
+            }
+            Ok(Tailed::Records(records)) => {
+                self.seq = records
+                    .last()
+                    .and_then(|record| record["seq"].as_u64())
+                    .or(self.seq);
+                records
+            }
+            Err(failure) => {
+                // The records bd pruned are lost to every consumer, and the
+                // ones it kept are read on the next poll.
+                if let FailureKind::Pruned(retained) = &failure.kind {
+                    self.seq = Some(retained.floor.saturating_sub(1));
                 }
-                kind => {
-                    // The records bd pruned are lost to every consumer, and
-                    // the ones it kept are read on the next poll.
-                    if let FailureKind::Pruned(retained) = kind {
-                        self.seq = Some(retained.floor.saturating_sub(1));
-                    }
-                    self.said = Some(watcher::Journal::Unreadable(tracker_failure(&failure)));
-                    return;
-                }
-            },
+                self.said = Some(watcher::Journal::Unreadable(tracker_failure(&failure)));
+                return;
+            }
         };
-        self.seq = records
-            .last()
-            .and_then(|record| record["seq"].as_u64())
-            .or(self.seq)
-            .or(Some(0));
         let mut sent = match self.said.take() {
             Some(watcher::Journal::Read(sent)) => sent,
             _ => Vec::new(),
         };
-        if found_the_end {
-            sent.extend(records);
-        }
+        sent.extend(records);
         self.said = Some(watcher::Journal::Read(sent));
     }
 }
@@ -645,8 +636,7 @@ impl Collection {
                     let since = self
                         .journals
                         .get(&project.name)
-                        .and_then(|journal| journal.seq)
-                        .unwrap_or(0);
+                        .and_then(|journal| journal.seq);
                     let draws_trees = draws_trees(&project.name);
                     reads.spawn(move || {
                         let answer = refresh_project(
@@ -1257,6 +1247,7 @@ mod tests {
     use crate::model::types::{Edge, PaneStatus, Status};
     use crate::model::watching::{Watching, WatchingAgent};
     use pretty_assertions::assert_eq;
+    use serde_json::Value;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Condvar, Mutex};
@@ -4707,10 +4698,10 @@ prefix = "kad"
     }
 
     /// A consumer is sent the records from when it watches, so the ones
-    /// written before the first read are where the journal ends rather than
-    /// news.
+    /// written before the first read are not news, and a journal of any
+    /// length costs the first read one question.
     #[test]
-    fn the_first_read_of_a_journal_finds_its_end_and_passes_nothing_on() {
+    fn the_first_read_of_a_journal_finds_its_end_without_reading_its_records() {
         let trackers = dunwich_journalling(vec![
             record(1, "create", "dun-7"),
             record(2, "comment", "dun-7"),
@@ -4718,12 +4709,60 @@ prefix = "kad"
         let mut collection = Collection::default();
 
         let journal = journal_after_reading(&mut collection, &trackers);
+        trackers
+            .tracker("dunwich")
+            .writes(record(3, "close", "dun-7"));
+        let after = journal_after_reading(&mut collection, &trackers);
 
+        let asked = trackers.tracker("dunwich").asked();
         assert_eq!(journal, Some(Journal::Read(Vec::new())));
-        assert!(trackers
+        assert_eq!(
+            after,
+            Some(Journal::Read(vec![record(3, "close", "dun-7")]))
+        );
+        let journal_reads: Vec<&Asked> = asked
+            .iter()
+            .filter(|was| matches!(was, Asked::Events(_) | Asked::EventsHead))
+            .collect();
+        assert_eq!(journal_reads, [&Asked::EventsHead, &Asked::Events(2)]);
+    }
+
+    /// A journal whose end bd cannot give is never read in full instead,
+    /// because the records read would be thrown away and a journal can be
+    /// long enough to hold up every other project's answer.
+    #[test]
+    fn a_journal_whose_end_will_not_answer_is_said_to_and_its_end_asked_for_again() {
+        let refusing = dunwich_with(
+            dunwich_tracker()
+                .without_a_fingerprint()
+                .journalling(vec![record(1, "create", "dun-7")])
+                .failing(Asked::EventsHead, RunFailure::parse("bd", "a torn line")),
+        );
+        let mut collection = Collection::default();
+
+        let journal = journal_after_reading(&mut collection, &refusing);
+        let answering = dunwich_journalling(vec![record(1, "create", "dun-7")]);
+        let after = journal_after_reading(&mut collection, &answering);
+
+        assert!(matches!(
+            journal,
+            Some(Journal::Unreadable(TrackerFailure::Parse(_)))
+        ));
+        assert_eq!(after, Some(Journal::Read(Vec::new())));
+        assert!(!refusing
             .tracker("dunwich")
             .asked()
-            .contains(&Asked::Events(0)));
+            .iter()
+            .any(|was| matches!(was, Asked::Events(_))));
+        assert_eq!(
+            answering
+                .tracker("dunwich")
+                .asked()
+                .iter()
+                .filter(|was| matches!(was, Asked::Events(_) | Asked::EventsHead))
+                .collect::<Vec<_>>(),
+            [&Asked::EventsHead]
+        );
     }
 
     #[test]
@@ -4757,12 +4796,22 @@ prefix = "kad"
     #[test]
     fn a_journal_is_read_before_the_beads_are() {
         let trackers = dunwich_journalling(Vec::new());
+        let mut collection = Collection::default();
 
-        journal_after_reading(&mut Collection::default(), &trackers);
+        journal_after_reading(&mut collection, &trackers);
+        journal_after_reading(&mut collection, &trackers);
 
         let asked = trackers.tracker("dunwich").asked();
-        let at = |question: Asked| asked.iter().position(|was| *was == question);
-        assert!(at(Asked::Events(0)) < at(Asked::All), "{asked:?}");
+        let at = |question: Asked, from: usize| {
+            from + asked[from..]
+                .iter()
+                .position(|was| *was == question)
+                .unwrap_or_else(|| panic!("{question:?} is asked: {asked:?}"))
+        };
+        let first_all = at(Asked::All, 0);
+        assert!(at(Asked::EventsHead, 0) < first_all, "{asked:?}");
+        let second_journal = at(Asked::Events(0), first_all);
+        assert!(second_journal < at(Asked::All, first_all + 1), "{asked:?}");
     }
 
     #[test]
@@ -4819,8 +4868,8 @@ prefix = "kad"
         );
     }
 
-    /// bd refuses a read from the start of a journal it has pruned, and its
-    /// refusal says where the journal ends.
+    /// bd's head is the last `seq` it handed out, which pruning leaves where
+    /// it was.
     #[test]
     fn a_journal_pruned_before_its_first_read_is_read_from_where_bd_says_it_ends() {
         let trackers = dunwich_journalling(vec![
@@ -4870,6 +4919,7 @@ prefix = "kad"
             Some(Journal::Unreadable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             }))
         );
         assert_eq!(

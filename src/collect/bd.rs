@@ -408,11 +408,11 @@ pub struct Cli<'r> {
     /// project configuring none reaches its tracker on. Read once: the shell
     /// `bdi` was launched from does not change while it runs.
     ambient: Option<String>,
-    /// The projects whose tracker refused the probe: bd's embedded Dolt has
-    /// no server for `bd sql` to reach, and says so the same way on every
+    /// The projects whose tracker refused `bd sql`: bd's embedded Dolt has
+    /// no server for it to reach, and says so the same way on every
     /// refresh. Found out once per project, from the refusal itself, so the
-    /// probe is paid for once per run rather than once per refresh.
-    without_a_probe: Mutex<BTreeSet<String>>,
+    /// refusal is paid for once per run rather than once per refresh.
+    refusing_sql: Mutex<BTreeSet<String>>,
     /// The slots every bd process this CLI runs takes one of.
     slots: Slots,
     /// Whether a project claiming an events journal has it read. Only a
@@ -431,7 +431,7 @@ impl<'r> Cli<'r> {
         Self {
             runner,
             ambient: environment::ambient_credential(),
-            without_a_probe: Mutex::default(),
+            refusing_sql: Mutex::default(),
             slots: Slots::default(),
             reading_journals: false,
             unfinished_work: false,
@@ -480,7 +480,7 @@ impl Cli<'_> {
             name: project.name.clone(),
             path: project.path.clone(),
             env,
-            without_a_probe: &self.without_a_probe,
+            refusing_sql: &self.refusing_sql,
             slots: &self.slots,
             journal: self.reading_journals && project.events_journal,
             unfinished_work: self.unfinished_work,
@@ -608,9 +608,9 @@ struct Reader<'r> {
     name: String,
     path: PathBuf,
     env: Env,
-    /// The run's memory of which projects' trackers refused the probe,
+    /// The run's memory of which projects' trackers refused `bd sql`,
     /// shared with every reader the run opens.
-    without_a_probe: &'r Mutex<BTreeSet<String>>,
+    refusing_sql: &'r Mutex<BTreeSet<String>>,
     /// The CLI's slots, shared with every reader it opens.
     slots: &'r Slots,
     /// Whether this tracker's events journal is read.
@@ -653,9 +653,10 @@ impl Reader<'_> {
     /// general executor, bd's own help for it warns that direct database
     /// access bypasses the storage layer, and `--readonly` does not veto it —
     /// measured against this project's own tracker on 2026-09-01. What holds
-    /// there instead is that `bdi` writes two statements and no others:
-    /// `TABLE_HASHES`, a constant, and `changed_since`, which composes in a
-    /// commit hash and refuses anything but letters and digits.
+    /// there instead is that `bdi` writes three statements and no others:
+    /// `TABLE_HASHES` and `JOURNAL_HEAD`, both constants, and
+    /// `changed_since`, which composes in a commit hash and refuses anything
+    /// but letters and digits.
     fn asked(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
         self.run(&["--readonly"], subcommand)
             .map_err(|failure| failure.reading(subcommand[0]))
@@ -699,10 +700,9 @@ impl Reader<'_> {
     /// A row per table rather than one `GROUP_CONCAT`, because Dolt cuts that
     /// at `group_concat_max_len`, 1024 bytes, and ignores a `SET_VAR` hint
     /// raising it; a 1.3.0 tracker already comes to 956.
-    fn tables_hashed(&self) -> Result<String, RunFailure> {
-        let out = self.asked(&["sql", "--json", TABLE_HASHES])?;
+    fn tables_hashed(&self, out: &str) -> Result<String, RunFailure> {
         let rows: Vec<TableHash> =
-            serde_json::from_str(&out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
+            serde_json::from_str(out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
         let Some(first) = rows.first() else {
             return Err(RunFailure::parse("bd", "the answer holds no row").reading("sql"));
         };
@@ -716,6 +716,39 @@ impl Reader<'_> {
             fingerprint: fingerprint.clone(),
         });
         Ok(fingerprint)
+    }
+
+    /// What `bd sql` prints for `statement` in `format`, or `None` from a
+    /// tracker that refuses `bd sql`. bd's embedded Dolt does, the same way
+    /// every time, so the first refusal is remembered for the run and the
+    /// statement is not asked again. A server that did not answer is asked
+    /// again next time.
+    fn sql(&self, format: &str, statement: &str) -> Option<Result<String, RunFailure>> {
+        if self.refusing_sql.lock().unwrap().contains(&self.name) {
+            return None;
+        }
+        match self.asked(&["sql", format, statement]) {
+            Err(failure) if failure.kind == FailureKind::Unsupported => {
+                self.refusing_sql.lock().unwrap().insert(self.name.clone());
+                None
+            }
+            answer => Some(answer),
+        }
+    }
+
+    /// Where the journal ends, from the whole of it: the last record's `seq`,
+    /// or the head bd's refusal names where bd has pruned the start.
+    fn head_of_the_whole_journal(&self) -> Result<u64, RunFailure> {
+        match self.asked(&["events", "tail", "--since", "0"]) {
+            Ok(out) => Ok(records(&out)?
+                .last()
+                .and_then(|record| record["seq"].as_u64())
+                .unwrap_or(0)),
+            Err(failure) => match failure.kind {
+                FailureKind::Pruned(retained) => Ok(retained.head),
+                _ => Err(failure),
+            },
+        }
     }
 
     /// A tracker's wisps, closed ones included.
@@ -877,19 +910,8 @@ impl Tracker for Reader<'_> {
     /// server that did not answer: the second is asked again next refresh,
     /// the first is remembered and never asked again this run.
     fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
-        if self.without_a_probe.lock().unwrap().contains(&self.name) {
-            return None;
-        }
-        match self.tables_hashed() {
-            Err(failure) if failure.kind == FailureKind::Unsupported => {
-                self.without_a_probe
-                    .lock()
-                    .unwrap()
-                    .insert(self.name.clone());
-                None
-            }
-            answer => Some(answer),
-        }
+        let out = self.sql("--json", TABLE_HASHES)?;
+        Some(out.and_then(|out| self.tables_hashed(&out)))
     }
 
     fn commit(&self) -> Option<String> {
@@ -1004,6 +1026,44 @@ impl Tracker for Reader<'_> {
             records(&out)
         })
     }
+
+    /// Read from the counter bd itself reads for the head its refusal of a
+    /// pruned read reports. bd writes the counter's row with the first record
+    /// it journals, and reads a missing row as a head of 0.
+    ///
+    /// `--csv` rather than `--json`, because under `--json` bd prints a
+    /// failed query's error on stdout and nothing on stderr, where a failure
+    /// is classified.
+    ///
+    /// A tracker that refuses `bd sql` has its whole journal read instead.
+    /// No other failure is, because one such as a missing counter says bd has
+    /// changed what a journal is, which a read that still answered would hide.
+    fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+        self.journal.then(|| match self.sql("--csv", JOURNAL_HEAD) {
+            Some(out) => head_of(&out?),
+            None => self.head_of_the_whole_journal(),
+        })
+    }
+}
+
+/// The one column `JOURNAL_HEAD` answers with, and the row it holds where
+/// bd has journalled anything.
+fn head_of(out: &str) -> Result<u64, RunFailure> {
+    let unreadable = |cause: &str| RunFailure::parse("bd", cause).reading("sql");
+    let mut lines = out.lines();
+    if lines.next() != Some("head") {
+        return Err(unreadable("an answer without its head column"));
+    }
+    let head = match lines.next() {
+        None => 0,
+        Some(seq) => seq
+            .parse()
+            .map_err(|e| RunFailure::parse("bd", e).reading("sql"))?,
+    };
+    if lines.next().is_some() {
+        return Err(unreadable("a head of more than one row"));
+    }
+    Ok(head)
 }
 
 /// Each line of `bd events tail`, which must carry the `seq` it is read
@@ -1034,6 +1094,9 @@ const TABLE_HASHES: &str = "SELECT table_name AS name, dolt_hashof_table(table_n
      dolt_hashof('HEAD') AS head \
      FROM information_schema.tables WHERE table_schema = database() \
      AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+
+/// Where the events journal ends, as bd reads it.
+const JOURNAL_HEAD: &str = "SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
 
 /// One row `TABLE_HASHES` answers with.
 #[derive(Deserialize)]
@@ -1948,7 +2011,7 @@ mod tests {
 
     use crate::collect::environment::CREDENTIAL_VAR;
     use crate::collect::run::testing::FakeRunner;
-    use crate::collect::run::FailureKind;
+    use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
     use crate::config::{Command, Project};
     use std::path::PathBuf;
@@ -1979,7 +2042,7 @@ mod tests {
             name: "arkham".to_string(),
             path: project_dir(),
             env: credentialled(),
-            without_a_probe: Box::leak(Box::default()),
+            refusing_sql: Box::leak(Box::default()),
             slots: Box::leak(Box::default()),
             journal: false,
             unfinished_work: false,
@@ -2013,7 +2076,7 @@ mod tests {
         Cli {
             runner,
             ambient: ambient.map(str::to_string),
-            without_a_probe: Mutex::default(),
+            refusing_sql: Mutex::default(),
             slots: Slots::default(),
             reading_journals: false,
             unfinished_work: false,
@@ -2187,7 +2250,7 @@ mod tests {
     const WISPS: &str = include_str!("../../tests/fixtures/bd_wisps.json");
 
     /// The whole invocation the probe makes, spelled out rather than built
-    /// from the constant it asserts about: this is one of the two statements
+    /// from the constant it asserts about: this is one of the three statements
     /// `bdi` writes, and a change to it should have to be made twice.
     const PROBE_CALL: &str =
         "sql --json SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
@@ -2463,6 +2526,117 @@ mod tests {
     #[test]
     fn a_tracker_opened_without_its_journal_asks_bd_nothing_of_it() {
         assert_eq!(opened(&FakeRunner::default()).events(0), None);
+        assert_eq!(opened(&FakeRunner::default()).events_head(), None);
+    }
+
+    /// The whole invocation the head read makes, spelled out for the reason
+    /// `PROBE_CALL` gives.
+    const HEAD_CALL: &str = "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
+
+    fn journalling(runner: &FakeRunner) -> Reader<'_> {
+        Reader {
+            journal: true,
+            ..opened(runner)
+        }
+    }
+
+    #[test]
+    fn a_journals_head_is_the_seq_bds_counter_last_handed_out() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n9120\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(9120)));
+    }
+
+    /// bd writes the counter's row with the first record it journals, and
+    /// reads a missing row as a head of 0 itself.
+    #[test]
+    fn a_journal_bd_has_written_nothing_to_ends_at_0() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(0)));
+    }
+
+    /// A bd that keeps no counter has changed what a journal is, so the
+    /// failure is passed on. The fake runner panics on any call nobody
+    /// staged, so the journal is not read in full instead.
+    #[test]
+    fn a_tracker_without_bds_counter_cannot_say_where_its_journal_ends() {
+        let missing = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error: query error: Error 1146 (HY000): table not found: bd_events_seq",
+        );
+        let runner = FakeRunner::default().failing(&spelled(HEAD_CALL), missing.clone());
+
+        let failure = journalling(&runner)
+            .events_head()
+            .expect("the journal is read")
+            .expect_err("bd refused");
+
+        assert_eq!(failure, missing.reading("sql"));
+    }
+
+    /// bd's embedded Dolt refuses `bd sql`, so the journal's end is what its
+    /// whole journal ends with, and the refusal is not paid for again.
+    #[test]
+    fn a_store_that_cannot_run_sql_has_its_journals_end_read_from_the_journal() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), JOURNAL);
+        let reader = journalling(&runner);
+
+        let head = reader.events_head();
+        let again = reader.events_head();
+
+        assert_eq!(head, Some(Ok(6)));
+        assert_eq!(again, Some(Ok(6)));
+        runner.call(&spelled(HEAD_CALL));
+    }
+
+    /// bd refuses a read from the start of a journal it has pruned, and its
+    /// refusal names the journal's head.
+    #[test]
+    fn a_pruned_journal_on_a_store_that_cannot_run_sql_ends_where_bds_refusal_says() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .failing(
+                &spelled("events tail --since 0"),
+                RunFailure::pruned(Retained { floor: 5, head: 6 }),
+            );
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(6)));
+    }
+
+    /// A tracker that refused the probe refuses every statement, so the
+    /// journal's end is not asked of `bd sql` at all.
+    #[test]
+    fn a_tracker_that_refused_the_probe_is_not_asked_its_journals_end_by_sql() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(PROBE_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), "");
+        let reader = journalling(&runner);
+
+        assert_eq!(reader.fingerprint(), None);
+        assert_eq!(reader.events_head(), Some(Ok(0)));
+    }
+
+    #[test]
+    fn a_head_bdi_cannot_read_is_a_journal_bdi_cannot_read() {
+        for answer in ["", "seq\n4\n", "head\nfour\n", "head\n4\n5\n"] {
+            let runner = FakeRunner::default().with(&spelled(HEAD_CALL), answer);
+
+            let failure = journalling(&runner)
+                .events_head()
+                .expect("the journal is read")
+                .expect_err("an answer that names no one head");
+
+            assert_eq!(failure.kind, FailureKind::Parse, "{answer:?}");
+            assert_eq!(
+                failure.unreadable.expect("a parse failure").read,
+                "sql",
+                "{answer:?}"
+            );
+        }
     }
 
     #[test]
