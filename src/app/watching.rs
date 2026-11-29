@@ -180,6 +180,7 @@ impl Interest {
 
     /// Whether a named bead is still waiting on a read that began after it
     /// was named.
+    #[cfg(test)]
     pub fn awaits_a_read(&self) -> bool {
         !self.undecided.is_empty()
     }
