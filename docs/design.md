@@ -2836,8 +2836,10 @@ closes one, and closes the gate only where bd still lists it open and waiting
 on what settled it. A bead the watcher holds closed is read from bd before
 a gate awaiting it closes, since it may have reopened. The gates a pull
 request settles are listed from bd before GitHub's answer is weighed, so a
-gate moved to another pull request is not settled on the old one. Gates close
-rarely, so these reads are rare too.
+gate moved to another pull request is not settled on the old one. Where bd
+holds a gate otherwise than it was read, the project is read from bd at
+once, so a timer since extended runs to its new deadline. Gates close rarely,
+so these reads are rare too.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
@@ -2851,14 +2853,18 @@ about only as a new gate is, so a gate reopened later is closed again.
 Nothing orders the watcher's answers around a write, because bd is the
 record each close is checked against.
 
-**A poll reads bd.** A project that polls has its gates listed from bd
-whatever the watcher holds, at every read, including a read the watcher's
-answer prompts. Each look reads the beads its bead gates await from bd too,
-in whichever tracker holds them. A look reading a project whose last read
-failed reads it from bd as well. A poll is what `poll` or `--poll` asked for,
-and the watcher may not poll the project itself. A change a producer reports on `bdi gates`' own socket has
-its project's gates and the beads they await read from bd for the same
-reason, since the watcher may not have heard it.
+**Each pass reads a project from one source.** Every look, and every read
+a change, a deadline or a delivery prompts, chooses at its start whether to
+read each project from the watcher or from bd. It then takes the project's
+gates, the beads its bead gates await and any read again in that pass from
+that one source. Mixing the two let an older answer from one side undo a
+newer read from the other. A project is read from bd when it polls, when its
+last read failed, when a producer told `bdi gates` itself of a change, and
+when a gate was found moved. A poll is what `poll` or `--poll` asked for, and
+the watcher may not poll the project itself, or may not have heard the
+change. A bead is read from bd when either the gate's project or the bead's
+is, since the side reading bd is the one to trust. The checks with bd before
+a close are the one exception.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date. The watcher's answer that

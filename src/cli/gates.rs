@@ -179,12 +179,14 @@ pub(super) fn settle(
             settling
         } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
             kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
-        } else if change_waiting.taken() {
-            hear(&mut kept, &heard, Instant::now());
-            kept.changed(&trackers, &cfg.gates)
         } else {
             let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
-            match woken.recv_timeout(wake - now) {
+            let waiting = if change_waiting.waiting() {
+                Duration::ZERO
+            } else {
+                wake - now
+            };
+            match woken.recv_timeout(waiting) {
                 Ok(Woken::Changed) => continue,
                 Ok(Woken::Delivered(Delivery { named, .. }))
                     if Instant::now() < rate_limited_until =>
@@ -220,10 +222,21 @@ pub(super) fn settle(
                         ),
                     }
                 }
+                Err(_) if change_waiting.taken() => {
+                    hear(&mut kept, &heard, Instant::now());
+                    kept.changed(&trackers, &cfg.gates)
+                }
                 Err(_) => continue,
             }
         };
         kept.settled(&settling);
+        if settling
+            .found
+            .iter()
+            .any(|found| matches!(found, Found::Moved { .. }))
+        {
+            change_waiting.raise();
+        }
         match settling.github {
             Read::Answered => reading_github.store(true, Ordering::SeqCst),
             Read::Refused => reading_github.store(false, Ordering::SeqCst),
@@ -315,6 +328,17 @@ impl changes::Report for Passing {
 struct ChangeWaiting(Arc<AtomicBool>);
 
 impl ChangeWaiting {
+    /// Whether a change is waiting, left for the loop to take once nothing
+    /// else queued for it is.
+    fn waiting(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Have the loop read again what settling found bd holds otherwise.
+    fn raise(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
     /// Whether a change was waiting, which the loop now takes.
     fn taken(&self) -> bool {
         self.0.swap(false, Ordering::SeqCst)
@@ -576,6 +600,7 @@ fn reported(found: &Found) -> Option<String> {
             silent_for.as_secs()
         ),
         Found::Vouched { project } => format!("{project}: a producer is covering it again"),
+        Found::Moved { .. } => return None,
         Found::Settling {
             pull_request,
             happening,

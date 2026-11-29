@@ -21,11 +21,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use beady_eye::collect::changes::testing::socket_temp_dir;
 use beady_eye::collect::pr_events::{self, EVENTS};
-use chrono::{TimeDelta, Timelike, Utc};
+use chrono::{DateTime, TimeDelta, Timelike, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use terminal::die_with;
@@ -902,6 +904,37 @@ fn a_bead_a_producer_tells_bdi_gates_itself_closed_is_read_from_bd() {
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 }
 
+/// The watcher holds dun-ski open and hears nothing of its close. A producer
+/// tells `bdi gates` itself that arkham changed, so it reads arkham's gates
+/// and the bead its bead gate awaits in dunwich from bd, which holds it
+/// closed.
+#[test]
+fn a_bead_gate_a_producer_tells_bdi_gates_itself_of_has_its_bead_read_from_bd() {
+    let home = arkham_and_dunwich_unpolled("told-gate-not-the-watcher");
+    let socket = home.join("changes.sock");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--socket").arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    // The first look waits for the watcher's answers, and nothing
+    // observable says it has had them.
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut producer = Producer::connected(&socket);
+    assert_eq!(producer.says("arkham"), "ok arkham");
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+}
+
 /// arkham polls and dunwich does not. The watcher holds dun-ski open and
 /// hears nothing of its close, and bd holds it closed. arkham's poll reads
 /// the bead its bead gate awaits from bd.
@@ -1011,7 +1044,51 @@ fn a_timer_gate_extended_since_the_watcher_read_it_stays_open_at_its_old_deadlin
         .to_std()
         .unwrap_or_default();
     std::thread::sleep(past);
-    assert_eq!(tracker.calls(), [LISTING_GATES]);
+    assert!(
+        !tracker
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("gate resolve")),
+        "ark-06g closed at the deadline bd no longer holds"
+    );
+}
+
+/// The watcher holds ark-06g running out in moments, and bd holds it
+/// extended by a few seconds since. Nothing has the watcher read arkham
+/// again, and the gate closes at the deadline bd holds.
+#[test]
+fn a_timer_gate_extended_since_the_watcher_read_it_closes_at_its_new_deadline() {
+    let home = arkham_unpolled("watched-timer-moved", 3600);
+    let old = Utc::now()
+        .with_nanosecond(0)
+        .expect("a whole second is a time")
+        + TimeDelta::seconds(3);
+    let new = old + TimeDelta::seconds(3);
+    let made = |deadline: DateTime<Utc>| {
+        TIMER.replace(
+            "2026-10-12T07:32:28Z",
+            &(deadline - TimeDelta::hours(2))
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+        )
+    };
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", &made(old));
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &made(new));
+    let closing = closing_06g(&new.format("%Y-%m-%d %H:%M:%S").to_string());
+    tracker.answers_for("arkham", &closing, "✓ Gate resolved: ark-06g\n");
+    let github = ShimmedGitHub::beside(&home);
+
+    let _settling = Settling::started(&home, &tracker, &github);
+
+    until(|| tracker.calls().contains(&closing), "ark-06g closed");
+    let late = Utc::now() - new;
+    assert!(
+        late < TimeDelta::seconds(3),
+        "closed {late} after its deadline"
+    );
 }
 
 /// A home where arkham does not poll, looked at every `seconds`.
@@ -1398,6 +1475,53 @@ fn a_signed_delivery_settles_the_pull_request_it_names_between_looks() {
     );
     settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
     assert_eq!(github.calls(), [queried(), viewed(42)]);
+}
+
+/// A producer reports a change to arkham over and over, faster than
+/// `bdi gates` reads it, and a delivery still gets its turn.
+#[test]
+fn a_delivery_is_settled_while_a_producer_reports_changes_without_pause() {
+    let home = a_home_looking_every("delivered-amid-changes", &["arkham"], 3600);
+    let socket = home.join("changes.sock");
+    let tracker = ShimmedTracker::beside(&home);
+    holds_the_captured_gates(&tracker, "arkham");
+    tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.refuses_with(&queried(), "HTTP 502\n");
+    github.answers_with(&viewed(42), &answer(42, MERGED));
+    let mut command = gates(&home, &tracker, &github);
+    command
+        .args(["--listen", "127.0.0.1:0"])
+        .env("BDI_GATES_WEBHOOK_SECRET", SECRET)
+        .arg("--socket")
+        .arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    let address = settling.address();
+    until(|| !tracker.calls().is_empty(), "the first look");
+    let reporting = Arc::new(AtomicBool::new(true));
+    let reporter = {
+        let reporting = Arc::clone(&reporting);
+        let mut producer = Producer::connected(&socket);
+        std::thread::spawn(move || {
+            while reporting.load(Ordering::SeqCst) {
+                assert_eq!(producer.says("arkham"), "ok arkham");
+            }
+        })
+    };
+
+    assert_eq!(
+        delivered(
+            address,
+            "pull_request",
+            Some(&signed(SECRET, DELIVERED_42)),
+            DELIVERED_42
+        ),
+        202
+    );
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
+    reporting.store(false, Ordering::SeqCst);
+    reporter.join().expect("the producer reported");
 }
 
 /// The producer's report reaches `bdi gates` while it waits for a delivery,
