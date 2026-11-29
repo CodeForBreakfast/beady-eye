@@ -160,7 +160,12 @@ fi
 # compare the next read against and reads in full each time, which is the
 # degradation it was built to take. An answer that moved with the files above
 # would be safe; a constant is not.
+#
+# The one statement answered from a file like any other call is where the
+# events journal ends (src/collect/bd.rs), which decides only where the next
+# read of the journal starts and never whether the beads are read.
 case $asked in
+  "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0") ;;
   sql\ *)
     printf 'bd: the shim refuses "%s" rather than answer it or hand it on. The probe is the one answer that would stop bdi reading in full; the comment above this case says why.\n' "$*" >&2
     exit 127
