@@ -658,7 +658,7 @@ export const makeWatches: Effect.Effect<
         }).pipe(Effect.andThen(tellWhatWasHeld)),
         unsent: Effect.sync(() => {
           for (const { known } of downs) known.connection = lost(known.connection)
-        }).pipe(Effect.andThen(tellWhatWasHeld)),
+        }).pipe(Effect.andThen(releaseHeld(downs)), Effect.andThen(tellWhatWasHeld)),
       })
     })
 
@@ -669,26 +669,51 @@ export const makeWatches: Effect.Effect<
     Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
+  /** What changed in `bead` since the session was last told of it. */
+  const changedSince = (bead: Bead, { told, standing }: Known) => {
+    const heard = heardOf(standing)
+    return told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, [])
+  }
+
+  /** Tell the session what each of `downs` heard while the message saying it
+   * was down held its news back, where that message was lost and no message
+   * saying the watcher is back is owed to carry it. */
+  const releaseHeld = (
+    downs: readonly { readonly bead: Bead; readonly known: Known }[],
+  ): Effect.Effect<void> =>
+    Effect.forEach(
+      downs,
+      ({ bead, known }) =>
+        Effect.suspend(() => {
+          if (known.connection.is !== 'answering' || owesBack(known.connection)) return Effect.void
+          const said = changedSince(bead, known)
+          const telling =
+            said === undefined
+              ? Effect.void
+              : Queue.offer(news, { ...said, told: keepTold(known, heardOf(known.standing)) })
+          return telling.pipe(Effect.andThen(letGoOnceSettled(bead, known)))
+        }),
+      { discard: true },
+    )
+
   /** Once every bead the session was told is down is back, tell the session
-   * so in one message, with what changed in each since it was last told. */
-  const tellBackOnceAllAre = Effect.suspend(() => {
+   * so in one message, with what changed in each since it was last told, and
+   * let go of each it is done with. */
+  const tellBackOnceAllAre: Effect.Effect<void> = Effect.suspend(() => {
     const back = backNow(
       new Map([...watches.values()].map((watch) => [watch, watch.known.connection])),
     )
     if (back.length === 0) return Effect.void
     const changed = back.flatMap(({ bead, known }) => {
       known.connection = toldBack(known.connection)
-      const { told } = known
-      const heard = heardOf(known.standing)
-      const said =
-        told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, [])
+      const said = changedSince(bead, known)
       return said === undefined ? [] : [said]
     })
     const heard = back.map(({ known }) => [known, heardOf(known.standing)] as const)
     return Queue.offer(news, {
       ...watcherBack(changed),
       told: Effect.forEach(heard, ([known, now]) => keepTold(known, now), { discard: true }),
-    })
+    }).pipe(Effect.andThen(Effect.suspend(() => letGo(back.filter(doneWith)))))
   })
 
   /** Each project whose tracker the watcher cannot reach, why, whether it
@@ -929,10 +954,12 @@ export const makeWatches: Effect.Effect<
    * it holds no longer asks for the bead, and either the bead's connection
    * has heard it close or go, or the watch on every project has heard it
    * open and the bead's connection has heard the status that watch heard.
-   * The bead is let go only once its own connection has said so, so the
-   * session is told of the change of status that came with letting it go. */
-  const doneWith = ({ bead, asked, known: { standing } }: Watch) => {
-    if (asked || wanted.has(keyOf(bead))) return false
+   * The bead is let go only once its own connection has said so, and the
+   * session has been told the watcher is back where it was told it is down,
+   * so the session is told of the change of status that came with letting it
+   * go. */
+  const doneWith = ({ bead, asked, known: { standing, connection } }: Watch) => {
+    if (asked || wanted.has(keyOf(bead)) || owesBack(connection)) return false
     if (standing.is === 'gone' || (standing.is === 'bead' && standing.status === 'closed')) {
       return true
     }

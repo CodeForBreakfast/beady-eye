@@ -1521,10 +1521,11 @@ const answeringAgain = {
   meta: { watcher: 'answering' },
 }
 
-/** Answer each bead `twoWatchedBeads` watches on the next live connection
- * that asks for it, and keep each answered connection alive. Each connection
- * that arrives before `told` settles is hung up on. Answers with each
- * project's connection. */
+/** Answer each bead `twoWatchedBeads` watches on every connection that asks
+ * for it once `told` settles, and keep each answered connection alive. Each
+ * connection that arrives before then is hung up on. Settles once both
+ * projects are answered, with each project's latest open connection, since
+ * one taken from before the session was told may be about to close. */
 const answerOnceTold = async (
   watcher: Awaited<ReturnType<typeof aWatcherAt>>,
   told: Promise<unknown> = Promise.resolve(),
@@ -1534,18 +1535,27 @@ const answerOnceTold = async (
     isTold = true
   })
   const answered = new Map<string, Connection['connection']>()
-  while (answered.size < 2) {
-    const { connection, asked } = await watcher.next()
-    if (!isTold || connection.destroyed) {
-      connection.end()
-      continue
+  const { promise: bothAnswered, resolve } = Promise.withResolvers<void>()
+  const answerEach = async () => {
+    for (;;) {
+      const { connection, asked } = await watcher.next()
+      if (!isTold || connection.destroyed) {
+        connection.end()
+        continue
+      }
+      const line = asked.includes('harbour') ? inHarbour : theBead()
+      const alive = setInterval(() => connection.write(said({ line: 'alive' })), 25)
+      connection.on('close', () => {
+        clearInterval(alive)
+        if (answered.get(line.project) === connection) answered.delete(line.project)
+      })
+      connection.write(said(line, freshness(line.project)))
+      answered.set(line.project, connection)
+      if (answered.size === 2) resolve()
     }
-    const line = asked.includes('harbour') ? inHarbour : theBead()
-    const alive = setInterval(() => connection.write(said({ line: 'alive' })), 25)
-    connection.on('close', () => clearInterval(alive))
-    connection.write(said(line, freshness(line.project)))
-    answered.set(line.project, connection)
   }
+  void answerEach()
+  await bothAnswered
   return answered
 }
 
@@ -1633,7 +1643,7 @@ test("a running watcher whose socket's name goes for a minute wakes the session,
 test('a running watcher that takes connections and never answers them wakes the session, and again once it answers', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
-  const wedgesSoon = { ...timing, wedgedAfter: Duration.millis(100) }
+  const wedgesSoon = { ...timing, wedgedAfter: Duration.millis(500) }
   const use = await aServer(place, ['summit-works', 'harbour'], wedgesSoon)
   const alive: ReturnType<typeof setInterval>[] = []
   for (const line of [theBead(), inHarbour]) {
@@ -2479,14 +2489,14 @@ test('an outage none of whose reasons the session could be sent is not told as o
 })
 
 /** A session told the watcher is down by a message still on its way when the
- * watcher answers again, with the connection it answers on and the session's
- * next message. */
-const backWhileDownIsOnItsWay = async () => {
+ * watcher answers again with `row`, with the connection it answers on and the
+ * session's next message. */
+const backWhileDownIsOnItsWay = async (row: object = theBead()) => {
   const { place, watches, watcher } = await aSessionWatchingBead()
   watcher.stop()
   const refused = await nextNews(watches)
   const { connection } = await (await aWatcherAt(place.at as string)).next()
-  connection.write(said(theBead(), freshness('summit-works')))
+  connection.write(said(row, freshness('summit-works')))
   const next = nextNews(watches)
   const early = await Promise.race([
     next,
@@ -2511,6 +2521,64 @@ test('the watcher answering again while the only message saying it is down is on
   connection.write(said(startedLine, freshness('summit-works')))
 
   expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a bead that changes while the only message saying the watcher is down is on its way is told of once that message is lost', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  await run(refused?.unsent)
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+/** A session holding a bead that closes and stops naming it while a message
+ * saying the watcher is down is on its way, with that message, the session's
+ * next message and the bead's connection hanging up. */
+const heldBeadClosesWhileDownIsOnItsWay = async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  const held = said(aRow('smt-4kd3p.20', holding), freshness('summit-works'))
+  ;(await watcher.nextEveryProject()).connection.write(held)
+  ;(await watcher.next()).connection.write(held)
+  await until(async () => (await Effect.runPromise(watches.watching)).text.includes('in_progress'))
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  const closedRow = said(
+    aRow('smt-4kd3p.20', { ...letGo, status: 'closed' }),
+    freshness('summit-works'),
+  )
+  ;(await back.nextEveryProject()).connection.write(closedRow)
+  const { connection } = await back.next()
+  const hungUp = closes(connection)
+  connection.write(closedRow)
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  return { refused, next, hungUp }
+}
+
+test('a bead the session holds that closes while a message saying the watcher is down is on its way is told of as the watcher answers again, then let go', async () => {
+  const { refused, next, hungUp } = await heldBeadClosesWhileDownIsOnItsWay()
+
+  await run(refused?.told)
+  const told = await next
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+  expect(told?.content).toContain('Its status went from in_progress to closed.')
+  await hungUp
+})
+
+test('a bead the session holds that closes while the only message saying the watcher is down is on its way is told of once that message is lost, then let go', async () => {
+  const { refused, next, hungUp } = await heldBeadClosesWhileDownIsOnItsWay()
+
+  await run(refused?.unsent)
+  const told = await next
+
+  expect(told?.block).toMatchObject({ is: 'bead', status: 'closed' })
+  await hungUp
 })
 
 test('a reason that holds a minute while a message is on its way is told once that message reaches the session', async () => {
