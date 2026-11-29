@@ -816,6 +816,30 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
     assert_eq!(tracker.calls(), [closing]);
 }
 
+/// `bdi gates` is told to poll, and the watcher still holds dun-ski open
+/// when bd already holds it closed. The poll reads the bead from bd too.
+#[test]
+fn a_bead_gate_a_poll_reads_closes_on_its_bead_as_bd_holds_it() {
+    let home = arkham_and_dunwich_unpolled("watched-poll-bead");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, BEAD_GATE);
+    tracker.answers_for("dunwich", LISTING_GATES, NO_GATES);
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    let closing = "gate resolve ark-689 --reason Bead dun-ski in dunwich closed.";
+    tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-689\n");
+    let github = ShimmedGitHub::beside(&home);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--poll");
+
+    let settling = Settling::spawned(&home, command);
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-689");
+}
+
 /// A home where arkham does not poll, looked at every `seconds`.
 fn arkham_unpolled(named: &str, seconds: u64) -> PathBuf {
     let home = a_home_looking_every(named, &["arkham"], seconds);

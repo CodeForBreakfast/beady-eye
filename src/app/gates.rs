@@ -427,6 +427,7 @@ impl Kept {
     /// those that appeared since their tracker was last read and of those
     /// whose bead's tracker `read_again` says was just read, one listing per
     /// tracker. A tracker that does not answer is read again on the next look.
+    /// A tracker on the clock is read with bd, as its gates are.
     fn close_awaited_closed(&mut self, cli: &Cli, read_again: &[bool]) -> Vec<Found> {
         let mut asking: BTreeMap<usize, Vec<(usize, String, String)>> = BTreeMap::new();
         for at in 0..self.kept.len() {
@@ -455,7 +456,13 @@ impl Kept {
                 }
             }
             let holder_name = self.projects[holder].name.clone();
-            let listed = match cli.awaited(&self.projects[holder], &beads) {
+            let holding = &self.projects[holder];
+            let listed = if self.kept[holder].on_the_clock() {
+                cli.awaited_listed(holding, &beads)
+            } else {
+                cli.awaited(holding, &beads)
+            };
+            let listed = match listed {
                 Ok(listed) => listed,
                 Err(failure) => {
                     self.kept[holder].stale = true;

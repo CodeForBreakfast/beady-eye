@@ -661,7 +661,7 @@ impl Cli<'_> {
     /// only the rest from bd.
     pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
         let Some(held) = self.held_by_the_watcher(project) else {
-            return self.listed_by_id(project, ids);
+            return self.awaited_listed(project, ids);
         };
         let mut found: Vec<Bead> = held
             .iter()
@@ -674,7 +674,7 @@ impl Cli<'_> {
             .cloned()
             .collect();
         if !unheld.is_empty() {
-            found.extend(self.listed_by_id(project, &unheld)?);
+            found.extend(self.awaited_listed(project, &unheld)?);
         }
         Ok(found)
     }
@@ -685,13 +685,17 @@ impl Cli<'_> {
         self.watcher?.holds(project, self.patience.deadline)?.ok()
     }
 
-    /// Each of `ids` that `project`'s tracker holds, from one listing, of any
-    /// status and any kind bd hides from a listing by default.
+    /// As [`Self::awaited`], from one listing by bd whatever the watcher
+    /// holds, as a poll wants.
     ///
     /// `--include-infra` is what reads the wisps' table: on a throwaway bd
     /// 1.3.0 tracker, `bd list --id` with these flags answered a closed wisp,
     /// and answered `[]` for it without `--include-infra`.
-    fn listed_by_id(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+    pub fn awaited_listed(
+        &self,
+        project: &Project,
+        ids: &[String],
+    ) -> Result<Vec<Bead>, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.asked(&[
             "list",
