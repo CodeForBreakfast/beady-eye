@@ -194,7 +194,7 @@ impl KeptGates {
     }
 
     fn read(&mut self, cli: &Cli, project: &Project, settles: &Gates) {
-        if self.told_here {
+        if self.told_here || self.on_the_clock() {
             return self.read_from_bd(cli, project, settles);
         }
         self.read = cli.gates(project, |repo| settles.settles(repo.and_then(gate::owner)));
@@ -455,7 +455,8 @@ impl Kept {
     /// whose bead's tracker `read_again` says was just read, one listing per
     /// tracker. A tracker that does not answer is read again on the next look.
     /// A tracker on the clock, or whose gates were last read with bd, is
-    /// read with bd. A gate whose
+    /// read with bd, and so is the bead a gate on the clock awaits, at each
+    /// look. A gate whose
     /// bead has closed is asked about again at the next look that still
     /// holds it open, since what the watcher holds can be older than the
     /// close, and bd says whether it is.
@@ -468,7 +469,10 @@ impl Kept {
                     continue;
                 };
                 let awaiting = (gate.id.clone(), bead.to_string());
-                if read_again[holder] || !self.kept[at].asked.contains(&awaiting) {
+                if read_again[holder]
+                    || self.kept[at].on_the_clock()
+                    || !self.kept[at].asked.contains(&awaiting)
+                {
                     asking
                         .entry(holder)
                         .or_default()
@@ -488,7 +492,12 @@ impl Kept {
             }
             let holder_name = self.projects[holder].name.clone();
             let holding = &self.projects[holder];
-            let listed = if self.kept[holder].on_the_clock() || self.kept[holder].listed_by_bd {
+            let from_bd = self.kept[holder].on_the_clock()
+                || self.kept[holder].listed_by_bd
+                || waiting
+                    .iter()
+                    .any(|(at, _, _)| self.kept[*at].on_the_clock());
+            let listed = if from_bd {
                 cli.awaited_listed(holding, &beads)
             } else {
                 cli.awaited(holding, &beads)

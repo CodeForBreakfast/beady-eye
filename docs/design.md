@@ -2851,11 +2851,12 @@ about only as a new gate is, so a gate reopened later is closed again.
 Nothing orders the watcher's answers around a write, because bd is the
 record each close is checked against.
 
-**A poll reads bd.** A look that reads a project because the project polls,
-or because its last read failed, lists its gates from bd whatever the
-watcher holds, and reads the beads its bead gates await from bd too. A poll
-is what `poll` or `--poll` asked for, and the watcher may not poll the
-project itself. A change a producer reports on `bdi gates`' own socket has
+**A poll reads bd.** A project that polls has its gates listed from bd
+whatever the watcher holds, at every read, including a read the watcher's
+answer prompts. Each look reads the beads its bead gates await from bd too,
+in whichever tracker holds them. A look reading a project whose last read
+failed reads it from bd as well. A poll is what `poll` or `--poll` asked for,
+and the watcher may not poll the project itself. A change a producer reports on `bdi gates`' own socket has
 its project's gates and the beads they await read from bd for the same
 reason, since the watcher may not have heard it.
 

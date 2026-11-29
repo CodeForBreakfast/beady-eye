@@ -902,6 +902,84 @@ fn a_bead_a_producer_tells_bdi_gates_itself_closed_is_read_from_bd() {
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 }
 
+/// arkham polls and dunwich does not. The watcher holds dun-ski open and
+/// hears nothing of its close, and bd holds it closed. arkham's poll reads
+/// the bead its bead gate awaits from bd.
+#[test]
+fn a_poll_reads_from_bd_the_bead_its_bead_gate_awaits_in_a_tracker_that_does_not_poll() {
+    let home = a_home_looking_every("polled-gate-unpolled-bead", &["arkham", "dunwich"], 1);
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[gates]\npoll_seconds = 1\n\n\
+             [[projects]]\nname = \"arkham\"\npath = \"{}\"\npoll = true\n\n\
+             [[projects]]\nname = \"dunwich\"\npath = \"{}\"\npoll = false\nprefix = \"dun\"\n",
+            home.join("arkham").display(),
+            home.join("dunwich").display()
+        ),
+    )
+    .expect("the config is ours to write");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+}
+
+/// `bdi gates` is told to poll, and bd holds ark-06g running out in moments
+/// where the watcher holds no open gate. The watcher's answer after a change
+/// in arkham leaves the poll's read standing, so the gate closes on time.
+#[test]
+fn a_polled_timer_gate_the_watcher_does_not_hold_closes_at_its_deadline() {
+    let home = arkham_unpolled("polled-timer-watched", 3600);
+    let deadline = Utc::now()
+        .with_nanosecond(0)
+        .expect("a whole second is a time")
+        + TimeDelta::seconds(6);
+    let made = (deadline - TimeDelta::hours(2)).format("%Y-%m-%dT%H:%M:%SZ");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", &the_gate_on_dun_ski("closed", "open"));
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for(
+        "arkham",
+        LISTING_GATES,
+        &TIMER.replace("2026-10-12T07:32:28Z", &made.to_string()),
+    );
+    let closing = closing_06g(&deadline.format("%Y-%m-%d %H:%M:%S").to_string());
+    tracker.answers_for("arkham", &closing, "✓ Gate resolved: ark-06g\n");
+    let github = ShimmedGitHub::beside(&home);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--poll");
+    let _settling = Settling::spawned(&home, command);
+    until(
+        || tracker.calls().iter().any(|call| call == LISTING_GATES),
+        "the first look's read of arkham",
+    );
+
+    let listings = || watchers_bd.calls_for("arkham").len();
+    let before = listings();
+    watchers_bd.holds_for("arkham", &the_gate_on_dun_ski("closed", "in_progress"));
+    let mut producer = Producer::connected(&Watching::socket(&home));
+    assert_eq!(producer.says("arkham"), "ok arkham");
+    until(|| listings() > before, "the watcher reading arkham again");
+
+    until(|| tracker.calls().contains(&closing), "ark-06g closed");
+    let late = Utc::now() - deadline;
+    assert!(
+        late < TimeDelta::seconds(3),
+        "closed {late} after its deadline"
+    );
+}
+
 /// The watcher holds ark-06g running out in moments, and bd holds it
 /// extended by two hours since, as a watcher yet to read arkham again would.
 #[test]
