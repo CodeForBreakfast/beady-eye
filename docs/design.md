@@ -2334,6 +2334,7 @@ and each change after that.
 |---|---|---|---|
 | a view | each project it draws, closed beads included | every bead with its parent and dependencies, readiness, and each project's freshness | seconds, and one poll is tolerable |
 | `bdi --json` and `--beads` | the same, read once | the same | no bound, since the answer says how old it is |
+| `bdi gates` | every project it settles | which projects changed, and that the others have not | seconds, and one poll is tolerable |
 | a script mirroring beads into another system | its own project, and single beads in other projects | `status` and `ready`, and only while the tracker is answering | minutes |
 | a bar widget counting beads | one project, or all of them | the beads carrying a label or a status, counted | one poll |
 | a list of beads waiting on a person | every project | the beads carrying a label, and their text | one poll |
@@ -2761,6 +2762,31 @@ read itself.
 the watcher answered, that read is the freshness line's `as_of`. So
 `generated_at` says how old the answer is, which is the only bound a one-shot
 consumer has.
+
+### `bdi gates` hears the watcher as a producer
+
+**Where a watcher is running, `bdi gates` needs no other follower of the
+trackers' events.** The point is to keep connections to a tracker server
+down, with one process per machine feeding every interested client.
+`bdi gates` still reads its gates from bd itself. What it takes from the watcher is when to read them.
+
+**It watches every project it settles, and takes each answer as a producer's
+line.** An answer that brings bead or gone lines says the project changed, so
+`bdi gates` reads it on the spot. An answer of a freshness line alone is the
+watcher vouching that nothing moved. It counts as `covered <project>`, which
+stands an until-covered poll down and keeps the project from lapsing. Telling
+a change for a vouch would read bd on every vouch and never stand a poll
+down, which is the load this exists to remove.
+
+**An answer that vouches for nothing `bdi gates` reads says nothing.** These
+are an unreachable tracker, a project the watcher holds as lapsed, a `reach`
+other than the run's own config gives, and a watching line. Silence is what
+lapses the project, as it lapses one whose producer has gone quiet.
+
+**A watcher that goes says nothing either.** A view reads every project
+again at once, because it was drawing the watcher's answers. `bdi gates` read
+its gates for itself all along, so nothing it holds went stale. It looks for
+a watcher again every `poll_seconds`.
 
 ## Waking a Claude Code session when a bead changes
 
