@@ -11,7 +11,7 @@ use std::io::{self, BufWriter, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -193,7 +193,7 @@ pub struct Hold {
 struct Consumer {
     /// Where its lines go, a batch at a time, to be written by the
     /// connection's own thread.
-    telling: SyncSender<Vec<String>>,
+    telling: Telling,
     /// The connection, to hang up on where it falls behind.
     connection: Arc<UnixStream>,
     interests: BTreeMap<String, Interest>,
@@ -206,11 +206,98 @@ impl Consumer {
     /// Send `lines`, or hang up where the connection is too far behind to
     /// take them. False where it is gone.
     fn tells(&self, lines: Vec<String>) -> bool {
-        let sent = self.telling.try_send(lines).is_ok();
+        let sent = self.telling.try_tell(lines);
         if !sent {
             let _ = self.connection.shutdown(Shutdown::Both);
         }
         sent
+    }
+}
+
+/// Where a connection's batches go to be written by its own thread, and how
+/// many of them wait there.
+#[derive(Debug, Clone)]
+pub struct Telling {
+    sender: SyncSender<Vec<String>>,
+    backlog: Arc<Backlog>,
+}
+
+impl Telling {
+    /// Somewhere to send batches with room for `room` of them waiting, and
+    /// where they are taken from.
+    fn with_room_for(room: usize) -> (Self, Receiver<Vec<String>>) {
+        let (sender, told) = mpsc::sync_channel(room);
+        let telling = Self {
+            sender,
+            backlog: Arc::default(),
+        };
+        (telling, told)
+    }
+
+    /// Send `lines` where there is room. False where there is none, or the
+    /// connection is gone.
+    fn try_tell(&self, lines: Vec<String>) -> bool {
+        self.backlog.adds();
+        let sent = self.sender.try_send(lines).is_ok();
+        if !sent {
+            self.backlog.takes();
+        }
+        sent
+    }
+
+    /// Send `lines`, waiting for room. False where the connection is gone.
+    fn tell(&self, lines: Vec<String>) -> bool {
+        self.backlog.adds();
+        let sent = self.sender.send(lines).is_ok();
+        if !sent {
+            self.backlog.takes();
+        }
+        sent
+    }
+}
+
+/// How many batches wait to be written to one connection, so that the
+/// connection's own lines can wait for room rather than overrun it.
+#[derive(Debug, Default)]
+struct Backlog {
+    waiting: Mutex<Waiting>,
+    taken: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Waiting {
+    batches: usize,
+    gone: bool,
+}
+
+impl Backlog {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn adds(&self) {
+        self.waiting().batches += 1;
+    }
+
+    fn takes(&self) {
+        self.waiting().batches -= 1;
+        self.taken.notify_all();
+    }
+
+    /// The connection is gone, so nothing waits for it to take a batch.
+    fn goes(&self) {
+        self.waiting().gone = true;
+        self.taken.notify_all();
+    }
+
+    /// Wait until fewer than `room` batches wait, or the connection is gone.
+    fn waits_below(&self, room: usize) {
+        let waiting = self.waiting();
+        drop(
+            self.taken
+                .wait_while(waiting, |waiting| !waiting.gone && waiting.batches >= room)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
 }
 
@@ -329,11 +416,7 @@ impl Hold {
     }
 
     /// A connection that will watch beads, sent its lines on `telling`.
-    pub fn connect(
-        &mut self,
-        telling: SyncSender<Vec<String>>,
-        connection: Arc<UnixStream>,
-    ) -> u64 {
+    pub fn connect(&mut self, telling: Telling, connection: Arc<UnixStream>) -> u64 {
         let id = self.next_consumer;
         self.next_consumer += 1;
         let consumer = Consumer {
@@ -649,6 +732,13 @@ fn highest_soft_limit(hard: libc::rlim_t) -> libc::rlim_t {
 /// the watcher memory for as long as it does not read.
 const FALLING_BEHIND: usize = 64;
 
+/// How many batches may wait for a connection before the watcher reads its
+/// next line. A consumer reconnecting sends every watch it carries at once,
+/// and each is answered, so the watcher stops reading until it has room
+/// rather than fall behind on the answers. It is less than `FALLING_BEHIND`
+/// to leave room for the changes sent meanwhile.
+const ANSWERING_AHEAD: usize = FALLING_BEHIND / 2;
+
 /// How often every connection is told the watcher is alive, whatever else
 /// it has been sent.
 pub const ALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -665,12 +755,14 @@ pub fn serve(
     changed: &Sender<Heard>,
 ) {
     let connection = Arc::new(connection);
-    let (telling, told) = mpsc::sync_channel(FALLING_BEHIND);
+    let (telling, told) = Telling::with_room_for(FALLING_BEHIND);
+    let backlog = Arc::clone(&telling.backlog);
     let writing = Arc::clone(&connection);
-    thread::spawn(move || tell(&writing, &told, ALIVE_EVERY));
+    thread::spawn(move || tell(&writing, &told, &backlog, ALIVE_EVERY));
     let consumer = locked(hold).connect(telling.clone(), Arc::clone(&connection));
 
     changes::each_line(&*connection, |message| {
+        telling.backlog.waits_below(ANSWERING_AHEAD);
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|asked| match asked {
@@ -693,7 +785,7 @@ pub fn serve(
                 Some(answer.to_string())
             }
         };
-        answer.is_none_or(|answer| telling.send(vec![answer]).is_ok())
+        answer.is_none_or(|answer| telling.tell(vec![answer]))
     });
     locked(hold).forget(consumer);
 }
@@ -701,7 +793,17 @@ pub fn serve(
 /// Write each batch of lines `told` hands over to `to`, and an alive line
 /// every `alive_every`, until nothing is left to hand any over or `to` will
 /// not take them.
-fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
+fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, backlog: &Backlog, alive_every: Duration) {
+    write_until_gone(to, told, backlog, alive_every);
+    backlog.goes();
+}
+
+fn write_until_gone(
+    to: &UnixStream,
+    told: &Receiver<Vec<String>>,
+    backlog: &Backlog,
+    alive_every: Duration,
+) {
     let mut to = BufWriter::new(to);
     let mut alive_at = Instant::now() + alive_every;
     loop {
@@ -711,7 +813,10 @@ fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
             vec![ALIVE_LINE.to_string()]
         } else {
             match told.recv_timeout(alive_at - now) {
-                Ok(lines) => lines,
+                Ok(lines) => {
+                    backlog.takes();
+                    lines
+                }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -1044,7 +1149,7 @@ mod tests {
     }
 
     fn connected(hold: &mut Hold, behind: usize) -> Connection {
-        let (telling, told) = mpsc::sync_channel(behind);
+        let (telling, told) = Telling::with_room_for(behind);
         let (ours, theirs) = UnixStream::pair().expect("a connection");
         let ours = Arc::new(ours);
         let reading = Arc::clone(&ours);
@@ -2028,17 +2133,18 @@ mod tests {
     #[test]
     fn every_connection_is_told_the_watcher_is_alive_on_the_interval() {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
-        let (telling, told) = mpsc::sync_channel(4);
-        let writing = thread::spawn(move || tell(&ours, &told, Duration::from_millis(50)));
+        let (telling, told) = Telling::with_room_for(4);
+        let backlog = Arc::clone(&telling.backlog);
+        let writing = thread::spawn(move || {
+            tell(&ours, &told, &backlog, Duration::from_millis(50));
+        });
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");
         let mut hearing = std::io::BufReader::new(theirs);
         let mut lines = Vec::new();
 
-        telling
-            .send(vec!["{}".to_string()])
-            .expect("the writer takes it");
+        assert!(telling.tell(vec!["{}".to_string()]), "the writer takes it");
         for _ in 0..3 {
             let mut line = String::new();
             std::io::BufRead::read_line(&mut hearing, &mut line).expect("a line");
@@ -2070,7 +2176,28 @@ mod tests {
     }
 
     fn served(hold: &Arc<Mutex<Hold>>) -> Served {
+        served_by(hold, UnixStream::pair().expect("a connection"))
+    }
+
+    /// One connection whose watcher's end can take only a little more than
+    /// it has sent before the reader reads, as a slow reader's does.
+    fn served_to_a_slow_reader(hold: &Arc<Mutex<Hold>>) -> Served {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
+        let smallest: libc::c_int = 1;
+        let set = unsafe {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&ours),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                std::ptr::from_ref(&smallest).cast(),
+                std::mem::size_of_val(&smallest) as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "the send buffer is ours to shrink");
+        served_by(hold, (ours, theirs))
+    }
+
+    fn served_by(hold: &Arc<Mutex<Hold>>, (ours, theirs): (UnixStream, UnixStream)) -> Served {
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");
@@ -2217,5 +2344,69 @@ mod tests {
         let kinds: Vec<&serde_json::Value> =
             still_served.iter().map(|line| &line["line"]).collect();
         assert_eq!(kinds, ["bead", "freshness"]);
+    }
+
+    /// Far more watches than a connection may fall behind by, sent at once
+    /// as a consumer reconnecting sends them.
+    fn many_beads() -> Vec<String> {
+        (0..4 * FALLING_BEHIND)
+            .map(|n| format!("dun-{n}"))
+            .collect()
+    }
+
+    /// A consumer sending every watch it carries at once is answered every
+    /// one, however slowly it reads.
+    #[test]
+    fn a_burst_of_watches_to_a_slow_reader_is_answered_in_full() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut session = served_to_a_slow_reader(&hold);
+
+        let burst: String = ids
+            .iter()
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+        session
+            .speaking
+            .write_all(burst.as_bytes())
+            .expect("the burst is ours to send");
+        thread::sleep(Duration::from_millis(200));
+        let answers: Vec<Vec<serde_json::Value>> =
+            ids.iter().map(|_| session.hears_an_answer()).collect();
+
+        let kinds: Vec<Vec<&serde_json::Value>> = answers
+            .iter()
+            .map(|answer| answer.iter().map(|line| &line["line"]).collect())
+            .collect();
+        assert_eq!(kinds, vec![vec!["bead", "freshness"]; ids.len()]);
+    }
+
+    /// A consumer that goes while the watcher waits for it to read is
+    /// forgotten, rather than left holding the thread that serves it.
+    #[test]
+    fn a_slow_reader_that_goes_while_its_answers_wait_is_forgotten() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = served_to_a_slow_reader(&hold);
+        let burst: String = ids
+            .iter()
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+        (&session.speaking)
+            .write_all(burst.as_bytes())
+            .expect("the burst is ours to send");
+        thread::sleep(Duration::from_millis(200));
+
+        let Served {
+            speaking,
+            hearing,
+            serving,
+        } = session;
+        drop((speaking, hearing));
+        let (returned, returns) = mpsc::channel();
+        thread::spawn(move || returned.send(serving.join().is_ok()));
+
+        assert_eq!(returns.recv_timeout(GIVING_UP), Ok(true), "serve returns");
+        assert!(locked(&hold).consumers.is_empty());
     }
 }

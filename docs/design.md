@@ -2435,7 +2435,9 @@ watch-all summit-works                            one project, closed beads incl
 The key is `(project, id)` as everywhere else, so a blocker in another project
 is watched the same way as a bead in the consumer's own. A connection may
 carry as many lines as the consumer likes, and a bead two of them name is sent
-once.
+once. The watcher reads a connection's next line only once the answers waiting
+for it are few, so a consumer that sends every line at once is answered every
+one, however slowly it reads.
 
 **`unwatch summit-works smt-4kd3p.20` takes back the line that named one
 bead,** with every agent session that line named, and the connection carries
