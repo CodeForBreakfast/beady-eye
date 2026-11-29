@@ -95,11 +95,12 @@ impl Refreshing {
     }
 
     /// The read [`Self::due`] last named has come back at `now`, having read
-    /// `projects`.
+    /// `projects`, each dated by `read_at` where it was read before then.
     pub fn came_back(
         &mut self,
         projects: &[String],
         speaks_until: &BTreeMap<String, DateTime<Utc>>,
+        read_at: &BTreeMap<String, DateTime<Utc>>,
         failed: &[FailedProject],
         now: DateTime<Utc>,
     ) {
@@ -107,6 +108,7 @@ impl Refreshing {
             self.outstanding.came_back(),
             projects,
             speaks_until,
+            read_at,
             failed,
             now,
         );
@@ -203,6 +205,7 @@ impl ReadingTrackers {
         self.refresh.came_back(
             &watched.projects,
             &watched.speaks_until,
+            &BTreeMap::new(),
             &watched.failed_projects,
             Utc::now(),
         );
@@ -385,6 +388,7 @@ mod tests {
         let looked = Utc::now() - TimeDelta::minutes(1);
         refreshing.came_back(
             &["ferry".to_string()],
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &[],
             looked - TimeDelta::seconds(29),
