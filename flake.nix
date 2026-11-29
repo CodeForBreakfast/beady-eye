@@ -3974,6 +3974,7 @@ and a second line"
           console.log(version)
           EOF
           echo 'console.log("1.1.0")' > "$tree/plugin/dist/server.js"
+          install -m 644 ${./plugin/bun.lock} "$tree/plugin/bun.lock"
 
           cat > "$tree/README.md" <<'EOF'
           inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v1.1.0";
@@ -4009,6 +4010,18 @@ and a second line"
           printf 'import { missing } from "./nowhere"\nconsole.log(missing)\n' > "$tree/plugin/src/main.ts"
           output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
           [ "$status" = 1 ] || fail "expected exit 1 for a server that does not build, got $status:"
+
+          # The bundle is built with the dependencies this flake's lock
+          # installs, so a tree locking others is refused rather than bundled
+          # with the wrong ones.
+          printf 'import { version } from "../package.json"\nconsole.log(version)\n' > "$tree/plugin/src/main.ts"
+          echo '{}' > "$tree/plugin/bun.lock"
+          output="$( stamp-version plugin 1.2.0-rc.5 "$tree" 2>&1 )" && status=0 || status=$?
+          [ "$status" = 1 ] || fail "expected exit 1 for a tree locking other dependencies, got $status:"
+          case "$output" in
+            *plugin/bun.lock*) ;;
+            *) fail "the refusal did not name plugin/bun.lock:" ;;
+          esac
 
           output="$( stamp-version 2>&1 )" && status=0 || status=$?
           [ "$status" = 2 ] || fail "expected exit 2 with no argument, got $status:"
@@ -4147,6 +4160,10 @@ and a second line"
           set -eu
 
           plugin="$(cd "$1" && pwd)"
+          cmp -s "$plugin/bun.lock" ${./plugin/bun.lock} || {
+            echo "plugin/bun.lock is not the lock this flake installs, so its bundle would carry other dependencies." >&2
+            exit 1
+          }
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
 
