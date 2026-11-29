@@ -1413,8 +1413,8 @@ it would. Three kinds of answer say nothing: one the watcher could not read,
 one it holds since its own producer fell silent, and one from a tracker that
 this config gives another `path`, `environment_command` or `server`. The
 first answer to vouch after one of those says the project changed, since
-beads may have arrived in the answer that said nothing. A watcher that is not
-running, or stops, is looked for again every `poll_seconds`.
+the tracker may have moved meanwhile. A watcher that is not running, or
+stops, is looked for again every `poll_seconds`.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

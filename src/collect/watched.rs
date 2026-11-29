@@ -79,7 +79,8 @@ enum Tells {
     WhatAProducerWould {
         reaches: BTreeMap<String, Reach>,
         /// The change each project's answer stood at when it last vouched,
-        /// so that beads which arrived in answers between are a change.
+        /// with no answer since that could not. A project missing here has
+        /// its next vouch told as a change.
         vouched_at: Mutex<BTreeMap<String, u64>>,
     },
 }
@@ -113,13 +114,12 @@ impl Tells {
                     && reaches
                         .get(project)
                         .is_some_and(|reach| told.reach.as_ref() == Some(reach));
+                let mut vouched_at = vouched_at.lock().unwrap_or_else(PoisonError::into_inner);
                 if !vouches {
+                    vouched_at.remove(project);
                     return None;
                 }
-                let before = vouched_at
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(project.clone(), told.change);
+                let before = vouched_at.insert(project.clone(), told.change);
                 Some(if before == Some(told.change) {
                     Heard::Covered(project.clone())
                 } else {
@@ -2354,9 +2354,9 @@ path = "/srv/work/dunwich"
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
     }
 
-    /// Beads that arrived in an answer the run could not take as a vouch
-    /// are still beads the run has not read, so the next answer it can take
-    /// is a change though it brings none.
+    /// An answer the run could not take as a vouch may have held beads the
+    /// run has not read, so the next answer it can take is a change though
+    /// it brings none.
     #[test]
     fn heard_as_a_producer_an_answer_after_one_that_vouched_for_nothing_is_a_change() {
         let at = a_watcher_saying(
@@ -2364,6 +2364,29 @@ path = "/srv/work/dunwich"
             vec![
                 fresh("dunwich", json!("ok")),
                 bead("dunwich", "dun-1", true, &[]),
+                lapsed("dunwich"),
+                fresh("dunwich", json!("ok")),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+    }
+
+    /// A watcher whose own producer fell silent may have missed a change,
+    /// so the answer that ends the silence is a change though no beads
+    /// came between.
+    #[test]
+    fn heard_as_a_producer_the_answer_ending_a_lapse_is_a_change() {
+        let at = a_watcher_saying(
+            "producer-lapse-ends",
+            vec![
+                fresh("dunwich", json!("ok")),
                 lapsed("dunwich"),
                 fresh("dunwich", json!("ok")),
                 fresh("dunwich", json!("ok")),
