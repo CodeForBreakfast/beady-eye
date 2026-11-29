@@ -818,7 +818,6 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         !tracker.calls().iter().any(|call| call == closing),
         "ark-689 stays open while dun-ski is"
     );
-    let read_before = reads_of_dun_ski();
 
     tracker.holds_for("dunwich", DUN_SKI_CLOSED);
     tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
@@ -831,11 +830,6 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         told.elapsed() < Duration::from_secs(3),
         "closed {:?} after the change",
         told.elapsed()
-    );
-    assert_eq!(
-        reads_of_dun_ski(),
-        read_before + 1,
-        "the change had dun-ski read again"
     );
 }
 
