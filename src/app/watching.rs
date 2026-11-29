@@ -145,6 +145,7 @@ impl Interest {
             Watch::Bead { id, .. } => {
                 if self.named.insert(id.clone()) {
                     self.undecided.insert(id.clone(), at);
+                    self.told_gone.remove(id);
                 }
             }
         }
@@ -777,6 +778,20 @@ mod tests {
         let lines = interest.catch_up("dunwich", &held);
 
         assert_eq!(said(&lines), ["bead dun-1"]);
+    }
+
+    /// A line naming a bead is answered by the next read, so a connection
+    /// that already heard the bead go hears whether it is still gone.
+    #[test]
+    fn a_bead_named_after_it_was_told_gone_is_told_again_by_the_next_read() {
+        let mut interest = watching(&[project(false)]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open")]));
+        interest.catch_up("dunwich", &beads(&[]));
+
+        interest.widen(&bead("dun-1"), DateTime::<Utc>::MIN_UTC);
+        let lines = interest.catch_up("dunwich", &beads(&[]));
+
+        assert_eq!(said(&lines), ["gone dun-1"]);
     }
 
     #[test]
