@@ -2829,16 +2829,19 @@ taken.** Once bd has taken a write settling makes, `bdi gates` says
 `written <project>` to the watcher, as `bdi bd` does, but on the connection
 it watches on. The watcher answers `ok <project>` there, among its answers,
 and withholds every answer for the project after that until a read begun
-since comes back. So `bdi gates` takes no answer for the project that closes
+since comes back. It queues the `ok` before its source can start that read,
+so the read never reaches `bdi gates` ahead of the `ok`. So `bdi gates` takes no answer for the project that closes
 before the watcher's `ok`, and waits for the next rather than read its gates
 from the beads as they were before the write. A gate it has just closed is
 not found open and closed again. A timestamp could not do this. A producer's
 vouch heard just before the write can carry a later `as_of` than any time
 `bdi gates` can take, and the read the write asks for can begin before
 `bdi gates` hears the watcher's answer. A write the watcher went before
-answering is said again on the next connection. A change a
-producer reports on `bdi gates`'s own socket is told to the watcher the same
-way before `bdi gates` acts on it, since the watcher may not have heard it.
+answering is said again on the next connection. A change a producer reports
+on `bdi gates`'s own socket is told to the watcher the same way before
+`bdi gates` acts on it, since the watcher may not have heard it. A project
+the watcher reads from another tracker is told nothing, since no read of
+that tracker answers for it, and `bdi gates` reads it from bd at once.
 
 **A poll has the watcher read again.** A look that reads a project because
 the project polls, or because its last read failed, says `written <project>`

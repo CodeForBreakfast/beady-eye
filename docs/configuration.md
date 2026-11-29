@@ -1443,8 +1443,9 @@ and tells the watcher of each, so that its next read of the project shows the
 write. It tells the watcher of each change a producer reports on its socket in
 the same way. A look that reads a project because it polls, or because the
 last read failed, has the watcher read the project again and takes that read,
-so a project the watcher does not poll is still polled. It still reads a bead's comments with `bd`, and only before telling the
-bead something it has not told it since it started. A project the watcher
+so a project the watcher does not poll is still polled. It still reads a
+bead's comments with `bd`, and only before telling the bead something it has
+not told it since it started. A project the watcher
 does not answer for, one it holds as lapsed, and every project once the
 watcher stops are read with `bd` as they would be with no watcher.
 

@@ -145,6 +145,8 @@ impl Tells {
 /// hangs up.
 pub struct AsAProducer {
     watcher: Arc<Shared>,
+    /// How the config reaches each project's tracker.
+    reaches: Arc<BTreeMap<String, Reach>>,
 }
 
 impl AsAProducer {
@@ -161,14 +163,14 @@ impl AsAProducer {
         report: impl Report,
         again_every: Duration,
     ) -> Self {
-        let reaches = projects
+        let reaches: BTreeMap<String, Reach> = projects
             .iter()
             .map(|project| (project.name.clone(), project.reach()))
             .collect();
         let staying = Staying {
             report: Box::new(report),
             tells: Tells::WhatAProducerWould {
-                reaches,
+                reaches: reaches.clone(),
                 vouched_at: Mutex::default(),
             },
             again_every,
@@ -176,6 +178,7 @@ impl AsAProducer {
         let names = projects.iter().map(|project| project.name.as_str());
         Self {
             watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
+            reaches: Arc::new(reaches),
         }
     }
 
@@ -202,7 +205,9 @@ impl AsAProducer {
     /// Tell the watcher this run has just written to `project`, so that
     /// what [`Self::holds`] answers for it comes from a read made since.
     pub fn written(&self, project: &Project) {
-        self.watcher.said().written(&project.name);
+        self.watcher
+            .said()
+            .written_through(&project.name, &project.reach());
     }
 
     /// Have the watcher read `project` again, so that what [`Self::holds`]
@@ -210,7 +215,9 @@ impl AsAProducer {
     /// again on being told of a write, and answers it only from a read begun
     /// since, which is what is wanted here too.
     pub fn reads_again(&self, project: &Project) {
-        self.watcher.said().written(&project.name);
+        self.watcher
+            .said()
+            .written_through(&project.name, &project.reach());
     }
 
     /// `report`, with each change a producer reports told to the watcher
@@ -219,6 +226,7 @@ impl AsAProducer {
     pub fn told_first(&self, report: impl Report) -> impl Report {
         ToldFirst {
             watcher: Arc::clone(&self.watcher),
+            reaches: Arc::clone(&self.reaches),
             report,
         }
     }
@@ -226,13 +234,16 @@ impl AsAProducer {
 
 struct ToldFirst<R> {
     watcher: Arc<Shared>,
+    reaches: Arc<BTreeMap<String, Reach>>,
     report: R,
 }
 
 impl<R: Report> Report for ToldFirst<R> {
     fn report(&self, heard: Heard) -> bool {
         if let Heard::Changed(project) | Heard::Written(project) = &heard {
-            self.watcher.said().written(project);
+            if let Some(reach) = self.reaches.get(project) {
+                self.watcher.said().written_through(project, reach);
+            }
         }
         self.report.report(heard)
     }
@@ -586,6 +597,19 @@ impl Watcher {
             Arc::make_mut(told).before_a_write = true;
         }
         self.say_written(project);
+    }
+
+    /// [`Self::written`], unless the watcher has answered for `project`
+    /// from a tracker other than the one `reach` reaches, whose read would
+    /// be no answer for the run.
+    fn written_through(&mut self, project: &str, reach: &Reach) {
+        let elsewhere = self
+            .current
+            .get(project)
+            .is_some_and(|told| told.reach.as_ref() != Some(reach));
+        if !elsewhere {
+            self.written(project);
+        }
     }
 
     fn say_written(&mut self, project: &str) {
@@ -2582,6 +2606,45 @@ path = "/srv/work/dunwich"
         let mut ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
         ids.sort_unstable();
         assert_eq!(ids, ["dun-1", "dun-2"]);
+    }
+
+    /// A watcher reading another tracker under the project's name has no
+    /// read to give the run, so a write, a poll or a producer's change is
+    /// not said to it, and the run reads the project for itself at once.
+    #[test]
+    fn heard_as_a_producer_a_project_the_watcher_reaches_another_way_is_not_said_written() {
+        let (at, saying, _send) = a_watcher_hearing(
+            "producer-writes-elsewhere",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh_reaching(
+                    "dunwich",
+                    json!("ok"),
+                    json!({ "path": "/srv/old/dunwich", "environment_command": null }),
+                ),
+            ],
+        );
+        let cfg = projects();
+        let (heard, _told) = as_a_producer(&at, &cfg);
+        let dunwich = project(&cfg, "dunwich");
+        assert!(heard.holds(dunwich).is_none());
+        let (passed, _passing) = mpsc::channel();
+        let reporting = heard.told_first(passed);
+
+        heard.written(dunwich);
+        heard.reads_again(dunwich);
+        reporting.report(changed("dunwich"));
+
+        let started = Instant::now();
+        assert!(heard.holds(dunwich).is_none());
+        assert!(started.elapsed() < A_MOMENT, "read for itself at once");
+        assert!(!heard.watcher.said().unanswered.contains_key("dunwich"));
+        let lines: Vec<String> =
+            std::iter::from_fn(|| saying.recv_timeout(A_MOMENT).ok()).collect();
+        assert!(
+            !lines.iter().any(|line| line.starts_with("written")),
+            "{lines:?}"
+        );
     }
 
     /// A producer may report a change to the run alone, which the watcher
