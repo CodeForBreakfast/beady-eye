@@ -46,12 +46,11 @@ import {
   type Said,
   type SessionId,
   StatusWord,
+  shareTheWatcher,
   type Unreachable,
   WatchedProjects,
   type WatcherLocation,
   WatcherTiming,
-  watchBead,
-  watchEveryProject,
 } from './watcher'
 
 /** What a tool says back, and whether it refused what it was asked. */
@@ -513,6 +512,7 @@ export const makeWatches: Effect.Effect<
   const watches = new Map<string, Watch>()
   const news = yield* Effect.acquireRelease(Queue.unbounded<News>(), Queue.shutdown)
   const withTheWatcher = yield* FiberSet.makeRuntime<WatcherLocation | FileSystem.FileSystem>()
+  const theWatcher = yield* shareTheWatcher(session)
 
   const keyOf = ({ project, id }: Bead) => `${project} ${id}`
 
@@ -707,9 +707,7 @@ export const makeWatches: Effect.Effect<
       Result.match(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(
         Effect.andThen(Deferred.succeed(firstHeard, undefined)),
       )
-    const connection = withTheWatcher(
-      watchBead(bead, SubscriptionRef.changes(session)).pipe(Stream.runForEach(hear)),
-    )
+    const connection = withTheWatcher(theWatcher.bead(bead).pipe(Stream.runForEach(hear)))
     const watch: Watch = {
       bead,
       known,
@@ -926,7 +924,7 @@ export const makeWatches: Effect.Effect<
       const key = yield* sessionKey.read.pipe(Effect.option)
       if (Option.isNone(key)) return
       following = withTheWatcher(
-        watchEveryProject.pipe(Stream.runForEach(hearWork(key.value, held))),
+        theWatcher.everyProject.pipe(Stream.runForEach(hearWork(key.value, held))),
       )
     })
 
