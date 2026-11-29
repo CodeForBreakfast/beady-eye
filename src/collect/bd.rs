@@ -1761,6 +1761,82 @@ mod tests {
             .unwrap_or_else(|| panic!("{id} is in the fixture"))
     }
 
+    /// ark-4mm, a gh:pr gate, holding back ark-esf, as `bd list --all
+    /// --include-gates` lists them.
+    fn listing_a_gate() -> Vec<Arc<Bead>> {
+        parse_beads(include_str!(
+            "../../tests/fixtures/bd_1.3.4_list_all_gh_pr_gate.json"
+        ))
+        .expect("the captured rows parse")
+        .into_iter()
+        .map(Arc::new)
+        .collect()
+    }
+
+    /// `bead` as another bead with the one dependency `on`.
+    fn depending(bead: &Bead, id: &str, on: Dependency) -> Arc<Bead> {
+        Arc::new(Bead {
+            id: id.to_string(),
+            dependencies: vec![on],
+            ..bead.clone()
+        })
+    }
+
+    #[test]
+    fn the_open_gates_among_the_watchers_beads_are_its_beads_of_type_gate_not_closed() {
+        let mut beads = listing_a_gate();
+        let gate = beads
+            .iter()
+            .find(|bead| bead.id == "ark-4mm")
+            .expect("ark-4mm is in the capture");
+        beads.push(Arc::new(Bead {
+            id: "ark-shut".to_string(),
+            status: Status::Closed,
+            ..(**gate).clone()
+        }));
+
+        let ids: Vec<&str> = open_gates_among(&beads)
+            .iter()
+            .map(|bead| bead.id.as_str())
+            .collect();
+
+        assert_eq!(ids, ["ark-4mm"]);
+    }
+
+    /// Only a `blocks` edge in the gate's own tracker holds a bead back.
+    #[test]
+    fn the_beads_a_gate_holds_back_are_those_with_a_blocks_edge_on_it_in_its_tracker() {
+        let mut beads = listing_a_gate();
+        let held = beads
+            .iter()
+            .find(|bead| bead.id == "ark-esf")
+            .expect("ark-esf is in the capture")
+            .as_ref()
+            .clone();
+        let edge = |on: &str, edge: Edge, project: Option<&str>| Dependency {
+            on: on.to_string(),
+            edge,
+            project: project.map(str::to_string),
+        };
+        beads.push(depending(
+            &held,
+            "ark-kid",
+            edge("ark-4mm", Edge::ParentChild, None),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-far",
+            edge("ark-4mm", Edge::Blocks, Some("dunwich")),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-elsewhere",
+            edge("ark-0i5", Edge::Blocks, None),
+        ));
+
+        assert_eq!(held_back_among(&beads, "ark-4mm"), ["ark-esf"]);
+    }
+
     const JOINED: &str = include_str!("../../tests/fixtures/joined_bd_list.json");
 
     /// The bead as `bd show` gives it is in the rows `bd list` already
