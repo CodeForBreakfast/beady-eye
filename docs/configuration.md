@@ -6,11 +6,12 @@ A file that does not parse leaves the previous config in force and says so at
 the foot until it is fixed. `bdi web` re-reads it the same way. It has no foot,
 so it says so on stderr instead.
 
-Two things in the file wait for a restart, in the view and in `bdi web`
-alike. Each is a connection the run makes when it starts. The run goes on
+Three things in the file wait for a restart, in the view and in `bdi web`
+alike. Two are connections the run makes when it starts. The run goes on
 listening on the `[changes] socket` it opened and reading through the
 `[watcher] socket` it found. A project added while it runs is still asked of
 that watcher, and read directly only where the watcher does not answer for it.
+The third is `[bd] deadline_seconds`, which the run keeps from its start.
 
 The view also keeps the agent providers it started with, so adding or
 removing an `[hc]` table takes effect at the next start.
@@ -95,6 +96,9 @@ actor = "carter"
 
 [anomalies]
 stale_claim_days = 30
+
+[bd]
+deadline_seconds = 60
 
 [tui]
 refresh_seconds = 30
@@ -210,8 +214,9 @@ nothing has vouched for it for `covered_for_seconds`.
 [`bdi gates`](#settling-pull-request-gates) takes `poll` the same way: a
 project that polls has its tracker read on every look. A `poll = false`
 tracker is read once when `bdi gates` starts, and after that only when a
-producer reports it changed. So where no producer reports it, `bdi gates`
-never sees a gate written there after it started.
+producer or [the watcher](#running-the-watcher) reports it changed. So where
+nothing reports it, `bdi gates` never sees a gate written there after it
+started.
 
 **`events_journal = true`** says that every writer to this project's tracker
 keeps bd's events journal. [The watcher](#running-the-watcher) then reads
@@ -970,6 +975,21 @@ when = { labels = "human" }
 when = { labels = "human-move", issue_type = "gate" }
 ```
 
+## `[bd]`
+
+`deadline_seconds` is how long `bdi` waits for one `bd` call before it stops
+`bd` and reads its tracker as not answering. A `bd` that could not connect to
+its server, or whose connection the server dropped, is tried again inside
+this time, first after one second and then after twice as long each time.
+The calls of one project's read stop trying again 15 seconds after the read
+starts, so a read of a server that refuses every connection ends soon after.
+The default is 60, and 0 is refused. Raise it where a loaded
+server leaves a healthy call slower than that, because a tracker whose calls
+always take longer is never read.
+
+The view, `bdi web`, `bdi watch` and `bdi gates` all use it. Each keeps the
+deadline it started with, so a change takes effect at the next start.
+
 ## `[tui]`
 
 Three intervals, each a gap *after* an answer rather than a fixed period, so a
@@ -1223,7 +1243,9 @@ something else reports it, so restart `bdi watch` when you upgrade `bdi`.
 The view, `bdi --json` and `bdi --beads` find the watcher at the same path and
 read through it, so a `[watcher]` socket is named once for all three. They read a project
 themselves where the watcher's config gives it another `path` or
-`environment_command` than theirs does.
+`environment_command` than theirs does. `bdi gates` finds the watcher at the
+same path too, and hears from it which trackers changed, as [Settling
+pull-request gates](#settling-pull-request-gates) says.
 
 Run one per machine. A second `bdi watch` finds the first by connecting to the
 socket, says on stderr which socket is taken, and exits non-zero. One that
@@ -1397,9 +1419,21 @@ describes, on a socket of its own. Once a project's poll is stood down, or
 where it never polls, a look reads that project's tracker only when one of
 these is true:
 
-- the producer said the project changed
+- a producer or the watcher said the project changed
 - the last read of it failed
 - `bdi gates` closed a gate or told a bead in it
+
+Where [the watcher](#running-the-watcher) runs on the machine, `bdi gates`
+hears it as it hears a producer, with no `--socket` needed. It finds the
+watcher where a view does, at the `[watcher]` socket. An answer from the
+watcher that brings beads says the project changed. An answer that brings
+none vouches for the project, and stands its poll down as a producer covering
+it would. Three kinds of answer say nothing: one the watcher could not read,
+one it holds since its own producer fell silent, and one from a tracker that
+this config gives another `path`, `environment_command` or `server`. The
+first answer to vouch after one of those says the project changed, since
+the tracker may have moved meanwhile. A watcher that is not running, or
+stops, is looked for again every `poll_seconds`.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

@@ -1,10 +1,10 @@
 //! `bdi gates`: every configured project's gh:pr, gh:issue, gh:release and
 //! gh:run gates, settled on a poll and, where it listens, a pull request's gates on
 //! each of GitHub's deliveries, and its timer gates at their deadlines, with
-//! what each settling found said on stdout. Given a socket, it reads a
-//! tracker the clock does not read only once a producer says it changed, and
-//! closes a bead gate as soon as a producer says the tracker holding its bead
-//! changed.
+//! what each settling found said on stdout. It hears a running `bdi watch` as
+//! it hears a producer on the socket it is given, so it reads a tracker the
+//! clock does not read only once either says it changed, and closes a bead
+//! gate as soon as either says the tracker holding its bead changed.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -23,12 +23,16 @@ use crate::collect::changes;
 use crate::collect::environment::EnvironmentCache;
 use crate::collect::gates::{Done, Told};
 use crate::collect::run::RealRunner;
+use crate::collect::watched::AsAProducer;
 use crate::collect::webhook::{self, Delivery, Heard, Named, Secret};
 use crate::config::{Gates, Project};
 use crate::model::gate::Fault;
 use crate::view::phrase::{self, spelled_out};
 
-use super::{not_taking_connections, read_config, socket_refused, Launch, Polling, Reading};
+use super::{
+    not_taking_connections, read_config, socket_refused, where_this_machine_watches, Launch,
+    Polling, Reading,
+};
 
 /// Where the secret GitHub signs deliveries with is read from, where no file
 /// is named for it.
@@ -43,8 +47,9 @@ const UNSAID_WAIT: Duration = Duration::from_secs(60);
 /// until a signal ends the process. Listening on `listen`, settle the pull
 /// request each delivery names in between. Close a timer gate the last look
 /// found at its deadline, in between as well. Given a `socket`, take
-/// producers' reports on it, and read a tracker the clock does not read only
-/// once a producer says it changed. `polling` says which trackers the clock
+/// producers' reports on it. Hear the watcher this machine runs as a producer
+/// too, and read a tracker the clock does not read only once a producer or
+/// the watcher says it changed. `polling` says which trackers the clock
 /// reads, over what each project's `poll` says. Nothing a settling finds
 /// stops the
 /// next one, though a rate limit puts it off: GitHub is asked nothing until
@@ -88,6 +93,14 @@ pub(super) fn settle(
     let (to_settle, woken) = mpsc::sync_channel(webhook::MOST_WAITING);
     let (heard_by, heard) = passing_on(to_settle.clone());
     let covering = changes::Reported::watching(projects.iter().map(|each| each.name.clone()));
+    let watcher_at = where_this_machine_watches(&cfg);
+    // Held, not discarded: dropping it hangs up on the watcher.
+    let _watcher = AsAProducer::heard_from(
+        watcher_at.as_deref(),
+        &projects,
+        heard_by.clone(),
+        cfg.gates.poll(),
+    );
     // Held, not discarded: the socket comes off the filesystem when this
     // returns.
     let _socket = match socket.as_ref() {
@@ -107,7 +120,9 @@ pub(super) fn settle(
         ),
         None => None,
     };
-    let trackers = bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here());
+    let trackers = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here());
     let reading_github = Arc::new(AtomicBool::new(true));
     let listening = match (listen, secret) {
         (Some(address), Some(secret)) => Some(webhook::listen(
@@ -125,7 +140,13 @@ pub(super) fn settle(
     };
     println!(
         "{}",
-        started(&cfg.gates, projects.len(), listening, socket.as_deref())
+        started(
+            &cfg.gates,
+            projects.len(),
+            listening,
+            socket.as_deref(),
+            watcher_at.as_deref()
+        )
     );
     let mut kept = Kept::new(projects);
     let mut next_look = Instant::now();
@@ -238,6 +259,7 @@ impl From<Delivery> for Woken {
 /// for each report of a change. A wake waits for room behind GitHub's
 /// deliveries rather than being dropped, because no other wake reads a
 /// change.
+#[derive(Clone)]
 struct Passing {
     heard: mpsc::Sender<changes::Heard>,
     wake: mpsc::SyncSender<Woken>,
@@ -331,6 +353,7 @@ fn started(
     projects: usize,
     listening: Option<SocketAddr>,
     socket: Option<&Path>,
+    watcher: Option<&Path>,
 ) -> String {
     let mut owners = if gates.owners.is_empty() {
         "every owner's repositories".to_string()
@@ -355,6 +378,13 @@ fn started(
         ),
         None => String::new(),
     };
+    let watched = match watcher {
+        Some(at) => format!(
+            ", hearing which trackers changed from a bdi watch at {} whenever one runs there",
+            at.display()
+        ),
+        None => String::new(),
+    };
     // A timer gate and a bead gate name no repository.
     let kinds = if gates.settles(None) {
         "gh:pr, gh:issue, gh:release, gh:run, timer and bead"
@@ -363,7 +393,7 @@ fn started(
     };
     format!(
         "bdi gates: settling the {kinds} gates of {projects} project{plural}, for {owners}, every \
-         {}s{deliveries}{reports}",
+         {}s{deliveries}{reports}{watched}",
         gates.poll_seconds
     )
 }
@@ -874,7 +904,7 @@ mod tests {
     #[test]
     fn starting_says_how_many_projects_whose_repositories_and_how_often() {
         assert_eq!(
-            started(&Gates::default(), 1, None, None),
+            started(&Gates::default(), 1, None, None, None),
             "bdi gates: settling the gh:pr, gh:issue, gh:release, gh:run, timer and bead gates of 1 project, for every owner's repositories, \
              every 60s"
         );
@@ -886,6 +916,7 @@ mod tests {
                     ..Gates::default()
                 },
                 2,
+                None,
                 None,
                 None
             ),
@@ -899,6 +930,7 @@ mod tests {
                     ..Gates::default()
                 },
                 1,
+                None,
                 None,
                 None
             ),
@@ -914,10 +946,26 @@ mod tests {
                 &Gates::default(),
                 1,
                 None,
-                Some(Path::new("/run/bdi/changes.sock"))
+                Some(Path::new("/run/bdi/changes.sock")),
+                None
             ),
             "bdi gates: settling the gh:pr, gh:issue, gh:release, gh:run, timer and bead gates of 1 project, for every owner's repositories, \
              every 60s, reading a tracker a producer covers once it reports a change to /run/bdi/changes.sock"
+        );
+    }
+
+    #[test]
+    fn starting_says_where_it_hears_the_watcher() {
+        assert_eq!(
+            started(
+                &Gates::default(),
+                1,
+                None,
+                None,
+                Some(Path::new("/run/bdi/watcher.sock"))
+            ),
+            "bdi gates: settling the gh:pr, gh:issue, gh:release, gh:run, timer and bead gates of 1 project, for every owner's repositories, \
+             every 60s, hearing which trackers changed from a bdi watch at /run/bdi/watcher.sock whenever one runs there"
         );
     }
 

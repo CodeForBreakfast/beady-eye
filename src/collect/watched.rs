@@ -23,7 +23,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::collect::bd::{bead_of, Fields};
-use crate::collect::changes::{self, Heard};
+use crate::collect::changes::{self, Heard, Report};
 use crate::collect::run::{FailureKind, Ran, RunFailure};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
 use crate::config::{Project, Reach};
@@ -58,12 +58,132 @@ struct Shared {
 
 /// What a run that stays does with what it hears.
 struct Staying {
-    /// Where each project the watcher has answered for is said, as a
-    /// producer's report is, and each project it can no longer answer for.
-    telling: Sender<Heard>,
+    /// Where what the watcher moved is reported, as a producer's report is.
+    report: Box<dyn Report>,
+    tells: Tells,
     /// How long after losing a watcher, or failing to find one, to look
     /// for it again.
     again_every: Duration,
+}
+
+/// What a run that stays is told of what the watcher moved.
+enum Tells {
+    /// A view's: each project whose answer closed or whose watches moved,
+    /// as changed, since the view draws what the watcher holds. Once the
+    /// watcher goes, each project it answered for is changed too, since the
+    /// view reads it for itself from then on.
+    EveryMove,
+    /// A run reading its trackers for itself: the watcher heard as a
+    /// producer covering each project, which the run's config `reaches` as
+    /// it says.
+    WhatAProducerWould {
+        reaches: BTreeMap<String, Reach>,
+        /// The change each project's answer stood at when it last vouched,
+        /// with no answer since that could not. A project missing here has
+        /// its next vouch told as a change.
+        vouched_at: Mutex<BTreeMap<String, u64>>,
+    },
+}
+
+/// What one line from the watcher moved.
+enum Moved {
+    /// The answer for a project closed.
+    Answer(String),
+    /// Who watches the beads of a project.
+    Watches(String),
+}
+
+impl Tells {
+    /// What the run is told of `moved`, as the watcher now holds `said`.
+    fn of(&self, said: &Watcher, moved: &Moved) -> Option<Heard> {
+        match (self, moved) {
+            (Tells::EveryMove, Moved::Answer(project) | Moved::Watches(project)) => {
+                Some(Heard::Changed(project.clone()))
+            }
+            (Tells::WhatAProducerWould { .. }, Moved::Watches(_)) => None,
+            (
+                Tells::WhatAProducerWould {
+                    reaches,
+                    vouched_at,
+                },
+                Moved::Answer(project),
+            ) => {
+                let told = said.current.get(project)?;
+                let vouches = told.unreachable.is_none()
+                    && !told.lapsed
+                    && reaches
+                        .get(project)
+                        .is_some_and(|reach| told.reach.as_ref() == Some(reach));
+                let mut vouched_at = vouched_at.lock().unwrap_or_else(PoisonError::into_inner);
+                if !vouches {
+                    vouched_at.remove(project);
+                    return None;
+                }
+                let before = vouched_at.insert(project.clone(), told.change);
+                Some(if before == Some(told.change) {
+                    Heard::Covered(project.clone())
+                } else {
+                    Heard::Changed(project.clone())
+                })
+            }
+        }
+    }
+
+    /// What the run is told of the watcher going, which had answered for
+    /// each of `projects`.
+    fn of_going(&self, projects: Vec<String>) -> Vec<Heard> {
+        match self {
+            Tells::EveryMove => projects.into_iter().map(Heard::Changed).collect(),
+            Tells::WhatAProducerWould { .. } => Vec::new(),
+        }
+    }
+}
+
+/// What the watcher says of each project, heard as a producer covering the
+/// project would say it, by a run that reads its trackers for itself. A
+/// watcher that is not there, or goes, is looked for again every
+/// `again_every`. Dropping it hangs up.
+pub struct AsAProducer {
+    watcher: Arc<Shared>,
+}
+
+impl AsAProducer {
+    /// Watch each of `projects` on the watcher at `at`, and report to
+    /// `report` an answer that brought beads as a change and one that
+    /// brought none as a vouch. An answer from a tracker the project's
+    /// config does not reach, one the watcher could not read, one it holds
+    /// since its own producer fell silent, and who watches a bead are
+    /// reported as nothing, and the first answer to vouch after them as a
+    /// change.
+    pub fn heard_from(
+        at: Option<&Path>,
+        projects: &[Project],
+        report: impl Report,
+        again_every: Duration,
+    ) -> Self {
+        let reaches = projects
+            .iter()
+            .map(|project| (project.name.clone(), project.reach()))
+            .collect();
+        let staying = Staying {
+            report: Box::new(report),
+            tells: Tells::WhatAProducerWould {
+                reaches,
+                vouched_at: Mutex::default(),
+            },
+            again_every,
+        };
+        let names = projects.iter().map(|project| project.name.as_str());
+        Self {
+            watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
+        }
+    }
+}
+
+impl Drop for AsAProducer {
+    fn drop(&mut self) {
+        self.watcher.stop();
+    }
 }
 
 impl<O: Trackers> Through<O> {
@@ -91,7 +211,8 @@ impl<O: Trackers> Through<O> {
         again_every: Duration,
     ) -> Self {
         let staying = Staying {
-            telling,
+            report: Box::new(telling),
+            tells: Tells::EveryMove,
             again_every,
         };
         Self::hearing(at, projects, otherwise, WEDGED_AFTER, Some(staying))
@@ -104,23 +225,9 @@ impl<O: Trackers> Through<O> {
         patience: Duration,
         staying: Option<Staying>,
     ) -> Self {
-        let watcher = Arc::new(Shared {
-            said: Mutex::new(Watcher {
-                connecting: at.is_some(),
-                patience,
-                asked: projects.into_iter().map(str::to_string).collect(),
-                ..Watcher::default()
-            }),
-            moved: Condvar::new(),
-        });
-        if let Some(at) = at {
-            let at = at.to_path_buf();
-            let hearing = Arc::clone(&watcher);
-            thread::spawn(move || hear(&at, &hearing, patience, staying.as_ref()));
-        }
         Self {
             at: at.map(Path::to_path_buf),
-            watcher,
+            watcher: listening(at, projects, patience, staying),
             otherwise,
         }
     }
@@ -164,10 +271,37 @@ impl<O: Trackers> Through<O> {
 
 impl<O> Drop for Through<O> {
     fn drop(&mut self) {
-        let mut said = self.watcher.said();
-        said.stopped = true;
-        said.hang_up();
+        self.watcher.stop();
     }
+}
+
+/// What the watcher at `at` says of each of `projects`, heard on a thread
+/// of its own from now on. A watcher that is not there leaves it saying
+/// nothing.
+fn listening<'p>(
+    at: Option<&Path>,
+    projects: impl IntoIterator<Item = &'p str>,
+    patience: Duration,
+    staying: Option<Staying>,
+) -> Arc<Shared> {
+    let watcher = Arc::new(Shared {
+        said: Mutex::new(Watcher {
+            connecting: at.is_some(),
+            patience,
+            asked: projects.into_iter().map(str::to_string).collect(),
+            forgets_beads: staying
+                .as_ref()
+                .is_some_and(|staying| matches!(staying.tells, Tells::WhatAProducerWould { .. })),
+            ..Watcher::default()
+        }),
+        moved: Condvar::new(),
+    });
+    if let Some(at) = at {
+        let at = at.to_path_buf();
+        let hearing = Arc::clone(&watcher);
+        thread::spawn(move || hear(&at, &hearing, patience, staying.as_ref()));
+    }
+    watcher
 }
 
 impl<O: Trackers> Trackers for Through<O> {
@@ -231,6 +365,9 @@ struct Watcher {
     /// How many answers have changed what a project holds, over every
     /// connection, which numbers each project's beads.
     changes: u64,
+    /// Whether the run reads its trackers for itself, and so holds none of
+    /// the beads it is sent, only that they came.
+    forgets_beads: bool,
 }
 
 /// One project as the watcher last said it stood.
@@ -248,6 +385,9 @@ struct Told {
     /// Whether the watcher said it sent who watches the project's beads
     /// ahead of this answer.
     watching: bool,
+    /// Whether the watcher said the project has lapsed since it was last
+    /// vouched for.
+    lapsed: bool,
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -285,6 +425,8 @@ enum Line {
         reach: Option<Reach>,
         #[serde(default)]
         watching: bool,
+        #[serde(default)]
+        lapsed: bool,
     },
     Refused {
         asked: String,
@@ -303,6 +445,13 @@ const WATCH_ALL: &str = "watch-all";
 impl Shared {
     fn said(&self) -> MutexGuard<'_, Watcher> {
         self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The run has finished with the watcher.
+    fn stop(&self) {
+        let mut said = self.said();
+        said.stopped = true;
+        said.hang_up();
     }
 
     /// What the watcher says of `project`, waiting until it has said it.
@@ -412,16 +561,23 @@ impl Watcher {
     /// Take one line into what has been said, and say which project's
     /// answer it closed or whose watches it moved. Nothing where it cannot be
     /// taken, which is a watcher this run cannot read.
-    fn take(&mut self, line: Line) -> Option<Option<String>> {
+    fn take(&mut self, line: Line) -> Option<Option<Moved>> {
         match line {
             Line::Bead { project, bd, row } => {
                 let bead = Arc::new(bead_of(row).ok()?);
-                let listed = Listed { bead, bd };
-                Arc::make_mut(&mut self.arriving(&project).beads)
-                    .insert(listed.bead.id.clone(), listed);
+                let forgets_beads = self.forgets_beads;
+                let arriving = self.arriving(&project);
+                if !forgets_beads {
+                    let listed = Listed { bead, bd };
+                    Arc::make_mut(&mut arriving.beads).insert(listed.bead.id.clone(), listed);
+                }
             }
             Line::Gone { project, id } => {
-                Arc::make_mut(&mut self.arriving(&project).beads).remove(&id);
+                let forgets_beads = self.forgets_beads;
+                let arriving = self.arriving(&project);
+                if !forgets_beads {
+                    Arc::make_mut(&mut arriving.beads).remove(&id);
+                }
             }
             Line::Freshness {
                 project,
@@ -430,6 +586,7 @@ impl Watcher {
                 protocol,
                 reach,
                 watching,
+                lapsed,
             } => {
                 if protocol != Some(PROTOCOL) {
                     return None;
@@ -448,12 +605,13 @@ impl Watcher {
                 told.as_of = as_of;
                 told.reach = reach;
                 told.watching = watching;
+                told.lapsed = lapsed;
                 told.unreachable = match tracker {
                     TrackerState::Unreachable(failure) => Some(failure),
                     _ => None,
                 };
                 self.current.insert(project.clone(), Arc::new(told));
-                return Some(Some(project));
+                return Some(Some(Moved::Answer(project)));
             }
             Line::Refused { asked } => {
                 let project = asked.strip_prefix(WATCH_ALL)?.trim();
@@ -470,7 +628,7 @@ impl Watcher {
                 } else {
                     watched.insert(id, agent_sessions);
                 }
-                return Some(Some(project));
+                return Some(Some(Moved::Watches(project)));
             }
             Line::Other => {}
         }
@@ -509,8 +667,8 @@ fn hear(at: &Path, shared: &Shared, patience: Duration, staying: Option<&Staying
             return;
         };
         if heard {
-            for project in gone {
-                if staying.telling.send(Heard::Changed(project)).is_err() {
+            for heard in staying.tells.of_going(gone) {
+                if !staying.report.report(heard) {
                     return;
                 }
             }
@@ -532,16 +690,25 @@ fn watch(
 ) {
     loop {
         let heard = next(&mut from, Instant::now() + patience);
-        let taken = heard.and_then(|line| shared.said().take(line));
+        // Told once the lock is let go, since a report can wait on its
+        // reader.
+        let (taken, telling) = {
+            let mut said = shared.said();
+            let taken = heard.and_then(|line| said.take(line));
+            let telling = taken.as_ref().and_then(|moved| {
+                let staying = staying?;
+                Some((staying, staying.tells.of(&said, moved.as_ref()?)?))
+            });
+            (taken, telling)
+        };
         shared.moved.notify_all();
-        match (taken, staying) {
-            (None, _) => return,
-            (Some(Some(project)), Some(staying)) => {
-                if staying.telling.send(Heard::Changed(project)).is_err() {
-                    return;
-                }
+        if taken.is_none() {
+            return;
+        }
+        if let Some((staying, heard)) = telling {
+            if !staying.report.report(heard) {
+                return;
             }
-            (Some(_), _) => {}
         }
     }
 }
@@ -956,7 +1123,8 @@ path = "/srv/work/ferry"
             own,
             A_MOMENT,
             Some(Staying {
-                telling,
+                report: Box::new(telling),
+                tells: Tells::EveryMove,
                 again_every,
             }),
         );
@@ -1207,7 +1375,8 @@ path = "/srv/work/ferry"
         let cfg = projects();
         let (telling, told) = mpsc::channel();
         let staying = Staying {
-            telling,
+            report: Box::new(telling),
+            tells: Tells::EveryMove,
             again_every: A_MOMENT,
         };
         let through = Through::hearing(Some(&at), ["dunwich"], &own, patience, Some(staying));
@@ -2073,6 +2242,51 @@ path = "/srv/work/dunwich"
         assert_eq!(fingerprint(&then), fingerprint(&first));
     }
 
+    /// A run reading its trackers for itself needs only that beads came,
+    /// so it holds none of them.
+    #[test]
+    fn a_run_that_forgets_beads_holds_none_and_still_counts_each_change() {
+        let mut watcher = Watcher {
+            forgets_beads: true,
+            ..Watcher::default()
+        };
+        let first = taking(
+            &mut watcher,
+            &[
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+
+        let then = taking(
+            &mut watcher,
+            &[gone("dun-1"), fresh("dunwich", json!("ok"))],
+        );
+
+        assert!(first.0.beads.is_empty() && then.0.beads.is_empty());
+        assert_ne!(fingerprint(&then), fingerprint(&first));
+    }
+
+    #[test]
+    fn a_bead_said_to_have_gone_is_gone_from_the_answer() {
+        let mut watcher = Watcher::default();
+        let first = taking(
+            &mut watcher,
+            &[
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+
+        let then = taking(
+            &mut watcher,
+            &[gone("dun-1"), fresh("dunwich", json!("ok"))],
+        );
+
+        assert!(first.0.beads.contains_key("dun-1"));
+        assert!(then.0.beads.is_empty());
+    }
+
     #[test]
     fn an_answer_bringing_a_bead_or_its_going_moves_the_fingerprint() {
         let mut watcher = Watcher::default();
@@ -2135,5 +2349,185 @@ path = "/srv/work/dunwich"
         tell_of_a_change(Some(&at), "arkham");
 
         assert!(started.elapsed() < A_MOMENT, "{:?}", started.elapsed());
+    }
+
+    fn as_a_producer(at: &Path, cfg: &Config) -> (AsAProducer, mpsc::Receiver<Heard>) {
+        let (telling, told) = mpsc::channel();
+        let heard = AsAProducer::heard_from(Some(at), &cfg.projects, telling, A_MOMENT);
+        (heard, told)
+    }
+
+    fn covered(project: &str) -> Heard {
+        Heard::Covered(project.to_string())
+    }
+
+    fn lapsed(project: &str) -> String {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&fresh(project, json!("ok"))).expect("a freshness line");
+        line["lapsed"] = json!(true);
+        line.to_string()
+    }
+
+    /// The watcher sends the beads of a project only where they moved, so an
+    /// answer of a freshness line alone is the watcher vouching that nothing
+    /// did.
+    #[test]
+    fn heard_as_a_producer_an_answer_bringing_beads_is_a_change_and_one_alone_a_vouch() {
+        let at = a_watcher_saying(
+            "producer-answers",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+                fresh("dunwich", json!("ok")),
+                gone("dun-1"),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+    }
+
+    /// The run reads its trackers for itself, so it holds none of the beads
+    /// the watcher sends.
+    #[test]
+    fn heard_as_a_producer_the_beads_sent_are_not_held() {
+        let at = a_watcher_saying(
+            "producer-holds-none",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert!(heard.watcher.said().current["dunwich"].beads.is_empty());
+    }
+
+    /// Dropping what hears the watcher is the run being done with it.
+    #[test]
+    fn heard_as_a_producer_dropping_it_hangs_up() {
+        let at = a_socket("producer-hangs-up");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (hung_up, hanging_up) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut connection, _) = watcher.accept().expect("the run connects");
+            writeln!(connection, "{}", fresh("dunwich", json!("ok"))).expect("sent");
+            let mut asked = String::new();
+            let _ = connection.read_to_string(&mut asked);
+            hung_up.send(()).expect("the test waits");
+        });
+        let cfg = projects();
+        let (heard, told) = as_a_producer(&at, &cfg);
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        drop(heard);
+
+        assert_eq!(hanging_up.recv_timeout(A_MOMENT), Ok(()));
+    }
+
+    /// None of these says the tracker is as the run last read it, nor that it
+    /// moved: an answer the watcher could not read, one it holds since a
+    /// producer fell silent, one from a tracker the run's config does not
+    /// reach, and who watches a bead.
+    #[test]
+    fn heard_as_a_producer_an_answer_that_vouches_for_nothing_this_run_reads_says_nothing() {
+        let at = a_watcher_saying(
+            "producer-silent",
+            vec![
+                fresh("ferry", json!({ "unreachable": { "reason": "auth" } })),
+                lapsed("ferry"),
+                fresh_reaching(
+                    "ferry",
+                    json!("ok"),
+                    json!({ "path": "/srv/elsewhere/ferry", "environment_command": null }),
+                ),
+                watching("ferry", "fer-1", &["7f3c"]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+    }
+
+    /// An answer the run could not take as a vouch may have held beads the
+    /// run has not read, so the next answer it can take is a change though
+    /// it brings none.
+    #[test]
+    fn heard_as_a_producer_an_answer_after_one_that_vouched_for_nothing_is_a_change() {
+        let at = a_watcher_saying(
+            "producer-owed",
+            vec![
+                fresh("dunwich", json!("ok")),
+                bead("dunwich", "dun-1", true, &[]),
+                lapsed("dunwich"),
+                fresh("dunwich", json!("ok")),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+    }
+
+    /// A watcher whose own producer fell silent may have missed a change,
+    /// so the answer that ends the silence is a change though no beads
+    /// came between.
+    #[test]
+    fn heard_as_a_producer_the_answer_ending_a_lapse_is_a_change() {
+        let at = a_watcher_saying(
+            "producer-lapse-ends",
+            vec![
+                fresh("dunwich", json!("ok")),
+                lapsed("dunwich"),
+                fresh("dunwich", json!("ok")),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+    }
+
+    /// The run reads its trackers for itself, so a watcher going leaves
+    /// nothing it holds stale. Its silence is what lapses each project.
+    #[test]
+    fn heard_as_a_producer_a_watcher_that_goes_says_nothing() {
+        let at = a_socket("producer-goes");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (hang_up, hanging_up) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            let (mut connection, _) = watcher.accept().expect("the run connects");
+            writeln!(connection, "{}", fresh("dunwich", json!("ok"))).expect("sent");
+            let _ = hanging_up.recv();
+        });
+        let cfg = projects();
+        let (_heard, told) = as_a_producer(&at, &cfg);
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        drop(hang_up);
+
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
     }
 }
