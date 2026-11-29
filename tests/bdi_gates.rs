@@ -799,22 +799,25 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
     let _watching = Watching::started(&home, &tracker);
     let github = ShimmedGitHub::beside(&home);
     let settling = Settling::started(&home, &tracker, &github);
+    let reads_of_dun_ski = || {
+        tracker
+            .calls_for("dunwich")
+            .iter()
+            .filter(|call| *call == AWAITING_DUN_SKI)
+            .count()
+    };
     until(
-        || {
-            tracker
-                .calls_for("dunwich")
-                .iter()
-                .any(|call| call == AWAITING_DUN_SKI)
-        },
-        "the first look's read of dun-ski",
+        || reads_of_dun_ski() == 2,
+        "the first look's read of dun-ski, and the one the watcher's first answer has",
     );
-    // The watcher's first answers have bdi gates read both trackers again,
-    // and nothing observable says that read is done.
+    // The shim records a call before it answers it, so nothing observable
+    // says the last read is done.
     std::thread::sleep(Duration::from_secs(1));
     assert!(
         !tracker.calls().iter().any(|call| call == closing),
         "ark-689 stays open while dun-ski is"
     );
+    assert_eq!(reads_of_dun_ski(), 2, "nothing else had dun-ski read");
 
     tracker.holds_for("dunwich", DUN_SKI_CLOSED);
     tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
@@ -828,6 +831,7 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         "closed {:?} after the change",
         told.elapsed()
     );
+    assert_eq!(reads_of_dun_ski(), 3, "the change had dun-ski read again");
 }
 
 #[test]

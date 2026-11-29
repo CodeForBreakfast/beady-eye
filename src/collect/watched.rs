@@ -289,6 +289,9 @@ fn listening<'p>(
             connecting: at.is_some(),
             patience,
             asked: projects.into_iter().map(str::to_string).collect(),
+            forgets_beads: staying
+                .as_ref()
+                .is_some_and(|staying| matches!(staying.tells, Tells::WhatAProducerWould { .. })),
             ..Watcher::default()
         }),
         moved: Condvar::new(),
@@ -362,6 +365,9 @@ struct Watcher {
     /// How many answers have changed what a project holds, over every
     /// connection, which numbers each project's beads.
     changes: u64,
+    /// Whether the run reads its trackers for itself, and so holds none of
+    /// the beads it is sent, only that they came.
+    forgets_beads: bool,
 }
 
 /// One project as the watcher last said it stood.
@@ -559,12 +565,19 @@ impl Watcher {
         match line {
             Line::Bead { project, bd, row } => {
                 let bead = Arc::new(bead_of(row).ok()?);
-                let listed = Listed { bead, bd };
-                Arc::make_mut(&mut self.arriving(&project).beads)
-                    .insert(listed.bead.id.clone(), listed);
+                let forgets_beads = self.forgets_beads;
+                let arriving = self.arriving(&project);
+                if !forgets_beads {
+                    let listed = Listed { bead, bd };
+                    Arc::make_mut(&mut arriving.beads).insert(listed.bead.id.clone(), listed);
+                }
             }
             Line::Gone { project, id } => {
-                Arc::make_mut(&mut self.arriving(&project).beads).remove(&id);
+                let forgets_beads = self.forgets_beads;
+                let arriving = self.arriving(&project);
+                if !forgets_beads {
+                    Arc::make_mut(&mut arriving.beads).remove(&id);
+                }
             }
             Line::Freshness {
                 project,
@@ -2222,6 +2235,31 @@ path = "/srv/work/dunwich"
         assert_eq!(fingerprint(&then), fingerprint(&first));
     }
 
+    /// A run reading its trackers for itself needs only that beads came,
+    /// so it holds none of them.
+    #[test]
+    fn a_run_that_forgets_beads_holds_none_and_still_counts_each_change() {
+        let mut watcher = Watcher {
+            forgets_beads: true,
+            ..Watcher::default()
+        };
+        let first = taking(
+            &mut watcher,
+            &[
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+
+        let then = taking(
+            &mut watcher,
+            &[gone("dun-1"), fresh("dunwich", json!("ok"))],
+        );
+
+        assert!(first.0.beads.is_empty() && then.0.beads.is_empty());
+        assert_ne!(fingerprint(&then), fingerprint(&first));
+    }
+
     #[test]
     fn an_answer_bringing_a_bead_or_its_going_moves_the_fingerprint() {
         let mut watcher = Watcher::default();
@@ -2320,9 +2358,10 @@ path = "/srv/work/dunwich"
         );
         let cfg = projects();
 
-        let (_heard, told) = as_a_producer(&at, &cfg);
+        let (heard, told) = as_a_producer(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert!(heard.watcher.said().current["dunwich"].beads.is_empty());
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
     }
