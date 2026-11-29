@@ -3098,6 +3098,50 @@ mod tests {
         }
     }
 
+    /// A gate that bd no longer lists waiting on the pull request has moved
+    /// only where what happened would have settled it.
+    #[test]
+    fn a_gate_bd_no_longer_lists_has_moved_only_if_what_happened_concerns_it() {
+        let resolving = written(
+            "arkham",
+            &format!("gate resolve ark-eb1 --reason {READY_REASON}"),
+        );
+        let runner = captured(FakeRunner::default(), "arkham")
+            .with(
+                &gate_list("arkham"),
+                &gate_list_with_42_awaited_for_review(),
+            )
+            .with(&queried(42..=42), &answer(42, OPEN))
+            .with(&resolving, "✓ Gate resolved: ark-eb1\n");
+        let gate = |id: &str, until| Waiting {
+            project: "arkham".to_string(),
+            gate: id.to_string(),
+            until,
+            blocks: Vec::new(),
+            made: None,
+        };
+        let awaited = Awaited {
+            pull_request: pr(42),
+            waiting: vec![
+                gate("ark-eb1", Until::ReadyForReview),
+                gate("ark-gone", Until::ReadyForReview),
+                gate("ark-far", Until::Merged),
+            ],
+        };
+
+        let settled = settled_together(&runner, &[awaited]);
+
+        let [Settled::Acted { projects, .. }] = &settled[..] else {
+            panic!("settling came to {settled:?}");
+        };
+        let moved: Vec<&str> = projects
+            .iter()
+            .flat_map(|project| &project.moved)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(moved, ["ark-gone"]);
+    }
+
     /// The query about each of `numbers` in example/ark.
     fn queried(numbers: RangeInclusive<u64>) -> String {
         let fields = pr_events::fields(EVENTS);

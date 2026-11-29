@@ -239,7 +239,8 @@ impl KeptGates {
     /// Read the project's gates from `from`, which is bd where the watcher
     /// does not answer for the project. A project read from bd after the
     /// watcher has its bead gates' beads asked after again, since the
-    /// watcher's answers for them may be old.
+    /// watcher's answers for them may be old. Any read catches up with bd,
+    /// since a project bd may be ahead of the watcher on is read from bd.
     fn read(&mut self, cli: &Cli, project: &Project, settles: &Gates, from: Source) {
         let settled_here = |repo: Option<&str>| settles.settles(repo.and_then(gate::owner));
         let held = match from {
@@ -253,9 +254,7 @@ impl KeptGates {
         };
         self.read = held.unwrap_or_else(|| cli.gates_listed(project, settled_here));
         self.stale = self.read.is_err();
-        if answered == Source::Bd && !self.stale {
-            self.ahead_of_the_watcher = false;
-        }
+        self.ahead_of_the_watcher = false;
         if std::mem::replace(&mut self.answered, answered) < answered {
             self.asked.clear();
         }

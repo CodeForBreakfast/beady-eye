@@ -1113,6 +1113,20 @@ mod tests {
         assert!(!passing.report(arkham()));
     }
 
+    /// The loop waits for its next wake only while no change is waiting, so
+    /// one waiting when none was reported would have it spin.
+    #[test]
+    fn a_change_waits_from_when_it_is_raised_until_it_is_taken() {
+        let waiting = ChangeWaiting::default();
+        assert!(!waiting.waiting());
+
+        waiting.raise();
+        assert!(waiting.waiting());
+
+        assert!(waiting.taken());
+        assert!(!waiting.waiting());
+    }
+
     #[test]
     fn a_vouch_neither_wakes_the_loop_nor_waits_for_it() {
         let (wake, woken) = mpsc::sync_channel(1);
