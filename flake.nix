@@ -3850,7 +3850,7 @@ and a second line"
               done
 
               # The server reports the version, so its bundle is built again.
-              ${buildPluginBundle}/bin/build-plugin-bundle plugin
+              ${buildPluginBundle}/bin/build-plugin-bundle plugin || exit 1
 
               rewrite README.md sed -E \
                 "s|(CodeForBreakfast/beady-eye[@#]plugin-v)[^[:space:]\`\"]+|\1$version|g"
@@ -4003,6 +4003,12 @@ and a second line"
             fail "README's marketplace pin does not name the candidate's tag:"
           grep -qF 'github:CodeForBreakfast/beady-eye/v1.1.0' "$tree/README.md" ||
             fail "bdi's flake pin was stamped with the plugin's version:"
+
+          # A server that no longer builds leaves the bundle on the version
+          # before, so the stamp is refused rather than reported done.
+          echo 'import { missing } from "./nowhere"' > "$tree/plugin/src/main.ts"
+          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
+          [ "$status" = 1 ] || fail "expected exit 1 for a server that does not build, got $status:"
 
           output="$( stamp-version 2>&1 )" && status=0 || status=$?
           [ "$status" = 2 ] || fail "expected exit 2 with no argument, got $status:"

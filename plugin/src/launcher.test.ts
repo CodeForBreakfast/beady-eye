@@ -1,11 +1,12 @@
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import mcpConfig from '../.mcp.json'
 import { aPrivateDirectory, cleanUp, cleanUpAfterEach } from './test-watcher'
 
-const pluginRoot = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const pluginRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 // biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it in .mcp.json.
 const pluginRootVariable = '${CLAUDE_PLUGIN_ROOT}'
 
