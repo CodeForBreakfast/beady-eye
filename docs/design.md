@@ -2923,10 +2923,10 @@ answered, for a session that named the wrong one.
 to the connection, and the line watching every project for the work the
 session holds goes on it too, so a watcher holds one connection for each
 session however many beads it watches. The connection opens when the first
-watch starts and closes when the last one stops. Whenever it opens, each
-bead's line goes ahead of the line watching every project, so a bead's first
-answer is its own. The plugin hands each watch the
-lines about its bead, closed by its project's freshness line.
+watch starts and closes when the last one stops. Whenever it opens, the line
+watching every project goes first, so that watch hears each project whole
+before it decides which work the session holds. The plugin hands each watch
+the lines about its bead, closed by its project's freshness line.
 
 **`unwatch` takes a watch back with an `unwatch` line, where the watcher's
 freshness line has said it takes one.** Otherwise the plugin closes the
@@ -2943,7 +2943,9 @@ again, and only the watcher can say it has not. A bead the connection
 has never been sent, such as a closed one, can have a batch for its project
 that was already on its way arrive ahead of its answer. The `watch` tool then
 answers that the bead is not heard of yet, and the next batch for the project
-brings the bead. No change is lost or told wrongly.
+brings the bead. In the same way, after an outage the session can be told the
+watcher is back before such a bead has been answered, and the bead's change
+then follows as news of its own. No change is lost or told wrongly.
 
 **A watch names the agent session the plugin serves now.** Once the plugin
 knows its session's id, each bead's line is
