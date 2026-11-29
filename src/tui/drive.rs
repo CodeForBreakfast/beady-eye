@@ -848,7 +848,7 @@ fn answered(
                 outstanding.came_back(),
                 &snapshot.projects,
                 &snapshot.speaks_until,
-                &snapshot.read_at,
+                &snapshot.vouched_elsewhere,
                 &snapshot.failed_projects,
                 Utc::now(),
             );
@@ -3427,11 +3427,37 @@ pub(super) mod tests {
     /// it went, vouch for the project only from when that process read them.
     #[test]
     fn rows_another_process_read_an_hour_ago_have_lapsed() {
+        let an_hour_ago =
+            BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]);
+        let collected = Snapshot {
+            read_at: an_hour_ago.clone(),
+            vouched_elsewhere: an_hour_ago,
+            ..a_snapshot()
+        };
+
+        assert_eq!(
+            lapsed_once_collected(collected),
+            Some(vec!["arkham".to_string()])
+        );
+    }
+
+    /// A read of this run's own vouches for the project once it comes back,
+    /// however long ago it began.
+    #[test]
+    fn a_read_begun_an_hour_ago_vouches_once_it_is_back() {
+        let collected = Snapshot {
+            read_at: BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]),
+            ..a_snapshot()
+        };
+
+        assert_eq!(lapsed_once_collected(collected), Some(Vec::new()));
+    }
+
+    /// What the view was last told had lapsed, once `collected` comes back
+    /// for arkham, which does not poll and lapses a minute after a vouch.
+    fn lapsed_once_collected(collected: Snapshot) -> Option<Vec<String>> {
         let mut view = Recorder::default();
         let (ask, _asked) = mpsc::channel();
-        let mut collected = a_snapshot();
-        collected.read_at =
-            BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]);
         let events = waiting(vec![
             Event::Collected(Box::new(collected)),
             Event::Key(key(KeyCode::Char('x'))),
@@ -3450,7 +3476,7 @@ pub(super) mod tests {
         )
         .expect("the loop runs");
 
-        assert_eq!(view.lapsed.last(), Some(&vec!["arkham".to_string()]));
+        view.lapsed.last().cloned()
     }
 
     /// The word is what keeps a quiet project from lapsing, and it asks for

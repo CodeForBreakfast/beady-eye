@@ -2270,9 +2270,9 @@ one run.
 
 **What shows that failure is the lapse.** A project that does not poll is
 vouched for by each read of it that comes back and each covered line naming
-it. A read vouches from when its rows were read, which for rows the watcher
-answered is its `as_of`. So a view drawing what a gone watcher last said
-renews nothing.
+it. A read the run makes itself vouches as it comes back. Rows the watcher
+answered vouch only from its `as_of`, so a view drawing what a gone watcher
+last said renews nothing.
 Once `[changes] covered_for_seconds` passes with neither, its mark turns to
 `?` in the colour that asks to be looked at, and the age beside it goes on
 counting from its last read. A change report renews it through the read it

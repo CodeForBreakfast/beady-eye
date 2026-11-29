@@ -65,6 +65,7 @@ pub(in crate::tui) fn a_snapshot() -> Snapshot {
         unanswered_by_the_watcher: Vec::new(),
         watcher_down: false,
         read_at: BTreeMap::new(),
+        vouched_elsewhere: Default::default(),
         speaks_until: BTreeMap::new(),
         collected: vec![tree],
         out_of_focus: BTreeSet::new(),

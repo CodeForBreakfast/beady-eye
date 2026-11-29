@@ -588,7 +588,7 @@ fn read_what_is_due(
     refreshing.came_back(
         &snapshot.projects,
         &snapshot.speaks_until,
-        &snapshot.read_at,
+        &snapshot.vouched_elsewhere,
         &snapshot.failed_projects,
         Utc::now(),
     );

@@ -274,6 +274,7 @@ pub fn build(
         mut trees,
         failed_projects,
         read_at,
+        vouched_elsewhere,
         speaks_until,
         read_for_reach,
     } = collected;
@@ -334,6 +335,7 @@ pub fn build(
         collected: trees,
         out_of_focus: BTreeSet::new(),
         read_at,
+        vouched_elsewhere,
         speaks_until,
         projects: cfg.read().map(|p| p.name.clone()).collect(),
         views: cfg.views.iter().map(|view| view.name.clone()).collect(),
@@ -1183,6 +1185,7 @@ render = "⇢ {repo} #{number}"
                 trees: Vec::new(),
                 failed_projects: Vec::new(),
                 read_at: std::collections::BTreeMap::new(),
+                vouched_elsewhere: Default::default(),
                 speaks_until: std::collections::BTreeMap::new(),
                 read_for_reach: std::collections::BTreeSet::new(),
             },

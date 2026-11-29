@@ -45,6 +45,9 @@ use super::watcher::{self, Answer, BeadReadiness, Held};
 /// rather than only when it was assembled.
 struct Read {
     at: DateTime<Utc>,
+    /// Whether `at` is when another process vouched for what was read,
+    /// rather than when this run read it.
+    vouched_elsewhere: bool,
     work: Result<ProjectWork, TrackerFailure>,
     /// What `work` was read against, where that could be established. The
     /// next refresh of this project skips the cascade only against this, so
@@ -596,7 +599,8 @@ impl Collection {
                 // the cascade had run and the foot must not draw it as
                 // stale.
                 if let Some(standing) = self.read.get_mut(&project.name) {
-                    standing.at = as_of;
+                    standing.at = as_of.unwrap_or(now);
+                    standing.vouched_elsewhere = as_of.is_some();
                 }
             }
             Ok(Refresh::Read {
@@ -616,7 +620,8 @@ impl Collection {
                 self.read.insert(
                     project.name.clone(),
                     Read {
-                        at: as_of,
+                        at: as_of.unwrap_or(now),
+                        vouched_elsewhere: as_of.is_some(),
                         work: Ok(*work),
                         taken_at: at.map(|at| *at),
                     },
@@ -633,6 +638,7 @@ impl Collection {
                     project.name.clone(),
                     Read {
                         at: now,
+                        vouched_elsewhere: false,
                         work: Err(open_failure(&failure)),
                         taken_at: None,
                     },
@@ -870,6 +876,12 @@ impl Collection {
             .map(|(project, read)| (project.to_string(), read.at))
             .collect();
 
+        let vouched_elsewhere = self
+            .standing(cfg)
+            .filter(|(_, read)| read.vouched_elsewhere)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect();
+
         let speaks_until = self.speaks_until(cfg);
 
         let read_for_reach = cfg
@@ -883,6 +895,7 @@ impl Collection {
                 trees,
                 failed_projects,
                 read_at,
+                vouched_elsewhere,
                 speaks_until,
                 read_for_reach,
             },
@@ -2438,6 +2451,37 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         assert_eq!(trackers.tracker("dunwich").asked(), [Asked::Fingerprint]);
         assert_eq!(after.read_at["dunwich"], vouched);
+        assert_eq!(
+            after.vouched_elsewhere,
+            BTreeMap::from([("dunwich".to_string(), vouched)])
+        );
+    }
+
+    /// A tracker read as it is asked is vouched for by this run, so the
+    /// snapshot names no other process vouching for it.
+    #[test]
+    fn a_tracker_read_as_it_is_asked_is_vouched_for_by_no_other_process() {
+        let cfg = one_project();
+        let mut standing = Collection::default();
+        let first = standing.collect(
+            &cfg,
+            &panes(),
+            &dunwich_with(dunwich_tracker()),
+            &Wanted::Everything,
+            Filter::All,
+            now(),
+        );
+        let skipped = standing.collect(
+            &cfg,
+            &panes(),
+            &dunwich_with(dunwich_tracker()),
+            &dunwich_alone(),
+            Filter::All,
+            now(),
+        );
+
+        assert_eq!(first.vouched_elsewhere, BTreeMap::new());
+        assert_eq!(skipped.vouched_elsewhere, BTreeMap::new());
     }
 
     /// Skipping the read must not skip the drawing. What a node says about

@@ -95,12 +95,13 @@ impl Refreshing {
     }
 
     /// The read [`Self::due`] last named has come back at `now`, having read
-    /// `projects`, each dated by `read_at` where it was read before then.
+    /// `projects`, each dated by `vouched_elsewhere` where it was answered
+    /// from what another process read.
     pub fn came_back(
         &mut self,
         projects: &[String],
         speaks_until: &BTreeMap<String, DateTime<Utc>>,
-        read_at: &BTreeMap<String, DateTime<Utc>>,
+        vouched_elsewhere: &BTreeMap<String, DateTime<Utc>>,
         failed: &[FailedProject],
         now: DateTime<Utc>,
     ) {
@@ -108,7 +109,7 @@ impl Refreshing {
             self.outstanding.came_back(),
             projects,
             speaks_until,
-            read_at,
+            vouched_elsewhere,
             failed,
             now,
         );

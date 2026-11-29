@@ -71,8 +71,8 @@ impl Reading {
 
     /// A collection has come back, having read `projects`, after the read
     /// `read` names went out — or nothing, where it was asked for by nobody.
-    /// `read_at` dates each project's rows, where they were read before the
-    /// collection came back.
+    /// `vouched_elsewhere` dates the rows of each project answered from what
+    /// another process read, which vouch for it only from then.
     ///
     /// Every project that read covered now has nothing coming, so this is
     /// where each of them arms its next ask. The only place: a read that
@@ -83,7 +83,7 @@ impl Reading {
         read: Option<Wanted>,
         projects: &[String],
         speaks_until: &BTreeMap<String, DateTime<Utc>>,
-        read_at: &BTreeMap<String, DateTime<Utc>>,
+        vouched_elsewhere: &BTreeMap<String, DateTime<Utc>>,
         failed: &[FailedProject],
         now: DateTime<Utc>,
     ) {
@@ -95,7 +95,10 @@ impl Reading {
         };
         for project in &mut self.polling {
             let speaks_until = speaks_until.get(project.project()).copied();
-            let as_of = read_at.get(project.project()).copied().unwrap_or(now);
+            let as_of = vouched_elsewhere
+                .get(project.project())
+                .copied()
+                .unwrap_or(now);
             let read_on_demand = gained.iter().any(|named| named == project.project());
             if read_on_demand {
                 project.was_read(now, as_of, speaks_until);

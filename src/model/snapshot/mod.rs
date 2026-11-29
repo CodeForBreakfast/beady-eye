@@ -594,6 +594,7 @@ pub struct Collected {
     pub trees: Vec<Tree>,
     pub failed_projects: Vec<FailedProject>,
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
     /// The projects read only for what the trees reach in them. None roots a
     /// tree, so a pane in one that no drawn bead holds is on work nothing
@@ -714,6 +715,11 @@ pub struct Snapshot {
     /// nothing else, so `generated_at` answers this for a consumer.
     #[serde(skip)]
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    /// When another process last vouched for each project this run
+    /// answered from what that process read, rather than reading it itself.
+    /// Not part of the JSON contract, as `read_at` is not.
+    #[serde(skip)]
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     /// When each project's standing read stops speaking for its tracker with
     /// nothing written — the soonest `defer_until` it held back — for the
     /// projects whose read holds one back.
@@ -793,6 +799,7 @@ impl Snapshot {
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             read_at: BTreeMap::new(),
+            vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
             projects,
             views: Vec::new(),
