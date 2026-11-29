@@ -180,13 +180,14 @@ fn speaks_until(beads: &[Arc<Bead>], read_at: DateTime<Utc>) -> Option<DateTime<
 /// What one refresh of one project did.
 pub(super) enum Refresh {
     /// Nothing has moved since the read that is standing, so there is nothing
-    /// to replace it with. It speaks for the tracker as of `as_of`.
-    Unchanged { as_of: DateTime<Utc> },
+    /// to replace it with. `as_of` is as `Read` gives it.
+    Unchanged { as_of: Option<DateTime<Utc>> },
     /// What the tracker says now, and what it was read against. `None` where
     /// the probe could not answer, which has every later refresh read in full
     /// rather than compare against a state nobody established. `as_of` is
-    /// when what it says was last vouched for: when it was asked, unless the
-    /// tracker answered from what another process read.
+    /// when another process last vouched for what it says, where the tracker
+    /// answered from what that process read, and nothing where it was read
+    /// as it was asked.
     ///
     /// `at` and `work` are behind a box because `Unchanged` is the usual
     /// answer and carries only its date: a project that has not moved would
@@ -196,7 +197,7 @@ pub(super) enum Refresh {
     Read {
         at: Option<Box<ReadAt>>,
         work: Box<ProjectWork>,
-        as_of: DateTime<Utc>,
+        as_of: Option<DateTime<Utc>>,
         /// What the journal said just before `work` was read, where the
         /// tracker was opened with its journal.
         journal: Option<Result<Tailed, RunFailure>>,
@@ -246,7 +247,7 @@ pub(super) fn refresh_project(
     now: DateTime<Utc>,
 ) -> Result<Refresh, OpenFailure> {
     let tracker = trackers.of(project)?;
-    let as_of = tracker.as_of().unwrap_or(now);
+    let as_of = tracker.as_of();
 
     let probed = probing
         .then(|| tracker.fingerprint().and_then(Result::ok))

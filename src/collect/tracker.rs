@@ -162,6 +162,12 @@ pub trait Trackers: Sync {
     fn watches(&self, _project: &str) -> Option<Watches> {
         None
     }
+
+    /// Whether a watcher this run read through has gone, with none
+    /// answering since, so what it last said is drawn as it stood.
+    fn the_watcher_is_down(&self) -> bool {
+        false
+    }
 }
 
 /// Who watches one project's beads, as a running watcher says.
@@ -186,6 +192,10 @@ impl<T: Trackers + ?Sized> Trackers for &T {
 
     fn watches(&self, project: &str) -> Option<Watches> {
         (**self).watches(project)
+    }
+
+    fn the_watcher_is_down(&self) -> bool {
+        (**self).the_watcher_is_down()
     }
 }
 

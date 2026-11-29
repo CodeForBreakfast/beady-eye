@@ -56,6 +56,7 @@ fn an_empty_group_draws_nothing() {
             trees: vec![tree_of("dunwich", DUNWICH)],
             failed_projects: Vec::new(),
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },
