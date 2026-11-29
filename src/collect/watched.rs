@@ -2261,6 +2261,26 @@ path = "/srv/work/dunwich"
     }
 
     #[test]
+    fn a_bead_said_to_have_gone_is_gone_from_the_answer() {
+        let mut watcher = Watcher::default();
+        let first = taking(
+            &mut watcher,
+            &[
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+
+        let then = taking(
+            &mut watcher,
+            &[gone("dun-1"), fresh("dunwich", json!("ok"))],
+        );
+
+        assert!(first.0.beads.contains_key("dun-1"));
+        assert!(then.0.beads.is_empty());
+    }
+
+    #[test]
     fn an_answer_bringing_a_bead_or_its_going_moves_the_fingerprint() {
         let mut watcher = Watcher::default();
         let first = taking(
@@ -2358,12 +2378,52 @@ path = "/srv/work/dunwich"
         );
         let cfg = projects();
 
+        let (_heard, told) = as_a_producer(&at, &cfg);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+    }
+
+    /// The run reads its trackers for itself, so it holds none of the beads
+    /// the watcher sends.
+    #[test]
+    fn heard_as_a_producer_the_beads_sent_are_not_held() {
+        let at = a_watcher_saying(
+            "producer-holds-none",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let cfg = projects();
+
         let (heard, told) = as_a_producer(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
         assert!(heard.watcher.said().current["dunwich"].beads.is_empty());
-        assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
+    }
+
+    /// Dropping what hears the watcher is the run being done with it.
+    #[test]
+    fn heard_as_a_producer_dropping_it_hangs_up() {
+        let at = a_socket("producer-hangs-up");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (hung_up, hanging_up) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut connection, _) = watcher.accept().expect("the run connects");
+            writeln!(connection, "{}", fresh("dunwich", json!("ok"))).expect("sent");
+            let mut asked = String::new();
+            let _ = connection.read_to_string(&mut asked);
+            hung_up.send(()).expect("the test waits");
+        });
+        let cfg = projects();
+        let (heard, told) = as_a_producer(&at, &cfg);
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+
+        drop(heard);
+
+        assert_eq!(hanging_up.recv_timeout(A_MOMENT), Ok(()));
     }
 
     /// None of these says the tracker is as the run last read it, nor that it
