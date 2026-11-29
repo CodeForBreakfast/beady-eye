@@ -2164,10 +2164,9 @@ $pinned"
         '';
 
         # The Claude Code plugin releases on a version of its own, which its
-        # plugin.json declares. Its npm package carries it too, and its
-        # .mcp.json starts the server at it, so a bump that forgets either
-        # installs one release's plugin over another release's server. The
-        # README's install line pins a plugin tag wherever it carries one.
+        # plugin.json declares. Its npm package carries it too, and the server
+        # bundled from that package reports it. The README's install line pins
+        # a plugin tag wherever it carries one.
         claudePluginVersionsAgree = pkgs.writeShellScriptBin "claude-plugin-versions-agree" ''
           set -u
 
@@ -2175,7 +2174,6 @@ $pinned"
           jq=${pkgs.jq}/bin/jq
 
           version="$($jq -r .version plugin/.claude-plugin/plugin.json)"
-          package="$($jq -r .name plugin/package.json)"
 
           wrong=""
           disagrees() { wrong="$wrong  $1"$'\n'; }
@@ -2183,11 +2181,6 @@ $pinned"
           packaged="$($jq -r .version plugin/package.json)"
           [ "$packaged" = "$version" ] ||
             disagrees "plugin/package.json declares $packaged."
-
-          pinned="$($jq -r '.mcpServers[].args[]' plugin/.mcp.json |
-            sed -n "s|^$package@||p")"
-          [ "$pinned" = "$version" ] ||
-            disagrees "plugin/.mcp.json starts $package at ''${pinned:-no version}."
 
           for tag in $(grep -oE 'CodeForBreakfast/beady-eye[@#]plugin-v[^[:space:]`"]+' README.md |
             sed 's|.*plugin-v|plugin-v|' | sort -u); do
@@ -2218,9 +2211,7 @@ $pinned"
               > "$tree/plugin/.claude-plugin/plugin.json"
             printf '{ "name": "@example/server", "version": "%s" }\n' "$2" \
               > "$tree/plugin/package.json"
-            printf '{ "mcpServers": { "example": { "command": "npx", "args": ["-y", "%s"] } } }\n' "$3" \
-              > "$tree/plugin/.mcp.json"
-            printf '%s\n' "$4" > "$tree/README.md"
+            printf '%s\n' "$3" > "$tree/README.md"
           }
 
           fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
@@ -2241,25 +2232,17 @@ $pinned"
 
           pin='$ claude plugin marketplace add CodeForBreakfast/beady-eye@plugin-v0.2.0'
 
-          sites 0.2.0 0.2.0 @example/server@0.2.0 "$pin"
-          accepts "it refused four sites that agree:"
+          sites 0.2.0 0.2.0 "$pin"
+          accepts "it refused three sites that agree:"
 
           # A README with no install line pins nothing to disagree with.
-          sites 0.2.0 0.2.0 @example/server@0.2.0 'no pin here'
+          sites 0.2.0 0.2.0 'no pin here'
           accepts "it refused a README that pins no plugin tag:"
 
-          sites 0.2.0 0.1.0 @example/server@0.2.0 "$pin"
+          sites 0.2.0 0.1.0 "$pin"
           refuses "it accepted a package left on the previous version:" "plugin/package.json declares 0.1.0"
 
-          sites 0.2.0 0.2.0 @example/server@0.1.0 "$pin"
-          refuses "it accepted a server started at the previous version:" "starts @example/server at 0.1.0"
-
-          # The pin has to name the package itself, so a server started under
-          # another name is no pin at all.
-          sites 0.2.0 0.2.0 @example/other@0.2.0 "$pin"
-          refuses "it read another package's pin as the server's:" "at no version"
-
-          sites 0.2.0 0.2.0 @example/server@0.2.0 \
+          sites 0.2.0 0.2.0 \
             '$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.1.0'
           refuses "it accepted a README pinning the previous plugin tag:" "to plugin-v0.1.0"
 
@@ -3799,8 +3782,8 @@ and a second line"
         # place `nix flake check` holds together for its track. For bdi those
         # are Cargo.toml, Cargo.lock, README's flake pin and herdr-plugin.toml.
         # For the Claude Code plugin they are its plugin.json, its
-        # package.json, the server version its .mcp.json starts and README's
-        # marketplace pin. Main never carries it.
+        # package.json, the server bundled from it and README's marketplace
+        # pin. Main never carries it.
         stampVersion = pkgs.writeShellScriptBin "stamp-version" ''
           set -u
 
@@ -3866,9 +3849,8 @@ and a second line"
                   "s|^(  \"version\": )\"[^\"]*\"|\1\"$version\"|"
               done
 
-              package="$(${pkgs.jq}/bin/jq -r .name plugin/package.json)"
-              rewrite plugin/.mcp.json sed \
-                "s|\"$package@[^\"]*\"|\"$package@$version\"|"
+              # The server reports the version, so its bundle is built again.
+              ${buildPluginBundle}/bin/build-plugin-bundle plugin
 
               rewrite README.md sed -E \
                 "s|(CodeForBreakfast/beady-eye[@#]plugin-v)[^[:space:]\`\"]+|\1$version|g"
@@ -3977,22 +3959,21 @@ and a second line"
           {
             "name": "@example/server",
             "version": "1.1.0",
+            "scripts": {
+              "build": "bun build src/main.ts --target node --outfile dist/server.js"
+            },
             "dependencies": {
               "example-lib": "1.1.0"
             }
           }
           EOF
 
-          cat > "$tree/plugin/.mcp.json" <<'EOF'
-          {
-            "mcpServers": {
-              "example": {
-                "command": "npx",
-                "args": ["-y", "@example/server@1.1.0"]
-              }
-            }
-          }
+          mkdir -p "$tree/plugin/src" "$tree/plugin/dist"
+          cat > "$tree/plugin/src/main.ts" <<'EOF'
+          import { version } from '../package.json'
+          console.log(version)
           EOF
+          echo 'console.log("1.1.0")' > "$tree/plugin/dist/server.js"
 
           cat > "$tree/README.md" <<'EOF'
           inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v1.1.0";
@@ -4000,7 +3981,7 @@ and a second line"
           EOF
 
           output="$( stamp-version plugin 1.2.0-rc.3 "$tree" 2>&1 )" ||
-            fail "it refused a tree holding all four of the plugin's places:"
+            fail "it refused a tree holding all of the plugin's places:"
 
           output="$( claude-plugin-versions-agree "$tree" 2>&1 )" ||
             fail "the plugin's places do not agree once stamped:"
@@ -4013,25 +3994,15 @@ and a second line"
           grep -qF '"example-lib": "1.1.0"' "$tree/plugin/package.json" ||
             fail "a dependency's version was stamped as the package's:"
 
-          output="$( cat "$tree/plugin/.mcp.json" )"
-          grep -qF '"@example/server@1.2.0-rc.3"' "$tree/plugin/.mcp.json" ||
-            fail ".mcp.json does not start the candidate's server:"
+          output="$( cat "$tree/plugin/dist/server.js" )"
+          grep -qF '1.2.0-rc.3' "$tree/plugin/dist/server.js" ||
+            fail "the bundled server does not report the candidate:"
 
           output="$( cat "$tree/README.md" )"
           grep -qF 'beady-eye#plugin-v1.2.0-rc.3' "$tree/README.md" ||
             fail "README's marketplace pin does not name the candidate's tag:"
           grep -qF 'github:CodeForBreakfast/beady-eye/v1.1.0' "$tree/README.md" ||
             fail "bdi's flake pin was stamped with the plugin's version:"
-
-          # A server started under another name is no pin, so it is refused by
-          # name rather than left starting the published server.
-          sed -i 's|@example/server@|@example/other@|' "$tree/plugin/.mcp.json"
-          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
-          [ "$status" = 1 ] || fail "expected exit 1 for a .mcp.json without the server's pin, got $status:"
-          case "$output" in
-            *plugin/.mcp.json*) ;;
-            *) fail "the refusal did not name plugin/.mcp.json:" ;;
-          esac
 
           output="$( stamp-version 2>&1 )" && status=0 || status=$?
           [ "$status" = 2 ] || fail "expected exit 2 with no argument, got $status:"
@@ -4161,6 +4132,32 @@ and a second line"
           outputHashAlgo = "sha256";
           outputHash = "sha256-ePTsz9+nLgDzUAagE8bLl5XxkMQgwNJzgRmsGOK/qX0=";
         };
+
+        # Writes plugin/dist/server.js, the bundle the plugin starts its server
+        # from, as `bun run build` in a checkout does. bun names each module in
+        # the bundle by its real path from where it builds, so node_modules is
+        # copied in rather than linked, which would write store paths into it.
+        buildPluginBundle = pkgs.writeShellScriptBin "build-plugin-bundle" ''
+          set -eu
+
+          plugin="$(cd "$1" && pwd)"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          for entry in "$plugin"/* "$plugin"/.[!.]*; do
+            [ -e "$entry" ] || continue
+            case "''${entry##*/}" in
+              node_modules | dist) ;;
+              *) cp -r "$entry" "$work/" ;;
+            esac
+          done
+          cp -r ${pluginModules}/node_modules "$work/node_modules"
+          chmod -R u+w "$work"
+
+          (cd "$work" && HOME="$work" PATH="${pkgs.bun}/bin:$PATH" bun run build) >&2
+          mkdir -p "$plugin/dist"
+          cp "$work/dist/server.js" "$plugin/dist/server.js"
+        '';
 
         # commy type-checks with Effect's build of tsc, which adds the Effect
         # language service's diagnostics to the compiler's own. Its npm
@@ -4359,7 +4356,6 @@ and a second line"
             claude-plugin-versions-agree ${sourceOf [
               ./plugin/.claude-plugin/plugin.json
               ./plugin/package.json
-              ./plugin/.mcp.json
               ./README.md
             ]}
             touch $out
@@ -4385,6 +4381,21 @@ and a second line"
           palette = checkOf "palette" null [ coloursComeFromThePalette ]
             "colours-come-from-the-palette";
           palette-test = coloursComeFromThePaletteTest;
+
+          # A marketplace installs the plugin from its tag, so the bundle its
+          # server starts from is committed, and has to be what its source and
+          # lock build.
+          plugin-bundle = pkgs.runCommand "beady-eye-plugin-bundle" { } ''
+            cp -r ${pluginSource}/plugin plugin
+            chmod -R u+w plugin
+            ${buildPluginBundle}/bin/build-plugin-bundle plugin
+            cmp -s plugin/dist/server.js ${pluginSource}/plugin/dist/server.js || {
+              echo "plugin/dist/server.js is not what the plugin's source and lock build."
+              echo "Run 'bun run build' in plugin/ and commit the bundle it writes."
+              exit 1
+            }
+            touch $out
+          '';
           plugin-lint = pluginCheck "lint" pluginTools "biome check .";
           plugin-test = pluginCheck "test" pluginTools "bun test";
           plugin-typecheck = pluginCheck "typecheck" pluginTools "tsc --noEmit -p .";

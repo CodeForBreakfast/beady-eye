@@ -1,18 +1,51 @@
-import { expect, test } from 'bun:test'
-import pluginManifest from '../.claude-plugin/plugin.json'
+import { afterEach, expect, setDefaultTimeout, test } from 'bun:test'
+import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import mcpConfig from '../.mcp.json'
+import { aPrivateDirectory, cleanUp, cleanUpAfterEach } from './test-watcher'
 
-/**
- * Claude Code writes every `${user_config.KEY}` into the server's environment,
- * as an empty string where the user set nothing. npm skips an empty
- * `npm_config_*` variable, so an unset setting leaves the `min-release-age`
- * an `.npmrc` sets in force, and only a value the user chose replaces it.
- */
-test("a machine sets the npm release age the plugin's server starts under, and an unset one changes nothing", () => {
-  expect(mcpConfig.mcpServers['beady-eye'].env.npm_config_min_release_age).toBe(
-    '${user_config.NPM_MIN_RELEASE_AGE}',
+const pluginRoot = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+// biome-ignore lint/suspicious/noTemplateCurlyInString: Claude Code expands it in .mcp.json.
+const pluginRootVariable = '${CLAUDE_PLUGIN_ROOT}'
+
+afterEach(cleanUpAfterEach)
+// A busy machine can take seconds to start node.
+setDefaultTimeout(60_000)
+
+/** The plugin's server, started as Claude Code starts it from `.mcp.json`,
+ * with `${CLAUDE_PLUGIN_ROOT}` standing for this checkout's plugin. */
+const theServerAsLaunched = async () => {
+  const launch = mcpConfig.mcpServers['beady-eye']
+  const home = aPrivateDirectory()
+  const client = new Client({ name: 'session', version: '0' })
+  await client.connect(
+    new StdioClientTransport({
+      command: launch.command,
+      args: launch.args.map((arg) => arg.replaceAll(pluginRootVariable, pluginRoot)),
+      env: {
+        PATH: process.env['PATH'] ?? '',
+        HOME: home,
+        XDG_STATE_HOME: join(home, 'state'),
+        XDG_RUNTIME_DIR: join(home, 'run'),
+      },
+    }),
   )
-  const setting = pluginManifest.userConfig.NPM_MIN_RELEASE_AGE
-  expect(setting.required).toBe(false)
-  expect(setting).not.toHaveProperty('default')
+  cleanUp.push(() => client.close())
+  return client
+}
+
+test('the plugin starts its server under node, from the bundle it carries', () => {
+  expect(mcpConfig.mcpServers['beady-eye']).toEqual({
+    command: 'node',
+    args: [`${pluginRootVariable}/dist/server.js`],
+  })
+})
+
+test('the server the plugin starts answers with its watch tools', async () => {
+  const client = await theServerAsLaunched()
+
+  const { tools } = await client.listTools()
+
+  expect(tools.map((tool) => tool.name).sort()).toEqual(['unwatch', 'watch', 'watching'])
 })
