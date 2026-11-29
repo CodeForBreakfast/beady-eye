@@ -1,5 +1,14 @@
-import { afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -18,7 +27,10 @@ import {
 import type { Block } from './watches'
 
 const pluginRoot = new URL('..', import.meta.url).pathname
-const bundle = `${pluginRoot}dist/server.js`
+// Built from the source under test, beside rather than over the bundle the
+// plugin carries.
+const bundleDirectory = mkdtempSync(join(tmpdir(), 'beady-eye-bundle-'))
+const bundle = join(bundleDirectory, 'server.js')
 const session = '6f1c2d3e-4a5b-4c6d-8e7f-901234567890'
 const cleared = '0e1d2c3b-4a59-4876-9543-210fedcba987'
 
@@ -27,9 +39,11 @@ afterEach(cleanUpAfterEach)
 setDefaultTimeout(60_000)
 
 beforeAll(() => {
-  const build = Bun.spawnSync(['bun', 'run', 'build'], { cwd: pluginRoot })
+  const build = Bun.spawnSync(['bun', 'run', 'build', '--outfile', bundle], { cwd: pluginRoot })
   expect(build.exitCode).toBe(0)
 })
+
+afterAll(() => rmSync(bundleDirectory, { recursive: true, force: true }))
 
 /** The environment Claude Code starts the bundle with, with a home of the
  * test's own and whatever else `environment` adds. */

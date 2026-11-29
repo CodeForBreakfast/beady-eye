@@ -4006,7 +4006,7 @@ and a second line"
 
           # A server that no longer builds leaves the bundle on the version
           # before, so the stamp is refused rather than reported done.
-          echo 'import { missing } from "./nowhere"' > "$tree/plugin/src/main.ts"
+          printf 'import { missing } from "./nowhere"\nconsole.log(missing)\n' > "$tree/plugin/src/main.ts"
           output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
           [ "$status" = 1 ] || fail "expected exit 1 for a server that does not build, got $status:"
 
