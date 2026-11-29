@@ -2387,6 +2387,13 @@ reopened inside one poll is never sent closed. The source keeps each row as bd
 printed it and not as `bdi` parsed it, so a field `bdi` never reads still
 reaches a consumer, and a field a later bd adds needs no change here.
 
+**Each project is answered as its own tracker's read returns.** A read of
+every project, such as the first after a start, hands the watcher each project
+as soon as its tracker has answered, so a slow tracker delays only itself. A
+bead whose blocker sits in a project not yet answered is held as not ready,
+because nothing read says the blocker is finished. Its project is answered
+again once that tracker answers and the bead's readiness moves.
+
 **One per machine, found by its path.** The watcher's socket is its own, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` unless it is told a path, and it
 makes every check *Where the socket may sit* makes. It is a separate path

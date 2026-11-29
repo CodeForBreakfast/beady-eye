@@ -12,6 +12,8 @@ Minor release, **0.47.0 → 0.48.0**.
 
 **Fewer trackers read as unavailable when many share one server.** Each bdi now runs at most sixteen `bd` at a time to read trackers and settle gates, so reading many projects asks their server for far fewer connections at once.
 
+**A slow tracker no longer holds back every other project in `bdi watch`.** When the watcher reads every project, as it does on starting, it answers each project as soon as that project's tracker has been read. A bead waiting on a bead in a project not yet read reads as not ready until that project's tracker answers.
+
 **`bdi watch` keeps taking connections on a host that starts it with a low open-files limit.** It raises its own limit as far as the system allows, and says so on its error output if the system refuses.
 
 ## Upgrading

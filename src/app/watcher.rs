@@ -102,9 +102,9 @@ pub enum Said {
 
 /// Where the watcher's answers come from.
 pub trait ChangeSource: Send {
-    /// Block until the source says something of a project, and hand it over.
-    /// Nothing once the source has stopped.
-    fn next(&mut self) -> Option<Answer>;
+    /// Hand `told` each thing the source says of a project as soon as it is
+    /// said, and return once the source has stopped.
+    fn tell(&mut self, told: &mut dyn FnMut(Answer));
 }
 
 /// One project as the watcher holds it.
@@ -642,10 +642,10 @@ pub fn hold(
     into: &Mutex<Hold>,
     reached: &mut dyn FnMut(&str, Option<&TrackerFailure>),
 ) {
-    while let Some(answer) = source.next() {
+    source.tell(&mut |answer| {
         locked(into).taking(answer, reached);
         give_back_freed_memory();
-    }
+    });
 }
 
 /// Return the memory the last read and the last consumers' lines freed.
@@ -990,8 +990,8 @@ mod tests {
     struct Saying(std::vec::IntoIter<Answer>);
 
     impl ChangeSource for Saying {
-        fn next(&mut self) -> Option<Answer> {
-            self.0.next()
+        fn tell(&mut self, told: &mut dyn FnMut(Answer)) {
+            self.0.by_ref().for_each(told);
         }
     }
 
