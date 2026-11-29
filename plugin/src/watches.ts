@@ -341,11 +341,13 @@ const isDown = (why: Down) => `${theWatcher(why)} is down: ${whyDown(why)}.`
 /** The socket that let a connection down, where one did. */
 const socketOf = (why: Down) => (why instanceof SocketDown ? why.at : undefined)
 
+/** The ways a socket lets a connection down that a watcher restarting
+ * gives. */
+const mendingWays: readonly SocketDown['why'][] = ['refused', 'closed', 'wedged']
+
 /** Whether connecting again can mend why the watcher is down, as it does
  * once a watcher that is restarting is back. */
-const mendsItself = (why: Down) =>
-  why instanceof SocketDown &&
-  (why.why === 'refused' || why.why === 'closed' || why.why === 'wedged')
+const mendsItself = (why: Down) => why instanceof SocketDown && mendingWays.includes(why.why)
 
 /** Why the watcher is down, in a sentence for each socket that let `downs`
  * down. Where its downs gave reasons connecting again cannot mend, a socket
@@ -377,15 +379,48 @@ const whyRefused = (bead: Bead, reason: string) =>
 
 const listed = (beads: readonly Bead[]) => beads.map((bead) => `- ${named(bead)}`)
 
-const watcherDown = (downs: readonly Down[], beads: readonly Bead[]): Omit<News, 'told'> => ({
+/** A bead the watcher cannot watch, and why. */
+interface BeadDown {
+  readonly bead: Bead
+  readonly why: Down
+}
+
+/** `downs` gathered by why each is down. A socket's beads that connecting
+ * again can mend share one reason, and each reason it cannot mend has its own
+ * beads, so the session can tell which to tell the user of. */
+const byWhy = (downs: readonly BeadDown[]) => {
+  const sameWay = (one: Down, other: Down) =>
+    mendsItself(one) && mendsItself(other)
+      ? socketOf(one) === socketOf(other)
+      : Equal.equals(one, other)
+  const groups: { readonly why: Down; readonly beads: Bead[] }[] = []
+  for (const { bead, why } of downs) {
+    const group = groups.find((each) => sameWay(each.why, why))
+    if (group === undefined) groups.push({ why, beads: [bead] })
+    else group.beads.push(bead)
+  }
+  return groups
+}
+
+/** What the session is to do about `downs`. */
+const whatToDo = (downs: readonly BeadDown[]) => {
+  const mending = downs.filter(({ why }) => mendsItself(why)).length
+  if (mending === downs.length)
+    return 'Nothing needs doing, since the plugin keeps trying to connect.'
+  if (mending === 0) return 'Connecting again will not mend this, so tell the user.'
+  const mends = mendingWays.map((way) => howTheSocketLetItDown[way])
+  return `Connecting again will mend only where ${mends.slice(0, -1).join(', ')} or ${mends.at(-1)}, so tell the user of the other beads.`
+}
+
+const watcherDown = (downs: readonly BeadDown[]): Omit<News, 'told'> => ({
   content: [
-    areDown(downs),
-    'These beads are not watched until it is back:',
-    ...listed(beads),
+    ...byWhy(downs).flatMap(({ why, beads }) => [
+      isDown(why),
+      'These beads are not watched until it is back:',
+      ...listed(beads),
+    ]),
     'Their watches are kept, and this session will be told when the watcher is back.',
-    downs.every(mendsItself)
-      ? 'Nothing needs doing, since the plugin keeps trying to connect.'
-      : 'Connecting again will not mend this, so tell the user.',
+    whatToDo(downs),
     'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
   ].join('\n'),
   block: { is: 'watcher', watcher: 'down' },
@@ -627,10 +662,7 @@ export const makeWatches: Effect.Effect<
         return [{ bead, known, why: connection.why }]
       })
       yield* Queue.offer(news, {
-        ...watcherDown(
-          downs.map(({ why }) => why),
-          downs.map(({ bead }) => bead),
-        ),
+        ...watcherDown(downs),
         told: Effect.sync(() => {
           for (const { known, why } of downs) known.connection = sent(known.connection, id, why)
         }),

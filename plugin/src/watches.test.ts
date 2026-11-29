@@ -1664,7 +1664,7 @@ const slowToTryAgain: Timing = {
   longestPause: Duration.seconds(5),
 }
 
-test('beads let down at two sockets are told of in one message naming both sockets', async () => {
+test('beads let down at two sockets are told of in one message, each under its socket', async () => {
   const first = aPlace()
   const second = aPlace()
   const naming = (at: string) =>
@@ -1690,9 +1690,11 @@ test('beads let down at two sockets are told of in one message naming both socke
   const bothDown = `The watcher at ${first.at} is down: it closed the connection. The watcher at ${second.at} is down: it closed the connection.`
   expect(await use.nextMessage()).toEqual({
     content: [
-      bothDown,
+      `The watcher at ${first.at} is down: it closed the connection.`,
       'These beads are not watched until it is back:',
       `- ${watched}`,
+      `The watcher at ${second.at} is down: it closed the connection.`,
+      'These beads are not watched until it is back:',
       '- smt-4kd3p.20 in harbour',
       ...keptTrying,
     ].join('\n'),
@@ -1707,7 +1709,7 @@ test('beads let down at two sockets are told of in one message naming both socke
   )
 })
 
-test('a socket some beads cannot believe is told of by why, so the session tells the user', async () => {
+test('beads let down at one socket in different ways are each told of under why, and which to tell the user of', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
   const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
@@ -1721,17 +1723,21 @@ test('a socket some beads cannot believe is told of by why, so the session tells
 
   expect(await use.nextMessage()).toEqual({
     content: [
-      `The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      `The watcher at ${place.at} is down: it closed the connection.`,
       'These beads are not watched until it is back:',
       `- ${watched}`,
+      `The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      'These beads are not watched until it is back:',
       '- smt-4kd3p.20 in harbour',
-      ...tellTheUser,
+      'Their watches are kept, and this session will be told when the watcher is back.',
+      'Connecting again will mend only where nothing there took the connection, it closed the connection or it stopped sending lines, so tell the user of the other beads.',
+      'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
     ].join('\n'),
     meta: { watcher: 'down' },
   })
 })
 
-test('a socket let down two ways the user must hear of says both', async () => {
+test('beads let down at one socket in two ways the user must hear of are each told of under why', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
   const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
@@ -1747,9 +1753,11 @@ test('a socket let down two ways the user must hear of says both', async () => {
 
   expect(await use.nextMessage()).toEqual({
     content: [
-      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one. The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one.`,
       'These beads are not watched until it is back:',
       `- ${watched}`,
+      `The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      'These beads are not watched until it is back:',
       '- smt-4kd3p.20 in harbour',
       ...tellTheUser,
     ].join('\n'),
