@@ -287,6 +287,8 @@ enum Passing {
     /// made, and comment on the beads
     /// behind one whose pull request closed unmerged. Close a timer gate at
     /// its deadline.
+    /// Where bdi watch runs on the machine, a tracker that does not poll is
+    /// read again once the watcher says it changed.
     /// Each look is reported on stdout. Run one per GitHub login, under
     /// whatever supervises your processes.
     Gates {

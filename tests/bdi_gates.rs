@@ -4,7 +4,9 @@
 //! reporting each. Listening, it settles the pull request a delivery signed
 //! with its secret names, and refuses every other. Given a socket, it reads a
 //! tracker a producer covers only once the producer says it changed, and
-//! closes a bead gate as soon as the tracker holding its bead changes.
+//! closes a bead gate as soon as the tracker holding its bead changes. A
+//! running `bdi watch` saying the tracker changed does the same, with no
+//! socket given.
 //!
 //! The cases run the binary against the `bd` and `gh` shims, because what is
 //! under test is the process a supervisor starts and leaves running.
@@ -18,7 +20,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use beady_eye::collect::changes::testing::socket_temp_dir;
@@ -263,9 +265,49 @@ fn gates(home: &Path, tracker: &ShimmedTracker, github: &ShimmedGitHub) -> Comma
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
         .env_remove("BDI_GATES_WEBHOOK_SECRET")
+        .env("XDG_RUNTIME_DIR", home)
         .envs(tracker.environment())
         .envs(github.environment());
     command
+}
+
+/// A running `bdi watch` over the home's config, answered by the same `bd`
+/// shim, on the socket a `bdi gates` in the home looks for it at. It is
+/// killed and reaped when the test ends.
+struct Watching(Child);
+
+impl Watching {
+    fn started(home: &Path, tracker: &ShimmedTracker) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bdi"));
+        command
+            .args(["watch", "--config"])
+            .arg(home.join("config.toml"))
+            .current_dir(home)
+            .env("HOME", home)
+            .env_remove("BEADS_DIR")
+            .env_remove("BEADS_DOLT_PASSWORD")
+            .env_remove("BDI_PROJECT")
+            .env("XDG_RUNTIME_DIR", home)
+            .envs(tracker.environment())
+            .stdout(Stdio::null())
+            .stderr(File::create(home.join("watch-said")).expect("the file is ours to make"));
+        let spawned_by = std::process::id();
+        unsafe { command.pre_exec(move || die_with(spawned_by)) };
+        let watching = Self(command.spawn().expect("bdi watch starts"));
+        until(|| Self::socket(home).exists(), "the socket bdi watch takes");
+        watching
+    }
+
+    fn socket(home: &Path) -> PathBuf {
+        home.join("beady-eye/watcher.sock")
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 const SECRET: &str = "swordfish";
@@ -722,6 +764,72 @@ fn a_bead_gate_closes_moments_after_its_bead_in_another_tracker_closes_with_no_r
     assert_eq!(
         tracker.calls()[..read_before.len()],
         [LISTING_GATES, LISTING_GATES, AWAITING_DUN_SKI]
+    );
+}
+
+const DUN_SKI_OPEN: &str = include_str!("fixtures/bd_1.3.0_list_id_dun-ski_open.json");
+const DUN_SKI_CLOSED: &str = include_str!("fixtures/bd_1.3.0_list_id_dun-ski_closed.json");
+
+/// Nothing but a running `bdi watch` wakes `bdi gates` here: it looks once an
+/// hour, takes no reports of its own, and neither tracker polls. A producer
+/// tells the watcher dunwich changed once dun-ski has closed, and the
+/// watcher's answer bringing the bead is what has `bdi gates` read dunwich.
+#[test]
+fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() {
+    let home = a_home_looking_every("watched", &["arkham", "dunwich"], 3600);
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[gates]\npoll_seconds = 3600\n\n\
+             [[projects]]\nname = \"arkham\"\npath = \"{}\"\npoll = false\n\n\
+             [[projects]]\nname = \"dunwich\"\npath = \"{}\"\npoll = false\nprefix = \"dun\"\n",
+            home.join("arkham").display(),
+            home.join("dunwich").display()
+        ),
+    )
+    .expect("the config is ours to write");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds_for("arkham", "[]");
+    tracker.holds_for("dunwich", DUN_SKI_OPEN);
+    tracker.answers_for("arkham", LISTING_GATES, BEAD_GATE);
+    tracker.answers_for("dunwich", LISTING_GATES, NO_GATES);
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_OPEN);
+    let closing = "gate resolve ark-689 --reason Bead dun-ski in dunwich closed.";
+    tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-689\n");
+    let _watching = Watching::started(&home, &tracker);
+    let github = ShimmedGitHub::beside(&home);
+    let settling = Settling::started(&home, &tracker, &github);
+    let reads_of_dun_ski = || {
+        tracker
+            .calls_for("dunwich")
+            .iter()
+            .filter(|call| *call == AWAITING_DUN_SKI)
+            .count()
+    };
+    until(
+        || reads_of_dun_ski() > 0,
+        "the first look's read of dun-ski",
+    );
+    // The watcher's first answers have dun-ski read again unless they came
+    // in time to fold into the first look, and the shim records a call
+    // before it answers it, so nothing observable says the reads are done.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !tracker.calls().iter().any(|call| call == closing),
+        "ark-689 stays open while dun-ski is"
+    );
+
+    tracker.holds_for("dunwich", DUN_SKI_CLOSED);
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    let told = Instant::now();
+    let mut producer = Producer::connected(&Watching::socket(&home));
+    assert_eq!(producer.says("dunwich"), "ok dunwich");
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-689");
+
+    assert!(
+        told.elapsed() < Duration::from_secs(3),
+        "closed {:?} after the change",
+        told.elapsed()
     );
 }
 
