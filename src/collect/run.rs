@@ -146,7 +146,9 @@ const NO_ANSWER: [&str; 6] = [
 /// than dropping it: `Error 1040 (08004): Too many connections`. A pooling
 /// proxy in front of the server says the same once its queue has waited,
 /// in the words its design fixes for it, unmeasured until the proxy exists.
-const AT_CAP: &str = "error 1040";
+/// The state is matched with the code, because bd names the database in the
+/// same text and a database may be named for the error.
+const AT_CAP: &str = "error 1040 (08004)";
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
 /// embedded Dolt, which has no server for the statement to reach. Measured
@@ -1591,6 +1593,18 @@ mod tests {
             assert!(ran.unanswered, "on {said:?}");
             assert_eq!(ran.at_cap, at_cap, "on {said:?}");
         }
+    }
+
+    /// bd names the database it could not open, and a database may be named
+    /// in the server's words for being at its cap. Only the server's error
+    /// says it is.
+    #[test]
+    fn a_database_named_for_the_cap_is_not_a_server_at_its_cap() {
+        let said = r#"Error: failed to open database: failed to check if database "error 1040 archive" exists on server db.example.invalid:3306: dial tcp 192.0.2.7:3306: i/o timeout"#;
+
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+        assert!(!failure.ran.expect("the command it ran").at_cap);
     }
 
     #[test]
