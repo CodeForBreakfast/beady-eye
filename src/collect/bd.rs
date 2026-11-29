@@ -24,7 +24,7 @@ use crate::collect::gates::{BeadGate, OpenGates, PrGate, TimerGate, Wait};
 use crate::collect::run::{together, Env, FailureKind, RunFailure, Runner};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers};
 use crate::collect::upstream::UpstreamGate;
-use crate::collect::watched;
+use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
 use crate::model::types::{Bead, Dependency, Edge, Printed, Status};
@@ -424,6 +424,9 @@ pub struct Cli<'r> {
     /// The environments captured on earlier runs, which a project is read
     /// with while direnv says entering its directory would produce the same.
     cache: Option<environment::EnvironmentCache>,
+    /// The running watcher a project's gates are read from where it answers
+    /// for the project, and which is told of each write settling makes.
+    watcher: Option<&'r AsAProducer>,
 }
 
 impl<'r> Cli<'r> {
@@ -436,6 +439,17 @@ impl<'r> Cli<'r> {
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
+        }
+    }
+
+    /// The same CLI, reading a project's gates from what `watcher` holds of
+    /// it wherever it answers for the project, and telling it of each write
+    /// settling makes.
+    pub fn reading_gates_through(self, watcher: &'r AsAProducer) -> Self {
+        Self {
+            watcher: Some(watcher),
+            ..self
         }
     }
 
@@ -489,44 +503,61 @@ impl Cli<'_> {
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
-    /// whose repo is `wanted`, from one listing of them. A timer gate and a
-    /// bead gate name no repo.
+    /// whose repo is `wanted`: from what the watcher holds of it where it
+    /// answers for the project, and otherwise from one listing of them. A
+    /// timer gate and a bead gate name no repo.
     pub fn gates(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
+        if let Some(held) = self.watcher.and_then(|watcher| watcher.holds(project)) {
+            let held = held?;
+            let listed = open_gates_among(&held);
+            return Ok(open_gates(
+                &listed,
+                |gate| Ok(held_back_among(&held, gate)),
+                wanted,
+            )?);
+        }
         let reader = self.reader(project)?;
         let listed = reader.listed_gates()?;
-        Ok(OpenGates {
-            pull_requests: reader.pr_gates_of(&listed, |gate| wanted(gate.repo.as_deref()))?,
-            upstream: listed
-                .iter()
-                .filter_map(UpstreamGate::of)
-                .filter(|gate| wanted(gate.repo.as_deref()))
-                .collect(),
-            timers: if wanted(None) {
-                listed.iter().filter_map(TimerGate::of).collect()
-            } else {
-                Vec::new()
-            },
-            beads: if wanted(None) {
-                listed.iter().filter_map(BeadGate::of).collect()
-            } else {
-                Vec::new()
-            },
-        })
+        let listed: Vec<&Bead> = listed.iter().collect();
+        Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
+    }
+
+    /// Each of `ids` that `project`'s tracker holds, of any status and any
+    /// kind bd hides from a listing by default: gates, infrastructure beads,
+    /// wisps and templates. An id it does not hold is left out. Where the
+    /// watcher answers for the project, each it holds comes from there, and
+    /// only the rest from bd.
+    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+        let Some(held) = self.watcher.and_then(|watcher| watcher.holds(project)) else {
+            return self.listed_by_id(project, ids);
+        };
+        let mut found: Vec<Bead> = held?
+            .iter()
+            .filter(|bead| ids.contains(&bead.id))
+            .map(|bead| Bead::clone(bead))
+            .collect();
+        let unheld: Vec<String> = ids
+            .iter()
+            .filter(|id| !found.iter().any(|bead| bead.id == **id))
+            .cloned()
+            .collect();
+        if !unheld.is_empty() {
+            found.extend(self.listed_by_id(project, &unheld)?);
+        }
+        Ok(found)
     }
 
     /// Each of `ids` that `project`'s tracker holds, from one listing, of any
-    /// status and any kind bd hides from a listing by default: gates,
-    /// infrastructure beads, wisps and templates. An id it does not hold is
-    /// left out.
+    /// status and any kind bd hides from a listing by default.
     ///
     /// `--include-infra` is what reads the wisps' table: on a throwaway bd
     /// 1.3.0 tracker, `bd list --id` with these flags answered a closed wisp,
     /// and answered `[]` for it without `--include-infra`.
-    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+    fn listed_by_id(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.asked(&[
             "list",
@@ -546,8 +577,84 @@ impl Cli<'_> {
     /// `project`'s tracker, opened once to settle the gates waiting on one
     /// thing.
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
-        Ok(Settling(self.reader(project)?))
+        Ok(Settling {
+            reader: self.reader(project)?,
+            project: project.clone(),
+            watcher: self.watcher,
+        })
     }
+}
+
+/// Every open gate among `beads`, as `bd gate list` lists them.
+fn open_gates_among(beads: &[Arc<Bead>]) -> Vec<&Bead> {
+    beads
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|bead| bead.issue_type == "gate" && bead.status != Status::Closed)
+        .collect()
+}
+
+/// The id of each of `beads` that `gate` holds back, as `bd dep list
+/// --direction=up --type blocks` answers it.
+fn held_back_among(beads: &[Arc<Bead>], gate: &str) -> Vec<String> {
+    beads
+        .iter()
+        .filter(|bead| {
+            bead.dependencies.iter().any(|dependency| {
+                dependency.on == gate
+                    && dependency.edge == Edge::Blocks
+                    && dependency.project.is_none()
+            })
+        })
+        .map(|bead| bead.id.clone())
+        .collect()
+}
+
+/// The gates among `listed` that `bdi gates` settles and whose repo is
+/// `wanted`, each gh:pr gate with the beads `held_back` says it holds back.
+fn open_gates(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(Option<&str>) -> bool,
+) -> Result<OpenGates, RunFailure> {
+    Ok(OpenGates {
+        pull_requests: pr_gates_of(listed, held_back, |gate| wanted(gate.repo.as_deref()))?,
+        upstream: listed
+            .iter()
+            .filter_map(|gate| UpstreamGate::of(gate))
+            .filter(|gate| wanted(gate.repo.as_deref()))
+            .collect(),
+        timers: if wanted(None) {
+            listed.iter().filter_map(|gate| TimerGate::of(gate)).collect()
+        } else {
+            Vec::new()
+        },
+        beads: if wanted(None) {
+            listed.iter().filter_map(|gate| BeadGate::of(gate)).collect()
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// The gh:pr gates among `listed` that `wanted` holds of, each with the beads
+/// `held_back` says it holds back, which is asked only of a gate that is
+/// wanted.
+fn pr_gates_of(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(&PrGate) -> bool,
+) -> Result<Vec<PrGate>, RunFailure> {
+    listed
+        .iter()
+        .filter(|gate| gate::awaits_a_pull_request(gate))
+        .map(|gate| PrGate::of(gate, Vec::new()))
+        .filter(|gate| wanted(gate))
+        .map(|mut gate| {
+            gate.blocks = held_back(&gate.id)?;
+            Ok(gate)
+        })
+        .collect()
 }
 
 /// One project's tracker opened to settle its gates.
@@ -555,21 +662,39 @@ impl Cli<'_> {
 /// Settling a gate is the one way `bdi` writes to a tracker beside the writes
 /// `bdi bd` passes through. `resolve` and `comment` are those writes, and
 /// everything else here is a read.
-pub struct Settling<'r>(Reader<'r>);
+pub struct Settling<'r> {
+    reader: Reader<'r>,
+    project: Project,
+    /// The running watcher the gates are read from where it answers for the
+    /// project, and which is told of each write.
+    watcher: Option<&'r AsAProducer>,
+}
 
 impl Settling<'_> {
-    /// Every open gh:pr gate the tracker holds whose wait is `wanted`.
+    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from
+    /// what the watcher holds of it where it answers for the project.
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
-        self.0
-            .pr_gates(|gate| gate.awaits.as_ref().is_ok_and(&wanted))
+        let wanted = |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted);
+        match self.watcher.and_then(|watcher| watcher.holds(&self.project)) {
+            Some(Ok(held)) => pr_gates_of(
+                &open_gates_among(&held),
+                |gate| Ok(held_back_among(&held, gate)),
+                wanted,
+            ),
+            _ => {
+                let listed = self.reader.listed_gates()?;
+                let listed: Vec<&Bead> = listed.iter().collect();
+                pr_gates_of(&listed, |gate| self.reader.held_back(gate), wanted)
+            }
+        }
     }
 
     /// The text of every comment on `bead`, oldest first.
     pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.0.asked(&["comments", bead, "--json"])?;
+        let out = self.reader.asked(&["comments", bead, "--json"])?;
         let comments: Vec<Comment> = serde_json::from_str(&out)
             .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
         Ok(comments.into_iter().map(|comment| comment.text).collect())
@@ -578,14 +703,21 @@ impl Settling<'_> {
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
     /// wrong id cannot close the work itself.
     pub fn resolve(&self, gate: &str, reason: &str) -> Result<(), RunFailure> {
-        self.0
-            .written(&["gate", "resolve", gate, "--reason", reason])
-            .map(drop)
+        self.written(&["gate", "resolve", gate, "--reason", reason])
     }
 
     /// Add `text` to `bead` as a comment.
     pub fn comment(&self, bead: &str, text: &str) -> Result<(), RunFailure> {
-        self.0.written(&["comments", "add", bead, text]).map(drop)
+        self.written(&["comments", "add", bead, text])
+    }
+
+    /// One write to the tracker, told to the watcher once it is made.
+    fn written(&self, subcommand: &[&str]) -> Result<(), RunFailure> {
+        self.reader.written(subcommand)?;
+        if let Some(watcher) = self.watcher {
+            watcher.written(&self.project);
+        }
+        Ok(())
     }
 }
 
@@ -855,52 +987,32 @@ impl Reader<'_> {
         Some(rows.into_iter().filter_map(|row| row.id).collect())
     }
 
-    /// Every open gh:pr gate `wanted` holds of, each with the beads it holds
-    /// back.
-    fn pr_gates(&self, wanted: impl Fn(&PrGate) -> bool) -> Result<Vec<PrGate>, RunFailure> {
-        self.pr_gates_of(&self.listed_gates()?, wanted)
-    }
-
     /// Every open gate the tracker holds, whatever it waits on.
     fn listed_gates(&self) -> Result<Vec<Bead>, RunFailure> {
         let listed = self.asked(&["gate", "list", "--limit", "0", "--json"])?;
         rows(&listed, "gate")
     }
 
-    /// The gh:pr gates among `listed` that `wanted` holds of, each with the
-    /// beads it holds back.
+    /// The beads `gate` holds back.
     ///
     /// `bd list` leaves gates out, and neither `bd gate list` nor `bd show`
     /// carries the beads a gate holds back. `bd dep list` takes several ids
     /// but answers one flat array that does not say which bead hangs on which
-    /// id, so it is asked once per gate, and only of a gate that is wanted.
-    fn pr_gates_of(
-        &self,
-        listed: &[Bead],
-        wanted: impl Fn(&PrGate) -> bool,
-    ) -> Result<Vec<PrGate>, RunFailure> {
-        listed
-            .iter()
-            .filter(|gate| gate::awaits_a_pull_request(gate))
-            .map(|gate| PrGate::of(gate, Vec::new()))
-            .filter(|gate| wanted(gate))
-            .map(|mut gate| {
-                let held = self.asked(&[
-                    "dep",
-                    "list",
-                    &gate.id,
-                    "--direction=up",
-                    "--type",
-                    "blocks",
-                    "--json",
-                ])?;
-                gate.blocks = rows(&held, "dep")?
-                    .into_iter()
-                    .map(|bead| bead.id)
-                    .collect();
-                Ok(gate)
-            })
-            .collect()
+    /// id, so it is asked once per gate.
+    fn held_back(&self, gate: &str) -> Result<Vec<String>, RunFailure> {
+        let held = self.asked(&[
+            "dep",
+            "list",
+            gate,
+            "--direction=up",
+            "--type",
+            "blocks",
+            "--json",
+        ])?;
+        Ok(rows(&held, "dep")?
+            .into_iter()
+            .map(|bead| bead.id)
+            .collect())
     }
 }
 
@@ -2081,6 +2193,7 @@ mod tests {
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
         }
     }
 

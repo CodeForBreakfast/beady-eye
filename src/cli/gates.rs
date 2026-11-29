@@ -94,8 +94,7 @@ pub(super) fn settle(
     let (heard_by, heard) = passing_on(to_settle.clone());
     let covering = changes::Reported::watching(projects.iter().map(|each| each.name.clone()));
     let watcher_at = where_this_machine_watches(&cfg);
-    // Held, not discarded: dropping it hangs up on the watcher.
-    let _watcher = AsAProducer::heard_from(
+    let watcher = AsAProducer::heard_from(
         watcher_at.as_deref(),
         &projects,
         heard_by.clone(),
@@ -120,7 +119,9 @@ pub(super) fn settle(
         ),
         None => None,
     };
-    let trackers = bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here());
+    let trackers = bd::Cli::new(&RealRunner)
+        .caching_environments(EnvironmentCache::here())
+        .reading_gates_through(&watcher);
     let reading_github = Arc::new(AtomicBool::new(true));
     let listening = match (listen, secret) {
         (Some(address), Some(secret)) => Some(webhook::listen(

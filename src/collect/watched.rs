@@ -144,6 +144,7 @@ impl Tells {
 /// watcher that is not there, or goes, is looked for again every
 /// `again_every`. Dropping it hangs up.
 pub struct AsAProducer {
+    at: Option<PathBuf>,
     watcher: Arc<Shared>,
 }
 
@@ -175,8 +176,38 @@ impl AsAProducer {
         };
         let names = projects.iter().map(|project| project.name.as_str());
         Self {
+            at: at.map(Path::to_path_buf),
             watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
         }
+    }
+
+    /// Every bead the watcher holds of `project`, waiting until it has said
+    /// them, or the failure it met reaching the tracker. Nothing where it
+    /// does not answer for the project from the tracker the project's config
+    /// reaches, which leaves the project to be read some other way.
+    pub fn holds(&self, project: &Project) -> Option<Result<Vec<Arc<Bead>>, OpenFailure>> {
+        let told = self
+            .watcher
+            .answer_for(&project.name)
+            .filter(|told| told.reach.as_ref() == Some(&project.reach()))?;
+        Some(match &told.unreachable {
+            Some(failure) => Err(reached_as(failure)),
+            None => Ok(told
+                .beads
+                .values()
+                .map(|listed| Arc::clone(&listed.bead))
+                .collect()),
+        })
+    }
+
+    /// Tell the watcher this run has just written to `project`, so that
+    /// what [`Self::holds`] answers for it comes from a read made since.
+    pub fn written(&self, project: &Project) {
+        self.watcher
+            .said()
+            .written_at
+            .insert(project.name.clone(), Utc::now());
+        tell_of_a_change(self.at.as_deref(), &project.name);
     }
 }
 
@@ -289,9 +320,6 @@ fn listening<'p>(
             connecting: at.is_some(),
             patience,
             asked: projects.into_iter().map(str::to_string).collect(),
-            forgets_beads: staying
-                .as_ref()
-                .is_some_and(|staying| matches!(staying.tells, Tells::WhatAProducerWould { .. })),
             ..Watcher::default()
         }),
         moved: Condvar::new(),
@@ -365,9 +393,10 @@ struct Watcher {
     /// How many answers have changed what a project holds, over every
     /// connection, which numbers each project's beads.
     changes: u64,
-    /// Whether the run reads its trackers for itself, and so holds none of
-    /// the beads it is sent, only that they came.
-    forgets_beads: bool,
+    /// When this run last wrote to each project it has written to. An
+    /// answer the watcher vouched for before then holds the beads as they
+    /// were before the write, so it is not taken.
+    written_at: BTreeMap<String, DateTime<Utc>>,
 }
 
 /// One project as the watcher last said it stood.
@@ -388,6 +417,17 @@ struct Told {
     /// Whether the watcher said the project has lapsed since it was last
     /// vouched for.
     lapsed: bool,
+}
+
+impl Told {
+    /// Whether this answer holds what a write at `written_at` left, which
+    /// it does once the watcher has vouched for it since. An unreachable
+    /// tracker holds nothing to be out of date.
+    fn since(&self, written_at: Option<&DateTime<Utc>>) -> bool {
+        written_at.is_none_or(|written_at| {
+            self.unreachable.is_some() || self.as_of.is_some_and(|as_of| as_of >= *written_at)
+        })
+    }
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -462,7 +502,11 @@ impl Shared {
         said.ask(project);
         let giving_up = Instant::now() + said.patience;
         loop {
-            if let Some(told) = said.current.get(project) {
+            if let Some(told) = said
+                .current
+                .get(project)
+                .filter(|told| told.since(said.written_at.get(project)))
+            {
                 return Some(Arc::clone(told));
             }
             let watching = said.connecting || said.writing.is_some();
@@ -564,20 +608,15 @@ impl Watcher {
     fn take(&mut self, line: Line) -> Option<Option<Moved>> {
         match line {
             Line::Bead { project, bd, row } => {
-                let bead = Arc::new(bead_of(row).ok()?);
-                let forgets_beads = self.forgets_beads;
-                let arriving = self.arriving(&project);
-                if !forgets_beads {
-                    let listed = Listed { bead, bd };
-                    Arc::make_mut(&mut arriving.beads).insert(listed.bead.id.clone(), listed);
-                }
+                let listed = Listed {
+                    bead: Arc::new(bead_of(row).ok()?),
+                    bd,
+                };
+                Arc::make_mut(&mut self.arriving(&project).beads)
+                    .insert(listed.bead.id.clone(), listed);
             }
             Line::Gone { project, id } => {
-                let forgets_beads = self.forgets_beads;
-                let arriving = self.arriving(&project);
-                if !forgets_beads {
-                    Arc::make_mut(&mut arriving.beads).remove(&id);
-                }
+                Arc::make_mut(&mut self.arriving(&project).beads).remove(&id);
             }
             Line::Freshness {
                 project,
@@ -2233,31 +2272,6 @@ path = "/srv/work/dunwich"
         let then = taking(&mut watcher, &[fresh("dunwich", json!("ok"))]);
 
         assert_eq!(fingerprint(&then), fingerprint(&first));
-    }
-
-    /// A run reading its trackers for itself needs only that beads came,
-    /// so it holds none of them.
-    #[test]
-    fn a_run_that_forgets_beads_holds_none_and_still_counts_each_change() {
-        let mut watcher = Watcher {
-            forgets_beads: true,
-            ..Watcher::default()
-        };
-        let first = taking(
-            &mut watcher,
-            &[
-                bead("dunwich", "dun-1", true, &[]),
-                fresh("dunwich", json!("ok")),
-            ],
-        );
-
-        let then = taking(
-            &mut watcher,
-            &[gone("dun-1"), fresh("dunwich", json!("ok"))],
-        );
-
-        assert!(first.0.beads.is_empty() && then.0.beads.is_empty());
-        assert_ne!(fingerprint(&then), fingerprint(&first));
     }
 
     #[test]

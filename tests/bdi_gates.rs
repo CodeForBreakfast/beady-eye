@@ -770,10 +770,17 @@ fn a_bead_gate_closes_moments_after_its_bead_in_another_tracker_closes_with_no_r
 const DUN_SKI_OPEN: &str = include_str!("fixtures/bd_1.3.0_list_id_dun-ski_open.json");
 const DUN_SKI_CLOSED: &str = include_str!("fixtures/bd_1.3.0_list_id_dun-ski_closed.json");
 
+/// ark-d64, a bead gate in arkham awaiting dun-ski in dunwich and holding
+/// back ark-dzz, as `bd list` lists them.
+const LISTING_THE_GATE_ON_DUN_SKI: &str =
+    include_str!("fixtures/bd_1.3.4_list_all_bead_gate.json");
+
 /// Nothing but a running `bdi watch` wakes `bdi gates` here: it looks once an
 /// hour, takes no reports of its own, and neither tracker polls. A producer
 /// tells the watcher dunwich changed once dun-ski has closed, and the
-/// watcher's answer bringing the bead is what has `bdi gates` read dunwich.
+/// watcher's answer bringing the bead is what closes the gate. The watcher
+/// reads through a `bd` of its own, so every call the `bd` that `bdi gates`
+/// runs is asked is one `bdi gates` made.
 #[test]
 fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() {
     let home = a_home_looking_every("watched", &["arkham", "dunwich"], 3600);
@@ -788,49 +795,86 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         ),
     )
     .expect("the config is ours to write");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_DUN_SKI);
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
     let tracker = ShimmedTracker::beside(&home);
-    tracker.holds_for("arkham", "[]");
-    tracker.holds_for("dunwich", DUN_SKI_OPEN);
-    tracker.answers_for("arkham", LISTING_GATES, BEAD_GATE);
-    tracker.answers_for("dunwich", LISTING_GATES, NO_GATES);
-    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_OPEN);
-    let closing = "gate resolve ark-689 --reason Bead dun-ski in dunwich closed.";
-    tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-689\n");
-    let _watching = Watching::started(&home, &tracker);
+    let closing = "gate resolve ark-d64 --reason Bead dun-ski in dunwich closed.";
+    tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-d64\n");
     let github = ShimmedGitHub::beside(&home);
     let settling = Settling::started(&home, &tracker, &github);
-    let reads_of_dun_ski = || {
-        tracker
-            .calls_for("dunwich")
-            .iter()
-            .filter(|call| *call == AWAITING_DUN_SKI)
-            .count()
-    };
-    until(
-        || reads_of_dun_ski() > 0,
-        "the first look's read of dun-ski",
-    );
-    // The watcher's first answers have dun-ski read again unless they came
-    // in time to fold into the first look, and the shim records a call
-    // before it answers it, so nothing observable says the reads are done.
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    // The first look waits for the watcher's answers, and nothing
+    // observable says it has had them.
     std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        !tracker.calls().iter().any(|call| call == closing),
-        "ark-689 stays open while dun-ski is"
+    assert_eq!(
+        tracker.calls(),
+        Vec::<String>::new(),
+        "ark-d64 stays open while dun-ski is"
     );
 
-    tracker.holds_for("dunwich", DUN_SKI_CLOSED);
-    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    watchers_bd.holds_for("dunwich", DUN_SKI_CLOSED);
     let told = Instant::now();
     let mut producer = Producer::connected(&Watching::socket(&home));
     assert_eq!(producer.says("dunwich"), "ok dunwich");
-    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-689");
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 
     assert!(
         told.elapsed() < Duration::from_secs(3),
         "closed {:?} after the change",
         told.elapsed()
     );
+    assert_eq!(tracker.calls(), [closing]);
+}
+
+/// ark-4mm, a gh:pr gate on example/ark#42 holding back ark-esf, as
+/// `bd list` lists them.
+const LISTING_THE_GATE_ON_42: &str = include_str!("fixtures/bd_1.3.4_list_all_gh_pr_gate.json");
+const RESOLVING_4MM: &str = "gate resolve ark-4mm --reason Pull request example/ark#42 merged \
+                             as 5eaf00d1c0ffee5eaf00d1c0ffee5eaf00d1c0ff.";
+
+/// The watcher reads arkham through a `bd` of its own, so every call the
+/// `bd` that `bdi gates` runs is asked is one `bdi gates` made.
+#[test]
+fn a_gate_a_running_bdi_watch_holds_is_settled_with_no_read_of_bd_by_bdi_gates() {
+    let home = a_home_looking_every("watched-pr", &["arkham"], 3600);
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", LISTING_THE_GATE_ON_42);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", RESOLVING_4MM, "✓ Gate resolved: ark-4mm\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(42), &answer(42, MERGED));
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-4mm");
+    assert_eq!(tracker.calls(), [RESOLVING_4MM]);
+}
+
+/// The watcher holds no gates in arkham and bd holds the captured ones, so a
+/// gate settled is one `bdi gates` read from bd once the watcher had gone.
+#[test]
+fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
+    let home = a_home_looking_every("watcher-gone", &["arkham"], 1);
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    let watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    holds_the_captured_gates(&tracker, "arkham");
+    tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&queried(), QUERIED);
+
+    let settling = Settling::started(&home, &tracker, &github);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    // Looks come every second, so three seconds hold two or more of them.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+    drop(watching);
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
 }
 
 #[test]
