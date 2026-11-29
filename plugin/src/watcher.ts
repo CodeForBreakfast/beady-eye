@@ -181,6 +181,8 @@ export type Freshness = Extract<Said, { line: 'freshness' }>
 
 type RefusedLine = Extract<Said, { line: 'refused' }>
 
+type BeadLine = Extract<Said, { line: 'bead' }>
+
 /** A line of an answer before its freshness line. */
 export type AnswerLine = Exclude<Said, Freshness | RefusedLine>
 
@@ -447,9 +449,9 @@ const linesFrom = (at: string, asking: readonly string[], sending: Queue.Dequeue
       let connected = false
       let pending = ''
       connection.setEncoding('utf8')
+      connection.write(asking.map((line) => `${line}\n`).join(''))
       connection.on('connect', () => {
         connected = true
-        connection.write(asking.map((line) => `${line}\n`).join(''))
       })
       yield* Queue.take(sending).pipe(
         Effect.flatMap((line) => Effect.sync(() => connection.write(`${line}\n`))),
@@ -533,10 +535,10 @@ const tellsOf = (said: AnswerLine, bead: Bead) => {
 interface Carried {
   readonly bead: Bead | undefined
   readonly hears: Queue.Queue<Heard>
-  /** The last line the connection heard of the bead before the bead was
+  /** The bead as the connection last heard of it before the bead was
    * carried, which goes with its project's next answer. The watcher sends a
    * bead once on a connection, however many lines name it. */
-  seed: AnswerLine | undefined
+  seed: BeadLine | undefined
 }
 
 /** A connection to the watcher that is up. */
@@ -546,8 +548,10 @@ interface Live {
   readonly sending: Queue.Queue<string>
   /** The line each watch was last sent as on this connection. */
   readonly asked: Map<number, string>
-  /** The last bead or gone line heard of each bead. */
-  readonly heard: Map<string, AnswerLine>
+  /** The last bead line heard of each bead that has not gone since. A bead
+   * that went can come back before its project is read again, so only the
+   * watcher says it is gone. */
+  readonly heard: Map<string, BeadLine>
   /** Whether the watcher has said it takes an `unwatch` line. */
   takesUnwatch: boolean
   /** Done to close the connection and open another carrying what is
@@ -659,7 +663,7 @@ export const shareTheWatcher = (
         connection.takesUnwatch = freshness.unwatch === true
         for (const said of lines) {
           if (said.line === 'bead') connection.heard.set(keyOf({ ...said, id: said.row.id }), said)
-          if (said.line === 'gone') connection.heard.set(keyOf(said), said)
+          if (said.line === 'gone') connection.heard.delete(keyOf(said))
         }
         for (const watching of carried.values()) {
           const { bead } = watching

@@ -764,6 +764,44 @@ test('a refusal reaches only the watch whose line it refused', async () => {
   expect(harbour.heard()).toEqual([])
 })
 
+test('a bead the connection last heard was gone is answered by the watcher, not by that', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const { connection } = await watcher.nextEveryProject()
+  connection.write(said(beadLine, freshness))
+  await everyProject.next()
+  connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, freshness))
+  await everyProject.next()
+
+  const session = watching()
+  await watcher.next()
+  connection.write(said(freshness))
+
+  expect(await session.next()).toEqual(
+    Result.succeed({ is: 'answer', lines: [], freshness: freshnessHeard }),
+  )
+})
+
+test('a watch started while the connection opens goes after the lines it opens with', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const arrived: string[] = []
+  void watcher.nextConnection().then((connection) =>
+    connection.on('data', (chunk: string) => arrived.push(chunk)),
+  )
+
+  watching()
+  await new Promise((later) => setTimeout(later, 0))
+  watching(theWatcher.everyProject)
+  await watcher.next()
+  await watcher.nextEveryProject()
+
+  expect(arrived.join('')).toBe(`${asked}watch\n`)
+})
+
 test("a bead the connection has already heard of is answered with that, at its project's next freshness line", async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
