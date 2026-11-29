@@ -1439,11 +1439,12 @@ stops, is looked for again every `poll_seconds`.
 Wherever the watcher answers for a project, `bdi gates` reads the project's
 gates, the beads they hold back and the beads a bead gate awaits from what
 the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
-and lists a project's pull-request gates with `bd` before settling any of
-them. A gate it closed stays closed for it until the watcher's answer shows
-the close, even where an earlier answer still holds the gate open. A look
+and lists a project's gates with `bd` before closing one, closing it only
+where `bd` still lists it open and waiting on what settled it. It lists a
+project's pull-request gates with `bd` before settling any of them. A look
 that reads a project because it polls, or because the last read failed,
-reads it with `bd`. It still reads a bead's comments with `bd`, and only
+reads it with `bd`, and so does a look after a producer reports a change on
+`bdi gates`' own socket, since the watcher may not have heard it. It still reads a bead's comments with `bd`, and only
 before telling the bead something it has not told it since it started. A project the watcher does not answer for, one
 it holds as lapsed, one it could not read, and every project once the watcher
 stops are read with `bd` as they would be with no watcher.

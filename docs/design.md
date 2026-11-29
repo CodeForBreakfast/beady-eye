@@ -2828,29 +2828,33 @@ call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
 longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the
 project from bd once that runs out.
 
-**The gates a pull request settles are listed by bd.** A gate can move to
-another pull request between the watcher's last read and GitHub's answer, so
-`bdi gates` lists the gates from bd before it settles any. It settles only
-when GitHub says something new of a pull request, so the read is rare.
+**Each gate is checked with bd before it closes.** What the watcher holds
+can be older than bd's record of a gate. The gate may have closed since, its
+timer may have been extended, or it may now wait on another pull request,
+issue or bead. So `bdi gates` lists the project's gates from bd before it
+closes one, and closes the gate only where bd still lists it open and waiting
+on what settled it. The gates a pull request settles are listed from bd
+before GitHub's answer is weighed, so a gate moved to another pull request is
+not settled on the old one. Gates close rarely, so these reads are rare too.
 
 **A bead's comments are still read from bd.** The watcher holds none.
 `bdi gates` reads them only before telling a bead something it has not told
 it since it started, so the read is rare and bounded.
 
-**A gate `bdi gates` closed is passed over until the watcher answers with it
-closed.** The watcher's answer after a write can come from a read made
-before it, which still holds the gate open. `bdi gates` remembers each gate
-it closes, as it remembers what it told each bead, and passes over a gate it
-remembers wherever an answer holds it open. Once an answer holds the gate
-closed, or not at all, `bdi gates` forgets it. A gate open after that was
-reopened, and is settled again. The watcher catches up on its own, so
-nothing orders the answers around the write, and a bead gate or timer gate
-closed once is not closed again from an old answer.
+**A bead gate whose bead has closed is asked about at every look that holds
+it open.** The watcher's answer after a close can come from a read made
+before it, which still holds the gate open. bd then lists the gate closed,
+so nothing is written. Once an answer holds the gate closed, it is asked
+about only as a new gate is, so a gate reopened later is closed again.
+Nothing orders the watcher's answers around a write, because bd is the
+record each close is checked against.
 
 **A poll reads bd.** A look that reads a project because the project polls,
 or because its last read failed, lists its gates from bd whatever the
-watcher holds. A poll is what `poll` or `--poll` asked for, and the watcher
-may not poll the project itself.
+watcher holds, and reads the beads its bead gates await from bd too. A poll
+is what `poll` or `--poll` asked for, and the watcher may not poll the
+project itself. A change a producer reports on `bdi gates`' own socket is
+read from bd for the same reason, since the watcher may not have heard it.
 
 **A project the watcher holds as lapsed is read from bd.** Nothing has
 vouched for its beads, so they may be out of date. The watcher's answer that
