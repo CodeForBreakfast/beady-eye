@@ -1394,7 +1394,8 @@ fn bd_lists_the_gate_on_42(tracker: &ShimmedTracker) {
 /// `bd` that `bdi gates` runs is asked is one `bdi gates` made. It reads
 /// the gate from bd only once GitHub says the pull request merged, and
 /// arkham's next read after the close is from bd. arkham does not poll,
-/// which would read it from bd too.
+/// which would read it from bd too. The shim lists the gate after closing
+/// it, so that read may find it to settle again.
 #[test]
 fn a_gate_a_running_bdi_watch_holds_is_read_from_bd_only_to_settle_it() {
     let home = arkham_unpolled("watched-pr", 3600);
@@ -1413,7 +1414,9 @@ fn a_gate_a_running_bdi_watch_holds_is_read_from_bd_only_to_settle_it() {
     let calls = tracker.calls();
     assert_eq!(calls[..3], [LISTING_4MM, HELD_BACK_BY_4MM, RESOLVING_4MM]);
     assert!(
-        calls[3..].iter().all(|call| call == LISTING_4MM),
+        calls[3..]
+            .iter()
+            .all(|call| call == LISTING_4MM || call == HELD_BACK_BY_4MM),
         "{calls:?}"
     );
 }

@@ -543,7 +543,7 @@ impl Kept {
     /// Close each bead gate kept whose bead has closed, reading the beads of
     /// those that appeared since their tracker was last read, of those whose
     /// bead's tracker `pass` read again, and of every gate in a project the
-    /// pass chose to read from bd, one listing per tracker and source. A bead
+    /// pass read again from bd, one listing per tracker and source. A bead
     /// is read from bd where either the gate's project or the bead's came
     /// from bd in the pass. A tracker that does not answer is read again on the next
     /// look. A gate whose bead has closed is asked about again at the next
@@ -559,7 +559,7 @@ impl Kept {
                 };
                 let awaiting = (gate.id.clone(), bead.to_string());
                 if pass.read_again[holder]
-                    || pass.chosen[at] == Source::Bd
+                    || (pass.read_again[at] && pass.chosen[at] == Source::Bd)
                     || !self.kept[at].asked.contains(&awaiting)
                 {
                     let from = pass.sources[at].max(pass.sources[holder]);
@@ -3483,6 +3483,20 @@ mod tests {
 
         assert_eq!(awaited_reads(&runner), 1);
         assert_eq!(every_gate_list_read(&runner), 3);
+    }
+
+    /// A polling tracker is read from bd on the clock, and a delivery that
+    /// reads neither tracker is no news of its bead gates' beads.
+    #[test]
+    fn a_delivery_reading_no_tracker_does_not_read_a_polling_trackers_awaited_beads() {
+        let runner = bead_gated(DUN_SKI_OPEN);
+        let mut kept = arkham_and_dunwich();
+        kept.heard(&Heard::Covered("dunwich".to_string()), Instant::now());
+        bead_look(&mut kept, &runner);
+
+        deliver(&mut kept, &runner, &Gates::default(), 42);
+
+        assert_eq!(awaited_reads(&runner), 1);
     }
 
     #[test]
