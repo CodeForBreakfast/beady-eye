@@ -291,13 +291,17 @@ impl Backlog {
     }
 
     /// Wait until fewer than `room` batches wait, or the connection is gone.
-    fn waits_below(&self, room: usize) {
+    /// False where that took longer than `stopped_reading_after`.
+    fn waits_below(&self, room: usize, stopped_reading_after: Duration) -> bool {
         let waiting = self.waiting();
-        drop(
-            self.taken
-                .wait_while(waiting, |waiting| !waiting.gone && waiting.batches >= room)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let (waiting, waited) = self
+            .taken
+            .wait_timeout_while(waiting, stopped_reading_after, |waiting| {
+                !waiting.gone && waiting.batches >= room
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(waiting);
+        !waited.timed_out()
     }
 }
 
@@ -743,6 +747,11 @@ const ANSWERING_AHEAD: usize = FALLING_BEHIND / 2;
 /// it has been sent.
 pub const ALIVE_EVERY: Duration = Duration::from_secs(20);
 
+/// How long a connection's answers may go without room before it is hung up
+/// on as one that has stopped reading. A consumer that writes every line
+/// before it reads any would otherwise hold the threads serving it for good.
+const STOPPED_READING_AFTER: Duration = Duration::from_secs(30);
+
 /// Serve one connection to the watcher's socket until it goes away: its
 /// watch lines go to `hold`, and every other line is a producer's.
 ///
@@ -754,6 +763,16 @@ pub fn serve(
     reported: &Reported,
     changed: &Sender<Heard>,
 ) {
+    serve_until_it_stops_reading(connection, hold, reported, changed, STOPPED_READING_AFTER);
+}
+
+fn serve_until_it_stops_reading(
+    connection: UnixStream,
+    hold: &Mutex<Hold>,
+    reported: &Reported,
+    changed: &Sender<Heard>,
+    stopped_reading_after: Duration,
+) {
     let connection = Arc::new(connection);
     let (telling, told) = Telling::with_room_for(FALLING_BEHIND);
     let backlog = Arc::clone(&telling.backlog);
@@ -762,7 +781,13 @@ pub fn serve(
     let consumer = locked(hold).connect(telling.clone(), Arc::clone(&connection));
 
     changes::each_line(&*connection, |message| {
-        telling.backlog.waits_below(ANSWERING_AHEAD);
+        if !telling
+            .backlog
+            .waits_below(ANSWERING_AHEAD, stopped_reading_after)
+        {
+            let _ = connection.shutdown(Shutdown::Both);
+            return false;
+        }
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|asked| match asked {
@@ -2176,12 +2201,16 @@ mod tests {
     }
 
     fn served(hold: &Arc<Mutex<Hold>>) -> Served {
-        served_by(hold, UnixStream::pair().expect("a connection"))
+        served_by(
+            hold,
+            UnixStream::pair().expect("a connection"),
+            STOPPED_READING_AFTER,
+        )
     }
 
     /// One connection whose watcher's end can take only a little more than
     /// it has sent before the reader reads, as a slow reader's does.
-    fn served_to_a_slow_reader(hold: &Arc<Mutex<Hold>>) -> Served {
+    fn served_to_a_slow_reader(hold: &Arc<Mutex<Hold>>, stopped_reading_after: Duration) -> Served {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
         let smallest: libc::c_int = 1;
         let set = unsafe {
@@ -2194,10 +2223,14 @@ mod tests {
             )
         };
         assert_eq!(set, 0, "the send buffer is ours to shrink");
-        served_by(hold, (ours, theirs))
+        served_by(hold, (ours, theirs), stopped_reading_after)
     }
 
-    fn served_by(hold: &Arc<Mutex<Hold>>, (ours, theirs): (UnixStream, UnixStream)) -> Served {
+    fn served_by(
+        hold: &Arc<Mutex<Hold>>,
+        (ours, theirs): (UnixStream, UnixStream),
+        stopped_reading_after: Duration,
+    ) -> Served {
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");
@@ -2206,7 +2239,7 @@ mod tests {
         let serving = thread::spawn(move || {
             let (changed, _heard) = mpsc::channel();
             let reported = Reported::watching(["dunwich".to_string()]);
-            serve(ours, &hold, &reported, &changed);
+            serve_until_it_stops_reading(ours, &hold, &reported, &changed, stopped_reading_after);
         });
         Served {
             speaking: theirs,
@@ -2360,7 +2393,7 @@ mod tests {
     fn a_burst_of_watches_to_a_slow_reader_is_answered_in_full() {
         let ids = many_beads();
         let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-        let mut session = served_to_a_slow_reader(&hold);
+        let mut session = served_to_a_slow_reader(&hold, STOPPED_READING_AFTER);
 
         let burst: String = ids
             .iter()
@@ -2387,7 +2420,7 @@ mod tests {
     fn a_slow_reader_that_goes_while_its_answers_wait_is_forgotten() {
         let ids = many_beads();
         let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-        let session = served_to_a_slow_reader(&hold);
+        let session = served_to_a_slow_reader(&hold, STOPPED_READING_AFTER);
         let burst: String = ids
             .iter()
             .map(|id| format!("watch dunwich {id}\n"))
@@ -2408,5 +2441,40 @@ mod tests {
 
         assert_eq!(returns.recv_timeout(GIVING_UP), Ok(true), "serve returns");
         assert!(locked(&hold).consumers.is_empty());
+    }
+
+    /// A consumer that writes more watches than it and the watcher can hold
+    /// between them before it reads any is hung up on, rather than waited
+    /// for by both ends for good.
+    #[test]
+    fn a_reader_that_writes_everything_before_it_reads_is_hung_up_on() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = served_to_a_slow_reader(&hold, Duration::from_millis(200));
+        let burst: String = ids
+            .iter()
+            .cycle()
+            .take(100_000)
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+
+        session
+            .speaking
+            .set_write_timeout(Some(GIVING_UP))
+            .expect("a write is ours to give up on");
+
+        let refused = (&session.speaking).write_all(burst.as_bytes());
+
+        let hung_up = refused.map_err(|error| error.kind());
+        assert!(
+            matches!(
+                hung_up,
+                Err(io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
+            ),
+            "the watcher hangs up before taking it all: {hung_up:?}"
+        );
+        let (returned, returns) = mpsc::channel();
+        thread::spawn(move || returned.send(session.serving.join().is_ok()));
+        assert_eq!(returns.recv_timeout(GIVING_UP), Ok(true), "serve returns");
     }
 }
