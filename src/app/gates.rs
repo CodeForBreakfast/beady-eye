@@ -185,6 +185,8 @@ struct KeptGates {
     /// Whether bd held a gate otherwise than it was read when it came to be
     /// closed, since the last read from bd.
     ahead_of_the_watcher: bool,
+    /// Where `read` came from.
+    answered: Source,
 }
 
 /// A bead gate asking after the bead it awaits: the project the gate is
@@ -234,7 +236,9 @@ impl KeptGates {
     }
 
     /// Read the project's gates from `from`, and say where they came from,
-    /// which is bd where the watcher does not answer for the project.
+    /// which is bd where the watcher does not answer for the project. A
+    /// project read from bd after the watcher has its bead gates' beads
+    /// asked after again, since the watcher's answers for them may be old.
     fn read(&mut self, cli: &Cli, project: &Project, settles: &Gates, from: Source) -> Source {
         let settled_here = |repo: Option<&str>| settles.settles(repo.and_then(gate::owner));
         let held = match from {
@@ -250,6 +254,9 @@ impl KeptGates {
         self.stale = self.read.is_err();
         if answered == Source::Bd && !self.stale {
             self.ahead_of_the_watcher = false;
+        }
+        if std::mem::replace(&mut self.answered, answered) < answered {
+            self.asked.clear();
         }
         answered
     }
@@ -316,6 +323,7 @@ impl Kept {
                 asked: BTreeSet::new(),
                 told_here: false,
                 ahead_of_the_watcher: false,
+                answered: Source::Bd,
             })
             .collect();
         Self { projects, kept }
@@ -963,6 +971,7 @@ fn awaiting(awaited: &mut Vec<Vec<Awaited>>, pull_request: PullRequest, gate: Wa
 fn waiting(project: &str, gate: &PrGate, wait: &Wait) -> Waiting {
     Waiting {
         project: project.to_string(),
+        gate: gate.id.clone(),
         until: wait.until,
         blocks: gate.blocks.clone(),
         made: gate.made,
@@ -988,16 +997,22 @@ fn findings(gh: &dyn Runner, pull_request: PullRequest, settled: Settled) -> Set
             project: settled.project,
             failure: open_failure(&failure),
         }],
-        Ok(acts) => acts
-            .into_iter()
-            .map(|act| Found::Settling {
-                pull_request: pull_request.clone(),
-                happening: act.happening,
+        Ok(acts) => {
+            let moved = settled.moved.into_iter().map(|gate| Found::Moved {
                 project: settled.project.clone(),
-                bead: act.bead,
-                done: act.done.map_err(|failure| tracker_failure(&failure)),
-            })
-            .collect(),
+                gate,
+            });
+            acts.into_iter()
+                .map(|act| Found::Settling {
+                    pull_request: pull_request.clone(),
+                    happening: act.happening,
+                    project: settled.project.clone(),
+                    bead: act.bead,
+                    done: act.done.map_err(|failure| tracker_failure(&failure)),
+                })
+                .chain(moved)
+                .collect()
+        }
     });
     Settling {
         found: unseen.chain(acted).collect(),

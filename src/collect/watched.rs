@@ -148,7 +148,14 @@ impl Tells {
     fn of_going(&self, projects: Vec<String>) -> Vec<Heard> {
         match self {
             Tells::EveryMove(_) => projects.into_iter().map(Heard::Changed).collect(),
-            Tells::WhatAProducerWould { .. } => Vec::new(),
+            Tells::WhatAProducerWould { vouched_at, .. } => {
+                let mut vouched_at = vouched_at.lock().unwrap_or_else(PoisonError::into_inner);
+                projects
+                    .into_iter()
+                    .filter(|project| vouched_at.remove(project).is_some())
+                    .map(Heard::Changed)
+                    .collect()
+            }
         }
     }
 }
@@ -170,7 +177,9 @@ impl AsAProducer {
     /// holds since its own producer fell silent leave the project for the
     /// run to read for itself. The first of them after a vouch is reported
     /// as a change, so the run reads it, and the rest as nothing, as is who
-    /// watches a bead. The first answer to vouch after them is a change.
+    /// watches a bead. The first answer to vouch after them is a change. The
+    /// watcher going is a change to each project it vouched for, since the
+    /// run reads each for itself from then on.
     pub fn heard_from(
         at: Option<&Path>,
         projects: &[Project],
@@ -3139,10 +3148,11 @@ path = "/srv/work/dunwich"
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
     }
 
-    /// What the run holds was current when the watcher went, so nothing
-    /// is told. Its silence is what lapses each project.
+    /// The run holds what the watcher said of each project it vouched for,
+    /// and reads each for itself once the watcher has gone, so each is told
+    /// as a change, once.
     #[test]
-    fn heard_as_a_producer_a_watcher_that_goes_says_nothing() {
+    fn heard_as_a_producer_a_watcher_that_goes_is_a_change_to_each_project_it_vouched_for() {
         let at = a_socket("producer-goes");
         let watcher = UnixListener::bind(&at).expect("the socket is ours");
         let (hang_up, hanging_up) = mpsc::channel::<()>();
@@ -3157,6 +3167,7 @@ path = "/srv/work/dunwich"
 
         drop(hang_up);
 
+        assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
         assert_eq!(
             told.recv_timeout(Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Timeout)

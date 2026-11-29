@@ -2841,8 +2841,9 @@ that are not closed, as `bd gate list` lists them. The beads a gh:pr gate
 holds back are the beads whose `blocks` edges name it, as `bd dep list
 --direction=up --type blocks` answers. The bead a bead gate awaits is the
 one the watcher holds under that id, and only an id it holds none under is
-asked of bd. A project the watcher does not answer for, and every project
-once the watcher has gone, is read from bd as it would be with no watcher.
+asked of bd. A project the watcher does not answer for is read from bd as
+it would be with no watcher. Every project is read from bd at once when the
+watcher goes, and from then on as it would be with no watcher.
 So is a project the watcher could not read, since its read can fail on a
 call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
 longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the

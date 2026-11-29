@@ -135,6 +135,9 @@ pub struct Unseen {
 pub struct ProjectSettled {
     pub project: String,
     pub acts: Result<Vec<Act>, OpenFailure>,
+    /// Each gate waiting on the pull request for what it did, as it was
+    /// read, that bd no longer lists so.
+    pub moved: Vec<String>,
 }
 
 /// One write settling asked for, on the bead it was asked of.
@@ -169,6 +172,7 @@ pub struct Awaited {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub project: String,
+    pub gate: String,
     pub until: Until,
     /// The beads the gate holds back.
     pub blocks: Vec<String>,
@@ -397,15 +401,28 @@ fn settled(
                 waiting
                     .is_none_or(|waiting| waiting.iter().any(|gate| gate.project == project.name))
             })
-            .map(|project| ProjectSettled {
-                project: project.name.clone(),
-                acts: cli.settling(project).and_then(|tracker| {
+            .map(|project| {
+                let concerned =
+                    |until: Until| new.iter().any(|(_, outcome)| outcome.concerns(until));
+                let mut moved = Vec::new();
+                let acts = cli.settling(project).and_then(|tracker| {
                     let gates = tracker.pr_gates_waiting(|wait| {
-                        wait.pull_request.is(pr)
-                            && new.iter().any(|(_, outcome)| outcome.concerns(wait.until))
+                        wait.pull_request.is(pr) && concerned(wait.until)
                     })?;
+                    moved = waiting
+                        .into_iter()
+                        .flatten()
+                        .filter(|gate| gate.project == project.name && concerned(gate.until))
+                        .filter(|gate| !gates.iter().any(|listed| listed.id == gate.gate))
+                        .map(|gate| gate.gate.clone())
+                        .collect();
                     Ok(acted(&tracker, &project.name, &gates, &new, told))
-                }),
+                });
+                ProjectSettled {
+                    project: project.name.clone(),
+                    acts,
+                    moved,
+                }
             })
             .collect(),
         unseen,
@@ -1046,6 +1063,7 @@ mod tests {
                         let wait = gate.awaits.ok()?;
                         wait.pull_request.is(pr).then(|| Waiting {
                             project: project.name.clone(),
+                            gate: gate.id.clone(),
                             until: wait.until,
                             blocks: gate.blocks,
                             made: gate.made,
@@ -2999,6 +3017,7 @@ mod tests {
                 projects: vec![ProjectSettled {
                     project: "dunwich".to_string(),
                     acts: Ok(vec![merged("ark-0i5")]),
+                    moved: vec![],
                 },],
                 unseen: vec![],
             }
@@ -3013,6 +3032,7 @@ mod tests {
             pull_request: pr(number),
             waiting: vec![Waiting {
                 project: "arkham".to_string(),
+                gate: "ark-0i5".to_string(),
                 until,
                 blocks: blocks.iter().map(|bead| bead.to_string()).collect(),
                 made: None,
