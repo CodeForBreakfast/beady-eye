@@ -133,22 +133,27 @@ const REFUSAL: &str = "error 1045";
 /// A server at its cap also drops a connection it has just taken, and bd's
 /// driver says `invalid connection` after `unexpected EOF`. Measured
 /// 2026-11-28 against a server at its 200 connections.
-const NO_ANSWER: [&str; 6] = [
+const NO_ANSWER: [&str; 5] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
     "invalid connection",
-    AT_CAP,
 ];
 
 /// What a server at its cap says when it turns a connection away rather
 /// than dropping it: `Error 1040 (08004): Too many connections`. A pooling
 /// proxy in front of the server says the same once its queue has waited,
 /// in the words its design fixes for it, unmeasured until the proxy exists.
-/// The state is matched with the code, because bd names the database in the
-/// same text and a database may be named for the error.
-const AT_CAP: &str = "error 1040 (08004)";
+const AT_CAP: &str = "error 1040 (08004): too many connections";
+
+/// Whether `said`, lowercased, ends a line with the server's words for being
+/// at its cap. bd ends its line with the server's error, and names the
+/// database earlier in it, so a database named in the same words is not
+/// taken for them.
+fn says_at_cap(said: &str) -> bool {
+    said.lines().any(|line| line.trim_end().ends_with(AT_CAP))
+}
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
 /// embedded Dolt, which has no server for the statement to reach. Measured
@@ -564,7 +569,7 @@ impl RunFailure {
             Some(placed) if placed.kind == FailureKind::Unavailable => {
                 let mut failure = placed.ran_as(args, env, Some(stderr)).unanswered();
                 if let Some(ran) = failure.ran.as_mut() {
-                    ran.at_cap = stderr.to_lowercase().contains(AT_CAP);
+                    ran.at_cap = says_at_cap(&stderr.to_lowercase());
                 }
                 failure
             }
@@ -622,7 +627,7 @@ impl RunFailure {
                 FailureKind::Auth,
                 format!("{program} was refused the tracker's credential"),
             )
-        } else if NO_ANSWER.iter().any(|phrase| said.contains(phrase)) {
+        } else if NO_ANSWER.iter().any(|phrase| said.contains(phrase)) || says_at_cap(&said) {
             (
                 FailureKind::Unavailable,
                 format!("{program} could not reach the tracker"),
@@ -1600,7 +1605,7 @@ mod tests {
     /// says it is.
     #[test]
     fn a_database_named_for_the_cap_is_not_a_server_at_its_cap() {
-        let said = r#"Error: failed to open database: failed to check if database "error 1040 archive" exists on server db.example.invalid:3306: dial tcp 192.0.2.7:3306: i/o timeout"#;
+        let said = r#"Error: failed to open database: failed to check if database "Error 1040 (08004): Too many connections" exists on server db.example.invalid:3306: dial tcp 192.0.2.7:3306: i/o timeout"#;
 
         let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
 
