@@ -1016,6 +1016,49 @@ fn a_bead_gate_read_from_bd_where_the_watcher_cannot_read_its_tracker_has_its_be
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
 }
 
+/// As above, with dun-ski closing in bd only after the first look. The
+/// change the watcher then brings is dun-ski retitled, in dunwich alone, and
+/// the gate it re-asks after was read from bd, so its bead is read from bd.
+#[test]
+fn a_bead_gate_read_from_bd_on_an_earlier_look_has_its_bead_read_from_bd() {
+    let home = arkham_and_dunwich_unpolled("unwatched-gate-earlier");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    watchers_bd.refuses_for(
+        "arkham",
+        "ready --brief --limit 0 --json",
+        "Error: no ready list today\n",
+    );
+    watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_OPEN);
+    tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+    let github = ShimmedGitHub::beside(&home);
+    let settling = Settling::started(&home, &tracker, &github);
+    until(
+        || {
+            tracker
+                .calls_for("dunwich")
+                .contains(&AWAITING_DUN_SKI.to_string())
+        },
+        "the first look asking bd after dun-ski",
+    );
+    // Nothing observable says the first look has taken the answer.
+    std::thread::sleep(Duration::from_secs(1));
+
+    tracker.answers_for("dunwich", AWAITING_DUN_SKI, DUN_SKI_CLOSED);
+    watchers_bd.holds_for(
+        "dunwich",
+        &DUN_SKI_OPEN.replace("the stars come right", "the stars come round"),
+    );
+    let mut producer = Producer::connected(&Watching::socket(&home));
+    assert_eq!(producer.says("dunwich"), "ok dunwich");
+
+    settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
+}
+
 /// arkham polls and dunwich does not. The watcher holds dun-ski open and
 /// hears nothing of its close, and bd holds it closed. arkham's poll reads
 /// the bead its bead gate awaits from bd.
@@ -1452,6 +1495,51 @@ fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
     assert_eq!(producer.says("arkham"), "ok arkham");
 
     settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
+}
+
+/// ark-d64 awaits ark-4mm, the gate on example/ark#42, which has merged.
+/// The watcher hears nothing of `bdi gates` closing ark-4mm, and still
+/// holds it open, so the next look reads arkham from bd, where it is closed.
+#[test]
+fn a_bead_gate_on_a_gate_this_run_closed_closes_while_the_watcher_holds_it_open() {
+    let home = arkham_unpolled("watched-gate-on-a-gate", 1);
+    let pr_rows: Vec<serde_json::Value> =
+        serde_json::from_str(LISTING_THE_GATE_ON_42).expect("a capture of bd list --json");
+    let bead_rows: Vec<serde_json::Value> =
+        serde_json::from_str(LISTING_THE_GATE_ON_DUN_SKI).expect("a capture of bd list --json");
+    let mut d64 = bead_rows[0].clone();
+    d64["await_id"] = "ark-4mm".into();
+    let listing =
+        |rows: &[&serde_json::Value]| serde_json::to_string(rows).expect("rows serialise");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for(
+        "arkham",
+        &listing(&[&pr_rows[0], &pr_rows[1], &d64, &bead_rows[1]]),
+    );
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    bd_lists_the_gate_on_42(&tracker);
+    tracker.answers_for("arkham", LISTING_4MM, &listing(&[&pr_rows[0], &d64]));
+    tracker.answers_for("arkham", RESOLVING_4MM, "✓ Gate resolved: ark-4mm\n");
+    let mut closed_4mm = pr_rows[0].clone();
+    closed_4mm["status"] = "closed".into();
+    tracker.answers_for(
+        "arkham",
+        &AWAITING_DUN_SKI.replace("dun-ski", "ark-4mm"),
+        &listing(&[&closed_4mm]),
+    );
+    let closing_d64 = "gate resolve ark-d64 --reason Bead ark-4mm in arkham closed.";
+    tracker.answers_for("arkham", closing_d64, "✓ Gate resolved: ark-d64\n");
+    tracker.hang_on("gate resolve");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(42), &answer(42, MERGED));
+    let settling = Settling::started(&home, &tracker, &github);
+    tracker.wait_until_holding(GIVING_UP);
+    tracker.answers_for("arkham", LISTING_4MM, &listing(&[&d64]));
+    tracker.let_go();
+    settling.says("example/ark#42 merged: arkham closed gate ark-4mm");
+
+    settling.says("Bead ark-4mm in arkham closed: arkham closed gate ark-d64");
 }
 
 /// The watcher holds no gates in arkham and bd holds the captured ones.

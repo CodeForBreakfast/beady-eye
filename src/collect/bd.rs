@@ -790,14 +790,10 @@ impl Settling<'_> {
         )
     }
 
-    /// `gate` as a listing of the open gates by bd holds it, where it is
-    /// open. What the watcher holds of a gate can be older than bd's record.
-    pub fn open_gate(&self, gate: &str) -> Result<Option<Bead>, RunFailure> {
-        Ok(self
-            .0
-            .listed_gates()?
-            .into_iter()
-            .find(|open| open.id == gate))
+    /// Every open gate, as a listing of them by bd holds it. What the
+    /// watcher holds of a gate can be older than bd's record.
+    pub fn open_gates(&self) -> Result<Vec<Bead>, RunFailure> {
+        self.0.listed_gates()
     }
 
     /// The text of every comment on `bead`, oldest first.
