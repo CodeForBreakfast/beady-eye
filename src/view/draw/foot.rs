@@ -47,12 +47,14 @@ pub(super) fn notices(snapshot: &Snapshot, standing: &[Notice]) -> Vec<Notice> {
         (!snapshot.projects_named_without_git.is_empty()).then_some(Notice::ProjectNamedWithoutGit);
     let read_here = (!snapshot.unanswered_by_the_watcher.is_empty())
         .then(|| Notice::UnansweredByTheWatcher(snapshot.unanswered_by_the_watcher.clone()));
+    let held = snapshot.watcher_down.then_some(Notice::WatcherDown);
 
     collected
         .into_iter()
         .chain(unanswered)
         .chain(guessed)
         .chain(read_here)
+        .chain(held)
         .chain(standing.iter().cloned())
         .collect()
 }
@@ -319,6 +321,27 @@ mod tests {
             vec![
                 Notice::ProjectNamedWithoutGit,
                 Notice::UnansweredByTheWatcher(vec!["dunwich".to_string(), "ferry".to_string()]),
+                Notice::NoInboundChannel,
+            ]
+        );
+    }
+
+    /// What every project draws while it is held is the watcher's last word,
+    /// ageing with nothing new behind it. Given up after a guessed name and
+    /// before the channel, which costs freshness alone too.
+    #[test]
+    fn a_watcher_that_has_gone_is_said_to_be_down() {
+        let held = Snapshot {
+            projects_named_without_git: vec!["dunwich".to_string()],
+            watcher_down: true,
+            ..nothing_to_qualify()
+        };
+
+        assert_eq!(
+            notices(&held, &[Notice::NoInboundChannel]),
+            vec![
+                Notice::ProjectNamedWithoutGit,
+                Notice::WatcherDown,
                 Notice::NoInboundChannel,
             ]
         );
