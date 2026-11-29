@@ -141,8 +141,10 @@ export const lost = (connection: Connection, id: MessageId) =>
   )
 
 /** Which of `connections` a message at `now` is to tell of: none until one of
- * them is due, and then every one with something new to tell, so that beads
- * the watcher let down together are told of in one message. */
+ * them is due, and then every one with something new to tell, except a bead
+ * the session was told of whose new reason has not yet held as long. So beads
+ * the watcher let down together are told of in one message, and a reason that
+ * comes and goes while another bead falls due is not. */
 export const toTellAt = <K>(
   connections: ReadonlyMap<K, Connection>,
   now: number,
@@ -152,8 +154,16 @@ export const toTellAt = <K>(
     const at = dueAt(connection, quietFor)
     return at !== undefined && at <= now
   }
+  const isSettling = (connection: Connection) => {
+    const at = dueAt(connection, quietFor)
+    return (
+      connection.is === 'down' && connection.telling !== undefined && at !== undefined && at > now
+    )
+  }
   if (![...connections.values()].some(isDue)) return []
-  return [...connections].filter(([, connection]) => toTell(connection)).map(([key]) => key)
+  return [...connections]
+    .filter(([, connection]) => toTell(connection) && !isSettling(connection))
+    .map(([key]) => key)
 }
 
 /** Which of `connections` the session is now to be told are back: every one

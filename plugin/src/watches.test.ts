@@ -1704,6 +1704,35 @@ test('beads let down at two sockets are told of in one message naming both socke
   )
 })
 
+test('a socket some beads cannot believe is told of by why, so the session tells the user', async () => {
+  const place = aPlace()
+  const slowToTryAgain = {
+    ...timing,
+    firstPause: Duration.seconds(5),
+    longestPause: Duration.seconds(5),
+  }
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServer(place, ['summit-works', 'harbour'], slowToTryAgain)
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  watcher.stop()
+  writeFileSync(place.at as string, '')
+  await use('watch', { id: 'smt-4kd3p.20', project: 'harbour' })
+
+  expect(await use.nextMessage()).toEqual({
+    content: [
+      `The watcher at ${place.at} is down: the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to.`,
+      'These beads are not watched until it is back:',
+      `- ${watched}`,
+      '- smt-4kd3p.20 in harbour',
+      ...tellTheUser,
+    ].join('\n'),
+    meta: { watcher: 'down' },
+  })
+})
+
 /** What the session is told when the watcher at `place` cannot watch
  * smt-4kd3p.20 in summit-works, and why. */
 const oneBeadDown = ({ at }: Place, why: string, ending = keptTrying) => ({

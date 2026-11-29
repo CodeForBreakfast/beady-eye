@@ -3030,9 +3030,12 @@ reads them with bd until the watcher is back.
 A bead told of as down is told of again once the watcher lets it down another
 way, at another socket or for another reason, and the new reason has held for
 a minute, so a config that cannot be read for a moment during an edit sends
-nothing. The first message is timed from the start of the outage, however often
-its reason changes. Beads let down at two sockets at once get a sentence for
-each socket in the one message. A message the session could not be sent leaves
+nothing. The new reason waits its own minute even when a message about another
+bead goes out first. The first message is timed from the start of the outage,
+however often its reason changes. Beads let down at two sockets at once get a
+sentence for each socket in the one message. Where beads at one socket were let
+down in different ways, its sentence gives the reason the user is to be told
+of. A message the session could not be sent leaves
 it believing the last one it was sent. Its reason goes with the next message,
 but never sends one of its own, so a session that cannot be sent messages is
 not sent more.

@@ -94,6 +94,14 @@ const aSession = (seed: number) => {
       const last = lastOffered.get(bead)
       return last?.lost === true && Equal.equals(last.why, why)
     }
+    /** Whether the bead was told of in this outage and its reason has since
+     * changed, and not held a minute. */
+    const settling = (bead: Bead) => {
+      const connection = connections.get(bead) as Connection
+      if (connection.is !== 'down' || !lastOffered.has(bead)) return false
+      const { why, reasonSince } = connection
+      return !lostWithItsReason(bead, why) && now - reasonSince < quietFor
+    }
     const due = beads.some((bead) => {
       const connection = connections.get(bead) as Connection
       if (connection.is !== 'down') return false
@@ -104,8 +112,12 @@ const aSession = (seed: number) => {
     if (!due) fail('a message went out with no bead down a minute for a reason it could tell')
     for (const bead of beads) {
       const connection = connections.get(bead) as Connection
-      if (connection.is !== 'down' || told.includes(bead)) continue
-      if (!Equal.equals(willBelieve(bead), connection.why)) {
+      if (connection.is !== 'down') continue
+      const knows = Equal.equals(willBelieve(bead), connection.why)
+      if (told.includes(bead) && !knows && settling(bead)) {
+        fail(`${bead} was told of a reason that has not held a minute`)
+      }
+      if (!told.includes(bead) && !knows && !settling(bead)) {
         fail(`${bead} was left out of a message while the session does not know why it is down`)
       }
     }

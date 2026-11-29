@@ -338,19 +338,23 @@ const theWatcher = (why: Down) =>
 /** Why the watcher is down, in a sentence. */
 const isDown = (why: Down) => `${theWatcher(why)} is down: ${whyDown(why)}.`
 
-const speaksAnotherProtocol = (why: Down) => why instanceof SocketDown && why.why === 'protocol'
-
 /** The socket that let a connection down, where one did. */
 const socketOf = (why: Down) => (why instanceof SocketDown ? why.at : undefined)
 
+/** Whether connecting again can mend why the watcher is down, as it does
+ * once a watcher that is restarting is back. */
+const mendsItself = (why: Down) =>
+  why instanceof SocketDown &&
+  (why.why === 'refused' || why.why === 'closed' || why.why === 'wedged')
+
 /** Why the watcher is down, in a sentence for each socket that let `downs`
- * down. A socket's sentence gives a protocol the plugin does not speak where
- * any of its downs gave that, since connecting again cannot mend it. */
+ * down. A socket's sentence gives a reason connecting again cannot mend where
+ * any of its downs gave one, since that is what the user is to be told. */
 const areDown = (downs: readonly Down[]) => {
   const sockets = new Map<string | undefined, Down>()
   for (const why of downs) {
     const socket = socketOf(why)
-    if (!sockets.has(socket) || speaksAnotherProtocol(why)) sockets.set(socket, why)
+    if (!sockets.has(socket) || !mendsItself(why)) sockets.set(socket, why)
   }
   return [...sockets.values()].map(isDown).join(' ')
 }
@@ -362,12 +366,6 @@ const whyRefused = (bead: Bead, reason: string) =>
     : `The watcher refused to watch ${named(bead)}: ${reason}.`
 
 const listed = (beads: readonly Bead[]) => beads.map((bead) => `- ${named(bead)}`)
-
-/** Whether connecting again can mend why the watcher is down, as it does
- * once a watcher that is restarting is back. */
-const mendsItself = (why: Down) =>
-  why instanceof SocketDown &&
-  (why.why === 'refused' || why.why === 'closed' || why.why === 'wedged')
 
 const watcherDown = (downs: readonly Down[], beads: readonly Bead[]): Omit<News, 'told'> => ({
   content: [
