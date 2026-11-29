@@ -871,8 +871,9 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
     let trackers = bd::Cli::new(&RealRunner)
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
-    let reads: Reads =
-        Box::new(move |wanted, now| collection.watched(&cfg, &Unasked, &trackers, wanted, now));
+    let reads: Reads = Box::new(move |wanted, now, told| {
+        collection.watched(&cfg, &Unasked, &trackers, wanted, now, told)
+    });
     let mut source = ReadingTrackers::new(reads, heard, outstanding, reading);
     std::thread::spawn(move || {
         let log = watcher_log();

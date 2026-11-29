@@ -2388,6 +2388,13 @@ reopened inside one poll is never sent closed. The source keeps each row as bd
 printed it and not as `bdi` parsed it, so a field `bdi` never reads still
 reaches a consumer, and a field a later bd adds needs no change here.
 
+**Each project is answered as its own tracker's read returns.** A read of
+every project, such as the first after a start, hands the watcher each project
+as soon as its tracker has answered, so a slow tracker delays only itself. A
+bead whose blocker sits in a project not yet answered is held as not ready,
+because nothing read says the blocker is finished. Its project is answered
+again once that tracker answers and the bead's readiness moves.
+
 **One per machine, found by its path.** The watcher's socket is its own, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` unless it is told a path, and it
 makes every check *Where the socket may sit* makes. It is a separate path
@@ -2821,19 +2828,18 @@ through chat, which would need a topic per bead.
 **The plugin's server is TypeScript speaking MCP, written in Effect.** It makes
 the same technology choices as the server of commy, the Claude Code chat
 plugin, wherever Rust is not an option. It is built with Bun into
-one file, published to npm, and started by the plugin's `.mcp.json` with `npx` at the plugin's exact version, so a user needs
-Node and nothing else. The repository's root carries the
+one file, `plugin/dist/server.js`, which the plugin's `.mcp.json` starts with
+`node`, so a user needs Node and nothing else. The repository's root carries the
 `.claude-plugin/marketplace.json` that makes it a marketplace, so the plugin
 installs as `beady-eye@beady-eye`.
 
-**A machine chooses how long npm holds the server's releases.** npm's
-`min-release-age` refuses a release younger than it, so a session started
-where it is set cannot start the server of a plugin released since. The plugin's
-optional `NPM_MIN_RELEASE_AGE` setting reaches npm as
-`npm_config_min_release_age` for the server alone, as commy's does. Unset, it
-reaches npm empty, which npm ignores, so the age an `.npmrc` sets stands. An age
-set in the environment Claude Code started in does not: Claude Code writes the
-empty value over it, since `.mcp.json` cannot leave a key out.
+**The bundle is committed.** A marketplace installs the plugin from a
+`plugin-v*` tag, so the bundle has to be in the tree at that tag. `nix flake
+check` builds it again from the plugin's source and lock and refuses a
+committed copy that differs, so a change to the plugin's source commits the
+bundle `bun run build` writes. Its dependencies enter at that build, held back
+by Renovate's release age, so nothing is fetched when a session starts. The
+bundle is also published to npm.
 
 **A change arrives as a channel message.** The server declares Claude Code's
 `claude/channel` capability and sends `notifications/claude/channel`, which the
@@ -2857,10 +2863,10 @@ whole.
 a hook changed after auto mode reviewed it, so a hook that added the id to the
 call would stop every call in auto mode.
 
-**Claude Code is the hook's parent, and the server's grandparent.** Measured on
+**Claude Code is the parent of both the hook and the server.** Measured on
 Claude Code 2.1.317, Claude Code runs the hook itself, with no shell between
-them. It starts the server through `npx`, so `npm exec` stands between them.
-The server lists the processes it runs under with `ps` once, when it starts.
+them. Measured on 2.1.332, it starts the server's `node` itself too. The
+server lists the processes it runs under with `ps` once, when it starts.
 Where `ps` cannot run, the server keeps the id from its environment. It takes
 the file of the nearest of them that has one, so a Claude Code started from
 inside another reads its own.
@@ -3083,8 +3089,9 @@ comes back.
 ### Releasing the plugin
 
 **The plugin has a version and releases of its own.** Its version is written
-in its `plugin.json`, its npm package and the pin in its `.mcp.json`, and
-`nix flake check` holds those together as it holds `bdi`'s four. Its notes go
+in its `plugin.json` and its npm package, and the server bundled from them
+reports it. `nix flake check` holds those together as it holds `bdi`'s four,
+and holds the bundle to what its source builds. Its notes go
 under `RELEASE-NOTES/plugin/`, and the `Release` workflow cuts a
 `plugin-v<version>` tag, publishes to npm and announces the release, marked so
 it does not displace `bdi`'s as the latest. A user pins the marketplace to a

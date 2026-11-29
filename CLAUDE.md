@@ -62,7 +62,9 @@ before you push. These are the traps it does not.
 gives `bun`, `biome` and `tsc` for it. `nix flake check` runs its typecheck,
 lint and tests. After changing `plugin/bun.lock`, the fixed-output hash of
 `pluginModules` in `flake.nix` changes too: set it to `pkgs.lib.fakeHash` and
-copy the hash the failed build reports.
+copy the hash the failed build reports. The plugin starts its server from the
+committed `plugin/dist/server.js`, so a change to the plugin's source or lock
+commits the bundle that `bun run build` writes in `plugin/`.
 
 Once it is pushed, `read-ci-verdict [<commit>]` says whether CI passed for it,
 and `read-ci-verdict --help` says why an empty answer from `gh` is not one.
