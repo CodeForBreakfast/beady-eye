@@ -707,6 +707,7 @@ export const shareTheWatcher = (
       Effect.ensuring(
         Effect.sync(() => {
           live = undefined
+          for (const watching of carried.values()) watching.seed = undefined
         }),
       ),
     )
