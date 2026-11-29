@@ -3054,8 +3054,9 @@ comes back.
 ### Releasing the plugin
 
 **The plugin has a version and releases of its own.** Its version is written
-in its `plugin.json`, its npm package and the pin in its `.mcp.json`, and
-`nix flake check` holds those together as it holds `bdi`'s four. Its notes go
+in its `plugin.json` and its npm package, and the server bundled from them
+reports it. `nix flake check` holds those together as it holds `bdi`'s four,
+and holds the bundle to what its source builds. Its notes go
 under `RELEASE-NOTES/plugin/`, and the `Release` workflow cuts a
 `plugin-v<version>` tag, publishes to npm and announces the release, marked so
 it does not displace `bdi`'s as the latest. A user pins the marketplace to a
