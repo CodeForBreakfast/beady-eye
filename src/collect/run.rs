@@ -145,14 +145,20 @@ const NO_ANSWER: [&str; 5] = [
 /// than dropping it: `Error 1040 (08004): Too many connections`. A pooling
 /// proxy in front of the server says the same once its queue has waited,
 /// in the words its design fixes for it, unmeasured until the proxy exists.
-const AT_CAP: &str = "error 1040 (08004): too many connections";
+/// bd's driver leaves the state out, as `Error 1040: Too many connections`,
+/// where the server sent none, as a server refusing before its handshake may.
+const AT_CAP: [&str; 2] = [
+    "error 1040 (08004): too many connections",
+    "error 1040: too many connections",
+];
 
 /// Whether `said`, lowercased, ends a line with the server's words for being
 /// at its cap. bd ends its line with the server's error, and names the
 /// database earlier in it, so a database named in the same words is not
 /// taken for them.
 fn says_at_cap(said: &str) -> bool {
-    said.lines().any(|line| line.trim_end().ends_with(AT_CAP))
+    said.lines()
+        .any(|line| AT_CAP.iter().any(|words| line.trim_end().ends_with(words)))
 }
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
@@ -1583,6 +1589,9 @@ mod tests {
     /// with the credential refused.
     const PROXY_AT_CAP: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1040 (08004): Too many connections"#;
     const PROXY_UNREACHABLE: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 2003 (HY000): Dolt server unreachable through the pooling proxy: dial tcp 192.0.2.7:3306: i/o timeout"#;
+    /// A server at its cap that refuses before its handshake, with no
+    /// state, in the words bd's driver gives such an error.
+    const SERVER_AT_CAP_BEFORE_ITS_HANDSHAKE: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1040: Too many connections"#;
     const PROXY_REFUSED: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1045 (28000): Access denied for user 'arkham'"#;
 
     /// A proxy at its cap and a proxy whose server did not answer are each
@@ -1590,7 +1599,11 @@ mod tests {
     /// try may get through.
     #[test]
     fn a_pooling_proxy_turning_a_connection_away_reads_as_the_tracker_not_answering() {
-        for (said, at_cap) in [(PROXY_AT_CAP, true), (PROXY_UNREACHABLE, false)] {
+        for (said, at_cap) in [
+            (PROXY_AT_CAP, true),
+            (SERVER_AT_CAP_BEFORE_ITS_HANDSHAKE, true),
+            (PROXY_UNREACHABLE, false),
+        ] {
             let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
 
             assert_eq!(failure.kind, FailureKind::Unavailable, "on {said:?}");
