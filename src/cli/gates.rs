@@ -1,10 +1,12 @@
 //! `bdi gates`: every configured project's gh:pr, gh:issue, gh:release and
 //! gh:run gates, settled on a poll and, where it listens, a pull request's gates on
 //! each of GitHub's deliveries, and its timer gates at their deadlines, with
-//! what each settling found said on stdout. It hears a running `bdi watch` as
-//! it hears a producer on the socket it is given, so it reads a tracker the
-//! clock does not read only once either says it changed, and closes a bead
-//! gate as soon as either says the tracker holding its bead changed.
+//! what each settling found said on stdout. It reads the gates of each project
+//! a running `bdi watch` answers for from what the watcher holds, and hears
+//! the watcher as it hears a producer on the socket it is given, so it reads
+//! a tracker the clock does not read only once either says it changed, and
+//! closes a bead gate as soon as either says the tracker holding its bead
+//! changed.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -48,8 +50,9 @@ const UNSAID_WAIT: Duration = Duration::from_secs(60);
 /// request each delivery names in between. Close a timer gate the last look
 /// found at its deadline, in between as well. Given a `socket`, take
 /// producers' reports on it. Hear the watcher this machine runs as a producer
-/// too, and read a tracker the clock does not read only once a producer or
-/// the watcher says it changed. `polling` says which trackers the clock
+/// too, read each project it answers for from what it holds, and read a
+/// tracker the clock does not read only once a producer or the watcher says
+/// it changed. `polling` says which trackers the clock
 /// reads, over what each project's `poll` says. Nothing a settling finds
 /// stops the
 /// next one, though a rate limit puts it off: GitHub is asked nothing until

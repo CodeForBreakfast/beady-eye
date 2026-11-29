@@ -711,12 +711,18 @@ fn open_gates(
             .filter(|gate| wanted(gate.repo.as_deref()))
             .collect(),
         timers: if wanted(None) {
-            listed.iter().filter_map(|gate| TimerGate::of(gate)).collect()
+            listed
+                .iter()
+                .filter_map(|gate| TimerGate::of(gate))
+                .collect()
         } else {
             Vec::new()
         },
         beads: if wanted(None) {
-            listed.iter().filter_map(|gate| BeadGate::of(gate)).collect()
+            listed
+                .iter()
+                .filter_map(|gate| BeadGate::of(gate))
+                .collect()
         } else {
             Vec::new()
         },
@@ -764,7 +770,10 @@ impl Settling<'_> {
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
         let wanted = |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted);
-        match self.watcher.and_then(|watcher| watcher.holds(&self.project)) {
+        match self
+            .watcher
+            .and_then(|watcher| watcher.holds(&self.project))
+        {
             Some(Ok(held)) => pr_gates_of(
                 &open_gates_among(&held),
                 |gate| Ok(held_back_among(&held, gate)),
@@ -2730,7 +2739,7 @@ mod tests {
             watcher: None,
         }
         .comment("ark-1", "merged")
-            .expect_err("the dial fails");
+        .expect_err("the dial fails");
 
         assert_eq!(failure, a_failed_dial(&added));
         assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());

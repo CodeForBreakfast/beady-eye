@@ -73,9 +73,8 @@ enum Tells {
     /// watcher goes, each project it answered for is changed too, since the
     /// view reads it for itself from then on.
     EveryMove,
-    /// A run reading its trackers for itself: the watcher heard as a
-    /// producer covering each project, which the run's config `reaches` as
-    /// it says.
+    /// `bdi gates`'s: the watcher heard as a producer covering each
+    /// project, which the run's config `reaches` as it says.
     WhatAProducerWould {
         reaches: BTreeMap<String, Reach>,
         /// The change each project's answer stood at when it last vouched,
@@ -140,9 +139,10 @@ impl Tells {
 }
 
 /// What the watcher says of each project, heard as a producer covering the
-/// project would say it, by a run that reads its trackers for itself. A
-/// watcher that is not there, or goes, is looked for again every
-/// `again_every`. Dropping it hangs up.
+/// project would say it, with the beads it holds of each, by a run that
+/// reads a project for itself once the watcher has gone. A watcher that is
+/// not there, or goes, is looked for again every `again_every`. Dropping it
+/// hangs up.
 pub struct AsAProducer {
     at: Option<PathBuf>,
     watcher: Arc<Shared>,
@@ -2399,12 +2399,10 @@ path = "/srv/work/dunwich"
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
     }
 
-    /// The run reads its trackers for itself, so it holds none of the beads
-    /// the watcher sends.
     #[test]
-    fn heard_as_a_producer_the_beads_sent_are_not_held() {
+    fn heard_as_a_producer_the_beads_sent_are_held() {
         let at = a_watcher_saying(
-            "producer-holds-none",
+            "producer-holds",
             vec![
                 bead("dunwich", "dun-1", true, &[]),
                 fresh("dunwich", json!("ok")),
@@ -2415,7 +2413,39 @@ path = "/srv/work/dunwich"
         let (heard, told) = as_a_producer(&at, &cfg);
 
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
-        assert!(heard.watcher.said().current["dunwich"].beads.is_empty());
+        let held = heard
+            .holds(project(&cfg, "dunwich"))
+            .expect("the watcher answers for dunwich")
+            .expect("and reaches it");
+        let ids: Vec<&str> = held.iter().map(|bead| bead.id.as_str()).collect();
+        assert_eq!(ids, ["dun-1"]);
+    }
+
+    /// An answer the watcher vouched for before the run wrote holds the
+    /// beads as they were before the write.
+    #[test]
+    fn an_answer_vouched_for_before_the_run_wrote_is_not_taken_and_one_since_is() {
+        let vouched = "2026-08-30T11:59:30Z".parse().expect("a time");
+        let answering = |written_at: DateTime<Utc>| {
+            let shared = Shared {
+                said: Mutex::new(Watcher {
+                    current: BTreeMap::from([(
+                        "dunwich".to_string(),
+                        Arc::new(Told {
+                            as_of: Some(vouched),
+                            ..Told::default()
+                        }),
+                    )]),
+                    written_at: BTreeMap::from([("dunwich".to_string(), written_at)]),
+                    ..Watcher::default()
+                }),
+                moved: Condvar::new(),
+            };
+            shared.answer_for("dunwich").is_some()
+        };
+
+        assert!(!answering(vouched + chrono::TimeDelta::seconds(1)));
+        assert!(answering(vouched));
     }
 
     /// Dropping what hears the watcher is the run being done with it.
@@ -2514,8 +2544,8 @@ path = "/srv/work/dunwich"
         assert_eq!(told.recv_timeout(A_MOMENT), Ok(covered("dunwich")));
     }
 
-    /// The run reads its trackers for itself, so a watcher going leaves
-    /// nothing it holds stale. Its silence is what lapses each project.
+    /// What the run holds was current when the watcher went, so nothing
+    /// is told. Its silence is what lapses each project.
     #[test]
     fn heard_as_a_producer_a_watcher_that_goes_says_nothing() {
         let at = a_socket("producer-goes");

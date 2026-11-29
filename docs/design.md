@@ -2802,16 +2802,38 @@ the watcher answered, that read is the freshness line's `as_of`. So
 `generated_at` says how old the answer is, which is the only bound a one-shot
 consumer has.
 
-### `bdi gates` hears the watcher as a producer
+### `bdi gates` reads through the watcher
 
-**Where a watcher is running, `bdi gates` needs no other follower of the
-trackers' events.** The point is to keep connections to a tracker server
-down, with one process per machine feeding every interested client.
-`bdi gates` still reads its gates from bd itself. What it takes from the watcher is when to read them.
+**Where a watcher is running, `bdi gates` reads no tracker the watcher
+answers for, and needs no other follower of the trackers' events.** The
+point is to keep connections to a tracker server down, with one process per
+machine feeding every interested client. It takes from the watcher both what
+its gates are and when to read them again.
+
+**A project's gates are read from the beads the watcher holds of it.** The
+watcher answers for the project as it answers a one-shot: with the `reach`
+the run's own config gives the project. Its gates are the beads of type gate
+that are not closed, as `bd gate list` lists them. The beads a gh:pr gate
+holds back are the beads whose `blocks` edges name it, as `bd dep list
+--direction=up --type blocks` answers. The bead a bead gate awaits is the
+one the watcher holds under that id, and only an id it holds none under is
+asked of bd. A project the watcher does not answer for, and every project
+once the watcher has gone, is read from bd as it would be with no watcher.
+
+**A bead's comments are still read from bd.** The watcher holds none.
+`bdi gates` reads them only before telling a bead something it has not told
+it since it started, so the read is rare and bounded.
+
+**Each write is told to the watcher, and no answer from before it is
+taken.** Once bd has taken a write settling makes, `bdi gates` says
+`written <project>` to the watcher, as `bdi bd` does. Until the watcher
+vouches for the project as of the write or later, `bdi gates` waits for it
+rather than read its gates from the beads as they were before the write. So
+a gate it has just closed is not found open and closed again.
 
 **It watches every project it settles, and takes each answer as a producer's
 line.** An answer that brings bead or gone lines says the project changed, so
-`bdi gates` reads it on the spot. An answer of a freshness line alone is the
+`bdi gates` reads its gates again on the spot. An answer of a freshness line alone is the
 watcher vouching that nothing moved. It counts as `covered <project>`, which
 stands an until-covered poll down and keeps the project from lapsing. Telling
 a change for a vouch would read bd on every vouch and never stand a poll
@@ -2825,9 +2847,10 @@ tracker may have moved while the watcher said nothing `bdi gates` reads, so
 the next answer that vouches counts as a change even when it brings no beads.
 
 **A watcher that goes says nothing either.** A view reads every project
-again at once, because it was drawing the watcher's answers. `bdi gates` read
-its gates for itself all along, so nothing it holds went stale. It looks for
-a watcher again every `poll_seconds`.
+again at once, because it was drawing the watcher's answers. The gates
+`bdi gates` holds were current when the watcher went, so it reads each
+project from bd only when that project is next due, and keeps doing so. It
+looks for a watcher again every `poll_seconds`.
 
 ## Waking a Claude Code session when a bead changes
 

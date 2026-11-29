@@ -1244,8 +1244,9 @@ The view, `bdi --json` and `bdi --beads` find the watcher at the same path and
 read through it, so a `[watcher]` socket is named once for all three. They read a project
 themselves where the watcher's config gives it another `path` or
 `environment_command` than theirs does. `bdi gates` finds the watcher at the
-same path too, and hears from it which trackers changed, as [Settling
-pull-request gates](#settling-pull-request-gates) says.
+same path too, hears from it which trackers changed, and reads its gates
+through it, as [Settling pull-request gates](#settling-pull-request-gates)
+says.
 
 Run one per machine. A second `bdi watch` finds the first by connecting to the
 socket, says on stderr which socket is taken, and exits non-zero. One that
@@ -1434,6 +1435,15 @@ this config gives another `path`, `environment_command` or `server`. The
 first answer to vouch after one of those says the project changed, since
 the tracker may have moved meanwhile. A watcher that is not running, or
 stops, is looked for again every `poll_seconds`.
+
+Wherever the watcher answers for a project, `bdi gates` reads the project's
+gates, the beads they hold back and the beads a bead gate awaits from what
+the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
+and tells the watcher of each, so that its next read of the project shows the
+write. It still reads a bead's comments with `bd`, and only before telling the
+bead something it has not told it since it started. A project the watcher
+does not answer for, or every project once the watcher stops, is read with
+`bd` as it would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

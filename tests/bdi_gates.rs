@@ -772,8 +772,7 @@ const DUN_SKI_CLOSED: &str = include_str!("fixtures/bd_1.3.0_list_id_dun-ski_clo
 
 /// ark-d64, a bead gate in arkham awaiting dun-ski in dunwich and holding
 /// back ark-dzz, as `bd list` lists them.
-const LISTING_THE_GATE_ON_DUN_SKI: &str =
-    include_str!("fixtures/bd_1.3.4_list_all_bead_gate.json");
+const LISTING_THE_GATE_ON_DUN_SKI: &str = include_str!("fixtures/bd_1.3.4_list_all_bead_gate.json");
 
 /// Nothing but a running `bdi watch` wakes `bdi gates` here: it looks once an
 /// hour, takes no reports of its own, and neither tracker polls. A producer
