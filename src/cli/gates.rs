@@ -110,7 +110,7 @@ pub(super) fn settle(
             changes::watch(
                 Some(at.clone()),
                 &covering,
-                heard_by,
+                heard_by.told_here(),
                 not_taking_connections("bdi gates", at.clone()),
             )
             .map_err(|refused| {
@@ -265,9 +265,30 @@ impl From<Delivery> for Woken {
 /// its next wake of any kind.
 #[derive(Clone)]
 struct Passing {
-    heard: mpsc::Sender<changes::Heard>,
+    heard: mpsc::Sender<(Teller, changes::Heard)>,
+    teller: Teller,
     wake: mpsc::SyncSender<Woken>,
     waiting: ChangeWaiting,
+}
+
+/// Who told this run of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Teller {
+    /// The watcher, as a producer heard through it.
+    TheWatcher,
+    /// A producer on this run's own socket, which the watcher may not have
+    /// heard.
+    AProducerHere,
+}
+
+impl Passing {
+    /// This, for the reports a producer makes on this run's own socket.
+    fn told_here(&self) -> Self {
+        Self {
+            teller: Teller::AProducerHere,
+            ..self.clone()
+        }
+    }
 }
 
 impl changes::Report for Passing {
@@ -276,7 +297,7 @@ impl changes::Report for Passing {
             heard,
             changes::Heard::Changed(_) | changes::Heard::Written(_)
         );
-        if self.heard.send(heard).is_err() {
+        if self.heard.send((self.teller, heard)).is_err() {
             return false;
         }
         if !changed || self.waiting.0.swap(true, Ordering::SeqCst) {
@@ -302,12 +323,17 @@ impl ChangeWaiting {
 
 fn passing_on(
     wake: mpsc::SyncSender<Woken>,
-) -> (Passing, mpsc::Receiver<changes::Heard>, ChangeWaiting) {
+) -> (
+    Passing,
+    mpsc::Receiver<(Teller, changes::Heard)>,
+    ChangeWaiting,
+) {
     let (passed_on, heard) = mpsc::channel();
     let waiting = ChangeWaiting::default();
     (
         Passing {
             heard: passed_on,
+            teller: Teller::TheWatcher,
             wake,
             waiting: waiting.clone(),
         },
@@ -318,9 +344,12 @@ fn passing_on(
 
 /// Take every report a producer has made since the last, `now`, so a
 /// delivery settles against what they said.
-fn hear(kept: &mut Kept, heard: &mpsc::Receiver<changes::Heard>, now: Instant) {
-    for heard in heard.try_iter() {
-        kept.heard(&heard, now);
+fn hear(kept: &mut Kept, heard: &mpsc::Receiver<(Teller, changes::Heard)>, now: Instant) {
+    for (teller, heard) in heard.try_iter() {
+        match teller {
+            Teller::TheWatcher => kept.heard(&heard, now),
+            Teller::AProducerHere => kept.heard_here(&heard, now),
+        }
     }
 }
 
@@ -911,7 +940,10 @@ mod tests {
         assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(true));
         assert_eq!(
             heard.try_recv(),
-            Ok(changes::Heard::Changed("arkham".to_string()))
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Changed("arkham".to_string())
+            ))
         );
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
         assert!(waiting.taken());
@@ -929,7 +961,10 @@ mod tests {
 
         assert_eq!(
             heard.try_recv(),
-            Ok(changes::Heard::Changed("arkham".to_string()))
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Changed("arkham".to_string())
+            ))
         );
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
         assert!(waiting.taken());
@@ -959,7 +994,10 @@ mod tests {
 
         assert_eq!(
             heard.try_recv(),
-            Ok(changes::Heard::Covered("arkham".to_string()))
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Covered("arkham".to_string())
+            ))
         );
         assert!(woken.try_recv().is_err());
         assert!(!waiting.taken());

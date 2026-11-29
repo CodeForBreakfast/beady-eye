@@ -696,7 +696,14 @@ fn a_covered_tracker_s_timer_gate_closes_at_its_deadline_with_no_read_of_bd_mean
         late < TimeDelta::seconds(3),
         "closed {late} after its deadline"
     );
-    assert_eq!(tracker.calls(), [LISTING_GATES.to_string(), closing]);
+    assert_eq!(
+        tracker.calls(),
+        [
+            LISTING_GATES.to_string(),
+            LISTING_GATES.to_string(),
+            closing
+        ]
+    );
 }
 
 /// ark-689, a bead gate in arkham awaiting dun-ski in dunwich.
@@ -759,7 +766,7 @@ fn a_bead_gate_closes_moments_after_its_bead_in_another_tracker_closes_with_no_r
     );
     assert_eq!(
         tracker.calls()[read_before.len()..],
-        [LISTING_GATES, AWAITING_DUN_SKI, closing]
+        [LISTING_GATES, AWAITING_DUN_SKI, LISTING_GATES, closing]
     );
     assert_eq!(
         tracker.calls()[..read_before.len()],
@@ -788,7 +795,8 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
     watchers_bd.holds_for("dunwich", DUN_SKI_OPEN);
     let _watching = Watching::started(&home, &watchers_bd);
     let tracker = ShimmedTracker::beside(&home);
-    let closing = "gate resolve ark-d64 --reason Bead dun-ski in dunwich closed.";
+    tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
+    let closing = CLOSING_D64;
     tracker.answers_for("arkham", closing, "✓ Gate resolved: ark-d64\n");
     let github = ShimmedGitHub::beside(&home);
     let settling = Settling::started(&home, &tracker, &github);
@@ -813,7 +821,7 @@ fn a_bead_gate_closes_moments_after_a_running_bdi_watch_reads_its_bead_closed() 
         "closed {:?} after the change",
         told.elapsed()
     );
-    assert_eq!(tracker.calls(), [closing]);
+    assert_eq!(tracker.calls(), [LISTING_GATES, closing]);
 }
 
 /// `bdi gates` is told to poll, and the watcher still holds dun-ski open
@@ -838,6 +846,40 @@ fn a_bead_gate_a_poll_reads_closes_on_its_bead_as_bd_holds_it() {
     let settling = Settling::spawned(&home, command);
 
     settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-689");
+}
+
+/// The watcher holds ark-06g running out in moments, and bd holds it
+/// extended by two hours since, as a watcher yet to read arkham again would.
+#[test]
+fn a_timer_gate_extended_since_the_watcher_read_it_stays_open_at_its_old_deadline() {
+    let home = arkham_unpolled("watched-timer-extended", 3600);
+    let deadline = Utc::now()
+        .with_nanosecond(0)
+        .expect("a whole second is a time")
+        + TimeDelta::seconds(3);
+    let made = |hours| {
+        TIMER.replace(
+            "2026-10-12T07:32:28Z",
+            &(deadline - TimeDelta::hours(hours))
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+        )
+    };
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", &made(2));
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("arkham", LISTING_GATES, &made(0));
+    let github = ShimmedGitHub::beside(&home);
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+    let past = (deadline + TimeDelta::seconds(2) - Utc::now())
+        .to_std()
+        .unwrap_or_default();
+    std::thread::sleep(past);
+    assert_eq!(tracker.calls(), [LISTING_GATES]);
 }
 
 /// A home where arkham does not poll, looked at every `seconds`.
@@ -880,7 +922,8 @@ fn the_gate_on_dun_ski(status: &str, held: &str) -> String {
 
 /// A `bdi gates` that has closed ark-d64 from what a running `bdi watch`
 /// holds, with the watcher's `bd` still listing the gate open, as a
-/// watcher that has yet to read arkham since would.
+/// watcher that has yet to read arkham since would. The `bd` that
+/// `bdi gates` writes through no longer lists it.
 struct ClosedThroughTheWatcher {
     home: PathBuf,
     _settling: Settling,
@@ -892,6 +935,13 @@ struct ClosedThroughTheWatcher {
 
 const CLOSING_D64: &str = "gate resolve ark-d64 --reason Bead dun-ski in dunwich closed.";
 
+/// ark-d64 open, as `bd gate list` lists it.
+fn d64_as_bd_gate_list_lists_it() -> String {
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(LISTING_THE_GATE_ON_DUN_SKI).expect("a capture of bd list --json");
+    serde_json::to_string(&rows[..1]).expect("rows serialise")
+}
+
 impl ClosedThroughTheWatcher {
     fn started(named: &str) -> Self {
         let home = arkham_and_dunwich_unpolled(named);
@@ -900,9 +950,14 @@ impl ClosedThroughTheWatcher {
         watchers_bd.holds_for("dunwich", DUN_SKI_CLOSED);
         let watching = Watching::started(&home, &watchers_bd);
         let tracker = ShimmedTracker::beside(&home);
+        tracker.answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
         tracker.answers_for("arkham", CLOSING_D64, "✓ Gate resolved: ark-d64\n");
+        tracker.hang_on("gate resolve");
         let github = ShimmedGitHub::beside(&home);
         let settling = Settling::started(&home, &tracker, &github);
+        tracker.wait_until_holding(Duration::from_secs(10));
+        tracker.answers_for("arkham", LISTING_GATES, NO_GATES);
+        tracker.let_go();
         settling.says("Bead dun-ski in dunwich closed: arkham closed gate ark-d64");
         Self {
             home,
@@ -911,6 +966,24 @@ impl ClosedThroughTheWatcher {
             watchers_bd,
             tracker,
         }
+    }
+
+    /// How many times `bdi gates` has listed arkham's gates with bd.
+    fn listings(&self) -> usize {
+        self.calls_like(LISTING_GATES)
+    }
+
+    /// How many times `bdi gates` has closed ark-d64.
+    fn closes(&self) -> usize {
+        self.calls_like(CLOSING_D64)
+    }
+
+    fn calls_like(&self, call: &str) -> usize {
+        self.tracker
+            .calls()
+            .iter()
+            .filter(|made| *made == call)
+            .count()
     }
 
     /// Have the watcher read arkham again now its `bd` lists `listing`,
@@ -934,28 +1007,32 @@ impl ClosedThroughTheWatcher {
 }
 
 /// The watcher's answer brings a change in arkham, ark-dzz starting, but
-/// still holds ark-d64 open, since it was read before the gate closed.
+/// still holds ark-d64 open, since it was read before the gate closed. bd
+/// holds it closed, so it is not closed again.
 #[test]
-fn a_gate_this_run_closed_is_passed_over_in_an_answer_that_still_holds_it_open() {
+fn a_gate_this_run_closed_is_not_closed_again_from_an_answer_read_before_the_close() {
     let closed = ClosedThroughTheWatcher::started("closed-stale");
+    let listed_before = closed.listings();
 
     closed.the_watcher_reads_arkham(&the_gate_on_dun_ski("open", "in_progress"));
 
-    assert_eq!(closed.tracker.calls(), [CLOSING_D64]);
+    assert!(closed.listings() > listed_before, "bd asked of ark-d64");
+    assert_eq!(closed.closes(), 1);
 }
 
-/// Once the watcher has answered with ark-d64 closed, the gate is open
-/// again only because someone reopened it, so it is closed again.
+/// Someone reopens ark-d64 before the watcher has answered with it closed,
+/// so no answer ever holds it closed. The watcher's next answer brings
+/// ark-dzz starting. bd holds the gate open, so it is closed again.
 #[test]
-fn a_gate_reopened_after_the_watcher_answers_with_it_closed_is_closed_again() {
+fn a_gate_reopened_after_this_run_closed_it_is_closed_again() {
     let closed = ClosedThroughTheWatcher::started("closed-reopened");
-    closed.the_watcher_reads_arkham(&the_gate_on_dun_ski("closed", "open"));
-    assert_eq!(closed.tracker.calls(), [CLOSING_D64]);
+    closed
+        .tracker
+        .answers_for("arkham", LISTING_GATES, &d64_as_bd_gate_list_lists_it());
 
-    closed.the_watcher_reads_arkham(&the_gate_on_dun_ski("open", "open"));
+    closed.the_watcher_reads_arkham(&the_gate_on_dun_ski("open", "in_progress"));
 
-    until(|| closed.tracker.calls().len() == 2, "ark-d64 closed again");
-    assert_eq!(closed.tracker.calls(), [CLOSING_D64, CLOSING_D64]);
+    until(|| closed.closes() == 2, "ark-d64 closed again");
 }
 
 /// ark-4mm, a gh:pr gate on example/ark#42 holding back ark-esf, as
@@ -1079,6 +1156,32 @@ fn a_bdi_gates_whose_watcher_goes_reads_its_gates_from_bd_and_settles_them() {
     assert_eq!(tracker.calls(), Vec::<String>::new());
 
     drop(watching);
+    let mut producer = Producer::connected(&socket);
+    assert_eq!(producer.says("arkham"), "ok arkham");
+
+    settling.says("example/ark#42 merged: arkham closed gate ark-0i5");
+}
+
+/// The watcher holds no gates in arkham and hears nothing of the change. A
+/// producer tells `bdi gates` itself that arkham changed, so it reads arkham
+/// from bd, which holds the captured gates.
+#[test]
+fn a_change_a_producer_tells_bdi_gates_itself_is_read_from_bd() {
+    let home = arkham_unpolled("told-not-the-watcher", 1);
+    let socket = home.join("changes.sock");
+    let watchers_bd = ShimmedTracker::beside(&home.join("watcher"));
+    watchers_bd.holds_for("arkham", "[]");
+    let _watching = Watching::started(&home, &watchers_bd);
+    let tracker = ShimmedTracker::beside(&home);
+    holds_the_captured_gates(&tracker, "arkham");
+    tracker.answers_for("arkham", RESOLVING_42, "✓ Gate resolved: ark-0i5\n");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&queried(), QUERIED);
+    let mut command = gates(&home, &tracker, &github);
+    command.arg("--socket").arg(&socket);
+    let settling = Settling::spawned(&home, command);
+    until(|| !settling.said().is_empty(), "bdi gates starting");
+
     let mut producer = Producer::connected(&socket);
     assert_eq!(producer.says("arkham"), "ok arkham");
 

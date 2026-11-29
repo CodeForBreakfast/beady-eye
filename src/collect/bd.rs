@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -503,10 +503,6 @@ pub struct Cli<'r> {
     /// The running watcher a project's gates are read from where it answers
     /// for the project.
     watcher: Option<&'r AsAProducer>,
-    /// The gates of each project this CLI has closed that the watcher has
-    /// yet to answer with closed. An answer read before the close still
-    /// holds such a gate open.
-    closed: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl<'r> Cli<'r> {
@@ -521,7 +517,6 @@ impl<'r> Cli<'r> {
             unfinished_work: false,
             cache: None,
             watcher: None,
-            closed: Mutex::default(),
         }
     }
 
@@ -602,10 +597,6 @@ impl Cli<'_> {
     /// listing of them. The watcher's read can fail on a call this one never
     /// makes, so a failure it met is no answer. A timer gate and a bead gate
     /// name no repo.
-    ///
-    /// The watcher's answer can come from a read made before this CLI
-    /// closed a gate, so a gate it closed is passed over until the watcher
-    /// answers with it closed. Open after that, it was reopened.
     pub fn gates(
         &self,
         project: &Project,
@@ -614,7 +605,7 @@ impl Cli<'_> {
         let Some(held) = self.held_by_the_watcher(project) else {
             return self.gates_listed(project, wanted);
         };
-        let listed = self.passing_over_the_closed(&project.name, open_gates_among(&held));
+        let listed = open_gates_among(&held);
         Ok(open_gates(
             &listed,
             |gate| Ok(held_back_among(&held, gate)),
@@ -634,24 +625,6 @@ impl Cli<'_> {
         let listed = reader.listed_gates()?;
         let listed: Vec<&Bead> = listed.iter().collect();
         Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
-    }
-
-    /// The gates of `listed` but those this CLI closed in `project`, each of
-    /// which is forgotten once the watcher answers without it open.
-    fn passing_over_the_closed<'b>(&self, project: &str, listed: Vec<&'b Bead>) -> Vec<&'b Bead> {
-        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(closing) = closed.get_mut(project) else {
-            return listed;
-        };
-        closing.retain(|gate| listed.iter().any(|open| open.id == *gate));
-        let passed: Vec<&Bead> = listed
-            .into_iter()
-            .filter(|open| !closing.contains(&open.id))
-            .collect();
-        if closing.is_empty() {
-            closed.remove(project);
-        }
-        passed
     }
 
     /// Each of `ids` that `project`'s tracker holds, of any status and any
@@ -715,10 +688,7 @@ impl Cli<'_> {
     /// `project`'s tracker, opened once to settle the gates waiting on one
     /// thing.
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
-        Ok(Settling {
-            reader: self.reader(project)?,
-            closed: &self.closed,
-        })
+        Ok(Settling(self.reader(project)?))
     }
 }
 
@@ -805,12 +775,7 @@ fn pr_gates_of(
 /// Settling a gate is the one way `bdi` writes to a tracker beside the writes
 /// `bdi bd` passes through. `resolve` and `comment` are those writes, and
 /// everything else here is a read.
-pub struct Settling<'r> {
-    reader: Reader<'r>,
-    /// The gates of each project the CLI has closed, which a close here
-    /// joins.
-    closed: &'r Mutex<BTreeMap<String, BTreeSet<String>>>,
-}
+pub struct Settling<'r>(Reader<'r>);
 
 impl Settling<'_> {
     /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from a
@@ -820,18 +785,28 @@ impl Settling<'_> {
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
-        let listed = self.reader.listed_gates()?;
+        let listed = self.0.listed_gates()?;
         let listed: Vec<&Bead> = listed.iter().collect();
         pr_gates_of(
             &listed,
-            |gate| self.reader.held_back(gate),
+            |gate| self.0.held_back(gate),
             |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
         )
     }
 
+    /// `gate` as a listing of the open gates by bd holds it, where it is
+    /// open. What the watcher holds of a gate can be older than bd's record.
+    pub fn open_gate(&self, gate: &str) -> Result<Option<Bead>, RunFailure> {
+        Ok(self
+            .0
+            .listed_gates()?
+            .into_iter()
+            .find(|open| open.id == gate))
+    }
+
     /// The text of every comment on `bead`, oldest first.
     pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.reader.asked(&["comments", bead, "--json"])?;
+        let out = self.0.asked(&["comments", bead, "--json"])?;
         let comments: Vec<Comment> = serde_json::from_str(&out)
             .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
         Ok(comments.into_iter().map(|comment| comment.text).collect())
@@ -840,22 +815,14 @@ impl Settling<'_> {
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
     /// wrong id cannot close the work itself.
     pub fn resolve(&self, gate: &str, reason: &str) -> Result<(), RunFailure> {
-        self.reader
-            .written(&["gate", "resolve", gate, "--reason", reason])?;
-        self.closed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(self.reader.name.clone())
-            .or_default()
-            .insert(gate.to_string());
-        Ok(())
+        self.0
+            .written(&["gate", "resolve", gate, "--reason", reason])
+            .map(drop)
     }
 
     /// Add `text` to `bead` as a comment.
     pub fn comment(&self, bead: &str, text: &str) -> Result<(), RunFailure> {
-        self.reader
-            .written(&["comments", "add", bead, text])
-            .map(drop)
+        self.0.written(&["comments", "add", bead, text]).map(drop)
     }
 }
 
@@ -2465,7 +2432,6 @@ mod tests {
             unfinished_work: false,
             cache: None,
             watcher: None,
-            closed: Mutex::default(),
         }
     }
 
@@ -2875,12 +2841,9 @@ mod tests {
         );
         let runner = FakeRunner::default().failing(&added, a_failed_dial(&added));
 
-        let failure = Settling {
-            reader: opened_waiting(&runner, UNHURRIED),
-            closed: &Mutex::default(),
-        }
-        .comment("ark-1", "merged")
-        .expect_err("the dial fails");
+        let failure = Settling(opened_waiting(&runner, UNHURRIED))
+            .comment("ark-1", "merged")
+            .expect_err("the dial fails");
 
         assert_eq!(failure, a_failed_dial(&added));
         assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
