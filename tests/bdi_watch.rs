@@ -1972,25 +1972,46 @@ fn a_watcher_following_a_silent_stream(named: &str) -> (PathBuf, ShimmedTracker,
     (home, tracker, serve, watcher)
 }
 
+/// A shim that answers no call, for a client that should read the tracker
+/// only through the watcher, so a read of its own fails rather than stands in
+/// for the watcher's.
+fn a_tracker_answering_nothing_beside(home: &Path) -> ShimmedTracker {
+    let beside = home.join("answering-nothing");
+    std::fs::create_dir_all(&beside).expect("a directory for the shim");
+    ShimmedTracker::beside(&beside)
+}
+
 #[test]
 fn a_write_the_stream_never_carries_reaches_a_one_shot_through_the_watcher() {
     let (home, tracker, _serve, watcher) =
         a_watcher_following_a_silent_stream("stream-misses-beads");
+    let answering_nothing = a_tracker_answering_nothing_beside(&home);
 
-    the_write_is_read_in_full(&tracker, || not_found_by_beads(&home, &tracker));
+    the_write_is_read_in_full(&tracker, || not_found_by_beads(&home, &answering_nothing));
 
     stopped(watcher);
+    assert!(
+        !answering_nothing.read_the_tracker(),
+        "{:?}",
+        answering_nothing.calls()
+    );
 }
 
 #[test]
 fn a_write_the_stream_never_carries_reaches_a_web_through_the_watcher() {
     let (home, tracker, _serve, watcher) = a_watcher_following_a_silent_stream("stream-misses-web");
-    let (_web, address) = bdi_web(&home, &tracker, &[], Some(&home), &[]);
+    let answering_nothing = a_tracker_answering_nothing_beside(&home);
+    let (_web, address) = bdi_web(&home, &answering_nothing, &[], Some(&home), &[]);
     until_it_has_read(&address);
 
     the_write_is_read_in_full(&tracker, || not_found_by_web(&address));
 
     stopped(watcher);
+    assert!(
+        !answering_nothing.read_the_tracker(),
+        "{:?}",
+        answering_nothing.calls()
+    );
 }
 
 /// The config names a watcher that is not running, so each run reads the
