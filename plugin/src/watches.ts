@@ -46,12 +46,11 @@ import {
   type Said,
   type SessionId,
   StatusWord,
+  shareTheWatcher,
   type Unreachable,
   WatchedProjects,
   type WatcherLocation,
   WatcherTiming,
-  watchBead,
-  watchEveryProject,
 } from './watcher'
 
 /** What a tool says back, and whether it refused what it was asked. */
@@ -513,6 +512,7 @@ export const makeWatches: Effect.Effect<
   const watches = new Map<string, Watch>()
   const news = yield* Effect.acquireRelease(Queue.unbounded<News>(), Queue.shutdown)
   const withTheWatcher = yield* FiberSet.makeRuntime<WatcherLocation | FileSystem.FileSystem>()
+  const theWatcher = yield* shareTheWatcher(session)
 
   const keyOf = ({ project, id }: Bead) => `${project} ${id}`
 
@@ -707,9 +707,7 @@ export const makeWatches: Effect.Effect<
       Result.match(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(
         Effect.andThen(Deferred.succeed(firstHeard, undefined)),
       )
-    const connection = withTheWatcher(
-      watchBead(bead, SubscriptionRef.changes(session)).pipe(Stream.runForEach(hear)),
-    )
+    const connection = withTheWatcher(theWatcher.bead(bead).pipe(Stream.runForEach(hear)))
     const watch: Watch = {
       bead,
       known,
@@ -851,7 +849,7 @@ export const makeWatches: Effect.Effect<
 
   /** Stop watching the beads the session no longer holds and did not ask
    * for, and keep that. Stopping is forked, because the fiber letting a bead
-   * go can be the bead's own connection. */
+   * go can be the bead's own watch. */
   const letGo = (gone: readonly Watch[]) =>
     gone.length === 0
       ? Effect.void
@@ -861,10 +859,10 @@ export const makeWatches: Effect.Effect<
         )
 
   /** Whether the session is done with a watch it did not ask for: the work
-   * it holds no longer asks for the bead, and either the bead's connection
+   * it holds no longer asks for the bead, and either the bead's own watch
    * has heard it close or go, or the watch on every project has heard it
-   * open and the bead's connection has heard the status that watch heard.
-   * The bead is let go only once its own connection has said so, so the
+   * open and the bead's own watch has heard the status that watch heard.
+   * The bead is let go only once its own watch has said so, so the
    * session is told of the change of status that came with letting it go. */
   const doneWith = ({ bead, asked, known: { standing } }: Watch) => {
     if (asked || wanted.has(keyOf(bead))) return false
@@ -926,7 +924,7 @@ export const makeWatches: Effect.Effect<
       const key = yield* sessionKey.read.pipe(Effect.option)
       if (Option.isNone(key)) return
       following = withTheWatcher(
-        watchEveryProject.pipe(Stream.runForEach(hearWork(key.value, held))),
+        theWatcher.everyProject.pipe(Stream.runForEach(hearWork(key.value, held))),
       )
     })
 

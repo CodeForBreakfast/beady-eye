@@ -10,8 +10,10 @@ import {
   Config,
   Context,
   Data,
+  Deferred,
   Duration,
   Effect,
+  Exit,
   FileSystem,
   Filter,
   Layer,
@@ -19,9 +21,11 @@ import {
   Option,
   Queue,
   Ref,
-  type Result,
+  Result,
   Schema,
+  type Scope,
   Stream,
+  SubscriptionRef,
 } from 'effect'
 import { identity } from 'effect/Function'
 import { parse, TomlError } from 'smol-toml'
@@ -56,7 +60,7 @@ export const WatcherTiming = Context.Reference<Timing>('beady-eye/WatcherTiming'
 })
 
 /**
- * Why a bead's connection is not watching: the bdi config that says where the
+ * Why the connection to the watcher is not watching: the bdi config that says where the
  * watcher is cannot be read, there is no path to look for a watcher at,
  * nothing at the path would take the connection, what is at the path could
  * not be believed, the watcher closed it, it carried no line for too long, or
@@ -161,6 +165,9 @@ const SaidLine = Schema.Union([
     project: ProjectName,
     protocol: Schema.Literal(PROTOCOL),
     tracker: Schema.Union([Schema.Literal('ok'), Schema.Struct({ unreachable: Unreachable })]),
+    /** Whether the watcher takes an `unwatch` line. One older than it says
+     * nothing. */
+    unwatch: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ line: Schema.Literal('event'), project: ProjectName, event: EventRecord }),
   Schema.Struct({ line: Schema.Literal('refused'), asked: Schema.String, reason: Schema.String }),
@@ -174,6 +181,8 @@ export type Freshness = Extract<Said, { line: 'freshness' }>
 
 type RefusedLine = Extract<Said, { line: 'refused' }>
 
+type BeadLine = Extract<Said, { line: 'bead' }>
+
 /** A line of an answer before its freshness line. */
 export type AnswerLine = Exclude<Said, Freshness | RefusedLine>
 
@@ -184,8 +193,7 @@ export type Batch =
   | { readonly is: 'answer'; readonly lines: readonly AnswerLine[]; readonly freshness: Freshness }
   | { readonly is: 'refused'; readonly refused: RefusedLine }
 
-/** What a watched bead's connection hears: a batch, or that the watcher is
- * down. */
+/** What a watch hears: a batch, or that the watcher is down. */
 export type Heard = Result.Result<Batch, Down>
 
 export const Bead = Schema.Struct({ project: ProjectName, id: BeadId })
@@ -441,9 +449,9 @@ const linesFrom = (at: string, asking: readonly string[], sending: Queue.Dequeue
       let connected = false
       let pending = ''
       connection.setEncoding('utf8')
+      connection.write(asking.map((line) => `${line}\n`).join(''))
       connection.on('connect', () => {
         connected = true
-        connection.write(asking.map((line) => `${line}\n`).join(''))
       })
       yield* Queue.take(sending).pipe(
         Effect.flatMap((line) => Effect.sync(() => connection.write(`${line}\n`))),
@@ -463,15 +471,12 @@ const linesFrom = (at: string, asking: readonly string[], sending: Queue.Dequeue
     }),
   )
 
-/** The line to send in place of one the watcher refused, where there is one.
- * The refusal then goes no further. */
-type AskInstead = (refused: RefusedLine) => string | undefined
-
 /**
- * Connect to the watcher, send it `asking`, and read every line it sends of a
- * kind the plugin reads, until the connection is down.
+ * Connect to the watcher, send it `asking` and then each line `sending`
+ * offers, and read every line it sends of a kind the plugin reads, until the
+ * connection is down.
  */
-const talkTo = (asking: readonly string[], instead: AskInstead = () => undefined) =>
+const talkTo = (asking: readonly string[], sending?: Queue.Dequeue<string>) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const timing = yield* WatcherTiming
@@ -479,95 +484,315 @@ const talkTo = (asking: readonly string[], instead: AskInstead = () => undefined
       if (Option.isNone(at)) return yield* down('nowhere')
       const notBelieved = yield* whyNotBelieved(at.value)
       if (Option.isSome(notBelieved)) return yield* down(notBelieved.value)
-      const sending = yield* Queue.unbounded<string>()
-      return linesFrom(at.value, asking, sending).pipe(
+      return linesFrom(at.value, asking, sending ?? (yield* Queue.unbounded<string>())).pipe(
         Stream.timeoutOrElse({
           duration: timing.wedgedAfter,
           orElse: () => Stream.fail(down('wedged')),
         }),
         Stream.mapEffect(saidIn),
         Stream.filterMap(Filter.fromPredicateOption(identity)),
-        Stream.filterEffect((said) => {
-          const again = said.line === 'refused' ? instead(said) : undefined
-          return again === undefined
-            ? Effect.succeed(true)
-            : Effect.as(Queue.offer(sending, again), false)
-        }),
       )
     }),
   )
 
-/** Each answer, closed by its freshness line, and each refused line on its
- * own. */
+/** Each answer, closed by its own project's freshness line, and each refused
+ * line on its own. A project waiting for the read after a write is sent lines
+ * without a freshness line, so another project's can come first. */
 const answersIn = <E, R>(lines: Stream.Stream<Said, E, R>) =>
   lines.pipe(
     Stream.mapAccum(
-      (): readonly AnswerLine[] => [],
-      (answer, said): [readonly AnswerLine[], readonly Batch[]] => {
-        if (said.line === 'refused') return [answer, [{ is: 'refused', refused: said }]]
+      (): ReadonlyMap<ProjectName, readonly AnswerLine[]> => new Map(),
+      (pending, said): [ReadonlyMap<ProjectName, readonly AnswerLine[]>, readonly Batch[]] => {
+        if (said.line === 'refused') return [pending, [{ is: 'refused', refused: said }]]
+        const waiting = new Map(pending)
+        const answer = pending.get(said.project) ?? []
         if (said.line === 'freshness') {
-          return [[], [{ is: 'answer', lines: answer, freshness: said }]]
+          waiting.delete(said.project)
+          return [waiting, [{ is: 'answer', lines: answer, freshness: said }]]
         }
-        return [[...answer, said], []]
+        waiting.set(said.project, [...answer, said])
+        return [waiting, []]
       },
     ),
   )
 
 const watchLine = (bead: Bead) => `watch ${bead.project} ${bead.id}`
+const unwatchLine = (bead: Bead) => `unwatch ${bead.project} ${bead.id}`
+const WATCH_EVERY_PROJECT = 'watch'
 
-/**
- * What a connection to the watcher that watches one bead hears, connecting
- * again with a growing pause whenever it is down. The protocol has no line to
- * stop a watch, so each bead has a connection of its own, and it closes when
- * the stream stops being read.
- *
- * The watch names the latest of `sessions`, and a new one closes the
- * connection and opens another naming it. A watcher older than agent sessions
- * refuses a line naming one as malformed, so the connection then asks again
- * without it. The next connection names the session again, because the
- * watcher it reaches may be a newer one.
- */
-export const watchBead = (
-  bead: Bead,
-  sessions: Stream.Stream<SessionId | undefined> = Stream.succeed(undefined),
-): Stream.Stream<Heard, never, WatcherLocation | FileSystem.FileSystem> =>
-  Stream.switchMap(sessions, (session) => watchBeadAs(bead, session))
+const isSameBead = (one: Bead, other: Bead) => one.project === other.project && one.id === other.id
 
-const watchBeadAs = (bead: Bead, session: SessionId | undefined) => {
-  const plain = watchLine(bead)
-  const asking = session === undefined ? plain : `${plain} ${session}`
-  const olderWatcher: AskInstead = ({ asked, reason }) =>
-    asking !== plain && asked === asking && reason === 'malformed' ? plain : undefined
-  return heardOver(asking, olderWatcher)
+/** Whether `said` is about `bead`: a bead or gone line naming it, or one of
+ * bd's records of it. */
+const tellsOf = (said: AnswerLine, bead: Bead) => {
+  if (said.line === 'event') return said.project === bead.project && said.event.issue_id === bead.id
+  const named = said.line === 'bead' ? said.row.id : said.id
+  return said.project === bead.project && named === bead.id
 }
 
-/** What a connection asking `asking` hears, connecting again with a growing
- * pause whenever it is down. */
-const heardOver = (asking: string, instead?: AskInstead) =>
-  Stream.unwrap(
-    Effect.gen(function* () {
-      const timing = yield* WatcherTiming
-      const failures = yield* Ref.make(0)
-      const connection = answersIn(talkTo([asking], instead)).pipe(
-        Stream.tap((batch) => (batch.is === 'answer' ? Ref.set(failures, 0) : Effect.void)),
-        Stream.mapError(({ why }) => why),
-        Stream.result,
-      )
-      const pause = Ref.updateAndGet(failures, Num.increment).pipe(
-        Effect.flatMap((failed) => Effect.sleep(pauseAfter(failed, timing))),
-      )
-      return connection.pipe(Stream.concat(Stream.fromEffectDrain(pause)), Stream.forever)
-    }),
-  )
+/** What a session watches over the connection it shares: every project, or
+ * one bead. */
+interface Carried {
+  readonly bead: Bead | undefined
+  readonly hears: Queue.Queue<Heard>
+  /** The beads it watches as the connection last heard of them before it
+   * was carried, each of which goes with its project's next answer. The
+   * watcher sends a bead once on a connection, however many lines name it. */
+  seeds: readonly BeadLine[]
+}
 
-/** What a connection to the watcher that watches every project it reads
- * hears, starting from each project's beads that are not closed, connecting
- * again with a growing pause whenever it is down. */
-export const watchEveryProject: Stream.Stream<
-  Heard,
-  never,
-  WatcherLocation | FileSystem.FileSystem
-> = heardOver('watch')
+/** A connection to the watcher that is up. */
+interface Live {
+  /** The session the connection's watches name. */
+  readonly session: SessionId | undefined
+  readonly sending: Queue.Queue<string>
+  /** The line each watch was last sent as on this connection. */
+  readonly asked: Map<number, string>
+  /** The last bead line heard of each bead that has not gone since. A bead
+   * that went can come back before its project is read again, so only the
+   * watcher says it is gone. */
+  readonly heard: Map<string, BeadLine>
+  /** Each bead heard gone that has not come back since. A watcher that does
+   * not take `unwatch` never tells a connection a bead is gone twice, so a
+   * new watch on one of these asks it on a new connection. */
+  readonly gone: Set<string>
+  /** Whether the watcher has said it takes an `unwatch` line. */
+  takesUnwatch: boolean
+  /** How many answers the connection has heard, and from which projects. A
+   * watcher that hangs up on a connection for falling behind drops the
+   * answers it had not yet sent, so one that has heard fewer than one for
+   * each bead it watches and each project it has heard from may be one of
+   * those. */
+  answers: number
+  readonly projectsAnswering: Set<ProjectName>
+  /** Done to close the connection and open another carrying what is
+   * watched then. */
+  readonly again: Deferred.Deferred<void>
+}
+
+/** The watcher, as every watch a session makes hears it over one
+ * connection. */
+export interface TheWatcher {
+  /** What the watcher says of `bead`, from when the stream is first read
+   * until it stops being read, which takes the watch back. */
+  readonly bead: (bead: Bead) => Stream.Stream<Heard>
+  /** What the watcher says of every project it reads, starting from each
+   * project's beads that are not closed. */
+  readonly everyProject: Stream.Stream<Heard>
+}
+
+/**
+ * One connection to the watcher carrying every watch made through it,
+ * connecting again with a growing pause whenever it is down, and open only
+ * while something is watched.
+ *
+ * Each bead's watch names the session as it stands when the connection
+ * opens, and a new one closes the connection and opens another naming it. A watcher older than agent sessions
+ * refuses a line naming one as malformed, so the watch is asked again
+ * without it. The next connection names the session again, because the
+ * watcher it reaches may be a newer one.
+ *
+ * A watch that stops is taken back with an `unwatch` line where the watcher
+ * has said it takes one. Otherwise the connection closes and another opens
+ * carrying the watches that are left.
+ */
+export const shareTheWatcher = (
+  session: SubscriptionRef.SubscriptionRef<SessionId | undefined>,
+): Effect.Effect<TheWatcher, never, WatcherLocation | FileSystem.FileSystem | Scope.Scope> =>
+  Effect.gen(function* () {
+    const timing = yield* WatcherTiming
+    const carried = new Map<number, Carried>()
+    let nextWatch = 0
+    let live: Live | undefined
+    /** Offered whenever there is a watch to carry and no connection to carry
+     * it on, which cuts short a pause before connecting again. */
+    const wanted = yield* Queue.sliding<void>(1)
+    const failures = yield* Ref.make(0)
+
+    const keyOf = ({ project, id }: Bead) => `${project} ${id}`
+    const lineFor = ({ bead }: Carried, session: SessionId | undefined) => {
+      if (bead === undefined) return WATCH_EVERY_PROJECT
+      return session === undefined ? watchLine(bead) : `${watchLine(bead)} ${session}`
+    }
+    const startAgain = (connection: Live) => Deferred.doneUnsafe(connection.again, Exit.void)
+
+    const carry = (watch: number, watching: Carried) =>
+      Effect.sync(() => {
+        carried.set(watch, watching)
+        if (live === undefined) {
+          Queue.offerUnsafe(wanted, undefined)
+          return
+        }
+        const { bead } = watching
+        if (bead !== undefined && !live.takesUnwatch && live.gone.has(keyOf(bead))) {
+          startAgain(live)
+          return
+        }
+        const line = lineFor(watching, live.session)
+        live.asked.set(watch, line)
+        watching.seeds = [...live.heard.values()].filter(
+          (heard) => bead === undefined || tellsOf(heard, bead),
+        )
+        Queue.offerUnsafe(live.sending, line)
+      })
+
+    const drop = (watch: number) =>
+      Effect.sync(() => {
+        const watching = carried.get(watch)
+        carried.delete(watch)
+        if (live === undefined || watching === undefined) return
+        live.asked.delete(watch)
+        const { bead } = watching
+        const stillCarried = [...carried.values()].some((other) =>
+          bead === undefined
+            ? other.bead === undefined
+            : other.bead !== undefined && isSameBead(other.bead, bead),
+        )
+        if (stillCarried) return
+        if (carried.size === 0 || bead === undefined || !live.takesUnwatch) {
+          startAgain(live)
+          return
+        }
+        Queue.offerUnsafe(live.sending, unwatchLine(bead))
+        const everyProjectCarried = [...carried.values()].some((other) => other.bead === undefined)
+        if (!everyProjectCarried) live.heard.delete(keyOf(bead))
+      })
+
+    /** How many answers `connection` is owed for each of its watches to have
+     * been answered: one for each bead it watches, and one for each project
+     * where it watches every project. */
+    const answersOwed = (connection: Live) => {
+      const watches = [...connection.asked.keys()].map((watch) => carried.get(watch)?.bead)
+      const beads = watches.filter((bead) => bead !== undefined).length
+      const everyProject = watches.length > beads ? connection.projectsAnswering.size : 0
+      return beads + everyProject
+    }
+
+    /** Hand each watch what `batch` says of what it watches. */
+    const route = (connection: Live, batch: Batch) =>
+      Effect.gen(function* () {
+        if (batch.is === 'refused') {
+          const { asked, reason } = batch.refused
+          for (const [watch, line] of connection.asked) {
+            const watching = carried.get(watch)
+            if (line !== asked || watching === undefined) continue
+            const plain = watching.bead === undefined ? line : watchLine(watching.bead)
+            if (reason === 'malformed' && line !== plain) {
+              connection.asked.set(watch, plain)
+              yield* Queue.offer(connection.sending, plain)
+            } else {
+              yield* Queue.offer(watching.hears, Result.succeed(batch))
+            }
+          }
+          return
+        }
+        const { freshness, lines } = batch
+        connection.answers += 1
+        connection.projectsAnswering.add(freshness.project)
+        if (connection.answers >= answersOwed(connection)) yield* Ref.set(failures, 0)
+        connection.takesUnwatch = freshness.unwatch === true
+        for (const said of lines) {
+          if (said.line === 'bead') {
+            const key = keyOf({ ...said, id: said.row.id })
+            connection.heard.set(key, said)
+            connection.gone.delete(key)
+          }
+          if (said.line === 'gone') {
+            connection.heard.delete(keyOf(said))
+            connection.gone.add(keyOf(said))
+          }
+        }
+        for (const watching of carried.values()) {
+          const { bead, seeds } = watching
+          if (bead !== undefined && bead.project !== freshness.project) continue
+          const told = bead === undefined ? lines : lines.filter((said) => tellsOf(said, bead))
+          const inProject = (seed: BeadLine) => seed.project === freshness.project
+          watching.seeds = seeds.filter((seed) => !inProject(seed))
+          yield* Queue.offer(
+            watching.hears,
+            Result.succeed({
+              is: 'answer',
+              lines: [...seeds.filter(inProject), ...told],
+              freshness,
+            } as const),
+          )
+        }
+      })
+
+    /** Carry what is watched over one connection, until it is down or is
+     * started again. The line watching every project goes first, because
+     * the watcher sends a bead once on a connection: after a bead's own
+     * answer, a project's answer to it would lack that bead. */
+    const connectOnce = Effect.gen(function* () {
+      const naming = yield* SubscriptionRef.get(session)
+      const sending = yield* Queue.unbounded<string>()
+      const again = yield* Deferred.make<void>()
+      const order = [...carried].sort(
+        ([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined),
+      )
+      const connection: Live = {
+        session: naming,
+        sending,
+        asked: new Map(order.map(([watch, watching]) => [watch, lineFor(watching, naming)])),
+        heard: new Map(),
+        gone: new Set(),
+        takesUnwatch: false,
+        answers: 0,
+        projectsAnswering: new Set(),
+        again,
+      }
+      live = connection
+      // Each watch carried so far goes on this connection, so a wake-up one
+      // of them left would cut short the pause after it goes down.
+      yield* Queue.clear(wanted)
+      yield* answersIn(talkTo([...connection.asked.values()], connection.sending)).pipe(
+        Stream.interruptWhen(Deferred.await(connection.again)),
+        Stream.runForEach((batch) => route(connection, batch)),
+      )
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          live = undefined
+          for (const watching of carried.values()) watching.seeds = []
+        }),
+      ),
+    )
+
+    const carrying = Effect.gen(function* () {
+      while (carried.size === 0) yield* Queue.take(wanted)
+      const ended = yield* Effect.result(connectOnce)
+      if (Result.isSuccess(ended)) return
+      const { why } = ended.failure
+      for (const watching of carried.values()) yield* Queue.offer(watching.hears, Result.fail(why))
+      const failed = yield* Ref.updateAndGet(failures, Num.increment)
+      yield* Queue.take(wanted).pipe(
+        Effect.timeoutOrElse({ duration: pauseAfter(failed, timing), orElse: () => Effect.void }),
+      )
+    })
+    yield* Effect.forkScoped(Effect.forever(carrying))
+
+    yield* SubscriptionRef.changes(session).pipe(
+      Stream.runForEach((now) =>
+        Effect.sync(() => {
+          if (live !== undefined && now !== live.session) startAgain(live)
+        }),
+      ),
+      Effect.forkScoped,
+    )
+
+    const watching = (bead: Bead | undefined): Stream.Stream<Heard> =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const hears = yield* Queue.unbounded<Heard>()
+          const watch = nextWatch
+          nextWatch += 1
+          yield* Effect.acquireRelease(carry(watch, { bead, hears, seeds: [] }), () => drop(watch))
+          return Stream.fromQueue(hears)
+        }),
+      )
+
+    return { bead: watching, everyProject: watching(undefined) }
+  })
 
 /** What one project answered when asked about a bead: it holds the bead, the
  * bead has gone from it, the watcher has not read it yet, its tracker is

@@ -6,13 +6,16 @@ import {
   ConfigProvider,
   Duration,
   Effect,
+  Exit,
   Fiber,
   type FileSystem,
   Option,
   Queue,
   Result,
   Schema,
+  Scope,
   Stream,
+  SubscriptionRef,
 } from 'effect'
 import {
   anId,
@@ -35,10 +38,10 @@ import {
   pauseAfter,
   projectsNamedIn,
   SessionId,
+  shareTheWatcher,
   type Timing,
   WatcherLocation,
   WatcherTiming,
-  watchBead,
   whereTheWatcherIs,
 } from './watcher'
 
@@ -130,33 +133,55 @@ const aWatcherThatDied = async (at: string) => {
   await watcher.exited
 }
 
-/** A session watching the bead at `path` from each of `sessions` in turn, and
- * what it is told, in order. */
-const watching = (
+/** A session's connection to the watcher at `path`, naming `session` as it
+ * stands, until the test is over. */
+const aSharedConnection = (
   path: string | undefined,
   watchTiming = timing,
-  sessions?: Stream.Stream<SessionId | undefined>,
+  session = Effect.runSync(SubscriptionRef.make<SessionId | undefined>(undefined)),
 ) => {
-  const told = Effect.runSync(Queue.unbounded<Heard>())
-  const watch = Effect.runFork(
-    watchBead(bead, sessions).pipe(
-      Stream.runForEach((heard) => Queue.offer(told, heard)),
+  const scope = Scope.makeUnsafe()
+  cleanUp.push(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+  const theWatcher = Effect.runSync(
+    shareTheWatcher(session).pipe(
+      Scope.provide(scope),
       at(path, watchTiming),
       Effect.provide(NodeFileSystem.layer),
     ),
   )
-  const stop = () => Effect.runPromise(Fiber.interrupt(watch))
-  cleanUp.push(stop)
-  return {
-    stop,
-    next: () => Effect.runPromise(Queue.take(told)),
-    heard: () => Effect.runSync(Queue.clear(told)),
+  /** Watch `watched` over the connection, and what it is told, in order. */
+  const watching = (watched: Stream.Stream<Heard> = theWatcher.bead(bead)) => {
+    const told = Effect.runSync(Queue.unbounded<Heard>())
+    const watch = Effect.runFork(
+      watched.pipe(Stream.runForEach((heard) => Queue.offer(told, heard))),
+    )
+    const stop = () => Effect.runPromise(Fiber.interrupt(watch))
+    cleanUp.push(stop)
+    return {
+      stop,
+      next: () => Effect.runPromise(Queue.take(told)),
+      heard: () => Effect.runSync(Queue.clear(told)),
+    }
   }
+  return { theWatcher, watching, session }
 }
 
+/** A session watching the bead at `path`, naming `session` as it stands, and
+ * what it is told, in order. */
+const watching = (
+  path: string | undefined,
+  watchTiming = timing,
+  session?: SubscriptionRef.SubscriptionRef<SessionId | undefined>,
+) => aSharedConnection(path, watchTiming, session).watching()
+
 /** What a session that stops after hearing `count` things is told. */
-const firstHeard = (path: string, count: number) =>
-  run(watchBead(bead).pipe(Stream.take(count), Stream.runCollect, at(path)))
+const firstHeard = (path: string, count: number) => {
+  const { theWatcher } = aSharedConnection(path)
+  return run(theWatcher.bead(bead).pipe(Stream.take(count), Stream.runCollect))
+}
+
+const aSession = (id: SessionId | undefined) =>
+  Effect.runSync(SubscriptionRef.make<SessionId | undefined>(id))
 
 const pause = (millis: number) => new Promise((resolve) => setTimeout(resolve, millis))
 
@@ -313,7 +338,7 @@ const askedFrom = (session: SessionId) => `watch summit-works smt-4kd3p.20 ${ses
 test('a watch names the agent session it is watched from', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
-  const session = watching(path, timing, Stream.succeed(agentSession))
+  const session = watching(path, timing, aSession(agentSession))
 
   const { connection, asked: line } = await watcher.next()
   connection.write(said(beadLine, freshness))
@@ -325,7 +350,7 @@ test('a watch names the agent session it is watched from', async () => {
 test('a watcher predating agent sessions is asked again without the session, on the same connection', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path, { predatingAgentSessions: true })
-  const session = watching(path, timing, Stream.succeed(agentSession))
+  const session = watching(path, timing, aSession(agentSession))
 
   const { connection, asked: lines } = await watcher.next()
   connection.write(said(beadLine, freshness))
@@ -337,7 +362,7 @@ test('a watcher predating agent sessions is asked again without the session, on 
 test('the connection after one to a watcher predating agent sessions names the session again', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const older = await aWatcherAt(path, { predatingAgentSessions: true })
-  const session = watching(path, timing, Stream.succeed(agentSession))
+  const session = watching(path, timing, aSession(agentSession))
   ;(await older.next()).connection.write(said(beadLine, freshness))
   expect(await session.next()).toEqual(answerHeard)
 
@@ -351,7 +376,7 @@ test('the connection after one to a watcher predating agent sessions names the s
 test('a watch naming the session refused for another reason arrives as a refusal', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
-  const session = watching(path, timing, Stream.succeed(agentSession))
+  const session = watching(path, timing, aSession(agentSession))
 
   const refused = {
     line: 'refused',
@@ -366,16 +391,15 @@ test('a watch naming the session refused for another reason arrives as a refusal
 test("a session's new id closes the connection and watches from the new one", async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
-  const sessions = Effect.runSync(Queue.unbounded<SessionId | undefined>())
+  const sessions = aSession(agentSession)
   const cleared = Schema.decodeSync(SessionId)('0e1d2c3b-4a59-4876-9543-210fedcba987')
-  const session = watching(path, timing, Stream.fromQueue(sessions))
+  const session = watching(path, timing, sessions)
 
-  Effect.runSync(Queue.offer(sessions, agentSession))
   const first = await watcher.next()
   first.connection.write(said(beadLine, freshness))
   expect(await session.next()).toEqual(answerHeard)
   const closed = new Promise((resolve) => first.connection.once('close', resolve))
-  Effect.runSync(Queue.offer(sessions, cleared))
+  Effect.runSync(SubscriptionRef.set(sessions, cleared))
   const second = await watcher.next()
   second.connection.write(said(beadLine, freshness))
 
@@ -590,6 +614,86 @@ test('a watcher that answered is tried again after the shortest pause', async ()
   expect(Date.now() - downAt).toBeLessThan(200)
 })
 
+test('a watcher that hangs up before answering every watch is tried again after a growing pause', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(50),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path, slowly)
+  watching()
+  await watcher.next()
+  watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  const pauses: number[] = []
+  let hungUpAt = 0
+  for (let connection = 0; connection < 4; connection += 1) {
+    const answering = await watcher.nextConnection()
+    if (connection > 0) pauses.push(Date.now() - hungUpAt)
+    answering.end(said(freshness))
+    hungUpAt = Date.now()
+  }
+
+  expect(pauses[2]).toBeGreaterThanOrEqual(150)
+})
+
+test('a watcher that hangs up after answering only the watch on every project is tried again after a growing pause, however many projects it answers', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(50),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path, slowly)
+  watching()
+  await watcher.next()
+  watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+
+  const pauses: number[] = []
+  let hungUpAt = 0
+  for (let connection = 0; connection < 4; connection += 1) {
+    const answering = await watcher.nextConnection()
+    if (connection > 0) pauses.push(Date.now() - hungUpAt)
+    answering.end(said(freshness, harbourFreshness))
+    hungUpAt = Date.now()
+  }
+
+  expect(pauses[2]).toBeGreaterThanOrEqual(150)
+})
+
+test('the watch that opened the shared connection does not cut short the pause once it is down', async () => {
+  const slowly: Timing = {
+    ...timing,
+    firstPause: Duration.millis(300),
+    longestPause: Duration.seconds(5),
+  }
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const told = Effect.runSync(Queue.unbounded<Heard>())
+  const scope = Scope.makeUnsafe()
+  cleanUp.push(() => Effect.runPromise(Scope.close(scope, Exit.void)))
+  Effect.runFork(
+    Effect.gen(function* () {
+      const theWatcher = yield* shareTheWatcher(
+        yield* SubscriptionRef.make<SessionId | undefined>(undefined),
+      )
+      yield* theWatcher.bead(bead).pipe(Stream.runForEach((heard) => Queue.offer(told, heard)))
+    }).pipe(Scope.provide(scope), at(path, slowly), Effect.provide(NodeFileSystem.layer)),
+  )
+
+  ;(await watcher.next()).connection.end()
+  expect(await Effect.runPromise(Queue.take(told))).toEqual(Result.fail('closed'))
+  const downAt = Date.now()
+  await watcher.next()
+
+  expect(Date.now() - downAt).toBeGreaterThanOrEqual(250)
+})
+
 test('a watch that stops closes its connection and is not tried again', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const watcher = await aWatcherAt(path)
@@ -631,6 +735,283 @@ test('a watch stopped as it hears a batch closes its connection', async () => {
 
   expect(await told).toEqual([answerHeard])
   await closed
+})
+
+// ---- one connection for every watch ----------------------------------------
+
+const harbourBead = { project: aProject('harbour'), id: anId('hbr-7') }
+const harbourLine = {
+  ...beadLine,
+  project: 'harbour',
+  row: { id: 'hbr-7', title: 'the quay lights stay on', status: 'open' },
+}
+const harbourFreshness = { ...freshness, project: 'harbour' }
+/** What a watch on the harbour bead hears of `harbourLine`. */
+const harbourHeard = Result.succeed({
+  is: 'answer',
+  lines: [
+    {
+      ...beadHeard,
+      project: aProject('harbour'),
+      row: { id: anId('hbr-7'), title: 'the quay lights stay on', status: aStatus('open') },
+    },
+  ],
+  freshness: { ...freshnessHeard, project: aProject('harbour') },
+} as const)
+/** A freshness line from a watcher that takes an `unwatch` line. */
+const takingUnwatch = { ...freshness, unwatch: true }
+const otherBead = { project: aProject('summit-works'), id: anId('smt-4kd3p.13') }
+const otherLine = { ...beadLine, row: { ...beadLine.row, id: 'smt-4kd3p.13' } }
+
+test('every watch a session makes shares one connection to the watcher', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+
+  watching()
+  const first = await watcher.next()
+  watching(theWatcher.bead(harbourBead))
+  const second = await watcher.next()
+  watching(theWatcher.everyProject)
+  const everyProject = await watcher.nextEveryProject()
+
+  expect(first.asked).toBe(asked)
+  expect(second.asked).toBe('watch harbour hbr-7\n')
+  expect(second.connection).toBe(first.connection)
+  expect(everyProject.connection).toBe(first.connection)
+  expect(watcher.connections()).toBe(1)
+})
+
+test("each bead hears only what is said of it, closed by its own project's freshness line", async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+  const everyProject = watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+
+  connection.write(said(beadLine, otherLine, freshness, harbourLine, harbourFreshness))
+
+  expect(await summitWorks.next()).toEqual(answerHeard)
+  expect(await harbour.next()).toEqual(harbourHeard)
+  expect(await everyProject.next()).toEqual(
+    Result.succeed({
+      is: 'answer',
+      lines: [beadHeard, { ...beadHeard, row: { ...beadHeard.row, id: otherBead.id } }],
+      freshness: freshnessHeard,
+    }),
+  )
+  expect(summitWorks.heard()).toEqual([])
+  expect(harbour.heard()).toEqual([])
+})
+
+test("a project's lines wait for its own freshness line, whatever another project's says first", async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  connection.write(said(harbourLine, beadLine, freshness, harbourFreshness))
+
+  expect(await summitWorks.next()).toEqual(answerHeard)
+  expect(await harbour.next()).toEqual(harbourHeard)
+})
+
+test('a refusal reaches only the watch whose line it refused', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  const refused = {
+    line: 'refused',
+    asked: 'watch harbour hbr-7',
+    reason: 'unknown-project',
+  } as const
+  connection.write(said(refused, beadLine, freshness))
+
+  expect(await harbour.next()).toEqual(Result.succeed({ is: 'refused', refused }))
+  expect(await summitWorks.next()).toEqual(answerHeard)
+  expect(harbour.heard()).toEqual([])
+})
+
+test('a bead the connection last heard was gone is answered by a watcher that takes unwatch, not by that', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const { connection } = await watcher.nextEveryProject()
+  connection.write(said(beadLine, takingUnwatch))
+  await everyProject.next()
+  connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, takingUnwatch))
+  await everyProject.next()
+
+  const session = watching()
+  await watcher.next()
+  connection.write(said(takingUnwatch))
+
+  expect(await session.next()).toEqual(
+    Result.succeed({ is: 'answer', lines: [], freshness: { ...freshnessHeard, unwatch: true } }),
+  )
+})
+
+test('a connection opens with the watch on every project, so that watch hears each project whole first', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const arrived: string[] = []
+  void watcher
+    .nextConnection()
+    .then((connection) => connection.on('data', (chunk: string) => arrived.push(chunk)))
+
+  watching()
+  watching(theWatcher.everyProject)
+  await watcher.next()
+  await watcher.nextEveryProject()
+
+  expect(arrived.join('')).toBe(`watch\n${asked}`)
+})
+
+test('a watch started while the connection opens goes after the lines it opens with', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const arrived: string[] = []
+  void watcher
+    .nextConnection()
+    .then((connection) => connection.on('data', (chunk: string) => arrived.push(chunk)))
+
+  watching()
+  await new Promise((later) => setTimeout(later, 0))
+  watching(theWatcher.everyProject)
+  await watcher.next()
+  await watcher.nextEveryProject()
+
+  expect(arrived.join('')).toBe(`${asked}watch\n`)
+})
+
+test("a bead the connection has already heard of is answered with that, at its project's next freshness line", async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const { connection } = await watcher.nextEveryProject()
+  connection.write(said(beadLine, freshness))
+  await everyProject.next()
+
+  const session = watching()
+  await watcher.next()
+  connection.write(said(freshness))
+
+  expect(await session.next()).toEqual(answerHeard)
+})
+
+test('a watch on every project that joins the connection is answered with the beads it has already heard', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const session = watching()
+  const { connection } = await watcher.next()
+  connection.write(said(beadLine, freshness))
+  await session.next()
+
+  const everyProject = watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+  connection.write(said(freshness))
+
+  expect(await everyProject.next()).toEqual(answerHeard)
+})
+
+test('a bead an older watcher has said is gone is watched on a new connection, which that watcher answers afresh', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const first = await watcher.nextEveryProject()
+  first.connection.write(said(beadLine, freshness))
+  await everyProject.next()
+  first.connection.write(said({ line: 'gone', project: 'summit-works', id: bead.id }, freshness))
+  await everyProject.next()
+
+  watching()
+  const again = await watcher.next()
+
+  expect(again.connection).not.toBe(first.connection)
+})
+
+test('a bead heard on a connection that closed is not handed to the next one', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const everyProject = watching(theWatcher.everyProject)
+  const { connection } = await watcher.nextEveryProject()
+  connection.write(said(beadLine, freshness))
+  await everyProject.next()
+  const session = watching()
+  await watcher.next()
+
+  connection.end()
+  expect(await session.next()).toEqual(Result.fail('closed'))
+  const again = await watcher.next()
+  again.connection.write(said(freshness))
+
+  expect(await session.next()).toEqual(
+    Result.succeed({ is: 'answer', lines: [], freshness: freshnessHeard }),
+  )
+})
+
+test('a watch that stops is taken back with an unwatch line, where the watcher takes one', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const other = watching(theWatcher.bead(otherBead))
+  await watcher.next()
+  connection.write(said(beadLine, otherLine, takingUnwatch))
+  await summitWorks.next()
+  await other.next()
+
+  await summitWorks.stop()
+  const unwatched = await watcher.nextUnwatch()
+  connection.write(said(otherLine, beadLine, takingUnwatch))
+
+  expect(unwatched.asked).toBe('unwatch summit-works smt-4kd3p.20\n')
+  expect(unwatched.connection).toBe(connection)
+  expect((await other.next())._tag).toBe('Success')
+  expect(watcher.connections()).toBe(1)
+})
+
+test('a watch that stops on a watcher that takes no unwatch line opens a connection carrying the rest', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  watching()
+  const first = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+  watching(theWatcher.everyProject)
+  await watcher.nextEveryProject()
+  first.connection.write(said(beadLine, freshness))
+  const closed = new Promise((resolve) => first.connection.once('close', resolve))
+
+  await harbour.stop()
+  await closed
+  const again = await watcher.next()
+  const everyProjectAgain = await watcher.nextEveryProject()
+
+  expect(again.asked).toBe(asked)
+  expect(everyProjectAgain.connection).toBe(again.connection)
+  expect(watcher.connections()).toBe(2)
 })
 
 test("the config's projects are named by their names", async () => {

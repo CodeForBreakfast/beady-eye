@@ -2472,7 +2472,17 @@ watch-all summit-works                            one project, closed beads incl
 The key is `(project, id)` as everywhere else, so a blocker in another project
 is watched the same way as a bead in the consumer's own. A connection may
 carry as many lines as the consumer likes, and a bead two of them name is sent
-once.
+once. The watcher reads a connection's next line only once the answers waiting
+for it are few, so a consumer that sends every line at once is answered every
+one, however slowly it reads.
+
+**`unwatch summit-works smt-4kd3p.20` takes back the line that named one
+bead,** with every agent session that line named, and the connection carries
+on. A watch on the whole project still covers the bead. The watcher answers it
+with nothing, unless it refuses it as it refuses a watch: `unknown-project`
+for a project it does not read, and `malformed` for an `unwatch` naming
+anything but one bead. A connection that takes back every bead it named in a
+project is sent nothing more about that project.
 
 The watcher answers with the beads as they stand, then with each change.
 `watch` on a project starts from its beads that are not closed. `watch-all`
@@ -2531,7 +2541,7 @@ watch is answered by the freshness line alone.
 **A freshness line** says how current a project's beads are:
 
 ```json
-{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "protocol": 1, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
+{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
 ```
 
 It closes every answer the source gives for the project. It follows the beads
@@ -2575,6 +2585,11 @@ on the freshness line rather than on a greeting, because producers share the
 socket and read their first line as their answer, and because a consumer
 takes nothing from an answer before its freshness line arrives.
 
+`unwatch` is `true` from a watcher that takes an `unwatch` line. A watcher
+from before the line sends no such field, and answers an `unwatch` line as a
+producer's, in words a consumer cannot read. So a consumer sends `unwatch`
+only on a connection whose freshness line has said it may.
+
 **A watching line** names every agent session watching a bead, and goes to
 each connection with a `watch-all` on its project:
 
@@ -2591,7 +2606,7 @@ finds the field missing still believes each watching line, but cannot take a
 bead that no line names as watched by nobody. It is sent one more whenever that set of agent
 sessions changes. An agent
 session stops watching when the last connection naming it on that bead
-closes, so the line after it has `"agent_sessions": []`. It says nothing a
+closes or takes the bead back, so the line after it has `"agent_sessions": []`. It says nothing a
 tracker holds, so it waits for no read and no freshness line follows it.
 
 **An alive line** goes out on every connection every 20 seconds, whatever else
@@ -3048,24 +3063,59 @@ does not hold.** Waiting cannot mend either, so each is an error at once
 rather than a watch that never answers. The refusal names the project that
 answered, for a session that named the wrong one.
 
-**Each watched bead has a connection of its own.** The protocol has no line to
-stop a watch, so `unwatch` closes that bead's connection, and a connection
-lost is that bead's alone to restore.
+**A session's watches share one connection.** Each watched bead adds its line
+to the connection, and the line watching every project for the work the
+session holds goes on it too, so a watcher holds one connection for each
+session however many beads it watches. The connection opens when the first
+watch starts and closes when the last one stops. Whenever it opens, the line
+watching every project goes first, so that watch hears each project whole
+before it decides which work the session holds. The plugin hands each watch
+the lines about its bead, closed by its project's freshness line.
+
+**`unwatch` takes a watch back with an `unwatch` line, where the watcher's
+freshness line has said it takes one.** Otherwise the plugin closes the
+connection and opens another that carries the watches that are left.
+
+**The watcher is upgraded and restarted before the plugin.** A watcher that
+does not take `unwatch` hangs up on a connection with 64 answers waiting, and
+drops them. The plugin sends every watch at once when its connection opens,
+so a session with about that many watches is hung up on each time it
+connects. A connection counts as answering only once it has heard an
+answer for each bead it watches and for each project it has heard from, so
+against such a watcher the pause before each new attempt grows as it does
+while the watcher is down.
+
+**A watch on a bead the connection has already been sent starts from what it
+was sent.** The watcher sends a bead once on a connection, however many lines
+name it, so a bead the session holds is not sent again when the session also
+watches it. The plugin keeps the last line it heard of each bead and hands it
+to a new watch with its project's next freshness line, and hands a new watch
+on every project each bead it has heard. It forgets a bead it hears has gone,
+because the bead can come back before its project is read again. The watcher
+answers a line naming such a bead from its next read, gone or not. A watcher
+that does not take `unwatch` never says a bead is gone twice on one
+connection, so against one of those the plugin asks for such a bead on a new
+connection. A bead the connection
+has never been sent, such as a closed one, can have a batch for its project
+that was already on its way arrive ahead of its answer. The `watch` tool then
+answers that the bead is not heard of yet, and the next batch for the project
+brings the bead. In the same way, after an outage the session can be told the
+watcher is back before such a bead has been answered, and the bead's change
+then follows as news of its own. No change is lost or told wrongly.
 
 **A watch names the agent session the plugin serves now.** Once the plugin
-knows its session's id, each bead's connection sends
+knows its session's id, each bead's line is
 `watch <project> <id> <agent_session>`, so a view can draw the watch against
 the session's pane. The short connection that finds a bead's project sends no
 agent session, so the lookup is never taken for a watch. When the session's id
-changes, each bead's connection closes and another opens naming the new id.
+changes, the connection closes and another opens naming the new id.
 A watch made before the plugin knew any id moves the same way.
 
 **A watcher older than agent sessions is asked again without one.** It refuses
 the line as `malformed` and changes nothing else on the connection, so the
 plugin sends `watch <project> <id>` on the same connection and the bead is
 watched as before. The next connection names the agent session again, because
-the watcher it reaches may have been upgraded meanwhile. So the plugin's
-releases and `bdi`'s can go out in either order.
+the watcher it reaches may have been upgraded meanwhile.
 
 **A session's watches outlive its server.** Claude Code restarts an MCP server
 under a live session, and a session can be resumed later under the same id. So
@@ -3114,19 +3164,19 @@ and an agent delivering through a formula holds a step the gate waits on, not a
 bead the gate blocks. So the work held is each bead naming the session that is
 not closed, each gate that is one of those beads or that one of them blocks,
 and each bead such a gate blocks. The plugin watches each of them as though
-the session had asked, with a connection of its own naming the session. The
+the session had asked, with a line of its own naming the session. The
 merge arrives as the gate closing.
 
 **A watch on work held ends when the session lets the work go.** That is the
 bead ceasing to name the session, or closing. Either way the bead is let go
-only once its own connection has heard the status that came with letting it
+only once its own watch has heard the status that came with letting it
 go, so the session hears of the close, or of the bead going back to open,
 before the watch ends. A bead the session also asked for with `watch` stays
 watched, and `unwatch` on a bead the work still holds leaves it watched and
 says why. The session's file marks each watch it never asked for as `held`, so
-a server started again lets go of work the session let go of meanwhile. The
-connection watching every project is answered again from scratch whenever it
-connects, so a bead that closed while it was away is let go once it is back.
+a server started again lets go of work the session let go of meanwhile. A
+bead's watch is answered again from scratch whenever the connection opens, so
+a bead that closed while the watcher was away is let go once it is back.
 
 ### What wakes the session
 
