@@ -452,6 +452,9 @@ struct Watcher {
     /// The projects whose hold is up, which this run reads for itself until
     /// a watcher answers for them again.
     given_up: BTreeSet<String>,
+    /// The projects a wait as long as the patience ran out on, which no
+    /// wait is spent on again until a watcher answers for them.
+    slow_to_answer: BTreeSet<String>,
     /// The hold the watcher's going began, which nothing times yet.
     untimed: Option<u64>,
     holds: u64,
@@ -553,7 +556,9 @@ impl Shared {
 
     /// As [`Self::answer_for`], waiting no longer than `waiting_at_most`
     /// where that is less than the watcher's patience. A wait that ends
-    /// before the patience runs out leaves the watcher connected.
+    /// before the patience runs out leaves the watcher connected. One that
+    /// lasts the patience hangs up, and no wait is spent on the project
+    /// again until a watcher answers for it.
     fn answer_within(&self, project: &str, waiting_at_most: Duration) -> Option<Arc<Told>> {
         let mut said = self.said();
         said.ask(project);
@@ -567,7 +572,8 @@ impl Shared {
                 return Some(Arc::clone(told));
             }
             let watching = said.connecting || said.writing.is_some();
-            if said.refused.contains(project) || !watching {
+            if said.refused.contains(project) || said.slow_to_answer.contains(project) || !watching
+            {
                 return None;
             }
             let Some(left) = giving_up
@@ -577,6 +583,7 @@ impl Shared {
                 // A wait shorter than the patience does not say the watcher
                 // is wedged.
                 if wedged {
+                    said.slow_to_answer.insert(project.to_string());
                     said.hang_up();
                 }
                 return None;
@@ -726,6 +733,7 @@ impl Watcher {
         self.down = false;
         self.held.remove(project);
         self.given_up.remove(project);
+        self.slow_to_answer.remove(project);
     }
 
     /// Take one line into what has been said, and say which project's
@@ -2351,6 +2359,110 @@ path = "/srv/work/dunwich"
             .expect("read for itself");
 
         assert!(!own.tracker("dunwich").asked().is_empty());
+    }
+
+    /// A patience short enough for a test to wait it out.
+    const SHORT_PATIENCE: Duration = Duration::from_millis(100);
+
+    /// A watcher that answers the run's first connection with nothing, and
+    /// each later one as `answering` says, given how many later ones came before it,
+    /// sending word of each connection it takes. Word of a later one waits
+    /// for the run to watch on it.
+    fn a_watcher_answering_after_the_first(
+        named: &str,
+        answering: fn(usize, UnixStream),
+    ) -> (PathBuf, mpsc::Receiver<()>) {
+        let at = a_socket(named);
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (connected, connections) = mpsc::channel();
+        thread::spawn(move || {
+            let mut connections = watcher.incoming().map_while(Result::ok);
+            let Some(_silent) = connections.next() else {
+                return;
+            };
+            if connected.send(()).is_err() {
+                return;
+            }
+            for (before, connection) in connections.enumerate() {
+                let mut watching = BufReader::new(&connection);
+                let _ = watching.read_line(&mut String::new());
+                if connected.send(()).is_err() {
+                    return;
+                }
+                answering(before, connection);
+            }
+        });
+        (at, connections)
+    }
+
+    /// What a run that stays, as `bdi gates` does, hears from the watcher
+    /// at `at`, with [`SHORT_PATIENCE`].
+    fn staying_at(at: &Path) -> Arc<Shared> {
+        let (telling, _told) = mpsc::channel::<Heard>();
+        let staying = Staying {
+            report: Box::new(telling),
+            tells: Tells::WhatAProducerWould {
+                reaches: BTreeMap::new(),
+                vouched_at: Mutex::default(),
+            },
+            again_every: Duration::from_millis(10),
+        };
+        listening(Some(at), ["dunwich"], SHORT_PATIENCE, Some(staying))
+    }
+
+    /// A run that stays connects again once it has hung up, and `bdi gates`
+    /// waits on one loop, so waiting again would stall it on every pass.
+    #[test]
+    fn a_project_a_wait_ran_out_on_is_not_waited_on_again() {
+        let (at, connections) = a_watcher_answering_after_the_first("watched-slow", |_, silent| {
+            thread::sleep(A_MOMENT);
+            drop(silent);
+        });
+        let shared = staying_at(&at);
+        assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
+        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+        assert_eq!(
+            connections.recv_timeout(A_MOMENT),
+            Ok(()),
+            "connected again"
+        );
+
+        let asked = Instant::now();
+        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+
+        let waited = asked.elapsed();
+        assert!(waited < SHORT_PATIENCE / 2, "waited {waited:?}");
+        shared.stop();
+    }
+
+    #[test]
+    fn a_project_a_wait_ran_out_on_is_waited_on_again_once_a_watcher_has_answered_for_it() {
+        let (at, connections) =
+            a_watcher_answering_after_the_first("watched-slow-then-answering", |before, mut to| {
+                if before > 0 {
+                    thread::sleep(SHORT_PATIENCE / 5);
+                }
+                let _ = writeln!(to, "{}", fresh("dunwich", json!("ok")));
+                if before > 0 {
+                    thread::sleep(A_MOMENT);
+                }
+            });
+        let shared = staying_at(&at);
+        assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
+        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+        assert_eq!(
+            connections.recv_timeout(A_MOMENT),
+            Ok(()),
+            "answered, then gone"
+        );
+        assert_eq!(
+            connections.recv_timeout(A_MOMENT),
+            Ok(()),
+            "connected again"
+        );
+
+        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_some());
+        shared.stop();
     }
 
     #[test]
