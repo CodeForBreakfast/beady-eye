@@ -1,17 +1,19 @@
 //! `bdi gates`: every configured project's gh:pr, gh:issue, gh:release and
 //! gh:run gates, settled on a poll and, where it listens, a pull request's gates on
 //! each of GitHub's deliveries, and its timer gates at their deadlines, with
-//! what each settling found said on stdout. It hears a running `bdi watch` as
-//! it hears a producer on the socket it is given, so it reads a tracker the
-//! clock does not read only once either says it changed, and closes a bead
-//! gate as soon as either says the tracker holding its bead changed.
+//! what each settling found said on stdout. It reads the gates of each project
+//! a running `bdi watch` answers for from what the watcher holds, and hears
+//! the watcher as it hears a producer on the socket it is given, so it reads
+//! a tracker the clock does not read only once either says it changed, and
+//! closes a bead gate as soon as either says the tracker holding its bead
+//! changed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -48,8 +50,9 @@ const UNSAID_WAIT: Duration = Duration::from_secs(60);
 /// request each delivery names in between. Close a timer gate the last look
 /// found at its deadline, in between as well. Given a `socket`, take
 /// producers' reports on it. Hear the watcher this machine runs as a producer
-/// too, and read a tracker the clock does not read only once a producer or
-/// the watcher says it changed. `polling` says which trackers the clock
+/// too, read each project it answers for from what it holds, and read a
+/// tracker the clock does not read only once a producer or the watcher says
+/// it changed. `polling` says which trackers the clock
 /// reads, over what each project's `poll` says. Nothing a settling finds
 /// stops the
 /// next one, though a rate limit puts it off: GitHub is asked nothing until
@@ -91,11 +94,10 @@ pub(super) fn settle(
         })
         .collect();
     let (to_settle, woken) = mpsc::sync_channel(webhook::MOST_WAITING);
-    let (heard_by, heard) = passing_on(to_settle.clone());
+    let (heard_by, heard, change_waiting) = passing_on(to_settle.clone());
     let covering = changes::Reported::watching(projects.iter().map(|each| each.name.clone()));
     let watcher_at = where_this_machine_watches(&cfg);
-    // Held, not discarded: dropping it hangs up on the watcher.
-    let _watcher = AsAProducer::heard_from(
+    let watcher = AsAProducer::heard_from(
         watcher_at.as_deref(),
         &projects,
         heard_by.clone(),
@@ -108,7 +110,7 @@ pub(super) fn settle(
             changes::watch(
                 Some(at.clone()),
                 &covering,
-                heard_by,
+                heard_by.told_here(),
                 not_taking_connections("bdi gates", at.clone()),
             )
             .map_err(|refused| {
@@ -122,7 +124,8 @@ pub(super) fn settle(
     };
     let trackers = bd::Cli::new(&RealRunner)
         .waiting_at_most(cfg.bd.deadline())
-        .caching_environments(EnvironmentCache::here());
+        .caching_environments(EnvironmentCache::here())
+        .reading_gates_through(&watcher);
     let reading_github = Arc::new(AtomicBool::new(true));
     let listening = match (listen, secret) {
         (Some(address), Some(secret)) => Some(webhook::listen(
@@ -155,6 +158,7 @@ pub(super) fn settle(
     let mut rate_limited_until = Instant::now();
     let told = Told::default();
     let mut unseen = SaidUnseen::default();
+    let mut a_change_is_owed_a_turn = false;
     loop {
         let now = Instant::now();
         // ponytail: a report is timed when the loop next wakes, so a lapse is
@@ -176,13 +180,20 @@ pub(super) fn settle(
             settling
         } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
             kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
+        } else if std::mem::take(&mut a_change_is_owed_a_turn) && change_waiting.taken() {
+            hear(&mut kept, &heard, Instant::now());
+            kept.changed(&trackers, &cfg.gates)
         } else {
             let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
-            match woken.recv_timeout(wake - now) {
-                Ok(Woken::Changed) => {
-                    hear(&mut kept, &heard, Instant::now());
-                    kept.changed(&trackers, &cfg.gates)
-                }
+            let waiting = if change_waiting.waiting() {
+                Duration::ZERO
+            } else {
+                wake - now
+            };
+            let received = woken.recv_timeout(waiting);
+            a_change_is_owed_a_turn = matches!(received, Ok(Woken::Delivered(_)));
+            match received {
+                Ok(Woken::Changed) => continue,
                 Ok(Woken::Delivered(Delivery { named, .. }))
                     if Instant::now() < rate_limited_until =>
                 {
@@ -217,10 +228,16 @@ pub(super) fn settle(
                         ),
                     }
                 }
+                Err(_) if change_waiting.taken() => {
+                    hear(&mut kept, &heard, Instant::now());
+                    kept.changed(&trackers, &cfg.gates)
+                }
                 Err(_) => continue,
             }
         };
-        kept.settled(&settling);
+        if kept.settled(&settling) {
+            change_waiting.raise();
+        }
         match settling.github {
             Read::Answered => reading_github.store(true, Ordering::SeqCst),
             Read::Refused => reading_github.store(false, Ordering::SeqCst),
@@ -255,14 +272,84 @@ impl From<Delivery> for Woken {
     }
 }
 
-/// What producers report, kept for the loop as it was, with the loop woken
-/// for each report of a change. A wake waits for room behind GitHub's
-/// deliveries rather than being dropped, because no other wake reads a
-/// change.
+/// What producers report, kept for the loop as it was, with a change kept
+/// waiting for the loop and the loop woken for it. A producer is never held
+/// up by a full queue of wakes, because the loop may be waiting on the
+/// watcher whose thread is reporting. The loop takes a waiting change at
+/// its next wake of any kind. A report the loop has yet to take is not
+/// passed on again, since hearing it twice changes nothing.
 #[derive(Clone)]
 struct Passing {
-    heard: mpsc::Sender<changes::Heard>,
+    heard: mpsc::Sender<Report>,
+    unheard: Unheard,
+    teller: Teller,
     wake: mpsc::SyncSender<Woken>,
+    waiting: ChangeWaiting,
+}
+
+/// A producer's report, and who told it.
+type Report = (Teller, changes::Heard);
+
+/// The reports passed on to the loop that it has yet to take.
+#[derive(Clone, Default)]
+struct Unheard(Arc<Mutex<HashSet<Report>>>);
+
+impl Unheard {
+    fn reports(&self) -> std::sync::MutexGuard<'_, HashSet<Report>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The reports passed on to the loop, for it to take.
+struct Reports {
+    heard: mpsc::Receiver<Report>,
+    unheard: Unheard,
+}
+
+impl Reports {
+    /// The next report passed on, if one is waiting.
+    fn try_recv(&self) -> Result<Report, mpsc::TryRecvError> {
+        let report = self.heard.try_recv()?;
+        self.unheard.reports().remove(&report);
+        Ok(report)
+    }
+
+    /// Each report waiting as this is asked, and none passed on after.
+    fn waiting(&self) -> impl Iterator<Item = Report> + '_ {
+        let waiting = self.unheard.reports().len();
+        (0..waiting).map_while(|_| self.try_recv().ok())
+    }
+}
+
+impl Drop for Reports {
+    /// Pass on every report from now, so the reporter learns the loop has
+    /// gone.
+    fn drop(&mut self) {
+        self.unheard.reports().clear();
+    }
+}
+
+/// Who told this run of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Teller {
+    /// The watcher, as a producer heard through it.
+    TheWatcher,
+    /// A producer on this run's own socket, which the watcher may not have
+    /// heard.
+    AProducerHere,
+    /// The watcher, no longer answering for a project, which says nothing
+    /// of whether a producer covers it.
+    TheWatcherLettingGo,
+}
+
+impl Passing {
+    /// This, for the reports a producer makes on this run's own socket.
+    fn told_here(&self) -> Self {
+        Self {
+            teller: Teller::AProducerHere,
+            ..self.clone()
+        }
+    }
 }
 
 impl changes::Report for Passing {
@@ -271,26 +358,80 @@ impl changes::Report for Passing {
             heard,
             changes::Heard::Changed(_) | changes::Heard::Written(_)
         );
-        self.heard.send(heard).is_ok() && (!changed || self.wake.send(Woken::Changed).is_ok())
+        let report = (self.teller, heard);
+        if !self.unheard.reports().insert(report.clone()) {
+            return true;
+        }
+        if self.heard.send(report).is_err() {
+            return false;
+        }
+        if !changed || self.waiting.0.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        !matches!(
+            self.wake.try_send(Woken::Changed),
+            Err(mpsc::TrySendError::Disconnected(_))
+        )
+    }
+
+    fn unanswered(&self, project: String) -> bool {
+        Self {
+            teller: Teller::TheWatcherLettingGo,
+            ..self.clone()
+        }
+        .report(changes::Heard::Changed(project))
     }
 }
 
-fn passing_on(wake: mpsc::SyncSender<Woken>) -> (Passing, mpsc::Receiver<changes::Heard>) {
+/// Whether a producer has reported a change the loop has not yet taken.
+#[derive(Clone, Default)]
+struct ChangeWaiting(Arc<AtomicBool>);
+
+impl ChangeWaiting {
+    /// Whether a change is waiting, left for the loop to take once nothing
+    /// else queued for it is.
+    fn waiting(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Have the loop read again what settling found bd holds otherwise.
+    fn raise(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a change was waiting, which the loop now takes.
+    fn taken(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+fn passing_on(wake: mpsc::SyncSender<Woken>) -> (Passing, Reports, ChangeWaiting) {
     let (passed_on, heard) = mpsc::channel();
+    let unheard = Unheard::default();
+    let waiting = ChangeWaiting::default();
     (
         Passing {
             heard: passed_on,
+            unheard: unheard.clone(),
+            teller: Teller::TheWatcher,
             wake,
+            waiting: waiting.clone(),
         },
-        heard,
+        Reports { heard, unheard },
+        waiting,
     )
 }
 
-/// Take every report a producer has made since the last, `now`, so a
-/// delivery settles against what they said.
-fn hear(kept: &mut Kept, heard: &mpsc::Receiver<changes::Heard>, now: Instant) {
-    for heard in heard.try_iter() {
-        kept.heard(&heard, now);
+/// Take every report a producer made before this turn, `now`, so a
+/// delivery settles against what they said. A report made meanwhile waits
+/// for the next turn, so producers cannot keep the loop here.
+fn hear(kept: &mut Kept, reports: &Reports, now: Instant) {
+    for (teller, heard) in reports.waiting() {
+        match teller {
+            Teller::TheWatcher => kept.heard(&heard, now),
+            Teller::AProducerHere => kept.heard_here(&heard, now),
+            Teller::TheWatcherLettingGo => kept.unanswered(heard.project()),
+        }
     }
 }
 
@@ -517,6 +658,7 @@ fn reported(found: &Found) -> Option<String> {
             silent_for.as_secs()
         ),
         Found::Vouched { project } => format!("{project}: a producer is covering it again"),
+        Found::Moved { .. } => return None,
         Found::Settling {
             pull_request,
             happening,
@@ -864,25 +1006,49 @@ mod tests {
         assert_eq!(refused(&Heard::Ignored), None);
     }
 
-    /// Such as when GitHub's deliveries fill the queue: the change is read on
-    /// no other wake.
+    /// Such as when GitHub's deliveries fill the queue, or the loop is
+    /// waiting on the watcher whose thread is reporting: the producer is
+    /// not held up, and the loop takes the change at its next wake.
     #[test]
-    fn a_change_reported_while_the_loop_has_wakes_waiting_still_wakes_it() {
+    fn a_change_reported_while_the_loop_has_wakes_waiting_is_answered_and_kept_for_it() {
         let (wake, woken) = mpsc::sync_channel(1);
         wake.try_send(Woken::Changed).expect("room for one");
-        let (passing, heard) = passing_on(wake);
+        let (passing, heard, waiting) = passing_on(wake);
 
-        let reporting = std::thread::spawn(move || {
-            passing.report(changes::Heard::Changed("arkham".to_string()))
+        let (answered, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answered.send(passing.report(changes::Heard::Changed("arkham".to_string())));
         });
-        heard.recv().expect("the report");
-        woken.recv().expect("the wake already waiting");
 
-        assert!(matches!(
-            woken.recv_timeout(Duration::from_secs(5)),
-            Ok(Woken::Changed)
-        ));
-        assert!(reporting.join().expect("the report finishes"));
+        assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert_eq!(
+            heard.try_recv(),
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Changed("arkham".to_string())
+            ))
+        );
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
+        assert!(!waiting.taken());
+    }
+
+    #[test]
+    fn a_project_the_watcher_no_longer_answers_for_is_heard_as_its_letting_go_and_wakes_the_loop() {
+        let (wake, woken) = mpsc::sync_channel(1);
+        let (passing, heard, waiting) = passing_on(wake);
+
+        assert!(passing.unanswered("arkham".to_string()));
+
+        assert_eq!(
+            heard.try_recv(),
+            Ok((
+                Teller::TheWatcherLettingGo,
+                changes::Heard::Changed("arkham".to_string())
+            ))
+        );
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
     }
 
     /// The producer is answered once its report is reported, so a delivery
@@ -890,15 +1056,128 @@ mod tests {
     #[test]
     fn a_change_is_heard_and_wakes_the_loop_before_the_producer_is_answered() {
         let (wake, woken) = mpsc::sync_channel(1);
-        let (passing, heard) = passing_on(wake);
+        let (passing, heard, waiting) = passing_on(wake);
 
         assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
 
         assert_eq!(
             heard.try_recv(),
-            Ok(changes::Heard::Changed("arkham".to_string()))
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Changed("arkham".to_string())
+            ))
         );
         assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(waiting.taken());
+    }
+
+    /// The loop hears every report as it takes a waiting change.
+    #[test]
+    fn changes_reported_before_the_loop_takes_them_wake_it_once() {
+        let (wake, woken) = mpsc::sync_channel(8);
+        let (passing, heard, waiting) = passing_on(wake);
+
+        assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
+        assert!(passing.report(changes::Heard::Written("dunwich".to_string())));
+
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+        assert!(woken.try_recv().is_err());
+        assert!(waiting.taken());
+        while heard.try_recv().is_ok() {}
+        assert!(passing.report(changes::Heard::Changed("arkham".to_string())));
+        assert!(matches!(woken.try_recv(), Ok(Woken::Changed)));
+    }
+
+    /// Hearing a report again before the loop takes anything else changes
+    /// nothing, so a producer reporting faster than the loop takes reports
+    /// leaves at most one of each waiting.
+    #[test]
+    fn a_report_already_waiting_for_the_loop_is_not_passed_on_again() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let arkham = || changes::Heard::Changed("arkham".to_string());
+
+        assert!(passing.report(arkham()));
+        assert!(passing.report(arkham()));
+        assert!(passing.told_here().report(arkham()));
+
+        assert_eq!(heard.try_recv(), Ok((Teller::TheWatcher, arkham())));
+        assert_eq!(heard.try_recv(), Ok((Teller::AProducerHere, arkham())));
+        assert!(heard.try_recv().is_err());
+        assert!(passing.report(arkham()));
+        assert_eq!(heard.try_recv(), Ok((Teller::TheWatcher, arkham())));
+    }
+
+    /// Producers reporting as fast as the loop takes reports would otherwise
+    /// keep it from its deliveries and timers.
+    #[test]
+    fn the_loop_takes_only_the_reports_waiting_as_it_starts_to_take_them() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let changed = |project: &str| changes::Heard::Changed(project.to_string());
+        assert!(passing.report(changed("arkham")));
+        assert!(passing.report(changed("dunwich")));
+
+        let mut waiting = heard.waiting();
+        assert_eq!(
+            waiting.next(),
+            Some((Teller::TheWatcher, changed("arkham")))
+        );
+        assert!(passing.report(changed("innsmouth")));
+        assert_eq!(
+            waiting.next(),
+            Some((Teller::TheWatcher, changed("dunwich")))
+        );
+        assert_eq!(waiting.next(), None);
+
+        assert_eq!(
+            heard.waiting().collect::<Vec<_>>(),
+            [(Teller::TheWatcher, changed("innsmouth"))]
+        );
+    }
+
+    #[test]
+    fn a_reporter_whose_loop_has_gone_is_told_so_even_of_a_report_still_waiting() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let arkham = || changes::Heard::Changed("arkham".to_string());
+
+        assert!(passing.report(arkham()));
+        drop(heard);
+
+        assert!(!passing.report(arkham()));
+    }
+
+    /// The loop waits for its next wake only while no change is waiting, so
+    /// one waiting when none was reported would have it spin.
+    #[test]
+    fn a_change_waits_from_when_it_is_raised_until_it_is_taken() {
+        let waiting = ChangeWaiting::default();
+        assert!(!waiting.waiting());
+
+        waiting.raise();
+        assert!(waiting.waiting());
+
+        assert!(waiting.taken());
+        assert!(!waiting.waiting());
+    }
+
+    #[test]
+    fn a_vouch_neither_wakes_the_loop_nor_waits_for_it() {
+        let (wake, woken) = mpsc::sync_channel(1);
+        let (passing, heard, waiting) = passing_on(wake);
+
+        assert!(passing.report(changes::Heard::Covered("arkham".to_string())));
+
+        assert_eq!(
+            heard.try_recv(),
+            Ok((
+                Teller::TheWatcher,
+                changes::Heard::Covered("arkham".to_string())
+            ))
+        );
+        assert!(woken.try_recv().is_err());
+        assert!(!waiting.taken());
     }
 
     #[test]

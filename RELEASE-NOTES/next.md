@@ -14,6 +14,8 @@ Minor release, **0.47.0 → 0.48.0**.
 
 **A slow tracker no longer holds back every other project in `bdi watch`.** When the watcher reads every project, as it does on starting, it answers each project as soon as that project's tracker has been read. A bead waiting on a bead in a project not yet read reads as not ready until that project's tracker answers.
 
+**`bdi gates` reads its gates from `bdi watch` on a machine that runs both.** For each project the watcher answers for, `bdi gates` takes the gates, the beads they hold back and the beads a bead gate waits on from what the watcher holds, so it no longer runs `bd` to read that tracker. It still runs `bd` to close a gate or comment on a bead, to list a project's gates before closing or settling one, and to read a bead's comments before telling it something new. A project that polls, or that `--poll` polls, is read with `bd` at every look, and so is a project a producer reports to `bdi gates --socket`. Once the watcher stops, `bdi gates` reads every tracker with `bd` again.
+
 **`bdi watch` keeps taking connections on a host that starts it with a low open-files limit.** It raises its own limit as far as the system allows, and says so on its error output if the system refuses.
 
 ## Upgrading

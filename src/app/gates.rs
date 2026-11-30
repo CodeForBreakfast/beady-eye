@@ -21,20 +21,20 @@ use crate::app::tracker::{open_failure, tracker_failure};
 use crate::collect::bd::Cli;
 use crate::collect::changes::Heard;
 use crate::collect::gates::{
-    self, Awaited, BeadGate, Done, OpenGates, PrGate, PullRequest, Settled, Told, Unseen, Wait,
-    Waiting,
+    self, Awaited, BeadGate, Done, OpenGates, PrGate, PullRequest, Settled, TimerGate, Told,
+    Unseen, Wait, Waiting,
 };
 use crate::collect::github;
 use crate::collect::pr_events::EVENTS;
 use crate::collect::run::{FailureKind, RunFailure, Runner};
 use crate::collect::tracker::OpenFailure;
-use crate::collect::upstream::{Answer, Upstream};
+use crate::collect::upstream::{Answer, Upstream, UpstreamGate};
 use crate::collect::webhook::{Commit, Said};
 use crate::config::{Gates, Poll, Project};
 use crate::model::gate::{self, Fault};
 use crate::model::snapshot::TrackerFailure;
 use crate::model::tree::{prefix_of, states_the_prefix_of};
-use crate::model::types::Status;
+use crate::model::types::{Bead, Status};
 
 /// Something a look at the gates found to report.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,6 +115,9 @@ pub enum Found {
     },
     /// The producer covering a project spoke again after it lapsed.
     Vouched { project: String },
+    /// bd held `gate` otherwise than it was read when it came to be closed,
+    /// so it was left as bd holds it and `project` is read from bd next.
+    Moved { project: String, gate: String },
     /// A write settling a pull request asked of one bead, for what the pull
     /// request did, and what came of it.
     Settling {
@@ -176,6 +179,41 @@ struct KeptGates {
     /// read since the gate came to await it. Each is read again only when its
     /// bead's tracker is.
     asked: BTreeSet<(String, String)>,
+    /// Whether a producer has told this run itself of a change, which the
+    /// watcher may never hear.
+    told_here: bool,
+    /// Whether bd may hold a gate otherwise than the watcher does, since the
+    /// last read from bd: this run wrote to the tracker, or found a gate in
+    /// bd otherwise than it was read when it came to be closed.
+    ahead_of_the_watcher: bool,
+    /// Where `read` came from.
+    answered: Source,
+}
+
+/// A bead gate asking after the bead it awaits: the project the gate is
+/// kept for, the gate's id and the bead's.
+type Asking = (usize, String, String);
+
+/// What one pass over the projects read.
+struct Pass {
+    /// Where the pass chose to read each project from at its start.
+    chosen: Vec<Source>,
+    /// Where each project's gates came from when last read, which is bd
+    /// where the watcher did not answer for it.
+    sources: Vec<Source>,
+    /// Whether the pass read each project again.
+    read_again: Vec<bool>,
+}
+
+/// Where one pass over the gates reads a project from: its gates, the beads
+/// its bead gates await, and any read again in that pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    /// What the watcher holds, where it answers for the project, and bd
+    /// where it does not.
+    TheWatcher,
+    /// bd, whatever the watcher holds.
+    Bd,
 }
 
 impl KeptGates {
@@ -187,9 +225,39 @@ impl KeptGates {
         self.polls && self.cover.keeps_the_poll()
     }
 
-    fn read(&mut self, cli: &Cli, project: &Project, settles: &Gates) {
-        self.read = cli.gates(project, |repo| settles.settles(repo.and_then(gate::owner)));
+    /// Where this pass reads the project from: bd for a poll, a read tried
+    /// again after failing, and a project bd may be ahead of the watcher on.
+    fn source(&self) -> Source {
+        if self.on_the_clock() || self.read.is_err() || self.told_here || self.ahead_of_the_watcher
+        {
+            Source::Bd
+        } else {
+            Source::TheWatcher
+        }
+    }
+
+    /// Read the project's gates from `from`, which is bd where the watcher
+    /// does not answer for the project. A project read from bd after the
+    /// watcher has its bead gates' beads asked after again, since the
+    /// watcher's answers for them may be old. Any read catches up with bd,
+    /// since a project bd may be ahead of the watcher on is read from bd.
+    fn read(&mut self, cli: &Cli, project: &Project, settles: &Gates, from: Source) {
+        let settled_here = |repo: Option<&str>| settles.settles(repo.and_then(gate::owner));
+        let held = match from {
+            Source::TheWatcher => cli.gates_held(project, settled_here),
+            Source::Bd => None,
+        };
+        let answered = if held.is_some() {
+            Source::TheWatcher
+        } else {
+            Source::Bd
+        };
+        self.read = held.unwrap_or_else(|| cli.gates_listed(project, settled_here));
         self.stale = self.read.is_err();
+        self.ahead_of_the_watcher = false;
+        if std::mem::replace(&mut self.answered, answered) < answered {
+            self.asked.clear();
+        }
     }
 
     /// The deadline of each timer gate kept that has one.
@@ -252,6 +320,9 @@ impl Kept {
                 vouched: None,
                 lapsed: false,
                 asked: BTreeSet::new(),
+                told_here: false,
+                ahead_of_the_watcher: false,
+                answered: Source::Bd,
             })
             .collect();
         Self { projects, kept }
@@ -273,12 +344,37 @@ impl Kept {
         }
     }
 
-    /// Mark every project `settling` wrote to, to be read again on the next
-    /// look. A bead gate that would not close has its bead asked after again
-    /// then too.
-    pub fn settled(&mut self, settling: &Settling) {
+    /// Read `project` again, as the watcher no longer answers for it. That
+    /// says nothing of whether a producer covers it.
+    pub fn unanswered(&mut self, project: &str) {
+        if let Some(at) = self.projects.iter().position(|each| each.name == project) {
+            self.kept[at].stale = true;
+        }
+    }
+
+    /// As [`Self::heard`], from a producer telling this run itself, so the
+    /// project it reports a change in is read from bd from then on.
+    pub fn heard_here(&mut self, heard: &Heard, now: Instant) {
+        self.heard(heard, now);
+        let (Heard::Changed(project) | Heard::Written(project)) = heard else {
+            return;
+        };
+        if let Some(at) = self.projects.iter().position(|each| each.name == *project) {
+            self.kept[at].told_here = true;
+        }
+    }
+
+    /// Mark every project `settling` wrote to, or found a gate moved in, to
+    /// be read again from bd, since the watcher may not hear of either, and
+    /// say whether a gate moved, which has its project read at once. A bead
+    /// gate that would not close has its bead asked after again then too.
+    pub fn settled(&mut self, settling: &Settling) -> bool {
+        let mut moved = false;
         for found in &settling.found {
-            let (Found::Ended { project, .. } | Found::Settling { project, .. }) = found else {
+            let (Found::Ended { project, .. }
+            | Found::Settling { project, .. }
+            | Found::Moved { project, .. }) = found
+            else {
                 continue;
             };
             for (each, kept) in self.projects.iter().zip(&mut self.kept) {
@@ -286,6 +382,8 @@ impl Kept {
                     continue;
                 }
                 kept.stale = true;
+                kept.ahead_of_the_watcher = true;
+                moved |= matches!(found, Found::Moved { .. });
                 if let Found::Ended {
                     gate, done: Err(_), ..
                 } = found
@@ -294,6 +392,7 @@ impl Kept {
                 }
             }
         }
+        moved
     }
 
     /// Read again each tracker that is due, then settle every gate kept, as
@@ -316,17 +415,25 @@ impl Kept {
         covered_for: Duration,
     ) -> Settling {
         let mut lapses = Vec::new();
+        let chosen = self.sources();
         let mut read_again = Vec::new();
-        for (project, kept) in self.projects.iter().zip(&mut self.kept) {
+        for ((project, kept), from) in self.projects.iter().zip(&mut self.kept).zip(&chosen) {
             let due = kept.due();
             if due {
-                kept.read(cli, project, settles);
+                kept.read(cli, project, settles, *from);
             }
             read_again.push(due);
             lapses.extend(kept.lapse(&project.name, now, covered_for));
         }
         let ran_out = self.close_run_out(cli, at);
-        let beads = self.close_awaited_closed(cli, &read_again);
+        let beads = self.close_awaited_closed(
+            cli,
+            &Pass {
+                chosen,
+                sources: self.answered(),
+                read_again,
+            },
+        );
         let mut settling = look(cli, gh, &self.projects, self.reads(), told);
         settling.found.splice(
             0..0,
@@ -343,28 +450,39 @@ impl Kept {
     /// gate whose bead has closed, asking GitHub nothing. A tracker the clock
     /// reads waits for the next look, unless a producer named it too.
     pub fn changed(&mut self, cli: &Cli, settles: &Gates) -> Settling {
-        let (mut found, read_again) = self.read_where(cli, settles, |kept| kept.stale);
-        found.extend(self.close_awaited_closed(cli, &read_again));
+        let (mut found, pass) = self.read_where(cli, settles, |kept| kept.stale);
+        found.extend(self.close_awaited_closed(cli, &pass));
         Settling {
             found,
             github: Read::Unasked,
         }
     }
 
+    /// Where this pass reads each project from, chosen once at its start.
+    fn sources(&self) -> Vec<Source> {
+        self.kept.iter().map(KeptGates::source).collect()
+    }
+
+    /// Where each project's gates came from when last read.
+    fn answered(&self) -> Vec<Source> {
+        self.kept.iter().map(|kept| kept.answered).collect()
+    }
+
     /// Read again each tracker `wanted` picks, saying each that does not
-    /// answer, along with which trackers were read.
+    /// answer, along with the pass that read them.
     fn read_where(
         &mut self,
         cli: &Cli,
         settles: &Gates,
         wanted: impl Fn(&KeptGates) -> bool,
-    ) -> (Vec<Found>, Vec<bool>) {
+    ) -> (Vec<Found>, Pass) {
         let mut found = Vec::new();
+        let chosen = self.sources();
         let mut read_again = Vec::new();
-        for (project, kept) in self.projects.iter().zip(&mut self.kept) {
+        for ((project, kept), from) in self.projects.iter().zip(&mut self.kept).zip(&chosen) {
             let wanted = wanted(kept);
             if wanted {
-                kept.read(cli, project, settles);
+                kept.read(cli, project, settles, *from);
                 if let Err(failure) = &kept.read {
                     found.push(Found::TrackerUnread {
                         project: project.name.clone(),
@@ -374,7 +492,14 @@ impl Kept {
             }
             read_again.push(wanted);
         }
-        (found, read_again)
+        (
+            found,
+            Pass {
+                chosen,
+                sources: self.answered(),
+                read_again,
+            },
+        )
     }
 
     /// Which project holds the bead that bead gate `gate`, kept for the
@@ -415,11 +540,16 @@ impl Kept {
     }
 
     /// Close each bead gate kept whose bead has closed, reading the beads of
-    /// those that appeared since their tracker was last read and of those
-    /// whose bead's tracker `read_again` says was just read, one listing per
-    /// tracker. A tracker that does not answer is read again on the next look.
-    fn close_awaited_closed(&mut self, cli: &Cli, read_again: &[bool]) -> Vec<Found> {
-        let mut asking: BTreeMap<usize, Vec<(usize, String, String)>> = BTreeMap::new();
+    /// those that appeared since their tracker was last read, of those whose
+    /// bead's tracker `pass` read again, and of every gate in a project the
+    /// pass read again from bd, one listing per tracker and source. A bead
+    /// is read from bd where either the gate's project or the bead's came
+    /// from bd in the pass. A tracker that does not answer is read again on the next
+    /// look. A gate whose bead has closed is asked about again at the next
+    /// look that still holds it open, since what the watcher holds can be
+    /// older than the close, and bd says whether it is.
+    fn close_awaited_closed(&mut self, cli: &Cli, pass: &Pass) -> Vec<Found> {
+        let mut asking: BTreeMap<(usize, Source), Vec<Asking>> = BTreeMap::new();
         for at in 0..self.kept.len() {
             let mut kept_gates = BTreeSet::new();
             for gate in self.kept[at].read.iter().flat_map(|open| &open.beads) {
@@ -427,18 +557,24 @@ impl Kept {
                     continue;
                 };
                 let awaiting = (gate.id.clone(), bead.to_string());
-                if read_again[holder] || !self.kept[at].asked.contains(&awaiting) {
-                    asking
-                        .entry(holder)
-                        .or_default()
-                        .push((at, gate.id.clone(), bead.to_string()));
+                if pass.read_again[holder]
+                    || (pass.read_again[at] && pass.chosen[at] == Source::Bd)
+                    || !self.kept[at].asked.contains(&awaiting)
+                {
+                    let from = pass.sources[at].max(pass.sources[holder]);
+                    asking.entry((holder, from)).or_default().push((
+                        at,
+                        gate.id.clone(),
+                        bead.to_string(),
+                    ));
                 }
                 kept_gates.insert(awaiting);
             }
             self.kept[at].asked = kept_gates;
         }
         let mut found = Vec::new();
-        for (holder, waiting) in asking {
+        let mut confirming = Confirming::with(cli);
+        for ((holder, from), waiting) in asking {
             let mut beads: Vec<String> = Vec::new();
             for (_, _, bead) in &waiting {
                 if !beads.contains(bead) {
@@ -446,7 +582,12 @@ impl Kept {
                 }
             }
             let holder_name = self.projects[holder].name.clone();
-            let listed = match cli.awaited(&self.projects[holder], &beads) {
+            let holding = &self.projects[holder];
+            let listed = match from {
+                Source::TheWatcher => cli.awaited(holding, &beads),
+                Source::Bd => cli.awaited_listed(holding, &beads),
+            };
+            let listed = match listed {
                 Ok(listed) => listed,
                 Err(failure) => {
                     self.kept[holder].stale = true;
@@ -475,8 +616,12 @@ impl Kept {
                         }],
                     }),
                     Some(listed) if listed.status == Status::Closed => {
+                        self.kept[at].asked.remove(&(gate.clone(), bead.clone()));
                         let happened = format!("Bead {bead} in {holder_name} closed");
-                        found.push(closed(cli, project, gate, happened));
+                        let awaiting = |open: &Bead| {
+                            BeadGate::of(open).is_some_and(|now| now.awaits == Ok(bead.clone()))
+                        };
+                        found.extend(closed(&mut confirming, project, gate, happened, awaiting));
                     }
                     Some(_) => {}
                 }
@@ -497,11 +642,11 @@ impl Kept {
     /// tracker again for the write. A bead gate whose bead is in a tracker
     /// read again is settled too.
     pub fn timers_run_out(&mut self, cli: &Cli, settles: &Gates, at: DateTime<Utc>) -> Settling {
-        let (mut found, read_again) = self.read_where(cli, settles, |kept| {
+        let (mut found, pass) = self.read_where(cli, settles, |kept| {
             kept.due() && kept.deadlines().any(|deadline| deadline <= at)
         });
         found.extend(self.close_run_out(cli, at));
-        found.extend(self.close_awaited_closed(cli, &read_again));
+        found.extend(self.close_awaited_closed(cli, &pass));
         Settling {
             found,
             github: Read::Unasked,
@@ -528,8 +673,8 @@ impl Kept {
         if !settles.settles(gate::owner(&pull_request.repo)) {
             return Settling::default();
         }
-        let (mut found, read_again) = self.read_where(cli, settles, |kept| kept.stale);
-        found.extend(self.close_awaited_closed(cli, &read_again));
+        let (mut found, pass) = self.read_where(cli, settles, |kept| kept.stale);
+        found.extend(self.close_awaited_closed(cli, &pass));
         let Some(awaited) = self.awaited(pull_request) else {
             return Settling {
                 found,
@@ -616,13 +761,23 @@ impl Kept {
 
     fn close_run_out(&mut self, cli: &Cli, at: DateTime<Utc>) -> Vec<Found> {
         let mut found = Vec::new();
+        let mut confirming = Confirming::with(cli);
         for (project, kept) in self.projects.iter().zip(&mut self.kept) {
             for (gate, deadline) in kept.run_out(at) {
                 let happened = format!(
                     "Its timer ran out at {}",
                     deadline.format("%Y-%m-%d %H:%M:%S UTC")
                 );
-                found.push(closed(cli, project, gate, happened));
+                let running_out = |open: &Bead| {
+                    TimerGate::of(open).is_some_and(|now| now.deadline == Ok(deadline))
+                };
+                found.extend(closed(
+                    &mut confirming,
+                    project,
+                    gate,
+                    happened,
+                    running_out,
+                ));
             }
         }
         found
@@ -727,6 +882,7 @@ fn look<'a>(
 fn ended(cli: &Cli, gh: &dyn Runner, waiting: &[(&Project, String, Upstream)]) -> Settling {
     let mut answers: Vec<(&Upstream, Result<Answer, RunFailure>)> = Vec::new();
     let mut settling = Settling::default();
+    let mut confirming = Confirming::with(cli);
     for (project, gate, upstream) in waiting {
         let answer = match answers.iter().find(|(asked, _)| asked.asks_as(upstream)) {
             Some((_, answer)) => answer.clone(),
@@ -755,9 +911,16 @@ fn ended(cli: &Cli, gh: &dyn Runner, waiting: &[(&Project, String, Upstream)]) -
         };
         settling.github = Read::Answered;
         if let Some(happened) = upstream.ended(&answer) {
-            settling
-                .found
-                .push(closed(cli, project, gate.clone(), happened));
+            let awaiting = |open: &Bead| {
+                UpstreamGate::of(open).is_some_and(|now| now.awaits.as_ref() == Ok(upstream))
+            };
+            settling.found.extend(closed(
+                &mut confirming,
+                project,
+                gate.clone(),
+                happened,
+                awaiting,
+            ));
         } else if let Some(happened) = upstream.failed(&answer) {
             settling.found.push(Found::Failed {
                 project: project.name.clone(),
@@ -769,22 +932,91 @@ fn ended(cli: &Cli, gh: &dyn Runner, waiting: &[(&Project, String, Upstream)]) -
     settling
 }
 
-/// Close `gate` in `project`'s tracker for what `happened`.
-fn closed(cli: &Cli, project: &Project, gate: String, happened: String) -> Found {
-    let done = cli
-        .settling(project)
-        .map_err(|failure| open_failure(&failure))
-        .and_then(|tracker| {
-            tracker
-                .resolve(&gate, &format!("{happened}."))
-                .map_err(|failure| tracker_failure(&failure))
-        });
-    Found::Ended {
+/// The open gates bd lists in each tracker a run of closes reaches, listed
+/// the first time a close there asks.
+struct Confirming<'c, 'r> {
+    cli: &'c Cli<'r>,
+    listed: Vec<(String, Result<Vec<Bead>, TrackerFailure>)>,
+}
+
+impl<'c, 'r> Confirming<'c, 'r> {
+    fn with(cli: &'c Cli<'r>) -> Self {
+        Self {
+            cli,
+            listed: Vec::new(),
+        }
+    }
+
+    /// Whether bd lists `gate` open in `project`'s tracker and waiting as
+    /// `waits` says.
+    fn waiting(
+        &mut self,
+        project: &Project,
+        gate: &str,
+        waits: impl Fn(&Bead) -> bool,
+    ) -> Result<bool, TrackerFailure> {
+        let at = match self
+            .listed
+            .iter()
+            .position(|(name, _)| *name == project.name)
+        {
+            Some(at) => at,
+            None => {
+                let listed = self
+                    .cli
+                    .settling(project)
+                    .map_err(|failure| open_failure(&failure))
+                    .and_then(|tracker| {
+                        tracker
+                            .open_gates()
+                            .map_err(|failure| tracker_failure(&failure))
+                    });
+                self.listed.push((project.name.clone(), listed));
+                self.listed.len() - 1
+            }
+        };
+        match &self.listed[at].1 {
+            Err(failure) => Err(failure.clone()),
+            Ok(listed) => Ok(listed.iter().any(|open| open.id == gate && waits(open))),
+        }
+    }
+}
+
+/// Close `gate` in `project`'s tracker for what `happened`, where bd still
+/// lists it open and waiting as `waits` says, and say it moved where it does
+/// not. The gate can have been read from what the watcher holds, which can
+/// be older than bd's record.
+fn closed(
+    confirming: &mut Confirming,
+    project: &Project,
+    gate: String,
+    happened: String,
+    waits: impl Fn(&Bead) -> bool,
+) -> Option<Found> {
+    let done = match confirming.waiting(project, &gate, waits) {
+        Err(failure) => Err(failure),
+        Ok(true) => confirming
+            .cli
+            .settling(project)
+            .map_err(|failure| open_failure(&failure))
+            .and_then(|tracker| {
+                tracker
+                    .resolve(&gate, &format!("{happened}."))
+                    .map_err(|failure| tracker_failure(&failure))
+            }),
+        Ok(false) => {
+            return Some(Found::Moved {
+                project: project.name.clone(),
+                gate,
+            });
+        }
+    };
+    Some(Found::Ended {
         project: project.name.clone(),
         gate,
         happened,
         done,
-    }
+    })
 }
 
 /// Add `gate` to those waiting on `pull_request`, grouped by repository.
@@ -819,6 +1051,7 @@ fn awaiting(awaited: &mut Vec<Vec<Awaited>>, pull_request: PullRequest, gate: Wa
 fn waiting(project: &str, gate: &PrGate, wait: &Wait) -> Waiting {
     Waiting {
         project: project.to_string(),
+        gate: gate.id.clone(),
         until: wait.until,
         blocks: gate.blocks.clone(),
         made: gate.made,
@@ -844,16 +1077,22 @@ fn findings(gh: &dyn Runner, pull_request: PullRequest, settled: Settled) -> Set
             project: settled.project,
             failure: open_failure(&failure),
         }],
-        Ok(acts) => acts
-            .into_iter()
-            .map(|act| Found::Settling {
-                pull_request: pull_request.clone(),
-                happening: act.happening,
+        Ok(acts) => {
+            let moved = settled.moved.into_iter().map(|gate| Found::Moved {
                 project: settled.project.clone(),
-                bead: act.bead,
-                done: act.done.map_err(|failure| tracker_failure(&failure)),
-            })
-            .collect(),
+                gate,
+            });
+            acts.into_iter()
+                .map(|act| Found::Settling {
+                    pull_request: pull_request.clone(),
+                    happening: act.happening,
+                    project: settled.project.clone(),
+                    bead: act.bead,
+                    done: act.done.map_err(|failure| tracker_failure(&failure)),
+                })
+                .chain(moved)
+                .collect()
+        }
     });
     Settling {
         found: unseen.chain(acted).collect(),
@@ -2390,8 +2629,8 @@ mod tests {
         );
         assert_eq!(
             gate_lists_read(&runner),
-            2,
-            "one to find the gates and one to settle #42, as before"
+            3,
+            "one to find the gates, one to settle #42 and one to close ark-zl0"
         );
     }
 
@@ -2689,6 +2928,27 @@ mod tests {
         assert_eq!(gate_lists_read(&runner), 1);
     }
 
+    #[test]
+    fn a_watcher_no_longer_answering_for_a_lapsed_tracker_has_it_read_and_still_lapsed() {
+        let runner = quiet();
+        let mut kept = arkham();
+        let start = Instant::now();
+        kept.heard(&covered(), start);
+        let silent = start + COVERED_FOR + Duration::from_secs(1);
+        look_at(&mut kept, &runner, silent);
+
+        kept.unanswered("arkham");
+        let found = look_at(&mut kept, &runner, silent);
+
+        assert!(
+            !found.contains(&Found::Vouched {
+                project: "arkham".to_string(),
+            }),
+            "{found:?}"
+        );
+        assert_eq!(gate_lists_read(&runner), 2);
+    }
+
     fn arkham_polling(poll: Poll) -> Kept {
         Kept::new(vec![Project {
             poll,
@@ -2837,6 +3097,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn timer_gates_running_out_together_are_confirmed_with_one_listing() {
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_str(GATE_LIST_TIMER).expect("a capture of bd gate list --json");
+        let mut second = rows[0].clone();
+        second["id"] = "ark-06h".into();
+        rows.push(second);
+        let closing_06h = closing_06g().replace("ark-06g", "ark-06h");
+        let runner = FakeRunner::default()
+            .with(
+                &gate_list("arkham"),
+                &serde_json::to_string(&rows).expect("rows serialise"),
+            )
+            .with(&closing_06g(), "")
+            .with(&closing_06h, "");
+
+        let settling = timer_look(&mut arkham(), &runner, "2026-10-13T00:00:00Z");
+
+        assert_eq!(settling.found.len(), 2, "{settling:?}");
+        assert_eq!(
+            gate_lists_read(&runner),
+            2,
+            "one to find them, one to close them"
+        );
+    }
+
     /// The runner panics on any call it was not given, a close included.
     #[test]
     fn a_timer_gate_yet_to_run_out_is_kept_until_its_deadline() {
@@ -2867,7 +3153,11 @@ mod tests {
                 github: Read::Unasked,
             }
         );
-        assert_eq!(gate_lists_read(&runner), 1);
+        assert_eq!(
+            gate_lists_read(&runner),
+            2,
+            "one to find it, one to close it"
+        );
         assert_eq!(kept.next_deadline(), None, "a gate is closed once");
     }
 
@@ -2882,7 +3172,10 @@ mod tests {
         deadline_passed(&mut kept, &runner, "2026-10-12T09:32:28Z");
 
         let calls: Vec<String> = runner.calls().into_iter().map(|call| call.argv).collect();
-        assert_eq!(calls[1..], [gate_list("arkham"), closing_06g()]);
+        assert_eq!(
+            calls[1..],
+            [gate_list("arkham"), gate_list("arkham"), closing_06g()]
+        );
     }
 
     /// The next look reads the tracker again, as after any write, and tries
@@ -2996,6 +3289,32 @@ mod tests {
         }
     }
 
+    /// A pass reads from bd each project that polls or that bd may be ahead
+    /// of the watcher on, and every other from the watcher. A project bd
+    /// held a gate otherwise than it was read on goes back to the watcher
+    /// once a read from bd catches up, and one a producer told this run
+    /// itself of stays with bd.
+    #[test]
+    fn a_pass_reads_from_bd_only_a_project_bd_may_be_ahead_of_the_watcher_on() {
+        let mut kept = arkham_and_dunwich();
+        assert_eq!(kept.sources(), [Source::Bd, Source::Bd], "polling");
+        cover_both(&mut kept);
+        assert_eq!(kept.sources(), [Source::TheWatcher, Source::TheWatcher]);
+
+        kept.heard_here(&Heard::Changed("arkham".to_string()), Instant::now());
+        kept.settled(&Settling {
+            found: vec![Found::Moved {
+                project: "dunwich".to_string(),
+                gate: "dun-06g".to_string(),
+            }],
+            github: Read::Unasked,
+        });
+        assert_eq!(kept.sources(), [Source::Bd, Source::Bd]);
+
+        kept.changed(&Cli::new(&bead_gated(DUN_SKI_OPEN)), &Gates::default());
+        assert_eq!(kept.sources(), [Source::Bd, Source::TheWatcher]);
+    }
+
     #[test]
     fn a_bead_gate_whose_bead_in_another_tracker_has_closed_is_closed_on_the_first_look() {
         let runner = bead_gated(DUN_SKI_CLOSED);
@@ -3062,6 +3381,7 @@ mod tests {
             [
                 gate_list("dunwich"),
                 awaited_in("dunwich", "dun-ski"),
+                gate_list("arkham"),
                 closing_689()
             ]
         );
@@ -3162,6 +3482,20 @@ mod tests {
 
         assert_eq!(awaited_reads(&runner), 1);
         assert_eq!(every_gate_list_read(&runner), 3);
+    }
+
+    /// A polling tracker is read from bd on the clock, and a delivery that
+    /// reads neither tracker is no news of its bead gates' beads.
+    #[test]
+    fn a_delivery_reading_no_tracker_does_not_read_a_polling_trackers_awaited_beads() {
+        let runner = bead_gated(DUN_SKI_OPEN);
+        let mut kept = arkham_and_dunwich();
+        kept.heard(&Heard::Covered("dunwich".to_string()), Instant::now());
+        bead_look(&mut kept, &runner);
+
+        deliver(&mut kept, &runner, &Gates::default(), 42);
+
+        assert_eq!(awaited_reads(&runner), 1);
     }
 
     #[test]

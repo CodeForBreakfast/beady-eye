@@ -1244,8 +1244,9 @@ The view, `bdi --json` and `bdi --beads` find the watcher at the same path and
 read through it, so a `[watcher]` socket is named once for all three. They read a project
 themselves where the watcher's config gives it another `path` or
 `environment_command` than theirs does. `bdi gates` finds the watcher at the
-same path too, and hears from it which trackers changed, as [Settling
-pull-request gates](#settling-pull-request-gates) says.
+same path too, hears from it which trackers changed, and reads its gates
+through it, as [Settling pull-request gates](#settling-pull-request-gates)
+says.
 
 Run one per machine. A second `bdi watch` finds the first by connecting to the
 socket, says on stderr which socket is taken, and exits non-zero. One that
@@ -1434,6 +1435,22 @@ this config gives another `path`, `environment_command` or `server`. The
 first answer to vouch after one of those says the project changed, since
 the tracker may have moved meanwhile. A watcher that is not running, or
 stops, is looked for again every `poll_seconds`.
+
+Wherever the watcher answers for a project, `bdi gates` reads the project's
+gates, the beads they hold back and the beads a bead gate awaits from what
+the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
+and lists a project's gates with `bd` before closing one, closing it only
+where `bd` still lists it open and waiting on what settled it. A bead the
+watcher holds closed is read with `bd` before a gate awaiting it closes. It
+lists a project's pull-request gates with `bd` before settling any of them. A
+project is read with `bd`, its gates and the beads they await alike, while it
+polls and after its last read failed. Once a producer reports a change of a
+project on `bdi gates`' own socket, the project is read with `bd` for the rest
+of the run, since the watcher may never hear of it. It still reads a bead's comments with `bd`,
+and only before telling the bead something it has not told it since it
+started. A project the watcher does not answer for, one it holds as lapsed,
+one it could not read, and every project once the watcher stops are read
+with `bd` as they would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is
