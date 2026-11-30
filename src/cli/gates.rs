@@ -313,6 +313,12 @@ impl Reports {
         self.unheard.reports().remove(&report);
         Ok(report)
     }
+
+    /// Each report waiting as this is asked, and none passed on after.
+    fn waiting(&self) -> impl Iterator<Item = Report> + '_ {
+        let waiting = self.unheard.reports().len();
+        (0..waiting).map_while(|_| self.try_recv().ok())
+    }
 }
 
 impl Drop for Reports {
@@ -416,10 +422,11 @@ fn passing_on(wake: mpsc::SyncSender<Woken>) -> (Passing, Reports, ChangeWaiting
     )
 }
 
-/// Take every report a producer has made since the last, `now`, so a
-/// delivery settles against what they said.
+/// Take every report a producer made before this turn, `now`, so a
+/// delivery settles against what they said. A report made meanwhile waits
+/// for the next turn, so producers cannot keep the loop here.
 fn hear(kept: &mut Kept, reports: &Reports, now: Instant) {
-    while let Ok((teller, heard)) = reports.try_recv() {
+    for (teller, heard) in reports.waiting() {
         match teller {
             Teller::TheWatcher => kept.heard(&heard, now),
             Teller::AProducerHere => kept.heard_here(&heard, now),
@@ -1099,6 +1106,34 @@ mod tests {
         assert!(heard.try_recv().is_err());
         assert!(passing.report(arkham()));
         assert_eq!(heard.try_recv(), Ok((Teller::TheWatcher, arkham())));
+    }
+
+    /// Producers reporting as fast as the loop takes reports would otherwise
+    /// keep it from its deliveries and timers.
+    #[test]
+    fn the_loop_takes_only_the_reports_waiting_as_it_starts_to_take_them() {
+        let (wake, _woken) = mpsc::sync_channel(8);
+        let (passing, heard, _waiting) = passing_on(wake);
+        let changed = |project: &str| changes::Heard::Changed(project.to_string());
+        assert!(passing.report(changed("arkham")));
+        assert!(passing.report(changed("dunwich")));
+
+        let mut waiting = heard.waiting();
+        assert_eq!(
+            waiting.next(),
+            Some((Teller::TheWatcher, changed("arkham")))
+        );
+        assert!(passing.report(changed("innsmouth")));
+        assert_eq!(
+            waiting.next(),
+            Some((Teller::TheWatcher, changed("dunwich")))
+        );
+        assert_eq!(waiting.next(), None);
+
+        assert_eq!(
+            heard.waiting().collect::<Vec<_>>(),
+            [(Teller::TheWatcher, changed("innsmouth"))]
+        );
     }
 
     #[test]
