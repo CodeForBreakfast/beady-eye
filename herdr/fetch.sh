@@ -13,7 +13,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 pinned() {
   awk -F'"' -v key="$1" '
     /^\[/ { bdi = ($0 == "[bdi]"); next }
-    bdi && $1 ~ ("^" key " *= *$") { print $2; exit }
+    bdi && $1 ~ ("^[[:space:]]*" key "[[:space:]]*=[[:space:]]*$") { print $2; exit }
   ' "$root/herdr-plugin.toml"
 }
 

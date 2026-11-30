@@ -2220,7 +2220,7 @@ $pinned"
             {
               printf '%s\n' 'version = "0.3.0"' "" '[bdi]' 'version = "0.2.0"'
               if [ -n "$1" ]; then
-                for target in $targets; do printf '%s = "%s"\n' "$target" "$1"; done
+                for target in $targets; do printf '%s =\t"%s"\n' "$target" "$1"; done
               fi
             } > "$TMPDIR/plugin/herdr-plugin.toml"
           }
@@ -2277,7 +2277,12 @@ $pinned"
 
           targets="$(awk '
             /^\[/ { bdi = ($0 == "[bdi]"); next }
-            bdi && /^[^#].* *= *"/ && $1 != "version" { print $1 }
+            bdi && /=/ && !/^[[:space:]]*#/ {
+              key = $0
+              sub(/[[:space:]]*=.*/, "", key)
+              sub(/^[[:space:]]+/, "", key)
+              if (key != "version") print key
+            }
           ' herdr-plugin.toml)"
           if [ -z "$targets" ]; then
             echo "herdr-plugin.toml has no [bdi] table naming a target, so there is nothing to pin." >&2
@@ -2332,7 +2337,8 @@ $pinned"
           {
             printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' ""
             printf '%s\n' '# The release fetch.sh installs.' '[bdi]' 'version = "0.1.0"'
-            for target in $targets; do printf '%s = "%s"\n' "$target" stale; done
+            # TOML takes a tab beside the `=` as well as a space.
+            for target in $targets; do printf '%s =\t"%s"\n' "$target" stale; done
             printf '%s\n' "" '[[panes]]' 'id = "eye"'
           } > "$tree/herdr-plugin.toml"
           cp "$tree/herdr-plugin.toml" "$TMPDIR/before"
