@@ -2263,6 +2263,8 @@ $pinned"
         # the release has published.
         pinBdi = pkgs.writeShellScriptBin "pin-bdi" ''
           set -u
+          # curl comes after the caller's PATH, so a test can stand in for GitHub.
+          PATH="${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.gawk ]}:$PATH:${pkgs.curl}/bin"
 
           if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
             echo "usage: pin-bdi <version> [directory]" >&2
@@ -2302,7 +2304,7 @@ $pinned"
               echo "v$version publishes no $asset with its sha256, so nothing was pinned." >&2
               exit 1
             fi
-            actual="$(${pkgs.coreutils}/bin/sha256sum "$tmp/bdi" | cut -d' ' -f1)"
+            actual="$(sha256sum "$tmp/bdi" | cut -d' ' -f1)"
             published="$(cut -d' ' -f1 "$tmp/bdi.sha256")"
             if [ "$actual" != "$published" ]; then
               echo "v$version's $asset is not the binary its published sha256 names, so nothing was pinned." >&2
@@ -2366,8 +2368,10 @@ $pinned"
           fi
           unchanged "found a binary its published sha256 disagrees with"
 
+          # `nix run` gives it the caller's PATH, which may hold none of the
+          # tools it runs, so here the PATH holds only the fake downloader.
           publish 0.2.0 "bdi 0.2.0"
-          output="$( pin-bdi 0.2.0 "$tree" 2>&1 )" ||
+          output="$( PATH="$TMPDIR/bin" ${pinBdi}/bin/pin-bdi 0.2.0 "$tree" 2>&1 )" ||
             fail "it refused a whole release:"
           hash="$(printf 'bdi 0.2.0\n' | sha256sum | cut -d' ' -f1)"
           {
