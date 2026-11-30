@@ -92,6 +92,7 @@ coin one — and say so.**
 | **unplaced** | *coined* | a failure bd exited non-zero with that no phrase `bdi` knows places, so `bdi` can name nothing about it but the command and what bd said. Neither project classifies bd's failures. |
 | **freshness** | *coined* | how stale one project's rows are, said beside its name: a mark for how the read of it is going, and how long ago the rows were last read. Neither `bd` nor herdr has a word for it. |
 | **armed** | *coined* | a project set to ask to be read again at a known instant. Neither project names it: the ask is `bdi`'s own. Armed by the read that came back and disarmed by the ask it makes, so a project always has a read outstanding or an ask armed — a project with neither is a project nothing will ever read again. A project with a producer and no poll is never armed. |
+| **hold** | *coined* | the minute a view goes on drawing what a watcher that has gone last said of each project, before it reads the project itself (see *A view reads through the watcher*). Neither project has a watcher to lose. |
 | **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, and the server and database where the entry names a database in place of a checkout. Together they decide the tracker bd reaches. Neither project names them together. |
 | **written** | *coined* | a project `bdi` has just made a light-touch write to: a `written <project>` line on the watcher's socket. The watcher reads the project again, and tells no watch of it how current it is until a read begun since the line has come back. Neither project names this: the channel is `bdi`'s own. |
 | **covered** | *coined* | a project something outside `bdi` has said it is watching, with nothing changed: a `covered <project>` line on the inbound channel. A covered line, and a read of the project coming back, each vouch for its rows for `[changes] covered_for_seconds`. The first covered line stands down the poll of a project that says nothing about `poll`, for the rest of the run. A project that does not poll and that nothing has vouched for in that time has **lapsed**, and its mark says so. Neither project names this: the channel is `bdi`'s own. |
@@ -1657,7 +1658,11 @@ environment_command = "nix develop -c"
   permission it refused the spawn on — so a machine with no bd at all can fail
   `EACCES`, and neither *installed* nor *not installed* may be said of it.
   `unstartable` is that answer, and it is also the one anything unable to tell
-  the three apart falls to, so what it claims stays true either way. The last
+  the three apart falls to, so what it claims stays true either way. It is
+  also the answer to `EMFILE` and `ENFILE`, the one place the error is read:
+  POSIX gives both one meaning everywhere, that `bdi`'s process or the
+  system has no descriptor left for the pipes, and neither is a verdict on
+  the bd it was starting. The last
   is bd refusing the command line before it runs, in cobra's words (`unknown
   flag`, `unknown shorthand flag`, `unknown command`): a bd older than a flag
   `bdi` uses, which is what a bd below README's floor looks like, and the
@@ -1896,8 +1901,29 @@ against a server already near its cap, and the server refused some of them,
 measured 2026-11-28. So every bd call `bdi` makes to read a tracker or
 settle a gate first waits for one of sixteen slots. The bound is one
 process's share: other processes on the machine, and other machines, hold
-connections to the same server, and it can still refuse one. A bd call that
-never returns keeps its slot, so sixteen of them stall every read.
+connections to the same server, and it can still refuse one.
+
+**Each bd call is waited for no longer than `[bd] deadline_seconds`, 60s by
+default, and a failed dial is tried again inside that time.** The deadline is
+configured because a tracker whose calls always take longer than it would
+never be read. A call still running at its deadline is stopped,
+and its tracker reads as not answering, so a call that never returns gives
+its slot back rather than holding it. Without the deadline, sixteen stalled
+calls would stall every read. Under a load of 53 to 79 the slowest bd calls
+measured took about 42s, on 2026-11-28. A call whose dial of the server
+failed, refused or timed out, or whose connection the server dropped, is
+made again after 1s, and each wait after
+that is twice the one before, while the deadline has room for it. A server
+at its cap refuses a few connections in each heavy read and takes the next.
+Each try takes a slot and gives it back before the wait, so a read waiting
+to try again holds up no other read. A project's read is several calls in
+turn, and they share 15s for trying again, counted from when the tracker is
+opened. So a server refusing every dial still answers well inside the minute
+a client of `bdi watch` waits for its first answer. A read that spends them
+all and then makes a call as slow as the slowest measured still answers
+inside that minute. A try that gets no slot before the
+deadline or the end of those 15s is not made, and the read
+answers with the dial that failed.
 
 Measured 2026-09-01 against this project's tracker with bd 1.2.2, when the
 probe was the whole working root, `dolt_hashof_db()`: the probe 0.203–0.205 s
@@ -2244,7 +2270,10 @@ one run.
 
 **What shows that failure is the lapse.** A project that does not poll is
 vouched for by each read of it that comes back and each covered line naming
-it. Once `[changes] covered_for_seconds` passes with neither, its mark turns to
+it. A read the run makes itself vouches as it comes back. Rows the watcher
+answered vouch only from its `as_of`, so a view drawing what a gone watcher
+last said renews nothing.
+Once `[changes] covered_for_seconds` passes with neither, its mark turns to
 `?` in the colour that asks to be looked at, and the age beside it goes on
 counting from its last read. A change report renews it through the read it
 causes. The next word or read puts `✓` back. A read on its way, one that has
@@ -2334,6 +2363,7 @@ and each change after that.
 |---|---|---|---|
 | a view | each project it draws, closed beads included | every bead with its parent and dependencies, readiness, and each project's freshness | seconds, and one poll is tolerable |
 | `bdi --json` and `--beads` | the same, read once | the same | no bound, since the answer says how old it is |
+| `bdi gates` | every project it settles | which projects changed, and that the others have not | seconds, and one poll is tolerable |
 | a script mirroring beads into another system | its own project, and single beads in other projects | `status` and `ready`, and only while the tracker is answering | minutes |
 | a bar widget counting beads | one project, or all of them | the beads carrying a label or a status, counted | one poll |
 | a list of beads waiting on a person | every project | the beads carrying a label, and their text | one poll |
@@ -2386,6 +2416,13 @@ between one read and the next arrive as one bead line: a bead closed and
 reopened inside one poll is never sent closed. The source keeps each row as bd
 printed it and not as `bdi` parsed it, so a field `bdi` never reads still
 reaches a consumer, and a field a later bd adds needs no change here.
+
+**Each project is answered as its own tracker's read returns.** A read of
+every project, such as the first after a start, hands the watcher each project
+as soon as its tracker has answered, so a slow tracker delays only itself. A
+bead whose blocker sits in a project not yet answered is held as not ready,
+because nothing read says the blocker is finished. Its project is answered
+again once that tracker answers and the bead's readiness moves.
 
 **One per machine, found by its path.** The watcher's socket is its own, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` unless it is told a path, and it
@@ -2674,15 +2711,26 @@ project's probe moves, the source runs `bd events tail --since` with the last
 than its probe, and a record reaches a consumer as fast as a bead line does:
 within one poll, or as soon as a producer reports the project. The watcher
 keeps each project's last `seq` in memory and nowhere else, and starts from
-the journal's end as it finds it. It finds the end by reading the whole
-journal once, at its first read of the project, and sends none of it,
-because bd answers no cheaper question about where a journal ends. bd
-refuses a read from below what it has kept, and its refusal names the oldest
-and newest `seq` it holds. At the first read the newest is the end. Later,
-the refusal means records were pruned before the watcher read them, so the
-freshness line says the journal is unreadable for that answer, and the next
-read starts at the oldest record bd kept. Any other failed read leaves the
-`seq` where it was, so the records are read once the journal answers again.
+the journal's end as it finds it.
+
+**The first read asks where the journal ends and reads no record.** bd has
+no subcommand that answers that, so the source asks `bd sql` for the
+`bd_events_seq` counter, which is what bd itself reads for the head its
+refusal of a pruned read names. A tracker with no row there has journalled
+nothing, and its journal ends at 0, as bd reads it. Reading the whole
+journal instead would cost in proportion to its length, and a watcher's first
+answer waits for every project's first read. A tracker that refuses `bd sql`,
+as bd's embedded Dolt does, has its end read from its whole journal once.
+Every other failure, a missing counter table included, is reported as a
+journal that will not answer, and the end is asked for again at the next
+read.
+
+bd refuses a read from below what it has kept, and its refusal names the
+oldest and newest `seq` it holds. After the first read, that refusal means
+records were pruned before the watcher read them, so the freshness line says
+the journal is unreadable for that answer, and the next read starts at the
+oldest record bd kept. Any other failed read leaves the `seq` where it was,
+so the records are read once the journal answers again.
 
 bd can also follow a journal, with `--follow`, and a record would then arrive
 about a second after it was written with no producer involved. It was turned
@@ -2725,12 +2773,28 @@ describes. A setup that starts no watcher loses nothing by it. One that
 starts one has each tracker read once on a machine, however many views,
 one-shots and other consumers are looking at it.
 
-**A view whose watcher goes away reads every project itself at once**,
-rather than waiting for each project's next poll, because the answers it
-holds would go stale with nothing to say so. It looks for a watcher again
-every `refresh_seconds`, which is as long as a project read by the view
-itself waits for its next poll. A view that started with no watcher looks
-for one the same way.
+**A view whose watcher goes away holds what the watcher last said for a
+minute**, and reads no tracker itself until then. Every view on a machine
+loses the watcher at the same moment, and each reading every project then
+would put every view's reads on the trackers at once, which is the load the
+watcher is there to spare them. While it holds, the view draws each project
+as the watcher last said it, each project's freshness shows its age, and the
+foot says the watcher is down. The minute is the one a one-shot and the
+plugin already allow a watcher to answer in. It runs from the watcher going,
+so a watcher that comes back and answers nothing does not lengthen it. Each
+project a watcher answers for in the meantime is the watcher's again, and if
+that watcher goes too, the project is held a minute from its going. Once
+the minute is up, the view reads for itself every project no watcher has
+answered for since, from then on, and each of those is read at once rather
+than at its next poll. Each view ends its hold at a point drawn at random
+within the `refresh_seconds` after the minute, so the views that lost one
+watcher together do not read their trackers together. `bdi web` holds the
+same way.
+
+A view looks for a watcher again every `refresh_seconds`, which is as long as
+a project read by the view itself waits for its next poll. A view that
+started with no watcher looks for one the same way, and reads every project
+itself from the start, since it holds nothing a watcher said.
 
 **A one-shot reads for itself every project the watcher does not answer
 for.** The watcher answers for a project when its freshness line arrives
@@ -2762,6 +2826,98 @@ the watcher answered, that read is the freshness line's `as_of`. So
 `generated_at` says how old the answer is, which is the only bound a one-shot
 consumer has.
 
+### `bdi gates` reads through the watcher
+
+**Where a watcher is running, `bdi gates` reads no tracker the watcher
+answers for, and needs no other follower of the trackers' events.** The
+point is to keep connections to a tracker server down, with one process per
+machine feeding every interested client. It takes from the watcher both what
+its gates are and when to read them again.
+
+**A project's gates are read from the beads the watcher holds of it.** The
+watcher answers for the project as it answers a one-shot: with the `reach`
+the run's own config gives the project. Its gates are the beads of type gate
+that are not closed, as `bd gate list` lists them. The beads a gh:pr gate
+holds back are the beads whose `blocks` edges name it, as `bd dep list
+--direction=up --type blocks` answers. The bead a bead gate awaits is the
+one the watcher holds under that id, and only an id it holds none under is
+asked of bd. A project the watcher does not answer for is read from bd as
+it would be with no watcher. Every project is read from bd at once when the
+watcher goes, and from then on as it would be with no watcher.
+So is a project the watcher could not read, since its read can fail on a
+call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
+longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the
+project from bd once that runs out.
+
+**Each gate is checked with bd before it closes.** What the watcher holds
+can be older than bd's record of a gate. The gate may have closed since, its
+timer may have been extended, or it may now wait on another pull request,
+issue or bead. So `bdi gates` lists the project's gates from bd before it
+closes one, once for all the gates it closes there together, and closes each
+only where bd still lists it open and waiting on what settled it. A bead the watcher holds closed is read from bd before
+a gate awaiting it closes, since it may have reopened. The gates a pull
+request settles are listed from bd before GitHub's answer is weighed, so a
+gate moved to another pull request is not settled on the old one. Where bd
+holds a gate otherwise than it was read, the project is read from bd at
+once, so a timer since extended runs to its new deadline. Gates close rarely,
+so these reads are rare too.
+
+**A bead's comments are still read from bd.** The watcher holds none.
+`bdi gates` reads them only before telling a bead something it has not told
+it since it started, so the read is rare and bounded.
+
+**A bead gate whose bead has closed is asked about at every look that holds
+it open.** The watcher's answer after a close can come from a read made
+before it, which still holds the gate open. bd then lists the gate closed,
+so nothing is written. Once an answer holds the gate closed, it is asked
+about only as a new gate is, so a gate reopened later is closed again.
+Nothing orders the watcher's answers around a write, because bd is the
+record each close is checked against.
+
+**Each pass reads a project from one source.** Every look, and every read
+a change, a deadline or a delivery prompts, chooses at its start whether to
+read each project from the watcher or from bd. It then takes the project's
+gates, the beads its bead gates await and any read again in that pass from
+that one source. Mixing the two let an older answer from one side undo a
+newer read from the other. A project is read from bd when it polls, when its
+last read failed, and when `bdi gates` has written to it or found a gate in
+it moved since its last read from bd. A poll is what `poll` or `--poll`
+asked for, and the watcher may not poll the project itself, nor hear of a
+write `bdi gates` made. Once a producer tells `bdi gates` itself of a change in a
+project, the project is read from bd for the rest of the run, since the
+watcher may never hear of it. A bead is read from bd when the gate's project
+or the bead's last came from bd, chosen or because the watcher did not answer
+for it, since the side reading bd is the one to trust. The checks
+with bd before a close are the one exception.
+
+**A project the watcher holds as lapsed is read from bd.** Nothing has
+vouched for its beads, so they may be out of date. The watcher's answer that
+lapses it, or that says it could not read the tracker, is taken as a change,
+so `bdi gates` reads the project from bd at once and then as it would with no
+watcher.
+
+**It watches every project it settles, and takes each answer as a producer's
+line.** An answer that brings bead or gone lines says the project changed, so
+`bdi gates` reads its gates again on the spot. An answer of a freshness line alone is the
+watcher vouching that nothing moved. It counts as `covered <project>`, which
+stands an until-covered poll down and keeps the project from lapsing. Telling
+a change for a vouch would read bd on every vouch and never stand a poll
+down, which is the load this exists to remove.
+
+**Past the first, an answer that vouches for nothing `bdi gates` reads says
+nothing.** These are an unreachable tracker, a project the watcher holds as
+lapsed, a `reach` other than the run's own config gives, and a watching
+line. Silence is what lapses the project, as it lapses one whose producer
+has gone quiet. The tracker may have moved while the watcher said nothing
+`bdi gates` reads, so the next answer that vouches counts as a change even
+when it brings no beads.
+
+**A watcher that goes says nothing either.** A view reads every project
+again at once, because it was drawing the watcher's answers. The gates
+`bdi gates` holds were current when the watcher went, so it reads each
+project from bd only when that project is next due, and keeps doing so. It
+looks for a watcher again every `poll_seconds`.
+
 ## Waking a Claude Code session when a bead changes
 
 An agent that has asked a question on a bead, or is waiting on someone else's
@@ -2782,19 +2938,18 @@ through chat, which would need a topic per bead.
 **The plugin's server is TypeScript speaking MCP, written in Effect.** It makes
 the same technology choices as the server of commy, the Claude Code chat
 plugin, wherever Rust is not an option. It is built with Bun into
-one file, published to npm, and started by the plugin's `.mcp.json` with `npx` at the plugin's exact version, so a user needs
-Node and nothing else. The repository's root carries the
+one file, `plugin/dist/server.js`, which the plugin's `.mcp.json` starts with
+`node`, so a user needs Node and nothing else. The repository's root carries the
 `.claude-plugin/marketplace.json` that makes it a marketplace, so the plugin
 installs as `beady-eye@beady-eye`.
 
-**A machine chooses how long npm holds the server's releases.** npm's
-`min-release-age` refuses a release younger than it, so a session started
-where it is set cannot start the server of a plugin released since. The plugin's
-optional `NPM_MIN_RELEASE_AGE` setting reaches npm as
-`npm_config_min_release_age` for the server alone, as commy's does. Unset, it
-reaches npm empty, which npm ignores, so the age an `.npmrc` sets stands. An age
-set in the environment Claude Code started in does not: Claude Code writes the
-empty value over it, since `.mcp.json` cannot leave a key out.
+**The bundle is committed.** A marketplace installs the plugin from a
+`plugin-v*` tag, so the bundle has to be in the tree at that tag. `nix flake
+check` builds it again from the plugin's source and lock and refuses a
+committed copy that differs, so a change to the plugin's source commits the
+bundle `bun run build` writes. Its dependencies enter at that build, held back
+by Renovate's release age, so nothing is fetched when a session starts. The
+bundle is also published to npm.
 
 **A change arrives as a channel message.** The server declares Claude Code's
 `claude/channel` capability and sends `notifications/claude/channel`, which the
@@ -2818,10 +2973,10 @@ whole.
 a hook changed after auto mode reviewed it, so a hook that added the id to the
 call would stop every call in auto mode.
 
-**Claude Code is the hook's parent, and the server's grandparent.** Measured on
+**Claude Code is the parent of both the hook and the server.** Measured on
 Claude Code 2.1.317, Claude Code runs the hook itself, with no shell between
-them. It starts the server through `npx`, so `npm exec` stands between them.
-The server lists the processes it runs under with `ps` once, when it starts.
+them. Measured on 2.1.332, it starts the server's `node` itself too. The
+server lists the processes it runs under with `ps` once, when it starts.
 Where `ps` cannot run, the server keeps the id from its environment. It takes
 the file of the nearest of them that has one, so a Claude Code started from
 inside another reads its own.
@@ -3044,8 +3199,9 @@ comes back.
 ### Releasing the plugin
 
 **The plugin has a version and releases of its own.** Its version is written
-in its `plugin.json`, its npm package and the pin in its `.mcp.json`, and
-`nix flake check` holds those together as it holds `bdi`'s four. Its notes go
+in its `plugin.json` and its npm package, and the server bundled from them
+reports it. `nix flake check` holds those together as it holds `bdi`'s four,
+and holds the bundle to what its source builds. Its notes go
 under `RELEASE-NOTES/plugin/`, and the `Release` workflow cuts a
 `plugin-v<version>` tag, publishes to npm and announces the release, marked so
 it does not displace `bdi`'s as the latest. A user pins the marketplace to a
@@ -3132,7 +3288,8 @@ freshness line's `protocol` is what keeps them honest.
   "unconfigured": [ { "pane": { "session": "default", "id": "wCM:pF" }, "cwd": "/srv/spike", "pane_status": "idle" } ],
   "conflicts": [],
   "projects_named_without_git": [],
-  "unanswered_by_the_watcher": []
+  "unanswered_by_the_watcher": [],
+  "watcher_down": false
 }
 ```
 
@@ -3193,7 +3350,11 @@ the command still runs again when pasted after `bd`. A `parse` reason comes
 from a run that succeeded, and its `read` names the subcommand. `unavailable` also carries `said` where bd
 exited non-zero for a reason `bdi` cannot place, and `said` is bd's stderr,
 cut at a thousand characters. Where bd wrote nothing, `said` is how it
-ended instead, such as `<nothing, and exited 3>`. `unstartable` and `installed-unstartable`
+ended instead, such as `<nothing, and exited 3>`. `unavailable` carries
+`said` too where `bdi` placed the failure as the tracker not answering, and
+then also carries `"unanswered": true`, because only bd's words say whether
+the server could not be found, refused the connection or timed out.
+`unstartable` and `installed-unstartable`
 carry `error`, the error the operating system refused to start bd with, such
 as `Too many open files (os error 24)`. Those are all such a reader has to go
 on, so they are kept, and every other failure keeps nothing bd wrote. bd
@@ -3213,7 +3374,11 @@ names each project whose tracker could not be read at all, with the reason.
 Two of those reasons are not about bd, and they are the two ways opening a
 tracker fails. `no-environment` is a project that asked to be read in a captured
 environment — by the command its config names, or by the `.envrc` in its own
-directory — and did not get one. `no-credential` is a project whose
+directory — and did not get one. Where the system would not start that
+command, it carries `error`, the system's refusal, as `unstartable` does.
+Nothing the command wrote is kept, because it may produce the password
+itself, and `bdi` cannot take out a password it was never handed.
+`no-credential` is a project whose
 `credential_command` would not run. **No bd was run for either.** Every other
 reason is a program that ran and would not answer, and a consumer that treats
 them alike will report a bd fault on a machine whose bd is fine.
@@ -3228,6 +3393,10 @@ run.
 answered from a tracker it reaches another way, or would not answer for at
 all, so the run read it with bd itself. It is `[]` where the watcher answered
 every project and where no watcher was running.
+`watcher_down` is true where a watcher the run read through has gone and none
+has answered since, so each project it answered for is drawn as it last said
+until the run reads the project itself. A one-shot reads once and does not
+stay to lose its watcher, so it is false there.
 
 `unattributed` and `unconfigured` are the two ways a live pane resolves to no
 bead, and a consumer tells them apart by the `project` key: an `unattributed`
@@ -3438,7 +3607,8 @@ of a fact, and every fact it makes one of is already a field: the provider that
 would not answer is `agents.state`, the session that would not is
 `agents.sessions`, a project name git did not give is
 `projects_named_without_git`, and a project the view reads itself while a
-watcher reads the rest is `unanswered_by_the_watcher`. Both mouths read those
+watcher reads the rest is `unanswered_by_the_watcher`, and a watcher that has
+gone is `watcher_down`. Both mouths read those
 fields — the foot draws its notices from the same snapshot `--json` prints — so
 a screen and a document of
 the same moment cannot qualify a run differently. Publishing the sentences

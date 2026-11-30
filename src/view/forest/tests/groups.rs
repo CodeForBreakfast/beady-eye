@@ -56,6 +56,7 @@ fn an_empty_group_draws_nothing() {
             trees: vec![tree_of("dunwich", DUNWICH)],
             failed_projects: Vec::new(),
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },
@@ -675,7 +676,7 @@ fn a_project_whose_credential_command_will_not_run_says_so_once_opened() {
 #[test]
 fn a_project_whose_environment_will_not_run_says_so_once_opened() {
     assert_eq!(
-        said_once_its_failed_project_is_opened(TrackerFailure::NoEnvironment),
+        said_once_its_failed_project_is_opened(TrackerFailure::NoEnvironment { error: None }),
         ["lunar: could not set up this project's environment · nothing was read"]
     );
 }

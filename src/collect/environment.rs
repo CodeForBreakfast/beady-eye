@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::collect::run::{found_on_path, Env, RunFailure, Runner, PATH};
+use crate::collect::run::{found_on_path, Env, FailureKind, RunFailure, Runner, PATH};
 use crate::collect::tracker::OpenFailure;
 use crate::config::{Command, Project, Server};
 
@@ -161,7 +161,7 @@ pub fn tracker_env(
         Env::from([(CREDENTIAL_VAR.to_string(), password.to_string())])
     });
     if project.server.is_some() {
-        kept_for_a_server(&project.path).map_err(|_| OpenFailure::NoEnvironment)?;
+        kept_for_a_server(&project.path).map_err(|_| OpenFailure::NoEnvironment { error: None })?;
     }
     if let Some(command) = project
         .environment_command
@@ -173,9 +173,11 @@ pub fn tracker_env(
             Some(cache) => cache.recall_or_enter(&project.path, runner, &command),
             None => entering(&project.path, runner, &command),
         }
-        .map_err(|_| OpenFailure::NoEnvironment)?;
-        if entered_by_direnv && !direnv_loads_the_envrc(&project.path, runner) {
-            return Err(OpenFailure::NoEnvironment);
+        .map_err(no_environment)?;
+        if entered_by_direnv
+            && !direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)?
+        {
+            return Err(OpenFailure::NoEnvironment { error: None });
         }
         env.extend(captured);
     }
@@ -195,6 +197,25 @@ pub fn tracker_env(
         );
     }
     Ok(env)
+}
+
+/// A command run to set up the environment failed, carrying the error the
+/// operating system refused to start it with, which is all of a failed
+/// command that the reader is shown.
+///
+/// Nothing the command wrote is kept. An environment command may produce
+/// the tracker's password itself, and `bdi` was never handed that password,
+/// so it cannot take it out of what the command said.
+fn no_environment(failure: RunFailure) -> OpenFailure {
+    let never_started = matches!(
+        failure.kind,
+        FailureKind::NotInstalled | FailureKind::Unstartable | FailureKind::InstalledUnstartable
+    );
+    OpenFailure::NoEnvironment {
+        error: never_started
+            .then(|| failure.ran.and_then(|ran| ran.why))
+            .flatten(),
+    }
 }
 
 /// What a tracker with no checkout keeps in the directory `bdi` reads it
@@ -449,7 +470,10 @@ fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env
 /// capture up to date by unsetting all of it. A directory with no `.envrc`
 /// above it is entered the same way. Each would read the tracker with
 /// whatever `bdi` was launched with. Measured on direnv 2.37.1, 2026-10-21.
-fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> bool {
+///
+/// A direnv that would not answer is the failure it was, because the reader
+/// is told why the environment could not be set up from it.
+fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> Result<bool, RunFailure> {
     #[derive(Deserialize)]
     struct Status {
         state: State,
@@ -466,12 +490,11 @@ fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> bool {
     /// direnv's `AllowStatus` for an `.envrc` it will load.
     const ALLOWED: u8 = 0;
 
-    runner
-        .run(DIRENV, &["status", "--json"], Some(path), &Env::new())
+    let answer = runner.run(DIRENV, &["status", "--json"], Some(path), &Env::new())?;
+    Ok(serde_json::from_str::<Status>(&answer)
         .ok()
-        .and_then(|answer| serde_json::from_str::<Status>(&answer).ok())
         .and_then(|status| status.state.found)
-        .is_some_and(|found| found.allowed == ALLOWED)
+        .is_some_and(|found| found.allowed == ALLOWED))
 }
 
 /// A kept environment can hold the tracker's password and anything else a
@@ -799,7 +822,11 @@ mod tests {
 
             let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
-            assert_eq!(failure, OpenFailure::NoEnvironment, "{kind:?}");
+            assert_eq!(
+                failure,
+                OpenFailure::NoEnvironment { error: None },
+                "{kind:?}"
+            );
         }
     }
 
@@ -846,7 +873,7 @@ mod tests {
         let failure =
             tracker_env(&runner, &entered_with_direnv(), Some("hunter2"), None).unwrap_err();
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
 
     /// A config can name direnv for a directory with no `.envrc` above it,
@@ -865,7 +892,7 @@ mod tests {
 
         let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
 
     /// A direnv that cannot say whether the `.envrc` is allowed has not said
@@ -884,8 +911,43 @@ mod tests {
 
             let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
-            assert_eq!(failure, OpenFailure::NoEnvironment, "{answer:?}");
+            assert_eq!(
+                failure,
+                OpenFailure::NoEnvironment { error: None },
+                "{answer:?}"
+            );
         }
+    }
+
+    /// The question asked after the capture needs descriptors as the capture
+    /// did, so a process that ran out between the two is told why rather
+    /// than reported as an `.envrc` direnv will not load.
+    #[test]
+    fn a_direnv_the_system_would_not_start_to_ask_about_the_envrc_says_why() {
+        let refusal = "Too many open files (os error 24)";
+        let runner = FakeRunner::default()
+            .with(&entering_the_directory(), &entered())
+            .failing(
+                ALLOWED_OR_NOT,
+                RunFailure {
+                    ran: Some(Box::new(crate::collect::run::Ran {
+                        command: ALLOWED_OR_NOT.to_string(),
+                        why: Some(refusal.to_string()),
+                        unanswered: false,
+                        at_cap: false,
+                    })),
+                    ..RunFailure::unstartable("direnv", refusal)
+                },
+            );
+
+        let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
+
+        assert_eq!(
+            failure,
+            OpenFailure::NoEnvironment {
+                error: Some(refusal.to_string())
+            }
+        );
     }
 
     /// A project with no environment has nothing to be read, so its
@@ -906,7 +968,7 @@ mod tests {
 
         assert_eq!(
             tracker_env(&runner, &project, None, None).unwrap_err(),
-            OpenFailure::NoEnvironment
+            OpenFailure::NoEnvironment { error: None }
         );
     }
 
@@ -1220,7 +1282,7 @@ mod tests {
         let failure = tracker_env(&FakeRunner::default(), &project, None, None).unwrap_err();
 
         assert!(
-            matches!(failure, OpenFailure::NoEnvironment),
+            matches!(failure, OpenFailure::NoEnvironment { .. }),
             "got {failure:?}"
         );
         std::fs::remove_file(file).unwrap();
@@ -1543,7 +1605,7 @@ mod tests {
 
         let failure = read(&runner, &entered_with_direnv(), &cache).unwrap_err();
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
 
     /// An answer that is neither silence nor a change bdi can read is not

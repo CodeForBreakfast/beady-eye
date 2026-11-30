@@ -848,6 +848,7 @@ fn answered(
                 outstanding.came_back(),
                 &snapshot.projects,
                 &snapshot.speaks_until,
+                &snapshot.vouched_elsewhere,
                 &snapshot.failed_projects,
                 Utc::now(),
             );
@@ -973,6 +974,7 @@ pub(super) mod tests {
     use chrono::TimeDelta;
     use ratatui::crossterm::event::KeyCode;
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -2727,7 +2729,7 @@ pub(super) mod tests {
         let mut outstanding = gathering(A_LONG_WINDOW);
         outstanding.ask(arkham(), now);
         let mut sooner = Armed::polling("ferry".to_string(), Some(AN_INTERVAL));
-        sooner.came_back(&ferry(), now, None);
+        sooner.came_back(&ferry(), now, now, None);
 
         assert_eq!(
             sleeps_for(
@@ -3350,7 +3352,12 @@ pub(super) mod tests {
         let (ask, _asked) = mpsc::channel();
         let events = waiting(vec![Event::Key(key(KeyCode::Char('x')))]);
         let mut overdue = Armed::polling("arkham".to_string(), Some(AN_INTERVAL));
-        overdue.came_back(&arkham(), Utc::now() - TimeDelta::hours(1), None);
+        overdue.came_back(
+            &arkham(),
+            Utc::now() - TimeDelta::hours(1),
+            Utc::now() - TimeDelta::hours(1),
+            None,
+        );
 
         drive(
             &mut view,
@@ -3379,7 +3386,12 @@ pub(super) mod tests {
     /// go.
     fn lapsed_an_hour_ago() -> Armed {
         let mut lapsed = Armed::polling("arkham".to_string(), None).lapsing_after(AN_INTERVAL);
-        lapsed.came_back(&arkham(), Utc::now() - TimeDelta::hours(1), None);
+        lapsed.came_back(
+            &arkham(),
+            Utc::now() - TimeDelta::hours(1),
+            Utc::now() - TimeDelta::hours(1),
+            None,
+        );
         lapsed
     }
 
@@ -3409,6 +3421,62 @@ pub(super) mod tests {
             2,
             "the first frame, and one for the lapse the keystroke landed beside"
         );
+    }
+
+    /// Rows another process read, such as a watcher's last answer held after
+    /// it went, vouch for the project only from when that process read them.
+    #[test]
+    fn rows_another_process_read_an_hour_ago_have_lapsed() {
+        let an_hour_ago =
+            BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]);
+        let collected = Snapshot {
+            read_at: an_hour_ago.clone(),
+            vouched_elsewhere: an_hour_ago,
+            ..a_snapshot()
+        };
+
+        assert_eq!(
+            lapsed_once_collected(collected),
+            Some(vec!["arkham".to_string()])
+        );
+    }
+
+    /// A read of this run's own vouches for the project once it comes back,
+    /// however long ago it began.
+    #[test]
+    fn a_read_begun_an_hour_ago_vouches_once_it_is_back() {
+        let collected = Snapshot {
+            read_at: BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]),
+            ..a_snapshot()
+        };
+
+        assert_eq!(lapsed_once_collected(collected), Some(Vec::new()));
+    }
+
+    /// What the view was last told had lapsed, once `collected` comes back
+    /// for arkham, which does not poll and lapses a minute after a vouch.
+    fn lapsed_once_collected(collected: Snapshot) -> Option<Vec<String>> {
+        let mut view = Recorder::default();
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![
+            Event::Collected(Box::new(collected)),
+            Event::Key(key(KeyCode::Char('x'))),
+        ]);
+        let not_polling =
+            Armed::polling("arkham".to_string(), None).lapsing_after(Duration::from_secs(60));
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            started(),
+            a_run_reading(vec![not_polling]),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        view.lapsed.last().cloned()
     }
 
     /// The word is what keeps a quiet project from lapsing, and it asks for
@@ -3449,7 +3517,7 @@ pub(super) mod tests {
     fn the_loop_wakes_when_a_project_would_lapse() {
         let now = Utc::now();
         let mut lapsing = Armed::polling("arkham".to_string(), None).lapsing_after(AN_INTERVAL);
-        lapsing.came_back(&arkham(), now, None);
+        lapsing.came_back(&arkham(), now, now, None);
 
         assert_eq!(
             sleeps_for(

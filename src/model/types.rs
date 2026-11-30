@@ -422,15 +422,26 @@ pub mod testing {
         TrackerFailure::Unavailable {
             command: Some(A_COMMAND.to_string()),
             said: Some("Error: the ledger is sealed\n(asked with <redacted>)".to_string()),
+            unanswered: false,
         }
     }
 
-    /// A bd the operating system would not start, as a watcher out of file
-    /// descriptors meets it.
+    /// A tracker that did not answer, as bd says of a server too slow to
+    /// take the connection.
+    pub fn an_unanswered() -> TrackerFailure {
+        TrackerFailure::Unavailable {
+            command: Some(A_COMMAND.to_string()),
+            said: Some("Error: dial tcp 192.0.2.7:3306: i/o timeout".to_string()),
+            unanswered: true,
+        }
+    }
+
+    /// A bd the operating system would not start, as one without its
+    /// execute bit meets it.
     pub fn an_unstarted() -> TrackerFailure {
         TrackerFailure::InstalledUnstartable {
             command: Some(A_COMMAND.to_string()),
-            error: Some("Too many open files (os error 24)".to_string()),
+            error: Some("Permission denied (os error 13)".to_string()),
         }
     }
 

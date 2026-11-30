@@ -621,7 +621,9 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             read_at: BTreeMap::from([("summit-works".to_string(), read_at())]),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
         }
     }
@@ -1055,6 +1057,7 @@ mod tests {
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = flatten(snapshot(
@@ -1138,6 +1141,7 @@ render = "{}"
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = opened(&snapshot(
@@ -1169,6 +1173,7 @@ render = "{}"
             TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         );
         let forest = flatten(snapshot(
