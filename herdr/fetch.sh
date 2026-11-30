@@ -1,14 +1,21 @@
 #!/bin/sh
-# herdr's build step: download the released bdi for this machine into bin/,
-# checked against the sha256 published beside it. The release is the tag for
-# the manifest's version, so a checkout always fetches its own release.
+# herdr's build step: download the bdi release the manifest's [bdi] table pins
+# into bin/, and refuse it unless its sha256 is the one the table names for
+# this machine. The hash comes from the repo rather than the release, so a
+# binary replaced after its release no longer installs.
 #
 # herdr runs this from the plugin checkout without the runtime environment, so
 # the root is found from where the script lives.
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$root/herdr-plugin.toml" | head -n 1)"
+
+pinned() {
+  awk -F'"' -v key="$1" '
+    /^\[/ { bdi = ($0 == "[bdi]"); next }
+    bdi && $1 ~ ("^[[:space:]]*" key "[[:space:]]*=[[:space:]]*$") { print $2; exit }
+  ' "$root/herdr-plugin.toml"
+}
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) target=x86_64-unknown-linux-musl ;;
@@ -22,6 +29,13 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
+version="$(pinned version)"
+expected="$(pinned "$target")"
+if [ -z "$version" ] || [ -z "$expected" ]; then
+  echo "beady-eye: herdr-plugin.toml pins no bdi release for $target." >&2
+  exit 1
+fi
+
 asset="bdi-$target"
 base="https://github.com/CodeForBreakfast/beady-eye/releases/download/v$version"
 
@@ -34,16 +48,14 @@ fetch() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$1" -o "$2"; 
 
 echo "beady-eye: fetching $asset from v$version"
 fetch "$base/$asset" "$tmp/bdi"
-fetch "$base/$asset.sha256" "$tmp/bdi.sha256"
 
-expected="$(awk '{ print $1 }' "$tmp/bdi.sha256")"
 if command -v sha256sum >/dev/null 2>&1; then
   actual="$(sha256sum "$tmp/bdi" | awk '{ print $1 }')"
 else
   actual="$(shasum -a 256 "$tmp/bdi" | awk '{ print $1 }')"
 fi
 if [ "$expected" != "$actual" ]; then
-  echo "beady-eye: $asset does not match its published sha256." >&2
+  echo "beady-eye: $asset from v$version is not the binary herdr-plugin.toml pins." >&2
   echo "Expected $expected, got $actual." >&2
   exit 1
 fi
