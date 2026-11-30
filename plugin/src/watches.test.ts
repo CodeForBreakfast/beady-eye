@@ -66,6 +66,7 @@ const freshness = (project: string) => ({
   tracker: 'ok',
   events: 'off',
   protocol: 1,
+  unwatch: true,
   reach: { path: `/home/mira/${project}`, environment_command: [] },
 })
 
@@ -253,11 +254,15 @@ test('watch refuses a bead the watcher refuses for another reason, and says why'
   const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
   const { connection } = await watcher.next()
   connection.write(
-    said({ line: 'refused', asked: 'watch summit-works smt-4kd3p.20', reason: 'malformed' }),
+    said({
+      line: 'refused',
+      asked: `watch summit-works smt-4kd3p.20 ${session}`,
+      reason: 'over-capacity',
+    }),
   )
 
   expect(await answer).toEqual({
-    text: `The watcher refused to watch ${watched}: malformed.`,
+    text: `The watcher refused to watch ${watched}: over-capacity.`,
     refused: true,
   })
   expect(kept(place)).toEqual([])
@@ -274,7 +279,7 @@ test('watch refuses a project the watcher does not read', async () => {
   connection.write(
     said({
       line: 'refused',
-      asked: 'watch dunmore smt-4kd3p.20',
+      asked: `watch dunmore smt-4kd3p.20 ${session}`,
       reason: 'unknown-project',
     }),
   )
@@ -531,7 +536,26 @@ test('a watch unwatched before the watcher answers says so', async () => {
   expect(kept(place)).toEqual([])
 })
 
-test("unwatch closes the bead's connection and forgets it", async () => {
+test('a session watching many beads holds one connection to the watcher', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServer(place)
+  const ids = ['smt-4kd3p.20', 'smt-4kd3p.21', 'smt-4kd3p.22', 'smt-4kd3p.23']
+
+  for (const id of ids) {
+    const answer = use('watch', { id, project: 'summit-works' })
+    const { connection } = await watcher.next()
+    const bead = beadLine('summit-works')
+    connection.write(said({ ...bead, row: { ...bead.row, id } }, freshness('summit-works')))
+    expect((await answer).refused).toBe(false)
+  }
+  await watcher.nextEveryProject()
+
+  expect(kept(place)).toHaveLength(ids.length)
+  expect(watcher.connections()).toBe(1)
+})
+
+test('unwatch takes the watch back from the watcher and forgets it', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
   const use = await aServer(place)
@@ -539,13 +563,12 @@ test("unwatch closes the bead's connection and forgets it", async () => {
   const { connection } = await watcher.next()
   connection.write(said(beadLine('summit-works'), freshness('summit-works')))
   await answer
-  const closed = new Promise((resolve) => connection.on('close', resolve))
 
   expect(await use('unwatch', { id: 'smt-4kd3p.20' })).toEqual({
     text: `Stopped watching ${watched}.`,
     refused: false,
   })
-  await closed
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
   expect(kept(place)).toEqual([])
   expect((await use('watching')).text).toBe('This session watches no beads.')
 })
@@ -1173,7 +1196,7 @@ test('a bead first heard of after it was watched is kept as what the session was
 
 const refusedUnknownProject = {
   line: 'refused',
-  asked: 'watch summit-works smt-4kd3p.20',
+  asked: `watch summit-works smt-4kd3p.20 ${session}`,
   reason: 'unknown-project',
 }
 
@@ -1201,10 +1224,10 @@ test('a watcher refusing a watch it had accepted wakes the session, once, saying
 test('a watcher refusing a watch it had accepted for another reason says that reason', async () => {
   const { use, connection } = await aWatchedBead()
 
-  connection.write(said({ ...refusedUnknownProject, reason: 'malformed' }))
+  connection.write(said({ ...refusedUnknownProject, reason: 'over-capacity' }))
 
   expect(await use.nextMessage()).toEqual(
-    refusalNews(`The watcher refused to watch ${watched}: malformed.`),
+    refusalNews(`The watcher refused to watch ${watched}: over-capacity.`),
   )
 })
 
@@ -1261,7 +1284,6 @@ test('a watch the session file cannot keep is refused, and not watched', async (
 
   const answer = use('watch', { id: 'smt-4kd3p.20', project: 'harbour' })
   const { connection } = await watcher.next()
-  const closed = new Promise((resolve) => connection.on('close', resolve))
   connection.write(said(beadLine('harbour'), freshness('harbour')))
 
   const { text, refused } = await answer
@@ -1269,7 +1291,7 @@ test('a watch the session file cannot keep is refused, and not watched', async (
   expect(text).toStartWith(
     'smt-4kd3p.20 in harbour is not watched, because the watch could not be kept: ',
   )
-  await closed
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch harbour smt-4kd3p.20\n')
   expect((await use('watching')).text).toBe(`The watcher is answering.\n- ${watched}: ${asWatched}`)
   expect(kept(place)).toEqual([{ project: 'summit-works', id: 'smt-4kd3p.20' }])
 })
@@ -1532,9 +1554,8 @@ test('a watcher down for a minute wakes the session once, naming the beads it ca
   const down = await use.nextMessage()
   await Bun.sleep(Duration.toMillis(timing.quietFor) * 2)
   const back = await aWatcherAt(place.at as string)
-  for (const line of [theBead(), inHarbour]) {
-    ;(await back.next()).connection.write(said(line, freshness(line.project)))
-  }
+  const { connection } = await back.next()
+  for (const line of [theBead(), inHarbour]) connection.write(said(line, freshness(line.project)))
 
   expect(down).toEqual(watcherDown)
   expect((await use.nextMessage()).meta).toEqual({ watcher: 'answering' })
@@ -1547,13 +1568,8 @@ test('a watcher back after an outage that refuses a watch tells the session so b
   await use.nextMessage()
 
   const back = await aWatcherAt(place.at as string)
-  for (const { connection, asked } of [await back.next(), await back.next()]) {
-    connection.write(
-      asked.includes('harbour')
-        ? said(inHarbour, freshness('harbour'))
-        : said(refusedUnknownProject),
-    )
-  }
+  const { connection } = await back.next()
+  connection.write(said(inHarbour, freshness('harbour'), refusedUnknownProject))
 
   expect((await use.nextMessage()).meta).toEqual({
     project: 'summit-works',
@@ -1570,14 +1586,10 @@ test('a watcher back after an outage wakes the session once, with what changed m
   await use.nextMessage()
 
   const back = await aWatcherAt(place.at as string)
-  const connections = [await back.next(), await back.next()]
-  for (const { connection, asked } of connections) {
-    const line = asked.includes('harbour') ? inHarbour : startedLine
-    connection.write(said(line, freshness(line.project)))
-  }
+  const { connection } = await back.next()
+  for (const line of [inHarbour, startedLine]) connection.write(said(line, freshness(line.project)))
   const answering = await use.nextMessage()
-  const summitWorks = connections.find(({ asked }) => asked.includes('summit-works'))
-  summitWorks?.connection.write(said(theBead(), freshness('summit-works')))
+  connection.write(said(theBead(), freshness('summit-works')))
 
   expect(answering).toEqual({
     content: [
@@ -1820,15 +1832,13 @@ test('a bead back before the others is told of as it stands once they are all ba
   await use.nextMessage()
 
   const back = await aWatcherAt(place.at as string)
-  const connections = [await back.next(), await back.next()]
-  const summitWorks = connections.find(({ asked }) => asked.includes('summit-works'))
-  const harbour = connections.find(({ asked }) => asked.includes('harbour'))
-  summitWorks?.connection.write(said(startedLine, freshness('summit-works')))
-  summitWorks?.connection.write(said(theBead(), freshness('summit-works')))
+  const { connection } = await back.next()
+  connection.write(said(startedLine, freshness('summit-works')))
+  connection.write(said(theBead(), freshness('summit-works')))
   await Bun.sleep(50)
-  harbour?.connection.write(said(inHarbour, freshness('harbour')))
+  connection.write(said(inHarbour, freshness('harbour')))
   const answering = await use.nextMessage()
-  summitWorks?.connection.write(said(startedLine, freshness('summit-works')))
+  connection.write(said(startedLine, freshness('summit-works')))
 
   expect(answering.content).toBe(
     [
@@ -1864,16 +1874,14 @@ test('a bead back early that goes down again is waited for too', async () => {
   await use.nextMessage()
 
   const back = await aWatcherAt(place.at as string)
-  const connections = [await back.next(), await back.next()]
-  const summitWorks = connections.find(({ asked }) => asked.includes('summit-works'))
-  const harbour = connections.find(({ asked }) => asked.includes('harbour'))
-  summitWorks?.connection.write(said(theBead(), freshness('summit-works')))
+  const first = await back.next()
+  first.connection.write(said(theBead(), freshness('summit-works')))
   await Bun.sleep(50)
-  summitWorks?.connection.end()
-  const summitWorksAgain = await back.next()
-  harbour?.connection.write(said(inHarbour, freshness('harbour')))
+  first.connection.end()
+  const { connection } = await back.next()
+  connection.write(said(inHarbour, freshness('harbour')))
   await Bun.sleep(50)
-  summitWorksAgain.connection.write(said(startedLine, freshness('summit-works')))
+  connection.write(said(startedLine, freshness('summit-works')))
 
   expect((await use.nextMessage()).content).toBe(
     [
@@ -2031,9 +2039,6 @@ const until = async (check: () => unknown) => {
   throw new Error('it never came to hold')
 }
 
-const closes = (connection: Connection['connection']) =>
-  new Promise((resolve) => connection.once('close', resolve))
-
 /** A session whose server has learned its id, and the connection on which
  * the watcher tells it of every project. */
 const aSessionFollowingWork = async (place: Place = aPlace()) => {
@@ -2058,9 +2063,8 @@ test('a bead naming the session is watched without the session asking, until the
   )
   await until(() => keptFile(place)[0]?.held === true)
 
-  const closed = closes(connection)
   everyProject.write(said(aRow('smt-4kd3p.20', letGo), freshness('summit-works')))
-  await closed
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
   await until(() => kept(place).length === 0)
   expect(await use('watching')).toEqual({ text: 'This session watches no beads.', refused: false })
 })
@@ -2145,37 +2149,28 @@ test("a session holding a step its pull request's gate waits on hears the review
 test('a bead the session holds that closes is told of, then let go', async () => {
   const { watcher, use, everyProject } = await aSessionFollowingWork()
   everyProject.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
-  const { connection } = await watcher.next()
-  connection.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
+  ;(await watcher.next()).connection.write(said(freshness('summit-works')))
   await until(async () => (await use('watching')).text?.includes('in_progress'))
 
   const closedRow = aRow('smt-4kd3p.20', { ...holding, status: 'closed' })
   everyProject.write(said(closedRow, freshness('summit-works')))
-  await Bun.sleep(50)
-  expect((await use('watching')).text).toContain(watched)
-  const hungUp = closes(connection)
-  connection.write(said(closedRow, freshness('summit-works')))
 
   expect((await use.nextMessage()).content).toContain('Its status went from in_progress to closed.')
-  await hungUp
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
 })
 
 test('a bead the session lets go of is told of its change of status, then let go', async () => {
   const { watcher, use, everyProject } = await aSessionFollowingWork()
   everyProject.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
-  const { connection } = await watcher.next()
-  connection.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
+  ;(await watcher.next()).connection.write(said(freshness('summit-works')))
   await until(async () => (await use('watching')).text?.includes('in_progress'))
 
   const reopened = aRow('smt-4kd3p.20', { ...letGo, status: 'open' })
+  const unwatched = watcher.nextUnwatch()
   everyProject.write(said(reopened, freshness('summit-works')))
-  await Bun.sleep(50)
-  expect((await use('watching')).text).toContain(watched)
-  const hungUp = closes(connection)
-  connection.write(said(reopened, freshness('summit-works')))
 
   expect((await use.nextMessage()).content).toContain('Its status went from in_progress to open.')
-  await hungUp
+  expect((await unwatched).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
 })
 
 test('a bead the session asked to watch stays watched once it lets the bead go', async () => {
@@ -2202,9 +2197,8 @@ test('unwatching a bead the session holds leaves it watched while the session ho
     text: `${watched} stays watched while it is part of the work this session holds.`,
     refused: false,
   })
-  const hungUp = closes(connection)
   everyProject.write(said(aRow('smt-4kd3p.20', letGo), freshness('summit-works')))
-  await hungUp
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
 })
 
 test('a server started again lets go of a bead the session held and has since let go', async () => {
@@ -2222,29 +2216,25 @@ test('a server started again lets go of a bead the session held and has since le
   const restored = await before.watcher.next()
   const everyProject = await before.watcher.nextEveryProject()
   restored.connection.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
-  const hungUp = closes(restored.connection)
   everyProject.connection.write(said(aRow('smt-4kd3p.20', letGo), freshness('summit-works')))
 
-  await hungUp
+  expect((await before.watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
   await until(() => kept(place).length === 0)
 })
 
-test('a bead the session held that closed while the watch on every project was away is let go once it is back', async () => {
+test('a bead the session held that closed while the watcher was away is let go once it is back', async () => {
   const { watcher, use, everyProject } = await aSessionFollowingWork()
   everyProject.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
-  const { connection } = await watcher.next()
-  connection.write(said(aRow('smt-4kd3p.20', holding), freshness('summit-works')))
+  ;(await watcher.next()).connection.write(said(freshness('summit-works')))
   await until(async () => (await use('watching')).text?.includes('in_progress'))
 
   everyProject.destroy()
+  const { connection } = await watcher.next()
   const closedRow = aRow('smt-4kd3p.20', { ...holding, status: 'closed' })
   connection.write(said(closedRow, freshness('summit-works')))
-  expect((await use.nextMessage()).content).toContain('Its status went from in_progress to closed.')
-  const hungUp = closes(connection)
-  const back = await watcher.nextEveryProject()
-  back.connection.write(said(freshness('summit-works')))
 
-  await hungUp
+  expect((await use.nextMessage()).content).toContain('Its status went from in_progress to closed.')
+  expect((await watcher.nextUnwatch()).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
 })
 
 test('a session resumed into an id that asked to watch a bead it holds keeps watching once it lets the bead go', async () => {
