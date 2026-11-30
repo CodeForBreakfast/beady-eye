@@ -306,6 +306,10 @@ pub enum Notice {
     /// reports, while the watcher reads the rest. A view under a config other
     /// than the watcher's is the usual cause.
     UnansweredByTheWatcher(Vec<String>),
+    /// A watcher this run read through has gone, and none has answered
+    /// since. Each project draws what the watcher last said of it, aged as
+    /// the watcher dated it, until the run reads it itself.
+    WatcherDown,
     /// The inbound channel has stopped taking connections, for the reason
     /// given, so a change something reports does not reach this run. It
     /// comes off when the channel takes a connection again, because the
@@ -535,9 +539,9 @@ mod tests {
     /// Every way a tracker can refuse to be read. See [`every_failure_kind`].
     pub(super) fn every_tracker_failure() -> impl Iterator<Item = TrackerFailure> {
         std::iter::successors(
-            Some(TrackerFailure::NoEnvironment),
+            Some(TrackerFailure::NoEnvironment { error: None }),
             |failure| match failure {
-                TrackerFailure::NoEnvironment => Some(TrackerFailure::NoCredential),
+                TrackerFailure::NoEnvironment { .. } => Some(TrackerFailure::NoCredential),
                 TrackerFailure::NoCredential => Some(TrackerFailure::Auth { command: None }),
                 TrackerFailure::Auth { .. } => Some(TrackerFailure::Unavailable {
                     command: None,
@@ -584,7 +588,8 @@ mod tests {
             Notice::ProjectNamedWithoutGit => {
                 Some(Notice::UnansweredByTheWatcher(vec!["dunwich".to_string()]))
             }
-            Notice::UnansweredByTheWatcher(_) => Some(Notice::ReportsNotTaken(
+            Notice::UnansweredByTheWatcher(_) => Some(Notice::WatcherDown),
+            Notice::WatcherDown => Some(Notice::ReportsNotTaken(
                 "Too many open files (os error 24)".to_string(),
             )),
             Notice::ReportsNotTaken(_) => None,

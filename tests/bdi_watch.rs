@@ -47,6 +47,11 @@ const GIVING_UP: Duration = Duration::from_secs(10);
 /// producer asked for.
 const NOT_POLLED: &str = "poll = false\n";
 
+/// A deadline on each `bd` call short enough that a tracker which never
+/// answers is told well inside a test's wait, and long enough that one which
+/// answers at once is never cut off.
+const A_SHORT_DEADLINE: &str = "[bd]\ndeadline_seconds = 3\n";
+
 fn watching_at(home: &Path) -> PathBuf {
     home.join("watcher.sock")
 }
@@ -556,7 +561,10 @@ fn a_tracker_failing_for_a_reason_bdi_cannot_place_says_what_bd_said_and_never_t
 /// handed reaches neither.
 #[test]
 fn a_tracker_bd_could_not_reach_says_the_command_bd_failed_on_and_what_bd_said() {
-    let home = a_home_naming_one_project_settled("watch-placed", NOT_POLLED);
+    let home = a_home_naming_one_project_settled(
+        "watch-placed",
+        &format!("{NOT_POLLED}{A_SHORT_DEADLINE}"),
+    );
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     tracker.refuses_with(
@@ -1208,11 +1216,47 @@ fn a_one_shot_beside_a_watcher_reads_no_tracker_and_says_what_its_own_read_says(
     }
 }
 
+/// How long a run waits on a watcher to answer, which is as long as a view
+/// holds what a watcher that has gone last said.
+const A_WATCHERS_MINUTE: Duration = Duration::from_secs(60);
+
+/// A view or a web under a refresh interval of a second, which is what the
+/// end of its hold is staggered over.
+const REFRESHED_EVERY_SECOND: &str = "\n[tui]\nrefresh_seconds = 1\n";
+
+/// The word the foot's notice for a watcher that has gone says in its full
+/// form and its brief one alike, and the fixture's tree never does.
+const WATCHER_DOWN: &[u8] = b"watcher";
+
+/// A watcher configured in `home`, under a refresh interval of a second.
+fn a_home_with_a_watcher_refreshed_every_second(named: &str) -> (PathBuf, ShimmedTracker) {
+    let (home, tracker) = a_home_with_a_watcher_configured(named);
+    let config = home.join(".config/beady-eye/config.toml");
+    let mut text = std::fs::read_to_string(&config).expect("the config was just written");
+    text.push_str(REFRESHED_EVERY_SECOND);
+    std::fs::write(&config, text).expect("the config is ours to write");
+    (home, tracker)
+}
+
+/// Wait for `tracker` to be read in full once more than `read_before`, and
+/// say how long after `went` that was. The wait outlasts the hold and the
+/// whole of its stagger.
+fn read_again_after(tracker: &ShimmedTracker, read_before: usize, went: Instant) -> Duration {
+    let giving_up = went + A_WATCHERS_MINUTE + GIVING_UP;
+    while reads_in_full(tracker) <= read_before {
+        assert!(Instant::now() < giving_up, "the run never read for itself");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    went.elapsed()
+}
+
 /// A view beside a watcher draws what the watcher holds and asks bd
-/// nothing, and reads the tracker itself as soon as the watcher goes.
+/// nothing. Once the watcher goes, the view says so and goes on asking bd
+/// nothing until the watcher has been gone a minute. Then it reads the
+/// tracker itself.
 #[test]
-fn a_view_beside_a_watcher_reads_no_tracker_until_the_watcher_goes() {
-    let (home, tracker) = a_home_with_a_watcher_configured("watched-view");
+fn a_view_beside_a_watcher_reads_no_tracker_until_the_watcher_has_been_gone_a_minute() {
+    let (home, tracker) = a_home_with_a_watcher_refreshed_every_second("watched-view");
     let watcher = watching_in(&home, &tracker);
     let asked_before = tracker.calls();
 
@@ -1222,13 +1266,108 @@ fn a_view_beside_a_watcher_reads_no_tracker_until_the_watcher_goes() {
     bdi.read_until(b"dun-0tp", THE_SCREEN_GIVING_UP);
     bdi.settle(Duration::from_millis(300), THE_SCREEN_GIVING_UP);
     let asked_while_watching = tracker.calls();
+    let read_by_the_watcher = reads_in_full(&tracker);
+    let went = Instant::now();
     stopped(watcher);
+    bdi.read_until(WATCHER_DOWN, THE_SCREEN_GIVING_UP);
+    let asked_once_it_went = tracker.calls();
+
+    let read_after = read_again_after(&tracker, read_by_the_watcher, went);
 
     assert_eq!(
         asked_while_watching, asked_before,
         "the view asked bd nothing"
     );
-    until(|| reads_in_full(&tracker) > 1, "the view's own read");
+    assert_eq!(
+        asked_once_it_went, asked_before,
+        "the view asked bd nothing once the watcher went"
+    );
+    assert!(
+        read_after >= A_WATCHERS_MINUTE,
+        "the view read for itself {read_after:?} after the watcher went"
+    );
+}
+
+/// A running `bdi web` that is killed and reaped when the test ends.
+struct Web(Child);
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `bdi web` beside a watcher in `home`, and the address it answers on.
+fn a_web_beside(home: &Path, tracker: &ShimmedTracker) -> (Web, String) {
+    let spawned_by = std::process::id();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bdi"));
+    command
+        .args(["web", "--listen", "127.0.0.1:0"])
+        .current_dir(home)
+        .env("HOME", home)
+        .env_remove("BEADS_DIR")
+        .env_remove("BEADS_DOLT_PASSWORD")
+        .env_remove("BDI_PROJECT")
+        .env("XDG_RUNTIME_DIR", home)
+        .envs(tracker.environment())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    unsafe { command.pre_exec(move || die_with(spawned_by)) };
+    let mut web = command.spawn().expect("bdi web starts");
+    let mut said = String::new();
+    BufReader::new(web.stdout.take().expect("its stdout"))
+        .read_line(&mut said)
+        .expect("bdi web says where it answers");
+    let address = said
+        .trim_end()
+        .rsplit_once("http://")
+        .map(|(_, address)| address.to_string())
+        .unwrap_or_else(|| panic!("bdi web said where it answers: {said:?}"));
+    (Web(web), address)
+}
+
+/// The page `bdi web` at `address` answers `/` with.
+fn the_page_at(address: &str) -> String {
+    let mut stream = TcpStream::connect(address).expect("bdi web takes the connection");
+    stream
+        .set_read_timeout(Some(GIVING_UP))
+        .expect("a read timeout");
+    write!(stream, "GET / HTTP/1.1\r\nHost: {address}\r\n\r\n").expect("the request is sent");
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut answer).expect("bdi web answers and closes");
+    answer
+}
+
+/// `bdi web` holds what a watcher that has gone last said as a view does,
+/// and says so on its page.
+#[test]
+fn a_web_beside_a_watcher_reads_no_tracker_until_the_watcher_has_been_gone_a_minute() {
+    let (home, tracker) = a_home_with_a_watcher_refreshed_every_second("watched-web");
+    let watcher = watching_in(&home, &tracker);
+    let asked_before = tracker.calls();
+    let read_by_the_watcher = reads_in_full(&tracker);
+
+    let (_web, address) = a_web_beside(&home, &tracker);
+    until(|| the_page_at(&address).contains("dun-0tp"), "the page");
+    let went = Instant::now();
+    stopped(watcher);
+    until(
+        || the_page_at(&address).contains("the watcher is down"),
+        "the page saying the watcher is down",
+    );
+    let asked_once_it_went = tracker.calls();
+
+    let read_after = read_again_after(&tracker, read_by_the_watcher, went);
+
+    assert_eq!(
+        asked_once_it_went, asked_before,
+        "the web asked bd nothing while the watcher answered, nor once it went"
+    );
+    assert!(
+        read_after >= A_WATCHERS_MINUTE,
+        "the web read for itself {read_after:?} after the watcher went"
+    );
 }
 
 /// The word the foot's notice for a project the watcher does not answer for

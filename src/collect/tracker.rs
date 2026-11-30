@@ -112,7 +112,10 @@ pub enum OpenFailure {
     /// `--readonly` stops neither. From 1.3.0 `--readonly` stops both.
     /// `docs/design.md`'s *Reading a tracker is not leaving it alone* has the
     /// measurement and the decision this rests on.
-    NoEnvironment,
+    ///
+    /// `error` is the error the operating system refused to start the
+    /// environment command with, where it refused.
+    NoEnvironment { error: Option<String> },
     /// The project's own `credential_command` would not run, so nothing was
     /// opened and no bd ran for it either.
     ///
@@ -159,6 +162,12 @@ pub trait Trackers: Sync {
     fn watches(&self, _project: &str) -> Option<Watches> {
         None
     }
+
+    /// Whether a watcher this run read through has gone, with none
+    /// answering since, so what it last said is drawn as it stood.
+    fn the_watcher_is_down(&self) -> bool {
+        false
+    }
 }
 
 /// Who watches one project's beads, as a running watcher says.
@@ -183,6 +192,10 @@ impl<T: Trackers + ?Sized> Trackers for &T {
 
     fn watches(&self, project: &str) -> Option<Watches> {
         (**self).watches(project)
+    }
+
+    fn the_watcher_is_down(&self) -> bool {
+        (**self).the_watcher_is_down()
     }
 }
 
@@ -543,8 +556,10 @@ pub mod testing {
         /// `project` asked to be read in a captured environment and `bdi`
         /// could not produce one, so nothing was opened and no bd ran for it.
         pub fn without_the_environment_it_asked_for(mut self, project: &str) -> Self {
-            self.unopenable
-                .insert(project.to_string(), OpenFailure::NoEnvironment);
+            self.unopenable.insert(
+                project.to_string(),
+                OpenFailure::NoEnvironment { error: None },
+            );
             self
         }
 

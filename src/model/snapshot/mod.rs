@@ -182,7 +182,14 @@ pub enum TrackerFailure {
     /// `PATH` is not the bd the project asked to be read with, and opening a
     /// tracker with the wrong one migrates its schema wherever that bd is older
     /// than 1.3.0.
-    NoEnvironment,
+    ///
+    /// It carries the `error` the operating system refused to start the
+    /// environment command with, where it refused, and nothing the command
+    /// wrote.
+    NoEnvironment {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The project's own `credential_command` would not run, so the tracker
     /// was never opened.
     ///
@@ -239,8 +246,8 @@ pub enum TrackerFailure {
         error: Option<String>,
     },
     /// bd is there and never ran: no execute bit, a dangling symlink, a
-    /// project directory that is not there to run it in, or a `bdi` out of
-    /// file descriptors. It carries what `Unstartable` does.
+    /// project directory that is not there to run it in. It carries what
+    /// `Unstartable` does.
     InstalledUnstartable {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
@@ -272,7 +279,8 @@ impl TrackerFailure {
     fn as_failed(&self) -> Self {
         let mut failed = self.clone();
         match &mut failed {
-            Self::NoEnvironment | Self::NoCredential | Self::Parse(_) => {}
+            Self::NoCredential | Self::Parse(_) => {}
+            Self::NoEnvironment { error } => *error = None,
             Self::Auth { command }
             | Self::NotInstalled { command }
             | Self::UnknownFlag { command } => *command = None,
@@ -586,6 +594,7 @@ pub struct Collected {
     pub trees: Vec<Tree>,
     pub failed_projects: Vec<FailedProject>,
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
     /// The projects read only for what the trees reach in them. None roots a
     /// tree, so a pane in one that no drawn bead holds is on work nothing
@@ -679,6 +688,11 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// Whether a watcher this run read through has gone, with none answering
+    /// since, so that each project it answered for is drawn as it last said
+    /// until the run reads it itself. False where a watcher is answering and
+    /// where none was ever found.
+    pub watcher_down: bool,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -701,6 +715,11 @@ pub struct Snapshot {
     /// nothing else, so `generated_at` answers this for a consumer.
     #[serde(skip)]
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    /// When another process last vouched for each project this run
+    /// answered from what that process read, rather than reading it itself.
+    /// Not part of the JSON contract, as `read_at` is not.
+    #[serde(skip)]
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     /// When each project's standing read stops speaking for its tracker with
     /// nothing written — the soonest `defer_until` it held back — for the
     /// projects whose read holds one back.
@@ -776,9 +795,11 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             read_at: BTreeMap::new(),
+            vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
             projects,
             views: Vec::new(),
