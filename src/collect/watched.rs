@@ -452,8 +452,8 @@ struct Watcher {
     /// The projects whose hold is up, which this run reads for itself until
     /// a watcher answers for them again.
     given_up: BTreeSet<String>,
-    /// The projects a wait as long as the patience ran out on, which no
-    /// wait is spent on again until a watcher answers for them.
+    /// The projects a wait ran out on, which no wait is spent on again
+    /// until a watcher answers for them.
     slow_to_answer: BTreeSet<String>,
     /// The hold the watcher's going began, which nothing times yet.
     untimed: Option<u64>,
@@ -556,8 +556,8 @@ impl Shared {
 
     /// As [`Self::answer_for`], waiting no longer than `waiting_at_most`
     /// where that is less than the watcher's patience. A wait that ends
-    /// before the patience runs out leaves the watcher connected. One that
-    /// lasts the patience hangs up, and no wait is spent on the project
+    /// before the patience runs out leaves the watcher connected, and one
+    /// that lasts it hangs up. Either way, no wait is spent on the project
     /// again until a watcher answers for it.
     fn answer_within(&self, project: &str, waiting_at_most: Duration) -> Option<Arc<Told>> {
         let mut said = self.said();
@@ -580,10 +580,10 @@ impl Shared {
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
+                said.slow_to_answer.insert(project.to_string());
                 // A wait shorter than the patience does not say the watcher
                 // is wedged.
                 if wedged {
-                    said.slow_to_answer.insert(project.to_string());
                     said.hang_up();
                 }
                 return None;
@@ -2432,6 +2432,26 @@ path = "/srv/work/dunwich"
 
         let waited = asked.elapsed();
         assert!(waited < SHORT_PATIENCE / 2, "waited {waited:?}");
+        shared.stop();
+    }
+
+    #[test]
+    fn a_project_a_wait_shorter_than_the_patience_ran_out_on_is_not_waited_on_again() {
+        let (at, connections) =
+            a_watcher_answering_after_the_first("watched-slow-short", |_, _| {});
+        let shared = staying_at(&at);
+        assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE / 2)
+            .is_none());
+
+        let asked = Instant::now();
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE / 2)
+            .is_none());
+
+        let waited = asked.elapsed();
+        assert!(waited < SHORT_PATIENCE / 4, "waited {waited:?}");
         shared.stop();
     }
 
