@@ -111,7 +111,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.47.0";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.48.0";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -461,11 +461,6 @@ to a plugin release, and install the plugin from it:
 $ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.4.4
 $ claude plugin install beady-eye@beady-eye
 ```
-
-Where npm's `min-release-age` is set, npm refuses to start the plugin's server
-until each release has aged past it. The plugin's `NPM_MIN_RELEASE_AGE` setting
-replaces that age for the plugin's server alone, and `0` starts a new release at
-once.
 
 Claude Code delivers a plugin's messages only to a session started with its
 channel allowed. A session started any other way still has the tools, and is

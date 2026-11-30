@@ -479,6 +479,23 @@ impl Shown {
         true
     }
 
+    /// Take what the inbound channel says of the connections it takes, which
+    /// is why it stopped or nothing where it takes them again, reporting
+    /// whether the screen is any different for it.
+    fn taking(&mut self, stopped: Option<String>) -> bool {
+        let standing = self.standing.len();
+        self.standing
+            .retain(|notice| !matches!(notice, Notice::ReportsNotTaken(_)));
+        let taken_off = self.standing.len() != standing;
+        match stopped {
+            Some(why) => {
+                self.standing.push(Notice::ReportsNotTaken(why));
+                true
+            }
+            None => taken_off,
+        }
+    }
+
     /// Draw to what the config the reader has just written settles, reporting
     /// whether the screen is any different for it.
     ///
@@ -1376,6 +1393,10 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.reloaded(reloaded, now)
     }
 
+    fn taking(&mut self, stopped: Option<String>) -> bool {
+        self.shown.taking(stopped)
+    }
+
     fn rereads_in(&self, now: DateTime<Utc>) -> Option<Duration> {
         self.shown.rereads_in(now)
     }
@@ -1953,7 +1974,9 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             read_at: BTreeMap::new(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             collected: trees,
             out_of_focus: BTreeSet::new(),
@@ -2288,6 +2311,7 @@ mod tests {
                 program: "a provider".to_string(),
                 detail: "the test said so".to_string(),
                 unreadable: None,
+                ran: None,
             }),
         }
     }
@@ -4015,6 +4039,17 @@ mod tests {
             shown.reloaded(Reloaded::Unchanged, an_instant()),
             "the foot has changed"
         );
+        assert_eq!(shown.standing, []);
+    }
+
+    #[test]
+    fn a_channel_that_stops_taking_reports_says_so_until_it_takes_one_again() {
+        let mut shown = shown(a_staffed_grove(6));
+        let why = "Too many open files (os error 24)".to_string();
+
+        assert!(shown.taking(Some(why.clone())), "the foot has changed");
+        assert_eq!(shown.standing, [Notice::ReportsNotTaken(why)]);
+        assert!(shown.taking(None), "the foot has changed again");
         assert_eq!(shown.standing, []);
     }
 

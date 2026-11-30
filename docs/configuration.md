@@ -6,11 +6,12 @@ A file that does not parse leaves the previous config in force and says so at
 the foot until it is fixed. `bdi web` re-reads it the same way. It has no foot,
 so it says so on stderr instead.
 
-Two things in the file wait for a restart, in the view and in `bdi web`
-alike. Each is a connection the run makes when it starts. The run goes on
+Three things in the file wait for a restart, in the view and in `bdi web`
+alike. Two are connections the run makes when it starts. The run goes on
 listening on the `[changes] socket` it opened and reading through the
 `[watcher] socket` it found. A project added while it runs is still asked of
 that watcher, and read directly only where the watcher does not answer for it.
+The third is `[bd] deadline_seconds`, which the run keeps from its start.
 
 The view also keeps the agent providers it started with, so adding or
 removing an `[hc]` table takes effect at the next start.
@@ -95,6 +96,9 @@ actor = "carter"
 
 [anomalies]
 stale_claim_days = 30
+
+[bd]
+deadline_seconds = 60
 
 [tui]
 refresh_seconds = 30
@@ -211,8 +215,9 @@ nothing has vouched for it for `covered_for_seconds`.
 [`bdi gates`](#settling-pull-request-gates) takes `poll` the same way: a
 project that polls has its tracker read on every look. A `poll = false`
 tracker is read once when `bdi gates` starts, and after that only when a
-producer reports it changed. So where no producer reports it, `bdi gates`
-never sees a gate written there after it started.
+producer or [the watcher](#running-the-watcher) reports it changed. So where
+nothing reports it, `bdi gates` never sees a gate written there after it
+started.
 
 **`events_journal = true`** says that every writer to this project's tracker
 keeps bd's events journal. [The watcher](#running-the-watcher) then reads
@@ -225,10 +230,12 @@ nothing reports. bdi's own writes, through `bdi bd` and `bdi gates`, keep the
 journal wherever the key is set. Without the key the watcher sends no records,
 and tells each consumer `"events": "off"`.
 
-The watcher reads the whole journal once when it starts, to find where it
-ends, and sends none of it. Where bd has pruned the journal past a record the
-watcher had not yet read, the watcher tells each consumer once that the
-journal is unreadable, and then sends the records bd kept.
+When it starts, the watcher asks bd where the journal ends and sends nothing
+from before then. On a tracker in bd's embedded Dolt, which answers no
+`bd sql`, it reads the whole journal once to find that out. Where bd has
+pruned the journal past a record the watcher had not yet read, the watcher
+tells each consumer once that the journal is unreadable, and then sends the
+records bd kept.
 
 `bdi web` and the view do not use it. The journal gives the watcher the
 records it sends to consumers watching a bead, and a page or the view draws
@@ -959,6 +966,36 @@ environment gives it.
 `stale_claim_days` is how long a claim may go untouched before `bdi` flags it.
 The default is `bd stale`'s own window.
 
+Each `[[anomalies.unwatched]]` selects beads that some agent should be watching,
+and `bdi` flags one that is not closed and that no agent watches. It takes the
+`projects`, `when` and `unless` a view's `[[views.select]]` takes, and a bead
+any one entry selects is flagged. None is configured by default. The rule needs
+the watcher, because only the watcher knows who watches a bead.
+
+```toml
+# Every bead labelled human, and every gate labelled human-move.
+[[anomalies.unwatched]]
+when = { labels = "human" }
+
+[[anomalies.unwatched]]
+when = { labels = "human-move", issue_type = "gate" }
+```
+
+## `[bd]`
+
+`deadline_seconds` is how long `bdi` waits for one `bd` call before it stops
+`bd` and reads its tracker as not answering. A `bd` that could not connect to
+its server, or whose connection the server dropped, is tried again inside
+this time, first after one second and then after twice as long each time.
+The calls of one project's read stop trying again 15 seconds after the read
+starts, so a read of a server that refuses every connection ends soon after.
+The default is 60, and 0 is refused. Raise it where a loaded
+server leaves a healthy call slower than that, because a tracker whose calls
+always take longer is never read.
+
+The view, `bdi web`, `bdi watch` and `bdi gates` all use it. Each keeps the
+deadline it started with, so a change takes effect at the next start.
+
 ## `[tui]`
 
 Three intervals, each a gap *after* an answer rather than a fixed period, so a
@@ -1213,11 +1250,17 @@ something else reports it, so restart `bdi watch` when you upgrade `bdi`.
 The view, `bdi --json` and `bdi --beads` find the watcher at the same path and
 read through it, so a `[watcher]` socket is named once for all three. They read a project
 themselves where the watcher's config gives it another `path` or
-`environment_command` than theirs does.
+`environment_command` than theirs does. `bdi gates` finds the watcher at the
+same path too, hears from it which trackers changed, and reads its gates
+through it, as [Settling pull-request gates](#settling-pull-request-gates)
+says.
 
 Run one per machine. A second `bdi watch` finds the first by connecting to the
 socket, says on stderr which socket is taken, and exits non-zero. One that
 cannot open its socket for any other reason exits the same way.
+
+It raises its soft limit on open files to the hard limit as it starts. On
+macOS it stops at `kern.maxfilesperproc` where the hard limit is higher.
 
 Start it under whatever supervises your processes. A systemd user unit, at `~/.config/systemd/user/bdi-watch.service`:
 
@@ -1384,9 +1427,37 @@ describes, on a socket of its own. Once a project's poll is stood down, or
 where it never polls, a look reads that project's tracker only when one of
 these is true:
 
-- the producer said the project changed
+- a producer or the watcher said the project changed
 - the last read of it failed
 - `bdi gates` closed a gate or told a bead in it
+
+Where [the watcher](#running-the-watcher) runs on the machine, `bdi gates`
+hears it as it hears a producer, with no `--socket` needed. It finds the
+watcher where a view does, at the `[watcher]` socket. An answer from the
+watcher that brings beads says the project changed. An answer that brings
+none vouches for the project, and stands its poll down as a producer covering
+it would. Three kinds of answer say nothing: one the watcher could not read,
+one it holds since its own producer fell silent, and one from a tracker that
+this config gives another `path`, `environment_command` or `server`. The
+first answer to vouch after one of those says the project changed, since
+the tracker may have moved meanwhile. A watcher that is not running, or
+stops, is looked for again every `poll_seconds`.
+
+Wherever the watcher answers for a project, `bdi gates` reads the project's
+gates, the beads they hold back and the beads a bead gate awaits from what
+the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
+and lists a project's gates with `bd` before closing one, closing it only
+where `bd` still lists it open and waiting on what settled it. A bead the
+watcher holds closed is read with `bd` before a gate awaiting it closes. It
+lists a project's pull-request gates with `bd` before settling any of them. A
+project is read with `bd`, its gates and the beads they await alike, while it
+polls and after its last read failed. Once a producer reports a change of a
+project on `bdi gates`' own socket, the project is read with `bd` for the rest
+of the run, since the watcher may never hear of it. It still reads a bead's comments with `bd`,
+and only before telling the bead something it has not told it since it
+started. A project the watcher does not answer for, one it holds as lapsed,
+one it could not read, and every project once the watcher stops are read
+with `bd` as they would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

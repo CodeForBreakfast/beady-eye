@@ -36,6 +36,18 @@ pub fn bdi_web(
     runtime_dir: Option<&Path>,
     exported: &[(&str, &str)],
 ) -> (Web, String) {
+    bdi_web_saying_into(home, tracker, args, runtime_dir, exported, Stdio::null())
+}
+
+/// The same, with its stderr going to `stderr`.
+pub fn bdi_web_saying_into(
+    home: &Path,
+    tracker: &ShimmedTracker,
+    args: &[&str],
+    runtime_dir: Option<&Path>,
+    exported: &[(&str, &str)],
+    stderr: Stdio,
+) -> (Web, String) {
     let spawned_by = std::process::id();
     let mut command = Command::new(env!("CARGO_BIN_EXE_bdi"));
     command
@@ -51,7 +63,7 @@ pub fn bdi_web(
         .envs(tracker.environment())
         .envs(exported.iter().copied())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     // Dropping a `Child` leaves its process running, and a test binary that
     // is killed runs no `Drop`, so the kernel is asked to end it with its
     // spawner.

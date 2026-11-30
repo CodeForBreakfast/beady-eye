@@ -7,7 +7,7 @@
 //! anything that watches or delivers changing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -102,9 +102,9 @@ pub enum Said {
 
 /// Where the watcher's answers come from.
 pub trait ChangeSource: Send {
-    /// Block until the source says something of a project, and hand it over.
-    /// Nothing once the source has stopped.
-    fn next(&mut self) -> Option<Answer>;
+    /// Hand `told` each thing the source says of a project as soon as it is
+    /// said, and return once the source has stopped.
+    fn tell(&mut self, told: &mut dyn FnMut(Answer));
 }
 
 /// One project as the watcher holds it.
@@ -167,6 +167,7 @@ impl Standing {
             self.unreachable.as_ref(),
             self.lapsed,
             &self.events,
+            interest.watches_all(),
         ));
         Some(lines)
     }
@@ -194,7 +195,7 @@ struct Consumer {
     /// connection's own thread.
     telling: SyncSender<Vec<String>>,
     /// The connection, to hang up on where it falls behind.
-    connection: UnixStream,
+    connection: Arc<UnixStream>,
     interests: BTreeMap<String, Interest>,
     /// The agent sessions this connection's watches on single beads named, by
     /// the bead's project and id.
@@ -235,8 +236,18 @@ impl Hold {
     }
 
     /// Take what a source said of one project, and tell everyone watching it.
+    #[cfg(test)]
     pub fn take(&mut self, answer: Answer) {
+        self.taking(answer, &mut |_, _| {});
+    }
+
+    /// As [`take`](Self::take), handing `reached` the project first where
+    /// its tracker stopped answering, failed another way, or answered again,
+    /// with how it now fails. `reached` is called with the hold locked, so it
+    /// must not wait on anything.
+    fn taking(&mut self, answer: Answer, reached: &mut dyn FnMut(&str, Option<&TrackerFailure>)) {
         let standing = self.projects.entry(answer.project.clone()).or_default();
+        let was = standing.unreachable.clone();
         let replaced = matches!(answer.said, Said::Read { .. });
         match answer.said {
             Said::Read { at, beads } => {
@@ -263,6 +274,13 @@ impl Hold {
                 }
             }
             Said::Lapsed => standing.lapsed = true,
+        }
+        let fails_as_it_did = match (&standing.unreachable, &was) {
+            (Some(failure), Some(failed)) => failure.fails_as(failed),
+            (now, then) => now.is_none() && then.is_none(),
+        };
+        if !fails_as_it_did {
+            reached(&answer.project, standing.unreachable.as_ref());
         }
         let records = match answer.journal {
             Some(Journal::Read(records)) => {
@@ -311,7 +329,11 @@ impl Hold {
     }
 
     /// A connection that will watch beads, sent its lines on `telling`.
-    pub fn connect(&mut self, telling: SyncSender<Vec<String>>, connection: UnixStream) -> u64 {
+    pub fn connect(
+        &mut self,
+        telling: SyncSender<Vec<String>>,
+        connection: Arc<UnixStream>,
+    ) -> u64 {
         let id = self.next_consumer;
         self.next_consumer += 1;
         let consumer = Consumer {
@@ -342,10 +364,7 @@ impl Hold {
                 vec![project]
             }
         };
-        let watched: Vec<(String, BTreeMap<String, BTreeSet<String>>)> = projects
-            .iter()
-            .map(|project| ((*project).clone(), self.agent_sessions_in(project)))
-            .collect();
+        let projects: Vec<String> = projects.into_iter().cloned().collect();
         let newly_watching = match watch {
             Watch::Bead {
                 project,
@@ -357,36 +376,14 @@ impl Hold {
             .then_some((project, id, agent_session)),
             _ => None,
         };
-        let Some(connection) = self.consumers.get_mut(&consumer) else {
-            return Ok(());
-        };
-
-        let mut lines = Vec::new();
-        for (project, watched) in watched {
-            let interest = connection.interests.entry(project.clone()).or_default();
-            interest.widen(watch, at);
-            lines.extend(
-                self.projects[&project]
-                    .told(&project, interest, true)
-                    .into_iter()
-                    .flatten(),
-            );
-            if interest.watches_all() {
-                lines.extend(watched.iter().map(|(id, agent_sessions)| {
-                    watching::watching_line(&project, id, agent_sessions)
-                }));
-            }
-        }
-        if !lines.is_empty() && !connection.tells(lines) {
-            self.hang_up(vec![consumer]);
-            return Ok(());
-        }
-
-        if let Watch::Bead {
-            project,
-            id,
-            agent_session: Some(agent_session),
-        } = watch
+        if let (
+            Some(connection),
+            Watch::Bead {
+                project,
+                id,
+                agent_session: Some(agent_session),
+            },
+        ) = (self.consumers.get_mut(&consumer), watch)
         {
             let bead = (project.clone(), id.clone());
             connection
@@ -395,8 +392,46 @@ impl Hold {
                 .or_default()
                 .insert(agent_session.clone());
         }
+        let watched: Vec<(String, BTreeMap<String, BTreeSet<String>>)> = projects
+            .into_iter()
+            .map(|project| {
+                let watched = self.agent_sessions_in(&project);
+                (project, watched)
+            })
+            .collect();
+        let Some(connection) = self.consumers.get_mut(&consumer) else {
+            return Ok(());
+        };
+
+        let mut lines = Vec::new();
+        for (project, watched) in watched {
+            let interest = connection.interests.entry(project.clone()).or_default();
+            interest.widen(watch, at);
+            if interest.watches_all() {
+                lines.extend(watched.iter().map(|(id, agent_sessions)| {
+                    watching::watching_line(&project, id, agent_sessions)
+                }));
+            }
+            lines.extend(
+                self.projects[&project]
+                    .told(&project, interest, true)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        if !lines.is_empty() && !connection.tells(lines) {
+            if let Some((project, id, agent_session)) = newly_watching {
+                let bead = (project.clone(), id.clone());
+                if let Some(agent_sessions) = connection.agent_sessions.get_mut(&bead) {
+                    agent_sessions.remove(agent_session);
+                }
+            }
+            self.hang_up(vec![consumer]);
+            return Ok(());
+        }
+
         if let Some((project, id, _)) = newly_watching {
-            let behind = self.tell_views_who_watches(project, id);
+            let behind = self.tell_views_who_watches(project, id, Some(consumer));
             self.hang_up(behind);
         }
         Ok(())
@@ -416,7 +451,7 @@ impl Hold {
             };
             for ((project, id), agent_sessions) in gone.agent_sessions {
                 if !agent_sessions.is_subset(&self.agent_sessions_watching(&project, &id)) {
-                    consumers.extend(self.tell_views_who_watches(&project, &id));
+                    consumers.extend(self.tell_views_who_watches(&project, &id, None));
                 }
             }
         }
@@ -446,11 +481,21 @@ impl Hold {
     }
 
     /// Tell every view watching all of `project` which agent sessions now watch
-    /// bead `id`, and hand back the connections too far behind to be told.
-    fn tell_views_who_watches(&self, project: &str, id: &str) -> Vec<u64> {
+    /// bead `id`, but `told_already`, and hand back the connections too far
+    /// behind to be told.
+    fn tell_views_who_watches(
+        &self,
+        project: &str,
+        id: &str,
+        told_already: Option<u64>,
+    ) -> Vec<u64> {
         let line = watching::watching_line(project, id, &self.agent_sessions_watching(project, id));
         let mut behind = Vec::new();
-        for (&consumer, view) in &self.consumers {
+        let others = self
+            .consumers
+            .iter()
+            .filter(|(consumer, _)| Some(**consumer) != told_already);
+        for (&consumer, view) in others {
             let watches_all = view
                 .interests
                 .get(project)
@@ -474,12 +519,19 @@ fn locked(hold: &Mutex<Hold>) -> MutexGuard<'_, Hold> {
     hold.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hold everything `source` says until it stops.
-pub fn hold(source: &mut dyn ChangeSource, into: &Mutex<Hold>) {
-    while let Some(answer) = source.next() {
-        locked(into).take(answer);
+/// Hold everything `source` says until it stops, and hand `reached` each
+/// project whose tracker stops answering, fails another way, or answers
+/// again, with how it now fails. `reached` runs with the hold locked, so it
+/// must not wait on anything.
+pub fn hold(
+    source: &mut dyn ChangeSource,
+    into: &Mutex<Hold>,
+    reached: &mut dyn FnMut(&str, Option<&TrackerFailure>),
+) {
+    source.tell(&mut |answer| {
+        locked(into).taking(answer, reached);
         give_back_freed_memory();
-    }
+    });
 }
 
 /// Return the memory the last read and the last consumers' lines freed.
@@ -516,6 +568,54 @@ pub fn allocate_from_one_arena() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn allocate_from_one_arena() {}
 
+/// Raise this process's soft open-files limit as far as it may go. Every
+/// connection costs the watcher a descriptor or more, and a host may start it
+/// with a few hundred, as launchd does.
+pub fn raise_the_open_files_limit() -> io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes only the struct it is handed.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_cur = limit.rlim_cur.max(highest_soft_limit(limit.rlim_max));
+    // SAFETY: `setrlimit` only reads the struct it is handed.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A macOS hard limit may be unlimited, which some releases refuse as a soft
+/// limit. The kernel holds no process to more than `kern.maxfilesperproc`.
+#[cfg(target_os = "macos")]
+fn highest_soft_limit(hard: libc::rlim_t) -> libc::rlim_t {
+    let mut per_process: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&per_process);
+    // SAFETY: the name ends in a nul, and `size` is the size of what
+    // `sysctlbyname` is given to write.
+    let read = unsafe {
+        libc::sysctlbyname(
+            c"kern.maxfilesperproc".as_ptr(),
+            std::ptr::from_mut(&mut per_process).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match libc::rlim_t::try_from(per_process) {
+        Ok(per_process) if read == 0 => hard.min(per_process),
+        _ => hard,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn highest_soft_limit(hard: libc::rlim_t) -> libc::rlim_t {
+    hard
+}
+
 /// How many answers a connection may fall behind by before it is hung up
 /// on. A consumer that reconnects is sent the beads as they then stand, so
 /// hanging up loses it nothing, where queueing for it without end would cost
@@ -528,20 +628,22 @@ pub const ALIVE_EVERY: Duration = Duration::from_secs(20);
 
 /// Serve one connection to the watcher's socket until it goes away: its
 /// watch lines go to `hold`, and every other line is a producer's.
+///
+/// Reading, writing and hanging up share the one descriptor the connection
+/// was taken on, so a watcher with a single descriptor free can serve it.
 pub fn serve(
     connection: UnixStream,
     hold: &Mutex<Hold>,
     reported: &Reported,
     changed: &Sender<Heard>,
 ) {
-    let (Ok(writing), Ok(hanging_up)) = (connection.try_clone(), connection.try_clone()) else {
-        return;
-    };
+    let connection = Arc::new(connection);
     let (telling, told) = mpsc::sync_channel(FALLING_BEHIND);
-    thread::spawn(move || tell(writing, &told, ALIVE_EVERY));
-    let consumer = locked(hold).connect(telling.clone(), hanging_up);
+    let writing = Arc::clone(&connection);
+    thread::spawn(move || tell(&writing, &told, ALIVE_EVERY));
+    let consumer = locked(hold).connect(telling.clone(), Arc::clone(&connection));
 
-    changes::each_line(connection, |message| {
+    changes::each_line(&*connection, |message| {
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|watch| locked(hold).watch(consumer, &watch, Utc::now()))
@@ -569,7 +671,7 @@ pub fn serve(
 /// Write each batch of lines `told` hands over to `to`, and an alive line
 /// every `alive_every`, until nothing is left to hand any over or `to` will
 /// not take them.
-fn tell(to: UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
+fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
     let mut to = BufWriter::new(to);
     let mut alive_at = Instant::now() + alive_every;
     loop {
@@ -703,14 +805,123 @@ mod tests {
             "dunwich",
             Said::Unreachable {
                 at: later(30),
-                failure: TrackerFailure::Unavailable,
+                failure: TrackerFailure::Unavailable {
+                    command: None,
+                    said: None,
+                    unanswered: false,
+                },
             },
         ));
 
         let standing = hold.of("dunwich").expect("dunwich was read");
         assert_eq!(ids(standing), Some(vec!["dun-1"]));
         assert_eq!(standing.as_of, Some(now()));
-        assert_eq!(standing.unreachable, Some(TrackerFailure::Unavailable));
+        assert_eq!(
+            standing.unreachable,
+            Some(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            })
+        );
+    }
+
+    /// A source that says each of `answers` in turn, then stops.
+    struct Saying(std::vec::IntoIter<Answer>);
+
+    impl ChangeSource for Saying {
+        fn tell(&mut self, told: &mut dyn FnMut(Answer)) {
+            self.0.by_ref().for_each(told);
+        }
+    }
+
+    /// The watcher's log is told each time a tracker is lost, fails another
+    /// way, or comes back, and not each time it fails the same way again,
+    /// which a polled tracker does on every poll, from whichever read failed
+    /// first and in words that can name the moment.
+    #[test]
+    fn a_tracker_is_said_to_be_reached_differently_only_when_it_is() {
+        let unplaced = crate::model::types::testing::an_unplaced();
+        let unplaced_again = TrackerFailure::Unavailable {
+            command: Some("--readonly query --json".to_string()),
+            said: Some("Error: the ledger is sealed at 12:00:20".to_string()),
+            unanswered: false,
+        };
+        let unreachable = |at, failure: &TrackerFailure| {
+            said(
+                "dunwich",
+                Said::Unreachable {
+                    at,
+                    failure: failure.clone(),
+                },
+            )
+        };
+        let mut source = Saying(
+            vec![
+                read("dunwich", now(), &["dun-1"]),
+                unreachable(later(10), &unplaced),
+                unreachable(later(20), &unplaced_again),
+                unreachable(later(30), &TrackerFailure::Auth { command: None }),
+                read("dunwich", later(40), &["dun-1"]),
+                read("dunwich", later(50), &["dun-1"]),
+            ]
+            .into_iter(),
+        );
+        let mut reached = Vec::new();
+
+        hold(
+            &mut source,
+            &Mutex::new(Hold::default()),
+            &mut |project, failure| reached.push((project.to_string(), failure.cloned())),
+        );
+
+        let dunwich = |failure: Option<&TrackerFailure>| ("dunwich".to_string(), failure.cloned());
+        assert_eq!(
+            reached,
+            vec![
+                dunwich(Some(&unplaced)),
+                dunwich(Some(&TrackerFailure::Auth { command: None })),
+                dunwich(None)
+            ]
+        );
+    }
+
+    /// A tracker that did not answer fails the same way whatever bd said of
+    /// it, and another way from a failure `bdi` cannot place.
+    #[test]
+    fn a_tracker_that_did_not_answer_is_said_once_whatever_bd_said() {
+        let unanswered = crate::model::types::testing::an_unanswered();
+        let unanswered_again = TrackerFailure::Unavailable {
+            command: Some("--readonly query --json".to_string()),
+            said: Some("Error: dial tcp 192.0.2.7:3306: connection refused".to_string()),
+            unanswered: true,
+        };
+        let unplaced = crate::model::types::testing::an_unplaced();
+        let mut source = Saying(
+            [&unanswered, &unanswered_again, &unplaced]
+                .into_iter()
+                .enumerate()
+                .map(|(seconds, failure)| {
+                    said(
+                        "dunwich",
+                        Said::Unreachable {
+                            at: later(10 * (seconds as i64 + 1)),
+                            failure: failure.clone(),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
+        let mut reached = Vec::new();
+
+        hold(
+            &mut source,
+            &Mutex::new(Hold::default()),
+            &mut |_, failure| reached.push(failure.cloned()),
+        );
+
+        assert_eq!(reached, vec![Some(unanswered), Some(unplaced)]);
     }
 
     #[test]
@@ -720,7 +931,11 @@ mod tests {
             "dunwich",
             Said::Unreachable {
                 at: now(),
-                failure: TrackerFailure::Unavailable,
+                failure: TrackerFailure::Unavailable {
+                    command: None,
+                    said: None,
+                    unanswered: false,
+                },
             },
         ));
 
@@ -795,13 +1010,14 @@ mod tests {
         /// The watcher's end, kept open beside the one the hold has as a
         /// connection's reading thread keeps it, so that only a hang-up
         /// ends the connection.
-        _reading: UnixStream,
+        _reading: Arc<UnixStream>,
     }
 
     fn connected(hold: &mut Hold, behind: usize) -> Connection {
         let (telling, told) = mpsc::sync_channel(behind);
         let (ours, theirs) = UnixStream::pair().expect("a connection");
-        let reading = ours.try_clone().expect("the end is ours to share");
+        let ours = Arc::new(ours);
+        let reading = Arc::clone(&ours);
         let consumer = hold.connect(telling, ours);
         Connection {
             consumer,
@@ -869,7 +1085,7 @@ mod tests {
             "dunwich",
             Said::Unreachable {
                 at: now(),
-                failure: TrackerFailure::Auth,
+                failure: TrackerFailure::Auth { command: None },
             },
         ));
 
@@ -983,7 +1199,7 @@ mod tests {
             "dunwich",
             Said::Unreachable {
                 at: later(3),
-                failure: TrackerFailure::Auth,
+                failure: TrackerFailure::Auth { command: None },
             },
         ));
 
@@ -1002,7 +1218,7 @@ mod tests {
             "dunwich",
             Said::Unreachable {
                 at: now(),
-                failure: TrackerFailure::Auth,
+                failure: TrackerFailure::Auth { command: None },
             },
         ));
 
@@ -1257,6 +1473,116 @@ mod tests {
                 agent_sessions(&["5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"])
             )]
         );
+    }
+
+    /// A consumer takes a project's answer as whole at its freshness line, so
+    /// one that read the project there and then would otherwise find every
+    /// bead watched by nobody.
+    #[test]
+    fn a_view_starting_is_told_who_watches_before_the_answer_closes() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read("dunwich", now(), &["dun-1", "dun-2"]));
+        let named = connected(&mut hold, 4);
+        hold.watch(
+            named.consumer,
+            &from_agent_session("dun-2", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+        let view = connected(&mut hold, 4);
+
+        hold.watch(view.consumer, &watching_all_of_dunwich(), now())
+            .expect("dunwich is read");
+
+        let told = kinds(&view.told).concat();
+        let watching = told.iter().position(|kind| kind == "watching");
+        let freshness = told.iter().position(|kind| kind == "freshness");
+        assert!(watching.is_some() && watching < freshness, "got: {told:?}");
+    }
+
+    /// A view watching from an agent session of its own is told that session
+    /// watches before the answer closes.
+    #[test]
+    fn a_view_is_told_its_own_watch_before_the_answer_closes() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        let view = connected(&mut hold, 4);
+        hold.watch(view.consumer, &watching_all_of_dunwich(), now())
+            .expect("dunwich is read");
+        let _ = view.told.try_iter().count();
+
+        hold.watch(
+            view.consumer,
+            &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+
+        let answer = view.told.try_recv().expect("an answer");
+        let freshness = answer
+            .iter()
+            .position(|line| line.contains(r#""line":"freshness""#))
+            .expect("a freshness line");
+        assert!(
+            answer[..freshness]
+                .iter()
+                .any(|line| line.contains("5a1c9f30-6b28-4d17-9e04-71fb3c8ad952")),
+            "got: {answer:?}"
+        );
+        assert_eq!(kinds(&view.told), Vec::<Vec<String>>::new());
+    }
+
+    /// A watch whose answer could not be sent never began, so no view is
+    /// told it ended.
+    #[test]
+    fn a_watch_hung_up_on_before_its_answer_is_not_told_to_views() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        let view = connected(&mut hold, 4);
+        hold.watch(view.consumer, &watching_all_of_dunwich(), now())
+            .expect("dunwich is read");
+        let _ = view.told.try_iter().count();
+        let behind = connected(&mut hold, 1);
+        hold.watch(behind.consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+
+        hold.watch(
+            behind.consumer,
+            &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+
+        assert!(!hold.consumers.contains_key(&behind.consumer));
+        assert_eq!(kinds(&view.told), Vec::<Vec<String>>::new());
+    }
+
+    /// A consumer can tell this watcher from one that sends who watches after
+    /// the answer, which it would otherwise take for nobody watching.
+    #[test]
+    fn the_answer_to_a_view_says_who_watches_came_first() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        let project = connected(&mut hold, 4);
+        hold.watch(project.consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+        let view = connected(&mut hold, 4);
+
+        hold.watch(view.consumer, &watching_all_of_dunwich(), now())
+            .expect("dunwich is read");
+
+        assert_eq!(said_watching_first(&project.told), [false]);
+        assert_eq!(said_watching_first(&view.told), [true]);
+    }
+
+    fn said_watching_first(told: &Receiver<Vec<String>>) -> Vec<bool> {
+        told.try_iter()
+            .flatten()
+            .filter_map(|line| {
+                let line: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+                (line["line"] == "freshness").then(|| line["watching"] == true)
+            })
+            .collect()
     }
 
     /// A watch on the whole project, or on every project, is not a view's,
@@ -1533,7 +1859,11 @@ mod tests {
         };
 
         hold.take(Answer {
-            journal: Some(Journal::Unreadable(TrackerFailure::Unavailable)),
+            journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            })),
             ..read("dunwich", later(30), &["dun-1", "dun-2"])
         });
         let unreadable = events(&connection.told);
@@ -1550,7 +1880,7 @@ mod tests {
     fn every_connection_is_told_the_watcher_is_alive_on_the_interval() {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
         let (telling, told) = mpsc::sync_channel(4);
-        let writing = thread::spawn(move || tell(ours, &told, Duration::from_millis(50)));
+        let writing = thread::spawn(move || tell(&ours, &told, Duration::from_millis(50)));
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");

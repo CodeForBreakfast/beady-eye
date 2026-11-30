@@ -46,6 +46,8 @@ pub struct Config {
     #[serde(default)]
     pub web: Web,
     #[serde(default)]
+    pub bd: Bd,
+    #[serde(default)]
     pub tui: Tui,
     #[serde(default)]
     pub theme: Theme,
@@ -718,6 +720,20 @@ impl<'de> Deserialize<'de> for Pattern {
 #[serde(default, deny_unknown_fields)]
 pub struct Anomalies {
     pub stale_claim_days: i64,
+    /// The beads some agent should be watching: those any one of these
+    /// selects. A setup names them, because which beads wait on someone is
+    /// how its agents are organised. None by default.
+    pub unwatched: Vec<Select>,
+}
+
+impl Anomalies {
+    /// Whether some agent should be watching `bead`, which `project`'s
+    /// tracker holds.
+    pub fn wants_watched(&self, project: &str, bead: &Bead) -> bool {
+        self.unwatched
+            .iter()
+            .any(|select| select.selects(project, bead))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -876,6 +892,40 @@ impl Gates {
     }
 }
 
+/// How `bdi` runs each `bd` it reads a tracker with.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bd {
+    /// How long one `bd` call is waited for before it is stopped and its
+    /// tracker reads as not answering. A dial of the tracker's server that
+    /// fails is tried again inside this time.
+    ///
+    /// Configured because what a healthy call costs follows the load on the
+    /// server, and a tracker whose calls always take longer than this is
+    /// never read. Under a load of 53 to 79 the slowest calls measured took
+    /// about 42s.
+    pub deadline_seconds: u64,
+}
+
+impl Default for Bd {
+    fn default() -> Self {
+        Self {
+            deadline_seconds: 60,
+        }
+    }
+}
+
+impl Bd {
+    /// Saturating at a century rather than refusing, because every value
+    /// past it says the same thing, a call no run sees stopped, and past
+    /// some of them the clock cannot say when the deadline falls.
+    pub fn deadline(&self) -> Duration {
+        Duration::from_secs(self.deadline_seconds).min(A_CENTURY)
+    }
+}
+
+const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
@@ -912,9 +962,10 @@ pub struct Tui {
     /// How long a collection may go unanswered before `bdi` reports the
     /// tracker as having stopped answering rather than as being read.
     ///
-    /// A collection blocks in `Command::output()`, which has no deadline, and
-    /// reports nothing until it is done — so without this a tracker hung for
-    /// an hour is drawn exactly as one asked half a second ago.
+    /// A collection is several `bd` calls one after another, and reports
+    /// nothing until it is done, so without this a tracker whose calls each
+    /// run up to `[bd] deadline_seconds` is drawn exactly as one asked half a
+    /// second ago.
     ///
     /// Configured rather than fixed for the same reason the interval above is,
     /// and by the same measurement: what a healthy collection costs follows
@@ -924,9 +975,8 @@ pub struct Tui {
     /// on.
     ///
     /// Passing it abandons nothing. The collection runs on, and a tracker that
-    /// answers at last puts its rows up — a deadline that cut the collection
-    /// off would leave a merely slow tracker permanently unreadable, which is
-    /// the disappearance `bdi` is built not to do.
+    /// answers at last puts its rows up. Each `bd` in it is stopped only at
+    /// `[bd] deadline_seconds`.
     pub unanswered_after_seconds: u64,
 
     /// How long the tail waits after herdr answers before it asks for the
@@ -1022,6 +1072,7 @@ impl Default for Anomalies {
     fn default() -> Self {
         Self {
             stale_claim_days: 30,
+            unwatched: Vec::new(),
         }
     }
 }
@@ -1090,6 +1141,7 @@ impl Config {
             watcher: Watcher::default(),
             gates: Gates::default(),
             web: Web::default(),
+            bd: Bd::default(),
             tui: Tui::default(),
             theme: Theme::default(),
             tail: Tail::default(),
@@ -1215,6 +1267,11 @@ impl Config {
         if cfg.projects.is_empty() {
             anyhow::bail!("config names no projects; bdi has nothing to read");
         }
+        if cfg.bd.deadline_seconds == 0 {
+            anyhow::bail!(
+                "[bd] deadline_seconds is 0, which stops every bd as it starts; give it at least 1"
+            );
+        }
         let repeated = cfg.names_borne_by_more_than_one_project();
         if !repeated.is_empty() {
             anyhow::bail!(
@@ -1243,6 +1300,19 @@ impl Config {
             }
         }
         cfg.refuse_views_that_cannot_list()?;
+        if let Some(unknown) = cfg
+            .anomalies
+            .unwatched
+            .iter()
+            .flat_map(|select| &select.projects)
+            .find(|named| !cfg.is_configured(named))
+        {
+            anyhow::bail!(
+                "[[anomalies.unwatched]] selects from {unknown}, but there is no project called \
+                 {unknown}; the configured projects are {}",
+                names_of(&cfg.projects).join(", ")
+            );
+        }
         let mut named: HashSet<&Cell> = HashSet::new();
         if let Some(twice) = cfg.row.cells().find(|cell| !named.insert(cell)) {
             anyhow::bail!("[row] names {twice} twice; name it in only one list");
@@ -1470,6 +1540,31 @@ fn names_of(projects: &[Project]) -> Vec<&str> {
     projects.iter().map(|p| p.name.as_str()).collect()
 }
 
+/// One set of conditions a bead can meet to be chosen, by a view or by an
+/// anomaly rule.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Select {
+    /// The projects whose beads this selects. Every project where it names
+    /// none.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    /// Read as a badge's `when` is read.
+    #[serde(default)]
+    pub when: BTreeMap<String, Pattern>,
+    /// Read as a badge's `unless` is read.
+    #[serde(default)]
+    pub unless: BTreeMap<String, Pattern>,
+}
+
+impl Select {
+    /// Whether this selects `bead`, which `project`'s tracker holds.
+    pub fn selects(&self, project: &str, bead: &Bead) -> bool {
+        (self.projects.is_empty() || self.projects.iter().any(|p| p == project))
+            && conditions_hold(&self.when, &self.unless, bead)
+    }
+}
+
 /// Whether every one of `when` matches `bead` and none of `unless` does.
 fn conditions_hold(
     when: &BTreeMap<String, Pattern>,
@@ -1621,6 +1716,9 @@ excluded_owners = ["dunwich"]
 [web]
 actor = "carter"
 
+[bd]
+deadline_seconds = 45
+
 [tui]
 refresh_seconds = 5
 unanswered_after_seconds = 90
@@ -1764,6 +1862,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.gates.owners, ["example", "miskatonic"]);
         assert_eq!(cfg.gates.excluded_owners, ["dunwich"]);
         assert_eq!(cfg.web.actor().expect("an actor"), "carter");
+        assert_eq!(cfg.bd.deadline(), Duration::from_secs(45));
         assert_eq!(cfg.tui.refresh_seconds, 5);
         assert_eq!(cfg.tui.unanswered_after_seconds, 90);
         assert_eq!(cfg.tui.tail_refresh_millis, 100);
@@ -1937,6 +2036,64 @@ title = ["title", "badge.metadata.jira", "badges"]
         .to_string();
 
         assert!(err.contains("stale_claim_day"), "got: {err}");
+    }
+
+    /// One setup's rule: every bead labelled `human`, and every gate
+    /// labelled `human-move`, should have an agent watching it.
+    const WATCHED_BY_SOMEONE: &str = r#"
+[[anomalies.unwatched]]
+when = { labels = "human" }
+
+[[anomalies.unwatched]]
+when = { labels = "human-move", issue_type = "gate" }
+"#;
+
+    fn row(fields: &str) -> Bead {
+        crate::collect::bd::parse_beads(&format!(
+            r#"[{{"id":"kad-1","title":"a bead","status":"open",{fields}}}]"#
+        ))
+        .expect("the row parses")
+        .remove(0)
+    }
+
+    #[test]
+    fn the_beads_that_want_watching_are_those_a_rule_selects_gates_among_them() {
+        let cfg = Config::from_toml(&format!("{ONE_PROJECT}{WATCHED_BY_SOMEONE}")).expect("parses");
+        let wants = |fields: &str| cfg.anomalies.wants_watched("kadath", &row(fields));
+
+        assert!(wants(r#""issue_type":"task","labels":["human"]"#));
+        assert!(wants(
+            r#""issue_type":"gate","labels":["outcome","human-move"]"#
+        ));
+        assert!(
+            !wants(r#""issue_type":"task","labels":["human-move"]"#),
+            "the second rule selects gates alone"
+        );
+        assert!(!wants(r#""issue_type":"gate","labels":["outcome"]"#));
+    }
+
+    #[test]
+    fn no_bead_wants_watching_where_the_config_names_none() {
+        let cfg = Config::from_toml(ONE_PROJECT).expect("parses");
+
+        assert!(!cfg
+            .anomalies
+            .wants_watched("kadath", &row(r#""labels":["human"]"#)));
+    }
+
+    #[test]
+    fn a_watch_rule_naming_a_project_that_is_not_configured_refuses_the_config() {
+        let refused = Config::from_toml(&format!(
+            "{ONE_PROJECT}\n[[anomalies.unwatched]]\nprojects = [\"celephais\"]\n"
+        ))
+        .unwrap_err()
+        .to_string();
+
+        assert_eq!(
+            refused,
+            "[[anomalies.unwatched]] selects from celephais, but there is no project called \
+             celephais; the configured projects are kadath"
+        );
     }
 
     #[test]
@@ -2219,6 +2376,7 @@ path = "/home/user/dev/kadath"
         assert!(cfg.gates.owners.is_empty());
         assert!(cfg.gates.excluded_owners.is_empty());
         assert_eq!(cfg.web.actor, None);
+        assert_eq!(cfg.bd.deadline(), Duration::from_secs(60));
         assert_eq!(cfg.tui.refresh_seconds, 30);
         assert_eq!(cfg.tui.unanswered_after_seconds, 30);
         assert_eq!(cfg.tui.tail_refresh_millis, 250);
@@ -2232,6 +2390,30 @@ path = "/home/user/dev/kadath"
             None,
             "a pane is tailed uncropped unless the reader asked otherwise"
         );
+    }
+
+    /// A deadline of no time at all stops every `bd` as it starts, so every
+    /// tracker would read as not answering. It is refused instead.
+    #[test]
+    fn a_deadline_of_no_time_refuses_the_config() {
+        let err = Config::from_toml(&format!("{ONE_PROJECT}\n[bd]\ndeadline_seconds = 0\n"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("[bd] deadline_seconds"), "got: {err}");
+    }
+
+    /// A deadline past any the clock can hold waits as long as one it can,
+    /// rather than stopping `bdi` at its first call.
+    #[test]
+    fn a_deadline_past_any_the_clock_holds_is_one_it_can() {
+        let far_off = Bd {
+            deadline_seconds: u64::MAX,
+        };
+
+        assert!(std::time::Instant::now()
+            .checked_add(far_off.deadline())
+            .is_some());
     }
 
     /// A crop is chosen by name from the strategies `bdi` ships, so a name it

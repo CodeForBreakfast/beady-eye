@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::Deserialize;
@@ -24,7 +25,7 @@ use crate::collect::gates::{BeadGate, OpenGates, PrGate, TimerGate, Wait};
 use crate::collect::run::{together, Env, FailureKind, RunFailure, Runner};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers};
 use crate::collect::upstream::UpstreamGate;
-use crate::collect::watched;
+use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
 use crate::model::types::{Bead, Dependency, Edge, Printed, Status};
@@ -359,6 +360,121 @@ fn each_id_written<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Er
     })
 }
 
+/// The most bd processes one CLI runs at once, across every project it reads.
+///
+/// Every bd process opens its own connections to the tracker's server, and
+/// trackers often share one server whose connections are capped. Unbounded,
+/// a watcher of twenty projects starting on a loaded machine ran nearly sixty
+/// bd at once against a server already near its cap, and the server refused
+/// some of them.
+pub const MOST_AT_ONCE: usize = 16;
+
+/// The [`MOST_AT_ONCE`] slots a CLI's bd processes run in. A call waits for a
+/// slot to come free before it starts, and frees it once bd has exited.
+#[derive(Default)]
+struct Slots {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    /// `run` once a slot is free, holding the slot until it returns or
+    /// panics.
+    fn run<T>(&self, run: impl FnOnce() -> T) -> T {
+        let taken = self
+            .freed
+            .wait_while(self.taken.lock().unwrap(), |taken| *taken >= MOST_AT_ONCE)
+            .unwrap();
+        let _slot = self.took(taken);
+        run()
+    }
+
+    /// As [`run`](Self::run), unless no slot comes free before `by`.
+    fn run_by<T>(&self, by: Instant, run: impl FnOnce() -> T) -> Option<T> {
+        let (taken, waited) = self
+            .freed
+            .wait_timeout_while(
+                self.taken.lock().unwrap(),
+                by.saturating_duration_since(Instant::now()),
+                |taken| *taken >= MOST_AT_ONCE,
+            )
+            .unwrap();
+        if waited.timed_out() {
+            return None;
+        }
+        let slot = self.took(taken);
+        (Instant::now() < by).then(|| {
+            let _slot = slot;
+            run()
+        })
+    }
+
+    fn took(&self, mut taken: MutexGuard<'_, usize>) -> Slot<'_> {
+        *taken += 1;
+        Slot(self)
+    }
+}
+
+/// How long one bd call is waited for, and how soon a failed dial of the
+/// tracker's server is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Patience {
+    /// Past this, bd is stopped and the tracker reads as not answering, so
+    /// a call that never returns gives its slot back. Under a load of 53 to
+    /// 79 the slowest bd calls measured took about 42s.
+    deadline: Duration,
+    /// The wait before a failed dial is tried again. Each wait after it is
+    /// twice the one before, while the deadline has room for it.
+    first_retry: Duration,
+    /// How long after a tracker is opened its failed dials are still tried
+    /// again, shared by every call its read makes. A watcher's client waits
+    /// 60s for its first answer, and this with the slowest call measured
+    /// still fits inside that.
+    retrying_for: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            deadline: Duration::from_secs(60),
+            first_retry: Duration::from_secs(1),
+            retrying_for: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Whether `failure` is a dial of the tracker's server that failed, refused
+/// or timed out, which the next dial may get through. A server at its cap
+/// drops a few connections in each heavy read and takes the next, while one
+/// that says it is at its cap is not tried again.
+fn dial_failed(failure: &RunFailure) -> bool {
+    failure.kind == FailureKind::Unavailable
+        && failure
+            .ran
+            .as_ref()
+            .is_some_and(|ran| ran.unanswered && !ran.at_cap)
+}
+
+/// Which failures of a bd call are tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retrying {
+    /// A failed dial, for a read, which is the same read however often it
+    /// is made.
+    FailedDials,
+    /// None, for a write.
+    Never,
+}
+
+/// A slot taken, which frees itself however the call holding it ends.
+struct Slot<'s>(&'s Slots);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap() -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
 /// bd's CLI, reaching every project's tracker through one runner.
 pub struct Cli<'r> {
     runner: &'r dyn Runner,
@@ -366,11 +482,15 @@ pub struct Cli<'r> {
     /// project configuring none reaches its tracker on. Read once: the shell
     /// `bdi` was launched from does not change while it runs.
     ambient: Option<String>,
-    /// The projects whose tracker refused the probe: bd's embedded Dolt has
-    /// no server for `bd sql` to reach, and says so the same way on every
+    /// The projects whose tracker refused `bd sql`: bd's embedded Dolt has
+    /// no server for it to reach, and says so the same way on every
     /// refresh. Found out once per project, from the refusal itself, so the
-    /// probe is paid for once per run rather than once per refresh.
-    without_a_probe: Mutex<BTreeSet<String>>,
+    /// refusal is paid for once per run rather than once per refresh.
+    refusing_sql: Mutex<BTreeSet<String>>,
+    /// The slots every bd process this CLI runs takes one of.
+    slots: Slots,
+    /// How long each of those processes is waited for.
+    patience: Patience,
     /// Whether a project claiming an events journal has it read. Only a
     /// watcher asks, because only a watcher passes the records on.
     reading_journals: bool,
@@ -380,6 +500,9 @@ pub struct Cli<'r> {
     /// The environments captured on earlier runs, which a project is read
     /// with while direnv says entering its directory would produce the same.
     cache: Option<environment::EnvironmentCache>,
+    /// The running watcher a project's gates are read from where it answers
+    /// for the project.
+    watcher: Option<&'r AsAProducer>,
 }
 
 impl<'r> Cli<'r> {
@@ -387,10 +510,22 @@ impl<'r> Cli<'r> {
         Self {
             runner,
             ambient: environment::ambient_credential(),
-            without_a_probe: Mutex::default(),
+            refusing_sql: Mutex::default(),
+            slots: Slots::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
+        }
+    }
+
+    /// The same CLI, reading a project's gates from what `watcher` holds of
+    /// it wherever it answers for the project.
+    pub fn reading_gates_through(self, watcher: &'r AsAProducer) -> Self {
+        Self {
+            watcher: Some(watcher),
+            ..self
         }
     }
 
@@ -408,6 +543,17 @@ impl<'r> Cli<'r> {
     /// directory would produce.
     pub fn caching_environments(self, cache: Option<environment::EnvironmentCache>) -> Self {
         Self { cache, ..self }
+    }
+
+    /// The same CLI, waiting for each bd call no longer than `deadline`.
+    pub fn waiting_at_most(self, deadline: Duration) -> Self {
+        Self {
+            patience: Patience {
+                deadline,
+                ..self.patience
+            },
+            ..self
+        }
     }
 
     /// The same CLI, reading every bead but a finished bead's free text, for
@@ -435,7 +581,10 @@ impl Cli<'_> {
             name: project.name.clone(),
             path: project.path.clone(),
             env,
-            without_a_probe: &self.without_a_probe,
+            refusing_sql: &self.refusing_sql,
+            slots: &self.slots,
+            patience: self.patience,
+            opened: Instant::now(),
             journal: self.reading_journals && project.events_journal,
             unfinished_work: self.unfinished_work,
             probed: Mutex::default(),
@@ -443,44 +592,84 @@ impl Cli<'_> {
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
-    /// whose repo is `wanted`, from one listing of them. A timer gate and a
-    /// bead gate name no repo.
-    pub fn gates(
+    /// whose repo is `wanted`, from what the watcher holds of it, or nothing
+    /// where the watcher does not answer for the project with its beads. The
+    /// watcher's read can fail on a call this one never makes, so a failure
+    /// it met is no answer. A timer gate and a bead gate name no repo.
+    pub fn gates_held(
+        &self,
+        project: &Project,
+        wanted: impl Fn(Option<&str>) -> bool,
+    ) -> Option<Result<OpenGates, OpenFailure>> {
+        let held = self.held_by_the_watcher(project)?;
+        let listed = open_gates_among(&held);
+        let held_back = held_back_among(&held);
+        Some(
+            open_gates(
+                &listed,
+                |gate| Ok(held_back.get(gate).cloned().unwrap_or_default()),
+                wanted,
+            )
+            .map_err(OpenFailure::from),
+        )
+    }
+
+    /// As [`Self::gates_held`], from one listing of them by bd, whatever the
+    /// watcher holds.
+    pub fn gates_listed(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.listed_gates()?;
-        Ok(OpenGates {
-            pull_requests: reader.pr_gates_of(&listed, |gate| wanted(gate.repo.as_deref()))?,
-            upstream: listed
-                .iter()
-                .filter_map(UpstreamGate::of)
-                .filter(|gate| wanted(gate.repo.as_deref()))
-                .collect(),
-            timers: if wanted(None) {
-                listed.iter().filter_map(TimerGate::of).collect()
-            } else {
-                Vec::new()
-            },
-            beads: if wanted(None) {
-                listed.iter().filter_map(BeadGate::of).collect()
-            } else {
-                Vec::new()
-            },
-        })
+        let listed: Vec<&Bead> = listed.iter().collect();
+        Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
     }
 
-    /// Each of `ids` that `project`'s tracker holds, from one listing, of any
-    /// status and any kind bd hides from a listing by default: gates,
-    /// infrastructure beads, wisps and templates. An id it does not hold is
-    /// left out.
+    /// Each of `ids` that `project`'s tracker holds, of any status and any
+    /// kind bd hides from a listing by default: gates, infrastructure beads,
+    /// wisps and templates. An id it does not hold is left out. Where the
+    /// watcher answers for the project, each it holds open comes from there,
+    /// and the rest from bd. A bead the watcher holds closed may have
+    /// reopened since it read it, and a closed bead is what closes a gate.
+    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+        let Some(held) = self.held_by_the_watcher(project) else {
+            return self.awaited_listed(project, ids);
+        };
+        let mut found: Vec<Bead> = held
+            .iter()
+            .filter(|bead| ids.contains(&bead.id) && bead.status != Status::Closed)
+            .map(|bead| Bead::clone(bead))
+            .collect();
+        let unheld: Vec<String> = ids
+            .iter()
+            .filter(|id| !found.iter().any(|bead| bead.id == **id))
+            .cloned()
+            .collect();
+        if !unheld.is_empty() {
+            found.extend(self.awaited_listed(project, &unheld)?);
+        }
+        Ok(found)
+    }
+
+    /// The beads the watcher holds of `project`, where it answers for the
+    /// project with them rather than with a failure.
+    fn held_by_the_watcher(&self, project: &Project) -> Option<Vec<Arc<Bead>>> {
+        self.watcher?.holds(project, self.patience.deadline)?.ok()
+    }
+
+    /// As [`Self::awaited`], from one listing by bd whatever the watcher
+    /// holds, as a poll wants.
     ///
     /// `--include-infra` is what reads the wisps' table: on a throwaway bd
     /// 1.3.0 tracker, `bd list --id` with these flags answered a closed wisp,
     /// and answered `[]` for it without `--include-infra`.
-    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+    pub fn awaited_listed(
+        &self,
+        project: &Project,
+        ids: &[String],
+    ) -> Result<Vec<Bead>, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.asked(&[
             "list",
@@ -504,6 +693,86 @@ impl Cli<'_> {
     }
 }
 
+/// Every open gate among `beads`, as `bd gate list` lists them.
+fn open_gates_among(beads: &[Arc<Bead>]) -> Vec<&Bead> {
+    beads
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|bead| bead.issue_type == "gate" && bead.status != Status::Closed)
+        .collect()
+}
+
+/// The id of each of `beads` that each bead holds back, by the bead holding
+/// it back, as `bd dep list --direction=up --type blocks` answers for each.
+fn held_back_among(beads: &[Arc<Bead>]) -> BTreeMap<&str, Vec<String>> {
+    let mut held_back: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for bead in beads {
+        let mut holding: BTreeSet<&str> = BTreeSet::new();
+        for dependency in &bead.dependencies {
+            if dependency.edge == Edge::Blocks && dependency.project.is_none() {
+                holding.insert(&dependency.on);
+            }
+        }
+        for on in holding {
+            held_back.entry(on).or_default().push(bead.id.clone());
+        }
+    }
+    held_back
+}
+
+/// The gates among `listed` that `bdi gates` settles and whose repo is
+/// `wanted`, each gh:pr gate with the beads `held_back` says it holds back.
+fn open_gates(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(Option<&str>) -> bool,
+) -> Result<OpenGates, RunFailure> {
+    Ok(OpenGates {
+        pull_requests: pr_gates_of(listed, held_back, |gate| wanted(gate.repo.as_deref()))?,
+        upstream: listed
+            .iter()
+            .filter_map(|gate| UpstreamGate::of(gate))
+            .filter(|gate| wanted(gate.repo.as_deref()))
+            .collect(),
+        timers: if wanted(None) {
+            listed
+                .iter()
+                .filter_map(|gate| TimerGate::of(gate))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        beads: if wanted(None) {
+            listed
+                .iter()
+                .filter_map(|gate| BeadGate::of(gate))
+                .collect()
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// The gh:pr gates among `listed` that `wanted` holds of, each with the beads
+/// `held_back` says it holds back, which is asked only of a gate that is
+/// wanted.
+fn pr_gates_of(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(&PrGate) -> bool,
+) -> Result<Vec<PrGate>, RunFailure> {
+    listed
+        .iter()
+        .filter(|gate| gate::awaits_a_pull_request(gate))
+        .map(|gate| PrGate::of(gate, Vec::new()))
+        .filter(|gate| wanted(gate))
+        .map(|mut gate| {
+            gate.blocks = held_back(&gate.id)?;
+            Ok(gate)
+        })
+        .collect()
+}
+
 /// One project's tracker opened to settle its gates.
 ///
 /// Settling a gate is the one way `bdi` writes to a tracker beside the writes
@@ -512,13 +781,26 @@ impl Cli<'_> {
 pub struct Settling<'r>(Reader<'r>);
 
 impl Settling<'_> {
-    /// Every open gh:pr gate the tracker holds whose wait is `wanted`.
+    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from a
+    /// listing of them by bd. A gate can have moved to another pull request
+    /// since the watcher last read it, so what it holds is not taken here.
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
-        self.0
-            .pr_gates(|gate| gate.awaits.as_ref().is_ok_and(&wanted))
+        let listed = self.0.listed_gates()?;
+        let listed: Vec<&Bead> = listed.iter().collect();
+        pr_gates_of(
+            &listed,
+            |gate| self.0.held_back(gate),
+            |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
+        )
+    }
+
+    /// Every open gate, as a listing of them by bd holds it. What the
+    /// watcher holds of a gate can be older than bd's record.
+    pub fn open_gates(&self) -> Result<Vec<Bead>, RunFailure> {
+        self.0.listed_gates()
     }
 
     /// The text of every comment on `bead`, oldest first.
@@ -562,9 +844,15 @@ struct Reader<'r> {
     name: String,
     path: PathBuf,
     env: Env,
-    /// The run's memory of which projects' trackers refused the probe,
+    /// The run's memory of which projects' trackers refused `bd sql`,
     /// shared with every reader the run opens.
-    without_a_probe: &'r Mutex<BTreeSet<String>>,
+    refusing_sql: &'r Mutex<BTreeSet<String>>,
+    /// The CLI's slots, shared with every reader it opens.
+    slots: &'r Slots,
+    /// How long each call is waited for.
+    patience: Patience,
+    /// When the tracker was opened, which its retries are counted from.
+    opened: Instant,
     /// Whether this tracker's events journal is read.
     journal: bool,
     unfinished_work: bool,
@@ -605,28 +893,75 @@ impl Reader<'_> {
     /// general executor, bd's own help for it warns that direct database
     /// access bypasses the storage layer, and `--readonly` does not veto it —
     /// measured against this project's own tracker on 2026-09-01. What holds
-    /// there instead is that `bdi` writes two statements and no others:
-    /// `TABLE_HASHES`, a constant, and `changed_since`, which composes in a
-    /// commit hash and refuses anything but letters and digits.
+    /// there instead is that `bdi` writes three statements and no others:
+    /// `TABLE_HASHES` and `JOURNAL_HEAD`, both constants, and
+    /// `changed_since`, which composes in a commit hash and refuses anything
+    /// but letters and digits.
     fn asked(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&["--readonly"], subcommand)
+        self.run(&["--readonly"], subcommand, Retrying::FailedDials)
             .map_err(|failure| failure.reading(subcommand[0]))
     }
 
     /// One write to the tracker, which only `Settling` makes. It is `asked`
     /// without `--readonly`, so bd's veto on mutating subcommands is lifted
-    /// for this call alone.
+    /// for this call alone. It is never tried again, because a write whose
+    /// reply was lost may have landed.
     fn written(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&[], subcommand)
+        self.run(&[], subcommand, Retrying::Never)
     }
 
     /// `subcommand` run against this tracker and no other, under `flags`.
-    fn run(&self, flags: &[&str], subcommand: &[&str]) -> Result<String, RunFailure> {
+    fn run(
+        &self,
+        flags: &[&str],
+        subcommand: &[&str],
+        retrying: Retrying,
+    ) -> Result<String, RunFailure> {
         let named = self.path.to_string_lossy();
         let mut argv = vec!["-C", named.as_ref()];
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
-        self.runner.run("bd", &argv, Some(&self.path), &self.env)
+        self.answered_in_time(&argv, retrying)
+    }
+
+    /// bd run with `argv` and waited for no longer than the deadline, which
+    /// runs from the first try. Where `retrying` allows, a failed dial is
+    /// tried again while both the deadline and the read's time for retries
+    /// have room for the wait before the next try. Each try takes a slot and
+    /// gives it back before the wait, so a read waiting to try again holds up
+    /// no other read, and a try that gets no slot while both still have room
+    /// is not made.
+    fn answered_in_time(&self, argv: &[&str], retrying: Retrying) -> Result<String, RunFailure> {
+        let (mut ran, by) = self.slots.run(|| {
+            let by = Instant::now() + self.patience.deadline;
+            (self.tried(argv, by), by)
+        });
+        let retrying_by = by.min(self.opened + self.patience.retrying_for);
+        let mut wait = self.patience.first_retry;
+        loop {
+            match ran {
+                Err(failure)
+                    if retrying == Retrying::FailedDials
+                        && dial_failed(&failure)
+                        && Instant::now() + wait < retrying_by =>
+                {
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                    ran = self
+                        .slots
+                        .run_by(retrying_by, || self.tried(argv, by))
+                        .unwrap_or(Err(failure));
+                }
+                ran => return ran,
+            }
+        }
+    }
+
+    /// bd run once with `argv`, and stopped at `by`.
+    fn tried(&self, argv: &[&str], by: Instant) -> Result<String, RunFailure> {
+        let left = by.saturating_duration_since(Instant::now());
+        self.runner
+            .run_within("bd", argv, Some(&self.path), &self.env, left)
     }
 
     /// Every table's hash in the Dolt working set bar `leases`, folded into
@@ -650,10 +985,9 @@ impl Reader<'_> {
     /// A row per table rather than one `GROUP_CONCAT`, because Dolt cuts that
     /// at `group_concat_max_len`, 1024 bytes, and ignores a `SET_VAR` hint
     /// raising it; a 1.3.0 tracker already comes to 956.
-    fn tables_hashed(&self) -> Result<String, RunFailure> {
-        let out = self.asked(&["sql", "--json", TABLE_HASHES])?;
+    fn tables_hashed(&self, out: &str) -> Result<String, RunFailure> {
         let rows: Vec<TableHash> =
-            serde_json::from_str(&out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
+            serde_json::from_str(out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
         let Some(first) = rows.first() else {
             return Err(RunFailure::parse("bd", "the answer holds no row").reading("sql"));
         };
@@ -667,6 +1001,39 @@ impl Reader<'_> {
             fingerprint: fingerprint.clone(),
         });
         Ok(fingerprint)
+    }
+
+    /// What `bd sql` prints for `statement` in `format`, or `None` from a
+    /// tracker that refuses `bd sql`. bd's embedded Dolt does, the same way
+    /// every time, so the first refusal is remembered for the run and the
+    /// statement is not asked again. A server that did not answer is asked
+    /// again next time.
+    fn sql(&self, format: &str, statement: &str) -> Option<Result<String, RunFailure>> {
+        if self.refusing_sql.lock().unwrap().contains(&self.name) {
+            return None;
+        }
+        match self.asked(&["sql", format, statement]) {
+            Err(failure) if failure.kind == FailureKind::Unsupported => {
+                self.refusing_sql.lock().unwrap().insert(self.name.clone());
+                None
+            }
+            answer => Some(answer),
+        }
+    }
+
+    /// Where the journal ends, from the whole of it: the last record's `seq`,
+    /// or the head bd's refusal names where bd has pruned the start.
+    fn head_of_the_whole_journal(&self) -> Result<u64, RunFailure> {
+        match self.asked(&["events", "tail", "--since", "0"]) {
+            Ok(out) => Ok(records(&out)?
+                .last()
+                .and_then(|record| record["seq"].as_u64())
+                .unwrap_or(0)),
+            Err(failure) => match failure.kind {
+                FailureKind::Pruned(retained) => Ok(retained.head),
+                _ => Err(failure),
+            },
+        }
     }
 
     /// A tracker's wisps, closed ones included.
@@ -773,52 +1140,32 @@ impl Reader<'_> {
         Some(rows.into_iter().filter_map(|row| row.id).collect())
     }
 
-    /// Every open gh:pr gate `wanted` holds of, each with the beads it holds
-    /// back.
-    fn pr_gates(&self, wanted: impl Fn(&PrGate) -> bool) -> Result<Vec<PrGate>, RunFailure> {
-        self.pr_gates_of(&self.listed_gates()?, wanted)
-    }
-
     /// Every open gate the tracker holds, whatever it waits on.
     fn listed_gates(&self) -> Result<Vec<Bead>, RunFailure> {
         let listed = self.asked(&["gate", "list", "--limit", "0", "--json"])?;
         rows(&listed, "gate")
     }
 
-    /// The gh:pr gates among `listed` that `wanted` holds of, each with the
-    /// beads it holds back.
+    /// The beads `gate` holds back.
     ///
     /// `bd list` leaves gates out, and neither `bd gate list` nor `bd show`
     /// carries the beads a gate holds back. `bd dep list` takes several ids
     /// but answers one flat array that does not say which bead hangs on which
-    /// id, so it is asked once per gate, and only of a gate that is wanted.
-    fn pr_gates_of(
-        &self,
-        listed: &[Bead],
-        wanted: impl Fn(&PrGate) -> bool,
-    ) -> Result<Vec<PrGate>, RunFailure> {
-        listed
-            .iter()
-            .filter(|gate| gate::awaits_a_pull_request(gate))
-            .map(|gate| PrGate::of(gate, Vec::new()))
-            .filter(|gate| wanted(gate))
-            .map(|mut gate| {
-                let held = self.asked(&[
-                    "dep",
-                    "list",
-                    &gate.id,
-                    "--direction=up",
-                    "--type",
-                    "blocks",
-                    "--json",
-                ])?;
-                gate.blocks = rows(&held, "dep")?
-                    .into_iter()
-                    .map(|bead| bead.id)
-                    .collect();
-                Ok(gate)
-            })
-            .collect()
+    /// id, so it is asked once per gate.
+    fn held_back(&self, gate: &str) -> Result<Vec<String>, RunFailure> {
+        let held = self.asked(&[
+            "dep",
+            "list",
+            gate,
+            "--direction=up",
+            "--type",
+            "blocks",
+            "--json",
+        ])?;
+        Ok(rows(&held, "dep")?
+            .into_iter()
+            .map(|bead| bead.id)
+            .collect())
     }
 }
 
@@ -828,19 +1175,8 @@ impl Tracker for Reader<'_> {
     /// server that did not answer: the second is asked again next refresh,
     /// the first is remembered and never asked again this run.
     fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
-        if self.without_a_probe.lock().unwrap().contains(&self.name) {
-            return None;
-        }
-        match self.tables_hashed() {
-            Err(failure) if failure.kind == FailureKind::Unsupported => {
-                self.without_a_probe
-                    .lock()
-                    .unwrap()
-                    .insert(self.name.clone());
-                None
-            }
-            answer => Some(answer),
-        }
+        let out = self.sql("--json", TABLE_HASHES)?;
+        Some(out.and_then(|out| self.tables_hashed(&out)))
     }
 
     fn commit(&self) -> Option<String> {
@@ -955,6 +1291,44 @@ impl Tracker for Reader<'_> {
             records(&out)
         })
     }
+
+    /// Read from the counter bd itself reads for the head its refusal of a
+    /// pruned read reports. bd writes the counter's row with the first record
+    /// it journals, and reads a missing row as a head of 0.
+    ///
+    /// `--csv` rather than `--json`, because under `--json` bd prints a
+    /// failed query's error on stdout and nothing on stderr, where a failure
+    /// is classified.
+    ///
+    /// A tracker that refuses `bd sql` has its whole journal read instead.
+    /// No other failure is, because one such as a missing counter says bd has
+    /// changed what a journal is, which a read that still answered would hide.
+    fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+        self.journal.then(|| match self.sql("--csv", JOURNAL_HEAD) {
+            Some(out) => head_of(&out?),
+            None => self.head_of_the_whole_journal(),
+        })
+    }
+}
+
+/// The one column `JOURNAL_HEAD` answers with, and the row it holds where
+/// bd has journalled anything.
+fn head_of(out: &str) -> Result<u64, RunFailure> {
+    let unreadable = |cause: &str| RunFailure::parse("bd", cause).reading("sql");
+    let mut lines = out.lines();
+    if lines.next() != Some("head") {
+        return Err(unreadable("an answer without its head column"));
+    }
+    let head = match lines.next() {
+        None => 0,
+        Some(seq) => seq
+            .parse()
+            .map_err(|e| RunFailure::parse("bd", e).reading("sql"))?,
+    };
+    if lines.next().is_some() {
+        return Err(unreadable("a head of more than one row"));
+    }
+    Ok(head)
 }
 
 /// Each line of `bd events tail`, which must carry the `seq` it is read
@@ -985,6 +1359,9 @@ const TABLE_HASHES: &str = "SELECT table_name AS name, dolt_hashof_table(table_n
      dolt_hashof('HEAD') AS head \
      FROM information_schema.tables WHERE table_schema = database() \
      AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+
+/// Where the events journal ends, as bd reads it.
+const JOURNAL_HEAD: &str = "SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
 
 /// One row `TABLE_HASHES` answers with.
 #[derive(Deserialize)]
@@ -1282,8 +1659,11 @@ fn writing(
         environment::EnvironmentCache::here().as_ref(),
     )
     .map_err(|failure| match failure {
-        OpenFailure::NoEnvironment => {
+        OpenFailure::NoEnvironment { error: None } => {
             anyhow::anyhow!("could not set up {}'s environment", project.name)
+        }
+        OpenFailure::NoEnvironment { error: Some(error) } => {
+            anyhow::anyhow!("could not set up {}'s environment: {error}", project.name)
         }
         OpenFailure::NoCredential => {
             anyhow::anyhow!("{}'s credential command failed", project.name)
@@ -1376,6 +1756,82 @@ mod tests {
             .into_iter()
             .find(|b| b.id == id)
             .unwrap_or_else(|| panic!("{id} is in the fixture"))
+    }
+
+    /// ark-4mm, a gh:pr gate, holding back ark-esf, as `bd list --all
+    /// --include-gates` lists them.
+    fn listing_a_gate() -> Vec<Arc<Bead>> {
+        parse_beads(include_str!(
+            "../../tests/fixtures/bd_1.3.4_list_all_gh_pr_gate.json"
+        ))
+        .expect("the captured rows parse")
+        .into_iter()
+        .map(Arc::new)
+        .collect()
+    }
+
+    /// `bead` as another bead with the one dependency `on`.
+    fn depending(bead: &Bead, id: &str, on: Dependency) -> Arc<Bead> {
+        Arc::new(Bead {
+            id: id.to_string(),
+            dependencies: vec![on],
+            ..bead.clone()
+        })
+    }
+
+    #[test]
+    fn the_open_gates_among_the_watchers_beads_are_its_beads_of_type_gate_not_closed() {
+        let mut beads = listing_a_gate();
+        let gate = beads
+            .iter()
+            .find(|bead| bead.id == "ark-4mm")
+            .expect("ark-4mm is in the capture");
+        beads.push(Arc::new(Bead {
+            id: "ark-shut".to_string(),
+            status: Status::Closed,
+            ..(**gate).clone()
+        }));
+
+        let ids: Vec<&str> = open_gates_among(&beads)
+            .iter()
+            .map(|bead| bead.id.as_str())
+            .collect();
+
+        assert_eq!(ids, ["ark-4mm"]);
+    }
+
+    /// Only a `blocks` edge in the gate's own tracker holds a bead back.
+    #[test]
+    fn the_beads_a_gate_holds_back_are_those_with_a_blocks_edge_on_it_in_its_tracker() {
+        let mut beads = listing_a_gate();
+        let held = beads
+            .iter()
+            .find(|bead| bead.id == "ark-esf")
+            .expect("ark-esf is in the capture")
+            .as_ref()
+            .clone();
+        let edge = |on: &str, edge: Edge, project: Option<&str>| Dependency {
+            on: on.to_string(),
+            edge,
+            project: project.map(str::to_string),
+        };
+        beads.push(depending(
+            &held,
+            "ark-kid",
+            edge("ark-4mm", Edge::ParentChild, None),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-far",
+            edge("ark-4mm", Edge::Blocks, Some("dunwich")),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-elsewhere",
+            edge("ark-0i5", Edge::Blocks, None),
+        ));
+
+        assert_eq!(held_back_among(&beads)["ark-4mm"], ["ark-esf"]);
     }
 
     const JOINED: &str = include_str!("../../tests/fixtures/joined_bd_list.json");
@@ -1898,8 +2354,10 @@ mod tests {
     }
 
     use crate::collect::environment::CREDENTIAL_VAR;
-    use crate::collect::run::testing::FakeRunner;
-    use crate::collect::run::FailureKind;
+    use crate::collect::run::testing::{
+        a_dropped_connection, a_failed_dial, a_server_at_its_cap, FakeRunner,
+    };
+    use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
     use crate::config::{Command, Project};
     use std::path::PathBuf;
@@ -1930,7 +2388,10 @@ mod tests {
             name: "arkham".to_string(),
             path: project_dir(),
             env: credentialled(),
-            without_a_probe: Box::leak(Box::default()),
+            refusing_sql: Box::leak(Box::default()),
+            slots: Box::leak(Box::default()),
+            patience: Patience::default(),
+            opened: Instant::now(),
             journal: false,
             unfinished_work: false,
             probed: Mutex::default(),
@@ -1963,10 +2424,13 @@ mod tests {
         Cli {
             runner,
             ambient: ambient.map(str::to_string),
-            without_a_probe: Mutex::default(),
+            refusing_sql: Mutex::default(),
+            slots: Slots::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
         }
     }
 
@@ -1978,6 +2442,469 @@ mod tests {
     /// wrapper with `bdi`'s own probe appended, through `sh`.
     fn entering_the_directory() -> String {
         format!("{DIRENV} env -0")
+    }
+
+    /// Long enough for a call nothing holds back to have started, so one
+    /// that has not is waiting.
+    const LONG_ENOUGH_TO_START: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Long enough for what is coming to have come, and short enough that
+    /// what is not is a failure rather than a hang.
+    const GIVING_UP: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[test]
+    fn a_call_past_the_bound_waits_until_a_slot_comes_free() {
+        let slots = Slots::default();
+        let (inside, entered) = (Mutex::new(0), Condvar::new());
+        let (free_one, freed) = std::sync::mpsc::channel::<()>();
+        let freed = Mutex::new(freed);
+        let past_the_bound = Mutex::new(false);
+        let until = |what: &Mutex<usize>, holds: &dyn Fn(usize) -> bool| {
+            let (now, waited) = entered
+                .wait_timeout_while(what.lock().unwrap(), GIVING_UP, |now| !holds(*now))
+                .unwrap();
+            drop(now);
+            assert!(!waited.timed_out(), "never came");
+        };
+
+        std::thread::scope(|calls| {
+            // Moved in, so a failed assertion drops it and frees every slot
+            // rather than leaving the scope waiting on them.
+            let free_one = free_one;
+            for _ in 0..MOST_AT_ONCE {
+                calls.spawn(|| {
+                    slots.run(|| {
+                        *inside.lock().unwrap() += 1;
+                        entered.notify_all();
+                        freed.lock().unwrap().recv().ok();
+                    })
+                });
+            }
+            until(&inside, &|now| now == MOST_AT_ONCE);
+            calls.spawn(|| {
+                slots.run(|| {
+                    *past_the_bound.lock().unwrap() = true;
+                    *inside.lock().unwrap() += 1;
+                    entered.notify_all();
+                })
+            });
+            std::thread::sleep(LONG_ENOUGH_TO_START);
+            assert!(
+                !*past_the_bound.lock().unwrap(),
+                "ran with every slot taken"
+            );
+
+            free_one.send(()).unwrap();
+            until(&inside, &|now| now == MOST_AT_ONCE + 1);
+            for _ in 1..MOST_AT_ONCE {
+                free_one.send(()).unwrap();
+            }
+        });
+    }
+
+    /// The tracker under `project_dir()`, opened on its credential and
+    /// waiting for each call as `patience` says.
+    fn opened_waiting<'r>(runner: &'r FakeRunner, patience: Patience) -> Reader<'r> {
+        Reader {
+            patience,
+            ..opened(runner)
+        }
+    }
+
+    /// Patience short enough for a test to run out of, with retries close
+    /// enough together that several fit inside the deadline.
+    const IMPATIENT: Patience = Patience {
+        deadline: std::time::Duration::from_millis(150),
+        first_retry: std::time::Duration::from_millis(5),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A deadline nothing in a test reaches, with retries that cost nothing.
+    const UNHURRIED: Patience = Patience {
+        deadline: GIVING_UP,
+        first_retry: std::time::Duration::from_millis(1),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A server at its cap refuses a few connections in each heavy read and
+    /// takes the next. A dial that failed is tried again, and the tracker is
+    /// read.
+    #[test]
+    fn a_dial_that_fails_is_tried_again_inside_the_deadline_and_its_answer_is_read() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![
+                Err(a_failed_dial(&listed)),
+                Err(a_failed_dial(&listed)),
+                Ok("[]".to_string()),
+            ],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 3, "{:?}", runner.calls());
+    }
+
+    /// A server at its cap also drops a connection it has just taken, and the
+    /// driver bd reaches it through says so in words of its own. That too is
+    /// a dial that failed, and is tried again.
+    #[test]
+    fn a_connection_the_server_drops_at_its_cap_is_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![Err(a_dropped_connection(&listed)), Ok("[]".to_string())],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 2, "{:?}", runner.calls());
+    }
+
+    /// A dial that never succeeds is tried again only while the deadline has
+    /// room for the wait before the next try, and then reads as the tracker
+    /// not answering, in bd's own words.
+    #[test]
+    fn a_dial_that_keeps_failing_reads_as_not_answering_once_the_deadline_has_no_room_left() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_failed_dial(&listed));
+        let started = std::time::Instant::now();
+
+        let failure = opened_waiting(&runner, IMPATIENT)
+            .asked(&["list", "--json"])
+            .expect_err("the dial never succeeds");
+
+        assert_eq!(failure, a_failed_dial(&listed));
+        assert!(
+            runner.calls().len() > 1,
+            "the dial was not tried again: {:?}",
+            runner.calls()
+        );
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past its deadline of {:?}",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
+    }
+
+    /// A read is several calls in turn, each with a deadline of its own, and
+    /// a server refusing every dial would have each retry for as long as its
+    /// deadline allows. The calls share one budget for trying again, so the
+    /// read answers once that is spent, however many calls it makes.
+    #[test]
+    fn a_read_of_a_server_refusing_every_dial_answers_once_its_retries_are_spent() {
+        let asked = ["list --json", "ready --json", "blocked --json"].map(spelled);
+        let runner = asked.iter().fold(FakeRunner::default(), |runner, argv| {
+            runner.failing(argv, a_failed_dial(argv))
+        });
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(5),
+            retrying_for: std::time::Duration::from_millis(150),
+        };
+        let reader = opened_waiting(&runner, patience);
+
+        for subcommand in ["list", "ready", "blocked"] {
+            let failure = reader
+                .asked(&[subcommand, "--json"])
+                .expect_err("the server refuses every dial");
+            assert!(dial_failed(&failure), "{failure:?}");
+        }
+
+        let lasted = reader.opened.elapsed();
+        assert!(
+            lasted < patience.retrying_for + LONG_ENOUGH_TO_START,
+            "the read lasted {lasted:?}, past its retries' {:?}",
+            patience.retrying_for
+        );
+        assert!(
+            runner.calls().len() > asked.len(),
+            "no dial was tried again: {:?}",
+            runner.calls()
+        );
+    }
+
+    /// Only a failed dial says the next try may be answered. A refused
+    /// credential, or a failure nothing places, answers the same again.
+    #[test]
+    fn a_failure_that_is_not_a_failed_dial_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let refused = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error 1045 (28000): Access denied for user 'arkham'",
+        );
+        let runner = FakeRunner::default().failing(&listed, refused.clone());
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the credential is refused");
+
+        assert_eq!(failure, refused);
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A server that says it is at its cap has not answered, and is not
+    /// tried again, because a pooling proxy says so only once its own
+    /// queue has waited.
+    #[test]
+    fn a_server_that_says_it_is_at_its_cap_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_server_at_its_cap(&listed));
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the server is at its cap");
+
+        assert_eq!(failure, a_server_at_its_cap(&listed));
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A read waiting to try a failed dial again runs no bd, so it holds no
+    /// slot while it waits, and a read of another tracker runs meanwhile.
+    #[test]
+    fn a_read_waiting_to_try_again_leaves_its_slot_to_another_read() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .with(&blocked, "[]"),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let waiting_long = Patience {
+            deadline: GIVING_UP * 4,
+            first_retry: GIVING_UP * 2,
+            retrying_for: GIVING_UP * 4,
+        };
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, waiting_long)
+                };
+                let _ = reader.asked(&["list", "--json"]);
+            });
+        }
+        let started = std::time::Instant::now();
+        while runner.calls().len() < MOST_AT_ONCE {
+            assert!(started.elapsed() < GIVING_UP, "the reads never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, UNHURRIED)
+            };
+            let _ = answered.send(reader.asked(&["blocked", "--json"]));
+        });
+
+        assert_eq!(
+            answer.recv_timeout(GIVING_UP).ok(),
+            Some(Ok("[]".to_string())),
+            "the reads waiting to try again held every slot"
+        );
+    }
+
+    /// A read waiting for a slot to try a failed dial again is still held
+    /// to its deadline, and answers with the dial that failed once the
+    /// deadline passes, rather than running bd with no time left.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_at_its_deadline() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: std::time::Duration::from_secs(1),
+            first_retry: std::time::Duration::from_millis(500),
+            retrying_for: GIVING_UP,
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.deadline * 3,
+            "the read waited {lasted:?} for a slot, past its deadline of {:?}",
+            patience.deadline
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(dialled, 1, "the read ran bd again with no time left");
+    }
+
+    /// A read waiting for a slot to try a failed dial again is held to its
+    /// read's time for retries as well as to its deadline, so a retry does
+    /// not start once the read has stopped trying again.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_once_its_retries_are_spent() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(200),
+            retrying_for: std::time::Duration::from_millis(500),
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.retrying_for * 3,
+            "the read waited {lasted:?} for a slot, past its retries' {:?}",
+            patience.retrying_for
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(
+            dialled, 1,
+            "the read tried again once its retries were spent"
+        );
+    }
+
+    /// A write whose reply timed out may have landed, and a second try would
+    /// make it twice, so a write is tried once whatever bd said.
+    #[test]
+    fn a_write_whose_dial_failed_is_not_tried_again() {
+        let added = format!(
+            "bd -C {} comments add ark-1 merged",
+            project_dir().display()
+        );
+        let runner = FakeRunner::default().failing(&added, a_failed_dial(&added));
+
+        let failure = Settling(opened_waiting(&runner, UNHURRIED))
+            .comment("ark-1", "merged")
+            .expect_err("the dial fails");
+
+        assert_eq!(failure, a_failed_dial(&added));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A bd call that never returns would hold its slot for good, and
+    /// [`MOST_AT_ONCE`] of them would stall every read. Stopped at its
+    /// deadline, each gives its slot back, so a call past the bound runs.
+    #[test]
+    fn a_call_stopped_at_its_deadline_gives_its_slot_back() {
+        let listed = spelled("list --json");
+        let runner: &'static FakeRunner =
+            Box::leak(Box::new(FakeRunner::default().stalling(&listed)));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let (answered, answers) = std::sync::mpsc::channel();
+
+        for _ in 0..=MOST_AT_ONCE {
+            let answered = answered.clone();
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, IMPATIENT)
+                };
+                let _ = answered.send(reader.asked(&["list", "--json"]));
+            });
+        }
+
+        for call in 0..=MOST_AT_ONCE {
+            let failure = answers
+                .recv_timeout(GIVING_UP)
+                .unwrap_or_else(|_| panic!("call {call} of {} never finished", MOST_AT_ONCE + 1))
+                .expect_err("the call stalls");
+            assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+        }
+        assert_eq!(
+            runner.calls().len(),
+            MOST_AT_ONCE + 1,
+            "a call stopped at its deadline was tried again"
+        );
+    }
+
+    /// A CLI told a deadline reads every tracker it opens by that deadline,
+    /// rather than by the one a CLI is born with.
+    #[test]
+    fn a_tracker_is_waited_for_no_longer_than_the_deadline_its_cli_was_given() {
+        let runner = FakeRunner::default()
+            .stalling(&spelled("ready --brief --limit 0 --json"))
+            .with(&spelled("ready --type gate --brief --limit 0 --json"), "[]");
+        let cli = launched_with(&runner, Some("hunter2")).waiting_at_most(IMPATIENT.deadline);
+        let tracker = cli
+            .of(&ambient_project())
+            .expect("nothing is run to open an ambient project");
+        let started = std::time::Instant::now();
+
+        tracker.ready().expect_err("the tracker never answers");
+
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past the deadline of {:?} it was given",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
     }
 
     /// The seam's promise: a tracker opened for a project is read in the
@@ -2056,7 +2983,7 @@ mod tests {
             .err()
             .expect("the project cannot be opened");
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
         assert!(
             runner
                 .calls()
@@ -2078,7 +3005,7 @@ mod tests {
     const WISPS: &str = include_str!("../../tests/fixtures/bd_wisps.json");
 
     /// The whole invocation the probe makes, spelled out rather than built
-    /// from the constant it asserts about: this is one of the two statements
+    /// from the constant it asserts about: this is one of the three statements
     /// `bdi` writes, and a change to it should have to be made twice.
     const PROBE_CALL: &str =
         "sql --json SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
@@ -2153,6 +3080,7 @@ mod tests {
             program: "bd".to_string(),
             detail: "bd cannot run that against this tracker".to_string(),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -2164,6 +3092,7 @@ mod tests {
             program: "bd".to_string(),
             detail: "bd could not reach the tracker".to_string(),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -2352,6 +3281,117 @@ mod tests {
     #[test]
     fn a_tracker_opened_without_its_journal_asks_bd_nothing_of_it() {
         assert_eq!(opened(&FakeRunner::default()).events(0), None);
+        assert_eq!(opened(&FakeRunner::default()).events_head(), None);
+    }
+
+    /// The whole invocation the head read makes, spelled out for the reason
+    /// `PROBE_CALL` gives.
+    const HEAD_CALL: &str = "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
+
+    fn journalling(runner: &FakeRunner) -> Reader<'_> {
+        Reader {
+            journal: true,
+            ..opened(runner)
+        }
+    }
+
+    #[test]
+    fn a_journals_head_is_the_seq_bds_counter_last_handed_out() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n9120\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(9120)));
+    }
+
+    /// bd writes the counter's row with the first record it journals, and
+    /// reads a missing row as a head of 0 itself.
+    #[test]
+    fn a_journal_bd_has_written_nothing_to_ends_at_0() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(0)));
+    }
+
+    /// A bd that keeps no counter has changed what a journal is, so the
+    /// failure is passed on. The fake runner panics on any call nobody
+    /// staged, so the journal is not read in full instead.
+    #[test]
+    fn a_tracker_without_bds_counter_cannot_say_where_its_journal_ends() {
+        let missing = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error: query error: Error 1146 (HY000): table not found: bd_events_seq",
+        );
+        let runner = FakeRunner::default().failing(&spelled(HEAD_CALL), missing.clone());
+
+        let failure = journalling(&runner)
+            .events_head()
+            .expect("the journal is read")
+            .expect_err("bd refused");
+
+        assert_eq!(failure, missing.reading("sql"));
+    }
+
+    /// bd's embedded Dolt refuses `bd sql`, so the journal's end is what its
+    /// whole journal ends with, and the refusal is not paid for again.
+    #[test]
+    fn a_store_that_cannot_run_sql_has_its_journals_end_read_from_the_journal() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), JOURNAL);
+        let reader = journalling(&runner);
+
+        let head = reader.events_head();
+        let again = reader.events_head();
+
+        assert_eq!(head, Some(Ok(6)));
+        assert_eq!(again, Some(Ok(6)));
+        runner.call(&spelled(HEAD_CALL));
+    }
+
+    /// bd refuses a read from the start of a journal it has pruned, and its
+    /// refusal names the journal's head.
+    #[test]
+    fn a_pruned_journal_on_a_store_that_cannot_run_sql_ends_where_bds_refusal_says() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .failing(
+                &spelled("events tail --since 0"),
+                RunFailure::pruned(Retained { floor: 5, head: 6 }),
+            );
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(6)));
+    }
+
+    /// A tracker that refused the probe refuses every statement, so the
+    /// journal's end is not asked of `bd sql` at all.
+    #[test]
+    fn a_tracker_that_refused_the_probe_is_not_asked_its_journals_end_by_sql() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(PROBE_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), "");
+        let reader = journalling(&runner);
+
+        assert_eq!(reader.fingerprint(), None);
+        assert_eq!(reader.events_head(), Some(Ok(0)));
+    }
+
+    #[test]
+    fn a_head_bdi_cannot_read_is_a_journal_bdi_cannot_read() {
+        for answer in ["", "seq\n4\n", "head\nfour\n", "head\n4\n5\n"] {
+            let runner = FakeRunner::default().with(&spelled(HEAD_CALL), answer);
+
+            let failure = journalling(&runner)
+                .events_head()
+                .expect("the journal is read")
+                .expect_err("an answer that names no one head");
+
+            assert_eq!(failure.kind, FailureKind::Parse, "{answer:?}");
+            assert_eq!(
+                failure.unreadable.expect("a parse failure").read,
+                "sql",
+                "{answer:?}"
+            );
+        }
     }
 
     #[test]
@@ -2492,6 +3532,7 @@ mod tests {
                     program: "bd".to_string(),
                     detail: "bd does not know a flag bdi uses".to_string(),
                     unreadable: None,
+                    ran: None,
                 },
             )
             .with(&spelled(WISP_CALL), "[]")
@@ -2830,6 +3871,7 @@ mod tests {
             program: "bd".to_string(),
             detail: "bd does not know a flag bdi uses".to_string(),
             unreadable: None,
+            ran: None,
         };
         let runner = FakeRunner::default()
             .failing(&spelled("ready --brief --limit 0 --json"), unknown_flag())
@@ -2960,6 +4002,7 @@ mod tests {
                     program: "bd".to_string(),
                     detail: "bd was refused the tracker's credential".to_string(),
                     unreadable: None,
+                    ran: None,
                 },
             )
             .with(&spelled(WISP_CALL), "[]");

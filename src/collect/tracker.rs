@@ -79,6 +79,13 @@ pub trait Tracker: Sync {
     fn events(&self, _since: u64) -> Option<Result<Vec<Value>, RunFailure>> {
         None
     }
+
+    /// The `seq` of the last record bd has written to the journal, whether
+    /// or not bd has pruned it since, and 0 where bd has written none.
+    /// `None` from a tracker opened without its journal.
+    fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+        None
+    }
 }
 
 /// Why a project drew nothing: its tracker could not be opened, or bd would
@@ -105,7 +112,10 @@ pub enum OpenFailure {
     /// `--readonly` stops neither. From 1.3.0 `--readonly` stops both.
     /// `docs/design.md`'s *Reading a tracker is not leaving it alone* has the
     /// measurement and the decision this rests on.
-    NoEnvironment,
+    ///
+    /// `error` is the error the operating system refused to start the
+    /// environment command with, where it refused.
+    NoEnvironment { error: Option<String> },
     /// The project's own `credential_command` would not run, so nothing was
     /// opened and no bd ran for it either.
     ///
@@ -146,12 +156,29 @@ pub trait Trackers: Sync {
         BTreeSet::new()
     }
 
-    /// The agent sessions watching each of `project`'s beads, by the bead's
-    /// id, as a running watcher says. `None` where no watcher answers for
-    /// the project, so nobody can say who watches its beads.
-    fn watches(&self, _project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    /// Who watches `project`'s beads, as a running watcher says. `None`
+    /// where no watcher answers for the project, so nobody can say who
+    /// watches its beads.
+    fn watches(&self, _project: &str) -> Option<Watches> {
         None
     }
+
+    /// Whether a watcher this run read through has gone, with none
+    /// answering since, so what it last said is drawn as it stood.
+    fn the_watcher_is_down(&self) -> bool {
+        false
+    }
+}
+
+/// Who watches one project's beads, as a running watcher says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Watches {
+    /// The agent sessions watching each bead, by the bead's id. A bead
+    /// nobody watches is not held.
+    pub agent_sessions: BTreeMap<String, BTreeSet<String>>,
+    /// Whether the watcher said who watches ahead of its answer, so that a
+    /// bead `agent_sessions` leaves out is watched by nobody.
+    pub whole: bool,
 }
 
 impl<T: Trackers + ?Sized> Trackers for &T {
@@ -163,8 +190,12 @@ impl<T: Trackers + ?Sized> Trackers for &T {
         (**self).unanswered_by_the_watcher()
     }
 
-    fn watches(&self, project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
+    fn watches(&self, project: &str) -> Option<Watches> {
         (**self).watches(project)
+    }
+
+    fn the_watcher_is_down(&self) -> bool {
+        (**self).the_watcher_is_down()
     }
 }
 
@@ -208,6 +239,10 @@ impl<T: Tracker + ?Sized> Tracker for &T {
     fn events(&self, since: u64) -> Option<Result<Vec<Value>, RunFailure>> {
         (**self).events(since)
     }
+
+    fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+        (**self).events_head()
+    }
 }
 
 /// Trackers that answer from what a test staged, in the model's own types,
@@ -237,6 +272,8 @@ pub mod testing {
         Among,
         /// The journal, after the `seq` given.
         Events(u64),
+        /// Where the journal ends.
+        EventsHead,
     }
 
     /// One project's tracker, answering each question from what was staged.
@@ -251,6 +288,9 @@ pub mod testing {
         /// Every record the journal holds, where the tracker was opened with
         /// one.
         journal: Mutex<Option<Result<Vec<Value>, RunFailure>>>,
+        /// The last `seq` the journal was written, which pruning leaves
+        /// where it was.
+        head: Mutex<u64>,
         as_of: Option<DateTime<Utc>>,
         commit: Option<String>,
         /// The beads that differ since the last commit, where the tracker
@@ -275,6 +315,7 @@ pub mod testing {
                 ready: Ok(BTreeSet::new()),
                 blocked: Ok(BTreeMap::new()),
                 journal: Mutex::new(None),
+                head: Mutex::new(0),
                 as_of: None,
                 commit: None,
                 changed: None,
@@ -285,6 +326,7 @@ pub mod testing {
 
         /// The same tracker, opened with a journal holding `records`.
         pub fn journalling(mut self, records: Vec<Value>) -> Self {
+            self.head = Mutex::new(records.iter().filter_map(seq_of).max().unwrap_or(0));
             self.journal = Mutex::new(Some(Ok(records)));
             self
         }
@@ -301,6 +343,8 @@ pub mod testing {
         /// with.
         pub fn writes(&self, record: Value) {
             if let Some(Ok(records)) = self.journal.lock().unwrap().as_mut() {
+                let mut head = self.head.lock().unwrap();
+                *head = seq_of(&record).map_or(*head, |seq| seq.max(*head));
                 records.push(record);
             }
         }
@@ -378,7 +422,9 @@ pub mod testing {
                 Asked::All => self.all = Err(failure),
                 Asked::Ready => self.ready = Err(failure),
                 Asked::Blocked => self.blocked = Err(failure),
-                Asked::Events(_) => self.journal = Mutex::new(Some(Err(failure))),
+                Asked::Events(_) | Asked::EventsHead => {
+                    self.journal = Mutex::new(Some(Err(failure)))
+                }
                 Asked::Changed => self.changed = None,
                 Asked::Uncommitted => self.uncommitted = None,
                 Asked::Among => self.all = Err(failure),
@@ -464,6 +510,16 @@ pub mod testing {
                 }
             }))
         }
+
+        fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+            let journal = self.journal.lock().unwrap().clone()?;
+            self.note(Asked::EventsHead);
+            Some(journal.map(|_| *self.head.lock().unwrap()))
+        }
+    }
+
+    fn seq_of(record: &Value) -> Option<u64> {
+        record["seq"].as_u64()
     }
 
     /// The trackers of every configured project, by project name.
@@ -500,8 +556,10 @@ pub mod testing {
         /// `project` asked to be read in a captured environment and `bdi`
         /// could not produce one, so nothing was opened and no bd ran for it.
         pub fn without_the_environment_it_asked_for(mut self, project: &str) -> Self {
-            self.unopenable
-                .insert(project.to_string(), OpenFailure::NoEnvironment);
+            self.unopenable.insert(
+                project.to_string(),
+                OpenFailure::NoEnvironment { error: None },
+            );
             self
         }
 

@@ -42,6 +42,9 @@ pub(super) enum Event {
     Resize,
     /// Work has moved on, and what has to be read to see it.
     Changed(Wanted),
+    /// The inbound channel has stopped taking connections, and why, or
+    /// nothing where it takes them again.
+    Taking(Option<String>),
     /// Something outside says it covers this project and nothing in it has
     /// moved, so there is nothing to read.
     Covered(String),
@@ -235,6 +238,11 @@ pub(super) trait View {
     /// setting the view learns some other way is one a reload cannot reach,
     /// which is what this hands it rather than the verdict alone.
     fn reloaded(&mut self, reloaded: Reloaded<'_>, now: DateTime<Utc>) -> bool;
+
+    /// Take what the inbound channel says of the connections it takes, which
+    /// is why it stopped or nothing where it takes them again, reporting
+    /// whether the screen has changed.
+    fn taking(&mut self, stopped: Option<String>) -> bool;
 
     /// Take note that the reader has pressed something — a key, a button, a
     /// wheel notch — before the loop works out what it means, reporting
@@ -830,6 +838,7 @@ fn answered(
         Event::Scrolled(notch) => view.scrolled(notch),
         Event::Resize => true,
         Event::Changed(wanted) => asked_for(view, outstanding, wanted),
+        Event::Taking(stopped) => view.taking(stopped),
         Event::Covered(covered) => {
             reading.covered(&covered, Utc::now());
             false
@@ -839,6 +848,7 @@ fn answered(
                 outstanding.came_back(),
                 &snapshot.projects,
                 &snapshot.speaks_until,
+                &snapshot.vouched_elsewhere,
                 &snapshot.failed_projects,
                 Utc::now(),
             );
@@ -964,6 +974,7 @@ pub(super) mod tests {
     use chrono::TimeDelta;
     use ratatui::crossterm::event::KeyCode;
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -1137,6 +1148,11 @@ pub(super) mod tests {
         /// here hands the loop a file to look at. What a check does to the
         /// foot is `Shown`'s, where a test can read the row it lands on.
         fn reloaded(&mut self, _reloaded: Reloaded<'_>, _now: DateTime<Utc>) -> bool {
+            false
+        }
+
+        /// What the channel's word does to the foot is `Shown`'s too.
+        fn taking(&mut self, _stopped: Option<String>) -> bool {
             false
         }
 
@@ -2713,7 +2729,7 @@ pub(super) mod tests {
         let mut outstanding = gathering(A_LONG_WINDOW);
         outstanding.ask(arkham(), now);
         let mut sooner = Armed::polling("ferry".to_string(), Some(AN_INTERVAL));
-        sooner.came_back(&ferry(), now, None);
+        sooner.came_back(&ferry(), now, now, None);
 
         assert_eq!(
             sleeps_for(
@@ -3336,7 +3352,12 @@ pub(super) mod tests {
         let (ask, _asked) = mpsc::channel();
         let events = waiting(vec![Event::Key(key(KeyCode::Char('x')))]);
         let mut overdue = Armed::polling("arkham".to_string(), Some(AN_INTERVAL));
-        overdue.came_back(&arkham(), Utc::now() - TimeDelta::hours(1), None);
+        overdue.came_back(
+            &arkham(),
+            Utc::now() - TimeDelta::hours(1),
+            Utc::now() - TimeDelta::hours(1),
+            None,
+        );
 
         drive(
             &mut view,
@@ -3365,7 +3386,12 @@ pub(super) mod tests {
     /// go.
     fn lapsed_an_hour_ago() -> Armed {
         let mut lapsed = Armed::polling("arkham".to_string(), None).lapsing_after(AN_INTERVAL);
-        lapsed.came_back(&arkham(), Utc::now() - TimeDelta::hours(1), None);
+        lapsed.came_back(
+            &arkham(),
+            Utc::now() - TimeDelta::hours(1),
+            Utc::now() - TimeDelta::hours(1),
+            None,
+        );
         lapsed
     }
 
@@ -3395,6 +3421,62 @@ pub(super) mod tests {
             2,
             "the first frame, and one for the lapse the keystroke landed beside"
         );
+    }
+
+    /// Rows another process read, such as a watcher's last answer held after
+    /// it went, vouch for the project only from when that process read them.
+    #[test]
+    fn rows_another_process_read_an_hour_ago_have_lapsed() {
+        let an_hour_ago =
+            BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]);
+        let collected = Snapshot {
+            read_at: an_hour_ago.clone(),
+            vouched_elsewhere: an_hour_ago,
+            ..a_snapshot()
+        };
+
+        assert_eq!(
+            lapsed_once_collected(collected),
+            Some(vec!["arkham".to_string()])
+        );
+    }
+
+    /// A read of this run's own vouches for the project once it comes back,
+    /// however long ago it began.
+    #[test]
+    fn a_read_begun_an_hour_ago_vouches_once_it_is_back() {
+        let collected = Snapshot {
+            read_at: BTreeMap::from([("arkham".to_string(), Utc::now() - TimeDelta::hours(1))]),
+            ..a_snapshot()
+        };
+
+        assert_eq!(lapsed_once_collected(collected), Some(Vec::new()));
+    }
+
+    /// What the view was last told had lapsed, once `collected` comes back
+    /// for arkham, which does not poll and lapses a minute after a vouch.
+    fn lapsed_once_collected(collected: Snapshot) -> Option<Vec<String>> {
+        let mut view = Recorder::default();
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![
+            Event::Collected(Box::new(collected)),
+            Event::Key(key(KeyCode::Char('x'))),
+        ]);
+        let not_polling =
+            Armed::polling("arkham".to_string(), None).lapsing_after(Duration::from_secs(60));
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            started(),
+            a_run_reading(vec![not_polling]),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        view.lapsed.last().cloned()
     }
 
     /// The word is what keeps a quiet project from lapsing, and it asks for
@@ -3435,7 +3517,7 @@ pub(super) mod tests {
     fn the_loop_wakes_when_a_project_would_lapse() {
         let now = Utc::now();
         let mut lapsing = Armed::polling("arkham".to_string(), None).lapsing_after(AN_INTERVAL);
-        lapsing.came_back(&arkham(), now, None);
+        lapsing.came_back(&arkham(), now, now, None);
 
         assert_eq!(
             sleeps_for(

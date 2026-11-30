@@ -30,7 +30,7 @@ pub use outstanding::Outstanding;
 pub use reading::Reading;
 pub use reading_trackers::{ReadingTrackers, Reads, Refreshing};
 pub use reload::{reads_under, Parses, Reload, Reloaded, CHECKED_EVERY};
-pub use watcher::{allocate_from_one_arena, hold, serve, Hold};
+pub use watcher::{allocate_from_one_arena, hold, raise_the_open_files_limit, serve, Hold};
 
 /// The fake trackers and panes both halves read in their tests.
 ///
@@ -40,13 +40,18 @@ pub use watcher::{allocate_from_one_arena, hold, serve, Hold};
 /// knows how a real one is asked.
 #[cfg(test)]
 pub(crate) mod fixtures {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
     use chrono::{DateTime, TimeDelta, Utc};
 
     use crate::collect::agents::testing::{pane, titled, Fake as Provider};
     use crate::collect::bd::parse_beads;
     use crate::collect::run::{FailureKind, RunFailure};
     use crate::collect::tracker::testing::{Fake, Fakes};
-    use crate::config::Config;
+    use crate::collect::tracker::{OpenFailure, Tracker, Trackers};
+    use crate::config::{Config, Project};
     use crate::model::snapshot::{Node, Tree};
     use crate::model::types::{Bead, PaneStatus};
 
@@ -257,6 +262,7 @@ path = "{FERRY}"
             program: "bd".to_string(),
             detail: "bd could not read the tracker".to_string(),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -265,5 +271,98 @@ path = "{FERRY}"
             .iter()
             .find(|n| n.id == id)
             .unwrap_or_else(|| panic!("{id} is among the beads"))
+    }
+
+    /// Trackers that hold one project's read back until the test lets it
+    /// go, and remember whether the clock let it go instead.
+    ///
+    /// The fingerprint is the first question every project's read asks, so
+    /// it is where the read is held. A test lets the read go only from
+    /// something that has to happen while it is still held, such as the
+    /// watcher being told of another project. So a hold the clock let go is
+    /// one that thing waited behind. The deadline is only what a wait that
+    /// would never end is reported in.
+    pub(crate) struct HeldBack {
+        inner: Fakes,
+        held: &'static str,
+        let_go: Mutex<bool>,
+        was_let_go: Condvar,
+        waited_alone: Mutex<bool>,
+    }
+
+    impl HeldBack {
+        const ALONE: Duration = Duration::from_secs(5);
+
+        /// `inner`, with `held`'s read held back.
+        pub(crate) fn holding(inner: Fakes, held: &'static str) -> Self {
+            Self {
+                inner,
+                held,
+                let_go: Mutex::new(false),
+                was_let_go: Condvar::new(),
+                waited_alone: Mutex::new(false),
+            }
+        }
+
+        pub(crate) fn let_go(&self) {
+            *self.let_go.lock().unwrap() = true;
+            self.was_let_go.notify_all();
+        }
+
+        /// Whether the held read went on only once the clock let it go.
+        pub(crate) fn waited_alone(&self) -> bool {
+            *self.waited_alone.lock().unwrap()
+        }
+
+        fn hold(&self, project: &str) {
+            if project != self.held {
+                return;
+            }
+            let let_go = self.let_go.lock().unwrap();
+            let (let_go, waited) = self
+                .was_let_go
+                .wait_timeout_while(let_go, Self::ALONE, |let_go| !*let_go)
+                .unwrap();
+            drop(let_go);
+            if waited.timed_out() {
+                *self.waited_alone.lock().unwrap() = true;
+            }
+        }
+    }
+
+    impl Trackers for HeldBack {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            Ok(Box::new(Holding {
+                back: self,
+                project: project.name.clone(),
+                inner: self.inner.of(project)?,
+            }))
+        }
+    }
+
+    /// One project's tracker as `HeldBack` hands it out.
+    struct Holding<'h> {
+        back: &'h HeldBack,
+        project: String,
+        inner: Box<dyn Tracker + 'h>,
+    }
+
+    impl Tracker for Holding<'_> {
+        fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
+            self.back.hold(&self.project);
+            self.inner.fingerprint()
+        }
+
+        fn all(&self) -> Result<Vec<Arc<Bead>>, RunFailure> {
+            self.inner.all()
+        }
+
+        fn ready(&self) -> Result<BTreeSet<String>, RunFailure> {
+            self.inner.ready()
+        }
+
+        fn blocked(&self) -> Result<BTreeMap<String, Vec<String>>, RunFailure> {
+            self.inner.blocked()
+        }
     }
 }

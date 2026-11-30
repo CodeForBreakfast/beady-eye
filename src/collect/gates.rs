@@ -135,6 +135,9 @@ pub struct Unseen {
 pub struct ProjectSettled {
     pub project: String,
     pub acts: Result<Vec<Act>, OpenFailure>,
+    /// Each gate waiting on the pull request for what it did, as it was
+    /// read, that bd no longer lists so.
+    pub moved: Vec<String>,
 }
 
 /// One write settling asked for, on the bead it was asked of.
@@ -169,6 +172,7 @@ pub struct Awaited {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
     pub project: String,
+    pub gate: String,
     pub until: Until,
     /// The beads the gate holds back.
     pub blocks: Vec<String>,
@@ -397,15 +401,28 @@ fn settled(
                 waiting
                     .is_none_or(|waiting| waiting.iter().any(|gate| gate.project == project.name))
             })
-            .map(|project| ProjectSettled {
-                project: project.name.clone(),
-                acts: cli.settling(project).and_then(|tracker| {
+            .map(|project| {
+                let concerned =
+                    |until: Until| new.iter().any(|(_, outcome)| outcome.concerns(until));
+                let mut moved = Vec::new();
+                let acts = cli.settling(project).and_then(|tracker| {
                     let gates = tracker.pr_gates_waiting(|wait| {
-                        wait.pull_request.is(pr)
-                            && new.iter().any(|(_, outcome)| outcome.concerns(wait.until))
+                        wait.pull_request.is(pr) && concerned(wait.until)
                     })?;
+                    moved = waiting
+                        .into_iter()
+                        .flatten()
+                        .filter(|gate| gate.project == project.name && concerned(gate.until))
+                        .filter(|gate| !gates.iter().any(|listed| listed.id == gate.gate))
+                        .map(|gate| gate.gate.clone())
+                        .collect();
                     Ok(acted(&tracker, &project.name, &gates, &new, told))
-                }),
+                });
+                ProjectSettled {
+                    project: project.name.clone(),
+                    acts,
+                    moved,
+                }
             })
             .collect(),
         unseen,
@@ -678,7 +695,7 @@ mod tests {
     }
 
     fn read(runner: &FakeRunner, project: &Project) -> Result<OpenGates, OpenFailure> {
-        Cli::new(runner).gates(project, |_| true)
+        Cli::new(runner).gates_listed(project, |_| true)
     }
 
     fn the_gate<'g>(gates: &'g [PrGate], id: &str) -> &'g PrGate {
@@ -790,7 +807,7 @@ mod tests {
     fn a_timer_gate_is_read_only_where_a_gate_naming_no_repo_is_wanted() {
         let runner = FakeRunner::default().with(&gate_list("arkham"), GATE_LIST_TIMER);
 
-        let read = Cli::new(&runner).gates(&project("arkham"), |repo| repo.is_some());
+        let read = Cli::new(&runner).gates_listed(&project("arkham"), |repo| repo.is_some());
 
         assert_eq!(read.expect("the tracker answered").timers, []);
     }
@@ -834,7 +851,7 @@ mod tests {
     fn a_bead_gate_is_read_only_where_a_gate_naming_no_repo_is_wanted() {
         let runner = FakeRunner::default().with(&gate_list("arkham"), GATE_LIST_BEAD);
 
-        let read = Cli::new(&runner).gates(&project("arkham"), |repo| repo.is_some());
+        let read = Cli::new(&runner).gates_listed(&project("arkham"), |repo| repo.is_some());
 
         assert_eq!(read.expect("the tracker answered").beads, []);
     }
@@ -919,6 +936,7 @@ mod tests {
                 program: "bd".to_string(),
                 detail: "bd could not reach the tracker".to_string(),
                 unreadable: None,
+                ran: None,
             },
         );
 
@@ -1045,6 +1063,7 @@ mod tests {
                         let wait = gate.awaits.ok()?;
                         wait.pull_request.is(pr).then(|| Waiting {
                             project: project.name.clone(),
+                            gate: gate.id.clone(),
                             until: wait.until,
                             blocks: gate.blocks,
                             made: gate.made,
@@ -2462,6 +2481,7 @@ mod tests {
             program: program.to_string(),
             detail: format!("{program} exited 1 for a reason bdi cannot place"),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -2997,6 +3017,7 @@ mod tests {
                 projects: vec![ProjectSettled {
                     project: "dunwich".to_string(),
                     acts: Ok(vec![merged("ark-0i5")]),
+                    moved: vec![],
                 },],
                 unseen: vec![],
             }
@@ -3011,6 +3032,7 @@ mod tests {
             pull_request: pr(number),
             waiting: vec![Waiting {
                 project: "arkham".to_string(),
+                gate: "ark-0i5".to_string(),
                 until,
                 blocks: blocks.iter().map(|bead| bead.to_string()).collect(),
                 made: None,
@@ -3039,6 +3061,7 @@ mod tests {
             program: "gh".to_string(),
             detail: "gh found no such repository, pull request or issue on GitHub".to_string(),
             unreadable: None,
+            ran: None,
         };
         let runner = FakeRunner::default().failing(&queried(7..=7), gone.clone());
 
@@ -3075,6 +3098,50 @@ mod tests {
         }
     }
 
+    /// A gate that bd no longer lists waiting on the pull request has moved
+    /// only where what happened would have settled it.
+    #[test]
+    fn a_gate_bd_no_longer_lists_has_moved_only_if_what_happened_concerns_it() {
+        let resolving = written(
+            "arkham",
+            &format!("gate resolve ark-eb1 --reason {READY_REASON}"),
+        );
+        let runner = captured(FakeRunner::default(), "arkham")
+            .with(
+                &gate_list("arkham"),
+                &gate_list_with_42_awaited_for_review(),
+            )
+            .with(&queried(42..=42), &answer(42, OPEN))
+            .with(&resolving, "✓ Gate resolved: ark-eb1\n");
+        let gate = |id: &str, until| Waiting {
+            project: "arkham".to_string(),
+            gate: id.to_string(),
+            until,
+            blocks: Vec::new(),
+            made: None,
+        };
+        let awaited = Awaited {
+            pull_request: pr(42),
+            waiting: vec![
+                gate("ark-eb1", Until::ReadyForReview),
+                gate("ark-gone", Until::ReadyForReview),
+                gate("ark-far", Until::Merged),
+            ],
+        };
+
+        let settled = settled_together(&runner, &[awaited]);
+
+        let [Settled::Acted { projects, .. }] = &settled[..] else {
+            panic!("settling came to {settled:?}");
+        };
+        let moved: Vec<&str> = projects
+            .iter()
+            .flat_map(|project| &project.moved)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(moved, ["ark-gone"]);
+    }
+
     /// The query about each of `numbers` in example/ark.
     fn queried(numbers: RangeInclusive<u64>) -> String {
         let fields = pr_events::fields(EVENTS);
@@ -3095,6 +3162,7 @@ mod tests {
             program: "gh".to_string(),
             detail: "gh exited 1 for a reason bdi cannot place".to_string(),
             unreadable: None,
+            ran: None,
         };
         let runner = FakeRunner::default()
             .failing(&queried(1..=100), unavailable.clone())

@@ -12,10 +12,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::Value;
 
 use crate::collect::agents::Agents;
 use crate::collect::run::{FailureKind, RunFailure};
@@ -30,11 +29,11 @@ use crate::model::snapshot::{
 };
 use crate::model::tree::{Across, Assembled, Nesting, Unreachable};
 use crate::model::types::{Bead, Pane};
-use crate::model::watching::{self, Watchers};
+use crate::model::watching::{self, ProjectWatchers};
 
 use super::tracker::{
     open_failure, refresh_project, tracker_failure, with_own_edges_unprefixed, ProjectWork, ReadAt,
-    Refresh, RootUnread,
+    Refresh, RootUnread, Tailed,
 };
 use super::watcher::{self, Answer, BeadReadiness, Held};
 
@@ -46,6 +45,9 @@ use super::watcher::{self, Answer, BeadReadiness, Held};
 /// rather than only when it was assembled.
 struct Read {
     at: DateTime<Utc>,
+    /// Whether `at` is when another process vouched for what was read,
+    /// rather than when this run read it.
+    vouched_elsewhere: bool,
     work: Result<ProjectWork, TrackerFailure>,
     /// What `work` was read against, where that could be established. The
     /// next refresh of this project skips the cascade only against this, so
@@ -208,8 +210,8 @@ enum Found {
     Unmoved,
 }
 
-/// What one collection says to a watcher, and what the source reading for
-/// it arms the next read from.
+/// What the source reading for a watcher arms the next read from, once a
+/// collection has told the watcher what each project had new to say.
 pub struct Watched {
     /// Every project the collection reads, as a snapshot names them.
     pub projects: Vec<String>,
@@ -218,8 +220,6 @@ pub struct Watched {
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
     /// Every project whose tracker could not be reached.
     pub failed_projects: Vec<FailedProject>,
-    /// What each project with something new to say says.
-    pub answers: Vec<Answer>,
 }
 
 /// The trees that reach into another project's answer, kept from one
@@ -249,50 +249,42 @@ struct ReachedFrom {
 /// One project's events journal as a collection has read it.
 #[derive(Default)]
 struct Journalled {
-    /// The last `seq` read. Nothing until the journal's end has been found,
-    /// which the first read of it does and sends none of, because a consumer
-    /// is sent the records from when it watches and none from before.
-    ///
-    /// ponytail: that first read is the whole journal, or bd's refusal of it
-    /// once bd has pruned the start, because bd offers no cheaper way to ask
-    /// where it ends. A head read from bd would lift it.
+    /// The last `seq` read. Nothing until a read has found where the journal
+    /// ends, which reads no record, because a consumer is sent the records
+    /// from when it watches and none from before.
     seq: Option<u64>,
     said: Option<watcher::Journal>,
 }
 
 impl Journalled {
-    fn read(&mut self, journal: Result<Vec<Value>, RunFailure>) {
-        let found_the_end = self.seq.is_some();
+    fn read(&mut self, journal: Result<Tailed, RunFailure>) {
         let records = match journal {
-            Ok(records) => records,
-            Err(failure) => match failure.kind {
-                FailureKind::Pruned(retained) if !found_the_end => {
-                    self.seq = Some(retained.head);
-                    Vec::new()
+            Ok(Tailed::Head(head)) => {
+                self.seq = Some(head);
+                Vec::new()
+            }
+            Ok(Tailed::Records(records)) => {
+                self.seq = records
+                    .last()
+                    .and_then(|record| record["seq"].as_u64())
+                    .or(self.seq);
+                records
+            }
+            Err(failure) => {
+                // The records bd pruned are lost to every consumer, and the
+                // ones it kept are read on the next poll.
+                if let FailureKind::Pruned(retained) = &failure.kind {
+                    self.seq = Some(retained.floor.saturating_sub(1));
                 }
-                kind => {
-                    // The records bd pruned are lost to every consumer, and
-                    // the ones it kept are read on the next poll.
-                    if let FailureKind::Pruned(retained) = kind {
-                        self.seq = Some(retained.floor.saturating_sub(1));
-                    }
-                    self.said = Some(watcher::Journal::Unreadable(tracker_failure(&failure)));
-                    return;
-                }
-            },
+                self.said = Some(watcher::Journal::Unreadable(tracker_failure(&failure)));
+                return;
+            }
         };
-        self.seq = records
-            .last()
-            .and_then(|record| record["seq"].as_u64())
-            .or(self.seq)
-            .or(Some(0));
         let mut sent = match self.said.take() {
             Some(watcher::Journal::Read(sent)) => sent,
             _ => Vec::new(),
         };
-        if found_the_end {
-            sent.extend(records);
-        }
+        sent.extend(records);
         self.said = Some(watcher::Journal::Read(sent));
     }
 }
@@ -360,9 +352,12 @@ impl Collection {
         self.drawn(cfg, trackers, &panes, &out_of_reach, &provider, filter, now)
     }
 
-    /// Read what `wanted` names, and say to a watcher what each project
-    /// standing has new to say. Where no read found anything moved, nothing
-    /// is drawn and only the projects read are spoken of.
+    /// Read what `wanted` names, and tell a watcher what each project
+    /// standing has new to say, as each tracker's read returns rather than
+    /// once the slowest has. A project not yet answered is one no tree can
+    /// see into, so a bead waiting on it is never told as ready. Where the
+    /// reads that returned together found nothing moved, nothing is drawn
+    /// and only the projects read are spoken of.
     pub fn watched(
         &mut self,
         cfg: &Config,
@@ -370,33 +365,48 @@ impl Collection {
         trackers: &dyn Trackers,
         wanted: &Wanted,
         now: DateTime<Utc>,
+        tell: &mut dyn FnMut(Answer),
     ) -> Watched {
         let (panes, provider, out_of_reach) = self.every_pane(agents);
-        self.read_named(cfg, trackers, &|project| wanted.names(project), &panes, now);
-        if !self.found.values().any(|found| *found == Found::Moved) {
-            let cfg = self.widened(cfg);
-            return Watched {
-                projects: cfg.read().map(|project| project.name.clone()).collect(),
-                speaks_until: self.speaks_until(&cfg),
-                failed_projects: Vec::new(),
-                answers: self.vouched(),
-            };
-        }
-        let snapshot = self.drawn(
-            cfg,
+        let reading = self.widened(cfg);
+        self.refresh_as_each_returns(
+            &reading,
             trackers,
+            &|project| wanted.names(project),
+            &|project| cfg.reads(project),
             &panes,
-            &out_of_reach,
-            &provider,
-            Filter::All,
             now,
+            &mut |collection, returned| {
+                collection.found.clear();
+                for (project, answer) in returned {
+                    collection.take_in(project, answer, now);
+                }
+                let answers = if collection
+                    .found
+                    .values()
+                    .any(|found| *found == Found::Moved)
+                {
+                    let snapshot = collection.drawn(
+                        cfg,
+                        trackers,
+                        &panes,
+                        &out_of_reach,
+                        &provider,
+                        Filter::All,
+                        now,
+                    );
+                    collection.answers(&snapshot)
+                } else {
+                    collection.vouched()
+                };
+                answers.into_iter().for_each(&mut *tell);
+            },
         );
-        let answers = self.answers(&snapshot);
+        let cfg = self.widened(cfg);
         Watched {
-            projects: snapshot.projects,
-            speaks_until: snapshot.speaks_until,
-            failed_projects: snapshot.failed_projects,
-            answers,
+            projects: cfg.read().map(|project| project.name.clone()).collect(),
+            speaks_until: self.speaks_until(&cfg),
+            failed_projects: self.failed_projects(&cfg),
         }
     }
 
@@ -445,6 +455,7 @@ impl Collection {
                         .filter(|name| unanswered.contains(*name))
                         .cloned()
                         .collect();
+                    snapshot.watcher_down = trackers.the_watcher_is_down();
                     return snapshot;
                 }
                 Err(needed) => {
@@ -556,84 +567,109 @@ impl Collection {
         panes: &[Pane],
         now: DateTime<Utc>,
     ) {
-        for (project, answer) in
-            self.refresh_together(cfg, trackers, named, draws_trees, panes, now)
-        {
-            match answer {
-                Ok(Refresh::Unchanged { as_of }) => {
-                    self.found
+        self.refresh_as_each_returns(
+            cfg,
+            trackers,
+            named,
+            draws_trees,
+            panes,
+            now,
+            &mut |collection, returned| {
+                for (project, answer) in returned {
+                    collection.take_in(project, answer, now);
+                }
+            },
+        );
+    }
+
+    /// Keep what one refresh of `project` said.
+    fn take_in(
+        &mut self,
+        project: &Project,
+        answer: Result<Refresh, OpenFailure>,
+        now: DateTime<Utc>,
+    ) {
+        match answer {
+            Ok(Refresh::Unchanged { as_of }) => {
+                self.found
+                    .entry(project.name.clone())
+                    .or_insert(Found::Unmoved);
+                // A skipped read is a successful read: `bdi` knows the
+                // tracker has not moved, so the project is as fresh as if
+                // the cascade had run and the foot must not draw it as
+                // stale.
+                if let Some(standing) = self.read.get_mut(&project.name) {
+                    standing.at = as_of.unwrap_or(now);
+                    standing.vouched_elsewhere = as_of.is_some();
+                }
+            }
+            Ok(Refresh::Read {
+                at,
+                work,
+                as_of,
+                journal,
+            }) => {
+                self.found.insert(project.name.clone(), Found::Moved);
+                if let Some(journal) = journal {
+                    self.journals
                         .entry(project.name.clone())
-                        .or_insert(Found::Unmoved);
-                    // A skipped read is a successful read: `bdi` knows the
-                    // tracker has not moved, so the project is as fresh as if
-                    // the cascade had run and the foot must not draw it as
-                    // stale.
-                    if let Some(standing) = self.read.get_mut(&project.name) {
-                        standing.at = as_of;
-                    }
+                        .or_default()
+                        .read(journal);
                 }
-                Ok(Refresh::Read {
-                    at,
-                    work,
-                    as_of,
-                    journal,
-                }) => {
-                    self.found.insert(project.name.clone(), Found::Moved);
-                    if let Some(journal) = journal {
-                        self.journals
-                            .entry(project.name.clone())
-                            .or_default()
-                            .read(journal);
-                    }
-                    self.reads_taken += 1;
-                    self.read.insert(
-                        project.name.clone(),
-                        Read {
-                            at: as_of,
-                            work: Ok(*work),
-                            taken_at: at.map(|at| *at),
-                        },
-                    );
-                }
-                Err(failure) => {
-                    self.found.insert(project.name.clone(), Found::Moved);
-                    // Storing what the probe just read would make this
-                    // failure sticky: the next probe would match it, the
-                    // cascade that would have recovered is skipped, and the
-                    // project keeps whatever partial state the failure left.
-                    self.reads_taken += 1;
-                    self.read.insert(
-                        project.name.clone(),
-                        Read {
-                            at: now,
-                            work: Err(open_failure(&failure)),
-                            taken_at: None,
-                        },
-                    );
-                }
+                self.reads_taken += 1;
+                self.read.insert(
+                    project.name.clone(),
+                    Read {
+                        at: as_of.unwrap_or(now),
+                        vouched_elsewhere: as_of.is_some(),
+                        work: Ok(*work),
+                        taken_at: at.map(|at| *at),
+                    },
+                );
+            }
+            Err(failure) => {
+                self.found.insert(project.name.clone(), Found::Moved);
+                // Storing what the probe just read would make this
+                // failure sticky: the next probe would match it, the
+                // cascade that would have recovered is skipped, and the
+                // project keeps whatever partial state the failure left.
+                self.reads_taken += 1;
+                self.read.insert(
+                    project.name.clone(),
+                    Read {
+                        at: now,
+                        vouched_elsewhere: false,
+                        work: Err(open_failure(&failure)),
+                        taken_at: None,
+                    },
+                );
             }
         }
     }
 
     /// One refresh of every project `named` names, made together rather
-    /// than in turn, and handed back once the last of them has answered.
+    /// than in turn, each handed to `returned` as soon as it has answered,
+    /// with any others that answered while the last was being handed over.
     ///
     /// The trackers are independent and a read of one is a sequence of round
-    /// trips, so the reads overlap. What comes back is keyed by project and
+    /// trips, so the reads overlap. What is kept is keyed by project and
     /// drawn in config order, so which tracker answered first is not
     /// something the screen can see. A read that panics is resumed here, on
-    /// the thread that asked for it, as it would have been had the reads
-    /// been made in turn.
-    fn refresh_together<'a>(
-        &self,
+    /// the thread that asked for it, once every other read has returned.
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_as_each_returns<'a>(
+        &mut self,
         cfg: &'a Config,
         trackers: &dyn Trackers,
         named: &(dyn Fn(&str) -> bool + Sync),
         draws_trees: &(dyn Fn(&str) -> bool + Sync),
         panes: &[Pane],
         now: DateTime<Utc>,
-    ) -> Vec<(&'a Project, Result<Refresh, OpenFailure>)> {
+        returned: &mut dyn FnMut(&mut Self, Vec<Returned<'a>>),
+    ) {
+        let compares = !self.once;
         std::thread::scope(|reads| {
+            let (answered, answers) = mpsc::channel();
             let reading: Vec<_> = cfg
                 .read()
                 .filter(|p| named(&p.name))
@@ -645,9 +681,9 @@ impl Collection {
                     let since = self
                         .journals
                         .get(&project.name)
-                        .and_then(|journal| journal.seq)
-                        .unwrap_or(0);
+                        .and_then(|journal| journal.seq);
                     let draws_trees = draws_trees(&project.name);
+                    let answered = answered.clone();
                     reads.spawn(move || {
                         let answer = refresh_project(
                             trackers,
@@ -656,22 +692,27 @@ impl Collection {
                             panes,
                             draws_trees,
                             standing.as_ref(),
-                            !self.once,
+                            compares,
                             since,
                             now,
                         );
-                        (project, answer)
+                        // The send fails only once whatever was taking the
+                        // answers has panicked, and that panic is the one
+                        // to report.
+                        let _ = answered.send((project, answer));
                     })
                 })
                 .collect();
-            reading
-                .into_iter()
-                .map(|read| {
-                    read.join()
-                        .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))
-                })
-                .collect()
-        })
+            drop(answered);
+            while let Ok(first) = answers.recv() {
+                let together = std::iter::once(first).chain(answers.try_iter()).collect();
+                returned(self, together);
+            }
+            for read in reading {
+                read.join()
+                    .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked));
+            }
+        });
     }
 
     /// Assemble again the trees reaching into another project's answer,
@@ -792,13 +833,15 @@ impl Collection {
         }
         let joined = &joined;
 
-        let watching: BTreeMap<&str, BTreeMap<String, Watchers>> = answered
+        let watching: BTreeMap<&str, ProjectWatchers> = answered
             .iter()
             .filter_map(|(project, _)| {
-                Some((
-                    *project,
-                    watching::in_panes(trackers.watches(project)?, panes),
-                ))
+                let watches = trackers.watches(project)?;
+                let watchers = ProjectWatchers {
+                    by_bead: watching::in_panes(watches.agent_sessions, panes),
+                    whole: watches.whole,
+                };
+                Some((*project, watchers))
             })
             .collect();
         let said: BTreeMap<&str, Said> = answered
@@ -826,18 +869,16 @@ impl Collection {
             })
             .collect();
 
-        let failed_projects = self
-            .standing(cfg)
-            .filter_map(|(project, read)| {
-                read.work.as_ref().err().map(|failure| FailedProject {
-                    project: project.to_string(),
-                    tracker: failure.clone(),
-                })
-            })
-            .collect();
+        let failed_projects = self.failed_projects(cfg);
 
         let read_at = self
             .standing(cfg)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect();
+
+        let vouched_elsewhere = self
+            .standing(cfg)
+            .filter(|(_, read)| read.vouched_elsewhere)
             .map(|(project, read)| (project.to_string(), read.at))
             .collect();
 
@@ -854,6 +895,7 @@ impl Collection {
                 trees,
                 failed_projects,
                 read_at,
+                vouched_elsewhere,
                 speaks_until,
                 read_for_reach,
             },
@@ -874,6 +916,18 @@ impl Collection {
     fn standing<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = (&'a str, &'a Read)> {
         cfg.read()
             .filter_map(|p| Some((p.name.as_str(), self.read.get(&p.name)?)))
+    }
+
+    /// Every project whose tracker could not be reached, in config order.
+    fn failed_projects(&self, cfg: &Config) -> Vec<FailedProject> {
+        self.standing(cfg)
+            .filter_map(|(project, read)| {
+                read.work.as_ref().err().map(|failure| FailedProject {
+                    project: project.to_string(),
+                    tracker: failure.clone(),
+                })
+            })
+            .collect()
     }
 
     /// When each project whose tracker answered stops speaking for it with
@@ -935,7 +989,7 @@ impl Collection {
                         pane_agents: BTreeMap::new(),
                     },
                     OutOfReach::default(),
-                )
+                );
             }
         };
         self.panes_last_answered
@@ -965,6 +1019,9 @@ impl Collection {
         (panes, provider, out_of_reach)
     }
 }
+
+/// A project whose read has returned, and what its tracker answered.
+type Returned<'a> = (&'a Project, Result<Refresh, OpenFailure>);
 
 /// One root's tree as a collection draws it: its project, its root, and the
 /// tree, or why there is none.
@@ -1241,9 +1298,11 @@ mod tests {
         holding_agent, in_session, named, pane, titled, Asked as AskedOfTheProvider,
         Fake as Provider, THE_FAKE,
     };
-    use crate::collect::run::{FailureKind, RunFailure};
+    use crate::collect::bd;
+    use crate::collect::run::{Env, FailureKind, RunFailure, Runner};
     use crate::collect::tracker::testing::{Asked, Fake, Fakes};
     use crate::collect::tracker::Tracker;
+    use crate::collect::tracker::Watches;
     use crate::collect::worktree::testing::a_linked_worktree_written_by_hand;
     use crate::model::anomaly::Anomaly;
     use crate::model::join::{BeadKey, Conflict};
@@ -1253,6 +1312,7 @@ mod tests {
     use crate::model::types::{Edge, PaneStatus, Status};
     use crate::model::watching::{Watching, WatchingAgent};
     use pretty_assertions::assert_eq;
+    use serde_json::Value;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Condvar, Mutex};
@@ -1359,6 +1419,7 @@ mod tests {
             program: "a provider".to_string(),
             detail: "no such session".to_string(),
             unreadable: None,
+            ran: None,
         });
 
         let snap = run(
@@ -1532,6 +1593,52 @@ mod tests {
         assert_eq!(snap.unanswered_by_the_watcher, ["dunwich", "ferry"]);
     }
 
+    /// Trackers whose watcher has gone.
+    struct WatcherDown(Fakes);
+
+    impl Trackers for WatcherDown {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.0.of(project)
+        }
+
+        fn the_watcher_is_down(&self) -> bool {
+            true
+        }
+    }
+
+    /// Trackers lent by reference say what they say of their watcher.
+    #[test]
+    fn trackers_lent_by_reference_say_whether_the_watcher_is_down() {
+        let down = WatcherDown(colliding_trackers());
+        let answering = colliding_trackers();
+        let lent_down: &dyn Trackers = &&down;
+        let lent_answering: &dyn Trackers = &&answering;
+
+        assert!(lent_down.the_watcher_is_down());
+        assert!(!lent_answering.the_watcher_is_down());
+    }
+
+    #[test]
+    fn a_snapshot_says_the_watcher_is_down() {
+        let down = run(
+            &two_projects(),
+            &no_panes(),
+            &WatcherDown(colliding_trackers()),
+            Filter::All,
+            now(),
+        );
+        let answering = run(
+            &two_projects(),
+            &no_panes(),
+            &colliding_trackers(),
+            Filter::All,
+            now(),
+        );
+
+        assert!(down.watcher_down);
+        assert!(!answering.watcher_down);
+    }
+
     /// Trackers whose watcher says which agent sessions watch dunwich's
     /// beads.
     struct WatchedBy {
@@ -1544,8 +1651,11 @@ mod tests {
             self.inner.of(project)
         }
 
-        fn watches(&self, project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
-            (project == "dunwich").then(|| self.watches.clone())
+        fn watches(&self, project: &str) -> Option<Watches> {
+            (project == "dunwich").then(|| Watches {
+                agent_sessions: self.watches.clone(),
+                whole: true,
+            })
         }
     }
 
@@ -1625,6 +1735,80 @@ mod tests {
             }
         );
         assert_eq!(watching_of(&snap, "dun-7"), &Watching::nobody());
+    }
+
+    /// Two questions and two gates waiting on someone. `w:p1` claims the
+    /// first question; the second gate is watched from no pane herdr reports.
+    const WAITING_ON_SOMEONE: &str = r#"[
+      {"id":"dun-7","title":"lift the ground station","status":"in_progress",
+       "priority":1,"issue_type":"epic"},
+      {"id":"dun-7.1","title":"which dish to re-point","status":"in_progress","parent":"dun-7",
+       "dependencies":[{"depends_on_id":"dun-7","type":"parent-child"}],
+       "priority":2,"issue_type":"task","labels":["human"],
+       "metadata":{"agent_pane":"w:p1"}},
+      {"id":"dun-7.2","title":"which mast to survey","status":"open","parent":"dun-7",
+       "dependencies":[{"depends_on_id":"dun-7","type":"parent-child"}],
+       "priority":2,"issue_type":"task","labels":["human"]},
+      {"id":"dun-7.3","title":"merge the dish change","status":"open","parent":"dun-7",
+       "dependencies":[{"depends_on_id":"dun-7","type":"parent-child"}],
+       "priority":2,"issue_type":"gate","labels":["outcome","human-move"]},
+      {"id":"dun-7.4","title":"merge the mast change","status":"open","parent":"dun-7",
+       "dependencies":[{"depends_on_id":"dun-7","type":"parent-child"}],
+       "priority":2,"issue_type":"gate","labels":["outcome","human-move"]}
+    ]"#;
+
+    /// The agent on a bead's claim is left out of who else watches it, but
+    /// it is woken when the bead moves, so its watch is enough.
+    #[test]
+    fn a_bead_the_config_wants_watched_is_unwatched_until_any_agent_watches_it() {
+        let cfg = Config::from_toml(&format!(
+            r#"
+[[projects]]
+name = "dunwich"
+path = "{DUNWICH}"
+
+[[anomalies.unwatched]]
+when = {{ labels = "human" }}
+
+[[anomalies.unwatched]]
+when = {{ labels = "human-move", issue_type = "gate" }}
+"#
+        ))
+        .expect("the config parses");
+        let keeper = holding_agent(
+            titled(pane("w:p1", DUNWICH, PaneStatus::Working), "the dish"),
+            "4f1c-keeper",
+        );
+        let trackers = WatchedBy {
+            inner: dunwich_with(dunwich_holding(WAITING_ON_SOMEONE)),
+            watches: BTreeMap::from([
+                (
+                    "dun-7.1".to_string(),
+                    ["4f1c-keeper"].map(str::to_string).into(),
+                ),
+                (
+                    "dun-7.3".to_string(),
+                    ["9a2e-ferryman"].map(str::to_string).into(),
+                ),
+            ]),
+        };
+
+        let snap = run(
+            &cfg,
+            &Provider::holding(vec![keeper]),
+            &trackers,
+            Filter::All,
+            now(),
+        );
+
+        let unwatched: Vec<&str> = tree_of(&snap, "dunwich")
+            .beads
+            .iter()
+            .filter(|n| n.anomalies.contains(&Anomaly::Unwatched))
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(unwatched, ["dun-7.2", "dun-7.4"]);
+        assert_eq!(watching_of(&snap, "dun-7.1"), &Watching::nobody());
     }
 
     #[test]
@@ -2267,6 +2451,37 @@ mod tests {
 
         assert_eq!(trackers.tracker("dunwich").asked(), [Asked::Fingerprint]);
         assert_eq!(after.read_at["dunwich"], vouched);
+        assert_eq!(
+            after.vouched_elsewhere,
+            BTreeMap::from([("dunwich".to_string(), vouched)])
+        );
+    }
+
+    /// A tracker read as it is asked is vouched for by this run, so the
+    /// snapshot names no other process vouching for it.
+    #[test]
+    fn a_tracker_read_as_it_is_asked_is_vouched_for_by_no_other_process() {
+        let cfg = one_project();
+        let mut standing = Collection::default();
+        let first = standing.collect(
+            &cfg,
+            &panes(),
+            &dunwich_with(dunwich_tracker()),
+            &Wanted::Everything,
+            Filter::All,
+            now(),
+        );
+        let skipped = standing.collect(
+            &cfg,
+            &panes(),
+            &dunwich_with(dunwich_tracker()),
+            &dunwich_alone(),
+            Filter::All,
+            now(),
+        );
+
+        assert_eq!(first.vouched_elsewhere, BTreeMap::new());
+        assert_eq!(skipped.vouched_elsewhere, BTreeMap::new());
     }
 
     /// Skipping the read must not skip the drawing. What a node says about
@@ -3179,6 +3394,7 @@ path = "{}"
             program: THE_FAKE.to_string(),
             detail: "no socket".to_string(),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -3484,7 +3700,7 @@ path = "{}"
             after.failed_projects,
             vec![FailedProject {
                 project: "dunwich".to_string(),
-                tracker: TrackerFailure::Auth,
+                tracker: TrackerFailure::Auth { command: None },
             }]
         );
         assert!(
@@ -4334,7 +4550,7 @@ prefix = "kad"
         assert!(matches!(
             answers[0].said,
             watcher::Said::Unreachable {
-                failure: TrackerFailure::Auth,
+                failure: TrackerFailure::Auth { command: None },
                 ..
             }
         ));
@@ -4358,14 +4574,38 @@ prefix = "kad"
         collection
     }
 
-    fn watched(collection: &mut Collection, trackers: &Fakes, wanted: &Wanted) -> Watched {
-        collection.watched(&two_projects(), &no_panes(), trackers, wanted, now())
+    /// Everything one collection told a watcher, in the order it told it,
+    /// and what it handed back once it was done.
+    struct Told {
+        watched: Watched,
+        answers: Vec<Answer>,
     }
 
-    /// What each answer said, by project: read, vouched for, found unmoved or
-    /// unreachable.
-    fn said_of(watched: &Watched) -> Vec<(&str, &'static str)> {
-        watched
+    fn told_by(
+        collection: &mut Collection,
+        cfg: &Config,
+        trackers: &dyn Trackers,
+        wanted: &Wanted,
+        now: DateTime<Utc>,
+    ) -> Told {
+        let mut answers = Vec::new();
+        let watched = collection.watched(cfg, &no_panes(), trackers, wanted, now, &mut |answer| {
+            answers.push(answer);
+        });
+        Told { watched, answers }
+    }
+
+    fn watched(collection: &mut Collection, trackers: &Fakes, wanted: &Wanted) -> Told {
+        told_by(collection, &two_projects(), trackers, wanted, now())
+    }
+
+    /// What each project was last told, in project order: read, vouched
+    /// for, found unmoved or unreachable. The last is what a watcher holds.
+    /// The order the trackers returned in decides whether a project waiting
+    /// on another is told once or twice, and is not something these tests
+    /// decide.
+    fn said_of(told: &Told) -> Vec<(&str, &'static str)> {
+        let last: BTreeMap<&str, &'static str> = told
             .answers
             .iter()
             .map(|answer| {
@@ -4378,7 +4618,8 @@ prefix = "kad"
                 };
                 (answer.project.as_str(), said)
             })
-            .collect()
+            .collect();
+        last.into_iter().collect()
     }
 
     #[test]
@@ -4390,7 +4631,155 @@ prefix = "kad"
         let first = watched(&mut Collection::default(), &trackers, &Wanted::Everything);
 
         assert_eq!(said_of(&first), [("dunwich", "read"), ("ferry", "read")]);
-        assert_eq!(first.projects, ["dunwich", "ferry"]);
+        assert_eq!(first.watched.projects, ["dunwich", "ferry"]);
+    }
+
+    /// A bd that answers every tracker with nothing, and keeps each call
+    /// running until one more is running than bd's CLI allows at once or a
+    /// moment has passed. A watcher that would break the bound breaks it here
+    /// every time rather than when its threads happen to overlap.
+    #[derive(Default)]
+    struct CrowdedServer {
+        running: Mutex<usize>,
+        most_running: Mutex<usize>,
+        changed: Condvar,
+    }
+
+    impl CrowdedServer {
+        const A_MOMENT: Duration = Duration::from_millis(20);
+
+        fn most_running(&self) -> usize {
+            *self.most_running.lock().unwrap()
+        }
+    }
+
+    impl Runner for CrowdedServer {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _cwd: Option<&Path>,
+            _env: &Env,
+        ) -> Result<String, RunFailure> {
+            assert_eq!(program, "bd", "asked to run {program} {args:?}");
+            let mut running = self.running.lock().unwrap();
+            *running += 1;
+            let mut most = self.most_running.lock().unwrap();
+            *most = (*most).max(*running);
+            drop(most);
+            self.changed.notify_all();
+            let (mut running, _) = self
+                .changed
+                .wait_timeout_while(running, Self::A_MOMENT, |running| {
+                    *running <= bd::MOST_AT_ONCE
+                })
+                .unwrap();
+            *running -= 1;
+            Ok("[]".to_string())
+        }
+    }
+
+    /// Three times as many projects as bd's CLI runs bd for at once.
+    fn more_projects_than_run_at_once() -> Config {
+        let projects: String = (0..3 * bd::MOST_AT_ONCE)
+            .map(|n| format!("[[projects]]\nname = \"p{n:02}\"\npath = \"/srv/work/p{n:02}\"\n"))
+            .collect();
+        Config::from_toml(&projects).expect("the config parses")
+    }
+
+    #[test]
+    fn a_watcher_of_many_projects_starts_within_the_bound_and_reads_every_project() {
+        let cfg = more_projects_than_run_at_once();
+        let server = CrowdedServer::default();
+
+        let first = told_by(
+            &mut Collection::default(),
+            &cfg,
+            &bd::Cli::new(&server),
+            &Wanted::Everything,
+            now(),
+        );
+
+        assert!(
+            server.most_running() <= bd::MOST_AT_ONCE,
+            "{} bd ran at once",
+            server.most_running()
+        );
+        assert_eq!(first.watched.failed_projects, []);
+        let read: Vec<_> = cfg.read().map(|p| (p.name.as_str(), "read")).collect();
+        assert_eq!(said_of(&first), read);
+    }
+
+    /// A tracker slow to answer holds back no other. Ferry's read is let go
+    /// only once the watcher has been told of dunwich, so a collection that
+    /// waited for every read before telling the watcher anything would leave
+    /// ferry held until the clock let it go.
+    #[test]
+    fn a_watcher_is_told_of_each_project_as_its_own_read_returns() {
+        let trackers = HeldBack::holding(
+            Fakes::default()
+                .with("dunwich", dunwich_tracker())
+                .with("ferry", ferry_waiting()),
+            "ferry",
+        );
+        let mut told = Vec::new();
+
+        Collection::default().watched(
+            &two_projects(),
+            &no_panes(),
+            &trackers,
+            &Wanted::Everything,
+            now(),
+            &mut |answer| {
+                if answer.project == "dunwich" {
+                    trackers.let_go();
+                }
+                told.push(answer.project);
+            },
+        );
+
+        assert!(
+            !trackers.waited_alone(),
+            "the watcher was told of dunwich only once ferry's read had returned"
+        );
+        assert_eq!(told, ["dunwich", "ferry"]);
+    }
+
+    /// Ferry's bead waits on dunwich's epic, and bd, which cannot see the
+    /// epic, calls it ready. Until dunwich's tracker answers, nothing read
+    /// says the epic is finished, so the watcher is told the bead is not
+    /// ready. Once dunwich answers with the epic closed, it is told the bead
+    /// is ready.
+    #[test]
+    fn a_bead_whose_blocker_is_in_a_project_not_yet_answered_is_never_told_as_ready() {
+        let closed = DUNWICH_TREE.replacen(r#""status":"in_progress""#, r#""status":"closed""#, 1);
+        let trackers = HeldBack::holding(
+            Fakes::default()
+                .with("dunwich", dunwich_holding(&closed))
+                .with("ferry", ferry_waiting()),
+            "dunwich",
+        );
+        let mut fer_2_ready = Vec::new();
+
+        Collection::default().watched(
+            &two_projects(),
+            &no_panes(),
+            &trackers,
+            &Wanted::Everything,
+            now(),
+            &mut |answer| {
+                if answer.project == "ferry" {
+                    fer_2_ready.push(held(std::slice::from_ref(&answer), "ferry", "fer-2").ready);
+                    trackers.let_go();
+                }
+            },
+        );
+
+        assert!(
+            !trackers.waited_alone(),
+            "the watcher was told of ferry only once dunwich's read had returned"
+        );
+        assert_eq!(fer_2_ready, [false, true]);
     }
 
     /// The probe found nothing, so there is nothing to draw and nothing new
@@ -4412,7 +4801,7 @@ prefix = "kad"
             0,
             "nothing moved, so nothing was drawn"
         );
-        assert_eq!(again.projects, ["dunwich", "ferry"]);
+        assert_eq!(again.watched.projects, ["dunwich", "ferry"]);
     }
 
     /// Dunwich moved without changing anything ferry's bead waits on, so
@@ -4500,9 +4889,9 @@ prefix = "kad"
             .with("ferry", ferry_waiting());
         let later = now() + TimeDelta::seconds(30);
 
-        let again = collection.watched(
+        let again = told_by(
+            &mut collection,
             &two_projects(),
-            &no_panes(),
             &trackers,
             &dunwich_alone(),
             later,
@@ -4548,10 +4937,10 @@ prefix = "kad"
     }
 
     /// A consumer is sent the records from when it watches, so the ones
-    /// written before the first read are where the journal ends rather than
-    /// news.
+    /// written before the first read are not news, and a journal of any
+    /// length costs the first read one question.
     #[test]
-    fn the_first_read_of_a_journal_finds_its_end_and_passes_nothing_on() {
+    fn the_first_read_of_a_journal_finds_its_end_without_reading_its_records() {
         let trackers = dunwich_journalling(vec![
             record(1, "create", "dun-7"),
             record(2, "comment", "dun-7"),
@@ -4559,12 +4948,60 @@ prefix = "kad"
         let mut collection = Collection::default();
 
         let journal = journal_after_reading(&mut collection, &trackers);
+        trackers
+            .tracker("dunwich")
+            .writes(record(3, "close", "dun-7"));
+        let after = journal_after_reading(&mut collection, &trackers);
 
+        let asked = trackers.tracker("dunwich").asked();
         assert_eq!(journal, Some(Journal::Read(Vec::new())));
-        assert!(trackers
+        assert_eq!(
+            after,
+            Some(Journal::Read(vec![record(3, "close", "dun-7")]))
+        );
+        let journal_reads: Vec<&Asked> = asked
+            .iter()
+            .filter(|was| matches!(was, Asked::Events(_) | Asked::EventsHead))
+            .collect();
+        assert_eq!(journal_reads, [&Asked::EventsHead, &Asked::Events(2)]);
+    }
+
+    /// A journal whose end bd cannot give is never read in full instead,
+    /// because the records read would be thrown away and a journal can be
+    /// long enough to hold up every other project's answer.
+    #[test]
+    fn a_journal_whose_end_will_not_answer_is_said_to_and_its_end_asked_for_again() {
+        let refusing = dunwich_with(
+            dunwich_tracker()
+                .without_a_fingerprint()
+                .journalling(vec![record(1, "create", "dun-7")])
+                .failing(Asked::EventsHead, RunFailure::parse("bd", "a torn line")),
+        );
+        let mut collection = Collection::default();
+
+        let journal = journal_after_reading(&mut collection, &refusing);
+        let answering = dunwich_journalling(vec![record(1, "create", "dun-7")]);
+        let after = journal_after_reading(&mut collection, &answering);
+
+        assert!(matches!(
+            journal,
+            Some(Journal::Unreadable(TrackerFailure::Parse(_)))
+        ));
+        assert_eq!(after, Some(Journal::Read(Vec::new())));
+        assert!(!refusing
             .tracker("dunwich")
             .asked()
-            .contains(&Asked::Events(0)));
+            .iter()
+            .any(|was| matches!(was, Asked::Events(_))));
+        assert_eq!(
+            answering
+                .tracker("dunwich")
+                .asked()
+                .iter()
+                .filter(|was| matches!(was, Asked::Events(_) | Asked::EventsHead))
+                .collect::<Vec<_>>(),
+            [&Asked::EventsHead]
+        );
     }
 
     #[test]
@@ -4598,12 +5035,22 @@ prefix = "kad"
     #[test]
     fn a_journal_is_read_before_the_beads_are() {
         let trackers = dunwich_journalling(Vec::new());
+        let mut collection = Collection::default();
 
-        journal_after_reading(&mut Collection::default(), &trackers);
+        journal_after_reading(&mut collection, &trackers);
+        journal_after_reading(&mut collection, &trackers);
 
         let asked = trackers.tracker("dunwich").asked();
-        let at = |question: Asked| asked.iter().position(|was| *was == question);
-        assert!(at(Asked::Events(0)) < at(Asked::All), "{asked:?}");
+        let at = |question: Asked, from: usize| {
+            from + asked[from..]
+                .iter()
+                .position(|was| *was == question)
+                .unwrap_or_else(|| panic!("{question:?} is asked: {asked:?}"))
+        };
+        let first_all = at(Asked::All, 0);
+        assert!(at(Asked::EventsHead, 0) < first_all, "{asked:?}");
+        let second_journal = at(Asked::Events(0), first_all);
+        assert!(second_journal < at(Asked::All, first_all + 1), "{asked:?}");
     }
 
     #[test]
@@ -4660,8 +5107,8 @@ prefix = "kad"
         );
     }
 
-    /// bd refuses a read from the start of a journal it has pruned, and its
-    /// refusal says where the journal ends.
+    /// bd's head is the last `seq` it handed out, which pruning leaves where
+    /// it was.
     #[test]
     fn a_journal_pruned_before_its_first_read_is_read_from_where_bd_says_it_ends() {
         let trackers = dunwich_journalling(vec![
@@ -4706,7 +5153,14 @@ prefix = "kad"
         let gap = journal_after_reading(&mut collection, &trackers);
         let after = journal_after_reading(&mut collection, &trackers);
 
-        assert_eq!(gap, Some(Journal::Unreadable(TrackerFailure::Unavailable)));
+        assert_eq!(
+            gap,
+            Some(Journal::Unreadable(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            }))
+        );
         assert_eq!(
             after,
             Some(Journal::Read(vec![

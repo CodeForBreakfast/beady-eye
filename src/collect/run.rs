@@ -3,11 +3,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
-use crate::collect::environment::NEVER_INHERITED;
+use regex_lite::Regex;
+
+use crate::collect::environment::{CREDENTIAL_VAR, NEVER_INHERITED};
 use crate::model::types::Unreadable;
 
 /// The variables a child process is given on top of the environment `bdi`
@@ -75,6 +80,14 @@ pub struct Retained {
 /// bd names the database and the user it authenticated as when it fails, and
 /// text that is never kept cannot leak into the output.
 ///
+/// `ran` is the exception, and says which command failed. It holds the
+/// command's own words where no phrase places the failure, and where the
+/// tracker did not answer: a placed failure is acted on by its kind, the
+/// reader of an unplaced one has nothing to act on but those words, and only
+/// the words say which of the ways not to answer a tracker took. They are
+/// kept with the tracker's password taken out, so the database and the user
+/// can reach the person running `bdi` and the password cannot.
+///
 /// `unreadable` is the one thing a failure carries past its classification,
 /// and only a `Parse` has it. Nothing was on stderr for it to have come from:
 /// a command whose output would not parse is a command that succeeded, so
@@ -84,22 +97,69 @@ pub struct RunFailure {
     pub kind: FailureKind,
     pub program: String,
     pub detail: String,
-    pub unreadable: Option<Unreadable>,
+    pub unreadable: Option<Box<Unreadable>>,
+    pub ran: Option<Box<Ran>>,
+}
+
+/// The command a failure came from, with no password left in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// The arguments `bdi` gave the program, quoted as a shell would need
+    /// them, on one line: `--readonly list --json --limit 0`.
+    pub command: String,
+    /// Why it failed, beyond the failure's kind. That is what the program
+    /// wrote to stderr where no phrase places the failure or the tracker did
+    /// not answer, and the operating system's error where the program was
+    /// never started.
+    pub why: Option<String>,
+    /// The failure was placed as the tracker not answering, so `why` says
+    /// how it did not answer rather than standing for a failure `bdi`
+    /// cannot place.
+    pub unanswered: bool,
+    /// The server said it is at its cap, so a dial straight after is
+    /// turned away the same.
+    pub at_cap: bool,
 }
 
 /// What bd's client says when the server refuses the credential. Measured
 /// against this repo's own tracker on 2026-08-30:
-/// `Error 1045 (28000): Access denied for user '<user>'`.
-const REFUSAL: [&str; 2] = ["access denied", "error 1045"];
+/// `Error 1045 (28000): Access denied for user '<user>'`. The server says
+/// "access denied" under other codes to a credential it accepted, such as
+/// 1044 for a database the user may not use, so the code alone places it.
+const REFUSAL: &str = "error 1045";
 
 /// What it says when the server is not there. Measured the same day:
 /// `Dolt server unreachable at <host>: dial tcp: lookup <host>: no such host`.
-const NO_ANSWER: [&str; 4] = [
+/// A server at its cap also drops a connection it has just taken, and bd's
+/// driver says `invalid connection` after `unexpected EOF`. Measured
+/// 2026-11-28 against a server at its 200 connections.
+const NO_ANSWER: [&str; 5] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
+    "invalid connection",
 ];
+
+/// What a server at its cap says when it turns a connection away rather
+/// than dropping it: `Error 1040 (08004): Too many connections`. A pooling
+/// proxy in front of the server says the same once its queue has waited,
+/// in the words its design fixes for it, unmeasured until the proxy exists.
+/// bd's driver leaves the state out, as `Error 1040: Too many connections`,
+/// where the server sent none, as a server refusing before its handshake may.
+const AT_CAP: [&str; 2] = [
+    "error 1040 (08004): too many connections",
+    "error 1040: too many connections",
+];
+
+/// Whether `said`, lowercased, ends a line with the server's words for being
+/// at its cap. bd ends its line with the server's error, and names the
+/// database earlier in it, so a database named in the same words is not
+/// taken for them.
+fn says_at_cap(said: &str) -> bool {
+    said.lines()
+        .any(|line| AT_CAP.iter().any(|words| line.trim_end().ends_with(words)))
+}
 
 /// What bd says to a statement its store cannot run: `bd sql` against its
 /// embedded Dolt, which has no server for the statement to reach. Measured
@@ -301,9 +361,9 @@ fn the_child_entered(cwd: Option<&Path>) -> bool {
 /// Whether bdi's own call carries a fault of its own to report, which is a
 /// different question from anything the machine answered.
 ///
-/// Both members are about the call bdi built, which bdi controls. Neither is
-/// a list of the errors a `PATH` search can come back with: that list belongs
-/// to the platform, it is unspecified, and it was measured answering three
+/// Each member is about bdi's own side of the call. None is a list of the
+/// errors a `PATH` search can come back with: that list belongs to the
+/// platform, it is unspecified, and it was measured answering three
 /// different ways across two libcs.
 ///
 /// `std` refuses a `Command` carrying a NUL byte — in the program, an
@@ -321,8 +381,17 @@ fn the_child_entered(cwd: Option<&Path>) -> bool {
 /// glibc; one nothing may enter answers `EACCES`, as a program without its
 /// execute bit does. Measured in the same run. `lstat` tells those apart and
 /// the error cannot.
+///
+/// `EMFILE` and `ENFILE` are the one place the errno is read, because POSIX
+/// gives them one meaning everywhere: the process, or the system, has no
+/// descriptor left. That is bdi's own limit, met making the pipes before bd
+/// could run, and never a verdict on the program it was starting.
 fn ours_to_report(cause: &std::io::Error, cwd: Option<&Path>) -> bool {
-    cause.raw_os_error().is_none() || !the_child_entered(cwd)
+    match cause.raw_os_error() {
+        None => true,
+        Some(libc::EMFILE | libc::ENFILE) => true,
+        Some(_) => !the_child_entered(cwd),
+    }
 }
 
 /// Where a child looks for a program it was named without a path.
@@ -349,6 +418,7 @@ impl RunFailure {
             program: program.to_string(),
             detail: format!("{program} is not installed: {cause}"),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -358,6 +428,7 @@ impl RunFailure {
             program: BD.to_string(),
             detail: format!("{BD} has pruned its events journal past where bdi read to"),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -374,6 +445,7 @@ impl RunFailure {
             program: program.to_string(),
             detail: format!("{program} could not be started: {cause}"),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -424,20 +496,47 @@ impl RunFailure {
     /// machine holding no `bd` is told so rather than told that a `bd` it
     /// does not have would not start. The cost is named in
     /// `a_refusal_nothing_can_place_is_answered_by_the_search_that_completed`.
+    ///
+    /// Each keeps the command line `args` and the system's error, with no
+    /// password left in either.
     fn could_not_start(
         program: &str,
+        args: &[&str],
         cwd: Option<&Path>,
         env: &Env,
         cause: &std::io::Error,
     ) -> Self {
-        match installed(program, cwd, env) {
+        let failure = match installed(program, cwd, env) {
             _ if ours_to_report(cause, cwd) => Self::unstartable(program, cause),
             UnderThatName::Something => {
                 Self::could_not_be_started(FailureKind::InstalledUnstartable, program, cause)
             }
             UnderThatName::Nothing => Self::not_installed(program, cause),
             UnderThatName::Unestablished => Self::unstartable(program, cause),
+        };
+        failure.ran_as(args, env, Some(&cause.to_string()))
+    }
+
+    /// This failure, naming the command line `args` it came from and why it
+    /// failed, with no password left in either.
+    fn ran_as(self, args: &[&str], env: &Env, why: Option<&str>) -> Self {
+        Self {
+            ran: Some(Box::new(Ran {
+                command: the_command(args, env),
+                why: why.map(|why| cut_short(&printable(&without_password(why, env)))),
+                unanswered: false,
+                at_cap: false,
+            })),
+            ..self
         }
+    }
+
+    /// This failure, marked as the tracker not answering.
+    fn unanswered(mut self) -> Self {
+        if let Some(ran) = self.ran.as_mut() {
+            ran.unanswered = true;
+        }
+        self
     }
 
     /// The read is left blank here and named by `reading`, because the two
@@ -451,10 +550,11 @@ impl RunFailure {
             kind: FailureKind::Parse,
             program: program.to_string(),
             detail: format!("{program} returned output bdi cannot read: {cause}"),
-            unreadable: Some(Unreadable {
+            unreadable: Some(Box::new(Unreadable {
                 read: String::new(),
                 cause: cause.to_string(),
-            }),
+            })),
+            ran: None,
         }
     }
 
@@ -470,13 +570,77 @@ impl RunFailure {
     /// Classify a non-zero exit from what the command wrote to stderr, then
     /// drop that text.
     pub(crate) fn from_exit(program: &str, code: Option<i32>, stderr: &str) -> Self {
+        Self::placed(program, stderr).unwrap_or_else(|| Self::unplaced(program, code))
+    }
+
+    /// As [`from_exit`](Self::from_exit), but the failure keeps the command
+    /// line `args`, and one no phrase places or placed as the tracker not
+    /// answering keeps what the command said, each with no password left in
+    /// it.
+    fn exited(program: &str, args: &[&str], env: &Env, code: Option<i32>, stderr: &str) -> Self {
+        match Self::placed(program, stderr) {
+            Some(placed) if placed.kind == FailureKind::Unavailable => {
+                let mut failure = placed.ran_as(args, env, Some(stderr)).unanswered();
+                if let Some(ran) = failure.ran.as_mut() {
+                    ran.at_cap = says_at_cap(&stderr.to_lowercase());
+                }
+                failure
+            }
+            Some(placed) => placed.ran_as(args, env, None),
+            None if stderr.trim().is_empty() => {
+                Self::unplaced(program, code).ran_as(args, env, Some(&said_nothing(code)))
+            }
+            None => Self::unplaced(program, code).ran_as(args, env, Some(stderr)),
+        }
+    }
+
+    /// A run of `args` stopped at its deadline, `within`, while still
+    /// running: the tracker did not answer in time.
+    pub(crate) fn did_not_finish(
+        program: &str,
+        args: &[&str],
+        env: &Env,
+        within: Duration,
+    ) -> Self {
+        Self {
+            kind: FailureKind::Unavailable,
+            program: program.to_string(),
+            detail: format!("{program} did not finish within {within:?}"),
+            unreadable: None,
+            ran: None,
+        }
+        .ran_as(
+            args,
+            env,
+            Some(&format!("{program} was stopped after {within:?}")),
+        )
+        .unanswered()
+    }
+
+    fn unplaced(program: &str, code: Option<i32>) -> Self {
+        let detail = match code {
+            Some(code) => format!("{program} exited {code} for a reason bdi cannot place"),
+            None => format!("{program} was killed by a signal"),
+        };
+        Self {
+            kind: FailureKind::Unavailable,
+            program: program.to_string(),
+            detail,
+            unreadable: None,
+            ran: None,
+        }
+    }
+
+    /// The failure a phrase on stderr places, where one does. The tracker not
+    /// answering is the one it places as `Unavailable`.
+    fn placed(program: &str, stderr: &str) -> Option<Self> {
         let said = stderr.to_lowercase();
-        let (kind, detail) = if REFUSAL.iter().any(|phrase| said.contains(phrase)) {
+        let (kind, detail) = if said.contains(REFUSAL) {
             (
                 FailureKind::Auth,
                 format!("{program} was refused the tracker's credential"),
             )
-        } else if NO_ANSWER.iter().any(|phrase| said.contains(phrase)) {
+        } else if NO_ANSWER.iter().any(|phrase| said.contains(phrase)) || says_at_cap(&said) {
             (
                 FailureKind::Unavailable,
                 format!("{program} could not reach the tracker"),
@@ -495,7 +659,7 @@ impl RunFailure {
             .then(|| retained(&said))
             .flatten()
         {
-            return Self::pruned(window);
+            return Some(Self::pruned(window));
         } else if program == GH && said.contains(NOT_ON_GITHUB) {
             (
                 FailureKind::Gone,
@@ -517,20 +681,201 @@ impl RunFailure {
                 format!("{program} cannot read that pane while it is busy"),
             )
         } else {
-            let detail = match code {
-                Some(code) => format!("{program} exited {code} for a reason bdi cannot place"),
-                None => format!("{program} was killed by a signal"),
-            };
-            (FailureKind::Unavailable, detail)
+            return None;
         };
 
-        Self {
+        Some(Self {
             kind,
             program: program.to_string(),
             detail,
             unreadable: None,
+            ran: None,
+        })
+    }
+}
+
+/// The most of what a command said that an unplaced failure keeps, in
+/// characters. A bd error is a line or two, and past this it is usage text
+/// or a trace, whose start says enough to go and look.
+const SAID_AT_MOST: usize = 1000;
+
+fn cut_short(said: &str) -> String {
+    match said.char_indices().nth(SAID_AT_MOST) {
+        Some((cut, _)) => format!("{}…", &said[..cut]),
+        None => said.to_string(),
+    }
+}
+
+/// `said` with each control character but a line break written as its
+/// escape, so it cannot move the terminal or the log it is shown in. The
+/// characters that break a line or turn text round without being control
+/// characters are escaped too, so what a reader sees is what bd wrote, in
+/// the order it wrote it.
+fn printable(said: &str) -> String {
+    let mut out = String::with_capacity(said.len());
+    for glyph in said.chars() {
+        if glyph != '\n' && moves_the_text(glyph) {
+            out.extend(glyph.escape_default());
+        } else {
+            out.push(glyph);
         }
     }
+    out
+}
+
+/// Whether `glyph` breaks a line, moves a terminal or turns text round.
+fn moves_the_text(glyph: char) -> bool {
+    glyph.is_control()
+        || matches!(
+            glyph,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// The command line `args` as a failure keeps it: with the handed password
+/// taken out of each argument, and quoted as a shell needs it.
+fn the_command(args: &[&str], env: &Env) -> String {
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| without_the_handed_password(arg, env))
+        .collect();
+    spelled(&args)
+}
+
+/// `args` as a shell needs them typed, so the command runs again when pasted
+/// after the program's name. It is one line, and moves no terminal it is
+/// shown in, because an argument holding a character that would is written
+/// with that character's escape, inside the `$'…'` quotes bash and zsh read
+/// escapes in.
+fn spelled(args: &[String]) -> String {
+    let plain = |arg: &str| {
+        !arg.is_empty()
+            && arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./=:,@%+".contains(c))
+    };
+    args.iter()
+        .map(|arg| {
+            if plain(arg) {
+                arg.clone()
+            } else if arg.chars().any(moves_the_text) {
+                with_escapes(arg)
+            } else {
+                format!("'{}'", arg.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `arg` in `$'…'` quotes, with each character that moves the text written
+/// as the escape of each byte it is made of, which reads back the same
+/// whatever the shell's locale.
+fn with_escapes(arg: &str) -> String {
+    let mut out = String::from("$'");
+    for glyph in arg.chars() {
+        match glyph {
+            '\\' => out.push_str(r"\\"),
+            '\'' => out.push_str(r"\'"),
+            '\n' => out.push_str(r"\n"),
+            '\t' => out.push_str(r"\t"),
+            '\r' => out.push_str(r"\r"),
+            glyph if moves_the_text(glyph) => {
+                for byte in glyph.to_string().bytes() {
+                    out.push_str(&format!(r"\x{byte:02x}"));
+                }
+            }
+            glyph => out.push(glyph),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// What stands in for what a command said where it said nothing: how it
+/// ended, which is all there is to go on.
+fn said_nothing(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("<nothing, and exited {code}>"),
+        None => "<nothing, and was killed by a signal>".to_string(),
+    }
+}
+
+/// What stands in for the password the child was handed.
+const TAKEN_OUT: &str = "<redacted>";
+
+/// What stands in for everything a command said that may hold a password
+/// `bdi` cannot see.
+const WITHHELD: &str = "<withheld, because it may hold a password>";
+
+/// `text` with the password the child was handed taken out, wherever it
+/// appears.
+fn without_the_handed_password(text: &str, env: &Env) -> String {
+    match env.get(CREDENTIAL_VAR) {
+        Some(password) if !password.is_empty() => text.replace(password.as_str(), TAKEN_OUT),
+        _ => text.to_string(),
+    }
+}
+
+/// `said`, trimmed, with no password left in it.
+///
+/// The password the child was handed is taken out wherever it appears,
+/// before anything trims it. bd can also find one `bdi` never sees, in its
+/// credentials file, and nothing can say where such a password ends once it
+/// is quoted, escaped, holds a space or runs over a line. So where `said`
+/// names a password anywhere, or holds an `@` as a connection string's
+/// `user:secret@` does, all of it is withheld. That costs the reader bd's
+/// words and never the password, and the command line is still kept.
+///
+/// The tests read `said` as bd wrote it, because the handed password can
+/// itself be a word that names one. The `@` in MySQL's `'user'@'host'` is
+/// passed over, because it names an account and holds no password.
+///
+/// bd can write the handed password with some of its characters encoded,
+/// which taking it out as handed would not find, so words that may hold it
+/// encoded are withheld too.
+fn without_password(said: &str, env: &Env) -> String {
+    static NAMES_A_PASSWORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)passw|pwd").expect("the pattern compiles"));
+    static AN_ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(^|\s)'[A-Za-z0-9_.$-]+'@'[A-Za-z0-9_.%:-]+'($|[\s,.;)])")
+            .expect("the pattern compiles")
+    });
+    let kept = without_the_handed_password(said, env);
+    let may_hold_it_encoded = env
+        .get(CREDENTIAL_VAR)
+        .is_some_and(|password| may_hold_encoded(&kept, password));
+    if NAMES_A_PASSWORD.is_match(said)
+        || AN_ACCOUNT.replace_all(said, "${1}${2}").contains('@')
+        || may_hold_it_encoded
+    {
+        WITHHELD.to_string()
+    } else {
+        kept.trim().to_string()
+    }
+}
+
+/// Whether `said` may hold `password` with some of its characters encoded,
+/// as a quoted string, JSON, SQL, a URL or HTML would write them. Each of
+/// those keeps the password's runs of ASCII letters and digits as they
+/// stand, so `said` may hold it where it holds a long run, and a password
+/// with no long run cannot be told from what is around it.
+fn may_hold_encoded(said: &str, password: &str) -> bool {
+    const LONG_RUN: usize = 4;
+    if password.chars().all(|glyph| glyph.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let mut runs = password
+        .split(|glyph: char| !glyph.is_ascii_alphanumeric())
+        .filter(|run| run.len() >= LONG_RUN)
+        .peekable();
+    runs.peek().is_none() || runs.any(|run| said.contains(run))
 }
 
 impl fmt::Display for RunFailure {
@@ -567,6 +912,22 @@ pub trait Runner: Sync {
         env: &Env,
     ) -> Result<String, Box<Printed>> {
         self.run(program, args, cwd, env).map_err(Printed::nothing)
+    }
+
+    /// As [`run`](Runner::run), but a program still running `within` of
+    /// starting is stopped, and the run fails as the tracker not answering.
+    ///
+    /// A runner that starts nothing has nothing to stop, which is what the
+    /// default is for.
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &Env,
+        _within: Duration,
+    ) -> Result<String, RunFailure> {
+        self.run(program, args, cwd, env)
     }
 
     /// As [`run`](Runner::run) with nothing laid over the environment, and
@@ -640,10 +1001,77 @@ impl Runner for RealRunner {
         cwd: Option<&Path>,
         env: &Env,
     ) -> Result<String, Box<Printed>> {
-        let out = told(program, args, cwd, env)
-            .output()
-            .map_err(|e| Printed::nothing(RunFailure::could_not_start(program, cwd, env, &e)))?;
-        answered(program, out)
+        let out = told(program, args, cwd, env).output().map_err(|e| {
+            Printed::nothing(RunFailure::could_not_start(program, args, cwd, env, &e))
+        })?;
+        answered(program, args, env, out)
+    }
+
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &Env,
+        within: Duration,
+    ) -> Result<String, RunFailure> {
+        let started = Instant::now();
+        let mut child = told(program, args, cwd, env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))?;
+        let (mut stdout, mut stderr) = match (
+            Unread::of(child.stdout.take()),
+            Unread::of(child.stderr.take()),
+        ) {
+            (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+            (Err(e), _) | (_, Err(e)) => {
+                let _ = child.kill();
+                std::thread::spawn(move || child.wait());
+                return Err(RunFailure::could_not_start(program, args, cwd, env, &e));
+            }
+        };
+        let mut poll = FIRST_POLL;
+        // The child is reaped only once its output has closed or it has been
+        // killed. Until then its id names it and no other process, however
+        // long ago it exited, so the kill is safe. A killed child is reaped
+        // on a thread of its own, because one stuck in uninterruptible I/O
+        // dies only once that I/O returns, and the call ends at its deadline
+        // regardless. A helper it started that still holds its output is left
+        // running, but nothing reads that output once the call has ended.
+        let status = loop {
+            stdout.read_what_is_there();
+            stderr.read_what_is_there();
+            let waited = if stdout.closed() && stderr.closed() {
+                child.try_wait()
+            } else {
+                Ok(None)
+            };
+            let left = within.saturating_sub(started.elapsed());
+            match waited {
+                Ok(Some(status)) => break status,
+                Ok(None) if !left.is_zero() => {
+                    until_either_speaks(&stdout, &stderr, poll.min(left));
+                    poll = (poll * 2).min(LONGEST_POLL);
+                }
+                waited => {
+                    let _ = child.kill();
+                    std::thread::spawn(move || child.wait());
+                    return Err(match waited {
+                        Err(e) => RunFailure::could_not_start(program, args, cwd, env, &e),
+                        _ => RunFailure::did_not_finish(program, args, env, within),
+                    });
+                }
+            }
+        };
+        let out = Output {
+            status,
+            stdout: stdout.said,
+            stderr: stderr.said,
+        };
+        answered(program, args, env, out).map_err(|printed| printed.failure)
     }
 
     fn run_feeding(&self, program: &str, args: &[&str], input: &str) -> Result<String, RunFailure> {
@@ -653,7 +1081,7 @@ impl Runner for RealRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| RunFailure::could_not_start(program, None, &env, &e))?;
+            .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
         // A program that exits without reading its input refuses the write.
         // What it answered is still what says how the run went.
         let _ = child
@@ -663,18 +1091,21 @@ impl Runner for RealRunner {
             .write_all(input.as_bytes());
         let out = child
             .wait_with_output()
-            .map_err(|e| RunFailure::could_not_start(program, None, &env, &e))?;
-        answered(program, out).map_err(|printed| printed.failure)
+            .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+        answered(program, args, &env, out).map_err(|printed| printed.failure)
     }
 }
 
-/// What a finished run hands back: its stdout where it succeeded, and why it
-/// did not where it failed, beside whatever it printed first.
-fn answered(program: &str, out: Output) -> Result<String, Box<Printed>> {
+/// What a finished run of `program` with `args` and `env` hands back: its
+/// stdout where it succeeded, and why it did not where it failed, beside
+/// whatever it printed first.
+fn answered(program: &str, args: &[&str], env: &Env, out: Output) -> Result<String, Box<Printed>> {
     if !out.status.success() {
         return Err(Box::new(Printed {
-            failure: RunFailure::from_exit(
+            failure: RunFailure::exited(
                 program,
+                args,
+                env,
                 out.status.code(),
                 &String::from_utf8_lossy(&out.stderr),
             ),
@@ -695,7 +1126,7 @@ pub fn captured(
 ) -> Result<Output, RunFailure> {
     told(program, args, cwd, env)
         .output()
-        .map_err(|e| RunFailure::could_not_start(program, cwd, env, &e))
+        .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))
 }
 
 /// Runs one command on `bdi`'s own stdin, stdout and stderr, and hands back
@@ -708,11 +1139,95 @@ pub fn handed_over(
 ) -> Result<ExitStatus, RunFailure> {
     told(program, args, cwd, env)
         .status()
-        .map_err(|e| RunFailure::could_not_start(program, cwd, env, &e))
+        .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))
 }
 
 /// A command as every child is told it: the environment `bdi` runs in, less
 /// what is never inherited, with `env` laid over it.
+/// How soon a command run with a deadline is first looked at to see whether
+/// it has finished, and the longest it goes unlooked at after that.
+const FIRST_POLL: Duration = Duration::from_millis(1);
+const LONGEST_POLL: Duration = Duration::from_millis(20);
+/// What Linux holds in a pipe by default.
+const PIPE_WORTH: usize = 64 * 1024;
+
+/// What a command has said on one pipe, read without ever blocking, so that
+/// one thread reads both of its pipes and can still stop at a deadline.
+/// Dropping it closes the pipe.
+struct Unread<P> {
+    pipe: Option<P>,
+    said: Vec<u8>,
+}
+
+impl<P: Read + AsRawFd> Unread<P> {
+    /// Refused where the pipe cannot be made nonblocking, because a read of
+    /// it could then outlast any deadline.
+    fn of(pipe: Option<P>) -> std::io::Result<Self> {
+        if let Some(pipe) = &pipe {
+            let fd = pipe.as_raw_fd();
+            // SAFETY: fcntl(2) on a pipe this owns, reading its flags and
+            // adding to them.
+            let set = unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags < 0 {
+                    flags
+                } else {
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK)
+                }
+            };
+            if set < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(Self {
+            pipe,
+            said: Vec::new(),
+        })
+    }
+
+    /// What has been written, up to one pipe's worth, so that a command
+    /// that never stops writing still leaves room to look at the clock. The
+    /// pipe is let go once it has closed.
+    fn read_what_is_there(&mut self) {
+        if let Some(pipe) = &mut self.pipe {
+            let mut read = [0; PIPE_WORTH];
+            match pipe.read(&mut read) {
+                Ok(0) => self.pipe = None,
+                Ok(n) => self.said.extend_from_slice(&read[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(_) => self.pipe = None,
+            }
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.pipe.is_none()
+    }
+
+    fn listened_for(&self) -> Option<libc::pollfd> {
+        self.pipe.as_ref().map(|pipe| libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+    }
+}
+
+/// Waits up to `at_most` for either pipe to have more to say or to close.
+fn until_either_speaks(
+    stdout: &Unread<impl Read + AsRawFd>,
+    stderr: &Unread<impl Read + AsRawFd>,
+    at_most: Duration,
+) {
+    let mut open: Vec<libc::pollfd> = [stdout.listened_for(), stderr.listened_for()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let at_most = libc::c_int::try_from(at_most.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: poll(2) on pipes these own, with the length of the slice given.
+    unsafe { libc::poll(open.as_mut_ptr(), open.len() as libc::nfds_t, at_most) };
+}
+
 fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -736,7 +1251,7 @@ fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command 
 #[cfg(test)]
 pub mod testing {
     use super::*;
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeSet, HashMap, VecDeque};
     use std::path::PathBuf;
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
@@ -811,8 +1326,48 @@ pub mod testing {
     #[derive(Default)]
     pub struct FakeRunner {
         responses: HashMap<String, Result<String, Box<Printed>>>,
+        /// Answers given one per call, ahead of `responses`, for a call
+        /// answered differently each time it is made.
+        in_turn: Mutex<HashMap<String, VecDeque<Result<String, RunFailure>>>>,
+        /// Calls that never finish, for as long as they are waited for.
+        stalling: BTreeSet<String>,
         calls: Mutex<Vec<Call>>,
         meeting: Rendezvous,
+    }
+
+    /// What bd says when its dial of the tracker's server timed out, as a
+    /// run of `argv` reports it.
+    pub fn a_failed_dial(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n",
+        )
+    }
+
+    /// `argv` run against a server at its cap that took the connection and
+    /// dropped it, in the words of the driver bd reaches the server through.
+    pub fn a_dropped_connection(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "[mysql] 2026/01/01 00:00:00 packets.go:58 unexpected EOF\n\
+             Error: failed to open database: invalid connection\n",
+        )
+    }
+
+    /// `argv` run against a server at its cap that said so rather than
+    /// dropping the connection.
+    pub fn a_server_at_its_cap(argv: &str) -> RunFailure {
+        exited_saying(
+            argv,
+            "Error: failed to open database: Error 1040 (08004): Too many connections\n",
+        )
+    }
+
+    fn exited_saying(argv: &str, stderr: &str) -> RunFailure {
+        let mut words = argv.split(' ');
+        let program = words.next().unwrap_or_default();
+        let args: Vec<&str> = words.collect();
+        RunFailure::exited(program, &args, &Env::new(), Some(1), stderr)
     }
 
     impl FakeRunner {
@@ -850,6 +1405,22 @@ pub mod testing {
                 rows.trim().trim_start_matches('[').trim_end_matches(']')
             );
             self.responses.insert(argv.to_string(), Ok(joined));
+            self
+        }
+
+        /// `argv` answered with each of `answers` in turn, one per call,
+        /// and with whatever else it is staged with once they run out.
+        pub fn in_turn(self, argv: &str, answers: Vec<Result<String, RunFailure>>) -> Self {
+            self.in_turn
+                .lock()
+                .unwrap()
+                .insert(argv.to_string(), answers.into());
+            self
+        }
+
+        /// `argv` never finishes, so a run with a deadline is stopped at it.
+        pub fn stalling(mut self, argv: &str) -> Self {
+            self.stalling.insert(argv.to_string());
             self
         }
 
@@ -923,6 +1494,28 @@ pub mod testing {
             })
         }
 
+        fn run_within(
+            &self,
+            program: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &Env,
+            within: Duration,
+        ) -> Result<String, RunFailure> {
+            let argv = format!("{program} {}", args.join(" "));
+            if !self.stalling.contains(&argv) {
+                return self.run(program, args, cwd, env);
+            }
+            self.calls.lock().unwrap().push(Call {
+                argv,
+                cwd: cwd.map(Path::to_path_buf),
+                env: env.clone(),
+                input: None,
+            });
+            std::thread::sleep(within);
+            Err(RunFailure::did_not_finish(program, args, env, within))
+        }
+
         fn run_feeding(
             &self,
             program: &str,
@@ -944,6 +1537,15 @@ pub mod testing {
             let argv = call.argv.clone();
             self.calls.lock().unwrap().push(call);
             self.meeting.arrive(&argv);
+            if let Some(next) = self
+                .in_turn
+                .lock()
+                .unwrap()
+                .get_mut(&argv)
+                .and_then(VecDeque::pop_front)
+            {
+                return next.map_err(Printed::nothing);
+            }
             match self.responses.get(&argv) {
                 Some(Ok(out)) => Ok(out.clone()),
                 Some(Err(failure)) => Err(failure.clone()),
@@ -984,6 +1586,58 @@ mod tests {
     /// database, a host and a user the output must never carry.
     const REFUSED: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1045 (28000): Access denied for user 'arkham'"#;
     const UNREACHABLE: &str = "Error: failed to open database: Dolt server unreachable at nosuchhost.invalid:3306: dial tcp: lookup nosuchhost.invalid: no such host";
+    /// A server that is there and too slow to take the connection.
+    const DIAL_TIMEOUT: &str =
+        "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n";
+
+    /// What bd writes when a pooling proxy in front of the server turns its
+    /// connection away, in the words the proxy's design fixes: at its cap
+    /// once its queue has waited, with the server not answering it, and
+    /// with the credential refused.
+    const PROXY_AT_CAP: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1040 (08004): Too many connections"#;
+    const PROXY_UNREACHABLE: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 2003 (HY000): Dolt server unreachable through the pooling proxy: dial tcp 192.0.2.7:3306: i/o timeout"#;
+    /// A server at its cap that refuses before its handshake, with no
+    /// state, in the words bd's driver gives such an error.
+    const SERVER_AT_CAP_BEFORE_ITS_HANDSHAKE: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1040: Too many connections"#;
+    const PROXY_REFUSED: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server 127.0.0.1:3310: Error 1045 (28000): Access denied for user 'arkham'"#;
+
+    /// A proxy at its cap and a proxy whose server did not answer are each
+    /// the tracker not answering, and only the second is a dial the next
+    /// try may get through.
+    #[test]
+    fn a_pooling_proxy_turning_a_connection_away_reads_as_the_tracker_not_answering() {
+        for (said, at_cap) in [
+            (PROXY_AT_CAP, true),
+            (SERVER_AT_CAP_BEFORE_ITS_HANDSHAKE, true),
+            (PROXY_UNREACHABLE, false),
+        ] {
+            let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+            assert_eq!(failure.kind, FailureKind::Unavailable, "on {said:?}");
+            let ran = failure.ran.expect("the command it ran");
+            assert!(ran.unanswered, "on {said:?}");
+            assert_eq!(ran.at_cap, at_cap, "on {said:?}");
+        }
+    }
+
+    /// bd names the database it could not open, and a database may be named
+    /// in the server's words for being at its cap. Only the server's error
+    /// says it is.
+    #[test]
+    fn a_database_named_for_the_cap_is_not_a_server_at_its_cap() {
+        let said = r#"Error: failed to open database: failed to check if database "Error 1040 (08004): Too many connections" exists on server db.example.invalid:3306: dial tcp 192.0.2.7:3306: i/o timeout"#;
+
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+        assert!(!failure.ran.expect("the command it ran").at_cap);
+    }
+
+    #[test]
+    fn a_pooling_proxy_refusing_the_credential_reads_as_a_refused_credential() {
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), PROXY_REFUSED);
+
+        assert_eq!(failure.kind, FailureKind::Auth);
+    }
 
     /// bd's refusal of `bd sql` on its embedded Dolt, as `CANNOT_RUN` was
     /// measured from.
@@ -1030,22 +1684,10 @@ mod tests {
     const PANE_BUSY: &str = r#"{"error":{"code":"agent_not_idle","message":"cannot read 8 lines while wCW:pM is working: its alternate-screen history can only be captured by scrolling while idle. Wait and retry, or use --source visible"},"id":"cli:agent:read"}"#;
 
     /// The failure of a command that wrote `stderr` and exited non-zero,
-    /// without running one. `RealRunner` hands the command's stderr to
-    /// `from_exit` as lossy UTF-8 and nothing else.
+    /// without running one. `RealRunner` classifies the command's stderr as
+    /// lossy UTF-8, the same way.
     fn classified(stderr: &str) -> RunFailure {
         RunFailure::from_exit("sh", Some(1), stderr)
-    }
-
-    /// A real subprocess writing `stderr` and exiting non-zero.
-    fn failing_command(stderr: &str) -> RunFailure {
-        RealRunner
-            .run(
-                "sh",
-                &["-c", "printf '%s' \"$1\" >&2; exit 1", "sh", stderr],
-                None,
-                &Env::new(),
-            )
-            .expect_err("the command exits non-zero")
     }
 
     /// A path in this process's own scratch space that nothing holds.
@@ -1078,17 +1720,251 @@ mod tests {
     /// As gh does for an answer from GitHub holding an error.
     #[test]
     fn stdout_comes_back_beside_the_failure_of_a_command_that_prints_then_fails() {
+        let args = ["-c", "printf 'partly'; echo 'gh: refused' >&2; exit 1"];
         let printed = RealRunner
-            .run_keeping_stdout(
-                "sh",
-                &["-c", "printf 'partly'; echo 'gh: refused' >&2; exit 1"],
-                None,
-                &Env::new(),
-            )
+            .run_keeping_stdout("sh", &args, None, &Env::new())
             .expect_err("sh exits 1");
 
         assert_eq!(printed.stdout, "partly");
-        assert_eq!(printed.failure, failing_command("gh: refused"));
+        assert_eq!(
+            printed.failure,
+            RunFailure::exited("sh", &args, &Env::new(), Some(1), "gh: refused\n")
+        );
+    }
+
+    /// Long enough for `sh` to start, run a builtin and exit on a loaded
+    /// machine.
+    const ROOM_TO_FINISH: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_command_that_finishes_inside_its_deadline_answers_as_it_would_without_one() {
+        let out = RealRunner
+            .run_within(
+                "sh",
+                &["-c", "printf 'hello'"],
+                None,
+                &Env::new(),
+                ROOM_TO_FINISH,
+            )
+            .expect("sh runs");
+
+        assert_eq!(out, "hello");
+    }
+
+    #[test]
+    fn a_command_that_fails_inside_its_deadline_fails_as_it_would_without_one() {
+        let args = [
+            "-c",
+            "printf 'dial tcp 192.0.2.7:3306: i/o timeout' >&2; exit 1",
+        ];
+        let failure = RealRunner
+            .run_within("sh", &args, None, &Env::new(), ROOM_TO_FINISH)
+            .expect_err("sh exits 1");
+
+        assert_eq!(
+            failure,
+            RunFailure::exited(
+                "sh",
+                &args,
+                &Env::new(),
+                Some(1),
+                "dial tcp 192.0.2.7:3306: i/o timeout"
+            )
+        );
+    }
+
+    /// A tracker that never answers holds its call for as long as it is
+    /// waited for. Stopped at the deadline, it reads as not answering, and
+    /// the call is over then rather than when the program would have ended.
+    #[test]
+    fn a_command_still_running_at_its_deadline_is_stopped_and_reads_as_not_answering() {
+        let args = ["-c", "exec sleep 60"];
+        let deadline = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within("sh", &args, None, &Env::new(), deadline)
+            .expect_err("sh is stopped before it finishes");
+
+        assert!(
+            started.elapsed() < ROOM_TO_FINISH,
+            "the call lasted {:?}, past its deadline of {deadline:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            failure,
+            RunFailure::did_not_finish("sh", &args, &Env::new(), deadline)
+        );
+        assert_eq!(failure.kind, FailureKind::Unavailable);
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+    }
+
+    /// A command stopped at its deadline is gone, rather than left running
+    /// with the connections it holds.
+    #[test]
+    fn a_command_stopped_at_its_deadline_is_no_longer_running() {
+        let said = std::env::temp_dir().join(format!("bdi-stopped-{}", std::process::id()));
+        let marker = said.to_str().expect("the temporary path is text");
+
+        RealRunner
+            .run_within(
+                "sh",
+                &["-c", r#"echo $$ > "$1"; exec sleep 60"#, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("sh is stopped before it finishes");
+
+        let pid: i32 = std::fs::read_to_string(&said)
+            .expect("sh said who it was")
+            .trim()
+            .parse()
+            .expect("a process id");
+        let _ = std::fs::remove_file(&said);
+        let started = std::time::Instant::now();
+        // Signal 0 asks only whether the process is there to be signalled.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                started.elapsed() < ROOM_TO_FINISH,
+                "the command was still running {ROOM_TO_FINISH:?} after its deadline"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A command run with a deadline is in `bdi`'s own process group, so an
+    /// interrupt typed at `bdi`'s terminal reaches it too.
+    #[test]
+    fn a_command_run_with_a_deadline_is_interrupted_with_bdi() {
+        let said = std::env::temp_dir().join(format!("bdi-grouped-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let marker = said
+            .to_str()
+            .expect("the temporary path is text")
+            .to_string();
+        std::thread::spawn(move || {
+            RealRunner.run_within(
+                "sh",
+                &["-c", r#"echo $$ > "$1"; exec sleep 60"#, "sh", &marker],
+                None,
+                &Env::new(),
+                ROOM_TO_FINISH,
+            )
+        });
+
+        let started = std::time::Instant::now();
+        let pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&said)
+                .ok()
+                .and_then(|said| said.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                started.elapsed() < ROOM_TO_FINISH,
+                "sh never said who it was"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = std::fs::remove_file(&said);
+
+        // SAFETY: getpgid(2) reads; 0 names this process.
+        let (its, ours) = unsafe { (libc::getpgid(pid), libc::getpgid(0)) };
+        // SAFETY: kill(2) on the id sh still holds, its deadline not yet up.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(its, ours, "the command is in a process group of its own");
+    }
+
+    /// A command that exits while a helper it started still holds its output
+    /// open has not finished, so the call ends at its deadline rather than
+    /// waiting for as long as the helper runs.
+    #[test]
+    fn a_command_whose_helper_holds_its_output_after_it_exits_is_given_up_at_its_deadline() {
+        let said = std::env::temp_dir().join(format!("bdi-outliving-{}", std::process::id()));
+        let marker = said.to_str().expect("the temporary path is text");
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within(
+                "sh",
+                &["-c", r#"sleep 60 & echo $! > "$1"; exit 0"#, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the output never closes");
+
+        let lasted = started.elapsed();
+        if let Some(helper) = std::fs::read_to_string(&said)
+            .ok()
+            .and_then(|said| said.trim().parse::<i32>().ok())
+        {
+            // SAFETY: kill(2) on the helper's id, which it holds for a minute.
+            unsafe { libc::kill(helper, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(&said);
+        assert!(lasted < ROOM_TO_FINISH, "the call lasted {lasted:?}");
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+    }
+
+    /// A command given up at its deadline is read no longer, so a helper
+    /// still holding its output finds nobody reading it, rather than keeping
+    /// a reader and the pipe alive for as long as the helper runs.
+    #[test]
+    fn a_command_given_up_at_its_deadline_leaves_nothing_reading_its_output() {
+        let said = std::env::temp_dir().join(format!("bdi-unread-{}", std::process::id()));
+        let _ = std::fs::remove_file(&said);
+        let marker = said.to_str().expect("the temporary path is text");
+        let script = r#"(trap '' PIPE; sleep 1; if echo still-there; then w=read; else w=unread; fi; echo $w > "$1") & exit 0"#;
+
+        RealRunner
+            .run_within(
+                "sh",
+                &["-c", script, "sh", marker],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the output never closes");
+
+        let started = std::time::Instant::now();
+        let heard = loop {
+            match std::fs::read_to_string(&said) {
+                Ok(heard) if heard.ends_with('\n') => break heard,
+                _ => {
+                    assert!(started.elapsed() < ROOM_TO_FINISH, "the helper never wrote");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        };
+        let _ = std::fs::remove_file(&said);
+        assert_eq!(heard, "unread\n");
+    }
+
+    /// A command that never stops writing keeps its output open and busy,
+    /// and is still given up at its deadline. It writes at a shell's pace,
+    /// so what the call keeps is small however fast the machine.
+    #[test]
+    fn a_command_that_never_stops_writing_is_given_up_at_its_deadline() {
+        let started = std::time::Instant::now();
+
+        let failure = RealRunner
+            .run_within(
+                "sh",
+                &["-c", "while :; do echo still-talking; done"],
+                None,
+                &Env::new(),
+                Duration::from_millis(200),
+            )
+            .expect_err("the loop never finishes");
+
+        let lasted = started.elapsed();
+        assert!(
+            lasted < Duration::from_secs(2),
+            "the call lasted {lasted:?}"
+        );
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
     }
 
     /// The leading risk in the design: a child inherits the parent's
@@ -1125,15 +2001,15 @@ mod tests {
 
     #[test]
     fn a_command_fed_input_that_fails_is_a_failure() {
+        let args = ["-c", "cat >/dev/null; echo 'gh: refused' >&2; exit 1"];
         let failure = RealRunner
-            .run_feeding(
-                "sh",
-                &["-c", "cat >/dev/null; echo 'gh: refused' >&2; exit 1"],
-                "x",
-            )
+            .run_feeding("sh", &args, "x")
             .expect_err("sh exits 1");
 
-        assert_eq!(failure, failing_command("gh: refused"));
+        assert_eq!(
+            failure,
+            RunFailure::exited("sh", &args, &Env::new(), Some(1), "gh: refused\n")
+        );
     }
 
     #[test]
@@ -1269,6 +2145,48 @@ mod tests {
         }
     }
 
+    /// The server's refusal of a credential it accepted for a database the
+    /// user may not use, in the MySQL wire format bd passes through. The
+    /// credential was good, so nothing about it is placed.
+    const NO_SUCH_GRANT: &str = r#"Error: failed to open database: failed to check if database "arkham" exists on server db.example.invalid:3306: Error 1044 (42000): Access denied for user 'arkham'@'%' to database 'arkham'"#;
+
+    /// Only error 1045 is the server refusing the credential. Every other
+    /// error bd says "access denied" for came from a server that accepted
+    /// it, so placing one as a refused credential names the wrong error.
+    #[test]
+    fn only_a_refused_credential_is_placed_as_one() {
+        for denied in [
+            NO_SUCH_GRANT,
+            "Error 1142 (42000): SELECT command denied to user 'arkham'@'%' for table 'issues'",
+            "Error 1143 (42000): SELECT command denied to user 'arkham'@'%' for column 'id' in table 'issues'",
+            "Error 1227 (42000): Access denied; you need (at least one of) the SUPER privilege(s) for this operation",
+        ] {
+            assert_ne!(classified(denied).kind, FailureKind::Auth, "on {denied:?}");
+        }
+        assert_eq!(classified(REFUSED).kind, FailureKind::Auth);
+    }
+
+    /// A credential accepted for a database it may not use is a failure the
+    /// reader can act on only with bd's own words, so the failure keeps them.
+    #[test]
+    fn a_database_refused_to_a_good_credential_keeps_what_bd_said() {
+        let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), NO_SUCH_GRANT);
+
+        assert_eq!(
+            failure.ran.and_then(|ran| ran.why).as_deref(),
+            Some(NO_SUCH_GRANT)
+        );
+    }
+
+    /// A retry that met no server and then a refusal the credential did not
+    /// cause is placed by the server that did not answer.
+    #[test]
+    fn a_retry_that_met_no_server_and_a_database_refusal_could_not_reach_the_tracker() {
+        let mixed = format!("{UNREACHABLE}\n{NO_SUCH_GRANT}");
+
+        assert_eq!(classified(&mixed).kind, FailureKind::Unavailable);
+    }
+
     /// bd's failures name the database and the user it authenticated as.
     #[test]
     fn bds_error_text_never_survives_into_the_failure() {
@@ -1304,6 +2222,365 @@ mod tests {
                 "text on stderr reached a failure's own field: {said:?}"
             );
         }
+    }
+
+    /// A failure no phrase places is one the reader can do nothing about
+    /// without the command's own words, so it keeps them, beside the command
+    /// line `bdi` gave it, quoted so it can be run again by hand.
+    #[test]
+    fn a_failure_bdi_cannot_place_keeps_the_command_and_what_it_said() {
+        let failure = RealRunner
+            .run(
+                "sh",
+                &["-c", "echo '  Error: the ledger is sealed  ' >&2; exit 3"],
+                None,
+                &Env::new(),
+            )
+            .expect_err("the command exits non-zero");
+
+        assert_eq!(failure.kind, FailureKind::Unavailable);
+        assert_eq!(
+            failure.ran,
+            Some(Box::new(Ran {
+                command: r#"-c 'echo '\''  Error: the ledger is sealed  '\'' >&2; exit 3'"#
+                    .to_string(),
+                why: Some("Error: the ledger is sealed".to_string()),
+                unanswered: false,
+                at_cap: false,
+            }))
+        );
+    }
+
+    /// A command that wrote nothing still says which command it was, and
+    /// how it ended stands in for what it said.
+    #[test]
+    fn a_silent_failure_bdi_cannot_place_still_names_its_command_and_how_it_ended() {
+        let ran = |script: &str| {
+            RealRunner
+                .run("sh", &["-c", script], None, &Env::new())
+                .expect_err("the command fails")
+                .ran
+                .map(|ran| *ran)
+        };
+
+        assert_eq!(
+            ran("exit 3"),
+            Some(Ran {
+                command: "-c 'exit 3'".to_string(),
+                why: Some("<nothing, and exited 3>".to_string()),
+                unanswered: false,
+                at_cap: false,
+            })
+        );
+        assert_eq!(
+            ran("kill -9 $$").and_then(|ran| ran.why),
+            Some("<nothing, and was killed by a signal>".to_string())
+        );
+    }
+
+    /// Every failure a phrase places but the tracker not answering is acted
+    /// on by its kind, and keeps the command it failed on but nothing of
+    /// what was said: a refused credential is the one whose words name the
+    /// database and the user.
+    #[test]
+    fn a_failure_bdi_places_keeps_its_command_and_none_of_what_it_said() {
+        for said in [REFUSED, EMBEDDED, NO_SUCH_FLAG, PRUNED] {
+            let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+            assert_eq!(
+                failure.ran,
+                Some(Box::new(Ran {
+                    command: "list".to_string(),
+                    why: None,
+                    unanswered: false,
+                    at_cap: false,
+                })),
+                "on {said:?}"
+            );
+        }
+    }
+
+    /// A tracker can fail to answer four ways, and only bd's words say
+    /// which. A failure placed as not answering keeps them beside its
+    /// command, as an unplaced one does.
+    #[test]
+    fn a_tracker_that_did_not_answer_keeps_what_bd_said() {
+        for said in [UNREACHABLE, DIAL_TIMEOUT] {
+            let failure = RunFailure::exited("bd", &["list"], &Env::new(), Some(1), said);
+
+            assert_eq!(failure.kind, FailureKind::Unavailable, "on {said:?}");
+            assert_eq!(
+                failure.ran.and_then(|ran| ran.why).as_deref(),
+                Some(said.trim_end()),
+                "on {said:?}"
+            );
+        }
+    }
+
+    /// What a tracker that did not answer said is kept under the rules an
+    /// unplaced failure's words are: the handed password is taken out where
+    /// it stands, and words that may hold another are withheld.
+    #[test]
+    fn no_password_survives_into_what_a_tracker_that_did_not_answer_said() {
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), "hunter2".to_string())]);
+        let why = |said: &str| {
+            RunFailure::exited("bd", &["list"], &env, Some(1), said)
+                .ran
+                .and_then(|ran| ran.why)
+        };
+
+        assert_eq!(
+            why("Error: dial tcp 192.0.2.7:3306: i/o timeout as hunter2\n").as_deref(),
+            Some("Error: dial tcp 192.0.2.7:3306: i/o timeout as <redacted>")
+        );
+        assert_eq!(
+            why("Error: dial tcp arkham:s3s4me@tcp(db.example.invalid:3306): i/o timeout\n")
+                .as_deref(),
+            Some(WITHHELD)
+        );
+    }
+
+    /// A program the operating system would not start keeps the command it
+    /// was asked to run and the system's error, with the handed password
+    /// taken out of both. A file with no execute bit is one bdi can make
+    /// here, and it is refused the way a `bdi` out of file descriptors is.
+    #[test]
+    fn a_program_that_never_started_keeps_its_command_and_the_systems_error() {
+        let held = nothing_holds("unstarted");
+        std::fs::create_dir(&held).expect("the directory is ours to make");
+        let program = held.join("bd");
+        std::fs::write(&program, "#!/bin/sh\n").expect("the program is ours to write");
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), "hunter2".to_string())]);
+
+        let failure = RealRunner
+            .run(
+                &program.display().to_string(),
+                &["--readonly", "list", "--as", "hunter2"],
+                None,
+                &env,
+            )
+            .expect_err("the program cannot run");
+        let _ = std::fs::remove_dir_all(&held);
+
+        assert_eq!(failure.kind, FailureKind::InstalledUnstartable);
+        assert_eq!(
+            failure.ran,
+            Some(Box::new(Ran {
+                command: "--readonly list --as '<redacted>'".to_string(),
+                why: Some("Permission denied (os error 13)".to_string()),
+                unanswered: false,
+                at_cap: false,
+            }))
+        );
+    }
+
+    /// The handed password can itself be a word that marks a password, and
+    /// taking it out leaves the mark that shows another may be there.
+    #[test]
+    fn a_handed_password_that_marks_a_password_still_withholds_the_words() {
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), "pwd".to_string())]);
+        assert_eq!(without_password("Error: bad pwd=s3cret\n", &env), WITHHELD);
+    }
+
+    /// bd can write the handed password with its other characters encoded,
+    /// where taking out the password as it was handed finds nothing. Every
+    /// encoding keeps the password's runs of letters and digits, so words
+    /// holding a long one are withheld, and a password with no long one
+    /// withholds them all. A password of letters and digits alone is
+    /// written as handed, and leaves the words be.
+    #[test]
+    fn a_handed_password_bd_may_write_encoded_withholds_words_holding_part_of_it() {
+        let handed =
+            |password: &str| Env::from([(CREDENTIAL_VAR.to_string(), password.to_string())]);
+        for (password, said) in [
+            ("tab\there", "Error: bad value \"tab\\there\""),
+            ("quo\"te4", "Error: bad value \"quo\\\"te4\""),
+            ("ledger's4fe", "Error: near 'ledger''s4fe'"),
+            ("ledger's4fe", "Error: bad query ledger%27s4fe"),
+            ("ledger's4fe", "Error: bad value ledger&#39;s4fe"),
+            ("a!b?c", "Error: the ledger is sealed"),
+        ] {
+            assert_eq!(
+                without_password(&format!("{said}\n"), &handed(password)),
+                WITHHELD,
+                "on {said:?} with {password:?}"
+            );
+        }
+        let sealed = "Error: the ledger is sealed in C:\\ledger";
+        assert_eq!(without_password(sealed, &handed("hunter2")), sealed);
+        assert_eq!(
+            without_password(
+                "Error: ping failed as ledger's4fe\n",
+                &handed("ledger's4fe")
+            ),
+            "Error: ping failed as <redacted>"
+        );
+    }
+
+    /// MySQL names an account as `'user'@'host'`, which holds no password,
+    /// and a privilege error that names one keeps its words. A connection
+    /// string beside it still withholds them, and so does one quoted to look
+    /// like an account.
+    #[test]
+    fn an_account_named_as_mysql_names_it_keeps_the_words() {
+        let denied = "Error 1142 (42000): SELECT command denied to user 'arkham'@'192.0.2.7' for table 'issues'";
+        assert_eq!(
+            without_password(&format!("{denied}\n"), &Env::new()),
+            denied
+        );
+        for unseen in [
+            "over arkham:s3s4me@tcp(db.example.invalid:3306)",
+            "over mysql://arkham:'s3s4me'@'db.example.invalid'",
+            "over 'arkham s3s4me'@'db.example.invalid'",
+            "over 'open\nsesame'@'db.example.invalid'",
+            "over 'arkham'@'s3s4me@db.example.invalid'",
+            "over 'arkham_pwd_s3s4me'@'db.example.invalid'",
+            "over secret='s3s4me'@'db.example.invalid'",
+            "over 'arkham'@'db.example.invalid'/s3s4me",
+        ] {
+            let said = format!("{denied} {unseen}\n");
+            assert_eq!(
+                without_password(&said, &Env::new()),
+                WITHHELD,
+                "on {said:?}"
+            );
+        }
+    }
+
+    /// bd is handed the tracker's password in its environment, and can find
+    /// one in its credentials file that `bdi` never sees. Neither reaches what
+    /// an unplaced failure keeps, from the words or from the command line,
+    /// whatever form the password takes there. The handed one is taken out
+    /// where it stands, even where it ends in a space bd's words would lose.
+    /// Words that may hold the other are withheld, all of them, however the
+    /// password is spaced or split over lines.
+    #[test]
+    fn no_password_survives_into_what_an_unplaced_failure_keeps() {
+        let handed = "hunter'2 ";
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), handed.to_string())]);
+        let kept = |said: &str| {
+            let words = nothing_holds("unplaced-words");
+            std::fs::write(&words, said).expect("the words are ours to write");
+            let failure = RealRunner
+                .run(
+                    "sh",
+                    &[
+                        "-c",
+                        r#"cat "$1" >&2; exit 1"#,
+                        handed,
+                        &words.display().to_string(),
+                    ],
+                    None,
+                    &env,
+                )
+                .expect_err("the command exits non-zero");
+            let _ = std::fs::remove_file(&words);
+            *failure.ran.expect("the failure names its command")
+        };
+
+        let handed_back = kept("Error: ping failed as hunter'2 \n");
+        assert_eq!(
+            handed_back.why.as_deref(),
+            Some("Error: ping failed as <redacted>")
+        );
+        assert!(
+            handed_back
+                .command
+                .contains(r#"'cat "$1" >&2; exit 1' '<redacted>' "#),
+            "the command line is kept around the password: {handed_back:?}"
+        );
+
+        for unseen in [
+            "dsn arkham:tr0ub4dor@tcp(db.example.invalid:3306)/arkham",
+            "url mysql://arkham:s3s4me@db.example.invalid/arkham",
+            "url mysql://arkham:open sesame@db.example.invalid/arkham",
+            "dsn arkham:correct\nhorse@tcp(db.example.invalid:3306)/arkham",
+            "password=batterystaple",
+            "pwd = \"w0rd\" and passwd: 'swordfish fortune'",
+            "{\"Password\":\n  \"esc\\\"aped value\"}",
+        ] {
+            let said = format!("Error: the ledger is sealed\n{unseen}\n");
+            assert_eq!(kept(&said).why.as_deref(), Some(WITHHELD), "on {said:?}");
+        }
+    }
+
+    /// A command line is shown on one line, in a terminal row and in the
+    /// watcher's log, and pasted into a shell it runs with the arguments the
+    /// program was given, even where one holds a line break, a quote or a
+    /// character that moves the terminal or turns text round.
+    #[test]
+    fn an_unplaced_failure_keeps_its_command_on_one_line_as_a_shell_reads_it() {
+        let args = [
+            "-c",
+            "exit 1",
+            "the\nledger",
+            "it's\tan\u{1b}[2J",
+            "\u{202e}gnp.exe",
+            r"\x41",
+        ];
+        let failure = RealRunner
+            .run("sh", &args, None, &Env::new())
+            .expect_err("the command exits non-zero");
+        let command = failure.ran.expect("the failure names its command").command;
+
+        assert_eq!(
+            command,
+            r"-c 'exit 1' $'the\nledger' $'it\'s\tan\x1b[2J' $'\xe2\x80\xaegnp.exe' '\x41'"
+        );
+        let pasted = std::process::Command::new("bash")
+            .args(["-c", &format!(r"printf '%s\0' {command}")])
+            .output()
+            .expect("bash runs");
+        let read = String::from_utf8(pasted.stdout).expect("bash wrote the arguments back");
+        assert_eq!(read.split_terminator('\0').collect::<Vec<_>>(), args);
+    }
+
+    /// What bd said reaches a terminal row and two logs, and could quote a
+    /// tracker's own text back. A control character in it is kept as its
+    /// escape, so it cannot move a terminal or start a log line of its own.
+    /// The lines it said on stay lines.
+    #[test]
+    fn an_unplaced_failure_keeps_a_control_character_as_its_escape() {
+        let failure = RealRunner
+            .run(
+                "sh",
+                &[
+                    "-c",
+                    r"printf 'Error: \033[31mseal\red\n\tat the \342\200\256ledger\342\200\250kept' >&2; exit 1",
+                ],
+                None,
+                &Env::new(),
+            )
+            .expect_err("the command exits non-zero");
+
+        assert_eq!(
+            failure
+                .ran
+                .and_then(|ran| ran.why)
+                .expect("the failure keeps what was said"),
+            "Error: \\u{1b}[31mseal\\red\n\\tat the \\u{202e}ledger\\u{2028}kept"
+        );
+    }
+
+    /// A command that writes pages of stderr keeps the start of it, and says
+    /// it was cut.
+    #[test]
+    fn an_unplaced_failure_keeps_only_the_start_of_a_long_answer() {
+        let failure = RealRunner
+            .run(
+                "sh",
+                &["-c", "printf 'é%.0s' $(seq 5000) >&2; exit 1"],
+                None,
+                &Env::new(),
+            )
+            .expect_err("the command exits non-zero");
+
+        let said = failure
+            .ran
+            .and_then(|ran| ran.why)
+            .expect("the failure keeps what was said");
+        assert_eq!(said.chars().count(), SAID_AT_MOST + 1);
+        assert!(said.ends_with('…'), "the cut is marked: {said}");
     }
 
     #[test]
@@ -1624,6 +2901,21 @@ mod tests {
             "the spawn answered {:?}",
             failure.detail
         );
+    }
+
+    /// A process out of descriptors cannot make the pipes a child's output
+    /// comes back on, so the spawn fails in bdi before bd runs. The program
+    /// installed under the name is fine, and a reader told otherwise goes
+    /// looking for a bd to repair while the cause is bdi's own limit.
+    #[test]
+    fn a_spawn_refused_for_want_of_descriptors_says_nothing_of_the_program() {
+        for exhausted in [libc::EMFILE, libc::ENFILE] {
+            let refusal = std::io::Error::from_raw_os_error(exhausted);
+
+            let failure = RunFailure::could_not_start("sh", &[], None, &Env::new(), &refusal);
+
+            assert_eq!(failure.kind, FailureKind::Unstartable, "{refusal}");
+        }
     }
 
     /// The other half of the same errno, and the reason the probe is asked

@@ -36,7 +36,7 @@ use crate::view::forest::listed;
 use crate::view::{phrase, Notice};
 
 use super::{
-    arming, parses_as_launched, read_config, where_producers_find_this_run,
+    arming, not_taking_connections, parses_as_launched, read_config, where_producers_find_this_run,
     where_this_machine_watches, Launch, Polling, Reading, ViewOptions,
 };
 
@@ -334,7 +334,9 @@ pub(super) fn web(
     let trackers = Arc::new(Through::staying(
         where_this_machine_watches(&cfg).as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+        bd::Cli::new(&RealRunner)
+            .waiting_at_most(cfg.bd.deadline())
+            .caching_environments(EnvironmentCache::here()),
         told.clone(),
         cfg.tui.refresh(),
     ));
@@ -462,7 +464,8 @@ fn refreshing_for(
 ) -> (Refreshing, Option<Socket>) {
     let armed = arms(cfg);
     let reported = Reported::watching(armed.iter().map(|project| project.project().to_string()));
-    let opened = changes::watch(at, &reported, PassingOn { passing_on, told });
+    let not_taking = not_taking_connections("bdi web", at.clone().unwrap_or_default());
+    let opened = changes::watch(at, &reported, PassingOn { passing_on, told }, not_taking);
     let socket = changes::opened_unless_a_watcher_holds_it(opened, || {
         watched::answers(where_this_machine_watches(cfg).as_deref())
     })
@@ -585,6 +588,7 @@ fn read_what_is_due(
     refreshing.came_back(
         &snapshot.projects,
         &snapshot.speaks_until,
+        &snapshot.vouched_elsewhere,
         &snapshot.failed_projects,
         Utc::now(),
     );
@@ -1134,7 +1138,13 @@ mod tests {
         let start = Utc::now();
         let (mut refresh, _socket) = refreshing_as(&cfg, Polling::AsConfigured);
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
-        refresh.came_back(&["arkham".to_string()], &BTreeMap::new(), &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         let a_year = start + chrono::TimeDelta::days(365);
         assert_eq!(due_by(&mut refresh, a_year), None, "never polled");
         assert_eq!(say(&socket, "arkham"), "ok arkham");
@@ -1156,7 +1166,13 @@ mod tests {
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
         let speaks_until =
             BTreeMap::from([("arkham".to_string(), start + chrono::TimeDelta::minutes(2))]);
-        refresh.came_back(&["arkham".to_string()], &speaks_until, &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &speaks_until,
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         assert_eq!(
             due_by(&mut refresh, start + chrono::TimeDelta::minutes(1)),
             None
@@ -1199,6 +1215,45 @@ mod tests {
             .join(format!("web-{}-{named}.sock", std::process::id()))
     }
 
+    /// Rows answered from what another process read, such as a watcher's
+    /// last answer held after it went, vouch for the project only from when
+    /// that process read them.
+    #[test]
+    fn rows_another_process_read_lapse_from_when_it_read_them() {
+        let cfg = arkham(
+            "poll = false",
+            "covered_for_seconds = 60",
+            &a_socket("read-elsewhere"),
+        );
+        let start = Utc::now();
+        let (mut refresh, _socket) = refreshing_as(&cfg, Polling::AsConfigured);
+        let latest = Latest::new(cfg);
+        let beads = bd::parse_beads(
+            r#"[{"id":"ark-1","title":"open the gate","status":"open",
+                 "priority":2,"issue_type":"task"}]"#,
+        )
+        .expect("the rows parse");
+        let trackers = Fakes::default().with(
+            "arkham",
+            Fake::holding(beads).vouched_for(start - chrono::TimeDelta::seconds(50)),
+        );
+        let mut collection = Collection::default();
+        let mut at = |seconds| {
+            read_what_is_due(
+                &latest,
+                &trackers,
+                &mut refresh,
+                &mut collection,
+                start + chrono::TimeDelta::seconds(seconds),
+            )
+        };
+        assert!(at(1), "the first read");
+        at(9);
+        assert!(latest.now().lapsed.is_empty(), "not yet");
+        at(11);
+        assert_eq!(latest.now().lapsed, ["arkham"]);
+    }
+
     /// The reads `bdi web` makes of `cfg` as `polling` says, hearing
     /// producers where the config says, and passing nothing on.
     fn refreshing_as(cfg: &Config, polling: Polling) -> (Refreshing, Option<Socket>) {
@@ -1226,7 +1281,13 @@ mod tests {
         let start = Utc::now();
         let (mut refresh, _socket) = refreshing_as(cfg, polling);
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
-        refresh.came_back(&["arkham".to_string()], &BTreeMap::new(), &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         let at = cfg.changes.socket.as_deref().expect("a socket");
         for line in said {
             assert_eq!(say(at, line), "ok arkham");

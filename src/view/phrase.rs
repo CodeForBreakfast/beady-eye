@@ -38,38 +38,95 @@ macro_rules! bd_floor {
     };
 }
 
-/// Why a tracker could not be read, and for the one failure that knows more
-/// than its kind, what else it knows.
+/// Why a tracker could not be read, the bd command line it failed on, and
+/// what else the failure knows.
 ///
-/// Only `Parse` says anything beyond `redacted`, and what it adds is `bdi`'s
-/// own command line and the parser's account of `bdi`'s own structs. Both are
-/// how a reader gets from this line to the row that broke the read, which is
-/// the whole of what they can do about one.
+/// `Parse` adds the parser's account of `bdi`'s own structs, which is how a
+/// reader gets from this line to the row that broke the read. A failure
+/// `bdi` cannot place adds what bd said, and a bd that never started adds
+/// the operating system's error, each with the password already taken out.
+/// That is all their reader has to go on. Every other failure adds nothing
+/// to `redacted` but its command line.
 pub fn tracker_failure(failure: &TrackerFailure) -> String {
-    let TrackerFailure::Parse(unreadable) = failure else {
-        return redacted(failure).to_string();
+    let (command, why) = match failure {
+        TrackerFailure::NoEnvironment { error } => (None, error.as_deref()),
+        TrackerFailure::NoCredential => (None, None),
+        TrackerFailure::Auth { command }
+        | TrackerFailure::NotInstalled { command }
+        | TrackerFailure::UnknownFlag { command } => (command.as_deref(), None),
+        TrackerFailure::Unavailable {
+            command, said: why, ..
+        }
+        | TrackerFailure::Unstartable {
+            command,
+            error: why,
+        }
+        | TrackerFailure::InstalledUnstartable {
+            command,
+            error: why,
+        } => (command.as_deref(), why.as_deref()),
+        TrackerFailure::Parse(unreadable) => (
+            Some(unreadable.read.as_str()),
+            Some(unreadable.cause.as_str()),
+        ),
     };
-    // Either half missing is a failure built without one, which nothing in
-    // `bdi` does.
+    // A part left empty is a failure built without it, which nothing in
+    // `bdi` does but a failure built by hand.
     let mut said = vec![redacted(failure).to_string()];
-    if !unreadable.read.is_empty() {
-        said.push(format!("bd {}", unreadable.read));
+    if let Some(command) = command.filter(|command| !command.is_empty()) {
+        said.push(format!("bd {command}"));
     }
-    if !unreadable.cause.is_empty() {
-        said.push(unreadable.cause.clone());
+    if let Some(why) = why.map(one_line).filter(|why| !why.is_empty()) {
+        said.push(why);
     }
     said.join(" · ")
 }
 
-/// The sentence every failure gets, and the whole of what eight of the nine
-/// ever say.
+/// `said` with its lines run together, as a terminal row and a log line
+/// each need it.
+fn one_line(said: &str) -> String {
+    said.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What the watcher logs when `project`'s tracker stops answering, fails
+/// another way, or answers again.
+pub fn tracker_reached(project: &str, failure: Option<&TrackerFailure>) -> String {
+    let project = spelled_out(project);
+    match failure {
+        Some(failure) => format!("{project}: {}", tracker_failure(failure)),
+        None => format!("{project}: the tracker answers again"),
+    }
+}
+
+/// `line` with each control character written as its escape. A name from
+/// config and an id, repo or await id a tracker's writers chose, printed raw,
+/// could move the terminal or start a log line of its own.
+pub fn spelled_out(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for glyph in line.chars() {
+        if glyph.is_control() {
+            out.extend(glyph.escape_default());
+        } else {
+            out.push(glyph);
+        }
+    }
+    out
+}
+
+/// The sentence every failure gets, and the whole of what a failure says
+/// beside its command line, unless it is a parse failure, an unplaced one
+/// or a bd that never started.
 ///
 /// `&'static str` is the guarantee: a phrase that cannot hold a `String`
 /// cannot hold anything a tool wrote, and bd names the database and the SQL
 /// user on stderr whenever it refuses a credential.
 fn redacted(failure: &TrackerFailure) -> &'static str {
     match failure {
-        TrackerFailure::NoEnvironment => concat!(
+        TrackerFailure::NoEnvironment { .. } => concat!(
             "could not set up this project's environment · ",
             "nothing was read"
         ),
@@ -77,13 +134,18 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
             "this project's credential command failed · ",
             "nothing was read"
         ),
-        TrackerFailure::Auth => "the tracker rejected the credential",
-        TrackerFailure::Unavailable => "the tracker did not answer",
-        TrackerFailure::NotInstalled => "bd is not installed",
-        TrackerFailure::Unstartable => "bd could not be started",
-        TrackerFailure::InstalledUnstartable => "bd is installed but could not be started",
+        TrackerFailure::Auth { .. } => "the tracker rejected the credential",
+        TrackerFailure::Unavailable {
+            said: Some(_),
+            unanswered: false,
+            ..
+        } => "bd failed for a reason bdi cannot place",
+        TrackerFailure::Unavailable { .. } => "the tracker did not answer",
+        TrackerFailure::NotInstalled { .. } => "bd is not installed",
+        TrackerFailure::Unstartable { .. } => "bd could not be started",
+        TrackerFailure::InstalledUnstartable { .. } => "bd is installed but could not be started",
         TrackerFailure::Parse(_) => "bdi could not understand bd's answer",
-        TrackerFailure::UnknownFlag => concat!(
+        TrackerFailure::UnknownFlag { .. } => concat!(
             "bd rejected a flag bdi uses · bdi needs bd ",
             bd_floor!(),
             " or newer"
@@ -122,6 +184,12 @@ pub fn notice(notice: &Notice) -> String {
                 projects.join(", ")
             )
         }
+        Notice::WatcherDown => {
+            "the watcher is down · bdi reads for itself once it has been gone a minute".to_string()
+        }
+        Notice::ReportsNotTaken(why) => {
+            format!("bdi cannot take reports of changes · {why} · it keeps trying")
+        }
     }
 }
 
@@ -156,6 +224,10 @@ pub fn brief_notice(notice: &Notice) -> String {
         Notice::UnansweredByTheWatcher(projects) => {
             format!("reading {} itself", projects.join(", "))
         }
+        Notice::WatcherDown => "watcher down".to_string(),
+        // What survives the cut is that changes are not reaching the view.
+        // Why is in the full phrase, and too long to keep here.
+        Notice::ReportsNotTaken(_) => "reports not taken".to_string(),
     }
 }
 
@@ -380,8 +452,11 @@ pub fn anomaly(anomaly: &Anomaly) -> String {
         ),
         Anomaly::StalePane => "closed · its pane is still open".to_string(),
         Anomaly::StaleClaim { days } => format!("claimed · {}", untouched_for(*days)),
+        Anomaly::Unwatched => UNWATCHED.to_string(),
     }
 }
+
+const UNWATCHED: &str = "nobody watches it";
 
 /// Every rule that fired on a bead, said as one sentence on a web page's row,
 /// where the terminal says each rule apart. `None` where none fired.
@@ -404,7 +479,14 @@ pub fn flag(anomalies: &[Anomaly]) -> Option<String> {
         _ => None,
     });
     let said: Vec<String> = untouched.into_iter().chain(orphaned).collect();
-    (!said.is_empty()).then(|| format!("Claimed, {}", said.join(", ")))
+    let claimed = (!said.is_empty()).then(|| format!("Claimed, {}", said.join(", ")));
+    if !anomalies.contains(&Anomaly::Unwatched) {
+        return claimed;
+    }
+    Some(match claimed {
+        Some(claimed) => format!("{claimed}, and {UNWATCHED}"),
+        None => "Nobody watches it".to_string(),
+    })
 }
 
 fn untouched_for(days: i64) -> String {
@@ -1510,7 +1592,9 @@ fn saying(caption: &str) -> String {
 mod tests {
     use super::*;
     use crate::collect::run::RunFailure;
-    use crate::model::types::testing::{an_unreadable, key as pane_key};
+    use crate::model::types::testing::{
+        an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,
+    };
     use crate::model::types::Unreadable;
     use crate::view::fitted::columns;
     use crate::view::tests::{
@@ -1738,7 +1822,8 @@ mod tests {
             |rule| match rule {
                 Anomaly::OrphanClaim { .. } => Some(Anomaly::StalePane),
                 Anomaly::StalePane => Some(Anomaly::StaleClaim { days: 1 }),
-                Anomaly::StaleClaim { .. } => None,
+                Anomaly::StaleClaim { .. } => Some(Anomaly::Unwatched),
+                Anomaly::Unwatched => None,
             },
         )
     }
@@ -2170,24 +2255,16 @@ mod tests {
 
     /// The constraint, end to end: a command fails with the text bd really
     /// writes, and none of it — nor the words the collector wrote about it —
-    /// can be found in anything this module can say.
+    /// can be found in anything this module can say. bd's words of a
+    /// tracker that did not answer are kept on purpose, so only what the
+    /// collector wrote about one is looked for.
     #[test]
     fn nothing_a_tool_wrote_reaches_a_phrase() {
-        let mut poison: Vec<String> = [
-            "arkham",
-            "db.example.invalid",
-            "nosuchhost.invalid",
-            "Access denied",
-            "1045",
-            "dial tcp",
-            "no such host",
-            "Dolt",
-        ]
-        .iter()
-        .map(|token| token.to_string())
-        .collect();
+        let mut poison: Vec<String> = ["arkham", "db.example.invalid", "Access denied", "1045"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
         poison.push(REFUSED.to_string());
-        poison.push(UNREACHABLE.to_string());
         poison.push(detail_of(REFUSED));
         poison.push(detail_of(UNREACHABLE));
 
@@ -2270,18 +2347,116 @@ mod tests {
         says(&said, "line 1 column 25");
     }
 
+    /// A failure `bdi` cannot place says which bd command failed and what bd
+    /// said, because that is all its reader has to go on. It stays one line,
+    /// whatever bd wrote.
+    #[test]
+    fn a_failure_bdi_cannot_place_says_the_command_and_what_bd_said() {
+        let said = tracker_failure(&an_unplaced());
+
+        says(&said, "cannot place");
+        says(&said, "bd --readonly list --json");
+        says(&said, "Error: the ledger is sealed (asked with <redacted>)");
+        assert!(!said.contains('\n'), "{said:?}");
+    }
+
+    /// A tracker that did not answer is said as not answering, with the bd
+    /// command and what bd said of it, which is the only thing that says
+    /// how it did not answer.
+    #[test]
+    fn a_tracker_that_did_not_answer_says_so_with_the_command_and_what_bd_said() {
+        assert_eq!(
+            tracker_failure(&an_unanswered()),
+            "the tracker did not answer · bd --readonly list --json · \
+             Error: dial tcp 192.0.2.7:3306: i/o timeout"
+        );
+    }
+
+    /// A bd the operating system would not start says which bd command it
+    /// was and the system's error, which is the whole of its cause.
+    #[test]
+    fn a_bd_that_never_started_says_the_command_and_the_systems_error() {
+        assert_eq!(
+            tracker_failure(&an_unstarted()),
+            "bd is installed but could not be started · bd --readonly list --json · \
+             Permission denied (os error 13)"
+        );
+    }
+
+    /// An environment command the system would not start says the system's
+    /// error, which is the whole of what the reader has to go on.
+    #[test]
+    fn an_environment_command_that_never_started_says_the_systems_error() {
+        assert_eq!(
+            tracker_failure(&TrackerFailure::NoEnvironment {
+                error: Some("Too many open files (os error 24)".to_string()),
+            }),
+            "could not set up this project's environment · nothing was read · \
+             Too many open files (os error 24)"
+        );
+    }
+
+    /// A failure `bdi` places says which bd command it failed on beside its
+    /// kind, and nothing bd said.
+    #[test]
+    fn a_failure_bdi_places_says_the_command_it_failed_on() {
+        let command = || Some("--readonly list --json".to_string());
+
+        assert_eq!(
+            tracker_failure(&TrackerFailure::Unavailable {
+                command: command(),
+                said: None,
+                unanswered: false,
+            }),
+            "the tracker did not answer · bd --readonly list --json"
+        );
+        assert_eq!(
+            tracker_failure(&TrackerFailure::Auth { command: command() }),
+            "the tracker rejected the credential · bd --readonly list --json"
+        );
+    }
+
+    /// The watcher's log names the project whose tracker it lost or got
+    /// back, and says how it was lost in the words the screen uses.
+    #[test]
+    fn a_tracker_the_watcher_loses_and_gets_back_is_said_by_project() {
+        let lost = an_unplaced();
+
+        assert_eq!(
+            tracker_reached("arkham", Some(&lost)),
+            format!("arkham: {}", tracker_failure(&lost))
+        );
+        assert_eq!(
+            tracker_reached("arkham", None),
+            "arkham: the tracker answers again"
+        );
+        assert_eq!(
+            tracker_reached("ark\nham\u{1b}[2J", None),
+            r"ark\nham\u{1b}[2J: the tracker answers again"
+        );
+    }
+
     /// And nothing else says more than its kind.
     ///
     /// The redaction is why the phrases are written here at all: bd names the
     /// database and the SQL user it authenticated as whenever it refuses a
     /// credential, and it writes that on stderr — which is what a failing
-    /// exit is classified from. An answer that would not parse is the one
-    /// case where nothing was on stderr to redact, because the run succeeded
-    /// and what would not read is the tracker's own rows.
+    /// exit is classified from. An answer that would not parse is one case
+    /// where nothing was on stderr to redact, because the run succeeded and
+    /// what would not read is the tracker's own rows. A failure `bdi` cannot
+    /// place is another, because its words are all the reader has, and the
+    /// password was taken out of them before they were kept. A bd that never
+    /// started is the last, because what it keeps is the operating system's
+    /// error and nothing bd wrote.
     #[test]
-    fn no_failure_but_the_unreadable_answer_says_more_than_its_kind() {
+    fn no_failure_says_more_than_its_kind_but_one_that_keeps_its_cause() {
         for failure in every_tracker_failure() {
-            if matches!(failure, TrackerFailure::Parse(_)) {
+            if matches!(
+                failure,
+                TrackerFailure::Parse(_)
+                    | TrackerFailure::Unavailable { said: Some(_), .. }
+                    | TrackerFailure::InstalledUnstartable { error: Some(_), .. }
+            ) {
                 continue;
             }
             assert_eq!(
@@ -2327,13 +2502,22 @@ mod tests {
     /// and find out which of those it is. One phrase for them said none.
     #[test]
     fn a_bd_that_is_not_installed_is_told_apart_from_one_that_will_not_start() {
-        says(redacted(&TrackerFailure::NotInstalled), "not installed");
         says(
-            redacted(&TrackerFailure::Unstartable),
+            redacted(&TrackerFailure::NotInstalled { command: None }),
+            "not installed",
+        );
+        says(
+            redacted(&TrackerFailure::Unstartable {
+                command: None,
+                error: None,
+            }),
             "could not be started",
         );
         says(
-            redacted(&TrackerFailure::InstalledUnstartable),
+            redacted(&TrackerFailure::InstalledUnstartable {
+                command: None,
+                error: None,
+            }),
             "is installed but could not be started",
         );
     }
@@ -2349,11 +2533,24 @@ mod tests {
     #[test]
     fn only_a_bd_that_was_found_is_said_to_be_installed() {
         assert!(
-            !redacted(&TrackerFailure::Unstartable).contains("installed"),
+            !redacted(&TrackerFailure::Unstartable {
+                command: None,
+                error: None
+            })
+            .contains("installed"),
             "a failure that established no installation asserted one: {}",
-            redacted(&TrackerFailure::Unstartable)
+            redacted(&TrackerFailure::Unstartable {
+                command: None,
+                error: None
+            })
         );
-        says(redacted(&TrackerFailure::InstalledUnstartable), "installed");
+        says(
+            redacted(&TrackerFailure::InstalledUnstartable {
+                command: None,
+                error: None,
+            }),
+            "installed",
+        );
     }
 
     /// A bd that does not know a flag bdi uses is one the reader replaces,
@@ -2361,7 +2558,7 @@ mod tests {
     /// the one place the code holds it.
     #[test]
     fn a_bd_that_does_not_know_a_flag_is_sent_to_the_floor() {
-        let said = redacted(&TrackerFailure::UnknownFlag);
+        let said = redacted(&TrackerFailure::UnknownFlag { command: None });
 
         says(said, "bd");
         says(said, "flag");
@@ -2374,7 +2571,7 @@ mod tests {
     /// to their own configuration instead.
     #[test]
     fn a_project_with_no_environment_is_not_reported_as_a_fault_in_bd() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         says(said, "environment");
         says(said, "nothing was read");
@@ -2431,7 +2628,7 @@ mod tests {
     /// `bdi` reporting its own inference to somebody who never mentioned it.
     #[test]
     fn the_environment_failure_names_no_program() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         for program in ["direnv", "nix", "mise", "sh "] {
             assert!(
@@ -2517,6 +2714,17 @@ mod tests {
         assert_eq!(brief_notice(&two), "reading dunwich, ferry itself");
     }
 
+    /// The reader is told the rows are the watcher's last word, and when that
+    /// stops being so.
+    #[test]
+    fn a_watcher_that_has_gone_is_said_to_be_down() {
+        assert_eq!(
+            notice(&Notice::WatcherDown),
+            "the watcher is down · bdi reads for itself once it has been gone a minute"
+        );
+        assert_eq!(brief_notice(&Notice::WatcherDown), "watcher down");
+    }
+
     #[test]
     fn an_agent_named_only_by_its_panes_free_text_is_marked_as_inferred() {
         assert_eq!(
@@ -2529,7 +2737,7 @@ mod tests {
     fn a_failed_project_is_named_alongside_its_reason() {
         let said = failed_project(&FailedProject {
             project: "summit-works".into(),
-            tracker: TrackerFailure::Auth,
+            tracker: TrackerFailure::Auth { command: None },
         });
 
         says(&said, "summit-works");
@@ -2600,6 +2808,20 @@ mod tests {
         assert_eq!(
             flag(&[Anomaly::StalePane]).as_deref(),
             Some("Closed, but its pane is still open")
+        );
+    }
+
+    /// A bead nobody watches says so on its own, and after what is wrong with
+    /// its claim where something is.
+    #[test]
+    fn a_web_flag_says_nobody_watches_alone_and_after_a_claim() {
+        assert_eq!(
+            flag(&[Anomaly::Unwatched]).as_deref(),
+            Some("Nobody watches it")
+        );
+        assert_eq!(
+            flag(&[Anomaly::OrphanClaim { refused: None }, Anomaly::Unwatched]).as_deref(),
+            Some("Claimed, no agent on it, and nobody watches it")
         );
     }
 

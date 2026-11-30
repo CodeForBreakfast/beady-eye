@@ -298,6 +298,7 @@ mod tests {
             program: "herdr".to_string(),
             detail: "the test said so".to_string(),
             unreadable: None,
+            ran: None,
         }
     }
 
@@ -398,7 +399,9 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             read_at: BTreeMap::new(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             collected: vec![tree],
             out_of_focus: BTreeSet::new(),
@@ -773,7 +776,11 @@ mod tests {
     fn failed_project() -> FailedProject {
         FailedProject {
             project: "lander".to_string(),
-            tracker: TrackerFailure::Unavailable,
+            tracker: TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            },
         }
     }
 

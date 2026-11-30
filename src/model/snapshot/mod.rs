@@ -158,13 +158,18 @@ pub enum Filter {
 
 /// Why a tracker could not be read, in `bdi`'s own words rather than bd's:
 /// bd names the database and the SQL user when it refuses a credential, so
-/// nothing it wrote is carried this far.
+/// nothing it wrote about a failure `bdi` can name is carried this far.
 ///
-/// `Parse` is the one kind that carries anything more, and what it carries is
-/// not bd's account of anything. bd names the database and the user on
-/// *stderr*, when it refuses a credential and exits non-zero; a parse failure
-/// is a run that succeeded, so what would not read is bd's stdout — the
-/// tracker's own rows, which `bdi` draws.
+/// `Parse` carries more, and what it carries is not bd's account of anything.
+/// bd names the database and the user on *stderr*, when it refuses a
+/// credential and exits non-zero; a parse failure is a run that succeeded, so
+/// what would not read is bd's stdout — the tracker's own rows, which `bdi`
+/// draws.
+///
+/// `Unavailable` carries bd's own words only where `bdi` cannot name the
+/// failure, because then they are all the reader has, and where the tracker
+/// did not answer, because only they say how. They go to whoever runs `bdi`,
+/// whose database and user they are, with the password taken out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "kebab-case")]
 pub enum TrackerFailure {
@@ -177,7 +182,14 @@ pub enum TrackerFailure {
     /// `PATH` is not the bd the project asked to be read with, and opening a
     /// tracker with the wrong one migrates its schema wherever that bd is older
     /// than 1.3.0.
-    NoEnvironment,
+    ///
+    /// It carries the `error` the operating system refused to start the
+    /// environment command with, where it refused, and nothing the command
+    /// wrote.
+    NoEnvironment {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The project's own `credential_command` would not run, so the tracker
     /// was never opened.
     ///
@@ -196,23 +208,99 @@ pub enum TrackerFailure {
     /// tracker refused a credential it was never offered.
     NoCredential,
     /// The tracker refused the credential it was given.
-    Auth,
-    /// The tracker did not answer.
-    Unavailable,
+    ///
+    /// This and every kind after it but `Parse` carries the `command` bd
+    /// failed on: the arguments `bdi` gave it, quoted as a shell needs them,
+    /// with the password taken out. A failure that did not come from a run
+    /// of bd has none.
+    Auth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    /// The tracker did not answer, or bd failed for a reason `bdi` cannot
+    /// place. A tracker that did not answer is `unanswered` where bd said
+    /// so, and is the only kind besides the second that carries what bd
+    /// `said`, because only those words say how it did not answer. The second
+    /// carries them because they are all a reader has to go on. Each has the
+    /// password taken out.
+    Unavailable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unanswered: bool,
+    },
     /// Nothing is installed under bd's name for the tracker to be read with.
-    NotInstalled,
+    NotInstalled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
     /// bd never ran, and whether bd is there was not established: a `PATH`
     /// entry nothing may search hides bd and a machine with no bd alike.
-    Unstartable,
-    /// bd is there and never ran: no execute bit, a dangling symlink, or a
-    /// project directory that is not there to run it in.
-    InstalledUnstartable,
+    /// It carries the `error` the operating system refused to start bd with.
+    Unstartable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// bd is there and never ran: no execute bit, a dangling symlink, a
+    /// project directory that is not there to run it in. It carries what
+    /// `Unstartable` does.
+    InstalledUnstartable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// bd answered with something `bdi` cannot read, and where in the answer
     /// the reader will find it.
     Parse(Unreadable),
     /// bd does not know a flag `bdi` uses, so it refused the command line
     /// before reading anything: a bd below the floor README states.
-    UnknownFlag,
+    UnknownFlag {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+}
+
+impl TrackerFailure {
+    /// Whether `self` fails the way `other` does, whichever command it came
+    /// from and whatever bd or the system said of it. A tracker polled while
+    /// it fails fails from whichever read failed first, in words that can
+    /// name the moment, and is still failing the same way.
+    pub fn fails_as(&self, other: &Self) -> bool {
+        self.as_failed() == other.as_failed()
+    }
+
+    /// `self` without its command or what was said of it, keeping whether
+    /// it is a failure `bdi` cannot place or a tracker that did not answer.
+    fn as_failed(&self) -> Self {
+        let mut failed = self.clone();
+        match &mut failed {
+            Self::NoCredential | Self::Parse(_) => {}
+            Self::NoEnvironment { error } => *error = None,
+            Self::Auth { command }
+            | Self::NotInstalled { command }
+            | Self::UnknownFlag { command } => *command = None,
+            Self::Unavailable {
+                command,
+                said,
+                unanswered,
+            } => {
+                *command = None;
+                *said = (said.is_some() && !*unanswered).then(String::new);
+                *unanswered = false;
+            }
+            Self::Unstartable { command, error }
+            | Self::InstalledUnstartable { command, error } => {
+                *command = None;
+                *error = None;
+            }
+        }
+        failed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +594,7 @@ pub struct Collected {
     pub trees: Vec<Tree>,
     pub failed_projects: Vec<FailedProject>,
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
     /// The projects read only for what the trees reach in them. None roots a
     /// tree, so a pane in one that no drawn bead holds is on work nothing
@@ -599,6 +688,11 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// Whether a watcher this run read through has gone, with none answering
+    /// since, so that each project it answered for is drawn as it last said
+    /// until the run reads it itself. False where a watcher is answering and
+    /// where none was ever found.
+    pub watcher_down: bool,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -621,6 +715,11 @@ pub struct Snapshot {
     /// nothing else, so `generated_at` answers this for a consumer.
     #[serde(skip)]
     pub read_at: BTreeMap<String, DateTime<Utc>>,
+    /// When another process last vouched for each project this run
+    /// answered from what that process read, rather than reading it itself.
+    /// Not part of the JSON contract, as `read_at` is not.
+    #[serde(skip)]
+    pub vouched_elsewhere: BTreeMap<String, DateTime<Utc>>,
     /// When each project's standing read stops speaking for its tracker with
     /// nothing written — the soonest `defer_until` it held back — for the
     /// projects whose read holds one back.
@@ -696,9 +795,11 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             read_at: BTreeMap::new(),
+            vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
             projects,
             views: Vec::new(),
@@ -1005,7 +1106,7 @@ render = "⏸ waiting"
                 trees: vec![Tree::tracker_unreachable(
                     "ferry",
                     "fry-3",
-                    TrackerFailure::Auth,
+                    TrackerFailure::Auth { command: None },
                 )],
                 failed_projects: vec![FailedProject {
                     project: "dunwich".to_string(),
