@@ -80,7 +80,8 @@ crates.io, if you would rather compile it yourself:
 $ cargo install beady-eye
 ```
 
-herdr, as a plugin that fetches the released binary for your platform:
+herdr, as a plugin that fetches the released binary for your platform and
+installs it only if its sha256 is the one the repository names:
 
 ```console
 $ herdr plugin install CodeForBreakfast/beady-eye

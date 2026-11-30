@@ -2093,9 +2093,9 @@ $pinned"
           touch $out
         '';
 
-        # The herdr plugin manifest is the fourth. Its version is the release
-        # herdr/fetch.sh downloads, so a bump that forgets it installs the
-        # previous release under the new one's name.
+        # The herdr plugin manifest is the fourth. Its version is the one herdr
+        # shows for the plugin. The bdi it installs is pinned by its [bdi]
+        # table, which pin-bdi moves once the release has published.
         pluginDeclaresTheVersion = pkgs.writeShellScriptBin "plugin-declares-the-version" ''
           set -u
 
@@ -2117,8 +2117,8 @@ $pinned"
             echo "Cargo.toml declares $version."
             echo "herdr-plugin.toml declares ''${declared:-no version}."
             echo
-            echo "herdr/fetch.sh installs the release the manifest names, so it"
-            echo "reads version = \"$version\"."
+            echo "Its top-level version is the plugin's, so it reads"
+            echo "version = \"$version\"."
             exit 1
           fi
         '';
@@ -2159,6 +2159,230 @@ $pinned"
           if output="$( plugin-declares-the-version "$tree" 2>&1 )"; then
             fail "it read a table's version as the plugin's:"
           fi
+
+          touch $out
+        '';
+
+        # A fake GitHub for the tests of what downloads bdi's releases, so they
+        # reach no network. curl serves each release asset from $RELEASES and
+        # logs every URL asked for in $RELEASES/requested. `publish <version>
+        # <contents>` gives every target the same bytes, so one hash pins them
+        # all whichever machine runs the test.
+        fakeReleases = ''
+          export RELEASES="$TMPDIR/releases"
+          mkdir -p "$TMPDIR/bin"
+          cat > "$TMPDIR/bin/curl" <<'EOF'
+          #!/bin/sh
+          url="" out=""
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              --retry | --retry-delay) shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          echo "$url" >> "$RELEASES/requested"
+          asset="$RELEASES/''${url#https://github.com/CodeForBreakfast/beady-eye/releases/download/}"
+          [ -f "$asset" ] || exit 22
+          cp "$asset" "$out"
+          EOF
+          chmod +x "$TMPDIR/bin/curl"
+          export PATH="$TMPDIR/bin:$PATH"
+
+          targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin"
+
+          publish() {
+            mkdir -p "$RELEASES/v$1"
+            for target in $targets; do
+              printf '%s\n' "$2" > "$RELEASES/v$1/bdi-$target"
+              (cd "$RELEASES/v$1" && sha256sum "bdi-$target" > "bdi-$target.sha256")
+            done
+          }
+        '';
+
+        herdrFetchTest = pkgs.runCommand "herdr-fetch-test" { } ''
+          set -u
+          ${fakeReleases}
+
+          fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
+
+          publish 0.2.0 "bdi 0.2.0"
+          publish 0.3.0 "bdi 0.3.0"
+          pinned="$(printf 'bdi 0.2.0\n' | sha256sum | cut -d' ' -f1)"
+
+          # The plugin's own version names a release too, so a fetch that read
+          # it instead of the pin would install 0.3.0.
+          plugin() {
+            rm -rf "$TMPDIR/plugin" "$RELEASES/requested"
+            mkdir -p "$TMPDIR/plugin/herdr"
+            cp ${sourceOf [ ./herdr ]}/herdr/fetch.sh "$TMPDIR/plugin/herdr/"
+            {
+              printf '%s\n' 'version = "0.3.0"' "" '[bdi]' 'version = "0.2.0"'
+              if [ -n "$1" ]; then
+                for target in $targets; do printf '%s = "%s"\n' "$target" "$1"; done
+              fi
+            } > "$TMPDIR/plugin/herdr-plugin.toml"
+          }
+
+          plugin "$pinned"
+          output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )" ||
+            fail "it refused the release the manifest pins:"
+          [ "$(cat "$TMPDIR/plugin/bin/bdi")" = "bdi 0.2.0" ] ||
+            fail "it installed something other than the pinned release:"
+          if grep -q /v0.3.0/ "$RELEASES/requested"; then
+            fail "it fetched from the plugin's version rather than the pin:"
+          fi
+
+          # A replaced release replaces its published sha256 as well, and the
+          # hash the repo names is what refuses it.
+          publish 0.2.0 "a replaced bdi"
+          plugin "$pinned"
+          if output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )"; then
+            fail "it installed a binary whose hash the manifest does not name:"
+          fi
+          [ ! -e "$TMPDIR/plugin/bin/bdi" ] ||
+            fail "it left the refused binary in bin/:"
+          case "$output" in
+            *"$pinned"*) ;;
+            *) fail "the refusal did not name the hash the manifest pins:" ;;
+          esac
+
+          plugin ""
+          if output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )"; then
+            fail "it installed a binary the manifest names no hash for:"
+          fi
+          [ ! -e "$TMPDIR/plugin/bin/bdi" ] ||
+            fail "it installed a binary the manifest names no hash for:"
+
+          touch $out
+        '';
+
+        # A release's binaries are built after the pull request that versions
+        # it, so their hashes reach herdr-plugin.toml in a pull request after
+        # the release has published.
+        pinBdi = pkgs.writeShellScriptBin "pin-bdi" ''
+          set -u
+
+          if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+            echo "usage: pin-bdi <version> [directory]" >&2
+            echo >&2
+            echo "Pins herdr-plugin.toml's [bdi] table to the published release <version>," >&2
+            echo "writing the sha256 of its binary for each target the table names." >&2
+            exit 2
+          fi
+
+          version="$1"
+          cd "''${2:-.}" || exit 1
+
+          targets="$(awk '
+            /^\[/ { bdi = ($0 == "[bdi]"); next }
+            bdi && /^[^#].* *= *"/ && $1 != "version" { print $1 }
+          ' herdr-plugin.toml)"
+          if [ -z "$targets" ]; then
+            echo "herdr-plugin.toml has no [bdi] table naming a target, so there is nothing to pin." >&2
+            exit 1
+          fi
+
+          base="https://github.com/CodeForBreakfast/beady-eye/releases/download/v$version"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          fetch() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$1" -o "$2"; }
+
+          table="version = \"$version\""
+          for target in $targets; do
+            asset="bdi-$target"
+            if ! fetch "$base/$asset" "$tmp/bdi" || ! fetch "$base/$asset.sha256" "$tmp/bdi.sha256"; then
+              echo "v$version publishes no $asset with its sha256, so nothing was pinned." >&2
+              exit 1
+            fi
+            actual="$(sha256sum "$tmp/bdi" | cut -d' ' -f1)"
+            published="$(cut -d' ' -f1 "$tmp/bdi.sha256")"
+            if [ "$actual" != "$published" ]; then
+              echo "v$version's $asset is not the binary its published sha256 names, so nothing was pinned." >&2
+              echo "Published $published, downloaded $actual." >&2
+              exit 1
+            fi
+            table="$table"$'\n'"$target = \"$actual\""
+          done
+
+          # The table's body is replaced whole, up to the next table, which
+          # keeps the blank line that set it apart.
+          table="$table" awk '
+            /^\[/ && pinning { pinning = 0; print "" }
+            pinning { next }
+            { print }
+            $0 == "[bdi]" { print ENVIRON["table"]; pinning = 1 }
+          ' herdr-plugin.toml > "$tmp/manifest" || exit 1
+          cp "$tmp/manifest" herdr-plugin.toml
+          echo "Pinned bdi $version in herdr-plugin.toml."
+        '';
+
+        pinBdiTest = pkgs.runCommand "pin-bdi-test"
+          { nativeBuildInputs = [ pinBdi ]; } ''
+          set -u
+          ${fakeReleases}
+
+          fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
+
+          tree="$TMPDIR/tree"
+          mkdir -p "$tree/herdr"
+          cp ${sourceOf [ ./herdr ]}/herdr/fetch.sh "$tree/herdr/"
+          {
+            printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' ""
+            printf '%s\n' '# The release fetch.sh installs.' '[bdi]' 'version = "0.1.0"'
+            for target in $targets; do printf '%s = "%s"\n' "$target" stale; done
+            printf '%s\n' "" '[[panes]]' 'id = "eye"'
+          } > "$tree/herdr-plugin.toml"
+          cp "$tree/herdr-plugin.toml" "$TMPDIR/before"
+
+          unchanged() {
+            cmp -s "$tree/herdr-plugin.toml" "$TMPDIR/before" ||
+              fail "it rewrote the manifest when it $1:"
+          }
+
+          # A release missing a target pins nothing, rather than a table that
+          # leaves one machine on the release before.
+          publish 0.2.0 "bdi 0.2.0"
+          rm "$RELEASES/v0.2.0/bdi-x86_64-apple-darwin"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned a release with a target missing:"
+          fi
+          unchanged "found a target missing"
+
+          # A binary that disagrees with the sha256 published beside it was
+          # replaced or corrupted, and pinning it would bless that.
+          publish 0.2.0 "bdi 0.2.0"
+          printf 'something else\n' > "$RELEASES/v0.2.0/bdi-aarch64-apple-darwin"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned a binary its published sha256 disagrees with:"
+          fi
+          unchanged "found a binary its published sha256 disagrees with"
+
+          publish 0.2.0 "bdi 0.2.0"
+          output="$( pin-bdi 0.2.0 "$tree" 2>&1 )" ||
+            fail "it refused a whole release:"
+          hash="$(printf 'bdi 0.2.0\n' | sha256sum | cut -d' ' -f1)"
+          {
+            printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' ""
+            printf '%s\n' '# The release fetch.sh installs.' '[bdi]' 'version = "0.2.0"'
+            for target in $targets; do printf '%s = "%s"\n' "$target" "$hash"; done
+            printf '%s\n' "" '[[panes]]' 'id = "eye"'
+          } > "$TMPDIR/expected"
+          output="$(diff "$TMPDIR/expected" "$tree/herdr-plugin.toml")" ||
+            fail "the manifest is not the one pinned to 0.2.0:"
+
+          # What it pins is what herdr's build step then installs.
+          output="$( sh "$tree/herdr/fetch.sh" 2>&1 )" ||
+            fail "fetch.sh refused the release pin-bdi pinned:"
+
+          printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' > "$tree/herdr-plugin.toml"
+          cp "$tree/herdr-plugin.toml" "$TMPDIR/before"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned into a manifest with no [bdi] table:"
+          fi
+          unchanged "had no [bdi] table"
 
           touch $out
         '';
@@ -4375,6 +4599,7 @@ and a second line"
           await-ci-verdict = awaitCiVerdict;
           conventional-subject = conventionalSubject;
           next-candidate = nextCandidate;
+          pin-bdi = pinBdi;
           release-plan = releasePlan;
           stamp-version = stampVersion;
           tap-formula = tapFormula;
@@ -4452,6 +4677,8 @@ and a second line"
             touch $out
           '';
           plugin-version-test = pluginDeclaresTheVersionTest;
+          herdr-fetch-test = herdrFetchTest;
+          pin-bdi-test = pinBdiTest;
 
           # A source of its own, holding the two files this reads. It cannot be
           # a `checkOf` entry the way the scans above are: those are built from
