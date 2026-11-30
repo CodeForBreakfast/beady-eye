@@ -48,6 +48,8 @@ export const aPrivateDirectory = () => {
 export const said = (...lines: unknown[]) =>
   lines.map((line) => `${JSON.stringify(line)}\n`).join('')
 
+/** The lines a watch asked on a connection, and the connection, which every
+ * watch a session makes shares. */
 export interface Connection {
   readonly connection: Socket
   readonly asked: string
@@ -61,63 +63,76 @@ const malformedBeforeAgentSessions = (line: string) => {
   return (first === 'watch' && rest.length > 2) || (first === 'watch-all' && rest.length !== 1)
 }
 
-/** Connections handed over in the order they arrive. */
-const aLine = () => {
-  const arrived: Connection[] = []
-  const waiting: ((connection: Connection) => void)[] = []
+/** Things handed over in the order they arrive. */
+const aLine = <A>() => {
+  const arrived: A[] = []
+  const waiting: ((thing: A) => void)[] = []
   return {
-    handOver: (accepted: Connection) => {
+    handOver: (thing: A) => {
       const waiter = waiting.shift()
-      if (waiter) waiter(accepted)
-      else arrived.push(accepted)
+      if (waiter) waiter(thing)
+      else arrived.push(thing)
     },
     next: () =>
-      new Promise<Connection>((resolve) => {
-        const accepted = arrived.shift()
-        if (accepted) resolve(accepted)
+      new Promise<A>((resolve) => {
+        const thing = arrived.shift()
+        if (thing) resolve(thing)
         else waiting.push(resolve)
       }),
+    /** Everything handed over and not yet taken. */
+    taken: () => arrived.splice(0),
   }
 }
 
-/** A watcher of the test's own, handing over each connection with the lines
- * it asked. A connection watching every project, which a session opens to
- * follow the work it holds, is handed over apart from the rest. One
- * `predatingAgentSessions` answers a line naming an agent session as `bdi`
- * 0.36.0 does, and hands the connection over once it is asked a line it
- * serves, with every line it was asked. */
+/** A watcher of the test's own. It hands over what each connection asks:
+ * the lines that arrive together when a connection opens, then each line
+ * after that on its own. A line watching every project, which a session
+ * sends to follow the work it holds, is handed over apart from the rest, and
+ * so is each `unwatch` line. One `predatingAgentSessions` answers a line
+ * naming an agent session as `bdi` 0.36.0 does, and hands over the next line
+ * it serves together with the lines it refused before it. */
 export const aWatcherAt = async (at: string, { predatingAgentSessions = false } = {}) => {
-  const beads = aLine()
-  const everyProject = aLine()
+  const beads = aLine<Connection>()
+  const everyProject = aLine<Connection>()
+  const unwatches = aLine<Connection>()
+  const connections = aLine<Socket>()
   const held: Socket[] = []
-  const handOver = (accepted: Connection) =>
-    (accepted.asked === 'watch\n' ? everyProject : beads).handOver(accepted)
   const server: Server = createServer((connection) => {
     held.push(connection)
+    connections.handOver(connection)
     connection.setEncoding('utf8')
     // A session can hang up as a line is written. The write fails and closes
     // the connection, as it does in `bdi watch`, and that is no failure.
     connection.on('error', () => {})
-    if (!predatingAgentSessions) {
-      connection.once('data', (asked) => handOver({ connection, asked: String(asked) }))
-      return
-    }
-    let asked = ''
-    let refused = 0
-    const reading = (chunk: string) => {
-      asked += chunk
-      const lines = asked.split('\n').slice(0, -1)
-      for (const line of lines.slice(refused)) {
-        if (!malformedBeforeAgentSessions(line)) {
-          connection.off('data', reading)
-          handOver({ connection, asked: `${lines.slice(0, refused + 1).join('\n')}\n` })
-          return
+    let pending = ''
+    let opening = true
+    let refused: string[] = []
+    connection.on('data', (chunk: string) => {
+      const arrived = (pending + chunk).split('\n')
+      pending = arrived.pop() ?? ''
+      const watching: string[][] = []
+      for (const line of arrived) {
+        if (line === 'watch') {
+          everyProject.handOver({ connection, asked: 'watch\n' })
+        } else if (line.startsWith('unwatch ')) {
+          unwatches.handOver({ connection, asked: `${line}\n` })
+        } else if (predatingAgentSessions && malformedBeforeAgentSessions(line)) {
+          connection.write(said({ line: 'refused', asked: line.trim(), reason: 'malformed' }))
+          refused.push(line)
+        } else {
+          watching.push([...refused, line])
+          refused = []
         }
-        connection.write(said({ line: 'refused', asked: line.trim(), reason: 'malformed' }))
-        refused += 1
       }
-    }
-    connection.on('data', reading)
+      const handOver = (lines: string[]) =>
+        beads.handOver({ connection, asked: lines.map((line) => `${line}\n`).join('') })
+      if (opening && watching.length > 0) {
+        opening = false
+        handOver(watching.flat())
+      } else {
+        for (const lines of watching) handOver(lines)
+      }
+    })
   })
   await new Promise<void>((listening) => server.listen(at, listening))
   cleanUp.push(() => server.close())
@@ -128,9 +143,16 @@ export const aWatcherAt = async (at: string, { predatingAgentSessions = false } 
       server.close()
       for (const connection of held) connection.destroy()
     },
+    /** What the next watch on a bead, or the next ask, asked. */
     next: beads.next,
-    /** The next connection watching every project. */
+    /** The next line watching every project. */
     nextEveryProject: everyProject.next,
+    /** The next `unwatch` line. */
+    nextUnwatch: unwatches.next,
+    /** The next connection opened. */
+    nextConnection: connections.next,
+    /** How many connections the watcher has taken, open or closed. */
+    connections: () => held.length,
   }
 }
 

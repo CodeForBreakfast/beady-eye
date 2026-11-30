@@ -8726,15 +8726,6 @@ var differenceWith = (isEquivalent) => {
 var empty3 = () => [];
 var of = (a) => [a];
 var map3 = /* @__PURE__ */ dual(2, (self, f) => self.map(f));
-var getSomes = (self) => {
-  const out = [];
-  for (const a of self) {
-    if (isSome2(a)) {
-      out.push(a.value);
-    }
-  }
-  return out;
-};
 var filterMap = /* @__PURE__ */ dual(2, (self, f) => {
   const as = fromIterable(self);
   const out = [];
@@ -10493,6 +10484,8 @@ var isSuccess3 = /* @__PURE__ */ matchEager({
   onSuccess: () => true
 });
 var delay = /* @__PURE__ */ dual(2, (self, duration) => andThen(sleep(duration), self));
+var timeoutOrElse = /* @__PURE__ */ dual(2, (self, options) => flatMap2(timeoutOption(self, options.duration), (option) => isNone2(option) ? options.orElse() : succeed3(option.value)));
+var timeoutOption = /* @__PURE__ */ dual(2, (self, duration) => raceFirst(asSome(self), as(sleep(duration), none2())));
 var ScopeTypeId = "~effect/Scope";
 var ScopeCloseableTypeId = "~effect/Scope/Closeable";
 var scopeTag = /* @__PURE__ */ Service("effect/Scope");
@@ -10946,13 +10939,6 @@ var forEachConcurrent = /* @__PURE__ */ iterateConcurrentImpl({
     }
   }
 });
-var filter2 = /* @__PURE__ */ dual((args) => isIterable(args[0]) && !isEffect(args[0]), (elements, predicate, options) => map4(forEach(elements, (a, i) => {
-  const result = predicate(a, i);
-  if (typeof result === "boolean") {
-    return succeed3(result ? some2(a) : none2());
-  }
-  return map4(result, (keep) => keep ? some2(a) : none2());
-}, options), getSomes));
 var forkChild = /* @__PURE__ */ dual((args) => isEffect(args[0]), (self, options) => withFiber((fiber) => {
   interruptChildrenPatch();
   return succeed3(forkUnsafe(fiber, self, options?.startImmediately, false, options?.uninterruptible ?? false));
@@ -11444,6 +11430,7 @@ var DeferredImpl = function() {
 };
 DeferredImpl.prototype = DeferredProto;
 var makeUnsafe2 = () => new DeferredImpl;
+var make4 = () => sync(() => makeUnsafe2());
 var _await = (self) => callback((resume) => {
   if (self.effect)
     return resume(self.effect);
@@ -11712,10 +11699,10 @@ var ignore2 = ignore;
 var ignoreCause2 = ignoreCause;
 var orElseSucceed2 = orElseSucceed;
 var firstSuccessOf2 = firstSuccessOf;
+var timeoutOrElse2 = timeoutOrElse;
 var delay2 = delay;
 var sleep2 = sleep;
 var raceFirst2 = raceFirst;
-var filter3 = filter2;
 var when2 = when;
 var match5 = match4;
 var matchCauseEffect2 = matchCauseEffect;
@@ -11956,7 +11943,7 @@ var binaryUnits = [decimalUnits[0], {
 }];
 var allUnits = [...decimalUnits, .../* @__PURE__ */ binaryUnits.slice(1)];
 var unitsByName = /* @__PURE__ */ new Map(/* @__PURE__ */ allUnits.flatMap((unit) => unit.names.map((name) => [name, unit])));
-var make4 = (value) => value;
+var make5 = (value) => value;
 var invalid2 = (message) => {
   throw new Error(`Invalid ByteSize: ${message}`);
 };
@@ -11964,7 +11951,7 @@ var fromNumber = (input) => {
   if (!Number.isSafeInteger(input) || input < 0) {
     return invalid2(`expected a non-negative safe integer, received ${input}`);
   }
-  return make4(BigInt(input));
+  return make5(BigInt(input));
 };
 var maxSafeInteger = /* @__PURE__ */ BigInt(Number.MAX_SAFE_INTEGER);
 var scaleDecimal = (quantity, factor) => {
@@ -11989,14 +11976,14 @@ var fromStringUnsafe = (input) => {
   const value = scaleDecimal(match[1], unit.factor);
   if (value === undefined)
     return invalid2(`${JSON.stringify(input)} does not represent an integral number of bytes`);
-  return make4(value);
+  return make5(value);
 };
 var fromInputUnsafe2 = (input) => {
   switch (typeof input) {
     case "bigint":
       if (input < bigint02)
         return invalid2(`expected a non-negative bigint, received ${input}`);
-      return make4(input);
+      return make5(input);
     case "number":
       return fromNumber(input);
     case "string":
@@ -12559,7 +12546,7 @@ var isIgnorable = (error) => isMissing(error) || error.reason._tag === "Permissi
 var isNotLink = (error) => isIgnorable(error) || error.reason._tag === "Unknown";
 var DIRECTORY_CONCURRENCY = 16;
 var byName = /* @__PURE__ */ mapInput(String2, (entry) => entry.name);
-var make5 = (fs) => (pattern, options) => walk(fs, compile([pattern], options?.dot ?? false), options);
+var make6 = (fs) => (pattern, options) => walk(fs, compile([pattern], options?.dot ?? false), options);
 var walk = /* @__PURE__ */ fnUntraced2(function* (fs, compiled, options) {
   if (compiled.initial.size === 0) {
     return [];
@@ -12737,7 +12724,7 @@ var badArgument = (options) => new PlatformError(new BadArgument(options));
 
 // node_modules/effect/dist/Latch.js
 var makeUnsafe4 = makeLatchUnsafe;
-var make6 = makeLatch;
+var make7 = makeLatch;
 
 // node_modules/effect/dist/MutableRef.js
 var TypeId8 = "~effect/MutableRef";
@@ -12751,7 +12738,7 @@ var MutableRefProto = {
     };
   }
 };
-var make7 = (value) => {
+var make8 = (value) => {
   const ref = Object.create(MutableRefProto);
   ref.current = value;
   return ref;
@@ -12763,7 +12750,7 @@ var set = /* @__PURE__ */ dual(2, (self, value) => {
 
 // node_modules/effect/dist/MutableList.js
 var Empty = /* @__PURE__ */ Symbol.for("effect/MutableList/Empty");
-var make8 = () => ({
+var make9 = () => ({
   head: undefined,
   tail: undefined,
   length: 0
@@ -12909,7 +12896,7 @@ var take = (self) => {
   }
   return message;
 };
-var filter4 = (self, f) => {
+var filter3 = (self, f) => {
   const array = [];
   let chunk = self.head;
   let index = 0;
@@ -12933,13 +12920,13 @@ var filter4 = (self, f) => {
   };
   self.length = array.length;
 };
-var remove = (self, value) => filter4(self, (v) => v !== value);
+var remove = (self, value) => filter3(self, (v) => v !== value);
 
 // node_modules/effect/dist/PubSub.js
 var TypeId9 = "~effect/PubSub";
 var SubscriptionTypeId = "~effect/PubSub/Subscription";
-var make9 = (options) => sync2(() => makePubSubUnsafe(options.atomicPubSub(), new Map, makeUnsafe3(), makeUnsafe4(false), make7(false), options.strategy(), make7(none2())));
-var unbounded = (options) => make9({
+var make10 = (options) => sync2(() => makePubSubUnsafe(options.atomicPubSub(), new Map, makeUnsafe3(), makeUnsafe4(false), make8(false), options.strategy(), make8(none2())));
+var unbounded = (options) => make10({
   atomicPubSub: () => makeAtomicUnbounded(options),
   strategy: () => new DroppingStrategy
 });
@@ -13033,7 +13020,7 @@ var removeSubscribers = (subscribers, subscription, pollers) => {
     subscribers.delete(subscription);
   }
 };
-var makeSubscriptionUnsafe = (pubsub, subscribers, strategy, ended) => new SubscriptionImpl(pubsub, subscribers, pubsub.subscribe(), make8(), makeUnsafe4(false), make7(false), strategy, pubsub.replayWindow(), ended);
+var makeSubscriptionUnsafe = (pubsub, subscribers, strategy, ended) => new SubscriptionImpl(pubsub, subscribers, pubsub.subscribe(), make9(), makeUnsafe4(false), make8(false), strategy, pubsub.replayWindow(), ended);
 class UnboundedPubSub {
   publisherHead = {
     value: AbsentValue,
@@ -13450,12 +13437,12 @@ var QueueProto = {
     };
   }
 };
-var make10 = (options) => withFiber((fiber) => {
+var make11 = (options) => withFiber((fiber) => {
   const self = Object.create(QueueProto);
   self.dispatcher = fiber.currentDispatcher;
   self.capacity = options?.capacity ?? Number.POSITIVE_INFINITY;
   self.strategy = options?.strategy ?? "suspend";
-  self.messages = make8();
+  self.messages = make9();
   self.scheduleRunning = false;
   self.state = {
     _tag: "Open",
@@ -13465,14 +13452,14 @@ var make10 = (options) => withFiber((fiber) => {
   };
   return succeed3(self);
 });
-var bounded = (capacity) => make10({
+var bounded = (capacity) => make11({
   capacity
 });
-var sliding = (capacity) => make10({
+var sliding = (capacity) => make11({
   capacity,
   strategy: "sliding"
 });
-var unbounded2 = () => make10();
+var unbounded2 = () => make11();
 var offer = /* @__PURE__ */ dual(2, (self, message) => suspend(() => offerUnsafe(self, message) ? exitTrue : self.state._tag === "Open" && self.strategy === "suspend" ? offerOrWait(self, message) : exitFalse));
 var offerUnsafe = (self, message) => {
   if (self.state._tag !== "Open") {
@@ -13560,6 +13547,14 @@ var shutdownUnsafe = (self) => {
   }
   return true;
 };
+var clear2 = (self) => suspendTake(() => {
+  if (self.state._tag === "Done") {
+    return catchDone(self.state.exit, () => succeed3([]));
+  }
+  const messages = takeAllUnsafe(self);
+  releaseCapacity(self);
+  return succeed3(messages);
+});
 var takeAll3 = (self) => takeBetween(self, 1, Number.POSITIVE_INFINITY);
 var takeBetween = /* @__PURE__ */ dual(3, (self, min, max) => {
   min = normalize(min);
@@ -13725,6 +13720,18 @@ var releaseCapacity = (self) => {
   }
   return false;
 };
+var takeAllUnsafe = (self) => {
+  if (self.messages.length > 0) {
+    const messages = takeAll(self.messages);
+    releaseCapacity(self);
+    return messages;
+  } else if (self.state._tag !== "Done" && self.state.offers.size > 0) {
+    const messages = [takeOfferUnsafe(self.state.offers)];
+    releaseCapacity(self);
+    return messages;
+  }
+  return [];
+};
 var finalize = (self, exit, deferNotify = false) => {
   if (self.state._tag === "Done") {
     return;
@@ -13884,7 +13891,7 @@ class SemaphoreImpl {
     });
   }
 }
-var make11 = (permits) => sync(() => new SemaphoreImpl(permits));
+var make12 = (permits) => sync(() => new SemaphoreImpl(permits));
 
 // node_modules/effect/dist/Channel.js
 var TypeId11 = "~effect/Channel";
@@ -13915,7 +13922,7 @@ var fromTransformBracket = (f) => fromTransform(fnUntraced2(function* (upstream,
   return onError2(pull, onCause);
 }));
 var toTransform = (channel) => channel.transform;
-var asyncQueue = (scope, f, options) => make10({
+var asyncQueue = (scope, f, options) => make11({
   capacity: options?.bufferSize,
   strategy: options?.strategy
 }).pipe(tap2((queue) => addFinalizer2(scope, shutdown(queue))), tap2((queue) => provide(f(queue), scope).pipe(catchCause2((cause) => failCause5(queue, cause)), forkIn2(scope, {
@@ -14060,21 +14067,6 @@ var flattenArray = (self) => transformPull(self, (pull) => {
   });
   return succeed7(pump);
 });
-var repeatLoop = (self, onExit) => fromTransform((upstream, scope) => sync2(() => {
-  let currentPull;
-  const makePull = () => {
-    const runScope = forkUnsafe2(scope);
-    return flatMap3(toTransform(self)(upstream, runScope), (pull) => {
-      currentPull = catchCause2(pull, (cause) => {
-        const exit = doneExitFromCause(cause);
-        return close(runScope, exit).pipe(flatMap3(() => onExit(exit, scope)), flatMap3(makePull));
-      });
-      return currentPull;
-    });
-  };
-  return suspend2(() => currentPull ?? makePull());
-}));
-var forever3 = (self) => repeatLoop(self, (exit) => isFailure3(exit) ? failCause4(exit.cause) : void_3);
 var filterArray = /* @__PURE__ */ dual(2, (self, predicate) => transformPull(self, (pull) => succeed7(flatMap3(pull, function loop(arr) {
   const passes = [];
   for (let i = 0;i < arr.length; i++) {
@@ -14094,12 +14086,6 @@ var filterMapArray = /* @__PURE__ */ dual(2, (self, filter) => transformPull(sel
   }
   return isReadonlyArrayNonEmpty(passes) ? succeed7(passes) : flatMap3(pull, loop);
 }))));
-var filterArrayEffect = /* @__PURE__ */ dual(2, (self, predicate) => transformPull(self, (pull) => {
-  const f = flatMap3(pull, (arr) => filter3(arr, predicate));
-  return succeed7(flatMap3(f, function loop(arr) {
-    return isReadonlyArrayNonEmpty(arr) ? succeed7(arr) : flatMap3(f, loop);
-  }));
-}));
 var mapAccum = /* @__PURE__ */ dual((args) => isChannel(args[0]), (self, initial, f, options) => fromTransform((upstream, scope) => map6(toTransform(self)(upstream, scope), (pull) => {
   let state = initial();
   let current;
@@ -14164,7 +14150,6 @@ var catchCauseFilter2 = /* @__PURE__ */ dual(3, (self, filter, f) => catchCause3
 }));
 var catch_3 = /* @__PURE__ */ dual(2, (self, f) => catchCauseFilter2(self, findRecoverableError, (e) => f(e)));
 var tapError3 = /* @__PURE__ */ dual(2, (self, f) => transformPull(self, (pull) => succeed7(tapError2(pull, (err) => isDone2(err) ? void_3 : asVoid2(f(err))))));
-var mapError4 = /* @__PURE__ */ dual(2, (self, f) => transformPull(self, (pull) => succeed7(mapError3(pull, (err) => isDone2(err) ? err : f(err)))));
 var ignore3 = /* @__PURE__ */ dual((args) => isChannel(args[0]), (self, options) => {
   if (!options?.log) {
     return catch_3(self, () => empty4);
@@ -14172,11 +14157,6 @@ var ignore3 = /* @__PURE__ */ dual((args) => isChannel(args[0]), (self, options)
   const logEffect = ignoreCauseLogger(options.log);
   return catch_3(tapCause3(self, (cause) => hasFails2(cause) ? logEffect(cause) : void_3), () => empty4);
 });
-var switchMap = /* @__PURE__ */ dual((args) => isChannel(args[0]), (self, f, options) => self.pipe(map7(f), mergeAll3({
-  ...options,
-  concurrency: options?.concurrency ?? 1,
-  switch: true
-})));
 var mergeAll3 = /* @__PURE__ */ dual(2, (channels, {
   bufferSize = 16,
   concurrency,
@@ -14184,7 +14164,7 @@ var mergeAll3 = /* @__PURE__ */ dual(2, (channels, {
 }) => fromTransformBracket(fnUntraced2(function* (upstream, scope, forkedScope) {
   const concurrencyN = concurrency === "unbounded" ? Number.MAX_SAFE_INTEGER : Math.max(1, concurrency);
   const semaphore = switch_ ? undefined : makeUnsafe5(concurrencyN);
-  const doneLatch = yield* make6(true);
+  const doneLatch = yield* make7(true);
   const fibers = new Map;
   const queue = yield* bounded(bufferSize);
   yield* addFinalizer2(forkedScope, shutdown(queue));
@@ -14499,7 +14479,7 @@ class RcRefImpl {
     this.idleTimeToLive = idleTimeToLive;
   }
 }
-var make12 = (options) => withFiber2((fiber) => {
+var make13 = (options) => withFiber2((fiber) => {
   const context = fiber.context;
   const scope = get(context, Scope);
   const ref = new RcRefImpl(options.acquire, context, scope, options.idleTimeToLive !== undefined ? fromInputUnsafe(options.idleTimeToLive) : undefined);
@@ -14608,7 +14588,7 @@ var release = (self, state) => {
 };
 
 // node_modules/effect/dist/RcRef.js
-var make13 = make12;
+var make14 = make13;
 var get4 = get3;
 
 // node_modules/effect/dist/Stream.js
@@ -14634,16 +14614,9 @@ var die6 = (defect) => fromChannel3(die4(defect));
 var fromQueue = (queue) => fromChannel3(fromQueueArray(queue));
 var fromPubSub = (pubsub) => fromChannel3(fromPubSubArray(pubsub));
 var unwrap3 = (effect) => fromChannel3(unwrap(map6(effect, toChannel2)));
-var map8 = /* @__PURE__ */ dual(2, (self, f) => suspend4(() => {
-  let i = 0;
-  return fromChannel3(map7(self.channel, map3((o) => f(o, i++))));
-}));
 var mapEffect2 = /* @__PURE__ */ dual((args) => isStream(args[0]), (self, f, options) => self.channel.pipe(flattenArray, mapEffect(f, options), map7(of), fromChannel3));
-var result3 = (self) => self.pipe(map8(succeed2), catch_4((e) => succeed9(fail2(e))));
-var tap3 = /* @__PURE__ */ dual((args) => isStream(args[0]), (self, f, options) => mapEffect2(self, (a) => as2(f(a), a), options));
-var switchMap2 = /* @__PURE__ */ dual((args) => isStream(args[0]), (self, f, options) => self.channel.pipe(flattenArray, switchMap((a) => f(a).channel, options), fromChannel3));
 var drainFork = /* @__PURE__ */ dual(2, (self, that) => mergeEffect2(self, runDrain2(that)));
-var timeoutOrElse2 = /* @__PURE__ */ dual(2, (self, options) => {
+var timeoutOrElse3 = /* @__PURE__ */ dual(2, (self, options) => {
   const duration = fromInputUnsafe(options.duration);
   if (!isFinite(duration))
     return self;
@@ -14687,7 +14660,6 @@ var timeoutOrElse2 = /* @__PURE__ */ dual(2, (self, options) => {
     return failCause7(cause);
   });
 });
-var forever4 = (self) => fromChannel3(forever3(self.channel));
 var concat = /* @__PURE__ */ dual(2, (self, that) => {
   const stream = fromChannel3(flatten4(fromIterator(() => concatChannels(self, that))));
   concatParts.set(stream, [self, that]);
@@ -14720,14 +14692,8 @@ var merge3 = /* @__PURE__ */ dual((args) => isStream(args[0]) && isStream(args[1
 var mergeEffect2 = /* @__PURE__ */ dual(2, (self, effect) => self.channel.pipe(mergeEffect(effect), fromChannel3));
 var filter6 = /* @__PURE__ */ dual(2, (self, predicate) => fromChannel3(filterArray(toChannel2(self), predicate)));
 var filterMap3 = /* @__PURE__ */ dual(2, (self, filter) => fromChannel3(filterMapArray(toChannel2(self), filter)));
-var filterEffect = /* @__PURE__ */ dual(2, (self, predicate) => suspend4(() => {
-  let i = 0;
-  return fromChannel3(filterArrayEffect(toChannel2(self), (a) => predicate(a, i++)));
-}));
 var catchCause4 = /* @__PURE__ */ dual(2, (self, f) => self.channel.pipe(catchCause3((cause) => f(cause).channel), fromChannel3));
-var catch_4 = /* @__PURE__ */ dual(2, (self, f) => fromChannel3(catch_3(self.channel, (error) => f(error).channel)));
 var tapError4 = /* @__PURE__ */ dual(2, (self, f) => self.channel.pipe(tapError3(f), fromChannel3));
-var mapError5 = /* @__PURE__ */ dual(2, (self, f) => fromChannel3(mapError4(self.channel, f)));
 var ignore4 = /* @__PURE__ */ dual((args) => isStream(args[0]), (self, options) => fromChannel3(ignore3(self.channel, options)));
 var takeUntil = /* @__PURE__ */ dual((args) => isStream(args[0]), (self, predicate, options) => transformPull2(self, (pull, _scope) => sync2(() => {
   let i = 0;
@@ -14817,10 +14783,10 @@ var mkString = (self) => runFold(self.channel, () => "", (acc, chunk) => acc + c
 // node_modules/effect/dist/FileSystem.js
 var TypeId16 = "~effect/FileSystem";
 var FileSystem = /* @__PURE__ */ Service("effect/FileSystem");
-var make14 = (impl) => FileSystem.of({
+var make15 = (impl) => FileSystem.of({
   ...impl,
   [TypeId16]: TypeId16,
-  glob: make5(impl),
+  glob: make6(impl),
   exists: (path) => pipe(impl.access(path), as2(true), catchTag2("PlatformError", (e) => e.reason._tag === "NotFound" ? succeed7(false) : fail7(e))),
   readFileString: (path, encoding) => flatMap3(impl.readFile(path), (_) => try_2({
     try: () => new TextDecoder(encoding).decode(_),
@@ -14877,7 +14843,7 @@ class WatchBackend extends (/* @__PURE__ */ Service()("effect/FileSystem/WatchBa
 // node_modules/effect/dist/Path.js
 var TypeId17 = "~effect/Path";
 var Path = /* @__PURE__ */ Service("effect/Path");
-var make15 = (impl) => Path.of({
+var make16 = (impl) => Path.of({
   ...impl,
   [TypeId17]: TypeId17,
   resolveWithin(root, input) {
@@ -17183,7 +17149,7 @@ var HandleProto = {
 var makeHandle = (params) => Object.setPrototypeOf({
   ...params
 }, HandleProto);
-var make16 = (spawn) => {
+var make17 = (spawn) => {
   const streamString = (command, options) => spawn(command).pipe(map6((handle) => decodeText2(options?.includeStderr === true ? handle.all : drainFork(handle.stdout, handle.stderr))), unwrap3);
   const streamLines = (command, options) => splitLines2(streamString(command, options));
   return ChildProcessSpawner.of({
@@ -17212,7 +17178,7 @@ var value = (self) => {
 // node_modules/effect/dist/Redacted.js
 var TypeId21 = "~effect/Redacted";
 var isRedacted = (u) => hasProperty(u, TypeId21);
-var make17 = (value, options) => {
+var make18 = (value, options) => {
   const self = Object.create(Proto2);
   if (options?.label) {
     self.label = options.label;
@@ -17346,7 +17312,7 @@ var parseTemplate = (texts, values) => {
     if (word.length === 0)
       return;
     const value = word.map(unwrap4).join("");
-    words.push(word.length === 1 && isRedacted(word[0]) ? word[0] : word.some(isRedacted) ? make17(value) : value);
+    words.push(word.length === 1 && isRedacted(word[0]) ? word[0] : word.some(isRedacted) ? make18(value) : value);
     word = [];
     plain = true;
     braceDepth = 0;
@@ -17452,7 +17418,7 @@ var makeStandardCommand = (command, args, options) => Object.assign(Object.creat
   args,
   options
 });
-var make18 = function make(...args) {
+var make19 = function make(...args) {
   if (isTemplateString(args[0])) {
     const [templates, ...expressions] = args;
     const [command, cmdArgs] = parseTemplate2(templates, expressions);
@@ -17719,7 +17685,7 @@ var readableToPullUnsafe = (options) => {
   const readable = options.readable;
   const chunkSize = options.chunkSize ?? 4096;
   const closeOnDone = options.closeOnDone ?? true;
-  const exit = options.exit ?? make7(undefined);
+  const exit = options.exit ?? make8(undefined);
   const latch = options.latch ?? makeUnsafe4(false);
   function onReadable() {
     latch.openUnsafe();
@@ -17823,7 +17789,7 @@ var taskkill = (childProcess, onExit = () => {}) => {
     windowsHide: true
   }, onExit);
 };
-var make19 = /* @__PURE__ */ gen2(function* () {
+var make20 = /* @__PURE__ */ gen2(function* () {
   const fs = yield* FileSystem;
   const path = yield* Path;
   const resolveWorkingDirectory = fnUntraced2(function* (options) {
@@ -18288,7 +18254,7 @@ var make19 = /* @__PURE__ */ gen2(function* () {
           const sourceStream = unwrap3(succeed7(getSourceStream(handles[handles.length - 1], options.from)));
           const toOption = options.to ?? "stdin";
           if (toOption === "stdin") {
-            handles.push(yield* spawnCommand(make18(command.command, command.args, {
+            handles.push(yield* spawnCommand(make19(command.command, command.args, {
               ...command.options,
               stdin: {
                 ...stdinConfig,
@@ -18308,7 +18274,7 @@ var make19 = /* @__PURE__ */ gen2(function* () {
                 type: "input",
                 stream: sourceStream
               };
-              handles.push(yield* spawnCommand(make18(command.command, command.args, {
+              handles.push(yield* spawnCommand(make19(command.command, command.args, {
                 ...command.options,
                 additionalFds: {
                   ...existingFds,
@@ -18316,7 +18282,7 @@ var make19 = /* @__PURE__ */ gen2(function* () {
                 }
               })));
             } else {
-              handles.push(yield* spawnCommand(make18(command.command, command.args, {
+              handles.push(yield* spawnCommand(make19(command.command, command.args, {
                 ...command.options,
                 stdin: {
                   ...stdinConfig,
@@ -18355,9 +18321,9 @@ var make19 = /* @__PURE__ */ gen2(function* () {
       }
     }
   });
-  return make16(spawnCommand);
+  return make17(spawnCommand);
 });
-var layer = /* @__PURE__ */ effect(ChildProcessSpawner, make19);
+var layer = /* @__PURE__ */ effect(ChildProcessSpawner, make20);
 var flattenCommand = (command) => {
   const commands = [];
   const pipeOptions = [];
@@ -18844,7 +18810,7 @@ var writeFile2 = (path, data, options) => callback2((resume, signal) => {
     resume(fail7(handleBadArgument("writeFile")(err)));
   }
 });
-var makeFileSystem = /* @__PURE__ */ map6(/* @__PURE__ */ serviceOption2(WatchBackend), (backend) => make14({
+var makeFileSystem = /* @__PURE__ */ map6(/* @__PURE__ */ serviceOption2(WatchBackend), (backend) => make15({
   access: access2,
   chmod: chmod2,
   chown: chown2,
@@ -18904,15 +18870,15 @@ var fileUrlOps = (windows) => ({
     })
   })
 });
-var layerPosix = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make15({
+var layerPosix = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make16({
   ...NodePath.posix,
   .../* @__PURE__ */ fileUrlOps(false)
 }));
-var layerWin32 = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make15({
+var layerWin32 = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make16({
   ...NodePath.win32,
   .../* @__PURE__ */ fileUrlOps(true)
 }));
-var layer4 = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make15({
+var layer4 = /* @__PURE__ */ succeed6(Path)(/* @__PURE__ */ make16({
   ...NodePath,
   .../* @__PURE__ */ fileUrlOps(undefined)
 }));
@@ -18923,7 +18889,7 @@ var layer5 = layer4;
 // node_modules/effect/dist/Stdio.js
 var TypeId23 = "~effect/Stdio";
 var Stdio = /* @__PURE__ */ Service(TypeId23);
-var make20 = (options) => ({
+var make21 = (options) => ({
   [TypeId23]: TypeId23,
   stdinIsTerminal: succeed7(false),
   stdoutIsTerminal: succeed7(false),
@@ -18932,7 +18898,7 @@ var make20 = (options) => ({
 });
 
 // node_modules/@effect/platform-node-shared/dist/NodeStdio.js
-var layer6 = /* @__PURE__ */ succeed6(Stdio, /* @__PURE__ */ make20({
+var layer6 = /* @__PURE__ */ succeed6(Stdio, /* @__PURE__ */ make21({
   args: /* @__PURE__ */ sync2(() => process.argv.slice(2)),
   stdinIsTerminal: /* @__PURE__ */ sync2(() => process.stdin.isTTY === true),
   stdoutIsTerminal: /* @__PURE__ */ sync2(() => process.stdout.isTTY === true),
@@ -19274,7 +19240,7 @@ function makeOption(schema) {
     return none2();
   };
 }
-function make21(schema) {
+function make22(schema) {
   return makeConstructorSync(toType(schema.ast));
 }
 function is(schema) {
@@ -19446,7 +19412,7 @@ var RebuildOptions = /* @__PURE__ */ Symbol();
 var SchemaProto = {
   [TypeId24]: TypeId24,
   get make() {
-    const value = make21(this);
+    const value = make22(this);
     Object.defineProperty(this, "make", {
       value,
       enumerable: true
@@ -19482,10 +19448,10 @@ var SchemaProto = {
     return this.rebuild(appendChecks(this.ast, checks));
   },
   rebuild(ast) {
-    return make22(ast, this[RebuildOptions]);
+    return make23(ast, this[RebuildOptions]);
   }
 };
-function make22(ast, options) {
+function make23(ast, options) {
   function Schema() {}
   const self = Object.setPrototypeOf(Schema, SchemaProto);
   if (options && (Object.hasOwn(options, "name") || Object.hasOwn(options, "length") || Object.hasOwn(options, "__proto__"))) {
@@ -19536,7 +19502,7 @@ function makeReorder(getPriority) {
   };
 }
 function toCodecStringTree(schema) {
-  return make22(toCodecStringTreeAST(schema.ast), {
+  return make23(toCodecStringTreeAST(schema.ast), {
     schema
   });
 }
@@ -19556,7 +19522,7 @@ var toStringTreeReorder = /* @__PURE__ */ makeReorder((ast) => {
 function toCodecStringTreeASTStep(ast, recur, onMissingAnnotation) {
   switch (ast._tag) {
     case "Declaration": {
-      const typeParameters = ast.typeParameters.map((tp) => make22(recur(toEncoded(tp))));
+      const typeParameters = ast.typeParameters.map((tp) => make23(recur(toEncoded(tp))));
       const getStringTreeLink = ast.annotations?.toCodecStringTree;
       if (isFunction(getStringTreeLink)) {
         const link = getStringTreeLink(typeParameters);
@@ -19623,7 +19589,7 @@ var SchemaErrorTypeId = "~effect/Schema/SchemaError";
 var TypeId25 = TypeId24;
 function declareConstructor() {
   return (typeParameters, run, annotations) => {
-    return make23(new Declaration(typeParameters.map(getAST), (typeParameters) => run(typeParameters.map((ast) => make23(ast))), annotations));
+    return make24(new Declaration(typeParameters.map(getAST), (typeParameters) => run(typeParameters.map((ast) => make24(ast))), annotations));
   };
 }
 function declare(is, annotations) {
@@ -19683,24 +19649,24 @@ function encodeUnknownEffect2(schema, options) {
   };
 }
 var encodeEffect = encodeUnknownEffect2;
-var make23 = make22;
+var make24 = make23;
 function isSchema(u) {
   return hasProperty(u, TypeId25) && u[TypeId25] === TypeId25;
 }
-var optionalKey2 = /* @__PURE__ */ lambda((schema) => make23(optionalKey(schema.ast), {
+var optionalKey2 = /* @__PURE__ */ lambda((schema) => make24(optionalKey(schema.ast), {
   schema
 }));
 var optional2 = /* @__PURE__ */ lambda((self) => {
   const schema = UndefinedOr(self);
-  return make23(optional(self.ast), {
+  return make24(optional(self.ast), {
     schema
   });
 });
-var toType2 = /* @__PURE__ */ lambda((schema) => make23(toType(schema.ast), {
+var toType2 = /* @__PURE__ */ lambda((schema) => make24(toType(schema.ast), {
   schema
 }));
 function Literal2(literal) {
-  const out = make23(new Literal(literal), {
+  const out = make24(new Literal(literal), {
     literal,
     transform(to) {
       return out.pipe(decodeTo2(Literal2(to), {
@@ -19711,14 +19677,14 @@ function Literal2(literal) {
   });
   return out;
 }
-var Unknown2 = /* @__PURE__ */ make23(unknown);
-var Null2 = /* @__PURE__ */ make23(null_);
-var Undefined2 = /* @__PURE__ */ make23(undefined_2);
-var String6 = /* @__PURE__ */ make23(string2);
-var Number6 = /* @__PURE__ */ make23(number2);
-var Boolean3 = /* @__PURE__ */ make23(boolean);
+var Unknown2 = /* @__PURE__ */ make24(unknown);
+var Null2 = /* @__PURE__ */ make24(null_);
+var Undefined2 = /* @__PURE__ */ make24(undefined_2);
+var String6 = /* @__PURE__ */ make24(string2);
+var Number6 = /* @__PURE__ */ make24(number2);
+var Boolean3 = /* @__PURE__ */ make24(boolean);
 function makeStruct(ast, fields) {
-  return make23(ast, {
+  return make24(ast, {
     fields,
     mapFields(f, options) {
       const fields = f(this.fields);
@@ -19730,22 +19696,22 @@ function Struct(fields) {
   return makeStruct(struct(fields, undefined), fields);
 }
 function Record(key, value) {
-  return make23(record(key.ast, value.ast), {
+  return make24(record(key.ast, value.ast), {
     key,
     value
   });
 }
 function StructWithRest(schema, records) {
-  return make23(structWithRest(schema.ast, records.map(getAST)), {
+  return make24(structWithRest(schema.ast, records.map(getAST)), {
     schema,
     records
   });
 }
-var ArraySchema = /* @__PURE__ */ lambda((schema) => make23(new Arrays(false, [], [schema.ast]), {
+var ArraySchema = /* @__PURE__ */ lambda((schema) => make24(new Arrays(false, [], [schema.ast]), {
   value: schema
 }));
 function makeUnion(ast, members) {
-  return make23(ast, {
+  return make24(ast, {
     members,
     mapMembers(f, options) {
       const members = f(this.members);
@@ -19759,21 +19725,21 @@ function Union2(members, options) {
 var NullOr = /* @__PURE__ */ lambda((self) => Union2([self, Null2]));
 var UndefinedOr = /* @__PURE__ */ lambda((self) => Union2([self, Undefined2]));
 function brand(identifier) {
-  return (schema) => make23(schema.ast, {
+  return (schema) => make24(schema.ast, {
     schema,
     identifier
   });
 }
 function decodeTo2(to, transformation) {
   return (from) => {
-    return make23(decodeTo(from.ast, to.ast, transformation ? makeTransformation(transformation) : passthrough2()), {
+    return make24(decodeTo(from.ast, to.ast, transformation ? makeTransformation(transformation) : passthrough2()), {
       from,
       to
     });
   };
 }
 function withConstructorDefault2(defaultValue) {
-  return (schema) => make23(withConstructorDefault(schema.ast, defaultValue), {
+  return (schema) => make24(withConstructorDefault(schema.ast, defaultValue), {
     schema
   });
 }
@@ -20251,7 +20217,7 @@ function getClassSchemaFactory(from, identifier, annotations) {
     const ClassTypeId = getClassTypeId(identifier);
     const isClassValue = (input) => input instanceof self || hasProperty(input, ClassTypeId);
     const transformation = getClassTransformation(self);
-    const to = make23(new Declaration([from.ast], () => (input, ast, options) => {
+    const to = make24(new Declaration([from.ast], () => (input, ast, options) => {
       return isClassValue(input) ? succeed7(input) : fail7(new InvalidType(ast, input, options));
     }, {
       identifier,
@@ -20290,15 +20256,15 @@ class QuitError extends (/* @__PURE__ */ Error4("QuitError")({
   [QuitErrorTypeId] = QuitErrorTypeId;
 }
 var Terminal = /* @__PURE__ */ Service("effect/Terminal");
-var make24 = (impl) => Terminal.of({
+var make25 = (impl) => Terminal.of({
   ...impl,
   [TypeId26]: TypeId26
 });
 
 // node_modules/@effect/platform-node-shared/dist/NodeTerminal.js
 import * as readline from "node:readline";
-var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQuit) {
-  const lines = yield* make10();
+var make26 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQuit) {
+  const lines = yield* make11();
   let inputEnded = false;
   let readlineActive = false;
   const onStdinEnd = () => {
@@ -20320,7 +20286,7 @@ var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQu
     return stdin;
   };
   yield* addFinalizer3(() => sync2(() => stdin?.off("end", onStdinEnd)));
-  const rlRef = yield* make13({
+  const rlRef = yield* make14({
     acquire: acquireRelease2(sync2(() => {
       const stdin = getStdin();
       const rl = readline.createInterface({
@@ -20361,7 +20327,7 @@ var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQu
     if (stdin.isTTY)
       stdin.setRawMode(enabled);
   });
-  const rawModeRef = yield* make13({
+  const rawModeRef = yield* make14({
     acquire: acquireRelease2(setRawMode(true), () => setRawMode(false)),
     idleTimeToLive: "10 millis"
   });
@@ -20384,7 +20350,7 @@ var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQu
   });
   const readInput = gen2(function* () {
     const stdin = getStdin();
-    const queue = yield* make10();
+    const queue = yield* make11();
     const handleKeypress = (s, k) => {
       const userInput = {
         input: fromUndefinedOr(s),
@@ -20432,7 +20398,7 @@ var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQu
       cause: err
     }))));
   }));
-  return make24({
+  return make25({
     columns,
     rows,
     size,
@@ -20441,7 +20407,7 @@ var make25 = /* @__PURE__ */ fnUntraced2(function* (shouldQuit = defaultShouldQu
     display
   });
 });
-var layer8 = /* @__PURE__ */ effect(Terminal, /* @__PURE__ */ make25(defaultShouldQuit));
+var layer8 = /* @__PURE__ */ effect(Terminal, /* @__PURE__ */ make26(defaultShouldQuit));
 function defaultShouldQuit(input) {
   const key = input.key;
   return key.name === "escape" || key.ctrl && (key.name === "c" || key.name === "d");
@@ -27403,7 +27369,7 @@ function makeProvider(load, mapInput) {
 function makeSource(get, transform) {
   return makeProvider((path) => get(transform(path)), (f) => makeSource(get, (path) => f(transform(path))));
 }
-function make26(get) {
+function make27(get) {
   return makeSource(get, identityPath);
 }
 function emptyStringAsMissing(value, preserveEmptyStrings) {
@@ -27412,14 +27378,14 @@ function emptyStringAsMissing(value, preserveEmptyStrings) {
 function fromEnvRecord(env, options) {
   const preserveEmptyStrings = options?.preserveEmptyStrings === true;
   const trie = buildEnvTrie(env);
-  return make26((path) => succeed7(nodeAtEnv(trie, env, path, preserveEmptyStrings)));
+  return make27((path) => succeed7(nodeAtEnv(trie, env, path, preserveEmptyStrings)));
 }
 function fromEnv(options) {
   if (options?.env !== undefined) {
     return fromEnvRecord(options.env, options);
   }
   let provider;
-  return make26((path) => suspend2(() => (provider ??= fromEnvRecord({
+  return make27((path) => suspend2(() => (provider ??= fromEnvRecord({
     ...globalThis.process?.env,
     ...import.meta?.env
   }, options)).load(path)));
@@ -27495,20 +27461,20 @@ var Proto5 = {
     };
   }
 };
-function make27(evaluator) {
+function make28(evaluator) {
   const self = Object.create(Proto5);
   self.evaluator = evaluator;
   self.parse = (provider) => flatMapEager2(evaluator(provider, []), fromResult2);
   return self;
 }
 var evaluateAt = (self, provider, pathPrefix) => self.evaluator(provider, pathPrefix);
-var map10 = /* @__PURE__ */ dual(2, (self, f) => {
-  return make27((provider, pathPrefix) => map6(evaluateAt(self, provider, pathPrefix), map2(f)));
+var map9 = /* @__PURE__ */ dual(2, (self, f) => {
+  return make28((provider, pathPrefix) => map6(evaluateAt(self, provider, pathPrefix), map2(f)));
 });
 var withDefault3 = /* @__PURE__ */ dual(2, (self, defaultValue) => {
-  return make27((provider, pathPrefix) => mapEager2(evaluateAt(self, provider, pathPrefix), (resolution) => isFailure2(resolution) ? succeed2(defaultValue) : resolution));
+  return make28((provider, pathPrefix) => mapEager2(evaluateAt(self, provider, pathPrefix), (resolution) => isFailure2(resolution) ? succeed2(defaultValue) : resolution));
 });
-var option3 = (self) => self.pipe(map10(some2), withDefault3(none2()));
+var option3 = (self) => self.pipe(map9(some2), withDefault3(none2()));
 var isSourceError = (u) => isTagged(u, "SourceError");
 var cursorToString = () => "<configuration>";
 var mapReasons = (f) => (self) => catchCause2(self, (cause) => failCause4(fromReasons(cause.reasons.map(f))));
@@ -27623,9 +27589,9 @@ var toConfigCursorAST = /* @__PURE__ */ memoize((root) => {
 function schema(codec, path) {
   const codecStringTree = toCodecStringTree2(codec);
   const encodedAst = toEncoded(codecStringTree.ast);
-  const decodeCursor = decodeUnknownEffect(make23(toConfigCursorAST(codecStringTree.ast)));
+  const decodeCursor = decodeUnknownEffect(make24(toConfigCursorAST(codecStringTree.ast)));
   const localPath = typeof path === "string" ? [path] : path ?? [];
-  return make27((provider, pathPrefix) => {
+  return make28((provider, pathPrefix) => {
     const fullPath = [...pathPrefix, ...localPath];
     return loadCursor(provider, fullPath).pipe(flatMapEager2((cursor) => decodeCursor(cursor).pipe(mapEager2(succeed2), catchEager2((issue) => {
       const error = new ConfigError(new SchemaError(fullPath.length > 0 ? new Pointer(fullPath, issue) : issue));
@@ -27664,7 +27630,7 @@ var makeUnsafe6 = (backing, deferred) => {
   self.deferred = deferred;
   return self;
 };
-var make28 = () => acquireRelease2(sync2(() => makeUnsafe6(new Set, makeUnsafe2())), (set) => suspend2(() => {
+var make29 = () => acquireRelease2(sync2(() => makeUnsafe6(new Set, makeUnsafe2())), (set) => suspend2(() => {
   const state = set.state;
   if (state._tag === "Closed")
     return void_3;
@@ -27674,7 +27640,7 @@ var make28 = () => acquireRelease2(sync2(() => makeUnsafe6(new Set, makeUnsafe2(
   const fibers = state.backing;
   return interruptAll(fibers).pipe(into(set.deferred));
 }));
-var makeRuntime = () => flatMap3(make28(), (self) => runtime(self)());
+var makeRuntime = () => flatMap3(make29(), (self) => runtime(self)());
 var internalFiberId = -1;
 var isInternalInterruption = /* @__PURE__ */ toPredicate(/* @__PURE__ */ compose(filterInterruptors, /* @__PURE__ */ has(internalFiberId)));
 var addUnsafe2 = /* @__PURE__ */ dual((args) => isFiberSet(args[0]), (self, fiber, options) => {
@@ -27784,7 +27750,7 @@ var discriminatorsExhaustive = (field) => (fields) => {
   const addCases = discriminators(field)(fields);
   return (matcher) => exhaustive(addCases(matcher));
 };
-var result4 = (self) => {
+var result3 = (self) => {
   if (self._tag === "ValueMatcher") {
     return self.value;
   }
@@ -27816,7 +27782,7 @@ var result4 = (self) => {
 };
 var getExhaustiveAbsurdErrorMessage = "effect/match/Match/exhaustive: absurd";
 var exhaustive = (self) => {
-  const toResult = result4(self);
+  const toResult = result3(self);
   if (isResult2(toResult)) {
     if (isSuccess2(toResult)) {
       return toResult.success;
@@ -27851,10 +27817,10 @@ var RefProto = {
 };
 var makeUnsafe7 = (value) => {
   const self = Object.create(RefProto);
-  self.ref = make7(value);
+  self.ref = make8(value);
   return self;
 };
-var make29 = (value) => sync2(() => makeUnsafe7(value));
+var make30 = (value) => sync2(() => makeUnsafe7(value));
 var set2 = /* @__PURE__ */ dual(2, (self, value) => sync2(() => set(self.ref, value)));
 var updateAndGet = /* @__PURE__ */ dual(2, (self, f) => sync2(() => self.ref.current = f(self.ref.current)));
 // node_modules/effect/dist/SubscriptionRef.js
@@ -27871,7 +27837,7 @@ var Proto7 = {
     };
   }
 };
-var make30 = (value) => map6(unbounded({
+var make31 = (value) => map6(unbounded({
   replay: 1
 }), (pubsub) => {
   const self = Object.create(Proto7);
@@ -28924,7 +28890,8 @@ var SaidLine = Union2([
     line: Literal2("freshness"),
     project: ProjectName,
     protocol: Literal2(PROTOCOL),
-    tracker: Union2([Literal2("ok"), Struct({ unreachable: Unreachable })])
+    tracker: Union2([Literal2("ok"), Struct({ unreachable: Unreachable })]),
+    unwatch: optionalKey2(Boolean3)
   }),
   Struct({ line: Literal2("event"), project: ProjectName, event: EventRecord }),
   Struct({ line: Literal2("refused"), asked: String6, reason: String6 })
@@ -29043,10 +29010,10 @@ var linesFrom = (at, asking, sending) => callback3((lines) => gen2(function* () 
   let connected = false;
   let pending = "";
   connection.setEncoding("utf8");
+  connection.write(asking.map((line) => `${line}
+`).join(""));
   connection.on("connect", () => {
     connected = true;
-    connection.write(asking.map((line) => `${line}
-`).join(""));
   });
   yield* take2(sending).pipe(flatMap3((line) => sync2(() => connection.write(`${line}
 `))), forever2, forkScoped2);
@@ -29060,9 +29027,7 @@ var linesFrom = (at, asking, sending) => callback3((lines) => gen2(function* () 
   connection.on("close", () => failCauseUnsafe(lines, fail4(down("closed"))));
   yield* addFinalizer3(() => sync2(() => connection.destroy()));
 }));
-var talkTo = (asking, instead = () => {
-  return;
-}) => unwrap3(gen2(function* () {
+var talkTo = (asking, sending) => unwrap3(gen2(function* () {
   const timing = yield* WatcherTiming;
   const at = yield* (yield* WatcherLocation).find.pipe(mapError3(down));
   if (isNone2(at))
@@ -29070,39 +29035,186 @@ var talkTo = (asking, instead = () => {
   const notBelieved = yield* whyNotBelieved(at.value);
   if (isSome2(notBelieved))
     return yield* down(notBelieved.value);
-  const sending = yield* unbounded2();
-  return linesFrom(at.value, asking, sending).pipe(timeoutOrElse2({
+  return linesFrom(at.value, asking, sending ?? (yield* unbounded2())).pipe(timeoutOrElse3({
     duration: timing.wedgedAfter,
     orElse: () => fail9(down("wedged"))
-  }), mapEffect2(saidIn), filterMap3(fromPredicateOption(identity)), filterEffect((said) => {
-    const again = said.line === "refused" ? instead(said) : undefined;
-    return again === undefined ? succeed7(true) : as2(offer(sending, again), false);
-  }));
+  }), mapEffect2(saidIn), filterMap3(fromPredicateOption(identity)));
 }));
-var answersIn = (lines) => lines.pipe(mapAccum2(() => [], (answer, said) => {
+var answersIn = (lines) => lines.pipe(mapAccum2(() => new Map, (pending, said) => {
   if (said.line === "refused")
-    return [answer, [{ is: "refused", refused: said }]];
+    return [pending, [{ is: "refused", refused: said }]];
+  const waiting = new Map(pending);
+  const answer = pending.get(said.project) ?? [];
   if (said.line === "freshness") {
-    return [[], [{ is: "answer", lines: answer, freshness: said }]];
+    waiting.delete(said.project);
+    return [waiting, [{ is: "answer", lines: answer, freshness: said }]];
   }
-  return [[...answer, said], []];
+  waiting.set(said.project, [...answer, said]);
+  return [waiting, []];
 }));
 var watchLine = (bead) => `watch ${bead.project} ${bead.id}`;
-var watchBead = (bead, sessions = succeed9(undefined)) => switchMap2(sessions, (session) => watchBeadAs(bead, session));
-var watchBeadAs = (bead, session) => {
-  const plain = watchLine(bead);
-  const asking = session === undefined ? plain : `${plain} ${session}`;
-  const olderWatcher = ({ asked, reason }) => asking !== plain && asked === asking && reason === "malformed" ? plain : undefined;
-  return heardOver(asking, olderWatcher);
+var unwatchLine = (bead) => `unwatch ${bead.project} ${bead.id}`;
+var WATCH_EVERY_PROJECT = "watch";
+var isSameBead = (one, other) => one.project === other.project && one.id === other.id;
+var tellsOf = (said, bead) => {
+  if (said.line === "event")
+    return said.project === bead.project && said.event.issue_id === bead.id;
+  const named = said.line === "bead" ? said.row.id : said.id;
+  return said.project === bead.project && named === bead.id;
 };
-var heardOver = (asking, instead) => unwrap3(gen2(function* () {
+var shareTheWatcher = (session) => gen2(function* () {
   const timing = yield* WatcherTiming;
-  const failures = yield* make29(0);
-  const connection = answersIn(talkTo([asking], instead)).pipe(tap3((batch) => batch.is === "answer" ? set2(failures, 0) : void_3), mapError5(({ why }) => why), result3);
-  const pause = updateAndGet(failures, increment).pipe(flatMap3((failed) => sleep2(pauseAfter(failed, timing))));
-  return connection.pipe(concat(fromEffectDrain2(pause)), forever4);
-}));
-var watchEveryProject = heardOver("watch");
+  const carried = new Map;
+  let nextWatch = 0;
+  let live;
+  const wanted = yield* sliding(1);
+  const failures = yield* make30(0);
+  const keyOf = ({ project, id }) => `${project} ${id}`;
+  const lineFor = ({ bead }, session) => {
+    if (bead === undefined)
+      return WATCH_EVERY_PROJECT;
+    return session === undefined ? watchLine(bead) : `${watchLine(bead)} ${session}`;
+  };
+  const startAgain = (connection) => doneUnsafe(connection.again, void_2);
+  const carry = (watch, watching) => sync2(() => {
+    carried.set(watch, watching);
+    if (live === undefined) {
+      offerUnsafe(wanted, undefined);
+      return;
+    }
+    const { bead } = watching;
+    if (bead !== undefined && !live.takesUnwatch && live.gone.has(keyOf(bead))) {
+      startAgain(live);
+      return;
+    }
+    const line = lineFor(watching, live.session);
+    live.asked.set(watch, line);
+    watching.seeds = [...live.heard.values()].filter((heard) => bead === undefined || tellsOf(heard, bead));
+    offerUnsafe(live.sending, line);
+  });
+  const drop = (watch) => sync2(() => {
+    const watching = carried.get(watch);
+    carried.delete(watch);
+    if (live === undefined || watching === undefined)
+      return;
+    live.asked.delete(watch);
+    const { bead } = watching;
+    const stillCarried = [...carried.values()].some((other) => bead === undefined ? other.bead === undefined : other.bead !== undefined && isSameBead(other.bead, bead));
+    if (stillCarried)
+      return;
+    if (carried.size === 0 || bead === undefined || !live.takesUnwatch) {
+      startAgain(live);
+      return;
+    }
+    offerUnsafe(live.sending, unwatchLine(bead));
+    const everyProjectCarried = [...carried.values()].some((other) => other.bead === undefined);
+    if (!everyProjectCarried)
+      live.heard.delete(keyOf(bead));
+  });
+  const answersOwed = (connection) => {
+    const watches = [...connection.asked.keys()].map((watch) => carried.get(watch)?.bead);
+    const beads = watches.filter((bead) => bead !== undefined).length;
+    const everyProject = watches.length > beads ? connection.projectsAnswering.size : 0;
+    return beads + everyProject;
+  };
+  const route = (connection, batch) => gen2(function* () {
+    if (batch.is === "refused") {
+      const { asked, reason } = batch.refused;
+      for (const [watch, line] of connection.asked) {
+        const watching = carried.get(watch);
+        if (line !== asked || watching === undefined)
+          continue;
+        const plain = watching.bead === undefined ? line : watchLine(watching.bead);
+        if (reason === "malformed" && line !== plain) {
+          connection.asked.set(watch, plain);
+          yield* offer(connection.sending, plain);
+        } else {
+          yield* offer(watching.hears, succeed2(batch));
+        }
+      }
+      return;
+    }
+    const { freshness, lines } = batch;
+    connection.answers += 1;
+    connection.projectsAnswering.add(freshness.project);
+    if (connection.answers >= answersOwed(connection))
+      yield* set2(failures, 0);
+    connection.takesUnwatch = freshness.unwatch === true;
+    for (const said of lines) {
+      if (said.line === "bead") {
+        const key = keyOf({ ...said, id: said.row.id });
+        connection.heard.set(key, said);
+        connection.gone.delete(key);
+      }
+      if (said.line === "gone") {
+        connection.heard.delete(keyOf(said));
+        connection.gone.add(keyOf(said));
+      }
+    }
+    for (const watching of carried.values()) {
+      const { bead, seeds } = watching;
+      if (bead !== undefined && bead.project !== freshness.project)
+        continue;
+      const told = bead === undefined ? lines : lines.filter((said) => tellsOf(said, bead));
+      const inProject = (seed) => seed.project === freshness.project;
+      watching.seeds = seeds.filter((seed) => !inProject(seed));
+      yield* offer(watching.hears, succeed2({
+        is: "answer",
+        lines: [...seeds.filter(inProject), ...told],
+        freshness
+      }));
+    }
+  });
+  const connectOnce = gen2(function* () {
+    const naming = yield* get5(session);
+    const sending = yield* unbounded2();
+    const again = yield* make4();
+    const order = [...carried].sort(([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined));
+    const connection = {
+      session: naming,
+      sending,
+      asked: new Map(order.map(([watch, watching]) => [watch, lineFor(watching, naming)])),
+      heard: new Map,
+      gone: new Set,
+      takesUnwatch: false,
+      answers: 0,
+      projectsAnswering: new Set,
+      again
+    };
+    live = connection;
+    yield* clear2(wanted);
+    yield* answersIn(talkTo([...connection.asked.values()], connection.sending)).pipe(interruptWhen2(_await(connection.again)), runForEach2((batch) => route(connection, batch)));
+  }).pipe(ensuring2(sync2(() => {
+    live = undefined;
+    for (const watching of carried.values())
+      watching.seeds = [];
+  })));
+  const carrying = gen2(function* () {
+    while (carried.size === 0)
+      yield* take2(wanted);
+    const ended = yield* result2(connectOnce);
+    if (isSuccess2(ended))
+      return;
+    const { why } = ended.failure;
+    for (const watching of carried.values())
+      yield* offer(watching.hears, fail2(why));
+    const failed = yield* updateAndGet(failures, increment);
+    yield* take2(wanted).pipe(timeoutOrElse2({ duration: pauseAfter(failed, timing), orElse: () => void_3 }));
+  });
+  yield* forkScoped2(forever2(carrying));
+  yield* changes(session).pipe(runForEach2((now) => sync2(() => {
+    if (live !== undefined && now !== live.session)
+      startAgain(live);
+  })), forkScoped2);
+  const watching = (bead) => unwrap3(gen2(function* () {
+    const hears = yield* unbounded2();
+    const watch = nextWatch;
+    nextWatch += 1;
+    yield* acquireRelease2(carry(watch, { bead, hears, seeds: [] }), () => drop(watch));
+    return fromQueue(hears);
+  }));
+  return { bead: watching, everyProject: watching(undefined) };
+});
 var ProjectAnswer = taggedEnum();
 var askAbout = (id, projects) => {
   const asking = new Map(projects.map((project) => [watchLine({ project, id }), project]));
@@ -29143,7 +29255,7 @@ var askAbout = (id, projects) => {
 // src/hand-over.ts
 var ancestors = gen2(function* () {
   const spawner = yield* ChildProcessSpawner;
-  const table = yield* spawner.lines(make18("ps", ["-A", "-o", "pid=", "-o", "ppid="]));
+  const table = yield* spawner.lines(make19("ps", ["-A", "-o", "pid=", "-o", "ppid="]));
   const parents = new Map(table.map((row) => {
     const [pid, ppid] = trim(row).split(/\s+/).map(Number);
     return [pid, ppid];
@@ -30710,7 +30822,7 @@ var Told = Union2([
 var downBecause = (connection) => connection.is === "down" ? connection.why : undefined;
 var toldDownOf = (connection) => connection.is !== "connecting" && connection.toldDown;
 var isAccepted = ({ acceptance }) => acceptance.is === "accepted";
-var watchesDirectory = NonEmptyString2("XDG_STATE_HOME").pipe(withDefault3(join6(homedir(), ".local", "state")), map10((state) => join6(state, "beady-eye", "watches")));
+var watchesDirectory = NonEmptyString2("XDG_STATE_HOME").pipe(withDefault3(join6(homedir(), ".local", "state")), map9((state) => join6(state, "beady-eye", "watches")));
 var KeptWatches = fromJsonString2(ArraySchema(Struct({
   ...Bead.fields,
   told: optional2(Told),
@@ -30770,34 +30882,34 @@ var changesFrom = (before, now, lines, bead) => {
       return [];
     return now.is === "gone" ? ["It has gone from its tracker."] : [`It is back in its tracker, ${now.status}.`];
   }
-  const changes2 = [];
+  const changes = [];
   if (now.status !== before.status) {
     const reason = now.status === "closed" && now.closeReason !== undefined ? `, with the reason ${quoted(now.closeReason)}` : "";
-    changes2.push(`Its status went from ${before.status} to ${now.status}${reason}.`);
+    changes.push(`Its status went from ${before.status} to ${now.status}${reason}.`);
   }
   if (now.ready !== before.ready) {
-    changes2.push(now.ready ? "It became ready." : "It is no longer ready.");
+    changes.push(now.ready ? "It became ready." : "It is no longer ready.");
   }
   const comments = commentsIn(lines, bead);
   for (const { author, text } of comments) {
-    changes2.push(`${quoted(author)} commented: ${quoted(text)}`);
+    changes.push(`${quoted(author)} commented: ${quoted(text)}`);
   }
   const uncarried = now.comments === undefined || before.comments === undefined ? 0 : now.comments - before.comments - comments.length;
   if (uncarried > 0) {
     const more = comments.length > 0 ? "more " : "";
-    changes2.push(`${uncarried} ${more}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`);
+    changes.push(`${uncarried} ${more}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`);
   }
-  return changes2;
+  return changes;
 };
 var newsOf = (bead, before, now, lines) => {
-  const changes2 = changesFrom(before, now, lines, bead);
-  if (changes2.length === 0)
+  const changes = changesFrom(before, now, lines, bead);
+  if (changes.length === 0)
     return;
   const title = now.is === "bead" ? now.title : before.is === "bead" ? before.title : "";
   return {
     content: [
       `${named(bead)}, ${quoted(title)}, has changed.`,
-      ...changes2.map((change) => `- ${change}`)
+      ...changes.map((change) => `- ${change}`)
     ].join(`
 `),
     block: now.is === "bead" ? { is: "bead", project: bead.project, id: bead.id, status: now.status, ready: now.ready } : { is: "gone", project: bead.project, id: bead.id }
@@ -30918,13 +31030,14 @@ var makeWatches = gen2(function* () {
   const scope = yield* scope2;
   const fs = yield* FileSystem;
   const directory = yield* orDie2(watchesDirectory);
-  const session = yield* make30(undefined);
+  const session = yield* make31(undefined);
   let file;
-  const learning = yield* make11(1);
-  const keeping = yield* make11(1);
+  const learning = yield* make12(1);
+  const keeping = yield* make12(1);
   const watches = new Map;
   const news = yield* acquireRelease2(unbounded2(), shutdown);
   const withTheWatcher = yield* makeRuntime();
+  const theWatcher = yield* shareTheWatcher(session);
   const keyOf = ({ project, id }) => `${project} ${id}`;
   const keepTold = (known, told) => suspend2(() => {
     known.told = told;
@@ -30954,7 +31067,7 @@ var makeWatches = gen2(function* () {
   });
   const tell = (said, unsent = void_3) => offer(news, { ...said, told: void_3, unsent });
   const inAMinute = (check) => check.pipe(delay2(timing.quietFor), forkIn2(scope));
-  const outages = yield* make29(0);
+  const outages = yield* make30(0);
   const tellDown = suspend2(() => {
     const untold = [...watches.values()].flatMap((watch) => {
       const { bead, known } = watch;
@@ -31067,7 +31180,7 @@ var makeWatches = gen2(function* () {
       yield* tellBackOnceAllAre;
     }).pipe(andThen2(letGoOnceSettled(bead, known)));
     const hear = (heard) => match2(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(andThen2(succeed5(firstHeard, undefined)));
-    const connection = withTheWatcher(watchBead(bead, changes(session)).pipe(runForEach2(hear)));
+    const connection = withTheWatcher(theWatcher.bead(bead).pipe(runForEach2(hear)));
     const watch = {
       bead,
       known,
@@ -31217,7 +31330,7 @@ var makeWatches = gen2(function* () {
     const key = yield* sessionKey.read.pipe(option2);
     if (isNone2(key))
       return;
-    following = withTheWatcher(watchEveryProject.pipe(runForEach2(hearWork(key.value, held))));
+    following = withTheWatcher(theWatcher.everyProject.pipe(runForEach2(hearWork(key.value, held))));
   });
   const projectHolding = (id) => gen2(function* () {
     const listed = yield* projects.list.pipe(result2);
