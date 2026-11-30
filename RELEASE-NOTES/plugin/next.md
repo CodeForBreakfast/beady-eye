@@ -10,6 +10,6 @@ Minor release, **0.4.4 → 0.5.0**.
 
 ## Upgrading
 
-**Upgrade `bdi` to a release after 0.48.0, and restart `bdi watch`, before you upgrade the plugin.** A watcher from an earlier `bdi` cuts off a session that watches about 64 beads or more each time it connects. The plugin keeps trying again, with a longer pause each time.
+**Upgrade `bdi` to 0.49.0 or later, and restart `bdi watch`, before you upgrade the plugin.** A watcher from an earlier `bdi` cuts off a session that watches about 64 beads or more each time it connects. The plugin keeps trying again, with a longer pause each time.
 
 **The `NPM_MIN_RELEASE_AGE` setting is gone,** because npm no longer starts the server. A value you set for it is ignored.
