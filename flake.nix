@@ -2297,7 +2297,7 @@ $pinned"
               echo "v$version publishes no $asset with its sha256, so nothing was pinned." >&2
               exit 1
             fi
-            actual="$(sha256sum "$tmp/bdi" | cut -d' ' -f1)"
+            actual="$(${pkgs.coreutils}/bin/sha256sum "$tmp/bdi" | cut -d' ' -f1)"
             published="$(cut -d' ' -f1 "$tmp/bdi.sha256")"
             if [ "$actual" != "$published" ]; then
               echo "v$version's $asset is not the binary its published sha256 names, so nothing was pinned." >&2
@@ -2315,7 +2315,7 @@ $pinned"
             { print }
             $0 == "[bdi]" { print ENVIRON["table"]; pinning = 1 }
           ' herdr-plugin.toml > "$tmp/manifest" || exit 1
-          cp "$tmp/manifest" herdr-plugin.toml
+          cp "$tmp/manifest" herdr-plugin.toml || exit 1
           echo "Pinned bdi $version in herdr-plugin.toml."
         '';
 
