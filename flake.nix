@@ -2172,7 +2172,7 @@ $pinned"
           export RELEASES="$TMPDIR/releases"
           mkdir -p "$TMPDIR/bin"
           cat > "$TMPDIR/bin/curl" <<'EOF'
-          #!/bin/sh
+          #!${pkgs.runtimeShell}
           url="" out=""
           while [ "$#" -gt 0 ]; do
             case "$1" in
