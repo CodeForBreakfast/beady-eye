@@ -1924,11 +1924,34 @@ fn not_found_by_web(address: &str) -> Vec<String> {
 
 /// Wait until `not_found` names `CREATED` alone, as it does before the write,
 /// have the tracker take the write, and wait until `not_found` names
-/// `DELETED` alone.
+/// `DELETED` alone. Each `not_found` reads the tracker afresh.
 fn the_write_is_read(tracker: &ShimmedTracker, not_found: impl Fn() -> Vec<String>) {
+    the_write_is_read_once(tracker, not_found, |_| true);
+}
+
+/// The same where `not_found` asks a process that reads the tracker in full
+/// on its own clock, and so waits for one of those reads begun since the
+/// write. A read already under way when the write lands can find it too, so
+/// only a read begun since shows the tracker is read again after a write the
+/// stream never carries.
+fn the_write_is_read_in_full(tracker: &ShimmedTracker, not_found: impl Fn() -> Vec<String>) {
+    the_write_is_read_once(tracker, not_found, |begun_before_the_write| {
+        reads_in_full(tracker) > begun_before_the_write
+    });
+}
+
+fn the_write_is_read_once(
+    tracker: &ShimmedTracker,
+    not_found: impl Fn() -> Vec<String>,
+    read_since: impl Fn(usize) -> bool,
+) {
     until(|| not_found() == [CREATED], "the read before the write");
     tracker.holds(&the_described_subtree_after_a_delete_and_a_create());
-    until(|| not_found() == [DELETED], "the read of the write");
+    let begun_before_the_write = reads_in_full(tracker);
+    until(
+        || read_since(begun_before_the_write) && not_found() == [DELETED],
+        "the read of the write",
+    );
 }
 
 /// A home whose config names the watcher, and a watcher following arkham's
@@ -1954,7 +1977,7 @@ fn a_write_the_stream_never_carries_reaches_a_one_shot_through_the_watcher() {
     let (home, tracker, _serve, watcher) =
         a_watcher_following_a_silent_stream("stream-misses-beads");
 
-    the_write_is_read(&tracker, || not_found_by_beads(&home, &tracker));
+    the_write_is_read_in_full(&tracker, || not_found_by_beads(&home, &tracker));
 
     stopped(watcher);
 }
@@ -1965,7 +1988,7 @@ fn a_write_the_stream_never_carries_reaches_a_web_through_the_watcher() {
     let (_web, address) = bdi_web(&home, &tracker, &[], Some(&home), &[]);
     until_it_has_read(&address);
 
-    the_write_is_read(&tracker, || not_found_by_web(&address));
+    the_write_is_read_in_full(&tracker, || not_found_by_web(&address));
 
     stopped(watcher);
 }
@@ -1989,7 +2012,7 @@ fn a_write_reaches_a_web_with_no_watcher() {
     let (_web, address) = bdi_web(&home, &tracker, &[], Some(&home), &[]);
     until_it_has_read(&address);
 
-    the_write_is_read(&tracker, || not_found_by_web(&address));
+    the_write_is_read_in_full(&tracker, || not_found_by_web(&address));
 }
 
 /// How many times each kind of client comes and goes: enough that a
