@@ -235,11 +235,10 @@ surface it cannot draw falls back as section 2 says.
 **The convention names no host for an `Image`.** A viewer's renderer checks
 an image's URL as A2UI's
 [basic catalog guide](https://a2ui.org/specification/v1.0-basic-catalog-implementation-guide/#media-urls-image-video-audioplayer)
-requires, and loads one that passes wherever it points. That check refuses a
-local file. An image at an address only one network reaches draws broken in
-every viewer outside that network. An `Image` whose URL binds a
-path an input writes loads a new URL as the reader types, so the image's host
-sees what the reader typed before any press.
+requires. That check refuses a local file. An image at an address only one
+network reaches draws broken in every viewer outside that network. An `Image`
+whose URL binds a path an input writes loads a new URL as the reader types, so
+the image's host sees what the reader typed before any press.
 
 ## 6. Where the convention is written down
 
