@@ -61,8 +61,8 @@ bd update <id> --unset-metadata a2ui_surface
 A reader parses the string. A surface passed as one argument meets the
 operating system's limit on an argument's length, which is 128 KiB on a Linux
 machine with 4 KiB pages.
-A larger one goes through a file, whose top-level keys bd merges into the
-bead's metadata, leaving the other keys as they are:
+A larger one goes through a file. bd from 1.1.0 onwards merges the file's
+top-level keys into the bead's metadata, leaving the other keys as they are:
 
 ```bash
 jq -n --rawfile s surface.json '{a2ui_surface: $s}' > metadata.json
@@ -124,6 +124,10 @@ viewer that may not write to the tracker has no live Button either. Everywhere
 else a viewer draws the surface read-only, with its Buttons and inputs greyed.
 Both commands below close the bead, so a viewer offers no live Button once the
 bead has closed.
+
+This section is about a Button whose action is an event. A Button whose action
+calls a local function, such as `openUrl`, writes nothing, so none of it
+applies.
 
 **The viewer runs the command against the tracker it read the bead from.** Two
 trackers can each hold a bead with the same id.
