@@ -96,7 +96,9 @@ description, because telling an explanation from a new claim is a judgement.
 **A viewer draws the description wherever it cannot draw the surface.** A
 surface may be missing, malformed, in a version the renderer does not speak,
 naming a catalog it does not know, or built from components it does not draw.
-A viewer without A2UI draws the description and nothing else, so a bead works
+It may also call a function that only an agent answers, which A2UI's
+`callAgentFunction` asks for, and a bead has no agent to answer it. A viewer
+without A2UI draws the description and nothing else, so a bead works
 in a viewer with no A2UI support and loses nothing it records.
 
 ## 3. How a press answers a question
@@ -149,18 +151,26 @@ transport's message metadata, and a bead's answer has none.
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
 bead still open is not yet an answer. The agent reads it with
 `bd comments <id> --json`, and takes the newest comment whose text starts
-`Response: `. Two presses at once can both leave a comment, because bd checks
-that the bead is open before it adds the comment and does not make the two one
-step. So bd cannot say which of two such answers is final: an agent that reads
-before the second comment lands acts on the first. A press answers the surface the viewer drew, which can be older than
-the one stored now. The answer is typed where
-its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
-`action` message, and the message's `surfaceId` is the bead's id. The agent
-then reads the event's `name` and `context`. **Any other answer is plain
-text.** A question with a surface can still get one, because `bd human
-respond` can be typed by hand and a viewer without A2UI sends only words. A
-dismissal leaves no comment. Its close reason is all it says: `Dismissed`
-alone, or `Dismissed: ` and the reason where there is one.
+`Response: `. The answer is typed where its last line starts `a2ui-action: `,
+the rest of that line parses as a v1.0 `action` message, and the message's
+`surfaceId` is the bead's id. The agent then reads the event's `name` and
+`context`.
+
+**Any other answer is plain text.** A question with a surface can still get
+one, because `bd human respond` can be typed by hand and a viewer without A2UI
+sends only words. A dismissal leaves no comment. Its close reason is all it
+says: `Dismissed` alone, or `Dismissed: ` and the reason where there is one.
+
+bd gives an answer less than a writer may expect:
+
+- **bd marks no comment as the answer,** so a later comment that starts
+  `Response: ` reads as one too.
+- **Two presses at once can both leave a comment,** because bd checks that the
+  bead is open before it adds the comment, and does not make the check and the
+  write one step. bd cannot say which of two such answers is final. An agent
+  that reads before the second comment lands acts on the first.
+- **A press answers the surface the viewer drew,** which can be older than the
+  one stored now.
 
 ## 4. Is a bead A2UI's transport?
 
@@ -171,6 +181,12 @@ renderer the stored `createSurface` message the first time, and a
 `deleteSurface` then the new `createSurface` when the stored value changes.
 When the key is unset, or its new value is one the viewer cannot draw, the
 reader hands its renderer the `deleteSurface` alone and draws the description.
+
+A2UI v1.0 calls creating a surface whose id already exists an error unless the
+surface was deleted first, which is what lets a reader replace a surface this
+way. It also says a `surfaceId` is unique for a renderer's lifetime. A renderer
+that holds to that refuses the replacement, so a viewer using one gives each
+replacement a renderer of its own.
 
 **A viewer fed from several trackers keeps each tracker's surfaces apart,**
 such as with one renderer per tracker, because two trackers can each hold a
