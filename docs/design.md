@@ -121,6 +121,7 @@ coin one — and say so.**
 | **address** | *coined* | where the web page shows one bead, `/<project>/<id>`, each part percent-encoded, with the project as the config names it. A client composes it from the bead's project and id and nothing else. |
 | **cell** | *coined* | one named thing a bead's row draws, in whichever block the row's layout puts it: a built-in — `glyph`, `id`, `title`, `badges`, `progress`, `agent`, `anomalies` — or one badge as `badge.<key>`. Notes and the fold's counts are not cells; they trail the state whatever the layout says. Neither project names the parts of a drawn row. |
 | **light-touch write** | *coined* | a small decision a person makes on a bead, which `bdi` carries to the tracker as one bd command: a comment, a close, a reopen, a response or a dismissal, a deferral, a released claim or a priority (see *Light-touch writes*). Neither project names the set. |
+| A2UI surface | [A2UI](https://a2ui.org) | what an A2UI renderer draws from a `createSurface` message. A bead keeps one in its metadata under the convention [A2UI surfaces on beads](a2ui-surfaces.md) (see *A2UI surfaces*). Written in full, because this document also says "surface" in its everyday sense |
 
 ### Three different things are called "blocked"
 
@@ -565,6 +566,17 @@ render = "⏸ in review"
 Nothing in the model knows what `pr_ref` means. It knows a key was
 configured, found on a bead, and should be drawn. A setup with different keys —
 or none — works the same way.
+
+## A2UI surfaces
+
+[A2UI surfaces on beads](a2ui-surfaces.md) is a convention on plain bd for
+showing part of a bead as an A2UI surface, which a writer stores in the bead's
+metadata and a viewer draws in place of the description. This document links
+it rather than defining the format.
+
+`bdi` implements the convention as a viewer. It draws no A2UI surface yet,
+which the convention allows: a viewer without A2UI support draws the
+description, and the description stays the bead's record.
 
 ## Data sources
 

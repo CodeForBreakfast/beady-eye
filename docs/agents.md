@@ -108,6 +108,14 @@ waiting marker — goes in bead metadata under a key of your choosing. The reade
 draws it with a `[[badges]]` entry naming that key.
 [`[[badges]]`](configuration.md#badges) has the shape.
 
+## Showing a person an A2UI surface
+
+A bead can carry an A2UI surface for the person reading it, beside the
+description, which stays the bead's record.
+[A2UI surfaces on beads](a2ui-surfaces.md) gives the format, the metadata key
+it is stored in, and how a press on one of its Buttons comes back to you as an
+answer.
+
 ## Tell `bdi` you changed something
 
 `bdi` polls, and a poll can be half a minute away. After a write with bd

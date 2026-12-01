@@ -1,0 +1,182 @@
+# A2UI surfaces on beads
+
+This page is a convention on plain [beads](https://github.com/gastownhall/beads)
+for showing part of a bead as an [A2UI](https://a2ui.org) v1.0 surface. A
+writer, usually an agent, composes the surface, and a person reading the bead
+sees it in place of the description. A viewer that reads beads through `bd` and
+can run `bd` implements all of it.
+
+The page defines the format and says what a viewer does with what it finds. It
+makes no rule for whoever writes a surface: what it holds, how big it is, which
+components it uses, where an image lives or how an agent handles an answer are
+the writer's call. Where this page tells a writer something, it is
+information, not a limit.
+
+A word on terms. A **viewer** is anything that shows a person a bead. A
+**renderer** is the code inside a viewer that draws an A2UI surface. "Surface"
+on this page always means A2UI's surface.
+
+**A surface is for a human reader.** An agent reads the description. Only the
+writer knows whether a human reads the bead, so a viewer draws a surface
+wherever it finds one.
+
+## 1. The stored surface
+
+A2UI builds a surface from a stream of messages: `createSurface`, then any
+number of `updateComponents` and `updateDataModel`, then `deleteSurface`. A
+bead stores the result, not the stream. **Every stored surface is plain A2UI
+v1.0:** one whole `createSurface` message, envelope included, with no key A2UI
+does not define. A viewer can hand it to any v1.0 renderer as it stands:
+
+```json
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d2",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["intro", "tenders", "pick", "award"]},
+      {"id": "intro", "component": "Text", "text": "**Three tenders came back.** The cheapest leaves out the silt survey."},
+      {"id": "tenders", "component": "List", "children": {"componentId": "row", "path": "/tenders"}},
+      {"id": "row", "component": "Row", "children": ["name", "price"]},
+      {"id": "name", "component": "Text", "text": {"@path": "name"}},
+      {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
+      {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": {"@path": "/options"}, "value": {"@path": "/input/choice"}},
+      {"id": "award", "component": "Button", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"}
+    ],
+    "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}], "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}]}
+  }
+}
+```
+
+**The surface lives in the metadata key `a2ui_surface`.** Its value is a JSON
+string holding the message's JSON text, which is what plain bd writes:
+
+```bash
+bd update <id> --set-metadata "a2ui_surface=$(cat surface.json)"
+bd update <id> --unset-metadata a2ui_surface
+```
+
+A reader parses the string.
+
+| A2UI concept | How it sits on a bead |
+|---|---|
+| **Surface** | The stored message above. A viewer never stores a message stream. |
+| **surfaceId** | The bead's id. |
+| **Components** | A2UI's flat adjacency list, unchanged, with one component whose id is `root`. |
+| **Data model** | The stored `dataModel`, which holds everything the surface shows. What the reader types or picks is written into it by the renderer's two-way bindings, at the paths the inputs bind, and is never stored. |
+| **Catalog** | Named by its id, as A2UI does, section 5. |
+| **Actions** | A Button's `event`, with its name, `userMessage` and context. Section 3 says how a press becomes a bd command. A local function such as `openUrl` runs in the renderer and never leaves it. |
+| **Version** | The envelope's `version`. A surface in a version a renderer does not speak is not drawn, as section 2 says. |
+
+**A viewer fills nothing in before drawing,** so every viewer draws the same
+surface. A surface shows only what its `dataModel` carries, such as copies of
+the bead's fields and supplementary data that explains what the bead holds.
+
+**A viewer draws plain components and expands no macros.** The A2UI agent SDK
+(<https://a2ui.org/guides/macros/>) expands its macros before a surface is
+sent, so a writer that composes with them still stores plain components. The
+convention defines no macros of its own.
+
+**The convention sets no size limit.** A large surface still has a cost.
+Every bd event stores the bead's whole prior row, and a watcher re-sends the
+whole row on every change, so the surface rides along on each of those. A2UI's
+list templates make a surface smaller. A `List` whose children are a template
+over a data-model array draws a row per item from one row definition. A
+tracker on a bd older than 1.3.4 may store events in a 64 KB `TEXT` column,
+which bounds how large a row can grow.
+
+## 2. The description stays the record and the fallback
+
+**A viewer treats the description as the bead's record** and the surface as a
+second presentation of it. No viewer checks what a surface says against the
+description, because telling an explanation from a new claim is a judgement.
+
+**A viewer draws the description wherever it cannot draw the surface.** A
+surface may be missing, malformed, in a version the renderer does not speak,
+naming a catalog it does not know, or built from components it does not draw.
+A viewer without A2UI draws the description and nothing else, so a bead works
+in a viewer with no A2UI support and loses nothing it records.
+
+## 3. How a press answers a question
+
+The renderer writes each input into the data model as the reader types or
+picks. Nothing leaves the viewer until the reader presses a Button.
+
+**Through bd, a Button answers only on an open bead labelled `human`,**
+because bd's `human` commands are the only home bd gives an answer. A viewer
+may give a press another home outside bd. Everywhere else a viewer draws the
+surface read-only, with its Buttons and inputs greyed. Both commands below
+close the bead, so a surface answers once.
+
+**The event name decides the command.** A2UI reserves no event names, so the
+convention reserves one:
+
+| Event name | bd command |
+|---|---|
+| `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is the action's resolved `userMessage`, and the reason is left out when it has none |
+| Any other name | `bd human respond <id> --file <answer>`, with the answer below |
+
+**The answer is human-readable first and typed second.** Its text is two lines:
+
+```
+Award the tender I picked
+a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","sourceComponentId":"award","timestamp":"2026-11-30T16:40:00Z","userMessage":"Award the tender I picked","context":{"choice":"gullrock"}}}
+```
+
+- **The first line** is the action's resolved `userMessage`, or the event name
+  where the Button has none.
+- **The second line** is `a2ui-action: ` followed by A2UI v1.0's own
+  renderer-to-agent `action` message, on one line, as the renderer built it.
+  The message's schema is A2UI's `renderer_to_agent.json`.
+
+bd stores the answer as one comment, `Response: ` followed by the text, and
+closes the bead with the reason `Responded`. So `bd comments <id>` shows the
+reader's words on the first line, and the typed part below them.
+
+**The asking agent reads the answer with `bd comments <id> --json`.** It takes
+the newest comment whose text starts `Response: `. The answer is typed where
+its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
+`action` message, and the message's `surfaceId` is the bead's id. The agent
+then reads the event's `name` and `context`. **Any other answer is plain
+text.** A question with a surface can still get one, because `bd human
+respond` can be typed by hand and a viewer without A2UI sends only words. A
+dismissal leaves no comment: the close reason, `Dismissed: ` and the reason,
+is all it says.
+
+## 4. Is a bead A2UI's transport?
+
+**No. The bead is the store of the surface's current state. The transports
+are the feeds viewers already read,** such as a watcher on the tracker. Each
+carries the whole stored surface whenever it changes, and each reader hands its
+renderer the stored `createSurface` message the first time, and a
+`deleteSurface` then the new `createSurface` when the stored value changes.
+
+The other option keeps A2UI's message stream itself on the bead, as appended
+comments or a growing metadata log, and replays it in each viewer. Here are
+the two against A2UI's transport requirements and the way a bead keeps state:
+
+| Test | Current state on the bead | Message stream on the bead |
+|---|---|---|
+| **Ordered delivery** ("messages must be delivered in the order they were generated") | Holds trivially. Each delivery is the whole state, so a reader that misses or merges changes still ends on the latest. | Comments are ordered, but a watcher merges changes within a poll and re-sends whole rows, so each reader must keep a cursor and replay what it missed. A metadata log has no append, so two writers race and one loses messages. |
+| **Metadata** (the renderer's catalogs, `sendDataModel`) | Not needed. A stored surface names its own catalog, and the data model returns inside the action message, never through `sendDataModel`. | The same. |
+| **A bead's fields hold what is true now, and its comments are history** | Holds. The key is current state. | Breaks it. A stream is history, and every viewer would read state out of it. |
+| **Cost over time** | Constant per bead. | Grows with every change for the life of the bead, and a viewer opening the bead replays all of it. |
+
+## 5. The catalog
+
+**A surface names its catalog by id, as A2UI does.** The convention defines
+no catalog of its own. A2UI v1.0's basic catalog,
+`https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json`, is the one
+the official renderers draw. A viewer draws whatever its renderer knows, and a
+surface it cannot draw falls back as section 2 says.
+
+**A viewer loads an `Image`'s URL as it finds it.** The convention names no
+host. An image on a path one machine holds, or at an address only one network
+reaches, draws broken in every viewer outside it.
+
+## 6. Where the convention is written down
+
+**This page is the whole convention.** A viewer's own documentation says how
+it implements the page, and links it rather than defining the format again.
