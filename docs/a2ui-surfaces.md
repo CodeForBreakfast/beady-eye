@@ -110,6 +110,9 @@ may give a press another home outside bd. Everywhere else a viewer draws the
 surface read-only, with its Buttons and inputs greyed. Both commands below
 close the bead, so a surface answers once.
 
+**The viewer runs the command against the tracker it read the bead from.** Two
+trackers can each hold a bead with the same id.
+
 **The event name decides the command.** A2UI reserves no event names, so the
 convention reserves one:
 
@@ -135,15 +138,18 @@ bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the
 reader's words on the first line, and the typed part below them.
 
-**The asking agent reads the answer with `bd comments <id> --json`.** It takes
-the newest comment whose text starts `Response: `. The answer is typed where
+**The asking agent reads the answer once the bead has closed with the reason
+`Responded`.** bd adds the comment before it closes the bead, so a comment on a
+bead still open is not yet an answer. The agent reads it with
+`bd comments <id> --json`, and takes the newest comment whose text starts
+`Response: `. The answer is typed where
 its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
 `action` message, and the message's `surfaceId` is the bead's id. The agent
 then reads the event's `name` and `context`. **Any other answer is plain
 text.** A question with a surface can still get one, because `bd human
 respond` can be typed by hand and a viewer without A2UI sends only words. A
-dismissal leaves no comment: the close reason, `Dismissed: ` and the reason,
-is all it says.
+dismissal leaves no comment. Its close reason is all it says: `Dismissed`
+alone, or `Dismissed: ` and the reason where there is one.
 
 ## 4. Is a bead A2UI's transport?
 
