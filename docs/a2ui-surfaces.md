@@ -107,7 +107,8 @@ The renderer writes each input into the data model as the reader types or
 picks. Nothing the reader types or picks leaves the viewer until the reader
 presses a Button.
 
-**Through bd, a Button answers only on an open bead labelled `human`,**
+**Through bd, a Button answers only on a bead labelled `human` that is not
+closed,**
 because bd's `human` commands are the only home bd gives an answer. A viewer
 may give a press another home outside bd. A press runs a write, so a viewer
 that may not write to the tracker has no live Button either. Everywhere else a
