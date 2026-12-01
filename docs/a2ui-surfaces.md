@@ -136,6 +136,9 @@ convention reserves one:
 | `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is the action's resolved `userMessage`, and the reason is left out when it has none |
 | Any other name | `bd human respond <id> --file <answer>`, with the answer below |
 
+`--file` needs bd 1.2.0 or newer. An older bd takes the answer only as one
+argument, `--response <answer>`.
+
 **The answer is human-readable first and typed second.** Its text is usually
 two lines:
 
@@ -149,7 +152,9 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
   as it stands, so it takes every line before the last.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
-  The message's schema is A2UI's `renderer_to_agent.json`.
+  The message's schema is A2UI's `renderer_to_agent.json`. The answer ends
+  with this line, with no line break after it, and bd keeps a file's text as
+  it stands.
 
 bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the
