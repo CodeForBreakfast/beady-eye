@@ -58,7 +58,16 @@ bd update <id> --set-metadata "a2ui_surface=$(cat surface.json)"
 bd update <id> --unset-metadata a2ui_surface
 ```
 
-A reader parses the string.
+A reader parses the string. A surface passed as one argument meets the
+operating system's limit on an argument's length, which is 128 KiB on a Linux
+machine with 4 KiB pages.
+A larger one goes through a file, whose top-level keys bd merges into the
+bead's metadata, leaving the other keys as they are:
+
+```bash
+jq -n --rawfile s surface.json '{a2ui_surface: $s}' > metadata.json
+bd update <id> --metadata @metadata.json
+```
 
 | A2UI concept | How it sits on a bead |
 |---|---|
@@ -214,9 +223,12 @@ no catalog of its own. A2UI v1.0's basic catalog,
 the official renderers draw. A viewer draws whatever its renderer knows, and a
 surface it cannot draw falls back as section 2 says.
 
-**A viewer loads an `Image`'s URL as it finds it.** The convention names no
-host. An image on a path one machine holds, or at an address only one network
-reaches, draws broken in every viewer outside it. An `Image` whose URL binds a
+**The convention names no host for an `Image`.** A viewer's renderer checks
+an image's URL as A2UI's
+[basic catalog guide](https://a2ui.org/specification/v1.0-basic-catalog-implementation-guide/#media-urls-image-video-audioplayer)
+requires, and loads one that passes wherever it points. That check refuses a
+local file. An image at an address only one network reaches draws broken in
+every viewer outside that network. An `Image` whose URL binds a
 path an input writes loads a new URL as the reader types, so the image's host
 sees what the reader typed before any press.
 
