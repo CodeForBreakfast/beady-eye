@@ -117,6 +117,7 @@ fn written(project: &Project, asked: &[String], watcher: Option<&Path>) -> anyho
         project,
         asked,
         None,
+        None,
         watcher,
         |argv, env| made("bd", argv, Some(&project.path), env),
         |()| true,

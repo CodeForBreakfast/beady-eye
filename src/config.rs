@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub delivery: Delivery,
     #[serde(default)]
+    pub a2ui: A2ui,
+    #[serde(default)]
     pub changes: Changes,
     #[serde(default)]
     pub watcher: Watcher,
@@ -755,6 +757,16 @@ pub struct Delivery {
     pub outcome_label: Option<String>,
 }
 
+/// Where a setup keeps a bead's A2UI surface. A2UI is not bd's, so the key
+/// has no default.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct A2ui {
+    /// The metadata key holding a bead's A2UI surface, and the one key
+    /// `bdi bd` sets or clears.
+    pub surface_key: Option<String>,
+}
+
 /// Where `bdi` watches for something saying a project's work has moved on.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -1137,6 +1149,7 @@ impl Config {
             anomalies: Anomalies::default(),
             join: Join::default(),
             delivery: Delivery::default(),
+            a2ui: A2ui::default(),
             changes: Changes::default(),
             watcher: Watcher::default(),
             gates: Gates::default(),
@@ -1701,6 +1714,9 @@ stale_claim_days = 7
 pane_key = "herdr_pane"
 agent_session_key = "seat_session"
 
+[a2ui]
+surface_key = "layout"
+
 [changes]
 socket = "/var/folders/T/beady-eye/changes.sock"
 covered_for_seconds = 90
@@ -1849,6 +1865,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.anomalies.stale_claim_days, 7);
         assert_eq!(cfg.join.pane_key, "herdr_pane");
         assert_eq!(cfg.join.agent_session_key, "seat_session");
+        assert_eq!(cfg.a2ui.surface_key.as_deref(), Some("layout"));
         assert_eq!(
             cfg.changes.socket,
             Some(PathBuf::from("/var/folders/T/beady-eye/changes.sock"))
@@ -2369,6 +2386,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.anomalies.stale_claim_days, 30);
         assert_eq!(cfg.join.pane_key, "agent_pane");
         assert_eq!(cfg.join.agent_session_key, "agent_session");
+        assert_eq!(cfg.a2ui.surface_key, None);
         assert_eq!(cfg.changes.socket, None);
         assert_eq!(cfg.watcher.socket, None);
         assert_eq!(cfg.changes.covered_for_seconds, 60);

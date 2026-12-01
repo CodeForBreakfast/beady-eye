@@ -842,6 +842,7 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
         runner,
         project,
         &words,
+        None,
         Some(&writer.actor),
         writer.watcher.as_deref(),
         |argv, env| Ok(runner.run("bd", argv, Some(&project.path), env)?),

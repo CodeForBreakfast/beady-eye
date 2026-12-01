@@ -176,6 +176,7 @@ light-touch write is one bd command:
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
+| set or clear a bead's A2UI surface | `bd update --set-metadata` or `--unset-metadata`, on the key `[a2ui] surface_key` names | none | no |
 
 Each write goes into `bdi bd` once, in `collect/bd.rs`, and the terminal's
 bead view and a writable `bdi web` call the same function `bdi bd` does. That
@@ -189,6 +190,12 @@ says. Releasing a
 claim rests on the anomaly for a claim with no live agent, so only the
 terminal offers it, because `bdi web` reads no agents. It names the holder,
 so bd refuses it if the bead's assignee has changed since.
+
+The surface-key write is the one metadata write, as Graeme ruled. It sets or
+clears only the key the configuration names under `[a2ui] surface_key`, and
+refuses every other key. Where no key is named, it refuses every metadata
+write and says why. Only `bdi bd` carries it, and the terminal and the web
+page offer no form for it.
 
 The terminal and `bdi bd` name no actor, so bd records the one the project's
 environment gives it, as it would for the person's own bd. A writable web page
@@ -565,6 +572,16 @@ render = "⏸ in review"
 Nothing in the model knows what `pr_ref` means. It knows a key was
 configured, found on a bead, and should be drawn. A setup with different keys —
 or none — works the same way.
+
+The key that holds a bead's [A2UI](https://a2ui.org) surface is named the
+same way, as badge keys and `join.pane_key` are:
+
+```toml
+[a2ui]
+surface_key = "a2ui_surface"
+```
+
+`bdi` draws nothing from a key no configuration names.
 
 ## Data sources
 

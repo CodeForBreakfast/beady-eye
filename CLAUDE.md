@@ -16,10 +16,11 @@ measurements.
 - The light-touch writes, which carry a person's small decision to the right
   tracker: a comment, a close, a reopen, a response to a
   human-needed bead or its dismissal, a deferral, releasing the claim of an
-  agent that is gone, and a priority. `bdi bd` passes each one, the bead
-  window offers each by a key, and a writable `bdi web` offers each but the
-  release as a form, all through one write path. `PASSED_THROUGH` in
-  `collect/bd.rs` lists them.
+  agent that is gone, a priority, and setting or clearing the A2UI surface
+  under the one key `[a2ui] surface_key` names. `bdi bd` passes each one, the
+  bead window offers each but the surface by a key, and a writable `bdi web`
+  offers each but the release and the surface as a form, all through one
+  write path. `PASSED_THROUGH` in `collect/bd.rs` lists them.
 - A writable `bdi web`'s guards: writes only under `--writes`, as the one
   `[web] actor`, and refused from another site by origin and a per-form token.
   It builds no login.

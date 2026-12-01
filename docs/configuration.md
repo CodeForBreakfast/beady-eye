@@ -80,6 +80,9 @@ agent_session_key = "agent_session"
 outside_key = "borrowed"
 outcome_label = "landed"
 
+[a2ui]
+surface_key = "layout"
+
 [changes]
 socket = "/run/user/1000/beady-eye/changes.sock"
 covered_for_seconds = 60
@@ -891,6 +894,15 @@ label.
 
 `bdi web` does not use either key, because it serves a page and does not
 print what `--beads` prints.
+
+## `[a2ui]`
+
+`surface_key` is the metadata key that holds a bead's
+[A2UI](https://a2ui.org) surface. It has no default, because A2UI is not
+bd's. `bdi bd <project> update` sets it with `--set-metadata` and clears it
+with `--unset-metadata`, and refuses every other metadata key. Unset, `bdi`
+reads a surface from no key, and `bdi bd` refuses every metadata write and
+says why.
 
 ## `[changes]`
 
