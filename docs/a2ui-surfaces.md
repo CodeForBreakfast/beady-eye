@@ -167,8 +167,8 @@ transport's message metadata, and a bead's answer has none.
 
 **The asking agent reads the answer once the bead has closed with the reason
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
-bead still open is not yet an answer. The agent reads it with
-`bd comments <id> --json`, and takes the newest comment whose text starts
+bead still open is not yet an answer. The agent reads it in the tracker that
+holds the bead, with `bd comments <id> --json`, and takes the newest comment whose text starts
 `Response: `. The answer is typed where its last line starts `a2ui-action: `,
 the rest of that line parses as a v1.0 `action` message, and the message's
 `surfaceId` is the bead's id. The agent then reads the event's `name` and
