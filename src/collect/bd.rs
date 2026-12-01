@@ -1537,7 +1537,12 @@ fn only_the_surface_key(flag: &str, value: &str, surface_key: Option<&str>) -> a
         return Ok(());
     };
     match surface_key {
-        Some(surface_key) if named == surface_key => Ok(()),
+        Some(surface_key) if named == surface_key => {
+            if flag == SET_METADATA && !value.contains('=') {
+                anyhow::bail!("{flag} takes `{surface_key}=<value>`, so it refuses `{value}`");
+            }
+            Ok(())
+        }
         Some(surface_key) => anyhow::bail!(
             "bdi bd sets or clears only `{surface_key}`, the metadata key [a2ui] surface_key \
              names, so it refuses {flag} for `{named}`"
@@ -4566,6 +4571,24 @@ mod tests {
                 "{line:?} got: {refused}"
             );
         }
+    }
+
+    /// bd sets a key only from `key=value`, so a set with no `=` never
+    /// reaches it, while `layout=` sets an empty value and does.
+    #[test]
+    fn a_set_of_the_surface_key_with_no_value_is_refused_as_bd_would() {
+        for line in [
+            "update dun-7 --set-metadata layout",
+            "update dun-7 --set-metadata=layout",
+        ] {
+            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+
+            assert!(
+                refused.to_string().contains("`layout=<value>`"),
+                "{line:?} got: {refused}"
+            );
+        }
+        assert!(passed_naming("update dun-7 --set-metadata layout=", SURFACE_KEY).is_ok());
     }
 
     #[test]
