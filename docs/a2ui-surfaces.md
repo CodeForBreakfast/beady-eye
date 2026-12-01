@@ -104,7 +104,7 @@ in a viewer with no A2UI support and loses nothing it records.
 ## 3. How a press answers a question
 
 The renderer writes each input into the data model as the reader types or
-picks. Nothing the reader types or picks leaves the viewer until the reader
+picks. Nothing the reader types or picks reaches the tracker until the reader
 presses a Button.
 
 **Through bd, a Button answers only on a bead labelled `human` that is not
@@ -216,7 +216,9 @@ surface it cannot draw falls back as section 2 says.
 
 **A viewer loads an `Image`'s URL as it finds it.** The convention names no
 host. An image on a path one machine holds, or at an address only one network
-reaches, draws broken in every viewer outside it.
+reaches, draws broken in every viewer outside it. An `Image` whose URL binds a
+path an input writes loads a new URL as the reader types, so the image's host
+sees what the reader typed before any press.
 
 ## 6. Where the convention is written down
 
