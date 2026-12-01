@@ -108,7 +108,7 @@ picks. Nothing leaves the viewer until the reader presses a Button.
 because bd's `human` commands are the only home bd gives an answer. A viewer
 may give a press another home outside bd. Everywhere else a viewer draws the
 surface read-only, with its Buttons and inputs greyed. Both commands below
-close the bead, so a surface answers once.
+close the bead, so a viewer offers no live Button once the bead has closed.
 
 **The viewer runs the command against the tracker it read the bead from.** Two
 trackers can each hold a bead with the same id.
@@ -142,7 +142,9 @@ reader's words on the first line, and the typed part below them.
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
 bead still open is not yet an answer. The agent reads it with
 `bd comments <id> --json`, and takes the newest comment whose text starts
-`Response: `. The answer is typed where
+`Response: `. Two presses at once can both leave a comment, because bd checks
+that the bead is open before it adds the comment, and the agent still takes the
+newest. The answer is typed where
 its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
 `action` message, and the message's `surfaceId` is the bead's id. The agent
 then reads the event's `name` and `context`. **Any other answer is plain
@@ -158,6 +160,12 @@ are the feeds viewers already read,** such as a watcher on the tracker. Each
 carries the whole stored surface whenever it changes, and each reader hands its
 renderer the stored `createSurface` message the first time, and a
 `deleteSurface` then the new `createSurface` when the stored value changes.
+When the key is unset, or its new value is one the viewer cannot draw, the
+reader hands its renderer the `deleteSurface` alone and draws the description.
+
+**A viewer fed from several trackers keeps each tracker's surfaces apart,**
+such as with one renderer per tracker, because two trackers can each hold a
+bead with the same id. The stored message stays as it is.
 
 The other option keeps A2UI's message stream itself on the bead, as appended
 comments or a growing metadata log, and replays it in each viewer. Here are
