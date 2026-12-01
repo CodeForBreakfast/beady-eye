@@ -118,12 +118,12 @@ picks. Nothing the reader types or picks reaches the tracker until the reader
 presses a Button.
 
 **Through bd, a Button answers only on a bead labelled `human` that is not
-closed,**
-because bd's `human` commands are the only home bd gives an answer. A viewer
-may give a press another home outside bd. A press runs a write, so a viewer
-that may not write to the tracker has no live Button either. Everywhere else a
-viewer draws the surface read-only, with its Buttons and inputs greyed. Both commands below
-close the bead, so a viewer offers no live Button once the bead has closed.
+closed,** because bd's `human` commands are the only home bd gives an answer.
+A viewer may give a press another home outside bd. A press runs a write, so a
+viewer that may not write to the tracker has no live Button either. Everywhere
+else a viewer draws the surface read-only, with its Buttons and inputs greyed.
+Both commands below close the bead, so a viewer offers no live Button once the
+bead has closed.
 
 **The viewer runs the command against the tracker it read the bead from.** Two
 trackers can each hold a bead with the same id.
@@ -178,12 +178,20 @@ bd gives an answer less than a writer may expect:
 
 - **bd marks no comment as the answer,** so a later comment that starts
   `Response: ` reads as one too.
-- **Two presses at once can both leave a comment,** because bd checks that the
-  bead is open before it adds the comment, and does not make the check and the
-  write one step. bd cannot say which of two such answers is final. An agent
-  that reads before the second comment lands acts on the first.
+- **Two presses at once can both leave a comment where bd writes to the
+  tracker's store directly,** because bd there checks that the bead is not
+  closed before it adds the comment, and does not make the check and the write
+  one step. bd cannot say which of two such answers is final. An agent that
+  reads before the second comment lands acts on the first. Where bd goes
+  through a proxied server, the check, the comment and the close are one
+  transaction, so only one press answers.
 - **A press answers the surface the viewer drew,** which can be older than the
   one stored now.
+- **bd checks the `human` label only to warn.** A press on a bead whose label
+  was removed after the viewer drew it still closes the bead.
+- **bd takes a dismissal's reason only as an argument,** so a `userMessage`
+  longer than the operating system's limit on an argument cannot be sent as
+  one, as section 1 says of a surface.
 
 ## 4. Is a bead A2UI's transport?
 
