@@ -61,8 +61,8 @@ bd update <id> --unset-metadata a2ui_surface
 A reader parses the string. A surface passed as one argument meets the
 operating system's limit on an argument's length, which is 128 KiB on a Linux
 machine with 4 KiB pages.
-A larger one goes through a file. bd from 1.1.0 onwards merges the file's
-top-level keys into the bead's metadata, leaving the other keys as they are:
+A larger one goes through a file. bd merges the file's top-level keys into the
+bead's metadata, leaving the other keys as they are:
 
 ```bash
 jq -n --rawfile s surface.json '{a2ui_surface: $s}' > metadata.json
@@ -117,17 +117,17 @@ The renderer writes each input into the data model as the reader types or
 picks. Nothing the reader types or picks reaches the tracker until the reader
 presses a Button.
 
+This section is about a Button whose action is an event. A Button whose action
+calls a local function, such as `openUrl`, writes nothing, so none of this
+section applies to it and it stays live.
+
 **Through bd, a Button answers only on a bead labelled `human` that is not
 closed,** because bd's `human` commands are the only home bd gives an answer.
 A viewer may give a press another home outside bd. A press runs a write, so a
 viewer that may not write to the tracker has no live Button either. Everywhere
-else a viewer draws the surface read-only, with its Buttons and inputs greyed.
-Both commands below close the bead, so a viewer offers no live Button once the
-bead has closed.
-
-This section is about a Button whose action is an event. A Button whose action
-calls a local function, such as `openUrl`, writes nothing, so none of it
-applies.
+else a viewer draws the surface read-only, with its inputs and its event
+Buttons greyed. Both commands below close the bead, so a viewer offers no live
+Button once the bead has closed.
 
 **The viewer runs the command against the tracker it read the bead from.** Two
 trackers can each hold a bead with the same id.
@@ -142,7 +142,8 @@ convention reserves one:
 
 bd 1.2.0, 1.2.1 and 1.3.0 onwards take `--file`, and bd 1.2.2 and anything
 older than 1.2.0 do not. A bd without it takes the answer only as one
-argument, `--response <answer>`.
+argument, `--response <answer>`, which meets the same limit on an argument's
+length that section 1 describes.
 
 **The answer is human-readable first and typed second.** Its text is usually
 two lines:
