@@ -41,11 +41,11 @@ does not define. A viewer can hand it to any v1.0 renderer as it stands:
       {"id": "row", "component": "Row", "children": ["name", "price"]},
       {"id": "name", "component": "Text", "text": {"@path": "name"}},
       {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
-      {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": {"@path": "/options"}, "value": {"@path": "/input/choice"}},
+      {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}], "value": {"@path": "/input/choice"}},
       {"id": "award", "component": "Button", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
       {"id": "award_label", "component": "Text", "text": "Award it"}
     ],
-    "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}], "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}]}
+    "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}]}
   }
 }
 ```
@@ -121,22 +121,24 @@ convention reserves one:
 | `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is the action's resolved `userMessage`, and the reason is left out when it has none |
 | Any other name | `bd human respond <id> --file <answer>`, with the answer below |
 
-**The answer is human-readable first and typed second.** Its text is two lines:
+**The answer is human-readable first and typed second.** Its text is usually
+two lines:
 
 ```
 Award the tender I picked
-a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","sourceComponentId":"award","timestamp":"2026-11-30T16:40:00Z","userMessage":"Award the tender I picked","context":{"choice":"gullrock"}}}
+a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","sourceComponentId":"award","timestamp":"2026-11-30T16:40:00Z","userMessage":"Award the tender I picked","context":{"choice":["gullrock"]}}}
 ```
 
 - **The first line** is the action's resolved `userMessage`, or the event name
-  where the Button has none.
-- **The second line** is `a2ui-action: ` followed by A2UI v1.0's own
+  where the Button has none. A `userMessage` with line breaks in it is written
+  as it stands, so it takes every line before the last.
+- **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
   The message's schema is A2UI's `renderer_to_agent.json`.
 
 bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the
-reader's words on the first line, and the typed part below them.
+reader's words first, and the typed part on the last line.
 
 **The asking agent reads the answer once the bead has closed with the reason
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
