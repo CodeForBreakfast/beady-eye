@@ -42,7 +42,7 @@ does not define. A viewer can hand it to any v1.0 renderer as it stands:
       {"id": "name", "component": "Text", "text": {"@path": "name"}},
       {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
       {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}], "value": {"@path": "/input/choice"}},
-      {"id": "award", "component": "Button", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
+      {"id": "award", "component": "Button", "child": "award_label", "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/choice"}}}, "message": "Pick a tender first"}], "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
       {"id": "award_label", "component": "Text", "text": "Award it"}
     ],
     "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}]}
