@@ -146,7 +146,8 @@ bead still open is not yet an answer. The agent reads it with
 `bd comments <id> --json`, and takes the newest comment whose text starts
 `Response: `. Two presses at once can both leave a comment, because bd checks
 that the bead is open before it adds the comment, and the agent still takes the
-newest. The answer is typed where
+newest. A press answers the surface the viewer drew, which can be older than
+the one stored now. The answer is typed where
 its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
 `action` message, and the message's `surfaceId` is the bead's id. The agent
 then reads the event's `name` and `context`. **Any other answer is plain
