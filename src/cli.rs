@@ -1022,6 +1022,7 @@ fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Resul
         &RealRunner,
         project,
         asked,
+        cfg.a2ui.surface_key.as_deref(),
         None,
         where_this_machine_watches(&cfg).as_deref(),
         |argv, env| Ok(run::handed_over("bd", argv, Some(&project.path), env)?),

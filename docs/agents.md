@@ -115,7 +115,9 @@ description, which stays the bead's record.
 [A2UI surfaces on beads](a2ui-surfaces.md) gives the format, the metadata key
 it is stored in, and how a press on one of its Buttons comes back to you as an
 answer. `bdi` draws no A2UI surface yet, so a person reading the bead in `bdi`
-sees only the description.
+sees only the description. A project whose `bdi` config names another key
+under `[a2ui] surface_key` reads the surface from that key, and it is the one
+to write.
 
 ## Tell `bdi` you changed something
 

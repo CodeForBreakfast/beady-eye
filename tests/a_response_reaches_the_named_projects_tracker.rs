@@ -129,6 +129,75 @@ fn an_unclaim_naming_no_holder_is_refused_before_bd_is_reached() {
     assert_eq!(tracker.calls(), Vec::<String>::new());
 }
 
+/// Where the config names a surface key, `update` sets and clears that key in
+/// the named project's tracker.
+#[test]
+fn the_configured_surface_key_is_set_and_cleared_in_the_named_projects_tracker() {
+    let home = a_home_naming_two_projects(
+        "surface-key-reaches-kadath",
+        "\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+    let writes = [
+        r#"update kad-1 --set-metadata layout={"version":"1.0"}"#,
+        "update kad-1 --unset-metadata layout",
+    ];
+    for write in writes {
+        tracker.answers_for("kadath", write, "✓\n");
+    }
+
+    for write in writes {
+        let out = bdi(&home, &tracker, &format!("bd kadath {write}"));
+
+        assert!(out.status.success(), "{write:?}: {}", said(&out.stderr));
+        assert_eq!(said(&out.stdout), "✓\n", "{write:?}");
+    }
+    assert_eq!(tracker.calls(), writes);
+}
+
+#[test]
+fn a_metadata_write_to_another_key_never_reaches_bd() {
+    let home = a_home_naming_two_projects(
+        "surface-key-refuses-another",
+        "\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata agent_pane=w:p1",
+    );
+
+    assert!(!out.status.success());
+    assert!(
+        said(&out.stderr).contains("agent_pane"),
+        "{}",
+        said(&out.stderr)
+    );
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn with_no_surface_key_configured_a_metadata_write_never_reaches_bd() {
+    let home = a_home_naming_two_projects("surface-key-unconfigured", "");
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata layout=x",
+    );
+
+    assert!(!out.status.success());
+    assert!(
+        said(&out.stderr).contains("[a2ui] surface_key"),
+        "{}",
+        said(&out.stderr)
+    );
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
 /// Whether a tracker keeps the journal is its config's to say, so the
 /// caller's own setting reaches bd no more than its choice of database does.
 #[test]
