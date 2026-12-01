@@ -192,6 +192,11 @@ bd gives an answer less than a writer may expect:
   transaction, so only one press answers.
 - **A press answers the surface the viewer drew,** which can be older than the
   one stored now.
+- **An answer's text does not prove a press.** Anyone who can run
+  `bd human respond` can write an `a2ui-action: ` line by hand.
+- **A long answer to a wisp can fail.** On some trackers that a bd older than
+  1.3.0 built, a wisp's comments still sit in a `TEXT` column, which holds
+  64 KB. A longer answer fails there and leaves the bead open.
 - **bd checks the `human` label only to warn.** A press on a bead whose label
   was removed after the viewer drew it still closes the bead.
 - **bd takes a dismissal's reason only as an argument,** so a `userMessage`
