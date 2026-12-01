@@ -140,13 +140,19 @@ bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the
 reader's words first, and the typed part on the last line.
 
+**The answer carries the action message and nothing else.** What comes back
+from the data model is what the Button's context names. A surface that sets
+`sendDataModel` gets no more, because that option sends the data model in a
+transport's message metadata, and a bead's answer has none.
+
 **The asking agent reads the answer once the bead has closed with the reason
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
 bead still open is not yet an answer. The agent reads it with
 `bd comments <id> --json`, and takes the newest comment whose text starts
 `Response: `. Two presses at once can both leave a comment, because bd checks
-that the bead is open before it adds the comment, and the agent still takes the
-newest. A press answers the surface the viewer drew, which can be older than
+that the bead is open before it adds the comment and does not make the two one
+step. So bd cannot say which of two such answers is final: an agent that reads
+before the second comment lands acts on the first. A press answers the surface the viewer drew, which can be older than
 the one stored now. The answer is typed where
 its last line starts `a2ui-action: `, the rest of that line parses as a v1.0
 `action` message, and the message's `surfaceId` is the bead's id. The agent
