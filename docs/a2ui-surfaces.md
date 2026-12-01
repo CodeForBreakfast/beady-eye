@@ -143,7 +143,7 @@ convention reserves one:
 bd 1.2.0, 1.2.1 and 1.3.0 onwards take `--file`, and bd 1.2.2 and anything
 older than 1.2.0 do not. A bd without it takes the answer only as one
 argument, `--response <answer>`, which meets the same limit on an argument's
-length that section 1 describes.
+length that section 1 describes. No argument can carry a NUL character.
 
 **The answer is human-readable first and typed second.** Its text is usually
 two lines:
@@ -209,7 +209,8 @@ bd gives an answer less than a writer may expect:
   was removed after the viewer drew it still closes the bead.
 - **bd takes a dismissal's reason only as an argument,** so a `userMessage`
   longer than the operating system's limit on an argument cannot be sent as
-  one, as section 1 says of a surface.
+  one, as section 1 says of a surface. Nor can one that holds a NUL character,
+  at any length.
 
 ## 4. Is a bead A2UI's transport?
 
