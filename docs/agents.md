@@ -114,7 +114,8 @@ A bead can carry an A2UI surface for the person reading it, beside the
 description, which stays the bead's record.
 [A2UI surfaces on beads](a2ui-surfaces.md) gives the format, the metadata key
 it is stored in, and how a press on one of its Buttons comes back to you as an
-answer.
+answer. `bdi` draws no A2UI surface yet, so a person reading the bead in `bdi`
+sees only the description.
 
 ## Tell `bdi` you changed something
 

@@ -219,7 +219,7 @@ the two against A2UI's transport requirements and the way a bead keeps state:
 
 | Test | Current state on the bead | Message stream on the bead |
 |---|---|---|
-| **Ordered delivery** ("messages must be delivered in the order they were generated") | Holds trivially. Each delivery is the whole state, so a reader that misses or merges changes still ends on the latest. | Comments are ordered, but a watcher merges changes within a poll and re-sends whole rows, so each reader must keep a cursor and replay what it missed. A metadata log has no append, so two writers race and one loses messages. |
+| **Ordered delivery** ("messages must be delivered in the order they were generated") | Holds where a reader applies its reads in the order it took them. Each delivery is the whole state, so a reader that misses or merges changes still ends on the latest. | Comments are ordered, but a watcher merges changes within a poll and re-sends whole rows, so each reader must keep a cursor and replay what it missed. A metadata log has no append, so two writers race and one loses messages. |
 | **Metadata** (the renderer's catalogs, `sendDataModel`) | Not needed. A stored surface names its own catalog, and the data model returns inside the action message, never through `sendDataModel`. | The same. |
 | **A bead's fields hold what is true now, and its comments are history** | Holds. The key is current state. | Breaks it. A stream is history, and every viewer would read state out of it. |
 | **Cost over time** | Constant per bead. | Grows with every change for the life of the bead, and a viewer opening the bead replays all of it. |
