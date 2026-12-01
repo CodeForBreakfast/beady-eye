@@ -136,7 +136,8 @@ convention reserves one:
 | `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is the action's resolved `userMessage`, and the reason is left out when it has none |
 | Any other name | `bd human respond <id> --file <answer>`, with the answer below |
 
-`--file` needs bd 1.2.0 or newer. An older bd takes the answer only as one
+bd 1.2.0, 1.2.1 and 1.3.0 onwards take `--file`, and bd 1.2.2 and anything
+older than 1.2.0 do not. A bd without it takes the answer only as one
 argument, `--response <answer>`.
 
 **The answer is human-readable first and typed second.** Its text is usually
