@@ -103,8 +103,9 @@ second presentation of it. No viewer checks what a surface says against the
 description, because telling an explanation from a new claim is a judgement.
 
 **A viewer draws the description wherever it cannot draw the surface.** A
-surface may be missing, malformed, in a version the renderer does not speak,
-naming a catalog it does not know, or built from components it does not draw.
+surface may be missing, malformed, carrying a `surfaceId` that is not the
+bead's id, in a version the renderer does not speak, naming a catalog it does
+not know, or built from components it does not draw.
 It may also call a function that only an agent answers, which A2UI's
 `callAgentFunction` asks for, and a bead has no agent to answer it. A viewer
 without A2UI draws the description and nothing else, so a bead works
