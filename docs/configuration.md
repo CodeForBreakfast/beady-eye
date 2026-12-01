@@ -81,7 +81,7 @@ outside_key = "borrowed"
 outcome_label = "landed"
 
 [a2ui]
-surface_key = "layout"
+surface_key = "a2ui_surface"
 
 [changes]
 socket = "/run/user/1000/beady-eye/changes.sock"
