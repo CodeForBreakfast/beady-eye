@@ -560,7 +560,10 @@ fn is_a_capture(file: &Path) -> bool {
 /// direnv is handed the capture without the tracker or its credential, and
 /// without the kept `PATH`: a spawn looks its program up on the `PATH` it is
 /// given, and the kept one would find whichever direnv the project's devshell
-/// puts first rather than the one that captured.
+/// puts first rather than the one that captured. It is handed none of the
+/// kept settings that say where direnv's configuration and allowances are
+/// either, so it judges the capture by those `bdi` inherited, as
+/// `direnv status` did when the capture was kept.
 fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env> {
     let loaded_from = kept.get(LOADED_FROM)?;
     if !Path::new(loaded_from).exists() {
@@ -568,6 +571,7 @@ fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env
     }
     let mut asked = lending(&kept);
     asked.remove(PATH);
+    asked.retain(|name, _| !WHERE_DIRENV_KEEPS_ITS_OWN.contains(&name.as_str()));
     let answer = runner
         .run(DIRENV, &["export", "json"], Some(path), &asked)
         .ok()?;
@@ -576,6 +580,11 @@ fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env
 
 /// The variable naming the `.envrc` direnv loaded.
 const LOADED_FROM: &str = "DIRENV_FILE";
+
+/// The variables direnv finds its configuration and its record of allowed
+/// `.envrc` files by.
+const WHERE_DIRENV_KEEPS_ITS_OWN: [&str; 4] =
+    ["DIRENV_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME"];
 
 /// How direnv is configured, where it finds an `.envrc` from `path` and
 /// loads it, and nothing where it does not.
@@ -623,7 +632,10 @@ fn direnv_loads_the_envrc(
         .state
         .found
         .is_some_and(|found| found.allowed == ALLOWED);
-    let dir = status.config.and_then(|config| config.dir);
+    let dir = status
+        .config
+        .and_then(|config| config.dir)
+        .map(|dir| path.join(dir));
     Ok(loads.then(|| Configured::read_from(dir)))
 }
 
@@ -1958,6 +1970,70 @@ mod tests {
 
         assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
         assert!(!entered_the_directory(&unchanged));
+    }
+
+    /// direnv names its configuration directory as it was told it, so a
+    /// relative one is the project's, where direnv was asked.
+    #[test]
+    fn a_relative_direnv_configuration_is_read_in_the_project() {
+        let cache = an_empty_cache("relative-config");
+        let project_dir =
+            std::env::temp_dir().join(format!("bdi-relative-config-{}", std::process::id()));
+        let config_dir = project_dir.join("its-direnv");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("direnv.toml"), "[whitelist]\n").unwrap();
+        let project = Project {
+            path: project_dir,
+            ..entered_with_direnv()
+        };
+        let status =
+            status_of_the_envrc(ALLOWED).replace("/home/someone/.config/direnv", "its-direnv");
+        let runner = FakeRunner::default()
+            .with(ALLOWED_OR_NOT, &status)
+            .with(&entering_the_directory(), &entered());
+        read(&runner, &project, &cache).unwrap();
+        std::fs::write(config_dir.join("direnv.toml"), "").unwrap();
+        let runner = FakeRunner::default()
+            .with(STILL_CURRENT, "")
+            .with(ALLOWED_OR_NOT, &status_of_the_envrc(DENIED))
+            .with(&entering_the_directory(), &entered());
+
+        let failure = read(&runner, &project, &cache).unwrap_err();
+
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
+    }
+
+    /// An `.envrc` can move where direnv keeps its configuration and its
+    /// allowances. A kept capture is judged by where `bdi` was told they are,
+    /// as it was when it was kept, so a revocation there is seen.
+    #[test]
+    fn a_capture_is_judged_by_the_direnv_settings_bdi_inherited() {
+        let cache = an_empty_cache("inherited-settings");
+        let moved = exported(&[
+            ("DIRENV_CONFIG", "/nowhere/its-own-config"),
+            (
+                "DIRENV_FILE",
+                an_envrc("inherited-settings").to_str().unwrap(),
+            ),
+            ("DIRENV_WATCHES", "the-files-direnv-watches"),
+            ("HOME", "/nowhere/its-own-home"),
+            ("PATH", "/nix/bin:/usr/bin"),
+            ("XDG_CONFIG_HOME", "/nowhere/its-own-config-home"),
+            ("XDG_DATA_HOME", "/nowhere/its-own-data"),
+        ]);
+        let runner = direnv_allowing().with(&entering_the_directory(), &moved);
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+        let runner = FakeRunner::default().with(STILL_CURRENT, "");
+
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+
+        let asked = runner.call(STILL_CURRENT).env;
+        for name in WHERE_DIRENV_KEEPS_ITS_OWN {
+            assert!(
+                !asked.contains_key(name),
+                "{name} was handed from the capture"
+            );
+        }
     }
 
     /// A `bdi` launched somewhere new keeps a capture for every project on
