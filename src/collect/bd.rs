@@ -583,7 +583,8 @@ impl Cli<'_> {
         let (env, password) = match self.credentials.recalled(project, &entered) {
             Some(env) => (env, Password::Kept),
             None => {
-                let env = environment::credentialled(self.runner, project, entered)?;
+                let by = Instant::now() + self.patience.deadline;
+                let env = environment::credentialled_by(self.runner, project, entered, Some(by))?;
                 self.credentials.keep(project, &env);
                 (env, Password::Given)
             }
@@ -979,11 +980,16 @@ impl Reader<'_> {
         let (env, sent_with) = self.lent();
         let (answered, by) = self.answered_in_time(&argv, retrying, &env);
         match answered {
+            Err(failure) if failure.kind == FailureKind::Auth && retrying == Retrying::Never => {
+                self.forget_the_password(&env);
+                Err(failure)
+            }
             Err(failure) if failure.kind == FailureKind::Auth => {
-                match sent_with.and_then(|sent_with| self.credentialled_again(&env, sent_with, by))
-                {
-                    Some(env) => {
-                        let again = self.answered_again(&argv, retrying, &env, by, failure);
+                let again = sent_with
+                    .and_then(|sent_with| self.credentialled_again(&env, sent_with, by))
+                    .and_then(|env| Some((self.answered_again(&argv, retrying, &env, by)?, env)));
+                match again {
+                    Some((again, env)) => {
                         if again.as_ref().is_err_and(|f| f.kind == FailureKind::Auth) {
                             self.forget_the_password(&env);
                         }
@@ -1028,9 +1034,10 @@ impl Reader<'_> {
     /// changes, so the call reaches the tracker it was first sent to.
     /// Whichever of the reader's calls was refused first does the asking
     /// while the rest wait for it, and each is tried again with what the
-    /// command gave, even where that is the same password. A refusal never
-    /// lands a write, so a write is tried again too. A password that was
-    /// refused is forgotten either way, so the next read asks afresh.
+    /// command gave, even where that is the same password. A password that
+    /// was refused is forgotten either way, so the next read asks afresh.
+    /// A write is never tried again, because bd reports a refusal it met
+    /// after a write landed the same way as one before it.
     fn credentialled_again(&self, refused: &Env, sent_with: Password, by: Instant) -> Option<Env> {
         let recredentialling = self.recredentialling.as_ref()?;
         let cli = recredentialling.cli;
@@ -1081,22 +1088,17 @@ impl Reader<'_> {
         )
     }
 
-    /// As [`Self::answered_in_time`], for a call `refused` was the answer to
-    /// and that is made again in `env` by `by`, its deadline. Where it gets
-    /// no slot in time, `refused` stands.
+    /// As [`Self::answered_in_time`], for a call made again in `env` by
+    /// `by`, its deadline, or nothing where it gets no slot in time.
     fn answered_again(
         &self,
         argv: &[&str],
         retrying: Retrying,
         env: &Env,
         by: Instant,
-        refused: RunFailure,
-    ) -> Result<String, RunFailure> {
-        let ran = self
-            .slots
-            .run_by(by, || self.tried(argv, by, env))
-            .unwrap_or(Err(refused));
-        self.tried_while_dials_fail(argv, retrying, env, ran, by)
+    ) -> Option<Result<String, RunFailure>> {
+        let ran = self.slots.run_by(by, || self.tried(argv, by, env))?;
+        Some(self.tried_while_dials_fail(argv, retrying, env, ran, by))
     }
 
     /// What `ran` answered, or the call tried again by `by` while its dial
@@ -3449,13 +3451,12 @@ mod tests {
         assert_eq!(tracker.diagnosed(failure), OpenFailure::NoCredential);
     }
 
-    /// A gate poll or settling whose kept password is refused, and whose
-    /// credential command then fails, says the command failed, as a read
-    /// does.
+    /// A gate poll whose kept password is refused, and whose credential
+    /// command then fails, says the command failed, as a read does.
     #[test]
     fn a_gate_call_the_command_will_not_give_a_password_again_says_so() {
         type Poll = fn(&Cli) -> Result<(), OpenFailure>;
-        let polls: [Poll; 4] = [
+        let polls: [Poll; 3] = [
             |cli| {
                 cli.gates_listed(&credentialled_by_a_command(), |_| true)
                     .map(drop)
@@ -3468,10 +3469,6 @@ mod tests {
                 cli.settling(&credentialled_by_a_command())?
                     .open_gates()
                     .map(drop)
-            },
-            |cli| {
-                cli.settling(&credentialled_by_a_command())?
-                    .resolve("arkham-1", "merged")
             },
         ];
         for (which, poll) in polls.into_iter().enumerate() {
@@ -3497,13 +3494,6 @@ mod tests {
                          --include-templates --limit 0 --json",
                     ),
                     refused(),
-                )
-                .failing(
-                    &format!(
-                        "bd -C {} gate resolve arkham-1 --reason merged",
-                        project_dir().display()
-                    ),
-                    refused(),
                 );
             let cli = launched_with(&runner, None);
             cli.of(&credentialled_by_a_command())
@@ -3516,6 +3506,102 @@ mod tests {
             assert_eq!(polled, Err(OpenFailure::NoCredential), "poll {which}");
             assert_eq!(asked_for_the_password(&runner), 2, "poll {which}");
         }
+    }
+
+    /// bd reports a refusal it met after a write landed the same way as one
+    /// before it, so a refused write is sent once. Its password is forgotten,
+    /// so the next tracker opened asks for one afresh.
+    #[test]
+    fn a_write_refused_its_kept_password_is_sent_once() {
+        let resolve = format!(
+            "bd -C {} gate resolve arkham-1 --reason merged",
+            project_dir().display()
+        );
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(BLOCKED_CALL), "[]")
+            .failing(&resolve, refused());
+        let cli = launched_with(&runner, None);
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+
+        let resolved = cli
+            .settling(&credentialled_by_a_command())
+            .unwrap()
+            .resolve("arkham-1", "merged");
+
+        assert_eq!(resolved, Err(OpenFailure::Refused(refused())));
+        let sent = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == resolve)
+            .count();
+        assert_eq!(sent, 1, "the refused write was sent again");
+        assert_eq!(asked_for_the_password(&runner), 1);
+        cli.of(&credentialled_by_a_command()).unwrap();
+        assert_eq!(
+            asked_for_the_password(&runner),
+            2,
+            "the refused password was kept"
+        );
+    }
+
+    /// A credential command that does not answer is given as long as a bd
+    /// call is, and then gave no password, so a project whose command stalls
+    /// is reported rather than holding up every later refresh.
+    #[test]
+    fn a_credential_command_is_stopped_at_the_deadline_a_call_has() {
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .stalling(ASKED_FOR_THE_PASSWORD);
+        let cli = launched_with(&runner, None).waiting_at_most(IMPATIENT.deadline);
+        let started = std::time::Instant::now();
+
+        let opened = cli.of(&credentialled_by_a_command());
+
+        assert!(matches!(opened, Err(OpenFailure::NoCredential)));
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the command ran for {:?}, past the deadline of {:?}",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
+    }
+
+    /// A call tried again that gets no slot before its deadline is not made,
+    /// so nothing it would have said is taken from it.
+    #[test]
+    fn a_call_to_be_tried_again_that_gets_no_slot_in_time_is_not_made() {
+        let runner = FakeRunner::default().with(&spelled(READY_CALL), "[]");
+        let reader = opened(&runner);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (taken, all_taken) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            for _ in 0..MOST_AT_ONCE {
+                let taken = taken.clone();
+                let (slots, held) = (reader.slots, &held);
+                scope.spawn(move || {
+                    slots.run(|| {
+                        taken.send(()).unwrap();
+                        let _ = held.lock().unwrap().recv();
+                    })
+                });
+            }
+            for _ in 0..MOST_AT_ONCE {
+                all_taken.recv_timeout(GIVING_UP).expect("a slot was taken");
+            }
+            let argv = ["-C", "x", "--readonly", "ready"];
+            let by = Instant::now() + LONG_ENOUGH_TO_START;
+
+            let again = reader.answered_again(&argv, Retrying::FailedDials, &credentialled(), by);
+
+            drop(release);
+            assert!(again.is_none(), "{again:?}");
+        });
+        assert!(runner.calls().is_empty());
     }
 
     /// A password the tracker refuses where the command gave one is the
