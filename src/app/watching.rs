@@ -349,6 +349,11 @@ impl Interest {
         self.closed_too
     }
 
+    /// Whether this is sent each finished bead without its free text.
+    pub fn sends_finished_briefly(&self) -> bool {
+        self.brief
+    }
+
     /// How many beads catching up has looked at.
     #[cfg(test)]
     pub fn examined(&self) -> usize {
