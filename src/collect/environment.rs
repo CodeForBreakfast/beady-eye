@@ -170,16 +170,19 @@ pub fn tracker_env(
         .or_else(|| detected(&project.path))
     {
         let entered_by_direnv = command.words() == DIRENV_ENTERING_THE_DIRECTORY;
+        let enter = || {
+            let captured = entering(&project.path, runner, &command).map_err(no_environment)?;
+            if entered_by_direnv
+                && !direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)?
+            {
+                return Err(OpenFailure::NoEnvironment { error: None });
+            }
+            Ok(captured)
+        };
         let captured = match cache.filter(|_| entered_by_direnv) {
-            Some(cache) => cache.recall_or_enter(&project.path, runner, &command),
-            None => entering(&project.path, runner, &command),
-        }
-        .map_err(no_environment)?;
-        if entered_by_direnv
-            && !direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)?
-        {
-            return Err(OpenFailure::NoEnvironment { error: None });
-        }
+            Some(cache) => cache.recall_or_enter(&project.path, runner, enter)?,
+            None => enter()?,
+        };
         env.extend(captured);
     }
     if let Some(server) = &project.server {
@@ -392,13 +395,14 @@ impl EnvironmentCache {
     }
 
     /// What entering `path` produces: the capture kept for it while that is
-    /// still current, and a fresh one, kept for next time, where it is not.
+    /// still current, and otherwise what `enter` produces, kept for next time
+    /// where it produced one.
     fn recall_or_enter(
         &self,
         path: &Path,
         runner: &dyn Runner,
-        command: &Command,
-    ) -> Result<Env, RunFailure> {
+        enter: impl FnOnce() -> Result<Env, OpenFailure>,
+    ) -> Result<Env, OpenFailure> {
         let handed = digest_of(&self.handed);
         let recalled = self
             .recalled(path, &handed)
@@ -408,7 +412,7 @@ impl EnvironmentCache {
         {
             return Ok(current);
         }
-        let captured = entering(path, runner, command)?;
+        let captured = enter()?;
         let _ = self.keep(&Kept::of(path, &self.handed, &captured));
         Ok(captured)
     }
@@ -492,11 +496,21 @@ fn is_a_capture(file: &Path) -> bool {
 /// that record holds the values `bdi` inherited. Without it, a variable an
 /// edited `.envrc` no longer exports would be reported nowhere and survive.
 ///
+/// Without that record direnv is also silent where the `.envrc` the capture
+/// was loaded from has been removed, so a capture whose `.envrc` is gone is
+/// not current. A deny, an edit and a closer `.envrc` are all reported, so a
+/// capture direnv is silent about still loads and is not asked about again.
+/// Measured on direnv 2.38.2, 2026-12-02.
+///
 /// direnv is handed the capture without the tracker or its credential, and
 /// without the kept `PATH`: a spawn looks its program up on the `PATH` it is
 /// given, and the kept one would find whichever direnv the project's devshell
 /// puts first rather than the one that captured.
 fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env> {
+    let loaded_from = kept.get(LOADED_FROM)?;
+    if !Path::new(loaded_from).exists() {
+        return None;
+    }
     let mut asked = lending(&kept);
     asked.remove(PATH);
     let answer = runner
@@ -504,6 +518,9 @@ fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env
         .ok()?;
     answer.trim().is_empty().then_some(kept)
 }
+
+/// The variable naming the `.envrc` direnv loaded.
+const LOADED_FROM: &str = "DIRENV_FILE";
 
 /// Whether direnv finds an `.envrc` from `path` and loads it.
 ///
@@ -1475,12 +1492,28 @@ mod tests {
     /// What entering the directory produces, as direnv leaves it: the
     /// project's own variables, and the record of what direnv watches.
     fn entered() -> String {
+        entered_from(&an_envrc("shared"))
+    }
+
+    /// What entering the directory produces where direnv loaded `envrc`.
+    fn entered_from(envrc: &Path) -> String {
         exported(&[
             ("BEADS_DIR", "/nowhere/a-project/.beads"),
             ("BEADS_DOLT_PASSWORD", "the-projects-own-password"),
+            ("DIRENV_FILE", envrc.to_str().unwrap()),
             ("DIRENV_WATCHES", "the-files-direnv-watches"),
             ("PATH", "/nix/bin:/usr/bin"),
         ])
+    }
+
+    /// An `.envrc` that exists, named for the test so that one test removing
+    /// its own leaves every other's in place. Nothing reads what is in it.
+    fn an_envrc(named: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bdi-envrc-{named}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let envrc = dir.join(ENTERED_DIRECTORY);
+        std::fs::write(&envrc, "").unwrap();
+        envrc
     }
 
     /// One run's read of the project, with whatever `runner` has staged.
@@ -1527,6 +1560,64 @@ mod tests {
         );
     }
 
+    /// direnv reports a deny, an edit and a closer `.envrc` alike as a change
+    /// to a kept capture, so one it says nothing about was allowed when it
+    /// was kept and is allowed still. Asking again whether it may be loaded
+    /// is a second direnv spent on every read. The fake panics on the
+    /// question, so asking it fails this in the runner.
+    /// Measured on direnv 2.38.2, 2026-12-02.
+    #[test]
+    fn a_directory_direnv_says_is_unchanged_is_not_asked_whether_it_may_load() {
+        let cache = an_empty_cache("not-asked");
+        first_run(&cache);
+        let runner = FakeRunner::default().with(STILL_CURRENT, "");
+
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+    }
+
+    /// Removing the `.envrc` a capture came from is the one change direnv
+    /// says nothing about to a capture without its `DIRENV_DIFF`. So a capture
+    /// whose `.envrc` has gone is no capture, and the directory is entered,
+    /// and asked about, as on a first run.
+    #[test]
+    fn a_capture_whose_envrc_has_gone_has_the_directory_entered() {
+        let cache = an_empty_cache("envrc-gone");
+        let envrc = an_envrc("gone");
+        let runner = direnv_allowing().with(&entering_the_directory(), &entered_from(&envrc));
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+        std::fs::remove_file(&envrc).unwrap();
+        let runner = FakeRunner::default()
+            .with(STILL_CURRENT, "")
+            .with(
+                &entering_the_directory(),
+                &exported(&[("PATH", "/usr/bin")]),
+            )
+            .with(ALLOWED_OR_NOT, r#"{"state": {"foundRC": null}}"#);
+
+        let failure = read(&runner, &entered_with_direnv(), &cache).unwrap_err();
+
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
+    }
+
+    /// A capture is kept only once direnv has said it loads the `.envrc`, so
+    /// one taken in a directory it would not load is never what a later run
+    /// recalls.
+    #[test]
+    fn a_capture_direnv_would_not_load_is_not_kept() {
+        let cache = an_empty_cache("not-loaded");
+        let runner = FakeRunner::default()
+            .with(&entering_the_directory(), &entered())
+            .with(ALLOWED_OR_NOT, &status_of_the_envrc(DENIED));
+        read(&runner, &entered_with_direnv(), &cache).unwrap_err();
+        let runner = direnv_allowing()
+            .with(STILL_CURRENT, "")
+            .with(&entering_the_directory(), &entered());
+
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+
+        assert!(entered_the_directory(&runner));
+    }
+
     /// An edited `.envrc`, `.env.local` or flake lock is a change direnv
     /// reports, and reading with the environment from before it could mean
     /// another bd or another credential. direnv reports what the directory
@@ -1537,9 +1628,11 @@ mod tests {
     fn a_change_direnv_reports_has_the_directory_entered_again() {
         let cache = an_empty_cache("changed");
         first_run(&cache);
+        let envrc = an_envrc("shared");
         let edited = exported(&[
             ("BEADS_DIR", "/nowhere/a-project/.beads"),
             ("BEADS_DOLT_PASSWORD", "the-edited-password"),
+            ("DIRENV_FILE", envrc.to_str().unwrap()),
             ("DIRENV_WATCHES", "the-files-direnv-watches-now"),
             ("PATH", "/nix/bin:/usr/bin"),
         ]);
@@ -1573,9 +1666,11 @@ mod tests {
         let cache = cache_in("diff", &[("HOME", "/home/someone"), ("TOKEN", INHERITED)]);
         let _ = std::fs::remove_dir_all(&cache.dir);
         let diff = format!(r#"{{"p":{{"TOKEN":"{INHERITED}"}},"n":{{"TOKEN":"the-envrcs"}}}}"#);
+        let envrc = an_envrc("shared");
         let entered = exported(&[
             ("BEADS_DIR", "/nowhere/a-project/.beads"),
             ("DIRENV_DIFF", &diff),
+            ("DIRENV_FILE", envrc.to_str().unwrap()),
             ("DIRENV_WATCHES", "the-files-direnv-watches"),
             ("TOKEN", "the-envrcs"),
         ]);
