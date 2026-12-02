@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -402,8 +403,8 @@ impl EnvironmentCache {
         runner: &dyn Runner,
         command: &Command,
     ) -> Result<Env, RunFailure> {
-        if !self.swept.swap(true, Ordering::Relaxed) {
-            self.clear_away_the_stale();
+        if !self.swept.swap(true, Ordering::Relaxed) && !self.clear_away_the_stale() {
+            self.swept.store(false, Ordering::Relaxed);
         }
         let handed = digest_of(&self.handed);
         let recalled = self
@@ -431,28 +432,68 @@ impl EnvironmentCache {
             .recursive(true)
             .mode(PRIVATE_DIRECTORY)
             .create(&self.dir)?;
+        let _writing = self.held_while_writing()?;
         written_whole(&self.file_for(&kept.path, &kept.handed), |writing| {
             Ok(serde_json::to_writer(writing, kept)?)
         })
     }
 
-    /// Remove every capture not written for [`KEPT_FOR`]. A `bdi` still
+    /// The cache's lock, held shared by each run keeping a capture.
+    fn held_while_writing(&self) -> std::io::Result<std::fs::File> {
+        self.locked(libc::LOCK_SH)
+    }
+
+    /// The cache's lock, held alone by a sweep, so no capture is being kept
+    /// while it judges what is stale.
+    fn held_while_sweeping(&self) -> std::io::Result<std::fs::File> {
+        self.locked(libc::LOCK_EX)
+    }
+
+    /// The cache's lock, held as `how` says until the file handed back is
+    /// dropped. A run never waits for it: another may hold it for as long as
+    /// it is stopped, and the read goes on without the cache instead.
+    fn locked(&self, how: libc::c_int) -> std::io::Result<std::fs::File> {
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(PRIVATE_FILE)
+            .open(self.dir.join(LOCK))?;
+        // SAFETY: `lock` is an open file this function owns, and `flock`
+        // only takes a lock on it, which closing it gives up.
+        if unsafe { libc::flock(lock.as_raw_fd(), how | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(lock)
+    }
+
+    /// Remove every capture not written for [`KEPT_FOR`], and whatever a run
+    /// stopped partway through writing one left as long. A `bdi` still
     /// running whose capture goes enters that directory once more. Each run
-    /// looks once, on the first capture it asks for.
-    fn clear_away_the_stale(&self) {
+    /// looks once, on the first capture it asks for, and again on the next
+    /// where a run keeping a capture held it off. Whether it looked.
+    fn clear_away_the_stale(&self) -> bool {
+        let _sweeping = match self.held_while_sweeping() {
+            Ok(sweeping) => sweeping,
+            Err(held) if held.kind() == std::io::ErrorKind::WouldBlock => return false,
+            Err(_) => return true,
+        };
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return;
+            return true;
         };
         let Some(cutoff) = SystemTime::now().checked_sub(KEPT_FOR) else {
-            return;
+            return true;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let written = entry.metadata().and_then(|metadata| metadata.modified());
-            if is_a_capture(&path) && written.is_ok_and(|written| written < cutoff) {
+            let stale = entry.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.modified().is_ok_and(|written| written < cutoff)
+            });
+            if stale && named_by_the_cache(&path) {
                 let _ = std::fs::remove_file(path);
             }
         }
+        true
     }
 
     /// One file per project and environment handed, so neither projects read
@@ -475,17 +516,28 @@ const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const CAPTURE_EXTENSION: &str = "json";
 
-/// Whether `file` is named as [`EnvironmentCache::file_for`] names one.
-fn is_a_capture(file: &Path) -> bool {
-    file.extension()
-        .is_some_and(|extension| extension == CAPTURE_EXTENSION)
-        && file.file_stem().is_some_and(|stem| {
-            stem.len() == 16
-                && stem
-                    .to_str()
-                    .is_some_and(|stem| stem.chars().all(|c| c.is_ascii_hexdigit()))
-        })
+/// Whether `file` is named as [`EnvironmentCache::file_for`] names a
+/// capture, or as [`written_whole`] names one being written.
+fn named_by_the_cache(file: &Path) -> bool {
+    let Some((stem, rest)) = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split_once('.'))
+    else {
+        return false;
+    };
+    let a_number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    stem.len() == 16
+        && stem.chars().all(|c| c.is_ascii_hexdigit())
+        && (rest == CAPTURE_EXTENSION
+            || rest
+                .split_once('.')
+                .is_some_and(|(process, write)| a_number(process) && a_number(write)))
 }
+
+/// The file in the cache's directory whose lock keeps a sweep and the runs
+/// keeping captures apart.
+const LOCK: &str = "lock";
 
 /// The kept capture where direnv, asked about it, says nothing it watches has
 /// moved, and nothing where it says anything else or cannot say.
@@ -1745,6 +1797,113 @@ mod tests {
         );
     }
 
+    /// A run stopped partway through writing a capture leaves it under
+    /// another name, and that goes once it is as old as a stale capture. A
+    /// file the cache does not name, or a directory, is left where it is.
+    #[test]
+    fn what_a_stopped_run_left_behind_is_cleared_away() {
+        let cache = an_empty_cache("left-behind");
+        first_run(&cache);
+        let long_ago = SystemTime::now() - KEPT_FOR - Duration::from_secs(60);
+        let left_behind = [cache.dir.join("0123456789abcdef.4242.0")];
+        let not_the_caches = [
+            cache.dir.join("0123456789abcdef.json.bak"),
+            cache.dir.join("0123456789abcdef.4242.stale"),
+            cache.dir.join("0123456789abcdef.notes"),
+        ];
+        for file in left_behind.iter().chain(&not_the_caches) {
+            std::fs::write(file, "{}").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        let a_directory = cache.dir.join("fedcba9876543210.json");
+        std::fs::create_dir(&a_directory).unwrap();
+        std::fs::File::open(&a_directory)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let elsewhere = cache_in("left-behind", &[("HOME", "/home/someone")]);
+
+        first_run(&elsewhere);
+
+        for file in &left_behind {
+            assert!(!file.exists(), "{} was kept", file.display());
+        }
+        for file in &not_the_caches {
+            assert!(file.exists(), "{} was removed", file.display());
+        }
+        assert!(a_directory.is_dir(), "a directory was moved");
+    }
+
+    /// A run keeping a capture holds the sweep off, so the sweep never judges
+    /// a capture or a file being written as it changes. The read goes on
+    /// without it, and a later read sweeps.
+    #[test]
+    fn a_sweep_held_off_by_a_capture_being_kept_comes_on_a_later_read() {
+        let cache = an_empty_cache("sweep-held-off");
+        first_run(&cache);
+        let stale = cache.dir.join("0123456789abcdef.json");
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::now() - KEPT_FOR - Duration::from_secs(60))
+            .unwrap();
+        let next_run = cache_in("sweep-held-off", LAUNCHED_IN);
+        let writing = for_a_second(cache.held_while_writing().unwrap());
+        let runner = direnv_allowing().with(STILL_CURRENT, "");
+
+        without_waiting(|| read(&runner, &entered_with_direnv(), &next_run).unwrap());
+
+        assert!(
+            stale.exists(),
+            "the sweep went ahead while a capture was being kept"
+        );
+        writing.join().unwrap();
+        read(&runner, &entered_with_direnv(), &next_run).unwrap();
+        assert!(!stale.exists(), "no later read swept");
+    }
+
+    /// A run that cannot take the cache's lock, because another holds it for
+    /// as long as it likes, reads the project all the same.
+    #[test]
+    fn a_read_goes_on_while_another_run_holds_the_cache() {
+        let cache = an_empty_cache("held-elsewhere");
+        std::fs::DirBuilder::new().create(&cache.dir).unwrap();
+        let sweeping = for_a_second(cache.held_while_sweeping().unwrap());
+        let runner = direnv_allowing().with(&entering_the_directory(), &entered());
+
+        let read = without_waiting(|| read(&runner, &entered_with_direnv(), &cache));
+
+        assert!(read.is_ok(), "{read:?}");
+        sweeping.join().unwrap();
+    }
+
+    /// The cache's lock as `lock` holds it, given up after a second.
+    fn for_a_second(lock: std::fs::File) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            drop(lock);
+        })
+    }
+
+    /// What `reading` gives, failing the test where it waited for a lock
+    /// [`for_a_second`] holds.
+    fn without_waiting<T>(reading: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let read = reading();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the read waited on the cache's lock"
+        );
+        read
+    }
+
     /// A run whose every read finds a current capture keeps none, and still
     /// clears away the captures nobody has kept for a while.
     #[test]
@@ -1925,8 +2084,15 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect();
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(mode(&kept[0]), 0o600);
+        assert_eq!(
+            kept.iter().filter(|file| file.ends_with(LOCK)).count(),
+            1,
+            "{kept:?}"
+        );
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        for file in &kept {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
     }
 
     /// The credential command answers afresh on every run, and what it says
