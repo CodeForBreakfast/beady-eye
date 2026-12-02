@@ -1209,6 +1209,10 @@ fn differing_readiness(
 
 /// Every bead of `work` as the watcher holds it, read `at`, each taking the
 /// readiness `differing` gives it and bd's own otherwise.
+///
+/// Each finished bead is printed without its free text here, before the
+/// watcher holds it, so that a watch asking for it briefly is sent it without
+/// a parse while every other watch waits.
 fn held_by_watcher(
     work: &ProjectWork,
     differing: &BTreeMap<String, BeadReadiness>,
@@ -1218,6 +1222,9 @@ fn held_by_watcher(
         .beads
         .iter()
         .map(|bead| {
+            if bead.status.is_finished() {
+                bead.row.brief();
+            }
             let bd = bd_readiness(work, &bead.id);
             let given = differing.get(&bead.id).unwrap_or(&bd);
             let held = Held {
@@ -4523,6 +4530,36 @@ prefix = "kad"
 
         let finished = held(&answers, "dunwich", "dun-1");
         assert_eq!((finished.ready, finished.blocked_by.len()), (false, 0));
+    }
+
+    #[test]
+    fn a_watcher_is_told_a_finished_bead_already_printed_without_its_free_text() {
+        let trackers = dunwich_with(dunwich_holding(
+            r#"[{"id":"dun-1","title":"retire the old mast","status":"closed",
+                 "description":"the whole story","priority":3,"issue_type":"task"},
+                {"id":"dun-2","title":"step the new mast","status":"open",
+                 "description":"the rest of it","priority":3,"issue_type":"task"}]"#,
+        ));
+        let mut collection = Collection::default();
+        let snapshot = collection.collect(
+            &one_project(),
+            &no_panes(),
+            &trackers,
+            &Wanted::Everything,
+            Filter::All,
+            now(),
+        );
+
+        let answers = collection.answers(&snapshot);
+
+        assert!(held(&answers, "dunwich", "dun-1")
+            .bead
+            .row
+            .is_printed_brief());
+        assert!(!held(&answers, "dunwich", "dun-2")
+            .bead
+            .row
+            .is_printed_brief());
     }
 
     #[test]

@@ -232,6 +232,12 @@ impl Printed {
         })
     }
 
+    /// Whether the row's brief form is printed already.
+    #[cfg(test)]
+    pub(crate) fn is_printed_brief(&self) -> bool {
+        self.brief.get().is_some()
+    }
+
     /// A row as a watcher sent it, which it printed with [`Self::of`].
     pub fn as_sent(text: &RawValue) -> Self {
         Self {
