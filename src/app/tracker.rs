@@ -746,6 +746,7 @@ mod tests {
     use crate::model::tree::nestings_on_this_thread;
     use crate::model::types::PaneStatus;
     use pretty_assertions::assert_eq;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A second root, reached only because config or a pane names it: closed,
     /// so no status does.
@@ -1807,6 +1808,123 @@ dunwich = ["dun-c3"]
         read_over_since(&trackers, &standing, 0);
 
         assert_eq!(trackers.at.waited_alone(), Vec::<String>::new());
+    }
+
+    /// A write the journal does not carry, landing after the diffs and before
+    /// the bead reads, is missed by that read. The read stands at the commit
+    /// its probe found, which is before the write, so the next read's diff
+    /// names the bead and that read shows it.
+    #[test]
+    fn a_write_the_journal_misses_between_the_diffs_and_the_bead_reads_shows_on_the_next_read() {
+        let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        let trackers = WrittenBehind {
+            before: dunwich_tracker(),
+            after: dunwich_holding(DUNWICH_MOVED),
+            written: AtomicBool::new(false),
+            probed_since: AtomicBool::new(false),
+        };
+
+        let Refresh::Read { at, work, .. } = read_over_since(&trackers, &standing, 0) else {
+            panic!("a moved tracker is read")
+        };
+        assert_eq!(titles(&work)["dun-7.1"], "re-point the dish");
+
+        let at = at.expect("a probed read stands");
+        let Refresh::Read { work, .. } = read_over_since(&trackers, &at, 0) else {
+            panic!("a tracker moved by the write is read")
+        };
+        assert_eq!(
+            titles(&work)["dun-7.1"],
+            "the dish as nobody said it changed"
+        );
+        assert!(!trackers.after.asked().contains(&Asked::All));
+    }
+
+    /// Dunwich's tracker, moved from the standing read's `c1` to `c2`, which
+    /// a writer that keeps no journal writes to once a read has asked its
+    /// diffs and before it reads its beads: it retitles the dish and commits
+    /// `c3`.
+    ///
+    /// As bd's does, it stands at the commit its last probe found, and its
+    /// diff names the dish only from a commit before the write.
+    struct WrittenBehind {
+        before: Fake,
+        after: Fake,
+        written: AtomicBool,
+        probed_since: AtomicBool,
+    }
+
+    impl WrittenBehind {
+        fn now(&self) -> &Fake {
+            if self.written.load(Ordering::SeqCst) {
+                &self.after
+            } else {
+                &self.before
+            }
+        }
+    }
+
+    impl Tracker for WrittenBehind {
+        fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
+            let written = self.written.load(Ordering::SeqCst);
+            self.probed_since.store(written, Ordering::SeqCst);
+            let fingerprint = if written { "c3c3" } else { "c2c2" };
+            Some(Ok(fingerprint.to_string()))
+        }
+
+        fn all(&self) -> Result<Vec<Arc<Bead>>, RunFailure> {
+            Tracker::all(self.now())
+        }
+
+        fn ready(&self) -> Result<BTreeSet<String>, RunFailure> {
+            Tracker::ready(self.now())
+        }
+
+        fn blocked(&self) -> Result<BTreeMap<String, Vec<String>>, RunFailure> {
+            Tracker::blocked(self.now())
+        }
+
+        fn commit(&self) -> Option<String> {
+            let commit = if self.probed_since.load(Ordering::SeqCst) {
+                "c3"
+            } else {
+                "c2"
+            };
+            Some(commit.to_string())
+        }
+
+        fn changed_since(&self, commit: &str, _fingerprint: &str) -> Option<BTreeSet<String>> {
+            let before_the_write = ["c1", "c2"].contains(&commit);
+            Some(
+                (self.written.load(Ordering::SeqCst) && before_the_write)
+                    .then(|| "dun-7.1".to_string())
+                    .into_iter()
+                    .collect(),
+            )
+        }
+
+        fn uncommitted(&self) -> Option<BTreeSet<String>> {
+            Some(BTreeSet::new())
+        }
+
+        fn among(&self, ids: &BTreeSet<String>) -> Result<Vec<Arc<Bead>>, RunFailure> {
+            self.written.store(true, Ordering::SeqCst);
+            Tracker::among(self.now(), ids)
+        }
+
+        fn events(&self, since: u64) -> Option<Result<Vec<Value>, RunFailure>> {
+            Tracker::events(self.now(), since)
+        }
+
+        fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+            Tracker::events_head(self.now())
+        }
+    }
+
+    impl Trackers for WrittenBehind {
+        fn of(&self, _: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            Ok(Box::new(self))
+        }
     }
 
     /// Whatever stops the tracker saying what changed has it read in full.
