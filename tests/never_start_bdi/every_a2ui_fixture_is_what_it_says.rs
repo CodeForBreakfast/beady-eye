@@ -7,8 +7,9 @@
 //! This checks the fixtures, not a renderer. A drawn surface must also pass
 //! A2UI v1.0's own schemas, copied into `tests/a2ui-v1_0/`. Only what a reader
 //! can reach from the root counts as drawn. Each press resolves the data
-//! bindings its answer sends and evaluates the Button's checks, but no format
-//! function, so the text those produce goes unchecked here.
+//! bindings its answer sends, the messages that interpolate only data paths,
+//! and the Button's checks. It calls no format function, so text that nests
+//! one goes unchecked here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,7 +17,7 @@ use std::path::Path;
 
 use chrono::DateTime;
 use regex_lite::Regex;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/a2ui-fixtures");
 
@@ -482,6 +483,19 @@ fn problems(fixture: &Fixture) -> Vec<String> {
                             say(&mut found, format!("press {index}: {what}"));
                         }
                     }
+                    let pressed: BTreeSet<_> = presses
+                        .iter()
+                        .filter_map(|press| press.get("press")?.as_str())
+                        .collect();
+                    for (id, _) in surface
+                        .components
+                        .iter()
+                        .filter(|(_, component)| component["component"] == "Button")
+                    {
+                        if !pressed.contains(id.as_str()) {
+                            say(&mut found, format!("{id} is never pressed"));
+                        }
+                    }
                 }
                 Err(what) => say(&mut found, what),
             }
@@ -687,8 +701,8 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
         "disabled" => check_disabled(&failing, outcome_value),
         _ if !failing.is_empty() => Err(format!("{id} is disabled while {failing:?} fail")),
         "respond" => check_respond(bead, id, at, event, outcome_value, &model, &scope),
-        "dismiss" => check_dismiss(event, outcome_value),
-        _ => check_opens(action, outcome_value),
+        "dismiss" => check_dismiss(event, outcome_value, &model, &scope),
+        _ => check_opens(action, outcome_value, &model, &scope),
     }
 }
 
@@ -838,6 +852,9 @@ fn check_respond(
             "the answer opens {words:?}, not the userMessage or the name"
         ));
     }
+    if let (Some(bound), Some(sent)) = (event.get("userMessage"), user_message) {
+        check_message(bound, sent, model, scope)?;
+    }
     let sent = action
         .get("context")
         .and_then(Value::as_object)
@@ -861,7 +878,12 @@ fn check_respond(
 
 /// A dismissal's reason is the resolved `userMessage`, left out where the
 /// event has none.
-fn check_dismiss(event: Option<&Map<String, Value>>, dismiss: &Value) -> Result<(), String> {
+fn check_dismiss(
+    event: Option<&Map<String, Value>>,
+    dismiss: &Value,
+    model: &Value,
+    scope: &str,
+) -> Result<(), String> {
     let event = event.ok_or("the Button sends no event, so cannot dismiss")?;
     if event.get("name").and_then(Value::as_str) != Some(DISMISS) {
         return Err(format!("the event is not {DISMISS}"));
@@ -872,24 +894,87 @@ fn check_dismiss(event: Option<&Map<String, Value>>, dismiss: &Value) -> Result<
     if dismiss.keys().any(|key| key != "reason") {
         return Err("the dismissal holds more than a reason".into());
     }
-    match (dismiss.get("reason"), event.contains_key("userMessage")) {
-        (Some(reason), true) if reason.is_string() => Ok(()),
-        (None, false) => Ok(()),
-        _ => Err("the reason is there exactly when the event has a userMessage".into()),
+    match (
+        dismiss.get("reason").map(Value::as_str),
+        event.get("userMessage"),
+    ) {
+        (Some(Some(reason)), Some(bound)) => check_message(bound, reason, model, scope),
+        (None, None) => Ok(()),
+        _ => Err("the reason is text exactly when the event has a userMessage".into()),
     }
 }
 
-fn check_opens(action: Option<&Map<String, Value>>, url: &Value) -> Result<(), String> {
-    let call = action
-        .and_then(|action| action.get("functionCall"))
+fn check_opens(
+    action: Option<&Map<String, Value>>,
+    url: &Value,
+    model: &Value,
+    scope: &str,
+) -> Result<(), String> {
+    let call = action.and_then(|action| action.get("functionCall"));
+    if call
         .and_then(|call| call.get("@call"))
-        .and_then(Value::as_str);
-    if call != Some("openUrl") {
+        .and_then(Value::as_str)
+        != Some("openUrl")
+    {
         return Err("the Button does not call openUrl".into());
     }
+    let bound = call
+        .and_then(|call| call.get("args"))
+        .and_then(|args| args.get("url"))
+        .ok_or("openUrl is given no url")?;
     match url.as_str() {
-        Some(url) if url.starts_with("https://") || url.starts_with("http://") => Ok(()),
+        Some(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            check_message(bound, url, model, scope)
+        }
         _ => Err(format!("{url} is not a URL openUrl may open")),
+    }
+}
+
+/// Text from the surface must read as the fixture says, where the test can
+/// resolve it.
+fn check_message(bound: &Value, given: &str, model: &Value, scope: &str) -> Result<(), String> {
+    match message(bound, model, scope)? {
+        Some(resolved) if resolved != given => {
+            Err(format!("the surface gives {resolved:?}, not {given:?}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The text a literal, a data binding or a `formatString` call resolves to.
+/// A format function nested inside `formatString` is left to a renderer, so a
+/// message that nests one resolves to `None`.
+fn message(bound: &Value, model: &Value, scope: &str) -> Result<Option<String>, String> {
+    let template = match bound.get("@call").and_then(Value::as_str) {
+        Some("formatString") => bound["args"]["value"]
+            .as_str()
+            .ok_or("formatString is given no text")?,
+        Some(_) => return Ok(None),
+        None => return Ok(Some(shown(&evaluate(bound, model, scope)?))),
+    };
+    let interpolated = Regex::new(r"\$\{([^}]*)\}").unwrap();
+    let mut text = String::new();
+    let mut last = 0;
+    for found in interpolated.captures_iter(template) {
+        let path = found[1].trim();
+        if path.contains('(') {
+            return Ok(None);
+        }
+        let whole = found.get(0).unwrap();
+        text.push_str(&template[last..whole.start()]);
+        text.push_str(&shown(&evaluate(&json!({"@path": path}), model, scope)?));
+        last = whole.end();
+    }
+    text.push_str(&template[last..]);
+    Ok(Some(text))
+}
+
+/// A value as `formatString` writes it into text.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
 }
 
