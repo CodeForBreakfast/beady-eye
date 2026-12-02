@@ -175,8 +175,13 @@ pub fn tracker_env(
             if !entered_by_direnv {
                 return Ok((captured, None));
             }
+            let envrc = captured
+                .get(LOADED_FROM)
+                .and_then(|envrc| said_in(Path::new(envrc)));
             match direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)? {
-                Some(configured) => Ok((captured, Some(configured))),
+                Some(configured) => {
+                    Ok((captured, envrc.map(|envrc| Allowed { configured, envrc })))
+                }
                 None => Err(OpenFailure::NoEnvironment { error: None }),
             }
         };
@@ -333,17 +338,17 @@ pub struct EnvironmentCache {
 struct Kept {
     path: PathBuf,
     handed: String,
-    configured: Configured,
+    allowed: Allowed,
     set: Env,
     unset: BTreeSet<String>,
 }
 
 impl Kept {
-    fn of(path: &Path, handed: &Env, captured: &Env, configured: Configured) -> Self {
+    fn of(path: &Path, handed: &Env, captured: &Env, allowed: Allowed) -> Self {
         Self {
             path: path.to_path_buf(),
             handed: digest_of(handed),
-            configured,
+            allowed,
             set: captured
                 .iter()
                 .filter(|(name, _)| *name != RECORDS_WHAT_IT_OVERRODE)
@@ -358,12 +363,47 @@ impl Kept {
         }
     }
 
-    fn captured_under(self, handed: &Env) -> Env {
+    fn captured_under(&self, handed: &Env) -> Env {
         let mut captured = handed.clone();
         captured.retain(|name, _| !self.unset.contains(name));
-        captured.extend(self.set);
+        captured.extend(self.set.clone());
         captured
     }
+}
+
+/// What direnv allowing a capture rested on when it was kept: its own
+/// configuration, and what the `.envrc` it loaded said, read before direnv
+/// was asked whether it loads it.
+///
+/// direnv allows an `.envrc` for what it says, and judges a kept capture
+/// current by modification times to the whole second, so an `.envrc` edited
+/// within the second it was captured in is seen only by what it says.
+#[derive(Serialize, Deserialize)]
+struct Allowed {
+    configured: Configured,
+    envrc: String,
+}
+
+impl Allowed {
+    /// Whether direnv still allows `captured` for what it allowed it for.
+    fn still_holds(&self, captured: &Env) -> bool {
+        self.configured.still_holds()
+            && captured
+                .get(LOADED_FROM)
+                .and_then(|envrc| said_in(Path::new(envrc)))
+                .is_some_and(|envrc| envrc == self.envrc)
+    }
+}
+
+/// A digest of what `file` says, where it can be read.
+fn said_in(file: &Path) -> Option<String> {
+    let said = std::fs::read(file).ok()?;
+    Some(
+        Sha256::digest(said)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 /// direnv's own configuration as it stood when a capture was made: the
@@ -445,13 +485,13 @@ impl EnvironmentCache {
 
     /// What entering `path` produces: the capture kept for it while that is
     /// still current, and otherwise what `enter` produces, kept for next time
-    /// where it says how direnv was configured. The first a run asks for
+    /// where it says what direnv allowed it for. The first a run asks for
     /// clears away the stale captures.
     fn recall_or_enter(
         &self,
         path: &Path,
         runner: &dyn Runner,
-        enter: impl FnOnce() -> Result<(Env, Option<Configured>), OpenFailure>,
+        enter: impl FnOnce() -> Result<(Env, Option<Allowed>), OpenFailure>,
     ) -> Result<Env, OpenFailure> {
         if !self.swept.swap(true, Ordering::Relaxed) {
             self.clear_away_the_stale();
@@ -460,15 +500,18 @@ impl EnvironmentCache {
         let recalled = self
             .recalled(path, &handed)
             .filter(|kept| kept.path == path && kept.handed == handed)
-            .filter(|kept| kept.configured.still_holds());
-        if let Some(current) = recalled
-            .and_then(|kept| brought_up_to_date(kept.captured_under(&self.handed), path, runner))
+            .and_then(|kept| {
+                let captured = kept.captured_under(&self.handed);
+                kept.allowed.still_holds(&captured).then_some(captured)
+            });
+        if let Some(current) =
+            recalled.and_then(|captured| brought_up_to_date(captured, path, runner))
         {
             return Ok(current);
         }
-        let (captured, configured) = enter()?;
-        if let Some(configured) = configured {
-            let _ = self.keep(&Kept::of(path, &self.handed, &captured, configured));
+        let (captured, allowed) = enter()?;
+        if let Some(allowed) = allowed {
+            let _ = self.keep(&Kept::of(path, &self.handed, &captured, allowed));
         }
         Ok(captured)
     }
@@ -1938,6 +1981,27 @@ mod tests {
 
         assert!(!entered_the_directory(&runner));
         assert!(!stale.exists(), "a capture long gone was kept");
+    }
+
+    /// direnv judges a kept capture by modification times to the whole
+    /// second, so an `.envrc` edited in the second it was captured in is
+    /// seen by what it says, and the directory is entered and asked about as
+    /// on a first run.
+    #[test]
+    fn a_capture_whose_envrc_says_something_else_has_the_directory_entered() {
+        let cache = an_empty_cache("envrc-edited");
+        let envrc = an_envrc("edited");
+        let runner = direnv_allowing().with(&entering_the_directory(), &entered_from(&envrc));
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+        std::fs::write(&envrc, "export SOMETHING=else\n").unwrap();
+        let runner = FakeRunner::default()
+            .with(STILL_CURRENT, "")
+            .with(ALLOWED_OR_NOT, &status_of_the_envrc(DENIED))
+            .with(&entering_the_directory(), &entered_from(&envrc));
+
+        let failure = read(&runner, &entered_with_direnv(), &cache).unwrap_err();
+
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
 
     /// A whitelist in direnv's configuration allows an `.envrc` as
