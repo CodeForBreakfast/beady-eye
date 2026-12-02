@@ -3276,17 +3276,19 @@ mod tests {
         );
     }
 
-    /// The credential command runs in what entering the directory produced,
-    /// and its answer may depend on that, so a read that entered somewhere
-    /// else asks it afresh.
+    /// Entering a nix-direnv directory records the files direnv watches,
+    /// and that record changes whenever anything loads the directory. A
+    /// password asked for again on each such change would be asked for on
+    /// most reads of a busy project. One that no longer fits is refused, and
+    /// asked for again then.
     #[test]
-    fn a_password_is_asked_for_afresh_where_entering_the_directory_changed() {
+    fn a_password_is_kept_while_what_entering_the_directory_records_changes() {
         let runner = FakeRunner::default()
             .in_turn(
                 &entered_by_nix(),
                 vec![
-                    Ok("ACCOUNT=one".to_string()),
-                    Ok("ACCOUNT=other".to_string()),
+                    Ok("DIRENV_WATCHES=one".to_string()),
+                    Ok("DIRENV_WATCHES=two".to_string()),
                 ],
             )
             .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
@@ -3300,7 +3302,7 @@ mod tests {
                 .unwrap();
         }
 
-        assert_eq!(asked_for_the_password(&runner), 2);
+        assert_eq!(asked_for_the_password(&runner), 1);
     }
 
     /// A password the command gave again that the tracker refuses as well is

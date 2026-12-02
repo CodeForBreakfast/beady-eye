@@ -231,8 +231,11 @@ pub fn credentialled(
 /// never written anywhere, for a process that reads the same trackers over
 /// and over. Whoever holds one forgets a password its tracker refuses.
 ///
-/// A password is kept for the project, its command and the environment the
-/// command ran in, because the command's answer may depend on any of them.
+/// One password is kept per project and command, whatever environment the
+/// command ran in. What entering a nix-direnv directory records changes
+/// whenever anything loads it, so a password tied to that environment would
+/// be asked for again on most reads of a busy project. A password that no
+/// longer fits its environment is refused, and asked for again then.
 #[derive(Default)]
 pub struct Credentials {
     kept: Mutex<BTreeMap<Answered, String>>,
@@ -244,7 +247,6 @@ struct Answered {
     project: String,
     path: PathBuf,
     command: String,
-    ran_in: String,
 }
 
 impl Credentials {
@@ -254,7 +256,7 @@ impl Credentials {
             .kept
             .lock()
             .unwrap()
-            .get(&Self::answered(project, entered)?)
+            .get(&Self::answered(project)?)
             .cloned()?;
         let mut env = entered.clone();
         env.insert(CREDENTIAL_VAR.to_string(), password);
@@ -264,28 +266,30 @@ impl Credentials {
     /// Keep the password `env` holds for `project`, where its credential
     /// command gave it.
     pub fn keep(&self, project: &Project, env: &Env) {
-        let (Some(answered), Some(password)) =
-            (Self::answered(project, env), env.get(CREDENTIAL_VAR))
+        let (Some(answered), Some(password)) = (Self::answered(project), env.get(CREDENTIAL_VAR))
         else {
             return;
         };
         self.kept.lock().unwrap().insert(answered, password.clone());
     }
 
-    /// Ask `project`'s credential command afresh the next time it is read in
-    /// `env`.
-    pub fn forget(&self, project: &Project, env: &Env) {
-        if let Some(answered) = Self::answered(project, env) {
-            self.kept.lock().unwrap().remove(&answered);
+    /// Ask `project`'s credential command afresh on its next read, where
+    /// the password kept for it is still the one `refused` holds.
+    pub fn forget(&self, project: &Project, refused: &Env) {
+        let Some(answered) = Self::answered(project) else {
+            return;
+        };
+        let mut kept = self.kept.lock().unwrap();
+        if kept.get(&answered) == refused.get(CREDENTIAL_VAR) {
+            kept.remove(&answered);
         }
     }
 
-    fn answered(project: &Project, env: &Env) -> Option<Answered> {
+    fn answered(project: &Project) -> Option<Answered> {
         Some(Answered {
             project: project.name.clone(),
             path: project.path.clone(),
             command: project.credential_command.clone()?,
-            ran_in: digest_of(&lending(env)),
         })
     }
 }
@@ -2055,6 +2059,32 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(mode(&kept[0]), 0o600);
+    }
+
+    fn kept_in(credentials: &Credentials, password: &str) -> Env {
+        let env = Env::from([(CREDENTIAL_VAR.to_string(), password.to_string())]);
+        credentials.keep(&credentialled_by("op read the/password"), &env);
+        env
+    }
+
+    /// Two reads of one project can be refused the same old password, one
+    /// after the other has already asked for a new one. The later refusal
+    /// says nothing about the new password, so it stays.
+    #[test]
+    fn only_the_password_refused_is_forgotten() {
+        let credentials = Credentials::default();
+        let project = credentialled_by("op read the/password");
+        let refused = kept_in(&credentials, "the-old-one");
+        kept_in(&credentials, "hunter2");
+
+        credentials.forget(&project, &refused);
+
+        assert_eq!(
+            credentials
+                .recalled(&project, &Env::new())
+                .and_then(|env| env.get(CREDENTIAL_VAR).cloned()),
+            Some("hunter2".to_string())
+        );
     }
 
     /// The credential command answers afresh on every run, and what it says
