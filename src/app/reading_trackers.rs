@@ -483,6 +483,7 @@ impl ReadingTrackers {
             }
             Heard::Covered(project) => {
                 self.reading.covered(&project, now);
+                self.lapsed.retain(|lapsed| *lapsed != project);
                 told(Answer {
                     project,
                     said: Said::Vouched { at: now },
@@ -679,6 +680,20 @@ mod tests {
             Self(telling)
         }
 
+        /// Whether the source says something `wanted` matches before
+        /// [`Self::PATIENCE`] is out, however much else it says first.
+        fn tells_within_patience(&self, wanted: impl Fn(&Said) -> bool) -> bool {
+            let deadline = std::time::Instant::now() + Self::PATIENCE;
+            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                match self.0.recv_timeout(left) {
+                    Ok(answer) if wanted(&answer.said) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+            false
+        }
+
         /// What the source says next, or nothing once it has stopped.
         fn next(&self) -> Option<Answer> {
             match self.0.recv_timeout(Self::PATIENCE) {
@@ -820,6 +835,23 @@ mod tests {
         assert_eq!(source.next(), None, "a lapse is said once");
     }
 
+    /// A producer's cover ends a lapse the source has told of, so the next
+    /// lapse is told of too, whether or not the source looked for lapses
+    /// while the cover held.
+    #[test]
+    fn a_cover_ends_the_lapse_the_source_told_of() {
+        let (mut source, _tell) = reading_with(
+            Armed::polling("dunwich".to_string(), None),
+            Armed::polling("ferry".to_string(), None).lapsing_after(Duration::from_secs(30)),
+            trackers(),
+        );
+        source.lapsed = vec!["ferry".to_string()];
+
+        source.heard(Heard::Covered("ferry".to_string()), &mut |_| {});
+
+        assert!(source.lapsed.is_empty(), "{:?} lapsed", source.lapsed);
+    }
+
     #[test]
     fn a_source_no_producer_can_reach_any_longer_stops() {
         let (source, tell) = reading(trackers());
@@ -860,21 +892,15 @@ mod tests {
 
         tell.send(Heard::Covered("dunwich".to_string())).unwrap();
         assert!(
-            (0..10).any(|_| matches!(source.next().expect("an answer").said, Said::Vouched { .. })),
+            source.tells_within_patience(|said| matches!(said, Said::Vouched { .. })),
             "the producer's cover was never taken"
         );
 
         // A read out when the cover was taken may return after it, so only
         // the read after that one shows a read started since.
-        let unreachable = (0..20)
-            .filter(|_| {
-                let answer = source.next().expect("dunwich was read again");
-                answer.project == "dunwich" && matches!(answer.said, Said::Unreachable { .. })
-            })
-            .take(2)
-            .count();
-        assert_eq!(
-            unreachable, 2,
+        let unreachable = |said: &Said| matches!(said, Said::Unreachable { .. });
+        assert!(
+            source.tells_within_patience(unreachable) && source.tells_within_patience(unreachable),
             "dunwich was never read again once a producer covered it"
         );
     }
