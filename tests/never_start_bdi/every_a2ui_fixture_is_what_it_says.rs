@@ -5,7 +5,7 @@
 //! expectation names, and for no earlier one.
 //!
 //! This checks the fixtures, not a renderer. A drawn surface must also pass
-//! A2UI v1.0's own schemas, copied into `tests/fixtures/a2ui-v1_0/`. Beyond
+//! A2UI v1.0's own schemas, copied into `tests/a2ui-v1_0/`. Beyond
 //! them it reads each surface only as far as the format and the answers need,
 //! so it resolves no binding and calls no function.
 
@@ -322,9 +322,9 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
 fn against_schemas(message: &Value) -> Result<(), String> {
     let parse =
         |text: &str| -> Value { serde_json::from_str(text).expect("A2UI's schemas are JSON") };
-    let envelope = parse(include_str!("../fixtures/a2ui-v1_0/agent_to_renderer.json"));
-    let common = parse(include_str!("../fixtures/a2ui-v1_0/common_types.json"));
-    let mut catalog = parse(include_str!("../fixtures/a2ui-v1_0/basic_catalog.json"));
+    let envelope = parse(include_str!("../a2ui-v1_0/agent_to_renderer.json"));
+    let common = parse(include_str!("../a2ui-v1_0/common_types.json"));
+    let mut catalog = parse(include_str!("../a2ui-v1_0/basic_catalog.json"));
     catalog["$id"] = CATALOG_PLACEHOLDER.into();
     let mut compiler = boon::Compiler::new();
     for schema in [envelope, common, catalog] {

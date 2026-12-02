@@ -42,7 +42,7 @@
       };
 
       # What the compiler, the tests and the tree scans read, and nothing else.
-      # Every `include_str!` in the crate points inside tests/fixtures/, and
+      # Every `include_str!` in the crate points inside tests/, and
       # the tests that start from CARGO_MANIFEST_DIR walk into src/,
       # tests/shims/ and the fixture surfaces beside the A2UI convention page,
       # whose README stays out. benches/ is here because Cargo.toml declares a
