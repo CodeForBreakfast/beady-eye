@@ -330,14 +330,17 @@ pub(super) fn refresh_project(
     })
 }
 
-/// The bead each record the journal answered with names.
+/// Each bead a record the journal answered with names: the bead it is about,
+/// and the far end of a dependency it adds or removes, whose row counts its
+/// dependents.
 fn journalled(journal: &Option<Result<Tailed, RunFailure>>) -> BTreeSet<String> {
     let Some(Ok(Tailed::Records(records))) = journal else {
         return BTreeSet::new();
     };
     records
         .iter()
-        .filter_map(|record| record["issue_id"].as_str())
+        .flat_map(|record| [&record["issue_id"], &record["dep"]["target"]])
+        .filter_map(Value::as_str)
         .map(str::to_string)
         .collect()
 }
@@ -1733,39 +1736,57 @@ dunwich = ["dun-c3"]
 
     /// The diff is asked beside the journal rather than after it, so a write
     /// landing between the two is journalled with no diff naming its bead.
-    /// The bead each record names is read again all the same, which keeps
-    /// every record passed on with a bead read at least as new as it.
+    /// Each bead a record names is read again all the same, which keeps every
+    /// record passed on with a bead read at least as new as it. A dependency
+    /// moves the row at both its ends, so a record of one names both.
     #[test]
     fn a_bead_the_journal_names_is_read_again_though_no_diff_names_it() {
-        let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
-        let trackers = dunwich_with(
-            dunwich_holding(DUNWICH_MOVED)
-                .moved()
-                .at_commit("c2")
-                .changing(&[])
-                .journalling(vec![
-                    serde_json::json!({ "seq": 4, "op": "update", "issue_id": "dun-7.1" }),
-                ]),
-        );
+        let cases = [
+            (
+                "the bead a record is about",
+                serde_json::json!({ "seq": 4, "op": "update", "issue_id": "dun-7.1" }),
+            ),
+            (
+                "the bead a dependency record points at",
+                serde_json::json!({ "seq": 4, "op": "dep_add", "issue_id": "dun-7",
+                                    "dep": { "kind": "blocks", "target": "dun-7.1" } }),
+            ),
+            (
+                "the bead a removed dependency pointed at",
+                serde_json::json!({ "seq": 4, "op": "dep_remove", "issue_id": "dun-7",
+                                    "dep": { "kind": "blocks", "target": "dun-7.1" } }),
+            ),
+        ];
+        for (why, record) in cases {
+            let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+            let trackers = dunwich_with(
+                dunwich_holding(DUNWICH_MOVED)
+                    .moved()
+                    .at_commit("c2")
+                    .changing(&[])
+                    .journalling(vec![record]),
+            );
 
-        let Refresh::Read { work, .. } = read_over_since(&trackers, &standing, 3) else {
-            panic!("a moved tracker is read")
-        };
+            let Refresh::Read { work, .. } = read_over_since(&trackers, &standing, 3) else {
+                panic!("a moved tracker is read")
+            };
 
-        assert_eq!(
-            titles(&work)["dun-7.1"],
-            "the dish as nobody said it changed"
-        );
-        let asked = trackers.tracker("dunwich").asked();
-        assert!(!asked.contains(&Asked::All), "{asked:?}");
-        let at = |question: Asked| {
-            asked
-                .iter()
-                .position(|was| *was == question)
-                .unwrap_or_else(|| panic!("{question:?} is asked: {asked:?}"))
-        };
-        for bead_read in [Asked::Among, Asked::Ready, Asked::Blocked] {
-            assert!(at(Asked::Events(3)) < at(bead_read), "{asked:?}");
+            assert_eq!(
+                titles(&work)["dun-7.1"],
+                "the dish as nobody said it changed",
+                "{why}"
+            );
+            let asked = trackers.tracker("dunwich").asked();
+            assert!(!asked.contains(&Asked::All), "{why}: {asked:?}");
+            let at = |question: Asked| {
+                asked
+                    .iter()
+                    .position(|was| *was == question)
+                    .unwrap_or_else(|| panic!("{why}: {question:?} is asked: {asked:?}"))
+            };
+            for bead_read in [Asked::Among, Asked::Ready, Asked::Blocked] {
+                assert!(at(Asked::Events(3)) < at(bead_read), "{why}: {asked:?}");
+            }
         }
     }
 
