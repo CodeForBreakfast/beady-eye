@@ -42,11 +42,13 @@
       };
 
       # What the compiler, the tests and the tree scans read, and nothing else.
-      # Every `include_str!` in the crate points inside tests/fixtures/, and
-      # the two tests that start from CARGO_MANIFEST_DIR walk into src/ and
-      # tests/shims/. benches/ is here because Cargo.toml declares a bench
-      # target, and cargo refuses a manifest whose target file is missing.
-      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches ];
+      # Every `include_str!` in the crate points inside tests/, and
+      # the tests that start from CARGO_MANIFEST_DIR walk into src/,
+      # tests/shims/ and the fixture surfaces beside the A2UI convention page,
+      # whose README stays out. benches/ is here because Cargo.toml declares a
+      # bench target, and cargo refuses a manifest whose target file is missing.
+      a2uiFixtures = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "json") ./docs/a2ui-fixtures;
+      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches a2uiFixtures ];
 
       # The crate names the version once. The release tag is cut from it and
       # this output is compared against it before anything is published, so a
@@ -126,6 +128,14 @@
           dev = craneLib.buildDepsOnly (depsCommon // {
             pname = "${common.pname}-dev";
             CARGO_PROFILE = "dev";
+            # crane checks with the test targets only, but the dead-code pass
+            # checks without them, and a dev-dependency can turn on features
+            # of a crate both builds share. So this checks both ways.
+            buildPhaseCargoCommand = ''
+              cargoWithProfile check --locked --all-targets
+              cargoWithProfile check --locked
+              cargoWithProfile build --locked
+            '';
           });
         };
 
@@ -215,7 +225,8 @@
         # happened, so they have to be stated somewhere they can fail.
         documentationIsNotSource =
           pkgs.runCommand "documentation-is-not-source" { } ''
-            carried="$(find ${source} \( -name '*.md' -o -name docs \) )"
+            carried="$(find ${source} -type f \( -name '*.md' -o -path '*/docs/*' \) \
+              ! -path '${source}/docs/a2ui-fixtures/*.json')"
             if [ -n "$carried" ]; then
               echo "The source the checks are built from carries documentation:"
               printf '%s\n' "$carried"
