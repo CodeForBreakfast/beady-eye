@@ -558,13 +558,13 @@ impl Collection {
         })
     }
 
-    /// Whether every project `cfg` reads has answered, and none is read on
-    /// demand. Only then can a blocker no answer holds not block for want of
-    /// a project's answer, which turns on the prefixes and the reach of every
-    /// answer rather than on any one bead.
+    /// Whether every project `cfg` names has answered, inside its scope or
+    /// out, and none is read on demand. Only then can a blocker no answer
+    /// holds not block for want of a project's answer, which turns on the
+    /// prefixes and the reach of every answer rather than on any one bead.
     fn every_project_answered(&self, cfg: &Config) -> bool {
         self.read_on_demand.is_empty()
-            && cfg.read().all(|project| {
+            && cfg.projects.iter().all(|project| {
                 self.read
                     .get(&project.name)
                     .is_some_and(|read| read.work.is_ok())
@@ -581,33 +581,42 @@ impl Collection {
     /// It does not follow that the trees would still say it, so they are
     /// drawn again all the same.
     fn moved_nothing_tied_across(&self, before: &BTreeMap<String, ReadBefore>) -> bool {
-        self.found
-            .iter()
-            .filter(|(_, found)| **found == Found::Moved)
-            .all(|(project, _)| {
-                let (Some(before), Some(Ok(work))) = (
-                    before.get(project),
-                    self.read.get(project).map(|read| &read.work),
-                ) else {
-                    return false;
-                };
-                let moved = moved_beads(&before.beads, &work.beads);
-                self.answered.contains_key(project)
-                    && tied_across(work) == before.tied
-                    && !self.named_from_elsewhere(project, &moved)
-            })
+        let mut moved: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (project, found) in &self.found {
+            if *found != Found::Moved {
+                continue;
+            }
+            let (Some(before), Some(Ok(work))) = (
+                before.get(project),
+                self.read.get(project).map(|read| &read.work),
+            ) else {
+                return false;
+            };
+            if !self.answered.contains_key(project) || tied_across(work) != before.tied {
+                return false;
+            }
+            moved.insert(project, moved_beads(&before.beads, &work.beads));
+        }
+        !self.named_from_elsewhere(&moved)
     }
 
-    /// Whether a bead of any project but `project` has an edge naming one of
-    /// `ids`.
-    fn named_from_elsewhere(&self, project: &str, ids: &BTreeSet<&str>) -> bool {
-        self.read
-            .iter()
-            .filter(|(other, _)| other.as_str() != project)
-            .filter_map(|(_, read)| read.work.as_ref().ok())
-            .flat_map(|work| &work.beads)
-            .flat_map(|bead| &bead.dependencies)
-            .any(|edge| ids.contains(edge.on.as_str()))
+    /// Whether a bead of any project has an edge naming one of the ids
+    /// `moved` holds for another project.
+    fn named_from_elsewhere(&self, moved: &BTreeMap<&str, BTreeSet<&str>>) -> bool {
+        self.read.iter().any(|(project, read)| {
+            let elsewhere: Vec<&BTreeSet<&str>> = moved
+                .iter()
+                .filter(|(moved_in, _)| **moved_in != project.as_str())
+                .map(|(_, ids)| ids)
+                .collect();
+            !elsewhere.is_empty()
+                && read.work.as_ref().is_ok_and(|work| {
+                    work.beads
+                        .iter()
+                        .flat_map(|bead| &bead.dependencies)
+                        .any(|edge| elsewhere.iter().any(|ids| ids.contains(edge.on.as_str())))
+                })
+        })
     }
 
     /// What a watcher is told where the reads in hand moved nothing tied
@@ -5118,6 +5127,49 @@ prefix = "kad"
 
         collection.watched(
             &two_projects(),
+            &no_panes(),
+            &trackers,
+            &ferry(),
+            now(),
+            &mut |answer| {
+                let drawn = crate::model::tree::nestings_on_this_thread() - nested;
+                drawn_before.push((answer.project, drawn > 0));
+            },
+        );
+
+        assert_eq!(drawn_before, [("ferry".to_string(), true)]);
+    }
+
+    /// Dunwich is outside the projects the reader named, so it is never
+    /// read, and whether the epic ferry's bead waits on may block it turns on
+    /// which prefixes the answers carry. Ferry losing its one bead of
+    /// dunwich's prefix moves that without moving any edge, so ferry is told
+    /// only once the trees are drawn.
+    #[test]
+    fn a_read_while_a_project_outside_the_scope_is_unread_is_told_once_the_trees_are_drawn() {
+        let cfg = reading_ferry_where_dunwich(STATES_ITS_PREFIX)
+            .scoped_to(&["ferry".to_string()])
+            .expect("ferry is configured");
+        let mut collection = Collection::default();
+        told_by(
+            &mut collection,
+            &cfg,
+            &Fakes::default().with(
+                "ferry",
+                ferry_waiting().also(beads(
+                    r#"[{"id":"dun-1","title":"borrow dunwich's crane","status":"open",
+                         "priority":3,"issue_type":"task"}]"#,
+                )),
+            ),
+            &Wanted::Everything,
+            now(),
+        );
+        let trackers = Fakes::default().with("ferry", ferry_waiting().moved());
+        let nested = crate::model::tree::nestings_on_this_thread();
+        let mut drawn_before = Vec::new();
+
+        collection.watched(
+            &cfg,
             &no_panes(),
             &trackers,
             &ferry(),
