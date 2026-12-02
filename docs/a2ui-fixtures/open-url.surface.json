@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d9",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["ask", "chart_link"]},
+      {"id": "ask", "component": "Text", "text": "The chart shows where the silt has built up."},
+      {"id": "chart_link", "component": "Button", "variant": "borderless", "child": "chart_link_label", "action": {"functionCall": {"@call": "openUrl", "args": {"url": {"@call": "formatString", "args": {"value": "https://charts.example.org/berths/${/berth}"}}}}}},
+      {"id": "chart_link_label", "component": "Text", "text": "Open the chart"}
+    ],
+    "dataModel": {"berth": "north"}
+  }
+}

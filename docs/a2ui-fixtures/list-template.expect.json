@@ -1,0 +1,28 @@
+{
+  "about": "A List whose children are a template over a data-model array, with relative paths, formatCurrency and pluralize in each item, and a Button in each item",
+  "bead": "ark-7d4",
+  "draws": true,
+  "texts": [
+    {"component": "intro", "text": "2 tenders came back for the north berth."},
+    {"component": "tender_name", "item": 0, "text": "Gull Rock Dredging"},
+    {"component": "tender_price", "item": 0, "text": "£4,200.00"},
+    {"component": "tender_days", "item": 0, "text": "3 days on site"},
+    {"component": "tender_name", "item": 1, "text": "Saltmarsh Marine"},
+    {"component": "tender_price", "item": 1, "text": "£3,850.50"},
+    {"component": "tender_days", "item": 1, "text": "One day on site"}
+  ],
+  "presses": [
+    {
+      "press": "award",
+      "item": 1,
+      "at": "2027-03-01T10:00:00Z",
+      "respond": "Award the tender to Saltmarsh Marine\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7d4\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-01T10:00:00Z\",\"userMessage\":\"Award the tender to Saltmarsh Marine\",\"context\":{\"tender\":\"saltmarsh\",\"price\":3850.5}}}"
+    },
+    {
+      "press": "award",
+      "item": 0,
+      "at": "2027-03-01T10:05:00Z",
+      "respond": "Award the tender to Gull Rock Dredging\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7d4\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-01T10:05:00Z\",\"userMessage\":\"Award the tender to Gull Rock Dredging\",\"context\":{\"tender\":\"gullrock\",\"price\":4200}}}"
+    }
+  ]
+}
