@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -400,7 +401,7 @@ impl EnvironmentCache {
     ) -> Result<Env, RunFailure> {
         let handed = digest_of(&self.handed);
         let recalled = self
-            .recalled(path)
+            .recalled(path, &handed)
             .filter(|kept| kept.path == path && kept.handed == handed);
         if let Some(current) = recalled
             .and_then(|kept| brought_up_to_date(kept.captured_under(&self.handed), path, runner))
@@ -412,8 +413,8 @@ impl EnvironmentCache {
         Ok(captured)
     }
 
-    fn recalled(&self, path: &Path) -> Option<Kept> {
-        serde_json::from_slice(&std::fs::read(self.file_for(path)).ok()?).ok()
+    fn recalled(&self, path: &Path, handed: &str) -> Option<Kept> {
+        serde_json::from_slice(&std::fs::read(self.file_for(path, handed)).ok()?).ok()
     }
 
     /// Written whole under another name and renamed into place, so a run
@@ -424,19 +425,61 @@ impl EnvironmentCache {
             .recursive(true)
             .mode(PRIVATE_DIRECTORY)
             .create(&self.dir)?;
-        written_whole(&self.file_for(&kept.path), |writing| {
+        written_whole(&self.file_for(&kept.path, &kept.handed), |writing| {
             Ok(serde_json::to_writer(writing, kept)?)
-        })
+        })?;
+        self.clear_away_the_stale();
+        Ok(())
     }
 
-    /// One file per project, so projects read side by side never write the
+    /// Remove every capture not written for [`KEPT_FOR`]. A `bdi` still
+    /// running whose capture goes enters that directory once more.
+    fn clear_away_the_stale(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let Some(cutoff) = SystemTime::now().checked_sub(KEPT_FOR) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let written = entry.metadata().and_then(|metadata| metadata.modified());
+            if is_a_capture(&path) && written.is_ok_and(|written| written < cutoff) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// One file per project and environment handed, so neither projects read
+    /// side by side nor `bdi`s launched in different environments write the
     /// same file. The path is hashed because it may be longer than a file
-    /// name may be; the path kept inside is what says whose it is.
-    fn file_for(&self, path: &Path) -> PathBuf {
+    /// name may be; the path and digest kept inside are what say whose it is.
+    fn file_for(&self, path: &Path, handed: &str) -> PathBuf {
         let mut hasher = DefaultHasher::new();
         path.hash(&mut hasher);
-        self.dir.join(format!("{:016x}.json", hasher.finish()))
+        handed.hash(&mut hasher);
+        self.dir
+            .join(format!("{:016x}.{CAPTURE_EXTENSION}", hasher.finish()))
     }
+}
+
+/// How long a capture outlives its last write. Each `bdi` launched in a new
+/// environment keeps captures of its own, so without a limit every pane
+/// ever opened would leave a set behind.
+const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+const CAPTURE_EXTENSION: &str = "json";
+
+/// Whether `file` is named as [`EnvironmentCache::file_for`] names one.
+fn is_a_capture(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension == CAPTURE_EXTENSION)
+        && file.file_stem().is_some_and(|stem| {
+            stem.len() == 16
+                && stem
+                    .to_str()
+                    .is_some_and(|stem| stem.chars().all(|c| c.is_ascii_hexdigit()))
+        })
 }
 
 /// The kept capture where direnv, asked about it, says nothing it watches has
@@ -1638,6 +1681,62 @@ mod tests {
         read(&runner, &entered_with_direnv(), &cache).unwrap();
 
         assert!(entered_the_directory(&runner));
+    }
+
+    /// Every `bdi` in a pane is launched in an environment of its own, and
+    /// several read the same projects at once. Each keeps what it captured
+    /// beside the others' rather than over them, so none enters a directory
+    /// again because another `bdi` read it in between.
+    #[test]
+    fn runs_launched_in_different_environments_each_keep_their_own() {
+        let here = an_empty_cache("side-by-side");
+        let elsewhere = cache_in(
+            "side-by-side",
+            &[("HOME", "/home/someone"), ("PATH", "/opt/other/bin")],
+        );
+        first_run(&here);
+        first_run(&elsewhere);
+
+        for cache in [&here, &elsewhere] {
+            let runner = direnv_allowing().with(STILL_CURRENT, "");
+            read(&runner, &entered_with_direnv(), cache).unwrap();
+            assert!(!entered_the_directory(&runner));
+        }
+    }
+
+    /// Every pane brings an environment of its own, so the captures of a
+    /// `bdi` long gone are cleared away when another is kept, and anything
+    /// in the directory that is not a capture is left alone.
+    #[test]
+    fn captures_nobody_has_kept_for_a_while_are_cleared_away() {
+        let cache = an_empty_cache("cleared");
+        first_run(&cache);
+        let stale = cache.dir.join("0123456789abcdef.json");
+        let not_a_capture = cache.dir.join("someone-elses.json.bak");
+        for file in [&stale, &not_a_capture] {
+            std::fs::write(file, "{}").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - KEPT_FOR - Duration::from_secs(60))
+                .unwrap();
+        }
+        let elsewhere = cache_in("cleared", &[("HOME", "/home/someone")]);
+
+        first_run(&elsewhere);
+
+        assert!(!stale.exists(), "a capture long gone was kept");
+        assert!(
+            not_a_capture.exists(),
+            "a file that is not a capture was removed"
+        );
+        let runner = direnv_allowing().with(STILL_CURRENT, "");
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+        assert!(
+            !entered_the_directory(&runner),
+            "a current capture was removed"
+        );
     }
 
     /// Only direnv can say whether what it produced is still current, and it
