@@ -5,9 +5,10 @@
 //! expectation names, and for no earlier one.
 //!
 //! This checks the fixtures, not a renderer. A drawn surface must also pass
-//! A2UI v1.0's own schemas, copied into `tests/a2ui-v1_0/`. Beyond
-//! them it reads each surface only as far as the format and the answers need,
-//! so it resolves no binding and calls no function.
+//! A2UI v1.0's own schemas, copied into `tests/a2ui-v1_0/`. Only what a reader
+//! can reach from the root counts as drawn. Each press resolves the data
+//! bindings its answer sends and evaluates the Button's checks, but no format
+//! function, so the text those produce goes unchecked here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -199,10 +200,12 @@ fn read(path: &Path) -> String {
 
 /// A surface that passed the format, with its components by id.
 struct Surface {
+    /// The components a reader can reach from the root.
     components: BTreeMap<String, Map<String, Value>>,
-    /// The ids a list template draws once per item, with the number of items
-    /// where the template reads a path from the root of the data model.
-    templated: BTreeMap<String, Option<usize>>,
+    /// The ids a list template draws once per item, with the path the
+    /// template reads.
+    templated: BTreeMap<String, String>,
+    model: Value,
 }
 
 impl Surface {
@@ -279,9 +282,8 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     if !components.contains_key("root") {
         return Err("malformed");
     }
-    let mut templates = Vec::new();
     for component in components.values() {
-        for child in children(component, &mut templates) {
+        for child in children(component, &mut Vec::new()) {
             if !components.contains_key(&child) {
                 return Err("malformed");
             }
@@ -298,22 +300,22 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         return Err("agent_function");
     }
     against_schemas(&message).map_err(|_| "malformed")?;
-    let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
+    let reachable = descendants(&components, "root".to_owned());
+    components.retain(|id, _| reachable.contains(id));
+    let mut templates = Vec::new();
+    for component in components.values() {
+        children(component, &mut templates);
+    }
     let mut templated = BTreeMap::new();
     for (root, path) in templates {
-        let items = path.starts_with('/').then(|| {
-            model
-                .pointer(&path)
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len)
-        });
         for id in descendants(&components, root) {
-            templated.entry(id).or_insert(items);
+            templated.entry(id).or_insert_with(|| path.clone());
         }
     }
     Ok(Surface {
         components,
         templated,
+        model: create.get("dataModel").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -527,11 +529,15 @@ fn check_text(surface: &Surface, text: &Value) -> Result<(), String> {
         .get("text")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("the text of {id} is not a string"))?;
-    match surface.components[id].get("text") {
-        Some(Value::String(literal)) if literal != shown => {
-            Err(format!("{id} shows {literal:?}, not {shown:?}"))
-        }
-        _ => Ok(()),
+    let bound = &surface.components[id]["text"];
+    if bound.get("@call").is_some() {
+        return Ok(());
+    }
+    let resolved = evaluate(bound, &surface.model, &scope(surface, id, text))?;
+    if resolved == shown {
+        Ok(())
+    } else {
+        Err(format!("{id} shows {resolved}, not {shown:?}"))
     }
 }
 
@@ -542,23 +548,112 @@ fn check_item(surface: &Surface, id: &str, named: &Value) -> Result<(), String> 
         (None, None) => Ok(()),
         (Some(_), None) => Err(format!("{id} is drawn once, so takes no item")),
         (None, Some(_)) => Err(format!("{id} is drawn once per item, so needs an item")),
-        (Some(_), Some(None)) => Err(format!(
+        (Some(_), Some(path)) if !path.starts_with('/') => Err(format!(
             "{id} is inside a template whose path is relative, so no item names one instance"
         )),
-        (Some(item), Some(Some(items))) => match item.as_u64() {
-            Some(index) if index < *items as u64 => Ok(()),
-            Some(index) => Err(format!(
-                "{id} is drawn {items} times, so has no item {index}"
-            )),
-            None => Err(format!("the item of {id} is not an index")),
-        },
+        (Some(item), Some(path)) => {
+            let items = surface
+                .model
+                .pointer(path)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            match item.as_u64() {
+                Some(index) if index < items as u64 => Ok(()),
+                Some(index) => Err(format!(
+                    "{id} is drawn {items} times, so has no item {index}"
+                )),
+                None => Err(format!("the item of {id} is not an index")),
+            }
+        }
     }
+}
+
+/// Where a relative path starts for the instance of `id` that `named` picks:
+/// its template's item, or the root of the data model.
+fn scope(surface: &Surface, id: &str, named: &Value) -> String {
+    match (
+        surface.templated.get(id),
+        named.get("item").and_then(Value::as_u64),
+    ) {
+        (Some(path), Some(item)) => format!("{path}/{item}"),
+        _ => String::new(),
+    }
+}
+
+/// What a value resolves to: a data binding read from `model`, a check
+/// function's result, or the value itself where it is a literal. A path
+/// nothing has written resolves to null.
+fn evaluate(value: &Value, model: &Value, scope: &str) -> Result<Value, String> {
+    let Some(object) = value.as_object() else {
+        return Ok(value.clone());
+    };
+    if let Some(path) = object.get("@path").and_then(Value::as_str) {
+        let at = if path.starts_with('/') {
+            path.to_owned()
+        } else {
+            format!("{scope}/{path}")
+        };
+        return Ok(model.pointer(&at).cloned().unwrap_or(Value::Null));
+    }
+    let Some(name) = object.get("@call").and_then(Value::as_str) else {
+        return Ok(value.clone());
+    };
+    let args = object.get("args").unwrap_or(&Value::Null);
+    let arg = |key: &str| match args.get(key) {
+        Some(given) => evaluate(given, model, scope),
+        None => Err(format!("{name} is given no {key}")),
+    };
+    let truth = |given: Value| {
+        given
+            .as_bool()
+            .ok_or(format!("{name} is given {given}, not a boolean"))
+    };
+    let text = |given: Value| match given {
+        Value::String(text) => Ok(text),
+        other => Err(format!("{name} is given {other}, not text")),
+    };
+    let result = match name {
+        "required" => match arg("value")? {
+            Value::Null => false,
+            Value::String(given) => !given.is_empty(),
+            Value::Array(given) => !given.is_empty(),
+            _ => true,
+        },
+        "length" => {
+            let length = text(arg("value")?)?.chars().count() as u64;
+            let min = args.get("min").and_then(Value::as_u64).unwrap_or(0);
+            let max = args.get("max").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            (min..=max).contains(&length)
+        }
+        "regex" => {
+            let pattern = text(arg("pattern")?)?;
+            Regex::new(&pattern)
+                .map_err(|e| format!("{pattern} is not a pattern: {e}"))?
+                .is_match(&text(arg("value")?)?)
+        }
+        "not" => !truth(arg("value")?)?,
+        "and" | "or" => {
+            let mut values = Vec::new();
+            for given in list(args, "values")? {
+                values.push(truth(evaluate(given, model, scope)?)?);
+            }
+            if name == "and" {
+                values.iter().all(|value| *value)
+            } else {
+                values.iter().any(|value| *value)
+            }
+        }
+        _ => return Err(format!("the test does not evaluate {name}")),
+    };
+    Ok(Value::Bool(result))
 }
 
 fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), String> {
     only_keys(press, &PRESS_KEYS)?;
+    let mut model = surface.model.clone();
     for set in list(press, "set")? {
         check_input(surface, set)?;
+        write_input(surface, &mut model, set)?;
     }
     let id = press
         .get("press")
@@ -586,12 +681,65 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
         .and_then(|action| action.get("event"))
         .and_then(Value::as_object);
     let outcome_value = &press[**outcome];
+    let scope = scope(surface, id, press);
+    let failing = failing_checks(button, &model, &scope)?;
     match **outcome {
-        "respond" => check_respond(bead, id, at, event, outcome_value),
+        "disabled" => check_disabled(&failing, outcome_value),
+        _ if !failing.is_empty() => Err(format!("{id} is disabled while {failing:?} fail")),
+        "respond" => check_respond(bead, id, at, event, outcome_value, &model, &scope),
         "dismiss" => check_dismiss(event, outcome_value),
-        "opens" => check_opens(action, outcome_value),
-        _ => check_disabled(button, outcome_value),
+        _ => check_opens(action, outcome_value),
     }
+}
+
+/// Writes what a reader gives an input to the path its value is bound to,
+/// making each object on the way that the data model does not hold yet.
+fn write_input(surface: &Surface, model: &mut Value, set: &Value) -> Result<(), String> {
+    let id = set["component"].as_str().unwrap_or_default();
+    let path = surface.components[id]
+        .get("value")
+        .and_then(|value| value.get("@path"))
+        .and_then(Value::as_str)
+        .and_then(|path| path.strip_prefix('/'))
+        .ok_or_else(|| format!("{id} is not bound to a path from the root of the data model"))?;
+    let mut at = model;
+    for step in path.split('/') {
+        let step = step.replace("~1", "/").replace("~0", "~");
+        if at.is_null() {
+            *at = Value::Object(Map::new());
+        }
+        at = match at {
+            Value::Object(object) => object.entry(step).or_insert(Value::Null),
+            Value::Array(items) => step
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get_mut(index))
+                .ok_or_else(|| format!("/{path} names no item of a list"))?,
+            _ => {
+                return Err(format!(
+                    "/{path} runs through a value that is not an object"
+                ))
+            }
+        };
+    }
+    *at = set["value"].clone();
+    Ok(())
+}
+
+/// The messages of the Button's checks that fail, in the Button's order.
+fn failing_checks(
+    button: &Map<String, Value>,
+    model: &Value,
+    scope: &str,
+) -> Result<Vec<Value>, String> {
+    let mut failing = Vec::new();
+    for check in list(&Value::Object(button.clone()), "@checks")? {
+        let condition = check.get("condition").unwrap_or(&Value::Null);
+        if evaluate(condition, model, scope)? == Value::Bool(false) {
+            failing.push(check.get("message").cloned().unwrap_or(Value::Null));
+        }
+    }
+    Ok(failing)
 }
 
 fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
@@ -632,6 +780,8 @@ fn check_respond(
     at: &str,
     event: Option<&Map<String, Value>>,
     answer: &Value,
+    model: &Value,
+    scope: &str,
 ) -> Result<(), String> {
     let event = event.ok_or_else(|| format!("{id} sends no event, so cannot respond"))?;
     let name = event
@@ -688,20 +838,22 @@ fn check_respond(
             "the answer opens {words:?}, not the userMessage or the name"
         ));
     }
-    let sent: BTreeSet<_> = action
+    let sent = action
         .get("context")
         .and_then(Value::as_object)
-        .ok_or("the action has no context")?
-        .keys()
-        .collect();
-    let named: BTreeSet<_> = event
+        .ok_or("the action has no context")?;
+    let mut resolved = Map::new();
+    for (key, bound) in event
         .get("context")
         .and_then(Value::as_object)
-        .map(|context| context.keys().collect())
-        .unwrap_or_default();
-    if sent != named {
+        .into_iter()
+        .flatten()
+    {
+        resolved.insert(key.clone(), evaluate(bound, model, scope)?);
+    }
+    if *sent != resolved {
         return Err(format!(
-            "the action's context holds {sent:?}, not {named:?}"
+            "the action's context is {sent:?}, not {resolved:?}"
         ));
     }
     Ok(())
@@ -743,26 +895,18 @@ fn check_opens(action: Option<&Map<String, Value>>, url: &Value) -> Result<(), S
 
 /// A Button is disabled while any of its checks fails. The press lists the
 /// messages of the checks that fail, in the order the Button gives them.
-fn check_disabled(button: &Map<String, Value>, failing: &Value) -> Result<(), String> {
-    let messages: Vec<_> = list(&Value::Object(button.clone()), "@checks")?
-        .iter()
-        .filter_map(|check| check.get("message").cloned())
-        .collect();
-    let failing = failing
+fn check_disabled(failing: &[Value], listed: &Value) -> Result<(), String> {
+    let listed = listed
         .as_array()
         .ok_or("the failing checks are not a list")?;
     if failing.is_empty() {
-        return Err("a disabled Button has a failing check".into());
+        return Err("every check passes, so the Button is not disabled".into());
     }
-    let mut remaining = messages.iter();
-    if failing
-        .iter()
-        .all(|message| remaining.any(|check| check == message))
-    {
+    if listed == failing {
         Ok(())
     } else {
         Err(format!(
-            "{failing:?} are not the Button's check messages in order"
+            "the checks that fail are {failing:?}, not {listed:?}"
         ))
     }
 }
