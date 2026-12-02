@@ -325,7 +325,7 @@ impl Interest {
         let (tell, told_before, told_briefly) = match self.known.get(id) {
             None => (!starting || starts_from, false, false),
             Some(known) => (
-                differs(&known.held, held)
+                differs(&known.held, held, known.told_briefly && briefly)
                     || known.reached != reached
                     || (!known.told && starts_from)
                     || (known.told_briefly && !briefly),
@@ -375,15 +375,22 @@ impl Interest {
 /// reads. The lease it renews beside it says whether the claim is live.
 const HEARTBEAT: &str = "heartbeat_at";
 
-fn differs(was: &Held, is: &Held) -> bool {
+/// Whether `is` tells a connection anything `was` did not, comparing the
+/// rows `briefly` where it was sent and would be sent again without free text.
+fn differs(was: &Held, is: &Held, briefly: bool) -> bool {
+    let (was_row, is_row) = if briefly {
+        (was.bead.row.brief(), is.bead.row.brief())
+    } else {
+        (&was.bead.row, &is.bead.row)
+    };
     was.ready != is.ready
         || was.blocked_by != is.blocked_by
         || was.bd != is.bd
-        || (was.bead.row != is.bead.row && acted_on(was) != acted_on(is))
+        || (was_row != is_row && acted_on(was_row) != acted_on(is_row))
 }
 
-fn acted_on(held: &Held) -> serde_json::Map<String, serde_json::Value> {
-    let mut fields = held.bead.row.fields();
+fn acted_on(row: &Printed) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = row.fields();
     fields.remove(HEARTBEAT);
     fields
 }
@@ -730,6 +737,33 @@ mod tests {
 
         assert_eq!(sent.keys().collect::<Vec<_>>(), ["dun-2"]);
         assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn free_text_changing_on_a_finished_bead_sent_briefly_is_not_a_change() {
+        let mut interest = watching(&[briefly()]);
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &held);
+        let noted = held.get_mut("dun-2").expect("held");
+        writing(noted, "notes", json!("a later note"));
+
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &held)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn free_text_changing_on_a_finished_bead_sent_whole_is_a_change() {
+        let mut interest = watching(&[project(true)]);
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &held);
+        let noted = held.get_mut("dun-2").expect("held");
+        writing(noted, "notes", json!("a later note"));
+
+        assert_eq!(said(&interest.catch_up("dunwich", &held)), ["bead dun-2"]);
     }
 
     #[test]
