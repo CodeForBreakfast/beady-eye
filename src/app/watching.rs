@@ -35,8 +35,13 @@ pub enum Watch {
     /// `watch`: every project the watcher reads.
     Everything,
     /// `watch <project>`, or `watch-all <project>`, which starts from the
-    /// closed beads too.
-    Project { project: String, closed_too: bool },
+    /// closed beads too. `watch-all <project> brief` sends each finished
+    /// bead without the free text bd's `--brief` leaves out.
+    Project {
+        project: String,
+        closed_too: bool,
+        brief: bool,
+    },
     /// `watch <project> <id>`, or `watch <project> <id> <agent_session>`, which
     /// says that agent session is watching the bead.
     Bead {
@@ -60,6 +65,7 @@ pub enum Refusal {
 const WATCH: &str = "watch";
 const WATCH_ALL: &str = "watch-all";
 const UNWATCH: &str = "unwatch";
+const BRIEF: &str = "brief";
 
 /// What `line` asks, where it is a watch or unwatch line at all. Any other
 /// line is a producer's.
@@ -72,10 +78,17 @@ pub fn asked(line: &str) -> Option<Result<Asked, Refusal>> {
         (WATCH, [project]) => Watch::Project {
             project: project.to_string(),
             closed_too: false,
+            brief: false,
         },
         (WATCH_ALL, [project]) => Watch::Project {
             project: project.to_string(),
             closed_too: true,
+            brief: false,
+        },
+        (WATCH_ALL, [project, BRIEF]) => Watch::Project {
+            project: project.to_string(),
+            closed_too: true,
+            brief: true,
         },
         (WATCH, [project, id]) => Watch::Bead {
             project: project.to_string(),
@@ -108,6 +121,9 @@ pub struct Interest {
     /// Where the whole project is watched, whether it starts from the closed
     /// beads too.
     closed_too: bool,
+    /// Whether every line watching the whole project asked for each finished
+    /// bead without its free text.
+    brief: bool,
     named: BTreeSet<String>,
     /// The named beads no read has held or reported gone yet, each with when
     /// it was named. A read that began before that may predate the bead.
@@ -144,9 +160,13 @@ impl Interest {
         match watch {
             Watch::Everything => {
                 self.whole = true;
+                self.brief = false;
                 self.starting = true;
             }
-            Watch::Project { closed_too, .. } => {
+            Watch::Project {
+                closed_too, brief, ..
+            } => {
+                self.brief = *brief && (self.brief || !self.whole);
                 self.whole = true;
                 self.closed_too |= closed_too;
                 self.starting = true;
@@ -314,7 +334,8 @@ impl Interest {
             told: tell || told_before,
         };
         self.known.insert(id.to_string(), known);
-        tell.then(|| bead_line(project, held, reached))
+        let briefly = self.brief && held.bead.status.is_finished();
+        tell.then(|| bead_line(project, held, reached, briefly))
     }
 
     /// Whether this is a view's `watch-all`, and so is told which agent
@@ -373,7 +394,9 @@ struct BeadLine<'a> {
     row: &'a Printed,
 }
 
-fn bead_line(project: &str, held: &Held, defer_until_reached: bool) -> String {
+/// `briefly` sends the row without its free text.
+fn bead_line(project: &str, held: &Held, defer_until_reached: bool, briefly: bool) -> String {
+    let row = &held.bead.row;
     serde_json::to_string(&BeadLine {
         bd: &held.bd,
         blocked_by: &held.blocked_by,
@@ -381,7 +404,7 @@ fn bead_line(project: &str, held: &Held, defer_until_reached: bool) -> String {
         line: "bead",
         project,
         ready: held.ready,
-        row: &held.bead.row,
+        row: if briefly { row.brief() } else { row },
     })
     .expect("a bead line serialises")
 }
@@ -501,7 +524,45 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too,
+            brief: false,
         }
+    }
+
+    fn briefly() -> Watch {
+        Watch::Project {
+            project: "dunwich".to_string(),
+            closed_too: true,
+            brief: true,
+        }
+    }
+
+    /// `held` with the free text bd's `--brief` leaves out written into its
+    /// row, beside a field it keeps.
+    fn with_free_text(held: &mut Held) {
+        for field in [
+            "description",
+            "design",
+            "acceptance_criteria",
+            "notes",
+            "payload",
+            "waiters",
+        ] {
+            writing(held, field, json!(format!("the {field}")));
+        }
+        writing(held, "close_reason", json!("Done."));
+    }
+
+    /// The row each bead line carries, by the bead's id.
+    fn rows(lines: &[String]) -> BTreeMap<String, Value> {
+        lines
+            .iter()
+            .map(|line| {
+                let line: Value = serde_json::from_str(line).expect("each line is JSON");
+                let row = line["row"].clone();
+                let id = row["id"].as_str().expect("a row has an id").to_string();
+                (id, row)
+            })
+            .collect()
     }
 
     fn bead(id: &str) -> Watch {
@@ -534,6 +595,7 @@ mod tests {
         assert_eq!(asked("watch\n"), watching(Watch::Everything));
         assert_eq!(asked("watch dunwich"), watching(project(false)));
         assert_eq!(asked("watch-all dunwich"), watching(project(true)));
+        assert_eq!(asked("watch-all dunwich brief"), watching(briefly()));
         assert_eq!(asked("watch dunwich dun-1"), watching(bead("dun-1")));
         assert_eq!(
             asked("watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
@@ -602,6 +664,48 @@ mod tests {
         let lines = interest.catch_up("dunwich", &beads(&[("dun-1", "open"), ("dun-2", "closed")]));
 
         assert_eq!(said(&lines), ["bead dun-1", "bead dun-2"]);
+    }
+
+    #[test]
+    fn a_brief_watch_all_sends_a_finished_bead_without_its_free_text() {
+        let mut held = beads(&[("dun-1", "open"), ("dun-2", "closed"), ("dun-3", "pinned")]);
+        held.values_mut().for_each(with_free_text);
+
+        let sent = rows(&watching(&[briefly()]).catch_up("dunwich", &held));
+
+        assert_eq!(
+            sent["dun-2"],
+            json!({ "id": "dun-2", "title": "", "status": "closed", "close_reason": "Done." })
+        );
+        assert_eq!(
+            sent["dun-3"],
+            json!({ "id": "dun-3", "title": "", "status": "pinned", "close_reason": "Done." })
+        );
+        assert_eq!(sent["dun-1"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn a_bead_closing_under_a_brief_watch_all_is_sent_without_its_free_text() {
+        let mut interest = watching(&[briefly()]);
+        let mut open = beads(&[("dun-1", "open")]);
+        open.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &open);
+        let mut closed = beads(&[("dun-1", "closed")]);
+        closed.values_mut().for_each(with_free_text);
+
+        let sent = rows(&interest.catch_up("dunwich", &closed));
+
+        assert_eq!(sent["dun-1"].get("notes"), None);
+    }
+
+    #[test]
+    fn a_whole_project_line_without_brief_has_every_row_sent_whole() {
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+
+        let sent = rows(&watching(&[briefly(), project(true)]).catch_up("dunwich", &held));
+
+        assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
     }
 
     #[test]

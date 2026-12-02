@@ -1135,6 +1135,7 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: false,
+            brief: false,
         }
     }
 
@@ -1571,6 +1572,7 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: true,
+            brief: false,
         }
     }
 

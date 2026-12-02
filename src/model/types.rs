@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -207,16 +207,45 @@ impl Bead {
 /// One row as the tracker printed it, held as the JSON text its fields write
 /// out as, which is what a watch line carries.
 #[derive(Debug, Clone)]
-pub struct Printed(Arc<RawValue>);
+pub struct Printed {
+    whole: Arc<RawValue>,
+    /// The row without its free text, printed the first time it is asked
+    /// for and shared by every copy of the row.
+    brief: Arc<OnceLock<Printed>>,
+}
+
+/// The fields `bd list --brief` leaves out of a row.
+const FREE_TEXT: [&str; 6] = [
+    "description",
+    "design",
+    "acceptance_criteria",
+    "notes",
+    "payload",
+    "waiters",
+];
 
 impl Printed {
     pub fn of(fields: &serde_json::Map<String, serde_json::Value>) -> serde_json::Result<Self> {
-        Ok(Self(serde_json::value::to_raw_value(fields)?.into()))
+        Ok(Self {
+            whole: serde_json::value::to_raw_value(fields)?.into(),
+            brief: Arc::default(),
+        })
     }
 
     /// Every field the row holds.
     pub fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
-        serde_json::from_str(self.0.get()).expect("a row printed from its fields reads back")
+        serde_json::from_str(self.whole.get()).expect("a row printed from its fields reads back")
+    }
+
+    /// The row as `bd list --brief` prints it, without its free text.
+    pub fn brief(&self) -> &Printed {
+        self.brief.get_or_init(|| {
+            let mut fields = self.fields();
+            for field in FREE_TEXT {
+                fields.remove(field);
+            }
+            Self::of(&fields).expect("a row read back from its fields prints")
+        })
     }
 
     /// A row saying nothing but `description` and `notes`.
@@ -241,7 +270,7 @@ impl Printed {
 
 impl PartialEq for Printed {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.get() == other.0.get()
+        Arc::ptr_eq(&self.whole, &other.whole) || self.whole.get() == other.whole.get()
     }
 }
 
@@ -249,7 +278,7 @@ impl Eq for Printed {}
 
 impl Serialize for Printed {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        self.whole.serialize(s)
     }
 }
 
