@@ -153,6 +153,8 @@ struct Known {
     /// Whether the connection was sent it. A closed bead a `watch` started
     /// past is known untold, so a later change to it is still sent.
     told: bool,
+    /// Whether the last line telling it left out its free text.
+    told_briefly: bool,
 }
 
 impl Interest {
@@ -319,22 +321,25 @@ impl Interest {
     ) -> Option<String> {
         let starts_from = self.starts_from(id, held);
         let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
-        let (tell, told_before) = match self.known.get(id) {
-            None => (!starting || starts_from, false),
+        let briefly = self.brief && held.bead.status.is_finished();
+        let (tell, told_before, told_briefly) = match self.known.get(id) {
+            None => (!starting || starts_from, false, false),
             Some(known) => (
                 differs(&known.held, held)
                     || known.reached != reached
-                    || (!known.told && starts_from),
+                    || (!known.told && starts_from)
+                    || (known.told_briefly && !briefly),
                 known.told,
+                known.told_briefly,
             ),
         };
         let known = Known {
             held: held.clone(),
             reached,
             told: tell || told_before,
+            told_briefly: if tell { briefly } else { told_briefly },
         };
         self.known.insert(id.to_string(), known);
-        let briefly = self.brief && held.bead.status.is_finished();
         tell.then(|| bead_line(project, held, reached, briefly))
     }
 
@@ -705,6 +710,20 @@ mod tests {
 
         let sent = rows(&watching(&[briefly(), project(true)]).catch_up("dunwich", &held));
 
+        assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn a_finished_bead_sent_briefly_is_sent_whole_once_a_line_asks_for_it_whole() {
+        let mut held = beads(&[("dun-1", "open"), ("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        let mut interest = watching(&[briefly()]);
+        interest.catch_up("dunwich", &held);
+
+        interest.widen(&project(true), DateTime::<Utc>::MIN_UTC);
+        let sent = rows(&interest.catch_up("dunwich", &held));
+
+        assert_eq!(sent.keys().collect::<Vec<_>>(), ["dun-2"]);
         assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
     }
 

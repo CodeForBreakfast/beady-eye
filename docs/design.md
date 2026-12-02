@@ -2532,7 +2532,8 @@ A bead named on a line of its own is sent whatever its status.
 `--beads` sends, because its listing never shows a finished bead's free text,
 and that text is most of what a tracker holds. An unfinished bead is still sent
 whole, and so is a finished one where any other line on the connection watches
-the whole project without `brief`. A watcher from before the form refuses it as
+the whole project without `brief`. Such a line has each finished bead already
+sent briefly sent again whole. A watcher from before the form refuses it as
 `malformed`, and a consumer refused that way takes the watcher as one it cannot
 read.
 
