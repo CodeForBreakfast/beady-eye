@@ -2456,6 +2456,14 @@ bead whose blocker sits in a project not yet answered is held as not ready,
 because nothing read says the blocker is finished. Its project is answered
 again once that tracker answers and the bead's readiness moves.
 
+**No project's read waits on another's.** The watcher starts a project's
+read as soon as it is due: once the window after a producer's line is out, or
+when its poll comes round, whatever other projects' reads are still out. A
+change reported in a project whose read is out earns that project a read of
+its own once that read returns, because the change may have landed after the
+read passed it. A view still reads one thing at a time, as *Refresh*
+describes, because where a watcher runs the view reads no tracker of its own.
+
 **One per machine, found by its path.** The watcher's socket is its own, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` unless it is told a path, and it
 makes every check *Where the socket may sit* makes. It is a separate path

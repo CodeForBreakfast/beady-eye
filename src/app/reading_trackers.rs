@@ -274,7 +274,7 @@ enum Woken {
     Deaf,
     Returned(Box<Answered>),
     /// A read panicked, and the source panics with it, as it would had the
-    /// read been made on its own thread.
+    /// read been made on the source's own thread.
     Panicked(Box<dyn Any + Send>),
 }
 
@@ -892,6 +892,65 @@ mod tests {
             "dunwich was read again only once ferry's read had returned"
         );
         assert_eq!(told, ["dunwich", "dunwich", "ferry"]);
+    }
+
+    /// `second` seconds into the run.
+    fn at(second: i64) -> DateTime<Utc> {
+        use chrono::TimeZone;
+        Utc.with_ymd_and_hms(2026, 9, 1, 10, 0, 0).unwrap() + TimeDelta::seconds(second)
+    }
+
+    fn named(projects: &[&str]) -> BTreeSet<String> {
+        projects.iter().map(|project| project.to_string()).collect()
+    }
+
+    /// A burst of asks about one project costs one read, which leaves once
+    /// the window from the first ask is out.
+    #[test]
+    fn a_burst_of_asks_about_a_project_is_one_read_once_the_window_is_out() {
+        let mut asks = Asks::new(TimeDelta::seconds(2));
+        for second in 0..3 {
+            asks.ask("dunwich".to_string(), at(second));
+        }
+
+        assert_eq!(asks.due(at(1)), named(&[]));
+        assert_eq!(asks.due_in(at(1)), Some(Duration::from_secs(1)));
+        assert_eq!(asks.due(at(2)), named(&["dunwich"]));
+        assert_eq!(asks.due(at(3)), named(&[]));
+    }
+
+    /// A change heard while its project's read is out may have landed after
+    /// the read passed it, so it earns a read of its own, once that read
+    /// has returned. Another project's read waits on neither.
+    #[test]
+    fn a_project_asked_for_while_its_read_is_out_goes_once_that_read_returns() {
+        let mut asks = Asks::new(TimeDelta::zero());
+        asks.ask("dunwich".to_string(), at(0));
+        let due = asks.due(at(0));
+        asks.are_out(due);
+
+        asks.ask("dunwich".to_string(), at(1));
+        asks.ask("ferry".to_string(), at(1));
+
+        assert_eq!(asks.due(at(1)), named(&["ferry"]));
+        asks.are_out(["ferry".to_string()]);
+        assert_eq!(asks.due_in(at(2)), None, "dunwich waits on its own read");
+        asks.returned("dunwich");
+        assert_eq!(asks.due(at(2)), named(&["dunwich"]));
+    }
+
+    /// Nothing is settled while a read is out or asked for.
+    #[test]
+    fn asks_are_settled_once_every_read_asked_for_has_returned() {
+        let mut asks = Asks::new(TimeDelta::zero());
+        assert!(asks.settled());
+        asks.ask("dunwich".to_string(), at(0));
+        assert!(!asks.settled(), "a read is asked for");
+        let due = asks.due(at(0));
+        asks.are_out(due);
+        assert!(!asks.settled(), "a read is out");
+        asks.returned("dunwich");
+        assert!(asks.settled());
     }
 
     /// The hold over the source, as `bdi watch` keeps it, after the
