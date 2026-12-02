@@ -8,7 +8,6 @@
 //! screen. [`Refreshing`] is the one-read-at-a-time schedule `bdi web`
 //! drives.
 
-use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -205,7 +204,7 @@ impl Watching {
         &mut self,
         projects: &BTreeSet<String>,
         now: DateTime<Utc>,
-        returned: &Sender<Woken>,
+        returning: &Returning,
     ) -> Vec<String> {
         let (panes, provider, out_of_reach) = self.collection.every_pane(self.agents.as_ref());
         let reading = match self.collection.widened(&self.cfg) {
@@ -224,21 +223,19 @@ impl Watching {
             .into_iter()
             .map(|read| {
                 let project = read.project().to_string();
-                let (trackers, reading, returned) = (
+                let (trackers, reading, returning) = (
                     Arc::clone(&self.trackers),
                     Arc::clone(&reading),
-                    returned.clone(),
+                    returning.clone(),
                 );
                 std::thread::spawn(move || {
                     let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         read.made(trackers.as_ref(), &reading)
                     }));
-                    // The send fails only once the source has stopped, and
+                    // The sends fail only once the source has stopped, and
                     // then nothing is waiting for the answer.
-                    let _ = returned.send(match made {
-                        Ok(answered) => Woken::Returned(Box::new(answered)),
-                        Err(panicked) => Woken::Panicked(panicked),
-                    });
+                    let _ = returning.answers.send(made);
+                    let _ = returning.wake.send(Woken::Returned);
                 });
                 project
             })
@@ -272,10 +269,22 @@ enum Woken {
     Heard(Heard),
     /// Nothing can be heard any longer.
     Deaf,
-    Returned(Box<Answered>),
-    /// A read panicked, and the source panics with it, as it would had the
-    /// read been made on the source's own thread.
-    Panicked(Box<dyn Any + Send>),
+    /// A read's answer is waiting among the answers.
+    Returned,
+}
+
+/// What a read hands back: its answer, or the panic it raised, which the
+/// source raises again as it would had the read been made on its own
+/// thread.
+type Made = std::thread::Result<Answered>;
+
+/// Where each read hands its answer back, apart from the producers' lines
+/// so that no backlog of them holds an answer up, and how it wakes the
+/// source.
+#[derive(Clone)]
+struct Returning {
+    answers: Sender<Made>,
+    wake: Sender<Woken>,
 }
 
 /// The projects asked to be read and not yet sent, and those whose reads
@@ -358,8 +367,9 @@ pub struct ReadingTrackers {
     reading: Reading,
     asks: Asks,
     woken: Receiver<Woken>,
+    answers: Receiver<Made>,
     /// What each read hands its answer back on.
-    wake: Sender<Woken>,
+    returning: Returning,
     /// Whether every producer has gone, so nothing will be heard again.
     deaf: bool,
     /// The projects the watcher has been told have lapsed, and not since
@@ -387,6 +397,7 @@ impl ReadingTrackers {
         reading: Reading,
     ) -> Self {
         let (wake, woken) = mpsc::channel();
+        let (answering, answers) = mpsc::channel();
         let hearing = wake.clone();
         std::thread::spawn(move || {
             for heard in heard {
@@ -401,7 +412,11 @@ impl ReadingTrackers {
             reading,
             asks: Asks::new(window),
             woken,
-            wake,
+            answers,
+            returning: Returning {
+                answers: answering,
+                wake,
+            },
             deaf: false,
             lapsed: Vec::new(),
         };
@@ -442,7 +457,7 @@ impl ReadingTrackers {
         if due.is_empty() {
             return;
         }
-        let started = self.watching.start(&due, now, &self.wake);
+        let started = self.watching.start(&due, now, &self.returning);
         self.asks.are_out(started);
     }
 
@@ -524,15 +539,18 @@ impl ReadingTrackers {
         let woken: Vec<Woken> = std::iter::once(first)
             .chain(self.woken.try_iter().take(Self::WAKINGS_AT_ONCE - 1))
             .collect();
-        let mut returned = Vec::new();
         for woken in woken {
             match woken {
                 Woken::Heard(heard) => self.heard(heard, told),
                 Woken::Deaf => self.deaf = true,
-                Woken::Returned(answered) => returned.push(*answered),
-                Woken::Panicked(panicked) => std::panic::resume_unwind(panicked),
+                Woken::Returned => {}
             }
         }
+        let returned: Vec<Answered> = self
+            .answers
+            .try_iter()
+            .map(|made| made.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)))
+            .collect();
         if !returned.is_empty() {
             self.took_back(returned, told);
         }
@@ -841,13 +859,22 @@ mod tests {
         }
 
         tell.send(Heard::Covered("dunwich".to_string())).unwrap();
-        drop(tell);
-
         assert!(
-            (0..10).any(|_| {
+            (0..10).any(|_| matches!(source.next().expect("an answer").said, Said::Vouched { .. })),
+            "the producer's cover was never taken"
+        );
+
+        // A read out when the cover was taken may return after it, so only
+        // the read after that one shows a read started since.
+        let unreachable = (0..20)
+            .filter(|_| {
                 let answer = source.next().expect("dunwich was read again");
                 answer.project == "dunwich" && matches!(answer.said, Said::Unreachable { .. })
-            }),
+            })
+            .take(2)
+            .count();
+        assert_eq!(
+            unreachable, 2,
             "dunwich was never read again once a producer covered it"
         );
     }
@@ -1008,6 +1035,44 @@ mod tests {
         );
     }
 
+    /// A read that has returned is taken in at the next wait, however many
+    /// producers' lines were queued ahead of it.
+    #[test]
+    fn a_returned_read_is_taken_in_ahead_of_the_producers_lines_queued_before_it() {
+        let (mut source, _tell) = reading_with(
+            Armed::polling("dunwich".to_string(), None),
+            Armed::polling("ferry".to_string(), None),
+            trackers(),
+        );
+        source.asks = Asks::new(TimeDelta::zero());
+        for _ in 0..ReadingTrackers::WAKINGS_AT_ONCE + 5 {
+            source
+                .returning
+                .wake
+                .send(Woken::Heard(Heard::Changed("ferry".to_string())))
+                .unwrap();
+        }
+        let (answering, answers) = mpsc::channel();
+        let returning = Returning {
+            answers: answering,
+            wake: source.returning.wake.clone(),
+        };
+        let started = source
+            .watching
+            .start(&named(&["dunwich"]), Utc::now(), &returning);
+        source.asks.are_out(started);
+        let made = answers
+            .recv_timeout(Telling::PATIENCE)
+            .expect("dunwich's read");
+        source.returning.answers.send(made).unwrap();
+
+        let mut told = Vec::new();
+        source.wait(Utc::now(), &mut |answer| told.push(answer.project));
+
+        assert_eq!(told, ["dunwich"]);
+        assert!(!source.asks.is_out("dunwich"));
+    }
+
     /// A wait takes a bounded number of wakings and leaves the rest for the
     /// next, so a producer that never lets up cannot hold the loop in it.
     #[test]
@@ -1021,6 +1086,7 @@ mod tests {
         let beyond = 5;
         for _ in 0..ReadingTrackers::WAKINGS_AT_ONCE + beyond {
             source
+                .returning
                 .wake
                 .send(Woken::Heard(Heard::Changed("dunwich".to_string())))
                 .unwrap();
