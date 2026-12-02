@@ -30,8 +30,8 @@ use super::collection::{Answered, Panes};
 use super::watcher::{Answer, ChangeSource, Said};
 use super::{reads_under, Arming, Asked, Collection, Outstanding, Reading, Wanted, Watched};
 
-/// When a run with no screen reads its trackers: which read is due next,
-/// which projects have lapsed, and how long to wait for either. Whoever
+/// When `bdi web` reads its trackers, one read at a time: which read is due
+/// next, which projects have lapsed, and how long to wait for either. Whoever
 /// drives it makes each read it names and hands back what the read found.
 pub struct Refreshing {
     heard: Receiver<Heard>,
