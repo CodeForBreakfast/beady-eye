@@ -1,0 +1,20 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d6",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["note", "tow", "berths", "crew", "start", "book"]},
+      {"id": "note", "component": "TextField", "label": "Notes for the skipper", "variant": "longText", "value": {"@path": "/input/note"}},
+      {"id": "tow", "component": "CheckBox", "label": "Tow the barge in", "value": {"@path": "/input/tow"}},
+      {"id": "berths", "component": "ChoicePicker", "label": "Which berths?", "variant": "multipleSelection", "options": [{"label": "North berth", "value": "north"}, {"label": "South berth", "value": "south"}, {"label": "Fuel pontoon", "value": "fuel"}], "value": {"@path": "/input/berths"}},
+      {"id": "crew", "component": "ChoicePicker", "label": "Which crew?", "variant": "mutuallyExclusive", "displayStyle": "chips", "options": [{"label": "Day crew", "value": "day"}, {"label": "Night crew", "value": "night"}], "value": {"@path": "/input/crew"}},
+      {"id": "start", "component": "DateTimeInput", "label": "Start", "enableDate": true, "enableTime": true, "value": {"@path": "/input/start"}},
+      {"id": "book", "component": "Button", "variant": "primary", "child": "book_label", "action": {"event": {"name": "book_dredger", "userMessage": {"@call": "formatString", "args": {"value": "Book the dredger for ${formatDate(value:${/input/start}, format:'d MMMM yyyy, HH:mm')}"}}, "context": {"note": {"@path": "/input/note"}, "tow": {"@path": "/input/tow"}, "berths": {"@path": "/input/berths"}, "crew": {"@path": "/input/crew"}, "start": {"@path": "/input/start"}}}}},
+      {"id": "book_label", "component": "Text", "text": "Book it"}
+    ],
+    "dataModel": {
+      "input": {"note": "", "tow": false, "berths": [], "crew": ["day"], "start": "2027-03-15T06:30:00"}
+    }
+  }
+}

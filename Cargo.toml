@@ -97,4 +97,5 @@ testing = []
 
 [dev-dependencies]
 beady-eye = { path = ".", features = ["testing"] }
+boon = "0.6.1"
 pretty_assertions = "1.4.1"
