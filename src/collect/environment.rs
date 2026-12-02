@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -210,15 +210,32 @@ pub fn entered(
 /// `env` with the password `project`'s credential command gives now, run in
 /// `env`, in place of whatever password `env` held. Where the project names
 /// no credential command, `env` as it is.
-pub fn credentialled(
+pub fn credentialled(runner: &dyn Runner, project: &Project, env: Env) -> Result<Env, OpenFailure> {
+    credentialled_by(runner, project, env, None)
+}
+
+/// As [`credentialled`], with the command stopped at `by` where there is
+/// one, which then gave no password.
+pub fn credentialled_by(
     runner: &dyn Runner,
     project: &Project,
     mut env: Env,
+    by: Option<Instant>,
 ) -> Result<Env, OpenFailure> {
     if let Some(command) = &project.credential_command {
-        let password = runner
-            .run("sh", &["-c", command], Some(&project.path), &lending(&env))
-            .map_err(|_| OpenFailure::NoCredential)?;
+        let argv = ["-c", command.as_str()];
+        let (cwd, lent) = (Some(project.path.as_path()), lending(&env));
+        let said = match by {
+            Some(by) => runner.run_within(
+                "sh",
+                &argv,
+                cwd,
+                &lent,
+                by.saturating_duration_since(Instant::now()),
+            ),
+            None => runner.run("sh", &argv, cwd, &lent),
+        };
+        let password = said.map_err(|_| OpenFailure::NoCredential)?;
         env.insert(
             CREDENTIAL_VAR.to_string(),
             password.trim_end_matches(['\r', '\n']).to_string(),

@@ -977,11 +977,13 @@ impl Reader<'_> {
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
         let (env, sent_with) = self.lent();
-        match self.answered_in_time(&argv, retrying, &env) {
+        let (answered, by) = self.answered_in_time(&argv, retrying, &env);
+        match answered {
             Err(failure) if failure.kind == FailureKind::Auth => {
-                match sent_with.and_then(|sent_with| self.credentialled_again(&env, sent_with)) {
+                match sent_with.and_then(|sent_with| self.credentialled_again(&env, sent_with, by))
+                {
                     Some(env) => {
-                        let again = self.answered_in_time(&argv, retrying, &env);
+                        let again = self.answered_again(&argv, retrying, &env, by, failure);
                         if again.as_ref().is_err_and(|f| f.kind == FailureKind::Auth) {
                             self.forget_the_password(&env);
                         }
@@ -1018,7 +1020,8 @@ impl Reader<'_> {
 
     /// The environment to try a call again in, now that the tracker has
     /// refused the password in `refused`, sent while it was `sent_with`, or
-    /// none where trying again would be refused the same.
+    /// none where trying again would be refused the same. The credential
+    /// command is stopped at `by`, the deadline of the call refused.
     ///
     /// A password the CLI kept from an earlier read is asked for again once,
     /// in the environment the reader was opened in, and only the password
@@ -1028,7 +1031,7 @@ impl Reader<'_> {
     /// command gave, even where that is the same password. A refusal never
     /// lands a write, so a write is tried again too. A password that was
     /// refused is forgotten either way, so the next read asks afresh.
-    fn credentialled_again(&self, refused: &Env, sent_with: Password) -> Option<Env> {
+    fn credentialled_again(&self, refused: &Env, sent_with: Password, by: Instant) -> Option<Env> {
         let recredentialling = self.recredentialling.as_ref()?;
         let cli = recredentialling.cli;
         let project = &recredentialling.project;
@@ -1041,7 +1044,7 @@ impl Reader<'_> {
         if *password != Password::Kept {
             return None;
         }
-        match environment::credentialled(cli.runner, project, env.clone()) {
+        match environment::credentialled_by(cli.runner, project, env.clone(), Some(by)) {
             Ok(given) => {
                 *password = Password::Given;
                 *env = given;
@@ -1056,22 +1059,56 @@ impl Reader<'_> {
     }
 
     /// bd run with `argv` and waited for no longer than the deadline, which
-    /// runs from the first try. Where `retrying` allows, a failed dial is
-    /// tried again while both the deadline and the read's time for retries
-    /// have room for the wait before the next try. Each try takes a slot and
-    /// gives it back before the wait, so a read waiting to try again holds up
-    /// no other read, and a try that gets no slot while both still have room
-    /// is not made.
+    /// runs from the first try, and that deadline. Where `retrying` allows, a
+    /// failed dial is tried again while both the deadline and the read's time
+    /// for retries have room for the wait before the next try. Each try takes
+    /// a slot and gives it back before the wait, so a read waiting to try
+    /// again holds up no other read, and a try that gets no slot while both
+    /// still have room is not made.
     fn answered_in_time(
         &self,
         argv: &[&str],
         retrying: Retrying,
         env: &Env,
-    ) -> Result<String, RunFailure> {
-        let (mut ran, by) = self.slots.run(|| {
+    ) -> (Result<String, RunFailure>, Instant) {
+        let (ran, by) = self.slots.run(|| {
             let by = Instant::now() + self.patience.deadline;
             (self.tried(argv, by, env), by)
         });
+        (
+            self.tried_while_dials_fail(argv, retrying, env, ran, by),
+            by,
+        )
+    }
+
+    /// As [`Self::answered_in_time`], for a call `refused` was the answer to
+    /// and that is made again in `env` by `by`, its deadline. Where it gets
+    /// no slot in time, `refused` stands.
+    fn answered_again(
+        &self,
+        argv: &[&str],
+        retrying: Retrying,
+        env: &Env,
+        by: Instant,
+        refused: RunFailure,
+    ) -> Result<String, RunFailure> {
+        let ran = self
+            .slots
+            .run_by(by, || self.tried(argv, by, env))
+            .unwrap_or(Err(refused));
+        self.tried_while_dials_fail(argv, retrying, env, ran, by)
+    }
+
+    /// What `ran` answered, or the call tried again by `by` while its dial
+    /// fails, as [`Self::answered_in_time`] says.
+    fn tried_while_dials_fail(
+        &self,
+        argv: &[&str],
+        retrying: Retrying,
+        env: &Env,
+        mut ran: Result<String, RunFailure>,
+        by: Instant,
+    ) -> Result<String, RunFailure> {
         let retrying_by = by.min(self.opened + self.patience.retrying_for);
         let mut wait = self.patience.first_retry;
         loop {
@@ -3296,6 +3333,86 @@ mod tests {
 
         assert_eq!(runner.waited_alone(), Vec::<String>::new());
         assert_eq!(asked_for_the_password(&runner), 2);
+    }
+
+    /// Long enough between the first tries of a call for the time they
+    /// take to show against its deadline.
+    const DIALLING_SLOWLY: Patience = Patience {
+        deadline: std::time::Duration::from_millis(300),
+        first_retry: std::time::Duration::from_millis(50),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A ready call whose dial fails twice before its kept password is
+    /// refused, which takes most of a deadline of `DIALLING_SLOWLY`.
+    fn refused_late() -> FakeRunner {
+        let dial = || Err(a_failed_dial(&spelled(READY_CALL)));
+        FakeRunner::default()
+            .in_turn(&spelled(READY_CALL), vec![dial(), dial(), Err(refused())])
+            .failing(&spelled(READY_CALL), refused())
+            .with(&spelled(GATES_READY_CALL), "[]")
+            .with(&spelled(BLOCKED_CALL), "[]")
+    }
+
+    /// A refusal can come late in a call, and asking for the password again
+    /// and trying the call again is still the one call, waited for no
+    /// longer than its deadline.
+    #[test]
+    fn a_call_tried_again_with_a_password_asked_for_again_keeps_its_deadline() {
+        let runner = refused_late()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .stalling_after(&spelled(READY_CALL), 3);
+        let cli = Cli {
+            patience: DIALLING_SLOWLY,
+            ..launched_with(&runner, None)
+        };
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+        let tracker = cli.of(&credentialled_by_a_command()).unwrap();
+        let started = std::time::Instant::now();
+
+        tracker
+            .ready()
+            .expect_err("the call tried again never answers");
+
+        assert!(
+            started.elapsed() < DIALLING_SLOWLY.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past its deadline of {:?}",
+            started.elapsed(),
+            DIALLING_SLOWLY.deadline
+        );
+    }
+
+    /// A credential command asked again partway through a call has what is
+    /// left of the call's deadline, and one that does not answer in it gave
+    /// no password.
+    #[test]
+    fn a_credential_command_asked_again_is_stopped_at_the_calls_deadline() {
+        let runner = refused_late()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .stalling_after(ASKED_FOR_THE_PASSWORD, 1);
+        let cli = Cli {
+            patience: DIALLING_SLOWLY,
+            ..launched_with(&runner, None)
+        };
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+        let tracker = cli.of(&credentialled_by_a_command()).unwrap();
+        let started = std::time::Instant::now();
+
+        let failure = tracker.ready().unwrap_err();
+
+        assert!(
+            started.elapsed() < DIALLING_SLOWLY.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past its deadline of {:?}",
+            started.elapsed(),
+            DIALLING_SLOWLY.deadline
+        );
+        assert_eq!(tracker.diagnosed(failure), OpenFailure::NoCredential);
     }
 
     /// A credential command that fails when asked again for a kept password

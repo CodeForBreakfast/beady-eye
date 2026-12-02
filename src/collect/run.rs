@@ -1329,8 +1329,9 @@ pub mod testing {
         /// Answers given one per call, ahead of `responses`, for a call
         /// answered differently each time it is made.
         in_turn: Mutex<HashMap<String, VecDeque<Result<String, RunFailure>>>>,
-        /// Calls that never finish, for as long as they are waited for.
-        stalling: BTreeSet<String>,
+        /// Calls that never finish, for as long as they are waited for, each
+        /// once it has been answered the number of times it maps to.
+        stalling: BTreeMap<String, usize>,
         calls: Mutex<Vec<Call>>,
         meeting: Rendezvous,
     }
@@ -1419,8 +1420,14 @@ pub mod testing {
         }
 
         /// `argv` never finishes, so a run with a deadline is stopped at it.
-        pub fn stalling(mut self, argv: &str) -> Self {
-            self.stalling.insert(argv.to_string());
+        pub fn stalling(self, argv: &str) -> Self {
+            self.stalling_after(argv, 0)
+        }
+
+        /// `argv` answered as it is staged `answered` times, and never
+        /// finishing after that.
+        pub fn stalling_after(mut self, argv: &str, answered: usize) -> Self {
+            self.stalling.insert(argv.to_string(), answered);
             self
         }
 
@@ -1503,7 +1510,12 @@ pub mod testing {
             within: Duration,
         ) -> Result<String, RunFailure> {
             let argv = format!("{program} {}", args.join(" "));
-            if !self.stalling.contains(&argv) {
+            let made = self.calls().iter().filter(|call| call.argv == argv).count();
+            if self
+                .stalling
+                .get(&argv)
+                .is_none_or(|answered| made < *answered)
+            {
                 return self.run(program, args, cwd, env);
             }
             self.calls.lock().unwrap().push(Call {
