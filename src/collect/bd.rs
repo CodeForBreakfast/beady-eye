@@ -580,14 +580,12 @@ impl Cli<'_> {
             self.ambient.as_deref(),
             self.cache.as_ref(),
         )?;
-        let recalled = self.credentials.recalled(project, &entered);
-        let kept = recalled.is_some();
-        let env = match recalled {
-            Some(env) => env,
+        let (env, password) = match self.credentials.recalled(project, &entered) {
+            Some(env) => (env, Password::Kept),
             None => {
                 let env = environment::credentialled(self.runner, project, entered)?;
                 self.credentials.keep(project, &env);
-                env
+                (env, Password::Given)
             }
         };
         Ok(Reader {
@@ -598,7 +596,7 @@ impl Cli<'_> {
             recredentialling: Some(Recredentialling {
                 cli: self,
                 project: project.clone(),
-                kept: Mutex::new(kept),
+                password: Mutex::new(password),
             }),
             refusing_sql: &self.refusing_sql,
             slots: &self.slots,
@@ -886,9 +884,19 @@ struct Reader<'r> {
 struct Recredentialling<'r> {
     cli: &'r Cli<'r>,
     project: Project,
-    /// The password is one the CLI kept from an earlier read, and has not
-    /// been asked for again since. A refusal of it may only mean it changed.
-    kept: Mutex<bool>,
+    password: Mutex<Password>,
+}
+
+/// Where the password a reader holds came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Password {
+    /// The CLI kept it from an earlier read, and the credential command has
+    /// not been asked since. A refusal of it may only mean it changed.
+    Kept,
+    /// The credential command gave it for this reader.
+    Given,
+    /// The credential command was asked again for this reader and failed.
+    Withheld,
 }
 
 /// The probe's answer: the commit the tracker stood at, and the fingerprint
@@ -1001,12 +1009,22 @@ impl Reader<'_> {
             return Some(env.clone());
         }
         cli.credentials.forget(project, &env);
-        if !std::mem::take(&mut *recredentialling.kept.lock().unwrap()) {
+        let mut password = recredentialling.password.lock().unwrap();
+        if *password != Password::Kept {
             return None;
         }
-        *env = environment::credentialled(cli.runner, project, env.clone()).ok()?;
-        cli.credentials.keep(project, &env);
-        Some(env.clone())
+        match environment::credentialled(cli.runner, project, env.clone()) {
+            Ok(given) => {
+                *password = Password::Given;
+                *env = given;
+                cli.credentials.keep(project, &env);
+                Some(env.clone())
+            }
+            Err(_) => {
+                *password = Password::Withheld;
+                None
+            }
+        }
     }
 
     /// bd run with `argv` and waited for no longer than the deadline, which
@@ -1271,6 +1289,20 @@ impl Tracker for Reader<'_> {
 
     fn commit(&self) -> Option<String> {
         Some(self.probed.lock().unwrap().as_ref()?.head.clone())
+    }
+
+    fn diagnosed(&self, failure: RunFailure) -> OpenFailure {
+        let withheld = self
+            .recredentialling
+            .as_ref()
+            .is_some_and(|recredentialling| {
+                *recredentialling.password.lock().unwrap() == Password::Withheld
+            });
+        if withheld && failure.kind == FailureKind::Auth {
+            OpenFailure::NoCredential
+        } else {
+            failure.into()
+        }
     }
 
     /// The beads Dolt's diff names between `commit` and the working set,
@@ -3209,6 +3241,56 @@ mod tests {
                 .unwrap();
             assert_eq!(last.env, credentialled(), "{argv}");
         }
+    }
+
+    /// A credential command that fails when asked again for a kept password
+    /// the tracker refused is why the read failed, and the reader is told
+    /// that rather than that the tracker refused the password.
+    #[test]
+    fn a_kept_password_the_command_will_not_give_again_is_a_missing_credential() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                ASKED_FOR_THE_PASSWORD,
+                vec![
+                    Ok("the-old-one\n".to_string()),
+                    Err(RunFailure {
+                        kind: FailureKind::Unavailable,
+                        program: "sh".to_string(),
+                        detail: "the vault is locked".to_string(),
+                        unreadable: None,
+                        ran: None,
+                    }),
+                ],
+            )
+            .with(&spelled(BLOCKED_CALL), "[]")
+            .failing(&spelled(READY_CALL), refused())
+            .failing(&spelled(GATES_READY_CALL), refused());
+        let cli = launched_with(&runner, None);
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+        let tracker = cli.of(&credentialled_by_a_command()).unwrap();
+
+        let failure = tracker.ready().unwrap_err();
+
+        assert_eq!(tracker.diagnosed(failure), OpenFailure::NoCredential);
+    }
+
+    /// A password the tracker refuses where the command gave one is the
+    /// tracker's refusal, whoever gave it.
+    #[test]
+    fn a_refused_password_the_command_gave_is_the_trackers_refusal() {
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "wrong\n")
+            .failing(&spelled(READY_CALL), refused())
+            .failing(&spelled(GATES_READY_CALL), refused());
+        let cli = launched_with(&runner, None);
+        let tracker = cli.of(&credentialled_by_a_command()).unwrap();
+
+        let failure = tracker.ready().unwrap_err();
+
+        assert_eq!(tracker.diagnosed(failure), OpenFailure::Refused(refused()));
     }
 
     /// A project entered by a wrapper `bdi` keeps nothing of, so each read

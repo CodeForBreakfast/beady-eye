@@ -287,7 +287,8 @@ pub(super) fn refresh_project(
         panes,
         draws_trees,
         now,
-    )?;
+    )
+    .map_err(|failure| tracker.diagnosed(failure))?;
     let journal_answered = !matches!(journal, Some(Err(_)));
     let at = probed.filter(|_| journal_answered).map(|fingerprint| {
         Box::new(ReadAt {
@@ -1731,6 +1732,33 @@ dunwich = ["dun-c3"]
             assert!(asked.contains(&Asked::All), "{why}: {asked:?}");
             assert!(!asked.contains(&Asked::Among), "{why}: {asked:?}");
         }
+    }
+
+    /// A read whose tracker refused it after the credential command stopped
+    /// giving a password sends the reader to that command, not to the
+    /// tracker.
+    #[test]
+    fn a_read_the_credential_command_failed_partway_through_says_so() {
+        let trackers = dunwich_with(
+            dunwich_tracker()
+                .failing(Asked::Ready, RunFailure::parse("bd", "a torn line"))
+                .withholding_its_password(),
+        );
+        let cfg = one_project();
+
+        let refreshed = refresh_project(
+            &trackers,
+            &cfg.projects[0],
+            &cfg,
+            &[],
+            true,
+            None,
+            false,
+            None,
+            now(),
+        );
+
+        assert!(matches!(refreshed, Err(OpenFailure::NoCredential)));
     }
 
     /// Kept, the fingerprint would skip every later read while nothing else

@@ -86,6 +86,13 @@ pub trait Tracker: Sync {
     fn events_head(&self) -> Option<Result<u64, RunFailure>> {
         None
     }
+
+    /// Why a read that failed with `failure` drew nothing. A tracker whose
+    /// credential command would not give a password partway through the read
+    /// says so, rather than that the tracker refused the one it held.
+    fn diagnosed(&self, failure: RunFailure) -> OpenFailure {
+        failure.into()
+    }
 }
 
 /// Why a project drew nothing: its tracker could not be opened, or bd would
@@ -243,6 +250,10 @@ impl<T: Tracker + ?Sized> Tracker for &T {
     fn events_head(&self) -> Option<Result<u64, RunFailure>> {
         (**self).events_head()
     }
+
+    fn diagnosed(&self, failure: RunFailure) -> OpenFailure {
+        (**self).diagnosed(failure)
+    }
 }
 
 /// Trackers that answer from what a test staged, in the model's own types,
@@ -299,6 +310,9 @@ pub mod testing {
         /// The beads that differ from the commit it stands at, where the
         /// tracker can say.
         uncommitted: Option<BTreeSet<String>>,
+        /// Whether its credential command stopped giving a password partway
+        /// through the read.
+        withheld: bool,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -320,8 +334,16 @@ pub mod testing {
                 commit: None,
                 changed: None,
                 uncommitted: None,
+                withheld: false,
                 asked: Mutex::new(Vec::new()),
             }
+        }
+
+        /// The same tracker, whose credential command stops giving a
+        /// password partway through the read.
+        pub fn withholding_its_password(mut self) -> Self {
+            self.withheld = true;
+            self
         }
 
         /// The same tracker, opened with a journal holding `records`.
@@ -515,6 +537,14 @@ pub mod testing {
             let journal = self.journal.lock().unwrap().clone()?;
             self.note(Asked::EventsHead);
             Some(journal.map(|_| *self.head.lock().unwrap()))
+        }
+
+        fn diagnosed(&self, failure: RunFailure) -> OpenFailure {
+            if self.withheld {
+                OpenFailure::NoCredential
+            } else {
+                failure.into()
+            }
         }
     }
 
