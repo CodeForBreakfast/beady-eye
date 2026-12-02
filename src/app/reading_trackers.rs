@@ -339,6 +339,11 @@ impl Asks {
             .min()
     }
 
+    /// Whether a read of `project` is out.
+    fn is_out(&self, project: &str) -> bool {
+        self.out.contains(project)
+    }
+
     /// Whether nothing is asked for or out.
     fn settled(&self) -> bool {
         self.asked.is_empty() && self.out.is_empty()
@@ -425,8 +430,8 @@ impl ReadingTrackers {
     /// Start the reads that are due, each dated by when it begins, which is
     /// after every report it carries was heard.
     fn start_what_is_due(&mut self) {
-        for wanted in self.reading.due(Utc::now()) {
-            self.ask(&wanted, Utc::now());
+        if !self.deaf {
+            self.ask_what_polls_are_due();
         }
         let now = Utc::now();
         let due = self.asks.due(now);
@@ -435,6 +440,18 @@ impl ReadingTrackers {
         }
         let started = self.watching.start(&due, now, &self.wake);
         self.asks.are_out(started);
+    }
+
+    /// Ask for a read of each project whose poll has come round, unless its
+    /// read is out, since that read's return arms its next poll.
+    fn ask_what_polls_are_due(&mut self) {
+        for wanted in self.reading.due(Utc::now()) {
+            for project in self.watching.named(&wanted) {
+                if !self.asks.is_out(&project) {
+                    self.asks.ask(project, Utc::now());
+                }
+            }
+        }
     }
 
     /// Ask for a read of each project a producer reports a change in, and
@@ -481,7 +498,12 @@ impl ReadingTrackers {
     /// Wait until something wakes the source or something falls due,
     /// counting from `now`, and act on everything that woke it.
     fn wait(&mut self, now: DateTime<Utc>, told: &mut dyn FnMut(Answer)) {
-        let wakes_in = [self.asks.due_in(now), self.reading.next_due_in(now)]
+        let polls_in = if self.deaf {
+            None
+        } else {
+            self.reading.next_due_in(now)
+        };
+        let wakes_in = [self.asks.due_in(now), polls_in]
             .into_iter()
             .flatten()
             .min();
@@ -951,6 +973,58 @@ mod tests {
         assert!(!asks.settled(), "a read is out");
         asks.returned("dunwich");
         assert!(asks.settled());
+    }
+
+    /// A project's poll that comes due while its read is out asks for
+    /// nothing, because that read's return arms the next poll.
+    #[test]
+    fn a_poll_coming_due_while_its_projects_read_is_out_asks_for_nothing() {
+        let (mut source, _tell) = reading_with(
+            Armed::polling("dunwich".to_string(), Some(Duration::ZERO)),
+            Armed::polling("ferry".to_string(), None),
+            trackers(),
+        );
+        source.reading.came_back(
+            Some(Wanted::Project("dunwich".to_string())),
+            &["dunwich".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            Utc::now() - TimeDelta::seconds(1),
+        );
+        source.asks = Asks::new(TimeDelta::zero());
+        source.asks.are_out(named(&["dunwich"]));
+
+        source.start_what_is_due();
+
+        assert!(
+            source.asks.asked.is_empty(),
+            "the poll asked for {:?}",
+            source.asks.asked
+        );
+    }
+
+    /// Once every producer has gone, the source stops when the reads it has
+    /// out return, however soon each project's poll comes round.
+    #[test]
+    fn a_source_whose_producers_have_gone_stops_once_its_reads_return() {
+        let (mut source, tell) = reading_with(
+            Armed::polling("dunwich".to_string(), Some(Duration::ZERO)),
+            Armed::polling("ferry".to_string(), None),
+            trackers(),
+        );
+        drop(tell);
+        let (stopped, has_stopped) = mpsc::channel();
+        std::thread::spawn(move || {
+            source.tell(&mut |_| {});
+            stopped.send(()).unwrap();
+        });
+
+        assert_eq!(
+            has_stopped.recv_timeout(Telling::PATIENCE),
+            Ok(()),
+            "the source kept polling with no producer left"
+        );
     }
 
     /// The hold over the source, as `bdi watch` keeps it, after the
