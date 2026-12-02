@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 
 use crate::app::cover::Cover;
-use crate::app::tracker::{open_failure, tracker_failure};
+use crate::app::tracker::open_failure;
 use crate::collect::bd::Cli;
 use crate::collect::changes::Heard;
 use crate::collect::gates::{
@@ -969,7 +969,7 @@ impl<'c, 'r> Confirming<'c, 'r> {
                     .and_then(|tracker| {
                         tracker
                             .open_gates()
-                            .map_err(|failure| tracker_failure(&failure))
+                            .map_err(|failure| open_failure(&failure))
                     });
                 self.listed.push((project.name.clone(), listed));
                 self.listed.len() - 1
@@ -1002,7 +1002,7 @@ fn closed(
             .and_then(|tracker| {
                 tracker
                     .resolve(&gate, &format!("{happened}."))
-                    .map_err(|failure| tracker_failure(&failure))
+                    .map_err(|failure| open_failure(&failure))
             }),
         Ok(false) => {
             return Some(Found::Moved {
@@ -1088,7 +1088,7 @@ fn findings(gh: &dyn Runner, pull_request: PullRequest, settled: Settled) -> Set
                     happening: act.happening,
                     project: settled.project.clone(),
                     bead: act.bead,
-                    done: act.done.map_err(|failure| tracker_failure(&failure)),
+                    done: act.done.map_err(|failure| open_failure(&failure)),
                 })
                 .chain(moved)
                 .collect()

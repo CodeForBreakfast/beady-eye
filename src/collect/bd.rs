@@ -809,41 +809,52 @@ impl Settling<'_> {
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
-    ) -> Result<Vec<PrGate>, RunFailure> {
-        let listed = self.0.listed_gates()?;
-        let listed: Vec<&Bead> = listed.iter().collect();
-        pr_gates_of(
-            &listed,
-            |gate| self.0.held_back(gate),
-            |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
-        )
+    ) -> Result<Vec<PrGate>, OpenFailure> {
+        self.diagnosed(|| {
+            let listed = self.0.listed_gates()?;
+            let listed: Vec<&Bead> = listed.iter().collect();
+            pr_gates_of(
+                &listed,
+                |gate| self.0.held_back(gate),
+                |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
+            )
+        })
     }
 
     /// Every open gate, as a listing of them by bd holds it. What the
     /// watcher holds of a gate can be older than bd's record.
-    pub fn open_gates(&self) -> Result<Vec<Bead>, RunFailure> {
-        self.0.listed_gates()
+    pub fn open_gates(&self) -> Result<Vec<Bead>, OpenFailure> {
+        self.diagnosed(|| self.0.listed_gates())
     }
 
     /// The text of every comment on `bead`, oldest first.
-    pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.0.asked(&["comments", bead, "--json"])?;
-        let comments: Vec<Comment> = serde_json::from_str(&out)
-            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
-        Ok(comments.into_iter().map(|comment| comment.text).collect())
+    pub fn comments(&self, bead: &str) -> Result<Vec<String>, OpenFailure> {
+        self.diagnosed(|| {
+            let out = self.0.asked(&["comments", bead, "--json"])?;
+            let comments: Vec<Comment> = serde_json::from_str(&out)
+                .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
+            Ok(comments.into_iter().map(|comment| comment.text).collect())
+        })
     }
 
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
     /// wrong id cannot close the work itself.
-    pub fn resolve(&self, gate: &str, reason: &str) -> Result<(), RunFailure> {
-        self.0
-            .written(&["gate", "resolve", gate, "--reason", reason])
-            .map(drop)
+    pub fn resolve(&self, gate: &str, reason: &str) -> Result<(), OpenFailure> {
+        self.diagnosed(|| {
+            self.0
+                .written(&["gate", "resolve", gate, "--reason", reason])
+                .map(drop)
+        })
     }
 
     /// Add `text` to `bead` as a comment.
-    pub fn comment(&self, bead: &str, text: &str) -> Result<(), RunFailure> {
-        self.0.written(&["comments", "add", bead, text]).map(drop)
+    pub fn comment(&self, bead: &str, text: &str) -> Result<(), OpenFailure> {
+        self.diagnosed(|| self.0.written(&["comments", "add", bead, text]).map(drop))
+    }
+
+    /// What `call` answers, with a failure said as the tracker diagnoses it.
+    fn diagnosed<T>(&self, call: impl FnOnce() -> Result<T, RunFailure>) -> Result<T, OpenFailure> {
+        call().map_err(|failure| self.0.diagnosed(failure))
     }
 }
 
@@ -3044,7 +3055,7 @@ mod tests {
             .comment("ark-1", "merged")
             .expect_err("the dial fails");
 
-        assert_eq!(failure, a_failed_dial(&added));
+        assert_eq!(failure, a_failed_dial(&added).into());
         assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
     }
 
@@ -3321,12 +3332,13 @@ mod tests {
         assert_eq!(tracker.diagnosed(failure), OpenFailure::NoCredential);
     }
 
-    /// A gate poll whose kept password is refused, and whose credential
-    /// command then fails, says the command failed, as a read does.
+    /// A gate poll or settling whose kept password is refused, and whose
+    /// credential command then fails, says the command failed, as a read
+    /// does.
     #[test]
-    fn a_gate_poll_the_command_will_not_give_a_password_again_says_so() {
+    fn a_gate_call_the_command_will_not_give_a_password_again_says_so() {
         type Poll = fn(&Cli) -> Result<(), OpenFailure>;
-        let polls: [Poll; 2] = [
+        let polls: [Poll; 4] = [
             |cli| {
                 cli.gates_listed(&credentialled_by_a_command(), |_| true)
                     .map(drop)
@@ -3334,6 +3346,15 @@ mod tests {
             |cli| {
                 cli.awaited_listed(&credentialled_by_a_command(), &["arkham-1".to_string()])
                     .map(drop)
+            },
+            |cli| {
+                cli.settling(&credentialled_by_a_command())?
+                    .open_gates()
+                    .map(drop)
+            },
+            |cli| {
+                cli.settling(&credentialled_by_a_command())?
+                    .resolve("arkham-1", "merged")
             },
         ];
         for (which, poll) in polls.into_iter().enumerate() {
@@ -3357,6 +3378,13 @@ mod tests {
                     &spelled(
                         "list --id arkham-1 --all --include-gates --include-infra \
                          --include-templates --limit 0 --json",
+                    ),
+                    refused(),
+                )
+                .failing(
+                    &format!(
+                        "bd -C {} gate resolve arkham-1 --reason merged",
+                        project_dir().display()
                     ),
                     refused(),
                 );

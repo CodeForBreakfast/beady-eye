@@ -148,7 +148,7 @@ pub struct Act {
     /// says it.
     pub happening: &'static str,
     /// What was done, or the failed call that left the bead as it was.
-    pub done: Result<Done, RunFailure>,
+    pub done: Result<Done, OpenFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -551,7 +551,7 @@ fn tell(
     bead: &str,
     text: &str,
     told: &Told,
-) -> Result<Done, RunFailure> {
+) -> Result<Done, OpenFailure> {
     if told.knows(project, bead, text) {
         return Ok(Done::AlreadyCommented);
     }
@@ -2950,7 +2950,7 @@ mod tests {
             [Act {
                 bead: "ark-0i5".to_string(),
                 happening: "merged",
-                done: Err(unavailable("bd")),
+                done: Err(unavailable("bd").into()),
             }]
         );
     }
@@ -2971,7 +2971,7 @@ mod tests {
                 Act {
                     bead: "ark-2ud".to_string(),
                     happening: "closed unmerged",
-                    done: Err(unavailable("bd")),
+                    done: Err(unavailable("bd").into()),
                 },
                 closed("ark-45c", Done::Commented)
             ]
@@ -2995,7 +2995,7 @@ mod tests {
                 Act {
                     bead: "ark-2ud".to_string(),
                     happening: "closed unmerged",
-                    done: Err(unavailable("bd")),
+                    done: Err(unavailable("bd").into()),
                 },
                 closed("ark-45c", Done::AlreadyCommented)
             ]
