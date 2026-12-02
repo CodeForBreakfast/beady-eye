@@ -1,27 +1,34 @@
-//! The first change source: one that reads trackers as a view reads them.
+//! The first change source: one that reads trackers for a watcher.
 //!
-//! It polls, waits out the window, reads one thing at a time and takes
-//! producers' lines exactly as a view's loop does, by driving the same three
-//! types through [`Refreshing`], which `bdi web` drives too. What a read finds
-//! goes to the watcher rather than to a screen.
+//! It polls, waits out the window, and takes producers' lines as a view's
+//! loop does, but reads each project as soon as its own read is due, beside
+//! whatever other projects' reads are still out, rather than one read at a
+//! time. A project heard from is never held behind a slow tracker that is
+//! not its own. What a read finds goes to the watcher rather than to a
+//! screen. [`Refreshing`] is the one-read-at-a-time schedule `bdi web`
+//! drives.
 
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::collect::agents::Agents;
 use crate::collect::changes::Heard;
+use crate::collect::tracker::Trackers;
 use crate::config::Config;
-use crate::model::snapshot::FailedProject;
+use crate::model::join::OutOfReach;
+use crate::model::snapshot::{AgentProvider, FailedProject};
+use crate::model::types::Pane;
 
+use super::collection::{Answered, Panes};
 use super::watcher::{Answer, ChangeSource, Said};
-use super::{reads_under, Arming, Asked, Outstanding, Reading, Wanted, Watched};
-
-/// One read of what `Wanted` names, as of the instant handed in, telling
-/// the watcher what each project with something new to say says as its
-/// tracker's read returns.
-pub type Reads = Box<dyn FnMut(&Wanted, DateTime<Utc>, &mut dyn FnMut(Answer)) -> Watched + Send>;
+use super::{reads_under, Arming, Asked, Collection, Outstanding, Reading, Wanted, Watched};
 
 /// When a run with no screen reads its trackers: which read is due next,
 /// which projects have lapsed, and how long to wait for either. Whoever
@@ -151,37 +158,258 @@ impl Refreshing {
     }
 }
 
+/// What a watcher's reads are made through: the collection they are taken
+/// into, the config it reads under, and the agents and trackers it reads.
+pub struct Watching {
+    collection: Collection,
+    cfg: Arc<Config>,
+    agents: Box<dyn Agents>,
+    trackers: Arc<dyn Trackers + Send + Sync>,
+    /// The panes the latest reads were made against, and what the provider
+    /// said of them, which is what their answers are drawn with. Nothing
+    /// until the first reads start.
+    panes: Option<(Vec<Pane>, AgentProvider, OutOfReach)>,
+}
+
+impl Watching {
+    /// Reads of what `cfg` names, through `agents` and `trackers`, taken
+    /// into a collection that has read nothing yet.
+    pub fn new(
+        cfg: Config,
+        agents: Box<dyn Agents>,
+        trackers: Arc<dyn Trackers + Send + Sync>,
+    ) -> Self {
+        Self {
+            collection: Collection::default(),
+            cfg: Arc::new(cfg),
+            agents,
+            trackers,
+            panes: None,
+        }
+    }
+
+    /// Every project `wanted` names that the collection reads.
+    fn named(&self, wanted: &Wanted) -> Vec<String> {
+        self.collection
+            .widened(&self.cfg)
+            .read()
+            .filter(|project| wanted.names(&project.name))
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    /// Start a read of each of `projects` as of `now`, each on a thread of
+    /// its own that hands what it read to `returned`, and hand back the
+    /// projects whose reads started.
+    fn start(
+        &mut self,
+        projects: &BTreeSet<String>,
+        now: DateTime<Utc>,
+        returned: &Sender<Woken>,
+    ) -> Vec<String> {
+        let (panes, provider, out_of_reach) = self.collection.every_pane(self.agents.as_ref());
+        let reading = match self.collection.widened(&self.cfg) {
+            Cow::Borrowed(_) => Arc::clone(&self.cfg),
+            Cow::Owned(widened) => Arc::new(widened),
+        };
+        let reads = self.collection.reads_of(
+            &reading,
+            &|project| projects.contains(project),
+            &|project| self.cfg.reads(project),
+            &Arc::from(panes.as_slice()),
+            now,
+        );
+        self.panes = Some((panes, provider, out_of_reach));
+        reads
+            .into_iter()
+            .map(|read| {
+                let project = read.project().to_string();
+                let (trackers, reading, returned) = (
+                    Arc::clone(&self.trackers),
+                    Arc::clone(&reading),
+                    returned.clone(),
+                );
+                std::thread::spawn(move || {
+                    let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        read.made(trackers.as_ref(), &reading)
+                    }));
+                    // The send fails only once the source has stopped, and
+                    // then nothing is waiting for the answer.
+                    let _ = returned.send(match made {
+                        Ok(answered) => Woken::Returned(Box::new(answered)),
+                        Err(panicked) => Woken::Panicked(panicked),
+                    });
+                });
+                project
+            })
+            .collect()
+    }
+
+    /// Take in the reads that `returned` together, telling the watcher what
+    /// each project standing has new to say.
+    fn took_back(&mut self, returned: Vec<Answered>, told: &mut dyn FnMut(Answer)) -> Watched {
+        let Some((panes, provider, out_of_reach)) = &self.panes else {
+            return self.collection.watching(&self.cfg);
+        };
+        self.collection.took_back(
+            &self.cfg,
+            self.trackers.as_ref(),
+            returned,
+            &Panes {
+                panes,
+                out_of_reach,
+                provider,
+            },
+            told,
+        );
+        self.collection.watching(&self.cfg)
+    }
+}
+
+/// What wakes the source: a producer's line, every producer gone, or a
+/// project's read returning.
+enum Woken {
+    Heard(Heard),
+    /// Nothing can be heard any longer.
+    Deaf,
+    Returned(Box<Answered>),
+    /// A read panicked, and the source panics with it, as it would had the
+    /// read been made on its own thread.
+    Panicked(Box<dyn Any + Send>),
+}
+
+/// The projects asked to be read and not yet sent, and those whose reads
+/// are out.
+///
+/// A project asked for waits out the window from its first ask, so a burst
+/// about one project costs one read. One asked for while its read is out
+/// waits for that read to return, since the change may have landed after
+/// the read passed it, and then goes at once. No project waits on another
+/// project's read.
+struct Asks {
+    window: TimeDelta,
+    /// Each project asked for and not yet sent, and when it was first asked.
+    asked: BTreeMap<String, DateTime<Utc>>,
+    /// The projects whose reads are out.
+    out: BTreeSet<String>,
+}
+
+impl Asks {
+    fn new(window: TimeDelta) -> Self {
+        Self {
+            window,
+            asked: BTreeMap::new(),
+            out: BTreeSet::new(),
+        }
+    }
+
+    fn ask(&mut self, project: String, now: DateTime<Utc>) {
+        self.asked.entry(project).or_insert(now);
+    }
+
+    /// Take the projects whose window is out by `now` and whose reads are
+    /// not, as no longer asked for.
+    fn due(&mut self, now: DateTime<Utc>) -> BTreeSet<String> {
+        let due: BTreeSet<String> = self
+            .asked
+            .iter()
+            .filter(|(project, asked_at)| {
+                now >= **asked_at + self.window && !self.out.contains(*project)
+            })
+            .map(|(project, _)| project.clone())
+            .collect();
+        self.asked.retain(|project, _| !due.contains(project));
+        due
+    }
+
+    fn are_out(&mut self, projects: impl IntoIterator<Item = String>) {
+        self.out.extend(projects);
+    }
+
+    fn returned(&mut self, project: &str) {
+        self.out.remove(project);
+    }
+
+    /// How long until a project asked for, and not out, is due.
+    fn due_in(&self, now: DateTime<Utc>) -> Option<Duration> {
+        self.asked
+            .iter()
+            .filter(|(project, _)| !self.out.contains(*project))
+            .map(|(_, asked_at)| (*asked_at + self.window - now).to_std().unwrap_or_default())
+            .min()
+    }
+
+    /// Whether nothing is asked for or out.
+    fn settled(&self) -> bool {
+        self.asked.is_empty() && self.out.is_empty()
+    }
+}
+
 /// A change source that reads every configured project's tracker, once at
 /// the start and then whenever a project's poll comes round or a producer
-/// reports it.
+/// reports it, each project's read beside every other's.
 pub struct ReadingTrackers {
-    reads: Reads,
-    refresh: Refreshing,
+    watching: Watching,
+    reading: Reading,
+    asks: Asks,
+    woken: Receiver<Woken>,
+    /// What each read hands its answer back on.
+    wake: Sender<Woken>,
+    /// Whether every producer has gone, so nothing will be heard again.
+    deaf: bool,
     /// The projects the watcher has been told have lapsed, and not since
     /// told otherwise.
     lapsed: Vec<String>,
 }
 
 impl ReadingTrackers {
-    /// A source reading every project `reading` names with `reads`, told of
-    /// changes on `heard`, and asking at once for everything.
+    /// A source reading every project `reading` names through `watching`,
+    /// told of changes on `heard`, holding each read for the window a run
+    /// holds one, and asking at once for everything.
+    pub fn for_a_run(watching: Watching, heard: Receiver<Heard>, reading: Reading) -> Self {
+        Self::new(watching, heard, super::outstanding::WINDOW, reading)
+    }
+
+    /// As [`Self::for_a_run`], holding each read for `window`.
     pub fn new(
-        reads: Reads,
+        watching: Watching,
         heard: Receiver<Heard>,
-        outstanding: Outstanding,
+        window: TimeDelta,
         reading: Reading,
     ) -> Self {
-        Self {
-            reads,
-            refresh: Refreshing::new(heard, outstanding, reading),
+        let (wake, woken) = mpsc::channel();
+        let hearing = wake.clone();
+        std::thread::spawn(move || {
+            for heard in heard {
+                if hearing.send(Woken::Heard(heard)).is_err() {
+                    return;
+                }
+            }
+            let _ = hearing.send(Woken::Deaf);
+        });
+        let mut source = Self {
+            watching,
+            reading,
+            asks: Asks::new(window),
+            woken,
+            wake,
+            deaf: false,
             lapsed: Vec::new(),
+        };
+        source.ask(&Wanted::Everything, Utc::now());
+        source
+    }
+
+    fn ask(&mut self, wanted: &Wanted, now: DateTime<Utc>) {
+        for project in self.watching.named(wanted) {
+            self.asks.ask(project, now);
         }
     }
 
     /// Tell the watcher of each project that has lapsed since it was last
     /// told.
     fn say_what_has_lapsed(&mut self, now: DateTime<Utc>, told: &mut dyn FnMut(Answer)) {
-        let lapsed = self.refresh.lapsed(now);
+        let lapsed = self.reading.lapsed(now);
         for project in &lapsed {
             if !self.lapsed.contains(project) {
                 told(Answer {
@@ -194,33 +422,93 @@ impl ReadingTrackers {
         self.lapsed = lapsed;
     }
 
-    /// Make the read whose turn has come, where one has, dated by when it
-    /// begins, which is after every report it carries was heard. The
-    /// watcher is told of each project as its tracker's read returns.
-    fn read_what_is_due(&mut self, told: &mut dyn FnMut(Answer)) -> bool {
+    /// Start the reads that are due, each dated by when it begins, which is
+    /// after every report it carries was heard.
+    fn start_what_is_due(&mut self) {
+        for wanted in self.reading.due(Utc::now()) {
+            self.ask(&wanted, Utc::now());
+        }
         let now = Utc::now();
-        let Some(wanted) = self.refresh.due(now) else {
-            return false;
-        };
-        let watched = (self.reads)(&wanted, now, told);
-        self.refresh.came_back(
-            &watched.projects,
-            &watched.speaks_until,
-            &BTreeMap::new(),
-            &watched.failed_projects,
-            Utc::now(),
-        );
-        true
+        let due = self.asks.due(now);
+        if due.is_empty() {
+            return;
+        }
+        let started = self.watching.start(&due, now, &self.wake);
+        self.asks.are_out(started);
     }
 
-    /// Tell the watcher each project a producer has said it covers.
-    fn take_heard(&mut self, now: DateTime<Utc>, told: &mut dyn FnMut(Answer)) {
-        for project in self.refresh.take_heard(now) {
-            told(Answer {
-                project,
-                said: Said::Vouched { at: now },
-                journal: None,
-            });
+    /// Ask for a read of each project a producer reports a change in, and
+    /// tell the watcher each project a producer has said it covers.
+    fn heard(&mut self, heard: Heard, told: &mut dyn FnMut(Answer)) {
+        let now = Utc::now();
+        match heard {
+            Heard::Changed(project) | Heard::Written(project) => {
+                self.ask(&Wanted::Project(project), now);
+            }
+            Heard::Covered(project) => {
+                self.reading.covered(&project, now);
+                told(Answer {
+                    project,
+                    said: Said::Vouched { at: now },
+                    journal: None,
+                });
+            }
+        }
+    }
+
+    /// Take in the reads that returned together, and arm each project's
+    /// next ask from them.
+    fn took_back(&mut self, returned: Vec<Answered>, told: &mut dyn FnMut(Answer)) {
+        let projects: Vec<String> = returned
+            .iter()
+            .map(|answered| answered.project().to_string())
+            .collect();
+        let watched = self.watching.took_back(returned, told);
+        let now = Utc::now();
+        for project in projects {
+            self.asks.returned(&project);
+            self.reading.came_back(
+                Some(Wanted::Project(project)),
+                &watched.projects,
+                &watched.speaks_until,
+                &BTreeMap::new(),
+                &watched.failed_projects,
+                now,
+            );
+        }
+    }
+
+    /// Wait until something wakes the source or something falls due,
+    /// counting from `now`, and act on everything that woke it.
+    fn wait(&mut self, now: DateTime<Utc>, told: &mut dyn FnMut(Answer)) {
+        let wakes_in = [self.asks.due_in(now), self.reading.next_due_in(now)]
+            .into_iter()
+            .flatten()
+            .min();
+        let first = match wakes_in {
+            Some(wait) => match self.woken.recv_timeout(wait) {
+                Ok(woken) => woken,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+            },
+            None => match self.woken.recv() {
+                Ok(woken) => woken,
+                Err(_) => return,
+            },
+        };
+        let woken: Vec<Woken> = std::iter::once(first)
+            .chain(self.woken.try_iter())
+            .collect();
+        let mut returned = Vec::new();
+        for woken in woken {
+            match woken {
+                Woken::Heard(heard) => self.heard(heard, told),
+                Woken::Deaf => self.deaf = true,
+                Woken::Returned(answered) => returned.push(*answered),
+                Woken::Panicked(panicked) => std::panic::resume_unwind(panicked),
+            }
+        }
+        if !returned.is_empty() {
+            self.took_back(returned, told);
         }
     }
 }
@@ -229,14 +517,12 @@ impl ChangeSource for ReadingTrackers {
     fn tell(&mut self, told: &mut dyn FnMut(Answer)) {
         loop {
             let now = Utc::now();
-            self.take_heard(now, told);
             self.say_what_has_lapsed(now, told);
-            if self.read_what_is_due(told) {
-                continue;
-            }
-            if !self.refresh.wait(now, None) {
+            self.start_what_is_due();
+            if self.deaf && self.asks.settled() {
                 return;
             }
+            self.wait(now, told);
         }
     }
 }
@@ -251,7 +537,7 @@ mod tests {
     use super::*;
     use crate::app::fixtures::{dunwich, two_projects, HeldBack};
     use crate::app::watcher::Held;
-    use crate::app::{Armed, Collection};
+    use crate::app::Armed;
     use crate::collect::agents::testing::Fake as Provider;
     use crate::collect::changes::Reported;
     use crate::collect::run::FailureKind;
@@ -299,29 +585,25 @@ mod tests {
     fn reading_with(
         dunwich: Armed,
         ferry: Armed,
-        trackers: Arc<dyn Trackers + Send>,
+        trackers: Arc<dyn Trackers + Send + Sync>,
     ) -> (ReadingTrackers, Sender<Heard>) {
-        let cfg = two_projects();
-        let mut collection = Collection::default();
-        let reads: Reads = Box::new(move |wanted, now, told| {
-            collection.watched(
-                &cfg,
-                &Provider::holding(Vec::new()),
-                trackers.as_ref(),
-                wanted,
-                now,
-                told,
-            )
-        });
         let (tell, heard) = mpsc::channel();
-        let armed = vec![dunwich, ferry];
         let source = ReadingTrackers::new(
-            reads,
+            watching(trackers),
             heard,
-            Outstanding::waiting(TimeDelta::seconds(30), TimeDelta::zero()),
-            Reading::of(armed, Reported::default()),
+            TimeDelta::zero(),
+            Reading::of(vec![dunwich, ferry], Reported::default()),
         );
         (source, tell)
+    }
+
+    /// Reads of the two projects through `trackers`, with no agents.
+    fn watching(trackers: Arc<dyn Trackers + Send + Sync>) -> Watching {
+        Watching::new(
+            two_projects(),
+            Box::new(Provider::holding(Vec::new())),
+            trackers,
+        )
     }
 
     fn trackers() -> Arc<Fakes> {
@@ -522,29 +804,12 @@ mod tests {
                 )
                 .with("ferry", crate::app::fixtures::colliding_tracker()),
         );
-        let cfg = two_projects();
-        let mut collection = Collection::default();
-        let reads: Reads = Box::new(move |wanted, now, told| {
-            collection.watched(
-                &cfg,
-                &Provider::holding(Vec::new()),
-                trackers.as_ref(),
-                wanted,
-                now,
-                told,
-            )
-        });
-        let (tell, heard) = mpsc::channel();
-        let armed = vec![
+        let (source, tell) = reading_with(
             Armed::as_poll_says("dunwich".to_string(), Poll::UntilCovered, Duration::ZERO),
             Armed::polling("ferry".to_string(), None),
-        ];
-        let source = Telling::of(ReadingTrackers::new(
-            reads,
-            heard,
-            Outstanding::waiting(TimeDelta::seconds(30), TimeDelta::zero()),
-            Reading::of(armed, Reported::default()),
-        ));
+            trackers,
+        );
+        let source = Telling::of(source);
         for _ in 0..2 {
             source.next();
         }
@@ -574,7 +839,7 @@ mod tests {
         let (mut source, tell) = reading_with(
             Armed::polling("dunwich".to_string(), None),
             Armed::polling("ferry".to_string(), None),
-            Arc::clone(&trackers) as Arc<dyn Trackers + Send>,
+            Arc::clone(&trackers) as Arc<dyn Trackers + Send + Sync>,
         );
         drop(tell);
         let mut told = Vec::new();
@@ -591,6 +856,42 @@ mod tests {
             "the source told of dunwich only once ferry's read had returned"
         );
         assert_eq!(told, ["dunwich", "ferry"]);
+    }
+
+    /// A project heard from while another project's read is still out is
+    /// read at once, rather than behind it. Ferry's first read is let go
+    /// only once dunwich has been read a second time, for the change heard
+    /// after its first, so a source reading one thing at a time would leave
+    /// ferry held until the clock let it go.
+    #[test]
+    fn a_project_heard_from_is_read_while_another_projects_read_is_out() {
+        let trackers = Arc::new(HeldBack::holding(
+            dunwich().with("ferry", crate::app::fixtures::colliding_tracker()),
+            "ferry",
+        ));
+        let (mut source, tell) = reading_with(
+            Armed::polling("dunwich".to_string(), None),
+            Armed::polling("ferry".to_string(), None),
+            Arc::clone(&trackers) as Arc<dyn Trackers + Send + Sync>,
+        );
+        let mut tell = Some(tell);
+        let mut told = Vec::new();
+
+        source.tell(&mut |answer| {
+            if answer.project == "dunwich" {
+                match tell.take() {
+                    Some(tell) => tell.send(Heard::Changed("dunwich".to_string())).unwrap(),
+                    None => trackers.let_go(),
+                }
+            }
+            told.push(answer.project);
+        });
+
+        assert!(
+            !trackers.waited_alone(),
+            "dunwich was read again only once ferry's read had returned"
+        );
+        assert_eq!(told, ["dunwich", "dunwich", "ferry"]);
     }
 
     /// The hold over the source, as `bdi watch` keeps it, after the

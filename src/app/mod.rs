@@ -28,7 +28,7 @@ pub use collection::{run, Asked, Awaited, Collection, Wanted, Watched};
 pub use due::due_after;
 pub use outstanding::Outstanding;
 pub use reading::Reading;
-pub use reading_trackers::{ReadingTrackers, Reads, Refreshing};
+pub use reading_trackers::{ReadingTrackers, Refreshing, Watching};
 pub use reload::{reads_under, Parses, Reload, Reloaded, CHECKED_EVERY};
 pub use watcher::{allocate_from_one_arena, hold, raise_the_open_files_limit, serve, Hold};
 

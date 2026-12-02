@@ -353,13 +353,10 @@ impl Collection {
 
     /// Read what `wanted` names, and tell a watcher what each project
     /// standing has new to say, as each tracker's read returns rather than
-    /// once the slowest has. A project not yet answered is one no tree can
-    /// see into, so a bead waiting on it is never told as ready. Where the
-    /// reads that returned together found nothing moved, nothing is drawn
-    /// and only the projects read are spoken of. Where they moved no bead an
-    /// edge ties to another project's, the projects read are spoken of from
-    /// their reads before anything is drawn, each bead with the readiness the
-    /// trees last gave it, and then again wherever the drawing moved that.
+    /// once the slowest has, as [`Self::took_back`] says. `bdi watch` makes
+    /// its reads each on a thread of its own instead, and this makes them
+    /// together, so a test can take back what they found in order.
+    #[cfg(test)]
     pub fn watched(
         &mut self,
         cfg: &Config,
@@ -379,49 +376,114 @@ impl Collection {
             &panes,
             now,
             &mut |collection, returned| {
-                collection.found.clear();
-                let before: BTreeMap<String, ReadBefore> = returned
-                    .iter()
-                    .filter(|(_, answer)| matches!(answer, Ok(Refresh::Read { .. })))
-                    .filter_map(|(project, _)| {
-                        Some((project.name.clone(), collection.read_before(&project.name)?))
-                    })
-                    .collect();
-                for (project, answer) in returned {
-                    collection.take_in(project, answer, now);
-                }
-                if !collection
-                    .found
-                    .values()
-                    .any(|found| *found == Found::Moved)
-                {
-                    collection.vouched().into_iter().for_each(&mut *tell);
-                    return;
-                }
-                if collection.every_project_answered(cfg)
-                    && collection.moved_nothing_tied_across(&before)
-                {
-                    collection
-                        .answered_from_reads()
-                        .into_iter()
-                        .for_each(&mut *tell);
-                    collection.found.clear();
-                }
-                let snapshot = collection.drawn(
+                collection.took_back(
                     cfg,
                     trackers,
-                    &panes,
-                    &out_of_reach,
-                    &provider,
-                    Filter::All,
-                    now,
+                    returned,
+                    &Panes {
+                        panes: &panes,
+                        out_of_reach: &out_of_reach,
+                        provider: &provider,
+                    },
+                    tell,
                 );
-                collection
-                    .answers(&snapshot)
-                    .into_iter()
-                    .for_each(&mut *tell);
             },
         );
+        self.watching(cfg)
+    }
+
+    /// A read of each project `cfg` reads that `named` names, as of `now`,
+    /// each to be made wherever its caller likes and handed back to
+    /// [`Self::took_back`]. Only a project that `draws_trees` has its trees
+    /// assembled.
+    pub(super) fn reads_of(
+        &self,
+        cfg: &Config,
+        named: &dyn Fn(&str) -> bool,
+        draws_trees: &dyn Fn(&str) -> bool,
+        panes: &Arc<[Pane]>,
+        now: DateTime<Utc>,
+    ) -> Vec<ProjectRead> {
+        cfg.read()
+            .filter(|project| named(&project.name))
+            .map(|project| ProjectRead {
+                project: project.clone(),
+                panes: Arc::clone(panes),
+                draws_trees: draws_trees(&project.name),
+                standing: self
+                    .read
+                    .get(&project.name)
+                    .and_then(|read| read.taken_at.clone()),
+                probing: !self.once,
+                since: self
+                    .journals
+                    .get(&project.name)
+                    .and_then(|journal| journal.seq),
+                now,
+            })
+            .collect()
+    }
+
+    /// Take in the reads that `returned` together, and tell a watcher what
+    /// each project standing has new to say. A project not yet answered is
+    /// one no tree can see into, so a bead waiting on it is never told as
+    /// ready. Where the reads found nothing moved, nothing is drawn and only
+    /// the projects read are spoken of. Where they moved no bead an edge ties
+    /// to another project's, the projects read are spoken of from their reads
+    /// before anything is drawn, each bead with the readiness the trees last
+    /// gave it, and then again wherever the drawing moved that. What is
+    /// drawn is as of the earliest instant any of the reads was asked.
+    pub(super) fn took_back(
+        &mut self,
+        cfg: &Config,
+        trackers: &dyn Trackers,
+        returned: Vec<Answered>,
+        panes: &Panes<'_>,
+        tell: &mut dyn FnMut(Answer),
+    ) {
+        let Some(now) = returned.iter().map(|returned| returned.asked_at).min() else {
+            return;
+        };
+        self.found.clear();
+        let before: BTreeMap<String, ReadBefore> = returned
+            .iter()
+            .filter(|returned| matches!(returned.answer, Ok(Refresh::Read { .. })))
+            .filter_map(|returned| {
+                let project = returned.project();
+                Some((project.to_string(), self.read_before(project)?))
+            })
+            .collect();
+        for Answered {
+            project,
+            answer,
+            asked_at,
+        } in returned
+        {
+            self.take_in(&project, answer, asked_at);
+        }
+        if !self.found.values().any(|found| *found == Found::Moved) {
+            self.vouched().into_iter().for_each(&mut *tell);
+            return;
+        }
+        if self.every_project_answered(cfg) && self.moved_nothing_tied_across(&before) {
+            self.answered_from_reads().into_iter().for_each(&mut *tell);
+            self.found.clear();
+        }
+        let snapshot = self.drawn(
+            cfg,
+            trackers,
+            panes.panes,
+            panes.out_of_reach,
+            panes.provider,
+            Filter::All,
+            now,
+        );
+        self.answers(&snapshot).into_iter().for_each(&mut *tell);
+    }
+
+    /// What the source reading for a watcher arms its next reads from, as
+    /// the reads taken back so far leave it.
+    pub(super) fn watching(&self, cfg: &Config) -> Watched {
         let cfg = self.widened(cfg);
         Watched {
             projects: cfg.read().map(|project| project.name.clone()).collect(),
@@ -672,7 +734,7 @@ impl Collection {
 
     /// `cfg`, with its scope taking in every project read on demand that it
     /// can.
-    fn widened<'c>(&self, cfg: &'c Config) -> Cow<'c, Config> {
+    pub(super) fn widened<'c>(&self, cfg: &'c Config) -> Cow<'c, Config> {
         let mut widened = Cow::Borrowed(cfg);
         for project in &self.read_on_demand {
             if widened.scope.widens_to(project) {
@@ -701,8 +763,13 @@ impl Collection {
             panes,
             now,
             &mut |collection, returned| {
-                for (project, answer) in returned {
-                    collection.take_in(project, answer, now);
+                for Answered {
+                    project,
+                    answer,
+                    asked_at,
+                } in returned
+                {
+                    collection.take_in(&project, answer, asked_at);
                 }
             },
         );
@@ -783,49 +850,28 @@ impl Collection {
     /// something the screen can see. A read that panics is resumed here, on
     /// the thread that asked for it, once every other read has returned.
     #[allow(clippy::too_many_arguments)]
-    fn refresh_as_each_returns<'a>(
+    fn refresh_as_each_returns(
         &mut self,
-        cfg: &'a Config,
+        cfg: &Config,
         trackers: &dyn Trackers,
         named: &(dyn Fn(&str) -> bool + Sync),
         draws_trees: &(dyn Fn(&str) -> bool + Sync),
         panes: &[Pane],
         now: DateTime<Utc>,
-        returned: &mut dyn FnMut(&mut Self, Vec<Returned<'a>>),
+        returned: &mut dyn FnMut(&mut Self, Vec<Answered>),
     ) {
-        let compares = !self.once;
-        std::thread::scope(|reads| {
+        let reads = self.reads_of(cfg, named, draws_trees, &Arc::from(panes), now);
+        std::thread::scope(|scope| {
             let (answered, answers) = mpsc::channel();
-            let reading: Vec<_> = cfg
-                .read()
-                .filter(|p| named(&p.name))
-                .map(|project| {
-                    let standing = self
-                        .read
-                        .get(&project.name)
-                        .and_then(|read| read.taken_at.clone());
-                    let since = self
-                        .journals
-                        .get(&project.name)
-                        .and_then(|journal| journal.seq);
-                    let draws_trees = draws_trees(&project.name);
+            let reading: Vec<_> = reads
+                .into_iter()
+                .map(|read| {
                     let answered = answered.clone();
-                    reads.spawn(move || {
-                        let answer = refresh_project(
-                            trackers,
-                            project,
-                            cfg,
-                            panes,
-                            draws_trees,
-                            standing.as_ref(),
-                            compares,
-                            since,
-                            now,
-                        );
+                    scope.spawn(move || {
                         // The send fails only once whatever was taking the
                         // answers has panicked, and that panic is the one
                         // to report.
-                        let _ = answered.send((project, answer));
+                        let _ = answered.send(read.made(trackers, cfg));
                     })
                 })
                 .collect();
@@ -1104,7 +1150,10 @@ impl Collection {
     /// one collection — but it never closes for `bdi --json`, which builds a
     /// collection per invocation and so has watched nothing. That divergence
     /// between the screen and the published snapshot is `bdi-0tp.15`.
-    fn every_pane(&mut self, agents: &dyn Agents) -> (Vec<Pane>, AgentProvider, OutOfReach) {
+    pub(super) fn every_pane(
+        &mut self,
+        agents: &dyn Agents,
+    ) -> (Vec<Pane>, AgentProvider, OutOfReach) {
         let sessions = match agents.sessions() {
             Ok(sessions) => sessions,
             Err(failure) => {
@@ -1148,8 +1197,69 @@ impl Collection {
     }
 }
 
+/// One project's read, taken out of a collection to be made on a thread of
+/// its own: what it reads, and what the collection held of the project when
+/// it was taken.
+pub struct ProjectRead {
+    project: Project,
+    panes: Arc<[Pane]>,
+    draws_trees: bool,
+    standing: Option<ReadAt>,
+    probing: bool,
+    since: Option<u64>,
+    now: DateTime<Utc>,
+}
+
+impl ProjectRead {
+    /// The project this reads.
+    pub fn project(&self) -> &str {
+        &self.project.name
+    }
+
+    /// Make the read through `trackers`, as `cfg` says.
+    pub fn made(self, trackers: &dyn Trackers, cfg: &Config) -> Answered {
+        let answer = refresh_project(
+            trackers,
+            &self.project,
+            cfg,
+            &self.panes,
+            self.draws_trees,
+            self.standing.as_ref(),
+            self.probing,
+            self.since,
+            self.now,
+        );
+        Answered {
+            project: self.project,
+            answer,
+            asked_at: self.now,
+        }
+    }
+}
+
 /// A project whose read has returned, and what its tracker answered.
-type Returned<'a> = (&'a Project, Result<Refresh, OpenFailure>);
+pub struct Answered {
+    project: Project,
+    answer: Result<Refresh, OpenFailure>,
+    /// When the read was asked of the tracker, which is after every report
+    /// it answers was heard.
+    asked_at: DateTime<Utc>,
+}
+
+impl Answered {
+    /// The project that was read.
+    pub fn project(&self) -> &str {
+        &self.project.name
+    }
+}
+
+/// The panes a collection's reads were made against, and what the provider
+/// said of them, for drawing what the reads found.
+pub(super) struct Panes<'p> {
+    pub(super) panes: &'p [Pane],
+    pub(super) out_of_reach: &'p OutOfReach,
+    pub(super) provider: &'p AgentProvider,
+}
 
 /// One root's tree as a collection draws it: its project, its root, and the
 /// tree, or why there is none.
