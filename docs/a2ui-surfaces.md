@@ -263,3 +263,11 @@ the image's host sees what the reader typed before any press.
 
 **This page is the whole convention.** A viewer's own documentation says how
 it implements the page, and links it rather than defining the format again.
+
+## 7. Fixtures for renderers
+
+[`a2ui-fixtures/`](a2ui-fixtures/) holds stored surfaces with what a viewer
+does with each: the text a Text shows, the answer or dismissal a press on each
+Button produces, and the reason a viewer draws the description instead. They
+are test data for renderers, not rules for writers, and its README describes
+their format.

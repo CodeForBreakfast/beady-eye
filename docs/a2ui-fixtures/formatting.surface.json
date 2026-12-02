@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d5",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["volume", "job", "price", "berths", "cutoff", "accept"]},
+      {"id": "volume", "component": "Text", "text": {"@call": "formatString", "args": {"value": "${formatNumber(value:${/volume}, decimals:1)} cubic metres to lift"}}},
+      {"id": "job", "component": "Text", "text": {"@call": "formatString", "args": {"value": "Job ${formatNumber(value:${/job}, grouping:false)}"}}},
+      {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "/price"}, "currency": "GBP", "decimals": 0}}},
+      {"id": "berths", "component": "Text", "text": {"@call": "pluralize", "args": {"value": {"@path": "/berths"}, "one": "One berth", "other": {"@call": "formatString", "args": {"value": "${/berths} berths"}}}}},
+      {"id": "cutoff", "component": "Text", "text": {"@call": "formatString", "args": {"value": "Accept by ${formatDate(value:${/cutoff}, format:'EEEE d MMMM yyyy')}"}}},
+      {"id": "accept", "component": "Button", "child": "accept_label", "action": {"event": {"name": "accept_quote", "userMessage": {"@call": "formatString", "args": {"value": "Accept ${formatCurrency(value:${/price}, currency:'GBP', decimals:0)} for ${formatNumber(value:${/volume}, decimals:1)} cubic metres"}}, "context": {"job": {"@path": "/job"}, "price": {"@path": "/price"}}}}},
+      {"id": "accept_label", "component": "Text", "text": "Accept"}
+    ],
+    "dataModel": {
+      "volume": 12345.678,
+      "job": 20271,
+      "price": 18250,
+      "berths": 2,
+      "cutoff": "2027-03-14T12:00:00Z"
+    }
+  }
+}

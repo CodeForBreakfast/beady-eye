@@ -1,0 +1,19 @@
+{
+  "about": "formatString with nested calls, formatNumber with decimals and without grouping, formatCurrency, pluralize and formatDate, in Text and in a Button's userMessage",
+  "bead": "ark-7d5",
+  "draws": true,
+  "texts": [
+    {"component": "volume", "text": "12,345.7 cubic metres to lift"},
+    {"component": "job", "text": "Job 20271"},
+    {"component": "price", "text": "£18,250"},
+    {"component": "berths", "text": "2 berths"},
+    {"component": "cutoff", "text": "Accept by Sunday 14 March 2027"}
+  ],
+  "presses": [
+    {
+      "press": "accept",
+      "at": "2027-03-02T14:15:00Z",
+      "respond": "Accept £18,250 for 12,345.7 cubic metres\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"accept_quote\",\"surfaceId\":\"ark-7d5\",\"sourceComponentId\":\"accept\",\"timestamp\":\"2027-03-02T14:15:00Z\",\"userMessage\":\"Accept £18,250 for 12,345.7 cubic metres\",\"context\":{\"job\":20271,\"price\":18250}}}"
+    }
+  ]
+}
