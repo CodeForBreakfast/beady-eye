@@ -30,6 +30,8 @@ const CATALOG_PLACEHOLDER: &str = "https://a2ui.org/specification/v1_0/catalog.j
 const CREATE_SURFACE_SCHEMA: &str =
     "https://a2ui.org/specification/v1_0/agent_to_renderer.json#/$defs/CreateSurfaceMessage";
 
+const ACTION_SCHEMA: &str = "https://a2ui.org/specification/v1_0/renderer_to_agent.json";
+
 const BASIC_COMPONENTS: [&str; 18] = [
     "Text",
     "Image",
@@ -300,7 +302,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     {
         return Err("agent_function");
     }
-    against_schemas(&message).map_err(|_| "malformed")?;
+    against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
     let mut templates = Vec::new();
@@ -320,31 +322,32 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     })
 }
 
-/// Checks a stored surface against A2UI v1.0's own schemas, with the basic
+/// Checks a message against one of A2UI v1.0's own schemas, with the basic
 /// catalog in place of the placeholder.
-fn against_schemas(message: &Value) -> Result<(), String> {
+fn against_schemas(message: &Value, schema: &str) -> Result<(), String> {
     let parse =
         |text: &str| -> Value { serde_json::from_str(text).expect("A2UI's schemas are JSON") };
-    let envelope = parse(include_str!("../a2ui-v1_0/agent_to_renderer.json"));
+    let to_renderer = parse(include_str!("../a2ui-v1_0/agent_to_renderer.json"));
+    let to_agent = parse(include_str!("../a2ui-v1_0/renderer_to_agent.json"));
     let common = parse(include_str!("../a2ui-v1_0/common_types.json"));
     let mut catalog = parse(include_str!("../a2ui-v1_0/basic_catalog.json"));
     catalog["$id"] = CATALOG_PLACEHOLDER.into();
     let mut compiler = boon::Compiler::new();
-    for schema in [envelope, common, catalog] {
-        let id = schema["$id"]
+    for resource in [to_renderer, to_agent, common, catalog] {
+        let id = resource["$id"]
             .as_str()
             .expect("each schema names itself")
             .to_owned();
         compiler
-            .add_resource(&id, schema)
+            .add_resource(&id, resource)
             .unwrap_or_else(|e| panic!("{id} is added once: {e:#}"));
     }
     let mut schemas = boon::Schemas::new();
-    let create_surface = compiler
-        .compile(CREATE_SURFACE_SCHEMA, &mut schemas)
+    let compiled = compiler
+        .compile(schema, &mut schemas)
         .unwrap_or_else(|e| panic!("A2UI's schemas compile: {e:#}"));
     schemas
-        .validate(message, create_surface)
+        .validate(message, compiled)
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -466,8 +469,9 @@ fn problems(fixture: &Fixture) -> Vec<String> {
             }
         }
         (Some(true), Err(reason)) => {
-            let schemas = serde_json::from_str(&fixture.stored)
-                .map_or(Ok(()), |message| against_schemas(&message));
+            let schemas = serde_json::from_str(&fixture.stored).map_or(Ok(()), |message| {
+                against_schemas(&message, CREATE_SURFACE_SCHEMA)
+            });
             let why = schemas.err().map(|e| format!(": {e}")).unwrap_or_default();
             say(
                 &mut found,
@@ -840,6 +844,8 @@ fn check_respond(
         .ok_or("the answer's last line is not the action")?;
     let message: Value =
         serde_json::from_str(typed).map_err(|e| format!("the action is not JSON: {e}"))?;
+    against_schemas(&message, ACTION_SCHEMA)
+        .map_err(|e| format!("the action fails A2UI's schema: {e}"))?;
     let envelope = message.as_object().ok_or("the action is not an object")?;
     if envelope.len() != 2 || envelope.get("version") != Some(&Value::from("1.0")) {
         return Err("the action is not a v1.0 message holding only an action".into());
