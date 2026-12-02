@@ -400,7 +400,7 @@ impl EnvironmentCache {
     ) -> Result<Env, RunFailure> {
         let handed = digest_of(&self.handed);
         let recalled = self
-            .recalled(path)
+            .recalled(path, &handed)
             .filter(|kept| kept.path == path && kept.handed == handed);
         if let Some(current) = recalled
             .and_then(|kept| brought_up_to_date(kept.captured_under(&self.handed), path, runner))
@@ -412,8 +412,8 @@ impl EnvironmentCache {
         Ok(captured)
     }
 
-    fn recalled(&self, path: &Path) -> Option<Kept> {
-        serde_json::from_slice(&std::fs::read(self.file_for(path)).ok()?).ok()
+    fn recalled(&self, path: &Path, handed: &str) -> Option<Kept> {
+        serde_json::from_slice(&std::fs::read(self.file_for(path, handed)).ok()?).ok()
     }
 
     /// Written whole under another name and renamed into place, so a run
@@ -424,17 +424,19 @@ impl EnvironmentCache {
             .recursive(true)
             .mode(PRIVATE_DIRECTORY)
             .create(&self.dir)?;
-        written_whole(&self.file_for(&kept.path), |writing| {
+        written_whole(&self.file_for(&kept.path, &kept.handed), |writing| {
             Ok(serde_json::to_writer(writing, kept)?)
         })
     }
 
-    /// One file per project, so projects read side by side never write the
+    /// One file per project and environment handed, so neither projects read
+    /// side by side nor `bdi`s launched in different environments write the
     /// same file. The path is hashed because it may be longer than a file
-    /// name may be; the path kept inside is what says whose it is.
-    fn file_for(&self, path: &Path) -> PathBuf {
+    /// name may be; the path and digest kept inside are what say whose it is.
+    fn file_for(&self, path: &Path, handed: &str) -> PathBuf {
         let mut hasher = DefaultHasher::new();
         path.hash(&mut hasher);
+        handed.hash(&mut hasher);
         self.dir.join(format!("{:016x}.json", hasher.finish()))
     }
 }
@@ -1638,6 +1640,27 @@ mod tests {
         read(&runner, &entered_with_direnv(), &cache).unwrap();
 
         assert!(entered_the_directory(&runner));
+    }
+
+    /// Every `bdi` in a pane is launched in an environment of its own, and
+    /// several read the same projects at once. Each keeps what it captured
+    /// beside the others' rather than over them, so none enters a directory
+    /// again because another `bdi` read it in between.
+    #[test]
+    fn runs_launched_in_different_environments_each_keep_their_own() {
+        let here = an_empty_cache("side-by-side");
+        let elsewhere = cache_in(
+            "side-by-side",
+            &[("HOME", "/home/someone"), ("PATH", "/opt/other/bin")],
+        );
+        first_run(&here);
+        first_run(&elsewhere);
+
+        for cache in [&here, &elsewhere] {
+            let runner = direnv_allowing().with(STILL_CURRENT, "");
+            read(&runner, &entered_with_direnv(), cache).unwrap();
+            assert!(!entered_the_directory(&runner));
+        }
     }
 
     /// Only direnv can say whether what it produced is still current, and it
