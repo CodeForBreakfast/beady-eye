@@ -574,8 +574,22 @@ impl<'r> Cli<'r> {
 impl Cli<'_> {
     /// `project`'s tracker, opened in the environment its config asks for.
     fn reader(&self, project: &Project) -> Result<Reader<'_>, OpenFailure> {
-        let kept = self.credentials.recalls(project);
-        let env = self.environment(project)?;
+        let entered = environment::entered(
+            self.runner,
+            project,
+            self.ambient.as_deref(),
+            self.cache.as_ref(),
+        )?;
+        let recalled = self.credentials.recalled(project, &entered);
+        let kept = recalled.is_some();
+        let env = match recalled {
+            Some(env) => env,
+            None => {
+                let env = environment::credentialled(self.runner, project, entered)?;
+                self.credentials.keep(project, &env);
+                env
+            }
+        };
         Ok(Reader {
             runner: self.runner,
             name: project.name.clone(),
@@ -594,17 +608,6 @@ impl Cli<'_> {
             unfinished_work: self.unfinished_work,
             probed: Mutex::default(),
         })
-    }
-
-    /// The environment `project`'s tracker is read in.
-    fn environment(&self, project: &Project) -> Result<Env, OpenFailure> {
-        environment::tracker_env(
-            self.runner,
-            project,
-            self.ambient.as_deref(),
-            self.cache.as_ref(),
-            Some(&self.credentials),
-        )
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
@@ -953,11 +956,28 @@ impl Reader<'_> {
         match self.answered_in_time(&argv, retrying, &env) {
             Err(failure) if failure.kind == FailureKind::Auth => {
                 match self.credentialled_again(&env) {
-                    Some(env) => self.answered_in_time(&argv, retrying, &env),
+                    Some(env) => {
+                        let again = self.answered_in_time(&argv, retrying, &env);
+                        if again.as_ref().is_err_and(|f| f.kind == FailureKind::Auth) {
+                            self.forget_the_password(&env);
+                        }
+                        again
+                    }
                     None => Err(failure),
                 }
             }
             answered => answered,
+        }
+    }
+
+    /// Have the next read ask the credential command again, rather than offer
+    /// the password in `refused`.
+    fn forget_the_password(&self, refused: &Env) {
+        if let Some(recredentialling) = &self.recredentialling {
+            recredentialling
+                .cli
+                .credentials
+                .forget(&recredentialling.project, refused);
         }
     }
 
@@ -966,27 +986,26 @@ impl Reader<'_> {
     /// be refused the same.
     ///
     /// A password the CLI kept from an earlier read is asked for again once,
-    /// and whichever of the reader's calls was refused first does the asking
+    /// in the environment the reader was opened in, and only the password
+    /// changes, so the call reaches the tracker it was first sent to.
+    /// Whichever of the reader's calls was refused first does the asking
     /// while the rest wait for it. A refusal never lands a write, so a write
     /// is tried again too. A password that was refused is forgotten either
     /// way, so the next read asks afresh.
     fn credentialled_again(&self, refused: &Env) -> Option<Env> {
         let recredentialling = self.recredentialling.as_ref()?;
+        let cli = recredentialling.cli;
+        let project = &recredentialling.project;
         let mut env = self.env.lock().unwrap();
         if *env != *refused {
             return Some(env.clone());
         }
-        recredentialling
-            .cli
-            .credentials
-            .forget(&recredentialling.project);
+        cli.credentials.forget(project, &env);
         if !std::mem::take(&mut *recredentialling.kept.lock().unwrap()) {
             return None;
         }
-        *env = recredentialling
-            .cli
-            .environment(&recredentialling.project)
-            .ok()?;
+        *env = environment::credentialled(cli.runner, project, env.clone()).ok()?;
+        cli.credentials.keep(project, &env);
         Some(env.clone())
     }
 
@@ -1787,7 +1806,6 @@ fn writing(
         project,
         environment::ambient_credential().as_deref(),
         environment::EnvironmentCache::here().as_ref(),
-        None,
     )
     .map_err(|failure| match failure {
         OpenFailure::NoEnvironment { error: None } => {
@@ -2486,7 +2504,7 @@ mod tests {
 
     use crate::collect::environment::CREDENTIAL_VAR;
     use crate::collect::run::testing::{
-        a_dropped_connection, a_failed_dial, a_server_at_its_cap, FakeRunner,
+        a_dropped_connection, a_failed_dial, a_server_at_its_cap, Call, FakeRunner,
     };
     use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
@@ -3191,6 +3209,134 @@ mod tests {
                 .unwrap();
             assert_eq!(last.env, credentialled(), "{argv}");
         }
+    }
+
+    /// A project entered by a wrapper `bdi` keeps nothing of, so each read
+    /// enters it afresh, and whose password comes from a credential command.
+    fn entered_and_credentialled() -> Project {
+        Project {
+            environment_command: Some(Command::Line(NIX.to_string())),
+            ..credentialled_by_a_command()
+        }
+    }
+
+    const NIX: &str = "nix develop -c";
+    const BLOCKED_CALL: &str = "blocked --json";
+
+    fn entered_by_nix() -> String {
+        format!("{NIX} env -0")
+    }
+
+    fn last_call(runner: &FakeRunner, argv: &str) -> Call {
+        runner
+            .calls()
+            .into_iter()
+            .rfind(|call| call.argv == argv)
+            .unwrap()
+    }
+
+    /// Only the password changes when a refused one is asked for again, so
+    /// the call goes again to the tracker it was first sent to, whatever
+    /// entering the directory would say by now. The fake has two entries
+    /// staged and panics on a third.
+    #[test]
+    fn a_refused_password_is_asked_for_again_where_the_read_was_opened() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                &entered_by_nix(),
+                vec![
+                    Ok("TRACKER=here".to_string()),
+                    Ok("TRACKER=here".to_string()),
+                ],
+            )
+            .in_turn(
+                ASKED_FOR_THE_PASSWORD,
+                vec![Ok("the-old-one\n".to_string()), Ok("hunter2\n".to_string())],
+            )
+            .in_turn(
+                &spelled(BLOCKED_CALL),
+                vec![Ok("[]".to_string()), Err(refused()), Ok("[]".to_string())],
+            );
+        let cli = launched_with(&runner, None);
+        cli.of(&entered_and_credentialled())
+            .unwrap()
+            .blocked()
+            .unwrap();
+
+        cli.of(&entered_and_credentialled())
+            .unwrap()
+            .blocked()
+            .unwrap();
+
+        let retried = last_call(&runner, &spelled(BLOCKED_CALL));
+        assert_eq!(retried.env.get("TRACKER").map(String::as_str), Some("here"));
+        assert_eq!(
+            retried.env.get(CREDENTIAL_VAR).map(String::as_str),
+            Some("hunter2")
+        );
+    }
+
+    /// The credential command runs in what entering the directory produced,
+    /// and its answer may depend on that, so a read that entered somewhere
+    /// else asks it afresh.
+    #[test]
+    fn a_password_is_asked_for_afresh_where_entering_the_directory_changed() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                &entered_by_nix(),
+                vec![
+                    Ok("ACCOUNT=one".to_string()),
+                    Ok("ACCOUNT=other".to_string()),
+                ],
+            )
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(BLOCKED_CALL), "[]");
+        let cli = launched_with(&runner, None);
+
+        for _ in 0..2 {
+            cli.of(&entered_and_credentialled())
+                .unwrap()
+                .blocked()
+                .unwrap();
+        }
+
+        assert_eq!(asked_for_the_password(&runner), 2);
+    }
+
+    /// A password the command gave again that the tracker refuses as well is
+    /// not offered on the next read, which asks the command afresh.
+    #[test]
+    fn a_password_refused_when_asked_for_again_is_not_kept() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                ASKED_FOR_THE_PASSWORD,
+                vec![
+                    Ok("the-old-one\n".to_string()),
+                    Ok("still-wrong\n".to_string()),
+                    Ok("hunter2\n".to_string()),
+                ],
+            )
+            .in_turn(
+                &spelled(BLOCKED_CALL),
+                vec![
+                    Ok("[]".to_string()),
+                    Err(refused()),
+                    Err(refused()),
+                    Ok("[]".to_string()),
+                ],
+            );
+        let cli = launched_with(&runner, None);
+        let read = || cli.of(&credentialled_by_a_command()).unwrap().blocked();
+        read().unwrap();
+        read().unwrap_err();
+
+        read().unwrap();
+
+        assert_eq!(asked_for_the_password(&runner), 3);
+        assert_eq!(
+            last_call(&runner, &spelled(BLOCKED_CALL)).env,
+            credentialled()
+        );
     }
 
     /// A password the credential command has only just given is the one it

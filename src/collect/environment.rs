@@ -131,9 +131,6 @@ pub fn forget_the_callers_tracker() {
 /// has no such question — the password is whatever the credential command
 /// last wrote.
 ///
-/// A caller holding [`Credentials`] is handed the password the command last
-/// said rather than run it again, and asks again once the tracker refuses it.
-///
 /// The ambient credential underneath all three is what lets a single-tracker
 /// setup configure nothing at all.
 ///
@@ -161,7 +158,18 @@ pub fn tracker_env(
     project: &Project,
     ambient: Option<&str>,
     cache: Option<&EnvironmentCache>,
-    credentials: Option<&Credentials>,
+) -> Result<Env, OpenFailure> {
+    credentialled(runner, project, entered(runner, project, ambient, cache)?)
+}
+
+/// What [`tracker_env`] produces before the project's credential command
+/// answers: the ambient credential, what entering the directory set, where a
+/// tracker on a server sits, and the journal.
+pub fn entered(
+    runner: &dyn Runner,
+    project: &Project,
+    ambient: Option<&str>,
+    cache: Option<&EnvironmentCache>,
 ) -> Result<Env, OpenFailure> {
     let mut env = ambient.map_or_else(Env::new, |password| {
         Env::from([(CREDENTIAL_VAR.to_string(), password.to_string())])
@@ -196,63 +204,89 @@ pub fn tracker_env(
     if project.events_journal {
         env.insert(EVENTS_JOURNAL_VAR.to_string(), "1".to_string());
     }
+    Ok(env)
+}
+
+/// `env` with the password `project`'s credential command gives now, run in
+/// `env`, in place of whatever password `env` held. Where the project names
+/// no credential command, `env` as it is.
+pub fn credentialled(
+    runner: &dyn Runner,
+    project: &Project,
+    mut env: Env,
+) -> Result<Env, OpenFailure> {
     if let Some(command) = &project.credential_command {
-        let recalled = credentials.and_then(|credentials| credentials.recalled(project));
-        let password = match recalled {
-            Some(password) => password,
-            None => {
-                let password = runner
-                    .run("sh", &["-c", command], Some(&project.path), &lending(&env))
-                    .map_err(|_| OpenFailure::NoCredential)?
-                    .trim_end_matches(['\r', '\n'])
-                    .to_string();
-                if let Some(credentials) = credentials {
-                    credentials.keep(project, &password);
-                }
-                password
-            }
-        };
-        env.insert(CREDENTIAL_VAR.to_string(), password);
+        let password = runner
+            .run("sh", &["-c", command], Some(&project.path), &lending(&env))
+            .map_err(|_| OpenFailure::NoCredential)?;
+        env.insert(
+            CREDENTIAL_VAR.to_string(),
+            password.trim_end_matches(['\r', '\n']).to_string(),
+        );
     }
     Ok(env)
 }
 
 /// What each project's credential command last said, held in memory and
 /// never written anywhere, for a process that reads the same trackers over
-/// and over. Whoever holds one forgets a project's password when its tracker
-/// refuses it.
+/// and over. Whoever holds one forgets a password its tracker refuses.
+///
+/// A password is kept for the project, its command and the environment the
+/// command ran in, because the command's answer may depend on any of them.
 #[derive(Default)]
 pub struct Credentials {
-    kept: Mutex<BTreeMap<(PathBuf, String), String>>,
+    kept: Mutex<BTreeMap<Answered, String>>,
+}
+
+/// What a credential command's answer was given for.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Answered {
+    project: String,
+    path: PathBuf,
+    command: String,
+    ran_in: String,
 }
 
 impl Credentials {
-    /// Whether `project`'s password is one an earlier read was given.
-    pub fn recalls(&self, project: &Project) -> bool {
-        self.recalled(project).is_some()
+    /// `entered` with the password kept for `project` in it, where one is.
+    pub fn recalled(&self, project: &Project, entered: &Env) -> Option<Env> {
+        let password = self
+            .kept
+            .lock()
+            .unwrap()
+            .get(&Self::answered(project, entered)?)
+            .cloned()?;
+        let mut env = entered.clone();
+        env.insert(CREDENTIAL_VAR.to_string(), password);
+        Some(env)
     }
 
-    /// Ask `project`'s credential command afresh on its next read.
-    pub fn forget(&self, project: &Project) {
-        if let Some(key) = Self::key(project) {
-            self.kept.lock().unwrap().remove(&key);
+    /// Keep the password `env` holds for `project`, where its credential
+    /// command gave it.
+    pub fn keep(&self, project: &Project, env: &Env) {
+        let (Some(answered), Some(password)) =
+            (Self::answered(project, env), env.get(CREDENTIAL_VAR))
+        else {
+            return;
+        };
+        self.kept.lock().unwrap().insert(answered, password.clone());
+    }
+
+    /// Ask `project`'s credential command afresh the next time it is read in
+    /// `env`.
+    pub fn forget(&self, project: &Project, env: &Env) {
+        if let Some(answered) = Self::answered(project, env) {
+            self.kept.lock().unwrap().remove(&answered);
         }
     }
 
-    fn recalled(&self, project: &Project) -> Option<String> {
-        self.kept.lock().unwrap().get(&Self::key(project)?).cloned()
-    }
-
-    fn keep(&self, project: &Project, password: &str) {
-        if let Some(key) = Self::key(project) {
-            self.kept.lock().unwrap().insert(key, password.to_string());
-        }
-    }
-
-    /// A password is the command's answer in the project's directory, so a
-    /// config naming another command asks it.
-    fn key(project: &Project) -> Option<(PathBuf, String)> {
-        Some((project.path.clone(), project.credential_command.clone()?))
+    fn answered(project: &Project, env: &Env) -> Option<Answered> {
+        Some(Answered {
+            project: project.name.clone(),
+            path: project.path.clone(),
+            command: project.credential_command.clone()?,
+            ran_in: digest_of(&lending(env)),
+        })
     }
 }
 
@@ -851,7 +885,7 @@ mod tests {
             ]),
         );
 
-        let env = tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap();
+        let env = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap();
 
         assert_eq!(
             env.get("BEADS_DOLT_PASSWORD").map(String::as_str),
@@ -878,7 +912,6 @@ mod tests {
             &entered_with_direnv(),
             Some("the-launching-shells-password"),
             None,
-            None,
         )
         .unwrap();
 
@@ -902,7 +935,7 @@ mod tests {
             ),
         );
 
-        let env = tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap();
+        let env = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap();
 
         assert_eq!(env.get(CREDENTIAL_VAR).map(String::as_str), Some("hunter2"));
         assert_eq!(
@@ -934,8 +967,7 @@ mod tests {
                 },
             );
 
-            let failure =
-                tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap_err();
+            let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
             assert_eq!(
                 failure,
@@ -986,7 +1018,7 @@ mod tests {
             .with(ALLOWED_OR_NOT, &status_of_the_envrc(DENIED));
 
         let failure =
-            tracker_env(&runner, &entered_with_direnv(), Some("hunter2"), None, None).unwrap_err();
+            tracker_env(&runner, &entered_with_direnv(), Some("hunter2"), None).unwrap_err();
 
         assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
@@ -1005,7 +1037,7 @@ mod tests {
                 r#"{"config": {}, "state": {"foundRC": null, "loadedRC": null}}"#,
             );
 
-        let failure = tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap_err();
+        let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
         assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
     }
@@ -1024,8 +1056,7 @@ mod tests {
                 ),
             };
 
-            let failure =
-                tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap_err();
+            let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
             assert_eq!(
                 failure,
@@ -1056,7 +1087,7 @@ mod tests {
                 },
             );
 
-        let failure = tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap_err();
+        let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
         assert_eq!(
             failure,
@@ -1083,7 +1114,7 @@ mod tests {
         };
 
         assert_eq!(
-            tracker_env(&runner, &project, None, None, None).unwrap_err(),
+            tracker_env(&runner, &project, None, None).unwrap_err(),
             OpenFailure::NoEnvironment { error: None }
         );
     }
@@ -1115,7 +1146,7 @@ mod tests {
             ..entered_with_direnv()
         };
 
-        let env = tracker_env(&runner, &project, None, None, None).unwrap();
+        let env = tracker_env(&runner, &project, None, None).unwrap();
 
         let call = runner.call("sh -c op read the/password");
         assert_eq!(
@@ -1151,7 +1182,7 @@ mod tests {
     fn a_project_that_says_nothing_about_its_environment_is_read_without_running_anything() {
         let runner = FakeRunner::default();
 
-        let env = tracker_env(&runner, &ambient_project(), Some("hunter2"), None, None).unwrap();
+        let env = tracker_env(&runner, &ambient_project(), Some("hunter2"), None).unwrap();
 
         assert_eq!(env, credentialled());
         assert_eq!(
@@ -1171,7 +1202,7 @@ mod tests {
             ..ambient_project()
         };
 
-        let env = tracker_env(&FakeRunner::default(), &project, None, None, None).unwrap();
+        let env = tracker_env(&FakeRunner::default(), &project, None, None).unwrap();
 
         assert_eq!(env.get("BD_EVENTS_JOURNAL").map(String::as_str), Some("1"));
     }
@@ -1252,7 +1283,6 @@ mod tests {
             &project,
             Some("the-launching-shells-password"),
             None,
-            None,
         )
         .unwrap();
 
@@ -1297,7 +1327,7 @@ mod tests {
         let dir = a_fresh_directory("on-a-server");
         let runner = FakeRunner::default();
 
-        let env = tracker_env(&runner, &on_a_server(&dir), Some("hunter2"), None, None).unwrap();
+        let env = tracker_env(&runner, &on_a_server(&dir), Some("hunter2"), None).unwrap();
 
         assert_eq!(
             env,
@@ -1343,7 +1373,7 @@ mod tests {
             ]),
         );
 
-        let env = tracker_env(&runner, &project, None, None, None).unwrap();
+        let env = tracker_env(&runner, &project, None, None).unwrap();
 
         for (name, value) in [
             ("BEADS_DOLT_SERVER_DATABASE", "arkham"),
@@ -1396,7 +1426,7 @@ mod tests {
             ..on_a_server(&file)
         };
 
-        let failure = tracker_env(&FakeRunner::default(), &project, None, None, None).unwrap_err();
+        let failure = tracker_env(&FakeRunner::default(), &project, None, None).unwrap_err();
 
         assert!(
             matches!(failure, OpenFailure::NoEnvironment { .. }),
@@ -1415,8 +1445,7 @@ mod tests {
             &exported(&[("PATH", "/nix/bin")]),
         );
 
-        let env =
-            tracker_env(&runner, &entered_with_direnv(), Some("hunter2"), None, None).unwrap();
+        let env = tracker_env(&runner, &entered_with_direnv(), Some("hunter2"), None).unwrap();
 
         assert_eq!(env.get(CREDENTIAL_VAR).map(String::as_str), Some("hunter2"));
         assert_eq!(
@@ -1433,7 +1462,7 @@ mod tests {
         let runner = direnv_allowing().with(&entering_the_directory(), &exported(&[]));
 
         assert_eq!(
-            tracker_env(&runner, &entered_with_direnv(), None, None, None).unwrap(),
+            tracker_env(&runner, &entered_with_direnv(), None, None).unwrap(),
             Env::new()
         );
     }
@@ -1484,7 +1513,6 @@ mod tests {
             let failure = tracker_env(
                 &runner,
                 &credentialled_by("op read the/password"),
-                None,
                 None,
                 None,
             )
@@ -1581,7 +1609,7 @@ mod tests {
         project: &Project,
         cache: &EnvironmentCache,
     ) -> Result<Env, OpenFailure> {
-        tracker_env(runner, project, None, Some(cache), None)
+        tracker_env(runner, project, None, Some(cache))
     }
 
     /// The first run on a machine, which has nothing kept and so enters the
