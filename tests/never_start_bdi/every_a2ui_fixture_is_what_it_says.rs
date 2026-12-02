@@ -192,8 +192,9 @@ fn read(path: &Path) -> String {
 /// A surface that passed the format, with its components by id.
 struct Surface {
     components: BTreeMap<String, Map<String, Value>>,
-    /// The ids a list template draws once per item.
-    templated: BTreeSet<String>,
+    /// The ids a list template draws once per item, with the number of items
+    /// where the template reads a path from the root of the data model.
+    templated: BTreeMap<String, Option<usize>>,
 }
 
 impl Surface {
@@ -288,7 +289,19 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     {
         return Err("agent_function");
     }
-    let templated = descendants(&components, templates);
+    let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
+    let mut templated = BTreeMap::new();
+    for (root, path) in templates {
+        let items = path.starts_with('/').then(|| {
+            model
+                .pointer(&path)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        });
+        for id in descendants(&components, root) {
+            templated.entry(id).or_insert(items);
+        }
+    }
     Ok(Surface {
         components,
         templated,
@@ -296,8 +309,8 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
 }
 
 /// The ids a component names as its children, adding to `templates` the id
-/// that a list template draws once per item.
-fn children(component: &Map<String, Value>, templates: &mut Vec<String>) -> Vec<String> {
+/// that a list template draws once per item, with the path it reads.
+fn children(component: &Map<String, Value>, templates: &mut Vec<(String, String)>) -> Vec<String> {
     let mut ids = Vec::new();
     let mut take = |value: Option<&Value>| {
         if let Some(id) = value.and_then(Value::as_str) {
@@ -319,7 +332,8 @@ fn children(component: &Map<String, Value>, templates: &mut Vec<String>) -> Vec<
         Some(Value::Array(listed)) => listed.iter().for_each(|id| take(Some(id))),
         Some(Value::Object(template)) => {
             if let Some(id) = template.get("componentId").and_then(Value::as_str) {
-                templates.push(id.to_owned());
+                let path = template.get("path").and_then(Value::as_str).unwrap_or("");
+                templates.push((id.to_owned(), path.to_owned()));
                 ids.push(id.to_owned());
             }
         }
@@ -330,8 +344,9 @@ fn children(component: &Map<String, Value>, templates: &mut Vec<String>) -> Vec<
 
 fn descendants(
     components: &BTreeMap<String, Map<String, Value>>,
-    mut pending: Vec<String>,
+    root: String,
 ) -> BTreeSet<String> {
+    let mut pending = vec![root];
     let mut found = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if found.insert(id.clone()) {
@@ -406,15 +421,25 @@ fn problems(fixture: &Fixture) -> Vec<String> {
                     "is drawn, so gives no reason for refusing".into(),
                 );
             }
-            for text in list(expect, "texts") {
-                if let Err(what) = check_text(surface, text) {
-                    say(&mut found, what);
+            match list(expect, "texts") {
+                Ok(texts) => {
+                    for text in texts {
+                        if let Err(what) = check_text(surface, text) {
+                            say(&mut found, what);
+                        }
+                    }
                 }
+                Err(what) => say(&mut found, what),
             }
-            for (index, press) in list(expect, "presses").iter().enumerate() {
-                if let Err(what) = check_press(bead, surface, press) {
-                    say(&mut found, format!("press {index}: {what}"));
+            match list(expect, "presses") {
+                Ok(presses) => {
+                    for (index, press) in presses.iter().enumerate() {
+                        if let Err(what) = check_press(bead, surface, press) {
+                            say(&mut found, format!("press {index}: {what}"));
+                        }
+                    }
                 }
+                Err(what) => say(&mut found, what),
             }
         }
         (None, _) => say(
@@ -437,11 +462,13 @@ fn only_keys(object: &Value, allowed: &[&str]) -> Result<(), String> {
     }
 }
 
-fn list<'a>(expect: &'a Value, key: &str) -> &'a [Value] {
-    expect
-        .get(key)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+/// A list the format lets an object leave out, which is empty when it does.
+fn list<'a>(object: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    match object.get(key) {
+        None => Ok(&[]),
+        Some(Value::Array(items)) => Ok(items),
+        Some(other) => Err(format!("its {key} is {other}, not a list")),
+    }
 }
 
 fn check_text(surface: &Surface, text: &Value) -> Result<(), String> {
@@ -454,27 +481,41 @@ fn check_text(surface: &Surface, text: &Value) -> Result<(), String> {
         return Err(format!("{id} is not a Text"));
     }
     check_item(surface, id, text)?;
-    text.get("text")
+    let shown = text
+        .get("text")
         .and_then(Value::as_str)
-        .map(drop)
-        .ok_or_else(|| format!("the text of {id} is not a string"))
+        .ok_or_else(|| format!("the text of {id} is not a string"))?;
+    match surface.components[id].get("text") {
+        Some(Value::String(literal)) if literal != shown => {
+            Err(format!("{id} shows {literal:?}, not {shown:?}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// An `item` says which instance of a list template is meant, so it is
 /// there exactly when the component is drawn once per item.
 fn check_item(surface: &Surface, id: &str, named: &Value) -> Result<(), String> {
-    match (named.get("item"), surface.templated.contains(id)) {
-        (None, false) => Ok(()),
-        (Some(item), true) if item.is_u64() => Ok(()),
-        (Some(_), true) => Err(format!("the item of {id} is not an index")),
-        (None, true) => Err(format!("{id} is drawn once per item, so needs an item")),
-        (Some(_), false) => Err(format!("{id} is drawn once, so takes no item")),
+    match (named.get("item"), surface.templated.get(id)) {
+        (None, None) => Ok(()),
+        (Some(_), None) => Err(format!("{id} is drawn once, so takes no item")),
+        (None, Some(_)) => Err(format!("{id} is drawn once per item, so needs an item")),
+        (Some(_), Some(None)) => Err(format!(
+            "{id} is inside a template whose path is relative, so no item names one instance"
+        )),
+        (Some(item), Some(Some(items))) => match item.as_u64() {
+            Some(index) if index < *items as u64 => Ok(()),
+            Some(index) => Err(format!(
+                "{id} is drawn {items} times, so has no item {index}"
+            )),
+            None => Err(format!("the item of {id} is not an index")),
+        },
     }
 }
 
 fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), String> {
     only_keys(press, &PRESS_KEYS)?;
-    for set in list(press, "set") {
+    for set in list(press, "set")? {
         check_input(surface, set)?;
     }
     let id = press
@@ -524,7 +565,7 @@ fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
         Some("TextField" | "DateTimeInput") => value.is_string(),
         Some("CheckBox") => value.is_boolean(),
         Some("ChoicePicker") => {
-            let offered: Vec<_> = list(&Value::Object(surface.components[id].clone()), "options")
+            let offered: Vec<_> = list(&Value::Object(surface.components[id].clone()), "options")?
                 .iter()
                 .filter_map(|option| option.get("value").cloned())
                 .collect();
@@ -661,7 +702,7 @@ fn check_opens(action: Option<&Map<String, Value>>, url: &Value) -> Result<(), S
 /// A Button is disabled while any of its checks fails. The press lists the
 /// messages of the checks that fail, in the order the Button gives them.
 fn check_disabled(button: &Map<String, Value>, failing: &Value) -> Result<(), String> {
-    let messages: Vec<_> = list(&Value::Object(button.clone()), "@checks")
+    let messages: Vec<_> = list(&Value::Object(button.clone()), "@checks")?
         .iter()
         .filter_map(|check| check.get("message").cloned())
         .collect();
