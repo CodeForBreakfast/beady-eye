@@ -397,24 +397,39 @@ fn descendants(
 }
 
 /// Collects the name of every function a value calls, directly or inside a
-/// `formatString` expression.
+/// `formatString` template.
 fn called(value: &Value, calls: &mut BTreeSet<String>) {
     match value {
         Value::Object(object) => {
             if let Some(name) = object.get("@call").and_then(Value::as_str) {
                 calls.insert(name.to_owned());
             }
+            if let Some(template) = format_string(value) {
+                let interpolated = Regex::new(r"\$\{\s*(@?[A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
+                for call in interpolated.captures_iter(template) {
+                    if !escaped(template, call.get(0).unwrap().start()) {
+                        calls.insert(call[1].to_owned());
+                    }
+                }
+            }
             object.values().for_each(|inner| called(inner, calls));
         }
         Value::Array(items) => items.iter().for_each(|inner| called(inner, calls)),
-        Value::String(text) => {
-            let interpolated = Regex::new(r"\$\{\s*(@?[A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
-            for call in interpolated.captures_iter(text) {
-                calls.insert(call[1].to_owned());
-            }
-        }
         _ => {}
     }
+}
+
+/// The template a `formatString` call interpolates, where `value` is one.
+fn format_string(value: &Value) -> Option<&str> {
+    if value.get("@call")? != "formatString" {
+        return None;
+    }
+    value.get("args")?.get("value")?.as_str()
+}
+
+/// Whether the `${` at `start` is written `\${`, which A2UI keeps as text.
+fn escaped(template: &str, start: usize) -> bool {
+    template[..start].ends_with('\\')
 }
 
 /// Everything wrong with one fixture, as sentences naming it.
@@ -749,8 +764,16 @@ fn failing_checks(
     let mut failing = Vec::new();
     for check in list(&Value::Object(button.clone()), "@checks")? {
         let condition = check.get("condition").unwrap_or(&Value::Null);
-        if evaluate(condition, model, scope)? == Value::Bool(false) {
-            failing.push(check.get("message").cloned().unwrap_or(Value::Null));
+        match evaluate(condition, model, scope)? {
+            Value::Bool(true) => {}
+            Value::Bool(false) => {
+                failing.push(check.get("message").cloned().unwrap_or(Value::Null))
+            }
+            other => {
+                return Err(format!(
+                    "the test reads no check result but a boolean, not {other}"
+                ))
+            }
         }
     }
     Ok(failing)
@@ -769,13 +792,18 @@ fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
         Some("TextField" | "DateTimeInput") => value.is_string(),
         Some("CheckBox") => value.is_boolean(),
         Some("ChoicePicker") => {
-            let offered: Vec<_> = list(&Value::Object(surface.components[id].clone()), "options")?
+            let picker = &surface.components[id];
+            let offered: Vec<_> = list(&Value::Object(picker.clone()), "options")?
                 .iter()
                 .filter_map(|option| option.get("value").cloned())
                 .collect();
-            value
-                .as_array()
-                .is_some_and(|picked| picked.iter().all(|pick| offered.contains(pick)))
+            let most = match picker.get("variant").and_then(Value::as_str) {
+                Some("multipleSelection") => offered.len(),
+                _ => 1,
+            };
+            value.as_array().is_some_and(|picked| {
+                picked.len() <= most && picked.iter().all(|pick| offered.contains(pick))
+            })
         }
         _ => return Err(format!("{id} is not an input")),
     };
@@ -945,27 +973,29 @@ fn check_message(bound: &Value, given: &str, model: &Value, scope: &str) -> Resu
 /// A format function nested inside `formatString` is left to a renderer, so a
 /// message that nests one resolves to `None`.
 fn message(bound: &Value, model: &Value, scope: &str) -> Result<Option<String>, String> {
-    let template = match bound.get("@call").and_then(Value::as_str) {
-        Some("formatString") => bound["args"]["value"]
-            .as_str()
-            .ok_or("formatString is given no text")?,
-        Some(_) => return Ok(None),
-        None => return Ok(Some(shown(&evaluate(bound, model, scope)?))),
+    let template = match (format_string(bound), bound.get("@call")) {
+        (Some(template), _) => template,
+        (None, Some(_)) => return Ok(None),
+        (None, None) => return Ok(Some(shown(&evaluate(bound, model, scope)?))),
     };
     let interpolated = Regex::new(r"\$\{([^}]*)\}").unwrap();
+    let literal = |text: &str| text.replace("\\${", "${");
     let mut text = String::new();
     let mut last = 0;
     for found in interpolated.captures_iter(template) {
+        let whole = found.get(0).unwrap();
+        if escaped(template, whole.start()) {
+            continue;
+        }
         let path = found[1].trim();
         if path.contains('(') {
             return Ok(None);
         }
-        let whole = found.get(0).unwrap();
-        text.push_str(&template[last..whole.start()]);
+        text.push_str(&literal(&template[last..whole.start()]));
         text.push_str(&shown(&evaluate(&json!({"@path": path}), model, scope)?));
         last = whole.end();
     }
-    text.push_str(&template[last..]);
+    text.push_str(&literal(&template[last..]));
     Ok(Some(text))
 }
 
