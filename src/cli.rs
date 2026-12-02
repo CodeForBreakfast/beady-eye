@@ -2521,7 +2521,8 @@ kadath = ["kad-11"]
         let socket = dir.join("watcher.sock");
         let _ = std::fs::remove_file(&socket);
         let watcher = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let asked = std::thread::spawn(move || {
+        let (asking, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
             let (connection, _) = watcher.accept().unwrap();
             let mut answering = connection.try_clone().unwrap();
             let mut line = String::new();
@@ -2530,13 +2531,16 @@ kadath = ["kad-11"]
             let line = line.trim_end().to_string();
             let refused = serde_json::json!({ "line": "refused", "asked": line, "reason": "unknown-project" });
             writeln!(answering, "{refused}").unwrap();
-            line
+            let _ = asking.send(line);
         });
         let cfg = Config::from_toml(KADATH).unwrap();
 
         read_for_each_bead(&cfg, Some(&socket), &kadath(), None, noon());
 
-        assert_eq!(asked.join().unwrap(), "watch-all kadath brief");
+        assert_eq!(
+            asked.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok("watch-all kadath brief".to_string())
+        );
     }
 
     /// What `bdi --beads` writes of celephais's beads with `asked` on its
