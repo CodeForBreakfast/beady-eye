@@ -500,6 +500,9 @@ pub struct Cli<'r> {
     /// The environments captured on earlier runs, which a project is read
     /// with while direnv says entering its directory would produce the same.
     cache: Option<environment::EnvironmentCache>,
+    /// Each project's password as its credential command last said it, for
+    /// as long as its tracker takes it.
+    credentials: environment::Credentials,
     /// The running watcher a project's gates are read from where it answers
     /// for the project.
     watcher: Option<&'r AsAProducer>,
@@ -516,6 +519,7 @@ impl<'r> Cli<'r> {
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            credentials: environment::Credentials::default(),
             watcher: None,
         }
     }
@@ -570,17 +574,18 @@ impl<'r> Cli<'r> {
 impl Cli<'_> {
     /// `project`'s tracker, opened in the environment its config asks for.
     fn reader(&self, project: &Project) -> Result<Reader<'_>, OpenFailure> {
-        let env = environment::tracker_env(
-            self.runner,
-            project,
-            self.ambient.as_deref(),
-            self.cache.as_ref(),
-        )?;
+        let kept = self.credentials.recalls(project);
+        let env = self.environment(project)?;
         Ok(Reader {
             runner: self.runner,
             name: project.name.clone(),
             path: project.path.clone(),
-            env,
+            env: Mutex::new(env),
+            recredentialling: Some(Recredentialling {
+                cli: self,
+                project: project.clone(),
+                kept: Mutex::new(kept),
+            }),
             refusing_sql: &self.refusing_sql,
             slots: &self.slots,
             patience: self.patience,
@@ -589,6 +594,17 @@ impl Cli<'_> {
             unfinished_work: self.unfinished_work,
             probed: Mutex::default(),
         })
+    }
+
+    /// The environment `project`'s tracker is read in.
+    fn environment(&self, project: &Project) -> Result<Env, OpenFailure> {
+        environment::tracker_env(
+            self.runner,
+            project,
+            self.ambient.as_deref(),
+            self.cache.as_ref(),
+            Some(&self.credentials),
+        )
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
@@ -843,7 +859,10 @@ struct Reader<'r> {
     runner: &'r dyn Runner,
     name: String,
     path: PathBuf,
-    env: Env,
+    env: Mutex<Env>,
+    /// How a password the tracker refuses is asked for again, where the
+    /// reader was opened by a CLI that keeps them.
+    recredentialling: Option<Recredentialling<'r>>,
     /// The run's memory of which projects' trackers refused `bd sql`,
     /// shared with every reader the run opens.
     refusing_sql: &'r Mutex<BTreeSet<String>>,
@@ -858,6 +877,15 @@ struct Reader<'r> {
     unfinished_work: bool,
     /// What the probe last answered, for `changed_since` to compare with.
     probed: Mutex<Option<Probed>>,
+}
+
+/// What a reader opened by a CLI holds to ask for its password again.
+struct Recredentialling<'r> {
+    cli: &'r Cli<'r>,
+    project: Project,
+    /// The password is one the CLI kept from an earlier read, and has not
+    /// been asked for again since. A refusal of it may only mean it changed.
+    kept: Mutex<bool>,
 }
 
 /// The probe's answer: the commit the tracker stood at, and the fingerprint
@@ -921,7 +949,45 @@ impl Reader<'_> {
         let mut argv = vec!["-C", named.as_ref()];
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
-        self.answered_in_time(&argv, retrying)
+        let env = self.env.lock().unwrap().clone();
+        match self.answered_in_time(&argv, retrying, &env) {
+            Err(failure) if failure.kind == FailureKind::Auth => {
+                match self.credentialled_again(&env) {
+                    Some(env) => self.answered_in_time(&argv, retrying, &env),
+                    None => Err(failure),
+                }
+            }
+            answered => answered,
+        }
+    }
+
+    /// The environment to try a call again in, now that the tracker has
+    /// refused the password in `refused`, or none where trying again would
+    /// be refused the same.
+    ///
+    /// A password the CLI kept from an earlier read is asked for again once,
+    /// and whichever of the reader's calls was refused first does the asking
+    /// while the rest wait for it. A refusal never lands a write, so a write
+    /// is tried again too. A password that was refused is forgotten either
+    /// way, so the next read asks afresh.
+    fn credentialled_again(&self, refused: &Env) -> Option<Env> {
+        let recredentialling = self.recredentialling.as_ref()?;
+        let mut env = self.env.lock().unwrap();
+        if *env != *refused {
+            return Some(env.clone());
+        }
+        recredentialling
+            .cli
+            .credentials
+            .forget(&recredentialling.project);
+        if !std::mem::take(&mut *recredentialling.kept.lock().unwrap()) {
+            return None;
+        }
+        *env = recredentialling
+            .cli
+            .environment(&recredentialling.project)
+            .ok()?;
+        Some(env.clone())
     }
 
     /// bd run with `argv` and waited for no longer than the deadline, which
@@ -931,10 +997,15 @@ impl Reader<'_> {
     /// gives it back before the wait, so a read waiting to try again holds up
     /// no other read, and a try that gets no slot while both still have room
     /// is not made.
-    fn answered_in_time(&self, argv: &[&str], retrying: Retrying) -> Result<String, RunFailure> {
+    fn answered_in_time(
+        &self,
+        argv: &[&str],
+        retrying: Retrying,
+        env: &Env,
+    ) -> Result<String, RunFailure> {
         let (mut ran, by) = self.slots.run(|| {
             let by = Instant::now() + self.patience.deadline;
-            (self.tried(argv, by), by)
+            (self.tried(argv, by, env), by)
         });
         let retrying_by = by.min(self.opened + self.patience.retrying_for);
         let mut wait = self.patience.first_retry;
@@ -949,7 +1020,7 @@ impl Reader<'_> {
                     wait *= 2;
                     ran = self
                         .slots
-                        .run_by(retrying_by, || self.tried(argv, by))
+                        .run_by(retrying_by, || self.tried(argv, by, env))
                         .unwrap_or(Err(failure));
                 }
                 ran => return ran,
@@ -958,10 +1029,10 @@ impl Reader<'_> {
     }
 
     /// bd run once with `argv`, and stopped at `by`.
-    fn tried(&self, argv: &[&str], by: Instant) -> Result<String, RunFailure> {
+    fn tried(&self, argv: &[&str], by: Instant, env: &Env) -> Result<String, RunFailure> {
         let left = by.saturating_duration_since(Instant::now());
         self.runner
-            .run_within("bd", argv, Some(&self.path), &self.env, left)
+            .run_within("bd", argv, Some(&self.path), env, left)
     }
 
     /// Every table's hash in the Dolt working set bar `leases`, folded into
@@ -1716,6 +1787,7 @@ fn writing(
         project,
         environment::ambient_credential().as_deref(),
         environment::EnvironmentCache::here().as_ref(),
+        None,
     )
     .map_err(|failure| match failure {
         OpenFailure::NoEnvironment { error: None } => {
@@ -2446,7 +2518,8 @@ mod tests {
             runner,
             name: "arkham".to_string(),
             path: project_dir(),
-            env: credentialled(),
+            env: Mutex::new(credentialled()),
+            recredentialling: None,
             refusing_sql: Box::leak(Box::default()),
             slots: Box::leak(Box::default()),
             patience: Patience::default(),
@@ -2489,6 +2562,7 @@ mod tests {
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            credentials: environment::Credentials::default(),
             watcher: None,
         }
     }
@@ -3021,6 +3095,129 @@ mod tests {
             runner.call(&spelled("ready --brief --limit 0 --json")).env,
             credentialled()
         );
+    }
+
+    /// A project whose password comes from a credential command, read with
+    /// `ready`, which is one bd call.
+    fn credentialled_by_a_command() -> Project {
+        Project {
+            credential_command: Some("op read the/password".to_string()),
+            ..ambient_project()
+        }
+    }
+
+    const ASKED_FOR_THE_PASSWORD: &str = "sh -c op read the/password";
+    const READY_CALL: &str = "ready --brief --limit 0 --json";
+    const GATES_READY_CALL: &str = "ready --type gate --brief --limit 0 --json";
+
+    fn refused() -> RunFailure {
+        RunFailure {
+            kind: FailureKind::Auth,
+            program: "bd".to_string(),
+            detail: "bd was refused the tracker's credential".to_string(),
+            unreadable: None,
+            ran: None,
+        }
+    }
+
+    fn asked_for_the_password(runner: &FakeRunner) -> usize {
+        runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == ASKED_FOR_THE_PASSWORD)
+            .count()
+    }
+
+    /// A process that reads its trackers over and over, as `bdi watch` does,
+    /// would otherwise run every project's credential command before every
+    /// read, for a password that has not changed.
+    #[test]
+    fn a_password_the_tracker_takes_is_asked_for_once() {
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(READY_CALL), "[]")
+            .with(&spelled("ready --type gate --brief --limit 0 --json"), "[]");
+        let cli = launched_with(&runner, None);
+
+        for _ in 0..2 {
+            cli.of(&credentialled_by_a_command())
+                .unwrap()
+                .ready()
+                .unwrap();
+        }
+
+        assert_eq!(asked_for_the_password(&runner), 1);
+        assert!(runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == spelled(READY_CALL))
+            .all(|call| call.env == credentialled()));
+    }
+
+    /// A kept password the tracker refuses may only have changed since, so
+    /// the credential command is asked again and the call tried once more
+    /// with what it says now. Calls made side by side are refused together,
+    /// and each is tried again with the one password asked for.
+    #[test]
+    fn a_kept_password_the_tracker_refuses_is_asked_for_again() {
+        let refused_once = || vec![Err(refused()), Ok("[]".to_string())];
+        let runner = FakeRunner::default()
+            .in_turn(
+                ASKED_FOR_THE_PASSWORD,
+                vec![Ok("the-old-one\n".to_string()), Ok("hunter2\n".to_string())],
+            )
+            .with(&spelled("blocked --json"), "[]")
+            .in_turn(&spelled(READY_CALL), refused_once())
+            .in_turn(&spelled(GATES_READY_CALL), refused_once())
+            .meeting(&[&spelled(READY_CALL), &spelled(GATES_READY_CALL)]);
+        let cli = launched_with(&runner, None);
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .ready()
+            .expect("the read was not tried again with the new password");
+
+        assert_eq!(runner.waited_alone(), Vec::<String>::new());
+        assert_eq!(asked_for_the_password(&runner), 2);
+        for argv in [READY_CALL, GATES_READY_CALL] {
+            let last = runner
+                .calls()
+                .into_iter()
+                .rfind(|call| call.argv == spelled(argv))
+                .unwrap();
+            assert_eq!(last.env, credentialled(), "{argv}");
+        }
+    }
+
+    /// A password the credential command has only just given is the one it
+    /// gives, so a refusal of it is the reader's to see, and the command is
+    /// not asked again for the same read. It is not kept either, so the next
+    /// read asks afresh.
+    #[test]
+    fn a_fresh_password_the_tracker_refuses_is_the_failure_and_is_not_kept() {
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "wrong\n")
+            .failing(&spelled(READY_CALL), refused())
+            .failing(
+                &spelled("ready --type gate --brief --limit 0 --json"),
+                refused(),
+            );
+        let cli = launched_with(&runner, None);
+
+        let failure = cli
+            .of(&credentialled_by_a_command())
+            .unwrap()
+            .ready()
+            .unwrap_err();
+
+        assert_eq!(failure.kind, FailureKind::Auth);
+        assert_eq!(asked_for_the_password(&runner), 1);
+        let _ = cli.of(&credentialled_by_a_command()).unwrap().ready();
+        assert_eq!(asked_for_the_password(&runner), 2);
     }
 
     /// Opening is where the environment capture fails, and a project whose
