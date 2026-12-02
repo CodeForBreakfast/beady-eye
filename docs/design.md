@@ -2499,6 +2499,7 @@ watch summit-works                                one project
 watch summit-works smt-4kd3p.20                   one bead
 watch summit-works smt-4kd3p.20 <agent_session>   one bead, watched from an agent session
 watch-all summit-works                            one project, closed beads included
+watch-all summit-works brief                      the same, finished beads without their free text
 ```
 
 The key is `(project, id)` as everywhere else, so a blocker in another project
@@ -2524,6 +2525,17 @@ come to outnumber the rest many times over, and a consumer acting on live work
 should not be sent them each time it connects. From there both send every
 change, so a `watch` is told of a bead closing and of a closed bead reopening.
 A bead named on a line of its own is sent whatever its status.
+
+**`watch-all summit-works brief` sends each finished bead's row as
+`bd list --brief` prints it,** without its `description`, `design`,
+`acceptance_criteria`, `notes`, `payload` and `waiters`. That is what
+`--beads` sends, because its listing never shows a finished bead's free text,
+and that text is most of what a tracker holds. An unfinished bead is still sent
+whole, and so is a finished one where any other line on the connection watches
+the whole project without `brief`. Such a line has each finished bead already
+sent briefly sent again whole. A watcher from before the form refuses it as
+`malformed`, and a consumer refused that way takes the watcher as one it cannot
+read.
 
 **An `agent_session` named on a bead's line is watching that bead.** The
 watcher tells each view which agent sessions are watching its beads. Only a
@@ -2658,7 +2670,7 @@ else on the connection:
 ```
 
 `unknown-project` is a project the watcher does not read, and `malformed` is
-a `watch` or `watch-all` in none of the five forms above. A `bdi` older than
+a `watch` or `watch-all` in none of the six forms above. A `bdi` older than
 `watch` answers `unknown watch <project>`, the inbound channel's answer to a
 name it does not know, which is how a consumer can tell it has reached one.
 A watcher older than agent sessions refuses a bead's line naming one as
@@ -2813,7 +2825,7 @@ provider and still makes the join, because the watcher does neither. It
 keeps an inbound channel it opened before the watcher took it, and passes on
 to the watcher each line a producer says there, because the view draws what
 the watcher holds. `bdi --json` and `--beads` watch the same way, read as far as each
-project's freshness line and hang up.
+project's freshness line and hang up. `--beads` adds `brief` to each line.
 
 **Where none is running, a view reads its trackers itself**, as *Refresh*
 describes. A setup that starts no watcher loses nothing by it. One that
