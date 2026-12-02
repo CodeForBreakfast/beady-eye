@@ -120,21 +120,27 @@ impl ReadAt {
             && self.speaks_until.is_none_or(|until| now < until)
     }
 
-    /// Every bead the tracker holds now, as this read with what changed since
-    /// it read again, where the tracker can say what changed. A bead apart
-    /// from either commit is read again too, since a diff between the commits
-    /// and the working set says nothing of a change made and undone there.
-    fn moved_on(
-        &self,
-        tracker: &dyn Tracker,
-        project: &Project,
-        now: &StoodAt,
-    ) -> Option<Vec<Arc<Bead>>> {
+    /// Every bead the tracker says may have changed since this read, where it
+    /// can say.
+    fn changed_since(&self, tracker: &dyn Tracker, project: &Project) -> Option<BTreeSet<String>> {
         if self.project != *project {
             return None;
         }
         let then = self.stood_at.as_ref()?;
-        let mut changed = tracker.changed_since(&then.commit, &self.fingerprint)?;
+        tracker.changed_since(&then.commit, &self.fingerprint)
+    }
+
+    /// Every bead the tracker holds now, as this read with each of `changed`
+    /// read again. A bead apart from either commit is read again too, since
+    /// a diff between the commits and the working set says nothing of a
+    /// change made and undone there.
+    fn moved_on(
+        &self,
+        tracker: &dyn Tracker,
+        mut changed: BTreeSet<String>,
+        now: &StoodAt,
+    ) -> Option<Vec<Arc<Bead>>> {
+        let then = self.stood_at.as_ref()?;
         changed.extend(then.uncommitted.iter().cloned());
         changed.extend(now.uncommitted.iter().cloned());
         if changed.len() > MOST_CHANGED {
@@ -228,9 +234,11 @@ pub(super) enum Tailed {
 /// not ask for one at all.
 ///
 /// The journal is read after `since` before the beads are, so every record
-/// read has a bead read at least as new as it. Until a read has found where
-/// the journal ends, `since` is `None` and the journal is asked only for its
-/// end.
+/// read has a bead read at least as new as it. The diffs naming the beads to
+/// read again are asked beside the journal, so a write can land in the
+/// journal with no diff naming its bead, and each bead a record names is read
+/// again as well. Until a read has found where the journal ends, `since` is
+/// `None` and the journal is asked only for its end.
 ///
 /// A project that `draws_trees` has its trees assembled. One read only for
 /// what other projects' trees reach in it has none.
@@ -263,22 +271,35 @@ pub(super) fn refresh_project(
         }
     }
 
-    let stood_at = probed.as_ref().and_then(|_| {
-        Some(StoodAt {
-            commit: tracker.commit()?,
-            uncommitted: tracker.uncommitted()?,
-        })
+    let laid_over = standing.filter(|_| probed.is_some());
+    let ((stood_at, changed), journal) = together(
+        || {
+            together(
+                || {
+                    probed.as_ref().and_then(|_| {
+                        Some(StoodAt {
+                            commit: tracker.commit()?,
+                            uncommitted: tracker.uncommitted()?,
+                        })
+                    })
+                },
+                || laid_over.and_then(|standing| standing.changed_since(tracker.as_ref(), project)),
+            )
+        },
+        || match since {
+            Some(since) => tracker.events(since).map(|read| read.map(Tailed::Records)),
+            None => tracker.events_head().map(|read| read.map(Tailed::Head)),
+        },
+    );
+    let changed = changed.map(|mut changed| {
+        changed.extend(journalled(&journal));
+        changed
     });
-    let journal = match since {
-        Some(since) => tracker.events(since).map(|read| read.map(Tailed::Records)),
-        None => tracker.events_head().map(|read| read.map(Tailed::Head)),
-    };
-    let laid_over = standing.filter(|_| probed.is_some()).zip(stood_at.as_ref());
     let work = read_project(
         tracker.as_ref(),
-        || match laid_over
-            .and_then(|(standing, now)| standing.moved_on(tracker.as_ref(), project, now))
-        {
+        || match laid_over.zip(stood_at.as_ref()).zip(changed).and_then(
+            |((standing, now), changed)| standing.moved_on(tracker.as_ref(), changed, now),
+        ) {
             Some(beads) => Ok(beads),
             None => tracker.all(),
         },
@@ -307,6 +328,18 @@ pub(super) fn refresh_project(
         as_of,
         journal,
     })
+}
+
+/// The bead each record the journal answered with names.
+fn journalled(journal: &Option<Result<Tailed, RunFailure>>) -> BTreeSet<String> {
+    let Some(Ok(Tailed::Records(records))) = journal else {
+        return BTreeSet::new();
+    };
+    records
+        .iter()
+        .filter_map(|record| record["issue_id"].as_str())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The beads with each edge that names the project they are in, and a bead
@@ -1680,6 +1713,81 @@ dunwich = ["dun-c3"]
         }
     }
 
+    /// What a refresh of `trackers` reads over `standing`, with the journal
+    /// read after `since`.
+    fn read_over_since(trackers: &dyn Trackers, standing: &ReadAt, since: u64) -> Refresh {
+        let cfg = one_project();
+        refresh_project(
+            trackers,
+            &cfg.projects[0],
+            &cfg,
+            &[],
+            true,
+            Some(standing),
+            true,
+            Some(since),
+            now(),
+        )
+        .expect("the tracker answers every call")
+    }
+
+    /// The diff is asked beside the journal rather than after it, so a write
+    /// landing between the two is journalled with no diff naming its bead.
+    /// The bead each record names is read again all the same, which keeps
+    /// every record passed on with a bead read at least as new as it.
+    #[test]
+    fn a_bead_the_journal_names_is_read_again_though_no_diff_names_it() {
+        let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        let trackers = dunwich_with(
+            dunwich_holding(DUNWICH_MOVED)
+                .moved()
+                .at_commit("c2")
+                .changing(&[])
+                .journalling(vec![
+                    serde_json::json!({ "seq": 4, "op": "update", "issue_id": "dun-7.1" }),
+                ]),
+        );
+
+        let Refresh::Read { work, .. } = read_over_since(&trackers, &standing, 3) else {
+            panic!("a moved tracker is read")
+        };
+
+        assert_eq!(
+            titles(&work)["dun-7.1"],
+            "the dish as nobody said it changed"
+        );
+        let asked = trackers.tracker("dunwich").asked();
+        assert!(!asked.contains(&Asked::All), "{asked:?}");
+        let at = |question: Asked| {
+            asked
+                .iter()
+                .position(|was| *was == question)
+                .unwrap_or_else(|| panic!("{question:?} is asked: {asked:?}"))
+        };
+        for bead_read in [Asked::Among, Asked::Ready, Asked::Blocked] {
+            assert!(at(Asked::Events(3)) < at(bead_read), "{asked:?}");
+        }
+    }
+
+    /// The journal and both diffs need nothing from each other, so a moved
+    /// read pays for the slowest of them rather than all three.
+    #[test]
+    fn a_moved_read_asks_its_journal_and_its_diffs_together() {
+        let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        let trackers = Meeting {
+            inner: dunwich_holding(DUNWICH_MOVED)
+                .moved()
+                .at_commit("c2")
+                .changing(&["dun-7.2"])
+                .journalling(Vec::new()),
+            at: Rendezvous::of(["events", "changed_since", "uncommitted"]),
+        };
+
+        read_over_since(&trackers, &standing, 0);
+
+        assert_eq!(trackers.at.waited_alone(), Vec::<String>::new());
+    }
+
     /// Whatever stops the tracker saying what changed has it read in full.
     #[test]
     fn a_tracker_that_cannot_say_what_changed_is_read_in_full() {
@@ -2406,8 +2514,8 @@ dunwich = ["dun-404"]
         assert!(node(tree, "dun-7.2").blocked_by.is_empty());
     }
 
-    /// Dunwich's tracker, holding each of the three questions a read asks
-    /// until the other two have been asked as well.
+    /// Dunwich's tracker, holding each question the rendezvous names until
+    /// the rest of them have been asked as well.
     struct Meeting {
         inner: Fake,
         at: Rendezvous,
@@ -2431,6 +2539,35 @@ dunwich = ["dun-404"]
         fn blocked(&self) -> Result<BTreeMap<String, Vec<String>>, RunFailure> {
             self.at.arrive("blocked");
             Tracker::blocked(&self.inner)
+        }
+
+        fn commit(&self) -> Option<String> {
+            Tracker::commit(&self.inner)
+        }
+
+        fn changed_since(&self, commit: &str, fingerprint: &str) -> Option<BTreeSet<String>> {
+            self.at.arrive("changed_since");
+            Tracker::changed_since(&self.inner, commit, fingerprint)
+        }
+
+        fn uncommitted(&self) -> Option<BTreeSet<String>> {
+            self.at.arrive("uncommitted");
+            Tracker::uncommitted(&self.inner)
+        }
+
+        fn among(&self, ids: &BTreeSet<String>) -> Result<Vec<Arc<Bead>>, RunFailure> {
+            self.at.arrive("among");
+            Tracker::among(&self.inner, ids)
+        }
+
+        fn events(&self, since: u64) -> Option<Result<Vec<Value>, RunFailure>> {
+            self.at.arrive("events");
+            Tracker::events(&self.inner, since)
+        }
+
+        fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+            self.at.arrive("events_head");
+            Tracker::events_head(&self.inner)
         }
     }
 
