@@ -378,10 +378,6 @@ pub struct ReadingTrackers {
 }
 
 impl ReadingTrackers {
-    /// The most wakings one wait takes, so that a producer that never lets
-    /// up cannot hold back the reads that have returned or fallen due.
-    const WAKINGS_AT_ONCE: usize = 64;
-
     /// A source reading every project `reading` names through `watching`,
     /// told of changes on `heard`, holding each read for the window a run
     /// holds one, and asking at once for everything.
@@ -533,14 +529,10 @@ impl ReadingTrackers {
         }
     }
 
-    /// Act on `woke` and on what else is queued to wake the source, up to
-    /// a bound, and take in every read that has returned.
+    /// Act on `woke` and on everything else queued to wake the source, and
+    /// take in every read that has returned.
     fn take_in(&mut self, woke: Option<Woken>, told: &mut dyn FnMut(Answer)) {
-        let woken: Vec<Woken> = woke
-            .into_iter()
-            .chain(self.woken.try_iter())
-            .take(Self::WAKINGS_AT_ONCE)
-            .collect();
+        let woken: Vec<Woken> = woke.into_iter().chain(self.woken.try_iter()).collect();
         for woken in woken {
             match woken {
                 Woken::Heard(heard) => self.heard(heard, told),
@@ -856,7 +848,8 @@ mod tests {
     }
 
     /// A cover already queued when the source looks for lapses is taken in
-    /// first, so the project it covers is never said to have lapsed.
+    /// first, however many producers' lines are queued ahead of it, so the
+    /// project it covers is never said to have lapsed.
     #[test]
     fn a_cover_queued_before_the_look_for_lapses_is_taken_in_first() {
         let (mut source, _tell) = reading_with(
@@ -868,10 +861,11 @@ mod tests {
         source
             .reading
             .covered("ferry", Utc::now() - TimeDelta::minutes(1));
-        for woken in [
+        let backlog = (0..BACKLOG).map(|_| Woken::Heard(Heard::Changed("dunwich".to_string())));
+        for woken in backlog.chain([
             Woken::Heard(Heard::Covered("ferry".to_string())),
             Woken::Deaf,
-        ] {
+        ]) {
             source.returning.wake.send(woken).unwrap();
         }
 
@@ -1100,7 +1094,7 @@ mod tests {
             trackers(),
         );
         source.asks = Asks::new(TimeDelta::zero());
-        for _ in 0..ReadingTrackers::WAKINGS_AT_ONCE + 5 {
+        for _ in 0..BACKLOG {
             source
                 .returning
                 .wake
@@ -1128,29 +1122,8 @@ mod tests {
         assert!(!source.asks.is_out("dunwich"));
     }
 
-    /// A wait takes a bounded number of wakings and leaves the rest for the
-    /// next, so a producer that never lets up cannot hold the loop in it.
-    #[test]
-    fn a_wait_leaves_the_wakings_beyond_its_bound_for_the_next() {
-        let (mut source, _tell) = reading_with(
-            Armed::polling("dunwich".to_string(), None),
-            Armed::polling("ferry".to_string(), None),
-            trackers(),
-        );
-        source.asks = Asks::new(TimeDelta::zero());
-        let beyond = 5;
-        for _ in 0..ReadingTrackers::WAKINGS_AT_ONCE + beyond {
-            source
-                .returning
-                .wake
-                .send(Woken::Heard(Heard::Changed("dunwich".to_string())))
-                .unwrap();
-        }
-
-        source.take_in(None, &mut |_| {});
-
-        assert_eq!(source.woken.try_iter().count(), beyond);
-    }
+    /// More producers' lines than any batch of them a source might take.
+    const BACKLOG: usize = 1000;
 
     /// Once every producer has gone, the source stops when the reads it has
     /// out return, however soon each project's poll comes round.
