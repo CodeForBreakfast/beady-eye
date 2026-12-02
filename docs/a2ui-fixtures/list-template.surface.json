@@ -1,0 +1,26 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d4",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["intro", "tenders"]},
+      {"id": "intro", "component": "Text", "text": {"@call": "formatString", "args": {"value": "${/count} tenders came back for the north berth."}}},
+      {"id": "tenders", "component": "List", "children": {"componentId": "tender", "path": "/tenders"}},
+      {"id": "tender", "component": "Card", "child": "tender_row"},
+      {"id": "tender_row", "component": "Row", "children": ["tender_name", "tender_price", "tender_days", "award"]},
+      {"id": "tender_name", "component": "Text", "text": {"@path": "name"}},
+      {"id": "tender_price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
+      {"id": "tender_days", "component": "Text", "text": {"@call": "pluralize", "args": {"value": {"@path": "days"}, "one": "One day on site", "other": {"@call": "formatString", "args": {"value": "${days} days on site"}}}}},
+      {"id": "award", "component": "Button", "child": "award_label", "action": {"event": {"name": "award", "userMessage": {"@call": "formatString", "args": {"value": "Award the tender to ${name}"}}, "context": {"tender": {"@path": "id"}, "price": {"@path": "price"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award"}
+    ],
+    "dataModel": {
+      "count": 2,
+      "tenders": [
+        {"id": "gullrock", "name": "Gull Rock Dredging", "price": 4200, "days": 3},
+        {"id": "saltmarsh", "name": "Saltmarsh Marine", "price": 3850.5, "days": 1}
+      ]
+    }
+  }
+}
