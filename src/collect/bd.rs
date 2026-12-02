@@ -3314,8 +3314,8 @@ mod tests {
             .in_turn(
                 &entered_by_nix(),
                 vec![
-                    Ok("BEADS_DOLT_SERVER_HOST=one".to_string()),
-                    Ok("BEADS_DOLT_SERVER_HOST=other".to_string()),
+                    Ok("BEADS_DIR=/one/.beads".to_string()),
+                    Ok("BEADS_DIR=/other/.beads".to_string()),
                 ],
             )
             .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")

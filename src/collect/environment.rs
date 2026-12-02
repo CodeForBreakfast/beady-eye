@@ -309,13 +309,13 @@ impl Credentials {
     }
 }
 
-/// What a credential command ran in, as far as it can say where a tracker is
-/// or whose password is wanted: everything it was lent bar direnv's record
-/// of what it loaded.
+/// The environment a password was given for, as far as it can say where a
+/// tracker is or whose password is wanted: everything bar the password and
+/// direnv's record of what it loaded.
 fn ran_in(env: &Env) -> String {
-    let mut lent = lending(env);
-    lent.retain(|name, _| !name.starts_with(DIRENVS_OWN));
-    digest_of(&lent)
+    let mut said = env.clone();
+    said.retain(|name, _| name != CREDENTIAL_VAR && !name.starts_with(DIRENVS_OWN));
+    digest_of(&said)
 }
 
 /// The prefix of the variables direnv sets to record what it loaded.
