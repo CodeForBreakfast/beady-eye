@@ -57,7 +57,7 @@ pub enum Watch {
 pub enum Refusal {
     /// A project the watcher does not read.
     UnknownProject,
-    /// A `watch` or `watch-all` in none of the five forms, or an `unwatch`
+    /// A `watch` or `watch-all` in none of the six forms, or an `unwatch`
     /// naming anything but one bead.
     Malformed,
 }
@@ -590,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_five_forms_is_a_watch() {
+    fn each_of_the_six_forms_is_a_watch() {
         let watching = |watch| Some(Ok(Asked::Watch(watch)));
         assert_eq!(asked("watch\n"), watching(Watch::Everything));
         assert_eq!(asked("watch dunwich"), watching(project(false)));
