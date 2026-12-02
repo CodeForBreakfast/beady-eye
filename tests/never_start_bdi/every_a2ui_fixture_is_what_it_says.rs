@@ -125,6 +125,16 @@ const ACTION_KEYS: [&str; 7] = [
 
 const OUTCOMES: [&str; 4] = ["respond", "dismiss", "opens", "disabled"];
 
+const EXPECTATION_KEYS: [&str; 6] = ["about", "bead", "draws", "because", "texts", "presses"];
+
+const TEXT_KEYS: [&str; 3] = ["component", "item", "text"];
+
+const PRESS_KEYS: [&str; 8] = [
+    "set", "press", "item", "at", "respond", "dismiss", "opens", "disabled",
+];
+
+const SET_KEYS: [&str; 2] = ["component", "value"];
+
 const DISMISS: &str = "beads.dismiss";
 
 const ACTION_PREFIX: &str = "a2ui-action: ";
@@ -358,6 +368,9 @@ fn problems(fixture: &Fixture) -> Vec<String> {
     let expect = &fixture.expect;
     let say =
         |found: &mut Vec<String>, what: String| found.push(format!("{}: {what}", fixture.name));
+    if let Err(what) = only_keys(expect, &EXPECTATION_KEYS) {
+        say(&mut found, what);
+    }
     if !expect.get("about").is_some_and(Value::is_string) {
         say(&mut found, "says nothing about what it covers".into());
     }
@@ -412,6 +425,18 @@ fn problems(fixture: &Fixture) -> Vec<String> {
     found
 }
 
+/// A key the README does not define is one no renderer's test reads, so a
+/// fixture carrying it says something nobody checks.
+fn only_keys(object: &Value, allowed: &[&str]) -> Result<(), String> {
+    let object = object
+        .as_object()
+        .ok_or(format!("{object} is not an object"))?;
+    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(format!("carries {key}, which the fixtures do not define")),
+        None => Ok(()),
+    }
+}
+
 fn list<'a>(expect: &'a Value, key: &str) -> &'a [Value] {
     expect
         .get(key)
@@ -420,6 +445,7 @@ fn list<'a>(expect: &'a Value, key: &str) -> &'a [Value] {
 }
 
 fn check_text(surface: &Surface, text: &Value) -> Result<(), String> {
+    only_keys(text, &TEXT_KEYS)?;
     let id = text
         .get("component")
         .and_then(Value::as_str)
@@ -447,6 +473,7 @@ fn check_item(surface: &Surface, id: &str, named: &Value) -> Result<(), String> 
 }
 
 fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), String> {
+    only_keys(press, &PRESS_KEYS)?;
     for set in list(press, "set") {
         check_input(surface, set)?;
     }
@@ -485,6 +512,7 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
 }
 
 fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
+    only_keys(set, &SET_KEYS)?;
     let id = set
         .get("component")
         .and_then(Value::as_str)
