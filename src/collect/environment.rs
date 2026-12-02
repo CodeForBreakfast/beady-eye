@@ -231,14 +231,21 @@ pub fn credentialled(
 /// never written anywhere, for a process that reads the same trackers over
 /// and over. Whoever holds one forgets a password its tracker refuses.
 ///
-/// One password is kept per project and command, whatever environment the
-/// command ran in. What entering a nix-direnv directory records changes
-/// whenever anything loads it, so a password tied to that environment would
-/// be asked for again on most reads of a busy project. A password that no
-/// longer fits its environment is refused, and asked for again then.
+/// A password is kept for the project, its command and the environment the
+/// command ran in, so one is never sent from an environment that could point
+/// at another server or account. direnv's own record of what it loaded is
+/// left out of that environment, because it changes whenever anything loads
+/// a nix-direnv directory and says nothing about where a tracker is.
+/// One password is kept per project, the latest.
 #[derive(Default)]
 pub struct Credentials {
-    kept: Mutex<BTreeMap<Answered, String>>,
+    kept: Mutex<BTreeMap<Answered, Given>>,
+}
+
+/// A password, and the environment its command gave it in.
+struct Given {
+    ran_in: String,
+    password: String,
 }
 
 /// What a credential command's answer was given for.
@@ -257,7 +264,9 @@ impl Credentials {
             .lock()
             .unwrap()
             .get(&Self::answered(project)?)
-            .cloned()?;
+            .filter(|given| given.ran_in == ran_in(entered))?
+            .password
+            .clone();
         let mut env = entered.clone();
         env.insert(CREDENTIAL_VAR.to_string(), password);
         Some(env)
@@ -270,7 +279,13 @@ impl Credentials {
         else {
             return;
         };
-        self.kept.lock().unwrap().insert(answered, password.clone());
+        self.kept.lock().unwrap().insert(
+            answered,
+            Given {
+                ran_in: ran_in(env),
+                password: password.clone(),
+            },
+        );
     }
 
     /// Ask `project`'s credential command afresh on its next read, where
@@ -280,7 +295,7 @@ impl Credentials {
             return;
         };
         let mut kept = self.kept.lock().unwrap();
-        if kept.get(&answered) == refused.get(CREDENTIAL_VAR) {
+        if kept.get(&answered).map(|given| &given.password) == refused.get(CREDENTIAL_VAR) {
             kept.remove(&answered);
         }
     }
@@ -293,6 +308,18 @@ impl Credentials {
         })
     }
 }
+
+/// What a credential command ran in, as far as it can say where a tracker is
+/// or whose password is wanted: everything it was lent bar direnv's record
+/// of what it loaded.
+fn ran_in(env: &Env) -> String {
+    let mut lent = lending(env);
+    lent.retain(|name, _| !name.starts_with(DIRENVS_OWN));
+    digest_of(&lent)
+}
+
+/// The prefix of the variables direnv sets to record what it loaded.
+const DIRENVS_OWN: &str = "DIRENV_";
 
 /// A command run to set up the environment failed, carrying the error the
 /// operating system refused to start it with, which is all of a failed

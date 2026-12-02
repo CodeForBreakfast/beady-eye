@@ -3305,6 +3305,33 @@ mod tests {
         assert_eq!(asked_for_the_password(&runner), 1);
     }
 
+    /// A password kept for one environment is never sent from another, where
+    /// it could reach another server or another account. Entering the
+    /// directory that now says something else asks the command afresh.
+    #[test]
+    fn a_password_is_asked_for_afresh_where_the_directory_now_says_something_else() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                &entered_by_nix(),
+                vec![
+                    Ok("BEADS_DOLT_SERVER_HOST=one".to_string()),
+                    Ok("BEADS_DOLT_SERVER_HOST=other".to_string()),
+                ],
+            )
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(BLOCKED_CALL), "[]");
+        let cli = launched_with(&runner, None);
+
+        for _ in 0..2 {
+            cli.of(&entered_and_credentialled())
+                .unwrap()
+                .blocked()
+                .unwrap();
+        }
+
+        assert_eq!(asked_for_the_password(&runner), 2);
+    }
+
     /// A password the command gave again that the tracker refuses as well is
     /// not offered on the next read, which asks the command afresh.
     #[test]
