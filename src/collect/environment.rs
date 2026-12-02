@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -322,6 +322,8 @@ fn where_it_sits(server: &Server) -> Env {
 pub struct EnvironmentCache {
     dir: PathBuf,
     handed: Env,
+    /// Whether this run has looked for stale captures yet.
+    swept: AtomicBool,
 }
 
 /// One project's capture as the cache holds it: the digest of what it was
@@ -391,6 +393,7 @@ impl EnvironmentCache {
                 })
                 .filter(|(name, _)| !NEVER_INHERITED.contains(&name.as_str()))
                 .collect(),
+            swept: AtomicBool::new(false),
         })
     }
 
@@ -432,12 +435,15 @@ impl EnvironmentCache {
         written_whole(&self.file_for(&kept.path, &kept.handed), |writing| {
             Ok(serde_json::to_writer(writing, kept)?)
         })?;
-        self.clear_away_the_stale();
+        if !self.swept.swap(true, Ordering::Relaxed) {
+            self.clear_away_the_stale();
+        }
         Ok(())
     }
 
     /// Remove every capture not written for [`KEPT_FOR`]. A `bdi` still
-    /// running whose capture goes enters that directory once more.
+    /// running whose capture goes enters that directory once more. Each run
+    /// looks once, on the first capture it keeps.
     fn clear_away_the_stale(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -1478,6 +1484,7 @@ mod tests {
                 .iter()
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
+            swept: AtomicBool::new(false),
         }
     }
 
@@ -1832,6 +1839,31 @@ mod tests {
             !entered_the_directory(&runner),
             "a current capture was removed"
         );
+    }
+
+    /// A `bdi` launched somewhere new keeps a capture for every project on
+    /// its first round, and one look for stale captures serves the lot.
+    #[test]
+    fn stale_captures_are_looked_for_once_a_run() {
+        let cache = an_empty_cache("looked-once");
+        first_run(&cache);
+        let stale = cache.dir.join("0123456789abcdef.json");
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - KEPT_FOR - Duration::from_secs(60))
+            .unwrap();
+        let another = Project {
+            path: PathBuf::from("/nowhere/another-project"),
+            ..entered_with_direnv()
+        };
+        let runner = direnv_allowing().with(&entering_the_directory(), &entered());
+
+        read(&runner, &another, &cache).unwrap();
+
+        assert!(stale.exists(), "the run looked for stale captures twice");
     }
 
     /// Only direnv can say whether what it produced is still current, and it
