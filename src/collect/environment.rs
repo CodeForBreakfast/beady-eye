@@ -270,8 +270,7 @@ fn written_whole(
 }
 
 /// Where this user's trackers on a server are read from, one directory per
-/// database, beside the environments [`EnvironmentCache`] keeps. Whatever is
-/// there `bdi` makes again when it is gone.
+/// database. Whatever is there `bdi` makes again when it is gone.
 pub fn trackers_kept_here() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/beady-eye/trackers"))
 }
@@ -372,12 +371,15 @@ fn digest_of(handed: &Env) -> String {
 }
 
 impl EnvironmentCache {
-    /// The cache under this user's home, for a run launched in the
+    /// The cache where [`kept_in`] says, for a run launched in the
     /// environment `bdi` is running in.
     pub fn here() -> Option<Self> {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
         Some(Self {
-            dir: home.join(".cache/beady-eye/environments"),
+            dir: kept_in(
+                std::env::var_os(RUNTIME_DIRECTORY),
+                std::env::var_os(TEMPORARY_DIRECTORY),
+                |dir| private_to(dir, crate::collect::changes::this_user()),
+            )?,
             handed: std::env::vars_os()
                 .map(|(name, value)| {
                     (
@@ -440,6 +442,49 @@ impl EnvironmentCache {
         self.dir.join(format!("{:016x}.json", hasher.finish()))
     }
 }
+
+/// Where captures are kept, given this session's runtime directory and the
+/// temporary directory: somewhere private to this user that the system
+/// clears away. Each `bdi` launched in an environment of its own keeps a set
+/// of captures, and nothing else removes them.
+///
+/// The runtime directory is a tmpfs no other user can reach, emptied when
+/// the user's last session ends. macOS has none, and gives each user a
+/// temporary directory of their own that it clears of files unused for
+/// days. Anywhere else the temporary directory may be every user's, so
+/// nothing is kept. Nor is anything kept where the directory named is not
+/// an absolute path that `private` says no other user can reach, because a
+/// capture can hold a tracker's password.
+fn kept_in(
+    runtime: Option<std::ffi::OsString>,
+    temporary: Option<std::ffi::OsString>,
+    private: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let set = |dir: Option<std::ffi::OsString>| dir.filter(|dir| !dir.is_empty());
+    let named = PathBuf::from(set(runtime).or(if cfg!(target_os = "macos") {
+        set(temporary)
+    } else {
+        None
+    })?);
+    (named.is_absolute() && private(&named)).then(|| named.join("beady-eye/environments"))
+}
+
+/// Whether `dir` is a directory `user` owns and no one else may enter, on a
+/// way down where no one else may swap it for another, so that nothing under
+/// it is anyone else's.
+fn private_to(dir: &Path, user: u32) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    std::fs::metadata(dir).is_ok_and(|what| {
+        what.is_dir() && what.uid() == user && what.permissions().mode() & 0o077 == 0
+    }) && crate::collect::changes::only_this_user_may_take_a_name_under(dir).is_ok()
+}
+
+/// The variable naming the directory this login session owns.
+const RUNTIME_DIRECTORY: &str = "XDG_RUNTIME_DIR";
+
+/// The variable naming the temporary directory, which on macOS is this
+/// user's own.
+const TEMPORARY_DIRECTORY: &str = "TMPDIR";
 
 /// The kept capture where direnv, asked about it, says nothing it watches has
 /// moved, and nothing where it says anything else or cannot say.
@@ -1640,6 +1685,101 @@ mod tests {
         read(&runner, &entered_with_direnv(), &cache).unwrap();
 
         assert!(entered_the_directory(&runner));
+    }
+
+    /// Captures are kept where the system clears them away for `bdi`: each
+    /// `bdi` launched in an environment of its own keeps a set, and nothing
+    /// else ever removes one.
+    #[test]
+    fn captures_are_kept_in_this_sessions_runtime_directory() {
+        let kept = kept_in(Some("/run/user/1000".into()), Some("/tmp".into()), |_| true);
+
+        assert_eq!(
+            kept,
+            Some(PathBuf::from("/run/user/1000/beady-eye/environments"))
+        );
+    }
+
+    /// macOS gives each user a temporary directory of their own, which it
+    /// clears of files nobody has used for days, and no runtime directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn captures_are_kept_in_this_users_temporary_directory_on_macos() {
+        let kept = kept_in(None, Some("/var/folders/ab/cd/T/".into()), |_| true);
+
+        assert_eq!(
+            kept,
+            Some(PathBuf::from("/var/folders/ab/cd/T/beady-eye/environments"))
+        );
+    }
+
+    /// Elsewhere the temporary directory may be every user's and may never be
+    /// cleared, so with no runtime directory nothing is kept.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn nothing_is_kept_without_a_runtime_directory() {
+        assert_eq!(kept_in(None, Some("/tmp".into()), |_| true), None);
+        assert_eq!(
+            kept_in(Some("".into()), Some("/tmp".into()), |_| true),
+            None
+        );
+    }
+
+    /// The captures can hold a tracker's password, so they are kept only
+    /// where no other user can reach, and a directory named by a relative
+    /// path, or one another user may enter, keeps nothing.
+    #[test]
+    fn nothing_is_kept_where_another_user_may_reach() {
+        let somewhere = Some("/run/user/1000".into());
+        assert_eq!(kept_in(somewhere, None, |_| false), None);
+        assert_eq!(kept_in(Some("run/user/1000".into()), None, |_| true), None);
+    }
+
+    /// A private directory reached through one where others may rename
+    /// what is there can be swapped for a directory of theirs, so it is not
+    /// private.
+    #[test]
+    fn a_directory_others_may_swap_out_is_not_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let open = std::env::temp_dir().join(format!("bdi-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&open);
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let dir = open.join("mine");
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+
+        let private = private_to(&dir, crate::collect::changes::this_user());
+        std::fs::remove_dir_all(&open).unwrap();
+
+        assert!(!private, "a directory others may swap out was private");
+    }
+
+    /// A directory only this user owns and only they may enter is private,
+    /// and one others may enter, or another user owns, is not.
+    #[test]
+    fn a_directory_is_private_only_to_the_user_owning_it_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bdi-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let me = crate::collect::changes::this_user();
+
+        let alone = private_to(&dir, me);
+        let someone_else = private_to(&dir, me + 1);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let shared = private_to(&dir, me);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(
+            alone,
+            "a directory this user alone may enter was not private"
+        );
+        assert!(!someone_else, "another user's directory was private");
+        assert!(!shared, "a directory others may enter was private");
+        assert!(
+            !private_to(&dir, me),
+            "a directory that is not there was private"
+        );
     }
 
     /// Every `bdi` in a pane is launched in an environment of its own, and

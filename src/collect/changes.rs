@@ -716,7 +716,7 @@ fn directory_holding(at: &Path) -> &Path {
 /// That is the whole reason it does not defer to `bind`, which touches the
 /// path next and would say what went wrong with it in hand. `bind` asks a
 /// different question, and gets its answer after this one has been acted on.
-fn only_this_user_may_take_a_name_under(under: &Path) -> Result<(), Refused> {
+pub(crate) fn only_this_user_may_take_a_name_under(under: &Path) -> Result<(), Refused> {
     let unreadable = |directory: &Path| {
         let directory = directory.to_path_buf();
         move |why| Refused::Unopenable(directory, why)
@@ -764,7 +764,7 @@ fn directories_on(way: &Path) -> impl Iterator<Item = &Path> {
 /// judge every directory against a user the filesystem is not consulting.
 ///
 /// There is no safe `std` call that says which user a process is.
-fn this_user() -> u32 {
+pub(crate) fn this_user() -> u32 {
     // SAFETY: `geteuid` takes no arguments, reads no memory and is defined to
     // succeed on every unix.
     unsafe { libc::geteuid() }

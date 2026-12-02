@@ -15,7 +15,7 @@
 
 mod terminal;
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -38,15 +38,29 @@ fn entered_by_direnv(project: &Path) {
 
 /// `bdi` as someone with no config runs it, in a directory bd tracks.
 fn bdi(cwd: &Path, environment: &[(String, String)]) -> Output {
+    let runtime = runtime_directory(cwd);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&runtime)
+        .expect("the runtime directory is ours to make");
     Command::new(env!("CARGO_BIN_EXE_bdi"))
         .arg("--json")
         .current_dir(cwd)
         .env("HOME", cwd)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("TMPDIR", &runtime)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
         .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .expect("bdi runs")
+}
+
+/// The directory only this user may enter that the session `bdi` runs in
+/// owns, where it keeps what entering a directory produced.
+fn runtime_directory(cwd: &Path) -> PathBuf {
+    cwd.join("run")
 }
 
 /// What `bd list --all --json` said about this repository's own tracker: the
@@ -382,7 +396,7 @@ fn a_variable_bdi_inherited_is_written_to_no_file_under_the_cache() {
     let said = String::from_utf8_lossy(&out.stderr).to_string();
 
     assert!(out.status.success(), "bdi exited {}: {said}", out.status);
-    let kept = everything_under(&cwd.join(".cache/beady-eye"));
+    let kept = everything_under(&runtime_directory(&cwd).join("beady-eye/environments"));
     assert!(
         kept.iter()
             .any(|(_, text)| text.contains(SET_BY_THE_DIRECTORY)),
