@@ -1,0 +1,701 @@
+//! Every fixture under `docs/a2ui-fixtures/` is what its expectation says it
+//! is. A surface a viewer draws is a stored surface in the convention's
+//! format, and each press it lists names an answer that the press could
+//! produce. A surface a viewer refuses fails the format for the reason its
+//! expectation names, and for no earlier one.
+//!
+//! This checks the fixtures, not a renderer. It reads each surface only as far
+//! as the format and the answers need, so it resolves no binding and calls no
+//! function.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use chrono::DateTime;
+use regex_lite::Regex;
+use serde_json::{Map, Value};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/a2ui-fixtures");
+
+const BASIC_CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+
+const BASIC_COMPONENTS: [&str; 18] = [
+    "Text",
+    "Image",
+    "Icon",
+    "Video",
+    "AudioPlayer",
+    "Row",
+    "Column",
+    "List",
+    "Card",
+    "Tabs",
+    "Modal",
+    "Divider",
+    "Button",
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+];
+
+/// The basic catalog's functions, and `@index`, which A2UI gives every
+/// catalog.
+const BASIC_FUNCTIONS: [&str; 15] = [
+    "required",
+    "regex",
+    "length",
+    "numeric",
+    "email",
+    "formatString",
+    "formatNumber",
+    "formatCurrency",
+    "formatDate",
+    "pluralize",
+    "openUrl",
+    "and",
+    "or",
+    "not",
+    "@index",
+];
+
+/// The components and functions the fixtures promise to cover between them.
+const COVERED_COMPONENTS: [&str; 13] = [
+    "Column",
+    "Row",
+    "List",
+    "Card",
+    "Divider",
+    "Text",
+    "Icon",
+    "Image",
+    "Button",
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "DateTimeInput",
+];
+
+const COVERED_FUNCTIONS: [&str; 12] = [
+    "formatString",
+    "formatNumber",
+    "formatCurrency",
+    "formatDate",
+    "pluralize",
+    "required",
+    "length",
+    "regex",
+    "and",
+    "or",
+    "not",
+    "openUrl",
+];
+
+/// Every reason the convention gives a viewer for drawing the description
+/// instead, as an expectation's `because` names it.
+const REASONS: [&str; 6] = [
+    "malformed",
+    "surface_id",
+    "version",
+    "catalog",
+    "component",
+    "agent_function",
+];
+
+const CREATE_SURFACE_KEYS: [&str; 6] = [
+    "surfaceId",
+    "catalogId",
+    "sendDataModel",
+    "components",
+    "dataModel",
+    "metadata",
+];
+
+const ACTION_KEYS: [&str; 7] = [
+    "name",
+    "surfaceId",
+    "sourceComponentId",
+    "timestamp",
+    "userMessage",
+    "context",
+    "metadata",
+];
+
+const OUTCOMES: [&str; 4] = ["respond", "dismiss", "opens", "disabled"];
+
+const DISMISS: &str = "beads.dismiss";
+
+const ACTION_PREFIX: &str = "a2ui-action: ";
+
+struct Fixture {
+    name: String,
+    stored: String,
+    expect: Value,
+}
+
+/// Each fixture's stored surface and its expectation, in name order. A file
+/// without its partner is a fixture nobody can use, so it fails here.
+fn fixtures() -> Vec<Fixture> {
+    let mut stored = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    for entry in fs::read_dir(FIXTURES).expect("the fixtures directory reads") {
+        let path = entry.expect("a directory entry reads").path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        if let Some(name) = file.strip_suffix(".surface.json") {
+            stored.insert(name.to_owned(), read(&path));
+        } else if let Some(name) = file.strip_suffix(".expect.json") {
+            let expect = serde_json::from_str(&read(&path))
+                .unwrap_or_else(|e| panic!("{file} is not JSON: {e}"));
+            expected.insert(name.to_owned(), expect);
+        } else {
+            assert_eq!(
+                file, "README.md",
+                "{file} is neither a surface nor an expectation"
+            );
+        }
+    }
+    let unpaired: Vec<_> = stored
+        .keys()
+        .filter(|name| !expected.contains_key(*name))
+        .chain(expected.keys().filter(|name| !stored.contains_key(*name)))
+        .collect();
+    assert!(
+        unpaired.is_empty(),
+        "fixtures without a partner file: {unpaired:?}"
+    );
+    expected
+        .into_iter()
+        .map(|(name, expect)| Fixture {
+            stored: stored.remove(&name).unwrap(),
+            name,
+            expect,
+        })
+        .collect()
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{} reads: {e}", path.display()))
+}
+
+/// A surface that passed the format, with its components by id.
+struct Surface {
+    components: BTreeMap<String, Map<String, Value>>,
+    /// The ids a list template draws once per item.
+    templated: BTreeSet<String>,
+}
+
+impl Surface {
+    fn kind(&self, id: &str) -> Option<&str> {
+        self.components.get(id)?.get("component")?.as_str()
+    }
+}
+
+/// Reads a stored surface as a viewer on `bead` must, and names the first
+/// reason the convention gives for drawing the description instead.
+fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
+    let message: Value = serde_json::from_str(stored).map_err(|_| "malformed")?;
+    let envelope = message.as_object().ok_or("malformed")?;
+    let version = envelope.get("version").and_then(Value::as_str);
+    let create = envelope.get("createSurface").and_then(Value::as_object);
+    let (Some(version), Some(create)) = (version, create) else {
+        return Err("malformed");
+    };
+    if envelope.len() != 2 {
+        return Err("malformed");
+    }
+    if version != "1.0" {
+        return Err("version");
+    }
+    if create
+        .keys()
+        .any(|key| !CREATE_SURFACE_KEYS.contains(&key.as_str()))
+    {
+        return Err("malformed");
+    }
+    if create.get("surfaceId").and_then(Value::as_str) != Some(bead) {
+        return Err("surface_id");
+    }
+    if create.get("catalogId").and_then(Value::as_str) != Some(BASIC_CATALOG) {
+        return Err("catalog");
+    }
+    if create
+        .get("dataModel")
+        .is_some_and(|model| !model.is_object())
+    {
+        return Err("malformed");
+    }
+    let listed = create
+        .get("components")
+        .and_then(Value::as_array)
+        .ok_or("malformed")?;
+    let mut components = BTreeMap::new();
+    for component in listed {
+        let component = component.as_object().ok_or("malformed")?;
+        let id = component
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("malformed")?;
+        let kind = component
+            .get("component")
+            .and_then(Value::as_str)
+            .ok_or("malformed")?;
+        if !BASIC_COMPONENTS.contains(&kind) {
+            return Err("component");
+        }
+        if component
+            .get("@catalogId")
+            .is_some_and(|catalog| catalog != BASIC_CATALOG)
+        {
+            return Err("catalog");
+        }
+        if components
+            .insert(id.to_owned(), component.clone())
+            .is_some()
+        {
+            return Err("malformed");
+        }
+    }
+    if !components.contains_key("root") {
+        return Err("malformed");
+    }
+    let mut templates = Vec::new();
+    for component in components.values() {
+        for child in children(component, &mut templates) {
+            if !components.contains_key(&child) {
+                return Err("malformed");
+            }
+        }
+    }
+    let mut calls = BTreeSet::new();
+    for component in components.values() {
+        called(&Value::Object(component.clone()), &mut calls);
+    }
+    if calls
+        .iter()
+        .any(|call| !BASIC_FUNCTIONS.contains(&call.as_str()))
+    {
+        return Err("agent_function");
+    }
+    let templated = descendants(&components, templates);
+    Ok(Surface {
+        components,
+        templated,
+    })
+}
+
+/// The ids a component names as its children, adding to `templates` the id
+/// that a list template draws once per item.
+fn children(component: &Map<String, Value>, templates: &mut Vec<String>) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut take = |value: Option<&Value>| {
+        if let Some(id) = value.and_then(Value::as_str) {
+            ids.push(id.to_owned());
+        }
+    };
+    take(component.get("child"));
+    take(component.get("trigger"));
+    take(component.get("content"));
+    for tab in component
+        .get("tabs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        take(tab.get("child"));
+    }
+    match component.get("children") {
+        Some(Value::Array(listed)) => listed.iter().for_each(|id| take(Some(id))),
+        Some(Value::Object(template)) => {
+            if let Some(id) = template.get("componentId").and_then(Value::as_str) {
+                templates.push(id.to_owned());
+                ids.push(id.to_owned());
+            }
+        }
+        _ => {}
+    }
+    ids
+}
+
+fn descendants(
+    components: &BTreeMap<String, Map<String, Value>>,
+    mut pending: Vec<String>,
+) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if found.insert(id.clone()) {
+            pending.extend(children(&components[&id], &mut Vec::new()));
+        }
+    }
+    found
+}
+
+/// Collects the name of every function a value calls, directly or inside a
+/// `formatString` expression.
+fn called(value: &Value, calls: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(object) => {
+            if let Some(name) = object.get("@call").and_then(Value::as_str) {
+                calls.insert(name.to_owned());
+            }
+            object.values().for_each(|inner| called(inner, calls));
+        }
+        Value::Array(items) => items.iter().for_each(|inner| called(inner, calls)),
+        Value::String(text) => {
+            let interpolated = Regex::new(r"\$\{\s*(@?[A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap();
+            for call in interpolated.captures_iter(text) {
+                calls.insert(call[1].to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Everything wrong with one fixture, as sentences naming it.
+fn problems(fixture: &Fixture) -> Vec<String> {
+    let mut found = Vec::new();
+    let expect = &fixture.expect;
+    let say =
+        |found: &mut Vec<String>, what: String| found.push(format!("{}: {what}", fixture.name));
+    if !expect.get("about").is_some_and(Value::is_string) {
+        say(&mut found, "says nothing about what it covers".into());
+    }
+    let Some(bead) = expect.get("bead").and_then(Value::as_str) else {
+        say(&mut found, "names no bead".into());
+        return found;
+    };
+    let read = read_stored(bead, &fixture.stored);
+    match (expect.get("draws").and_then(Value::as_bool), &read) {
+        (Some(false), Ok(_)) => say(&mut found, "is drawn, but expects to be refused".into()),
+        (Some(false), Err(reason)) => {
+            let because = expect.get("because").and_then(Value::as_str);
+            if because != Some(*reason) {
+                say(
+                    &mut found,
+                    format!("is refused as {reason}, but expects {because:?}"),
+                );
+            }
+            for drawn_only in ["texts", "presses"] {
+                if expect.get(drawn_only).is_some() {
+                    say(&mut found, format!("is refused, so lists no {drawn_only}"));
+                }
+            }
+        }
+        (Some(true), Err(reason)) => say(
+            &mut found,
+            format!("expects to be drawn, but is refused as {reason}"),
+        ),
+        (Some(true), Ok(surface)) => {
+            if expect.get("because").is_some() {
+                say(
+                    &mut found,
+                    "is drawn, so gives no reason for refusing".into(),
+                );
+            }
+            for text in list(expect, "texts") {
+                if let Err(what) = check_text(surface, text) {
+                    say(&mut found, what);
+                }
+            }
+            for (index, press) in list(expect, "presses").iter().enumerate() {
+                if let Err(what) = check_press(bead, surface, press) {
+                    say(&mut found, format!("press {index}: {what}"));
+                }
+            }
+        }
+        (None, _) => say(
+            &mut found,
+            "says neither that it draws nor that it is refused".into(),
+        ),
+    }
+    found
+}
+
+fn list<'a>(expect: &'a Value, key: &str) -> &'a [Value] {
+    expect
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn check_text(surface: &Surface, text: &Value) -> Result<(), String> {
+    let id = text
+        .get("component")
+        .and_then(Value::as_str)
+        .ok_or("a text names no component")?;
+    if surface.kind(id) != Some("Text") {
+        return Err(format!("{id} is not a Text"));
+    }
+    check_item(surface, id, text)?;
+    text.get("text")
+        .and_then(Value::as_str)
+        .map(drop)
+        .ok_or_else(|| format!("the text of {id} is not a string"))
+}
+
+/// An `item` says which instance of a list template is meant, so it is
+/// there exactly when the component is drawn once per item.
+fn check_item(surface: &Surface, id: &str, named: &Value) -> Result<(), String> {
+    match (named.get("item"), surface.templated.contains(id)) {
+        (None, false) => Ok(()),
+        (Some(item), true) if item.is_u64() => Ok(()),
+        (Some(_), true) => Err(format!("the item of {id} is not an index")),
+        (None, true) => Err(format!("{id} is drawn once per item, so needs an item")),
+        (Some(_), false) => Err(format!("{id} is drawn once, so takes no item")),
+    }
+}
+
+fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), String> {
+    for set in list(press, "set") {
+        check_input(surface, set)?;
+    }
+    let id = press
+        .get("press")
+        .and_then(Value::as_str)
+        .ok_or("names no Button")?;
+    if surface.kind(id) != Some("Button") {
+        return Err(format!("{id} is not a Button"));
+    }
+    check_item(surface, id, press)?;
+    let at = press
+        .get("at")
+        .and_then(Value::as_str)
+        .ok_or("gives no time")?;
+    DateTime::parse_from_rfc3339(at).map_err(|e| format!("{at} is not a timestamp: {e}"))?;
+    let outcomes: Vec<_> = OUTCOMES
+        .iter()
+        .filter(|key| press.get(**key).is_some())
+        .collect();
+    let [outcome] = outcomes.as_slice() else {
+        return Err(format!("names {} outcomes, not one", outcomes.len()));
+    };
+    let button = &surface.components[id];
+    let action = button.get("action").and_then(Value::as_object);
+    let event = action
+        .and_then(|action| action.get("event"))
+        .and_then(Value::as_object);
+    let outcome_value = &press[**outcome];
+    match **outcome {
+        "respond" => check_respond(bead, id, at, event, outcome_value),
+        "dismiss" => check_dismiss(event, outcome_value),
+        "opens" => check_opens(action, outcome_value),
+        _ => check_disabled(button, outcome_value),
+    }
+}
+
+fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
+    let id = set
+        .get("component")
+        .and_then(Value::as_str)
+        .ok_or("sets no component")?;
+    let value = set
+        .get("value")
+        .ok_or_else(|| format!("sets {id} to nothing"))?;
+    let fits = match surface.kind(id) {
+        Some("TextField" | "DateTimeInput") => value.is_string(),
+        Some("CheckBox") => value.is_boolean(),
+        Some("ChoicePicker") => {
+            let offered: Vec<_> = list(&Value::Object(surface.components[id].clone()), "options")
+                .iter()
+                .filter_map(|option| option.get("value").cloned())
+                .collect();
+            value
+                .as_array()
+                .is_some_and(|picked| picked.iter().all(|pick| offered.contains(pick)))
+        }
+        _ => return Err(format!("{id} is not an input")),
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(format!("{id} cannot take {value}"))
+    }
+}
+
+/// The answer is the resolved `userMessage`, or the event's name, then one
+/// line holding the action message for this press.
+fn check_respond(
+    bead: &str,
+    id: &str,
+    at: &str,
+    event: Option<&Map<String, Value>>,
+    answer: &Value,
+) -> Result<(), String> {
+    let event = event.ok_or_else(|| format!("{id} sends no event, so cannot respond"))?;
+    let name = event
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("the event has no name")?;
+    if name == DISMISS {
+        return Err(format!("{id} sends {DISMISS}, which dismisses"));
+    }
+    let answer = answer.as_str().ok_or("the answer is not text")?;
+    let (words, typed) = answer.rsplit_once('\n').ok_or("the answer is one line")?;
+    let typed = typed
+        .strip_prefix(ACTION_PREFIX)
+        .ok_or("the answer's last line is not the action")?;
+    let message: Value =
+        serde_json::from_str(typed).map_err(|e| format!("the action is not JSON: {e}"))?;
+    let envelope = message.as_object().ok_or("the action is not an object")?;
+    if envelope.len() != 2 || envelope.get("version") != Some(&Value::from("1.0")) {
+        return Err("the action is not a v1.0 message holding only an action".into());
+    }
+    let action = envelope
+        .get("action")
+        .and_then(Value::as_object)
+        .ok_or("the message holds no action")?;
+    if let Some(key) = action
+        .keys()
+        .find(|key| !ACTION_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!(
+            "the action carries {key}, which A2UI does not define"
+        ));
+    }
+    let field = |key: &str| action.get(key).and_then(Value::as_str);
+    let expected = [
+        ("name", Some(name)),
+        ("surfaceId", Some(bead)),
+        ("sourceComponentId", Some(id)),
+        ("timestamp", Some(at)),
+    ];
+    for (key, want) in expected {
+        if field(key) != want {
+            return Err(format!(
+                "the action's {key} is {:?}, not {want:?}",
+                field(key)
+            ));
+        }
+    }
+    let user_message = field("userMessage");
+    if user_message.is_some() != event.contains_key("userMessage") {
+        return Err("the action's userMessage does not match the event's".into());
+    }
+    if words != user_message.unwrap_or(name) {
+        return Err(format!(
+            "the answer opens {words:?}, not the userMessage or the name"
+        ));
+    }
+    let sent: BTreeSet<_> = action
+        .get("context")
+        .and_then(Value::as_object)
+        .ok_or("the action has no context")?
+        .keys()
+        .collect();
+    let named: BTreeSet<_> = event
+        .get("context")
+        .and_then(Value::as_object)
+        .map(|context| context.keys().collect())
+        .unwrap_or_default();
+    if sent != named {
+        return Err(format!(
+            "the action's context holds {sent:?}, not {named:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// A dismissal's reason is the resolved `userMessage`, left out where the
+/// event has none.
+fn check_dismiss(event: Option<&Map<String, Value>>, dismiss: &Value) -> Result<(), String> {
+    let event = event.ok_or("the Button sends no event, so cannot dismiss")?;
+    if event.get("name").and_then(Value::as_str) != Some(DISMISS) {
+        return Err(format!("the event is not {DISMISS}"));
+    }
+    let dismiss = dismiss
+        .as_object()
+        .ok_or("the dismissal is not an object")?;
+    if dismiss.keys().any(|key| key != "reason") {
+        return Err("the dismissal holds more than a reason".into());
+    }
+    match (dismiss.get("reason"), event.contains_key("userMessage")) {
+        (Some(reason), true) if reason.is_string() => Ok(()),
+        (None, false) => Ok(()),
+        _ => Err("the reason is there exactly when the event has a userMessage".into()),
+    }
+}
+
+fn check_opens(action: Option<&Map<String, Value>>, url: &Value) -> Result<(), String> {
+    let call = action
+        .and_then(|action| action.get("functionCall"))
+        .and_then(|call| call.get("@call"))
+        .and_then(Value::as_str);
+    if call != Some("openUrl") {
+        return Err("the Button does not call openUrl".into());
+    }
+    match url.as_str() {
+        Some(url) if url.starts_with("https://") || url.starts_with("http://") => Ok(()),
+        _ => Err(format!("{url} is not a URL openUrl may open")),
+    }
+}
+
+/// A Button is disabled while any of its checks fails. The press lists the
+/// messages of the checks that fail, in the order the Button gives them.
+fn check_disabled(button: &Map<String, Value>, failing: &Value) -> Result<(), String> {
+    let messages: Vec<_> = list(&Value::Object(button.clone()), "@checks")
+        .iter()
+        .filter_map(|check| check.get("message").cloned())
+        .collect();
+    let failing = failing
+        .as_array()
+        .ok_or("the failing checks are not a list")?;
+    if failing.is_empty() {
+        return Err("a disabled Button has a failing check".into());
+    }
+    let mut remaining = messages.iter();
+    if failing
+        .iter()
+        .all(|message| remaining.any(|check| check == message))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "{failing:?} are not the Button's check messages in order"
+        ))
+    }
+}
+
+#[test]
+fn every_fixture_is_what_its_expectation_says() {
+    let found: Vec<_> = fixtures().iter().flat_map(problems).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn the_drawn_fixtures_cover_every_component_and_function_they_promise() {
+    let mut components = BTreeSet::new();
+    let mut calls = BTreeSet::new();
+    for fixture in fixtures() {
+        let bead = fixture.expect["bead"].as_str().unwrap_or_default();
+        if let Ok(surface) = read_stored(bead, &fixture.stored) {
+            for component in surface.components.values() {
+                components.insert(component["component"].as_str().unwrap().to_owned());
+                called(&Value::Object(component.clone()), &mut calls);
+            }
+        }
+    }
+    let missing: Vec<_> = COVERED_COMPONENTS
+        .iter()
+        .filter(|kind| !components.contains(**kind))
+        .chain(
+            COVERED_FUNCTIONS
+                .iter()
+                .filter(|call| !calls.contains(**call)),
+        )
+        .collect();
+    assert!(missing.is_empty(), "no drawn fixture uses {missing:?}");
+}
+
+#[test]
+fn the_refused_fixtures_cover_every_reason_for_drawing_the_description() {
+    let given: BTreeSet<_> = fixtures()
+        .iter()
+        .filter_map(|fixture| fixture.expect.get("because")?.as_str().map(str::to_owned))
+        .collect();
+    let missing: Vec<_> = REASONS
+        .iter()
+        .filter(|reason| !given.contains(**reason))
+        .collect();
+    assert!(missing.is_empty(), "no fixture is refused as {missing:?}");
+}

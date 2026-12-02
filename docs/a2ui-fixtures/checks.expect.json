@@ -1,0 +1,68 @@
+{
+  "about": "A Button whose checks call required, length, regex, and, or and not, disabled while any check fails",
+  "bead": "ark-7d7",
+  "draws": true,
+  "presses": [
+    {
+      "press": "file",
+      "at": "2027-03-03T08:00:00Z",
+      "disabled": [
+        "Name the vessel",
+        "A vessel's name runs from 3 to 20 characters",
+        "A permit reads MP- and four digits",
+        "Give the engine, or say she is towed in",
+        "The harbour takes no permitted movement after dark"
+      ]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Ox"},
+        {"component": "permit", "value": "MP-0042"},
+        {"component": "engine", "value": "Twin diesel"}
+      ],
+      "press": "file",
+      "at": "2027-03-03T08:01:00Z",
+      "disabled": ["A vessel's name runs from 3 to 20 characters"]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Kittiwake"},
+        {"component": "permit", "value": "MP-42"},
+        {"component": "towed", "value": true}
+      ],
+      "press": "file",
+      "at": "2027-03-03T08:02:00Z",
+      "disabled": ["A permit reads MP- and four digits"]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Kittiwake"},
+        {"component": "permit", "value": "MP-0042"}
+      ],
+      "press": "file",
+      "at": "2027-03-03T08:03:00Z",
+      "disabled": ["Give the engine, or say she is towed in"]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Kittiwake"},
+        {"component": "permit", "value": "MP-0042"},
+        {"component": "towed", "value": true},
+        {"component": "after_dark", "value": true}
+      ],
+      "press": "file",
+      "at": "2027-03-03T08:04:00Z",
+      "disabled": ["The harbour takes no permitted movement after dark"]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Kittiwake"},
+        {"component": "permit", "value": "MP-0042"},
+        {"component": "towed", "value": true}
+      ],
+      "press": "file",
+      "at": "2027-03-03T08:05:00Z",
+      "respond": "File Kittiwake under MP-0042\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"file_movement\",\"surfaceId\":\"ark-7d7\",\"sourceComponentId\":\"file\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"File Kittiwake under MP-0042\",\"context\":{\"vessel\":\"Kittiwake\",\"permit\":\"MP-0042\",\"towed\":true}}}"
+    }
+  ]
+}
