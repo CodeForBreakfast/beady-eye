@@ -673,9 +673,9 @@ fn read_for_each_bead(
     crate::app::run(
         cfg,
         &*agents_for(cfg, runner),
-        &through_the_watcher(
-            cfg,
+        &Through::briefly_at(
             watcher_at,
+            cfg.read().map(|project| project.name.as_str()),
             &bd::Cli::new(runner)
                 .waiting_at_most(cfg.bd.deadline())
                 .for_unfinished_work()
@@ -2509,6 +2509,34 @@ kadath = ["kad-11"]
         read_for_each_bead(&cfg, None, &kadath(), None, noon());
 
         assert_eq!(watcher.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    /// A listing shows no finished bead's free text, so it asks the watcher
+    /// to leave it out, as it asks bd when it reads for itself.
+    #[test]
+    fn a_listing_read_through_a_watcher_asks_for_finished_beads_briefly() {
+        let dir = crate::collect::changes::testing::socket_temp_dir()
+            .join(format!("bdi-cli-brief-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("watcher.sock");
+        let _ = std::fs::remove_file(&socket);
+        let watcher = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (connection, _) = watcher.accept().unwrap();
+            let mut answering = connection.try_clone().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(connection), &mut line)
+                .unwrap();
+            let line = line.trim_end().to_string();
+            let refused = serde_json::json!({ "line": "refused", "asked": line, "reason": "unknown-project" });
+            writeln!(answering, "{refused}").unwrap();
+            line
+        });
+        let cfg = Config::from_toml(KADATH).unwrap();
+
+        read_for_each_bead(&cfg, Some(&socket), &kadath(), None, noon());
+
+        assert_eq!(asked.join().unwrap(), "watch-all kadath brief");
     }
 
     /// What `bdi --beads` writes of celephais's beads with `asked` on its

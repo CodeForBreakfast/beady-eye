@@ -232,6 +232,14 @@ impl Printed {
         })
     }
 
+    /// A row as a watcher sent it, which it printed with [`Self::of`].
+    pub fn as_sent(text: &RawValue) -> Self {
+        Self {
+            whole: text.to_owned().into(),
+            brief: Arc::default(),
+        }
+    }
+
     /// Every field the row holds.
     pub fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_str(self.whole.get()).expect("a row printed from its fields reads back")

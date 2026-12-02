@@ -9,6 +9,7 @@
 //! never its answer. `docs/design.md`'s *A view reads through the watcher*
 //! has the design.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -22,8 +23,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
-use crate::collect::bd::{bead_of, Fields};
+use crate::collect::bd::bead_printed_as;
 use crate::collect::changes::{self, Heard, Report};
 use crate::collect::run::{FailureKind, Ran, RunFailure};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
@@ -221,7 +223,7 @@ impl AsAProducer {
         };
         let names = projects.iter().map(|project| project.name.as_str());
         Self {
-            watcher: listening(at, names, WEDGED_AFTER, Some(staying)),
+            watcher: listening(at, names, Finished::Whole, WEDGED_AFTER, Some(staying)),
         }
     }
 
@@ -266,7 +268,17 @@ impl<O: Trackers> Through<O> {
         projects: impl IntoIterator<Item = &'p str>,
         otherwise: O,
     ) -> Self {
-        Self::hearing(at, projects, otherwise, WEDGED_AFTER, None)
+        Self::hearing(at, projects, Finished::Whole, otherwise, WEDGED_AFTER, None)
+    }
+
+    /// As [`Self::watcher_at`], asking the watcher for each finished bead
+    /// without its free text, as `bd list --brief` prints it.
+    pub fn briefly_at<'p>(
+        at: Option<&Path>,
+        projects: impl IntoIterator<Item = &'p str>,
+        otherwise: O,
+    ) -> Self {
+        Self::hearing(at, projects, Finished::Brief, otherwise, WEDGED_AFTER, None)
     }
 
     /// As [`Self::watcher_at`], for a run that stays. Each answer the
@@ -292,19 +304,27 @@ impl<O: Trackers> Through<O> {
             }),
             again_every,
         };
-        Self::hearing(at, projects, otherwise, WEDGED_AFTER, Some(staying))
+        Self::hearing(
+            at,
+            projects,
+            Finished::Whole,
+            otherwise,
+            WEDGED_AFTER,
+            Some(staying),
+        )
     }
 
     fn hearing<'p>(
         at: Option<&Path>,
         projects: impl IntoIterator<Item = &'p str>,
+        finished: Finished,
         otherwise: O,
         patience: Duration,
         staying: Option<Staying>,
     ) -> Self {
         Self {
             at: at.map(Path::to_path_buf),
-            watcher: listening(at, projects, patience, staying),
+            watcher: listening(at, projects, finished, patience, staying),
             otherwise,
         }
     }
@@ -358,12 +378,14 @@ impl<O> Drop for Through<O> {
 fn listening<'p>(
     at: Option<&Path>,
     projects: impl IntoIterator<Item = &'p str>,
+    finished: Finished,
     patience: Duration,
     staying: Option<Staying>,
 ) -> Arc<Shared> {
     let watcher = Arc::new(Shared {
         said: Mutex::new(Watcher {
             connecting: at.is_some(),
+            finished,
             patience,
             asked: projects.into_iter().map(str::to_string).collect(),
             ..Watcher::default()
@@ -426,6 +448,8 @@ struct Watcher {
     connecting: bool,
     /// Whether the run has finished with the watcher.
     stopped: bool,
+    /// How the run asks to be sent a finished bead.
+    finished: Finished,
     patience: Duration,
     /// The projects the run watches, each sent a watch line on every
     /// connection.
@@ -497,14 +521,15 @@ struct BeadReadiness {
 }
 
 /// Every line the watcher sends about a watch, with the kinds this run
-/// does nothing with taken as one.
+/// does nothing with taken as one. `line_of` reads a bead line.
 #[derive(Deserialize)]
 #[serde(tag = "line", rename_all = "kebab-case")]
 enum Line {
+    #[serde(skip)]
     Bead {
         project: String,
         bd: BeadReadiness,
-        row: Fields,
+        bead: Arc<Bead>,
     },
     Gone {
         project: String,
@@ -523,6 +548,8 @@ enum Line {
     },
     Refused {
         asked: String,
+        #[serde(default)]
+        reason: String,
     },
     Watching {
         project: String,
@@ -534,6 +561,28 @@ enum Line {
 }
 
 const WATCH_ALL: &str = "watch-all";
+const BEAD: &str = "bead";
+const BRIEF: &str = "brief";
+const MALFORMED: &str = "malformed";
+
+/// How a finished bead is sent: whole, or without the free text
+/// `bd list --brief` leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Finished {
+    #[default]
+    Whole,
+    Brief,
+}
+
+impl Finished {
+    /// The line watching every bead of `project`.
+    fn watch_line(self, project: &str) -> String {
+        match self {
+            Finished::Whole => format!("{WATCH_ALL} {project}"),
+            Finished::Brief => format!("{WATCH_ALL} {project} {BRIEF}"),
+        }
+    }
+}
 
 impl Shared {
     fn said(&self) -> MutexGuard<'_, Watcher> {
@@ -633,10 +682,11 @@ impl Watcher {
     /// Send the watch line for `project`, where there is a connection to
     /// send it on.
     fn watch(&mut self, project: &str) {
+        let line = self.finished.watch_line(project);
         let sent = self
             .writing
             .as_mut()
-            .map(|to| writeln!(to, "{WATCH_ALL} {project}").is_ok());
+            .map(|to| writeln!(to, "{line}").is_ok());
         if sent == Some(false) {
             self.hang_up();
         }
@@ -741,11 +791,8 @@ impl Watcher {
     /// taken, which is a watcher this run cannot read.
     fn take(&mut self, line: Line) -> Option<Option<Moved>> {
         match line {
-            Line::Bead { project, bd, row } => {
-                let listed = Listed {
-                    bead: Arc::new(bead_of(row).ok()?),
-                    bd,
-                };
+            Line::Bead { project, bd, bead } => {
+                let listed = Listed { bead, bd };
                 Arc::make_mut(&mut self.arriving(&project).beads)
                     .insert(listed.bead.id.clone(), listed);
             }
@@ -787,8 +834,18 @@ impl Watcher {
                 self.answered(&project);
                 return Some(Some(Moved::Answer(project)));
             }
-            Line::Refused { asked } => {
+            // A watcher from before the brief form refuses it as malformed.
+            Line::Refused { reason, .. }
+                if self.finished == Finished::Brief && reason == MALFORMED =>
+            {
+                return None;
+            }
+            Line::Refused { asked, .. } => {
                 let project = asked.strip_prefix(WATCH_ALL)?.trim();
+                let project = match self.finished {
+                    Finished::Whole => project,
+                    Finished::Brief => project.strip_suffix(BRIEF)?.trim_end(),
+                };
                 self.refused.insert(project.to_string());
             }
             Line::Watching {
@@ -996,7 +1053,36 @@ fn answered(from: &mut BufReader<UnixStream>, patience: Duration) -> bool {
 /// `giving_up`. Nothing where it finished none, closed the connection, or
 /// sent something that is not a line about a watch.
 fn next(from: &mut BufReader<UnixStream>, giving_up: Instant) -> Option<Line> {
-    serde_json::from_slice(&finished_before(from, giving_up)?).ok()
+    line_of(&finished_before(from, giving_up)?)
+}
+
+/// What one line the watcher sent says. Nothing where it is not a line
+/// about a watch, or is a bead line whose row is not a bead.
+///
+/// A bead line is nearly every line, and is read straight into its bead.
+/// Any other is read through `Line`'s tag, which copies the line first.
+fn line_of(text: &[u8]) -> Option<Line> {
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow)]
+        line: Cow<'a, str>,
+    }
+    #[derive(Deserialize)]
+    struct BeadLine<'a> {
+        project: String,
+        bd: BeadReadiness,
+        #[serde(borrow)]
+        row: &'a RawValue,
+    }
+    if serde_json::from_slice::<Kind>(text).ok()?.line != BEAD {
+        return serde_json::from_slice(text).ok();
+    }
+    let BeadLine { project, bd, row } = serde_json::from_slice(text).ok()?;
+    Some(Line::Bead {
+        project,
+        bd,
+        bead: Arc::new(bead_printed_as(row).ok()?),
+    })
 }
 
 /// The next line the watcher finishes sending on `from` before
@@ -1141,6 +1227,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::collect::bd::bead_of;
     use crate::collect::changes::testing::socket_temp_dir;
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::config::Config;
@@ -1256,7 +1343,14 @@ path = "/srv/work/ferry"
     }
 
     fn through<'t>(at: &Path, own: &'t Fakes, patience: Duration) -> Through<&'t Fakes> {
-        Through::hearing(Some(at), ["dunwich", "ferry"], own, patience, None)
+        Through::hearing(
+            Some(at),
+            ["dunwich", "ferry"],
+            Finished::Whole,
+            own,
+            patience,
+            None,
+        )
     }
 
     /// The readiness taken is bd's, which is what a read of this run's own
@@ -1350,6 +1444,7 @@ path = "/srv/work/ferry"
         let through = Through::hearing(
             Some(at),
             ["dunwich", "ferry"],
+            Finished::Whole,
             own,
             A_MOMENT,
             Some(Staying {
@@ -1841,7 +1936,14 @@ path = "/srv/work/ferry"
             tells: Tells::EveryMove(A_LONG_HOLD),
             again_every: A_MOMENT,
         };
-        let through = Through::hearing(Some(&at), ["dunwich"], &own, patience, Some(staying));
+        let through = Through::hearing(
+            Some(&at),
+            ["dunwich"],
+            Finished::Whole,
+            &own,
+            patience,
+            Some(staying),
+        );
 
         let answered = told.recv_timeout(A_MOMENT);
         thread::sleep(2 * patience);
@@ -2094,6 +2196,71 @@ path = "/srv/work/ferry"
                 "watch-all ferry".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn a_run_reading_briefly_asks_for_each_project_briefly() {
+        let (at, saying, _send) =
+            a_watcher_hearing("watched-briefly", vec![fresh("dunwich", json!("ok"))]);
+        let own = own_trackers();
+        let cfg = projects();
+        let through = Through::briefly_at(Some(&at), ["dunwich"], &own);
+
+        through.of(project(&cfg, "dunwich")).expect("answered");
+
+        assert_eq!(
+            saying.recv_timeout(A_MOMENT),
+            Ok("watch-all dunwich brief".to_string())
+        );
+    }
+
+    /// A watcher from before the brief form refuses it as malformed, and
+    /// may mean something else by the lines it sends after.
+    #[test]
+    fn a_watcher_refusing_the_brief_form_is_left_behind() {
+        let at = a_watcher_saying(
+            "watched-brief-refused",
+            vec![
+                json!({ "line": "refused", "asked": "watch-all dunwich brief", "reason": "malformed" })
+                    .to_string(),
+                bead("dunwich", "dun-1", true, &[]),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+
+        Through::briefly_at(Some(&at), ["dunwich"], &own)
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()))
+            .expect("read for itself");
+
+        assert!(!own.tracker("dunwich").asked().is_empty());
+    }
+
+    #[test]
+    fn a_project_a_brief_watch_is_refused_is_read_for_itself() {
+        let at = a_watcher_saying(
+            "watched-brief-unknown",
+            vec![
+                json!({ "line": "refused", "asked": "watch-all ferry brief", "reason": "unknown-project" })
+                    .to_string(),
+                fresh("dunwich", json!("ok")),
+            ],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+        let through = Through::briefly_at(Some(&at), ["dunwich", "ferry"], &own);
+
+        for named in ["dunwich", "ferry"] {
+            through
+                .of(project(&cfg, named))
+                .map(|tracker| ids(tracker.as_ref()))
+                .expect("read");
+        }
+
+        assert!(own.tracker("dunwich").asked().is_empty());
+        assert!(!own.tracker("ferry").asked().is_empty());
     }
 
     /// A watcher that cannot reach a tracker says why, and the project is
@@ -2407,7 +2574,13 @@ path = "/srv/work/dunwich"
             },
             again_every: Duration::from_millis(10),
         };
-        listening(Some(at), ["dunwich"], SHORT_PATIENCE, Some(staying))
+        listening(
+            Some(at),
+            ["dunwich"],
+            Finished::Whole,
+            SHORT_PATIENCE,
+            Some(staying),
+        )
     }
 
     /// A run that stays connects again once it has hung up, and `bdi gates`
@@ -2577,6 +2750,7 @@ path = "/srv/work/dunwich"
             let read = Through::hearing(
                 Some(&at),
                 [more_than_the_socket_holds.as_str(), "dunwich"],
+                Finished::Whole,
                 &own,
                 Duration::from_millis(100),
                 None,
@@ -2793,7 +2967,7 @@ path = "/srv/work/dunwich"
     /// a read of it would find it.
     fn taking(watcher: &mut Watcher, lines: &[String]) -> Answered {
         for line in lines {
-            let line = serde_json::from_str(line).expect("a line about a watch");
+            let line = line_of(line.as_bytes()).expect("a line about a watch");
             watcher.take(line).expect("a line this run reads");
         }
         Answered(Arc::clone(&watcher.current["dunwich"]))
@@ -3225,7 +3399,7 @@ path = "/srv/work/dunwich"
     #[test]
     fn a_wait_shorter_than_the_watchers_patience_ends_at_it_and_leaves_the_watcher_connected() {
         let (at, _saying, _send) = a_watcher_hearing("short-wait", vec![]);
-        let watcher = listening(Some(&at), ["dunwich"], 4 * A_MOMENT, None);
+        let watcher = listening(Some(&at), ["dunwich"], Finished::Whole, 4 * A_MOMENT, None);
         let asked = Instant::now();
 
         assert!(watcher.answer_within("dunwich", A_MOMENT / 10).is_none());

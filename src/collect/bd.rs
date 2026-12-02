@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use chrono::{DateTime, Utc};
 use serde::Deserializer;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::collect::environment;
@@ -71,8 +72,18 @@ pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
 /// One row as a bead, its typed fields moved out of the map it was read into,
 /// and holding the row as its text.
 pub(crate) fn bead_of(written: Fields) -> serde_json::Result<Bead> {
-    let values = values_of(&written);
     let printed = Printed::of(&written)?;
+    bead_printed(written, printed)
+}
+
+/// One row as a bead, from the text a watcher sent it as, which is held as
+/// sent rather than printed again.
+pub(crate) fn bead_printed_as(text: &RawValue) -> serde_json::Result<Bead> {
+    bead_printed(serde_json::from_str(text.get())?, Printed::as_sent(text))
+}
+
+fn bead_printed(written: Fields, printed: Printed) -> serde_json::Result<Bead> {
+    let values = values_of(&written);
     Ok(Row::deserialize(serde_json::Value::Object(written))?.into_bead(values, printed))
 }
 
