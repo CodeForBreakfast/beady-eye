@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -21,7 +21,7 @@ use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::{OpenFailure, Trackers};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
-use crate::model::edges::{self, Elsewhere, Named, Related};
+use crate::model::edges::{self, Crossed};
 use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
 use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, Node, ProviderState, Said, Session,
@@ -229,12 +229,11 @@ struct Reached {
     from: Option<ReachedFrom>,
     /// Each tree by its project and then its root.
     trees: BTreeMap<String, BTreeMap<String, Assembled>>,
-    /// The beads waiting on each project's beads from another project, by
-    /// the blocker's project and then its id.
-    waiting: BTreeMap<String, BTreeMap<String, Vec<Related>>>,
-    /// The beads in other projects each project's beads name, by the naming
-    /// project and then the id named.
-    elsewhere: BTreeMap<String, BTreeMap<Named, Elsewhere>>,
+    /// The edges crossing between the answers the trees were assembled
+    /// from, found when a drawing first needs them. A read that widens
+    /// assembles the trees again after each round, and draws only after the
+    /// last.
+    edges: OnceLock<Crossed>,
 }
 
 /// What a set of trees reaching across projects was assembled from.
@@ -863,15 +862,10 @@ impl Collection {
             return;
         }
         let trees = assembled_across(&answered, &not_read, &rooted.scope);
-        let answers: Vec<_> = answered
-            .iter()
-            .map(|(project, work)| (*project, work.beads.as_slice()))
-            .collect();
         self.reached = Reached {
             from: Some(from),
             trees,
-            waiting: edges::waiting_across(&answers),
-            elsewhere: edges::held_across(&answers),
+            edges: OnceLock::new(),
         };
     }
 
@@ -902,6 +896,13 @@ impl Collection {
         if !needed.is_empty() {
             return Err(needed);
         }
+        let edges = self.reached.edges.get_or_init(|| {
+            let answers: Vec<(&str, &[Arc<Bead>])> = answered
+                .iter()
+                .map(|(project, work)| (*project, work.beads.as_slice()))
+                .collect();
+            edges::crossed(&answers)
+        });
         let (focused, left_out): (Vec<Drawn<'_>>, Vec<Drawn<'_>>) = drawn
             .iter()
             .copied()
@@ -979,8 +980,8 @@ impl Collection {
                     Said {
                         readiness: &work.readiness,
                         relations: &work.relations,
-                        waiting: self.reached.waiting.get(*project),
-                        elsewhere: self.reached.elsewhere.get(*project),
+                        waiting: edges.waiting.get(*project),
+                        elsewhere: edges.elsewhere.get(*project),
                         watching: watching.get(*project),
                     },
                 )
@@ -1489,6 +1490,7 @@ mod tests {
     use crate::collect::tracker::Watches;
     use crate::collect::worktree::testing::a_linked_worktree_written_by_hand;
     use crate::model::anomaly::Anomaly;
+    use crate::model::edges::Related;
     use crate::model::join::{BeadKey, Conflict};
     use crate::model::snapshot::LoosePane;
     use crate::model::tree::Unreachable;
@@ -3336,6 +3338,35 @@ path = "{}"
         assert_eq!(nested_to_draw(&trackers), 2);
     }
 
+    /// Ferry's run reads dunwich only for the blocker ferry's bead waits on,
+    /// a round after its own read. The edges crossing between the answers
+    /// are looked for once, after that round has settled what is read.
+    #[test]
+    fn a_run_widening_to_read_a_blocker_looks_for_the_edges_across_once() {
+        let before = crate::model::edges::crossings_on_this_thread();
+
+        collected_under(
+            &reading_ferry_where_dunwich(STATES_ITS_PREFIX),
+            &ferry_waiting_on_dunwich(),
+        );
+
+        assert_eq!(crate::model::edges::crossings_on_this_thread() - before, 1);
+    }
+
+    /// A collection that reads nothing new draws with the edges across
+    /// projects the last one found.
+    #[test]
+    fn a_collection_reading_nothing_new_looks_for_no_edges_across_again() {
+        let trackers = ferry_waiting_on_dunwich();
+        let mut standing = Collection::default();
+        collect(&mut standing, &no_panes(), &trackers, &Wanted::Everything);
+
+        let before = crate::model::edges::crossings_on_this_thread();
+        collect(&mut standing, &no_panes(), &trackers, &Wanted::Everything);
+
+        assert_eq!(crate::model::edges::crossings_on_this_thread() - before, 0);
+    }
+
     /// A collection that reads nothing new draws the trees reaching across
     /// projects as the last one assembled them.
     #[test]
@@ -3411,6 +3442,40 @@ path = "{}"
         assert_eq!(
             node(tree_of(&snap, "ferry"), "dun-7").title,
             "lift the relay station"
+        );
+    }
+
+    /// Ferry's barge waiting on dunwich's epic, under a new title.
+    const RETITLED_WAITING_ON_DUNWICH: &str = r#"[
+      {"id":"fer-2","title":"warp the barge in","status":"open",
+       "dependencies":[{"depends_on_id":"dun-7","type":"blocks"}],
+       "priority":2,"issue_type":"task"}
+    ]"#;
+
+    /// The window on a blocker lists a bead waiting on it from another
+    /// project as that project last said it.
+    #[test]
+    fn a_blocker_lists_the_bead_waiting_on_it_as_its_project_last_said_it() {
+        let mut standing = Collection::default();
+        collect(
+            &mut standing,
+            &no_panes(),
+            &ferry_waiting_on_dunwich(),
+            &Wanted::Everything,
+        );
+
+        let retitled = Fakes::default().with("dunwich", dunwich_tracker()).with(
+            "ferry",
+            Fake::holding(beads(RETITLED_WAITING_ON_DUNWICH)).moved(),
+        );
+        let snap = collect(&mut standing, &no_panes(), &retitled, &ferry());
+
+        assert_eq!(
+            node(tree_of(&snap, "dunwich"), "dun-7").blocks,
+            vec![Related {
+                title: Some("warp the barge in".to_string()),
+                ..ferry_s_barge_waiting()
+            }]
         );
     }
 
