@@ -128,6 +128,14 @@
           dev = craneLib.buildDepsOnly (depsCommon // {
             pname = "${common.pname}-dev";
             CARGO_PROFILE = "dev";
+            # crane checks with the test targets only, but the dead-code pass
+            # checks without them, and a dev-dependency can turn on features
+            # of a crate both builds share. So this checks both ways.
+            buildPhaseCargoCommand = ''
+              cargoWithProfile check --locked --all-targets
+              cargoWithProfile check --locked
+              cargoWithProfile build --locked
+            '';
           });
         };
 
