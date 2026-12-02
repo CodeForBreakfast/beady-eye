@@ -1504,8 +1504,8 @@ fn harbour_and_dunwich_ready(
         ("harbour", harbour.as_slice()),
         ("dunwich", dunwich.as_slice()),
     ];
-    let waiting = crate::model::edges::waiting_across(&answers);
-    let elsewhere = crate::model::edges::held_across(&answers);
+    let crate::model::edges::Crossed { waiting, elsewhere } =
+        crate::model::edges::crossed(&answers);
     let said = relations
         .iter()
         .map(|(project, relations)| {
