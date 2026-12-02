@@ -639,9 +639,12 @@ impl Cli<'_> {
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
         let reader = self.reader(project)?;
-        let listed = reader.listed_gates()?;
-        let listed: Vec<&Bead> = listed.iter().collect();
-        Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
+        let open = || {
+            let listed = reader.listed_gates()?;
+            let listed: Vec<&Bead> = listed.iter().collect();
+            open_gates(&listed, |gate| reader.held_back(gate), wanted)
+        };
+        open().map_err(|failure| reader.diagnosed(failure))
     }
 
     /// Each of `ids` that `project`'s tracker holds, of any status and any
@@ -688,18 +691,20 @@ impl Cli<'_> {
         ids: &[String],
     ) -> Result<Vec<Bead>, OpenFailure> {
         let reader = self.reader(project)?;
-        let listed = reader.asked(&[
-            "list",
-            "--id",
-            &ids.join(","),
-            "--all",
-            "--include-gates",
-            "--include-infra",
-            "--include-templates",
-            "--limit",
-            "0",
-            "--json",
-        ])?;
+        let listed = reader
+            .asked(&[
+                "list",
+                "--id",
+                &ids.join(","),
+                "--all",
+                "--include-gates",
+                "--include-infra",
+                "--include-templates",
+                "--limit",
+                "0",
+                "--json",
+            ])
+            .map_err(|failure| reader.diagnosed(failure))?;
         Ok(rows(&listed, "list")?)
     }
 
@@ -960,10 +965,10 @@ impl Reader<'_> {
         let mut argv = vec!["-C", named.as_ref()];
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
-        let env = self.env.lock().unwrap().clone();
+        let (env, sent_with) = self.lent();
         match self.answered_in_time(&argv, retrying, &env) {
             Err(failure) if failure.kind == FailureKind::Auth => {
-                match self.credentialled_again(&env) {
+                match sent_with.and_then(|sent_with| self.credentialled_again(&env, sent_with)) {
                     Some(env) => {
                         let again = self.answered_in_time(&argv, retrying, &env);
                         if again.as_ref().is_err_and(|f| f.kind == FailureKind::Auth) {
@@ -978,6 +983,17 @@ impl Reader<'_> {
         }
     }
 
+    /// The environment a call is sent in, and where its password came from
+    /// as it was sent, for a reader that can ask for it again.
+    fn lent(&self) -> (Env, Option<Password>) {
+        let env = self.env.lock().unwrap();
+        let password = self
+            .recredentialling
+            .as_ref()
+            .map(|recredentialling| *recredentialling.password.lock().unwrap());
+        (env.clone(), password)
+    }
+
     /// Have the next read ask the credential command again, rather than offer
     /// the password in `refused`.
     fn forget_the_password(&self, refused: &Env) {
@@ -990,26 +1006,27 @@ impl Reader<'_> {
     }
 
     /// The environment to try a call again in, now that the tracker has
-    /// refused the password in `refused`, or none where trying again would
-    /// be refused the same.
+    /// refused the password in `refused`, sent while it was `sent_with`, or
+    /// none where trying again would be refused the same.
     ///
     /// A password the CLI kept from an earlier read is asked for again once,
     /// in the environment the reader was opened in, and only the password
     /// changes, so the call reaches the tracker it was first sent to.
     /// Whichever of the reader's calls was refused first does the asking
-    /// while the rest wait for it. A refusal never lands a write, so a write
-    /// is tried again too. A password that was refused is forgotten either
-    /// way, so the next read asks afresh.
-    fn credentialled_again(&self, refused: &Env) -> Option<Env> {
+    /// while the rest wait for it, and each is tried again with what the
+    /// command gave, even where that is the same password. A refusal never
+    /// lands a write, so a write is tried again too. A password that was
+    /// refused is forgotten either way, so the next read asks afresh.
+    fn credentialled_again(&self, refused: &Env, sent_with: Password) -> Option<Env> {
         let recredentialling = self.recredentialling.as_ref()?;
         let cli = recredentialling.cli;
         let project = &recredentialling.project;
         let mut env = self.env.lock().unwrap();
-        if *env != *refused {
+        let mut password = recredentialling.password.lock().unwrap();
+        if sent_with == Password::Kept && *password == Password::Given {
             return Some(env.clone());
         }
-        cli.credentials.forget(project, &env);
-        let mut password = recredentialling.password.lock().unwrap();
+        cli.credentials.forget(project, refused);
         if *password != Password::Kept {
             return None;
         }
@@ -3243,6 +3260,33 @@ mod tests {
         }
     }
 
+    /// A tracker can refuse a password it takes moments later. Calls made
+    /// side by side are refused together, and each is tried again once the
+    /// command is asked again, even where it gives the same password.
+    #[test]
+    fn calls_refused_together_are_each_tried_again_with_the_same_password() {
+        let refused_once = || vec![Err(refused()), Ok("[]".to_string())];
+        let runner = FakeRunner::default()
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(BLOCKED_CALL), "[]")
+            .in_turn(&spelled(READY_CALL), refused_once())
+            .in_turn(&spelled(GATES_READY_CALL), refused_once())
+            .meeting(&[&spelled(READY_CALL), &spelled(GATES_READY_CALL)]);
+        let cli = launched_with(&runner, None);
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .blocked()
+            .unwrap();
+
+        cli.of(&credentialled_by_a_command())
+            .unwrap()
+            .ready()
+            .expect("a call refused before the password was asked again was not tried again");
+
+        assert_eq!(runner.waited_alone(), Vec::<String>::new());
+        assert_eq!(asked_for_the_password(&runner), 2);
+    }
+
     /// A credential command that fails when asked again for a kept password
     /// the tracker refused is why the read failed, and the reader is told
     /// that rather than that the tracker refused the password.
@@ -3275,6 +3319,58 @@ mod tests {
         let failure = tracker.ready().unwrap_err();
 
         assert_eq!(tracker.diagnosed(failure), OpenFailure::NoCredential);
+    }
+
+    /// A gate poll whose kept password is refused, and whose credential
+    /// command then fails, says the command failed, as a read does.
+    #[test]
+    fn a_gate_poll_the_command_will_not_give_a_password_again_says_so() {
+        type Poll = fn(&Cli) -> Result<(), OpenFailure>;
+        let polls: [Poll; 2] = [
+            |cli| {
+                cli.gates_listed(&credentialled_by_a_command(), |_| true)
+                    .map(drop)
+            },
+            |cli| {
+                cli.awaited_listed(&credentialled_by_a_command(), &["arkham-1".to_string()])
+                    .map(drop)
+            },
+        ];
+        for (which, poll) in polls.into_iter().enumerate() {
+            let runner = FakeRunner::default()
+                .in_turn(
+                    ASKED_FOR_THE_PASSWORD,
+                    vec![
+                        Ok("the-old-one\n".to_string()),
+                        Err(RunFailure {
+                            kind: FailureKind::Unavailable,
+                            program: "sh".to_string(),
+                            detail: "the vault is locked".to_string(),
+                            unreadable: None,
+                            ran: None,
+                        }),
+                    ],
+                )
+                .with(&spelled(BLOCKED_CALL), "[]")
+                .failing(&spelled("gate list --limit 0 --json"), refused())
+                .failing(
+                    &spelled(
+                        "list --id arkham-1 --all --include-gates --include-infra \
+                         --include-templates --limit 0 --json",
+                    ),
+                    refused(),
+                );
+            let cli = launched_with(&runner, None);
+            cli.of(&credentialled_by_a_command())
+                .unwrap()
+                .blocked()
+                .unwrap();
+
+            let polled = poll(&cli);
+
+            assert_eq!(polled, Err(OpenFailure::NoCredential), "poll {which}");
+            assert_eq!(asked_for_the_password(&runner), 2, "poll {which}");
+        }
     }
 
     /// A password the tracker refuses where the command gave one is the
