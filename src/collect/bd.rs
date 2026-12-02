@@ -3332,6 +3332,32 @@ mod tests {
         assert_eq!(asked_for_the_password(&runner), 2);
     }
 
+    /// direnv names the `.envrc` it loaded, and a credential command may pick
+    /// its secret by it, so a read that loaded another asks afresh.
+    #[test]
+    fn a_password_is_asked_for_afresh_where_direnv_loaded_another_envrc() {
+        let runner = FakeRunner::default()
+            .in_turn(
+                &entered_by_nix(),
+                vec![
+                    Ok("DIRENV_FILE=/one/.envrc".to_string()),
+                    Ok("DIRENV_FILE=/one/closer/.envrc".to_string()),
+                ],
+            )
+            .with(ASKED_FOR_THE_PASSWORD, "hunter2\n")
+            .with(&spelled(BLOCKED_CALL), "[]");
+        let cli = launched_with(&runner, None);
+
+        for _ in 0..2 {
+            cli.of(&entered_and_credentialled())
+                .unwrap()
+                .blocked()
+                .unwrap();
+        }
+
+        assert_eq!(asked_for_the_password(&runner), 2);
+    }
+
     /// A password the command gave again that the tracker refuses as well is
     /// not offered on the next read, which asks the command afresh.
     #[test]
