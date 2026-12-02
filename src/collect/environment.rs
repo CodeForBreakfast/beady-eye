@@ -172,16 +172,17 @@ pub fn tracker_env(
         let entered_by_direnv = command.words() == DIRENV_ENTERING_THE_DIRECTORY;
         let enter = || {
             let captured = entering(&project.path, runner, &command).map_err(no_environment)?;
-            if entered_by_direnv
-                && !direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)?
-            {
-                return Err(OpenFailure::NoEnvironment { error: None });
+            if !entered_by_direnv {
+                return Ok((captured, None));
             }
-            Ok(captured)
+            match direnv_loads_the_envrc(&project.path, runner).map_err(no_environment)? {
+                Some(configured) => Ok((captured, Some(configured))),
+                None => Err(OpenFailure::NoEnvironment { error: None }),
+            }
         };
         let captured = match cache.filter(|_| entered_by_direnv) {
             Some(cache) => cache.recall_or_enter(&project.path, runner, enter)?,
-            None => enter()?,
+            None => enter()?.0,
         };
         env.extend(captured);
     }
@@ -332,15 +333,17 @@ pub struct EnvironmentCache {
 struct Kept {
     path: PathBuf,
     handed: String,
+    configured: Configured,
     set: Env,
     unset: BTreeSet<String>,
 }
 
 impl Kept {
-    fn of(path: &Path, handed: &Env, captured: &Env) -> Self {
+    fn of(path: &Path, handed: &Env, captured: &Env, configured: Configured) -> Self {
         Self {
             path: path.to_path_buf(),
             handed: digest_of(handed),
+            configured,
             set: captured
                 .iter()
                 .filter(|(name, _)| *name != RECORDS_WHAT_IT_OVERRODE)
@@ -362,6 +365,49 @@ impl Kept {
         captured
     }
 }
+
+/// direnv's own configuration as it stood when a capture was made: the
+/// directory direnv said it reads it from, and what its files there said.
+///
+/// A whitelist there allows an `.envrc` as `direnv allow` does, and
+/// `direnv export json` says nothing to a kept capture when an entry is
+/// removed, while `direnv status` reports the `.envrc` no longer allowed.
+/// Measured on direnv 2.38.2, 2026-12-02. So a capture made under other
+/// configuration is no capture.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct Configured {
+    dir: Option<PathBuf>,
+    said: String,
+}
+
+impl Configured {
+    fn read_from(dir: Option<PathBuf>) -> Self {
+        let said: Env = dir
+            .iter()
+            .flat_map(|dir| DIRENVS_CONFIG_FILES.map(|name| (name, dir.join(name))))
+            .filter_map(|(name, file)| {
+                let read = std::fs::read(file).ok()?;
+                Some((
+                    name.to_string(),
+                    String::from_utf8_lossy(&read).into_owned(),
+                ))
+            })
+            .collect();
+        Self {
+            dir,
+            said: digest_of(&said),
+        }
+    }
+
+    /// Whether direnv's configuration still says what it said. Where direnv
+    /// named no directory, nothing can say, so it is taken to have moved.
+    fn still_holds(&self) -> bool {
+        self.dir.is_some() && Self::read_from(self.dir.clone()) == *self
+    }
+}
+
+/// The files direnv reads its configuration from, the second its older name.
+const DIRENVS_CONFIG_FILES: [&str; 2] = ["direnv.toml", "config.toml"];
 
 /// direnv's record of what each variable its `.envrc` changed held before, so
 /// where the `.envrc` overrides a variable `bdi` inherited, it holds the
@@ -399,24 +445,31 @@ impl EnvironmentCache {
 
     /// What entering `path` produces: the capture kept for it while that is
     /// still current, and otherwise what `enter` produces, kept for next time
-    /// where it produced one.
+    /// where it says how direnv was configured. The first a run asks for
+    /// clears away the stale captures.
     fn recall_or_enter(
         &self,
         path: &Path,
         runner: &dyn Runner,
-        enter: impl FnOnce() -> Result<Env, OpenFailure>,
+        enter: impl FnOnce() -> Result<(Env, Option<Configured>), OpenFailure>,
     ) -> Result<Env, OpenFailure> {
+        if !self.swept.swap(true, Ordering::Relaxed) {
+            self.clear_away_the_stale();
+        }
         let handed = digest_of(&self.handed);
         let recalled = self
             .recalled(path, &handed)
-            .filter(|kept| kept.path == path && kept.handed == handed);
+            .filter(|kept| kept.path == path && kept.handed == handed)
+            .filter(|kept| kept.configured.still_holds());
         if let Some(current) = recalled
             .and_then(|kept| brought_up_to_date(kept.captured_under(&self.handed), path, runner))
         {
             return Ok(current);
         }
-        let captured = enter()?;
-        let _ = self.keep(&Kept::of(path, &self.handed, &captured));
+        let (captured, configured) = enter()?;
+        if let Some(configured) = configured {
+            let _ = self.keep(&Kept::of(path, &self.handed, &captured, configured));
+        }
         Ok(captured)
     }
 
@@ -434,16 +487,11 @@ impl EnvironmentCache {
             .create(&self.dir)?;
         written_whole(&self.file_for(&kept.path, &kept.handed), |writing| {
             Ok(serde_json::to_writer(writing, kept)?)
-        })?;
-        if !self.swept.swap(true, Ordering::Relaxed) {
-            self.clear_away_the_stale();
-        }
-        Ok(())
+        })
     }
 
     /// Remove every capture not written for [`KEPT_FOR`]. A `bdi` still
-    /// running whose capture goes enters that directory once more. Each run
-    /// looks once, on the first capture it keeps.
+    /// running whose capture goes enters that directory once more.
     fn clear_away_the_stale(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -505,7 +553,8 @@ fn is_a_capture(file: &Path) -> bool {
 /// Without that record direnv is also silent where the `.envrc` the capture
 /// was loaded from has been removed, so a capture whose `.envrc` is gone is
 /// not current. A deny, an edit and a closer `.envrc` are all reported, so a
-/// capture direnv is silent about still loads and is not asked about again.
+/// capture direnv is silent about, under the configuration it was made
+/// under, still loads and is not asked about again.
 /// Measured on direnv 2.38.2, 2026-12-02.
 ///
 /// direnv is handed the capture without the tracker or its credential, and
@@ -528,7 +577,8 @@ fn brought_up_to_date(kept: Env, path: &Path, runner: &dyn Runner) -> Option<Env
 /// The variable naming the `.envrc` direnv loaded.
 const LOADED_FROM: &str = "DIRENV_FILE";
 
-/// Whether direnv finds an `.envrc` from `path` and loads it.
+/// How direnv is configured, where it finds an `.envrc` from `path` and
+/// loads it, and nothing where it does not.
 ///
 /// A capture cannot say. An `.envrc` never allowed makes `direnv exec` exit 1,
 /// but one refused with `direnv deny` runs the command anyway and exits 0,
@@ -539,10 +589,19 @@ const LOADED_FROM: &str = "DIRENV_FILE";
 ///
 /// A direnv that would not answer is the failure it was, because the reader
 /// is told why the environment could not be set up from it.
-fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> Result<bool, RunFailure> {
+fn direnv_loads_the_envrc(
+    path: &Path,
+    runner: &dyn Runner,
+) -> Result<Option<Configured>, RunFailure> {
     #[derive(Deserialize)]
     struct Status {
+        config: Option<Config>,
         state: State,
+    }
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(rename = "ConfigDir")]
+        dir: Option<PathBuf>,
     }
     #[derive(Deserialize)]
     struct State {
@@ -557,10 +616,15 @@ fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> Result<bool, RunF
     const ALLOWED: u8 = 0;
 
     let answer = runner.run(DIRENV, &["status", "--json"], Some(path), &Env::new())?;
-    Ok(serde_json::from_str::<Status>(&answer)
-        .ok()
-        .and_then(|status| status.state.found)
-        .is_some_and(|found| found.allowed == ALLOWED))
+    let Ok(status) = serde_json::from_str::<Status>(&answer) else {
+        return Ok(None);
+    };
+    let loads = status
+        .state
+        .found
+        .is_some_and(|found| found.allowed == ALLOWED);
+    let dir = status.config.and_then(|config| config.dir);
+    Ok(loads.then(|| Configured::read_from(dir)))
 }
 
 /// A kept environment can hold the tracker's password and anything else a
@@ -1839,6 +1903,61 @@ mod tests {
             !entered_the_directory(&runner),
             "a current capture was removed"
         );
+    }
+
+    /// A run whose every read finds a current capture keeps none, and still
+    /// clears away the captures nobody has kept for a while.
+    #[test]
+    fn a_run_that_only_recalls_captures_clears_away_the_stale() {
+        let cache = an_empty_cache("only-recalls");
+        first_run(&cache);
+        let stale = cache.dir.join("0123456789abcdef.json");
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - KEPT_FOR - Duration::from_secs(60))
+            .unwrap();
+        let next_run = cache_in("only-recalls", LAUNCHED_IN);
+        let runner = FakeRunner::default().with(STILL_CURRENT, "");
+
+        read(&runner, &entered_with_direnv(), &next_run).unwrap();
+
+        assert!(!entered_the_directory(&runner));
+        assert!(!stale.exists(), "a capture long gone was kept");
+    }
+
+    /// A whitelist in direnv's configuration allows an `.envrc` as
+    /// `direnv allow` does, and direnv says nothing to a kept capture when an
+    /// entry is removed. So a capture made under other configuration has the
+    /// directory entered, and asked about, as on a first run.
+    #[test]
+    fn a_capture_made_under_other_direnv_configuration_has_the_directory_entered() {
+        let cache = an_empty_cache("reconfigured");
+        let config_dir =
+            std::env::temp_dir().join(format!("bdi-direnv-config-{}", std::process::id()));
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config = config_dir.join("direnv.toml");
+        std::fs::write(&config, "[whitelist]\nprefix = [\"/nowhere\"]\n").unwrap();
+        let status = status_of_the_envrc(ALLOWED)
+            .replace("/home/someone/.config/direnv", config_dir.to_str().unwrap());
+        let runner = FakeRunner::default()
+            .with(ALLOWED_OR_NOT, &status)
+            .with(&entering_the_directory(), &entered());
+        read(&runner, &entered_with_direnv(), &cache).unwrap();
+        let unchanged = FakeRunner::default().with(STILL_CURRENT, "");
+        read(&unchanged, &entered_with_direnv(), &cache).unwrap();
+        std::fs::write(&config, "").unwrap();
+        let runner = FakeRunner::default()
+            .with(STILL_CURRENT, "")
+            .with(ALLOWED_OR_NOT, &status_of_the_envrc(DENIED))
+            .with(&entering_the_directory(), &entered());
+
+        let failure = read(&runner, &entered_with_direnv(), &cache).unwrap_err();
+
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
+        assert!(!entered_the_directory(&unchanged));
     }
 
     /// A `bdi` launched somewhere new keeps a capture for every project on
