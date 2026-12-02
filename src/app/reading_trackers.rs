@@ -516,8 +516,8 @@ impl ReadingTrackers {
     }
 
     /// Wait until something wakes the source or something falls due,
-    /// counting from `now`, and act on everything that woke it.
-    fn wait(&mut self, now: DateTime<Utc>, told: &mut dyn FnMut(Answer)) {
+    /// counting from `now`, and hand back what woke it, if anything did.
+    fn wait(&self, now: DateTime<Utc>) -> Option<Woken> {
         let polls_in = if self.deaf {
             None
         } else {
@@ -527,18 +527,19 @@ impl ReadingTrackers {
             .into_iter()
             .flatten()
             .min();
-        let first = match wakes_in {
-            Some(wait) => match self.woken.recv_timeout(wait) {
-                Ok(woken) => woken,
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
-            },
-            None => match self.woken.recv() {
-                Ok(woken) => woken,
-                Err(_) => return,
-            },
-        };
-        let woken: Vec<Woken> = std::iter::once(first)
-            .chain(self.woken.try_iter().take(Self::WAKINGS_AT_ONCE - 1))
+        match wakes_in {
+            Some(wait) => self.woken.recv_timeout(wait).ok(),
+            None => self.woken.recv().ok(),
+        }
+    }
+
+    /// Act on `woke` and on what else is queued to wake the source, up to
+    /// a bound, and take in every read that has returned.
+    fn take_in(&mut self, woke: Option<Woken>, told: &mut dyn FnMut(Answer)) {
+        let woken: Vec<Woken> = woke
+            .into_iter()
+            .chain(self.woken.try_iter())
+            .take(Self::WAKINGS_AT_ONCE)
             .collect();
         for woken in woken {
             match woken {
@@ -560,14 +561,16 @@ impl ReadingTrackers {
 
 impl ChangeSource for ReadingTrackers {
     fn tell(&mut self, told: &mut dyn FnMut(Answer)) {
+        let mut woke = None;
         loop {
+            self.take_in(woke.take(), told);
             let now = Utc::now();
             self.say_what_has_lapsed(now, told);
             self.start_what_is_due();
             if self.deaf && self.asks.settled() {
                 return;
             }
-            self.wait(now, told);
+            woke = self.wait(now);
         }
     }
 }
@@ -852,6 +855,32 @@ mod tests {
         assert!(source.lapsed.is_empty(), "{:?} lapsed", source.lapsed);
     }
 
+    /// A cover already queued when the source looks for lapses is taken in
+    /// first, so the project it covers is never said to have lapsed.
+    #[test]
+    fn a_cover_queued_before_the_look_for_lapses_is_taken_in_first() {
+        let (mut source, _tell) = reading_with(
+            Armed::polling("dunwich".to_string(), None),
+            Armed::polling("ferry".to_string(), None).lapsing_after(Duration::from_secs(30)),
+            trackers(),
+        );
+        source.asks = Asks::new(TimeDelta::zero());
+        source
+            .reading
+            .covered("ferry", Utc::now() - TimeDelta::minutes(1));
+        for woken in [
+            Woken::Heard(Heard::Covered("ferry".to_string())),
+            Woken::Deaf,
+        ] {
+            source.returning.wake.send(woken).unwrap();
+        }
+
+        let mut told = Vec::new();
+        source.tell(&mut |answer| told.push(answer.said));
+
+        assert!(!told.contains(&Said::Lapsed), "the source said {told:?}");
+    }
+
     #[test]
     fn a_source_no_producer_can_reach_any_longer_stops() {
         let (source, tell) = reading(trackers());
@@ -1093,7 +1122,7 @@ mod tests {
         source.returning.answers.send(made).unwrap();
 
         let mut told = Vec::new();
-        source.wait(Utc::now(), &mut |answer| told.push(answer.project));
+        source.take_in(None, &mut |answer| told.push(answer.project));
 
         assert_eq!(told, ["dunwich"]);
         assert!(!source.asks.is_out("dunwich"));
@@ -1118,7 +1147,7 @@ mod tests {
                 .unwrap();
         }
 
-        source.wait(Utc::now(), &mut |_| {});
+        source.take_in(None, &mut |_| {});
 
         assert_eq!(source.woken.try_iter().count(), beyond);
     }
