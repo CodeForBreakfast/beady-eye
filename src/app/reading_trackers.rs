@@ -368,6 +368,10 @@ pub struct ReadingTrackers {
 }
 
 impl ReadingTrackers {
+    /// The most wakings one wait takes, so that a producer that never lets
+    /// up cannot hold back the reads that have returned or fallen due.
+    const WAKINGS_AT_ONCE: usize = 64;
+
     /// A source reading every project `reading` names through `watching`,
     /// told of changes on `heard`, holding each read for the window a run
     /// holds one, and asking at once for everything.
@@ -518,7 +522,7 @@ impl ReadingTrackers {
             },
         };
         let woken: Vec<Woken> = std::iter::once(first)
-            .chain(self.woken.try_iter())
+            .chain(self.woken.try_iter().take(Self::WAKINGS_AT_ONCE - 1))
             .collect();
         let mut returned = Vec::new();
         for woken in woken {
@@ -1002,6 +1006,29 @@ mod tests {
             "the poll asked for {:?}",
             source.asks.asked
         );
+    }
+
+    /// A wait takes a bounded number of wakings and leaves the rest for the
+    /// next, so a producer that never lets up cannot hold the loop in it.
+    #[test]
+    fn a_wait_leaves_the_wakings_beyond_its_bound_for_the_next() {
+        let (mut source, _tell) = reading_with(
+            Armed::polling("dunwich".to_string(), None),
+            Armed::polling("ferry".to_string(), None),
+            trackers(),
+        );
+        source.asks = Asks::new(TimeDelta::zero());
+        let beyond = 5;
+        for _ in 0..ReadingTrackers::WAKINGS_AT_ONCE + beyond {
+            source
+                .wake
+                .send(Woken::Heard(Heard::Changed("dunwich".to_string())))
+                .unwrap();
+        }
+
+        source.wait(Utc::now(), &mut |_| {});
+
+        assert_eq!(source.woken.try_iter().count(), beyond);
     }
 
     /// Once every producer has gone, the source stops when the reads it has
