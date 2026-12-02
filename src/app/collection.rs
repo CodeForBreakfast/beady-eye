@@ -357,7 +357,10 @@ impl Collection {
     /// once the slowest has. A project not yet answered is one no tree can
     /// see into, so a bead waiting on it is never told as ready. Where the
     /// reads that returned together found nothing moved, nothing is drawn
-    /// and only the projects read are spoken of.
+    /// and only the projects read are spoken of. Where they moved no bead an
+    /// edge ties to another project's, the projects read are spoken of from
+    /// their reads before anything is drawn, each bead with the readiness the
+    /// trees last gave it, and then again wherever the drawing moved that.
     pub fn watched(
         &mut self,
         cfg: &Config,
@@ -378,28 +381,46 @@ impl Collection {
             now,
             &mut |collection, returned| {
                 collection.found.clear();
+                let before: BTreeMap<String, ReadBefore> = returned
+                    .iter()
+                    .filter(|(_, answer)| matches!(answer, Ok(Refresh::Read { .. })))
+                    .filter_map(|(project, _)| {
+                        Some((project.name.clone(), collection.read_before(&project.name)?))
+                    })
+                    .collect();
                 for (project, answer) in returned {
                     collection.take_in(project, answer, now);
                 }
-                let answers = if collection
+                if !collection
                     .found
                     .values()
                     .any(|found| *found == Found::Moved)
                 {
-                    let snapshot = collection.drawn(
-                        cfg,
-                        trackers,
-                        &panes,
-                        &out_of_reach,
-                        &provider,
-                        Filter::All,
-                        now,
-                    );
-                    collection.answers(&snapshot)
-                } else {
-                    collection.vouched()
-                };
-                answers.into_iter().for_each(&mut *tell);
+                    collection.vouched().into_iter().for_each(&mut *tell);
+                    return;
+                }
+                if collection.every_project_answered(cfg)
+                    && collection.moved_nothing_tied_across(&before)
+                {
+                    collection
+                        .answered_from_reads()
+                        .into_iter()
+                        .for_each(&mut *tell);
+                    collection.found.clear();
+                }
+                let snapshot = collection.drawn(
+                    cfg,
+                    trackers,
+                    &panes,
+                    &out_of_reach,
+                    &provider,
+                    Filter::All,
+                    now,
+                );
+                collection
+                    .answers(&snapshot)
+                    .into_iter()
+                    .for_each(&mut *tell);
             },
         );
         let cfg = self.widened(cfg);
@@ -524,6 +545,112 @@ impl Collection {
             }
         }
         answers
+    }
+
+    /// What `project`'s standing read holds, for a read about to replace it
+    /// to be compared with. Nothing where no read of it stands, or the one
+    /// that does failed.
+    fn read_before(&self, project: &str) -> Option<ReadBefore> {
+        let work = self.read.get(project)?.work.as_ref().ok()?;
+        Some(ReadBefore {
+            beads: work.beads.clone(),
+            tied: tied_across(work),
+        })
+    }
+
+    /// Whether every project `cfg` names has answered, inside its scope or
+    /// out, and none is read on demand. Only then can a blocker no answer
+    /// holds not block for want of a project's answer, which turns on the
+    /// prefixes and the reach of every answer rather than on any one bead.
+    fn every_project_answered(&self, cfg: &Config) -> bool {
+        self.read_on_demand.is_empty()
+            && cfg.projects.iter().all(|project| {
+                self.read
+                    .get(&project.name)
+                    .is_some_and(|read| read.work.is_ok())
+            })
+    }
+
+    /// Whether every project the reads in hand found moved still holds,
+    /// beside `before`, each bead an edge ties to another project's exactly
+    /// as it was, and moved no bead another project's edge names. Then a bead
+    /// told with the readiness the trees last gave it, or with bd's own where
+    /// they gave it none, is told nothing the watcher has not said already of
+    /// a bead tied across projects.
+    ///
+    /// It does not follow that the trees would still say it, so they are
+    /// drawn again all the same.
+    fn moved_nothing_tied_across(&self, before: &BTreeMap<String, ReadBefore>) -> bool {
+        let mut moved: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (project, found) in &self.found {
+            if *found != Found::Moved {
+                continue;
+            }
+            let (Some(before), Some(Ok(work))) = (
+                before.get(project),
+                self.read.get(project).map(|read| &read.work),
+            ) else {
+                return false;
+            };
+            if !self.answered.contains_key(project) || tied_across(work) != before.tied {
+                return false;
+            }
+            moved.insert(project, moved_beads(&before.beads, &work.beads));
+        }
+        !self.named_from_elsewhere(&moved)
+    }
+
+    /// Whether a bead of any project has an edge naming one of the ids
+    /// `moved` holds for another project.
+    fn named_from_elsewhere(&self, moved: &BTreeMap<&str, BTreeSet<&str>>) -> bool {
+        self.read.iter().any(|(project, read)| {
+            let elsewhere: Vec<&BTreeSet<&str>> = moved
+                .iter()
+                .filter(|(moved_in, _)| **moved_in != project.as_str())
+                .map(|(_, ids)| ids)
+                .collect();
+            !elsewhere.is_empty()
+                && read.work.as_ref().is_ok_and(|work| {
+                    work.beads
+                        .iter()
+                        .flat_map(|bead| &bead.dependencies)
+                        .any(|edge| elsewhere.iter().any(|ids| ids.contains(edge.on.as_str())))
+                })
+        })
+    }
+
+    /// What a watcher is told where the reads in hand moved nothing tied
+    /// across projects: each project read anew, its beads as it read them
+    /// with the readiness the trees last gave them, and each found unmoved
+    /// as current as its read.
+    fn answered_from_reads(&mut self) -> Vec<Answer> {
+        let found: Vec<(String, Found)> = self
+            .found
+            .iter()
+            .map(|(project, found)| (project.clone(), *found))
+            .collect();
+        found
+            .into_iter()
+            .filter_map(|(project, found)| {
+                let read = self.read.get(&project)?;
+                let said = match (found, &read.work) {
+                    (Found::Moved, Ok(work)) => {
+                        held_by_watcher(work, self.answered.get(&project)?, read.at)
+                    }
+                    (Found::Unmoved, _) => watcher::Said::Unmoved { at: read.at },
+                    (Found::Moved, Err(_)) => return None,
+                };
+                let journal = self
+                    .journals
+                    .get_mut(&project)
+                    .and_then(|journal| journal.said.take());
+                Some(Answer {
+                    project,
+                    said,
+                    journal,
+                })
+            })
+            .collect()
     }
 
     /// What a watcher is told where no read found anything moved: that each
@@ -1170,6 +1297,63 @@ fn held_by_unread(drawn: &[Drawn<'_>], scope: &Scope) -> BTreeSet<String> {
             _ => None,
         })
         .collect()
+}
+
+/// What a project's standing read held, kept for the read replacing it.
+struct ReadBefore {
+    beads: Vec<Arc<Bead>>,
+    tied: BTreeMap<String, Tied>,
+}
+
+/// A bead with an edge its own project's answer cannot hold: one naming
+/// another project, or an id the answer lacks. Its readiness in a tree is bd's
+/// together with what those edges reach.
+#[derive(Debug, PartialEq, Eq)]
+struct Tied {
+    bead: Arc<Bead>,
+    bd: BeadReadiness,
+    reaching: BTreeSet<String>,
+}
+
+/// Each bead of `work` with an edge leaving its project, by id.
+fn tied_across(work: &ProjectWork) -> BTreeMap<String, Tied> {
+    let held: BTreeSet<&str> = work.beads.iter().map(|bead| bead.id.as_str()).collect();
+    work.beads
+        .iter()
+        .filter_map(|bead| {
+            let reaching: BTreeSet<String> = bead
+                .dependencies
+                .iter()
+                .filter(|edge| edge.project.is_some() || !held.contains(edge.on.as_str()))
+                .map(|edge| edge.on.clone())
+                .collect();
+            (!reaching.is_empty()).then(|| {
+                let tied = Tied {
+                    bead: Arc::clone(bead),
+                    bd: bd_readiness(work, &bead.id),
+                    reaching,
+                };
+                (bead.id.clone(), tied)
+            })
+        })
+        .collect()
+}
+
+/// The ids of every bead added, removed or changed between `was` and `is`.
+fn moved_beads<'a>(was: &'a [Arc<Bead>], is: &'a [Arc<Bead>]) -> BTreeSet<&'a str> {
+    let was_by_id: BTreeMap<&str, &Arc<Bead>> =
+        was.iter().map(|bead| (bead.id.as_str(), bead)).collect();
+    let is_by_id: BTreeMap<&str, &Arc<Bead>> =
+        is.iter().map(|bead| (bead.id.as_str(), bead)).collect();
+    let changed = is_by_id
+        .iter()
+        .filter(|(id, bead)| was_by_id.get(*id) != Some(*bead))
+        .map(|(id, _)| *id);
+    let gone = was_by_id
+        .keys()
+        .filter(|id| !is_by_id.contains_key(*id))
+        .copied();
+    changed.chain(gone).collect()
 }
 
 /// bd's own readiness for bead `id` of `work`.
@@ -4833,6 +5017,349 @@ prefix = "kad"
         assert_eq!(said_of(&again), [("dunwich", "read"), ("ferry", "read")]);
         let freed = held(&again.answers, "ferry", "fer-2");
         assert_eq!((freed.ready, freed.blocked_by.len()), (true, 0));
+    }
+
+    /// A bead with no edge to another project's bead.
+    const SPARE_MAST: &str = r#"[
+      {"id":"dun-20","title":"order a spare mast","status":"open",
+       "priority":3,"issue_type":"task"}
+    ]"#;
+
+    /// Dunwich gained a bead that no edge ties to ferry, so the watcher is
+    /// told of dunwich before a tree of either project is drawn again, and
+    /// not told again once they have been, since the drawing moved nothing.
+    #[test]
+    fn a_read_that_moved_no_bead_tied_to_another_project_is_told_before_any_tree_is_drawn() {
+        let mut collection = watching_ferry_wait();
+        let trackers = Fakes::default()
+            .with("dunwich", dunwich_tracker().also(beads(SPARE_MAST)).moved())
+            .with("ferry", ferry_waiting());
+        let nested = crate::model::tree::nestings_on_this_thread();
+        let mut told = Vec::new();
+
+        collection.watched(
+            &two_projects(),
+            &no_panes(),
+            &trackers,
+            &dunwich_alone(),
+            now(),
+            &mut |answer| {
+                let drawn = crate::model::tree::nestings_on_this_thread() - nested;
+                told.push((answer, drawn));
+            },
+        );
+
+        let drawn_before: Vec<(&str, usize)> = told
+            .iter()
+            .map(|(answer, drawn)| (answer.project.as_str(), *drawn))
+            .collect();
+        assert_eq!(drawn_before, [("dunwich", 0)]);
+        let answers: Vec<Answer> = told.into_iter().map(|(answer, _)| answer).collect();
+        let spare = held(&answers, "dunwich", "dun-20");
+        assert_eq!((spare.ready, spare.blocked_by.len()), (false, 0));
+        let waiting = held(&answers, "dunwich", "dun-7.1");
+        assert_eq!(
+            waiting.blocked_by,
+            ["dun-9"],
+            "bd's word on the rest stands"
+        );
+    }
+
+    /// Closing dunwich's epic frees ferry's bead, so dunwich is told only
+    /// once the trees are drawn, together with ferry, and never with ferry
+    /// still told as waiting on an epic dunwich says is closed.
+    #[test]
+    fn a_read_that_moved_a_bead_another_project_waits_on_is_told_once_the_trees_are_drawn() {
+        let mut collection = watching_ferry_wait();
+        let closed = DUNWICH_TREE.replacen(r#""status":"in_progress""#, r#""status":"closed""#, 1);
+        let trackers = Fakes::default()
+            .with("dunwich", dunwich_holding(&closed).moved())
+            .with("ferry", ferry_waiting());
+        let nested = crate::model::tree::nestings_on_this_thread();
+        let mut drawn_before = Vec::new();
+
+        collection.watched(
+            &two_projects(),
+            &no_panes(),
+            &trackers,
+            &dunwich_alone(),
+            now(),
+            &mut |answer| {
+                let drawn = crate::model::tree::nestings_on_this_thread() - nested;
+                drawn_before.push((answer.project, drawn > 0));
+            },
+        );
+
+        assert_eq!(
+            drawn_before,
+            [("dunwich".to_string(), true), ("ferry".to_string(), true)]
+        );
+    }
+
+    /// Dunwich cannot be reached, so whether the epic ferry's bead waits on
+    /// may block it turns on which prefixes the answers carry. Ferry losing
+    /// its one bead of dunwich's prefix moves that without moving any edge,
+    /// so ferry is told only once the trees are drawn.
+    #[test]
+    fn a_read_while_a_project_is_unanswered_is_told_once_the_trees_are_drawn() {
+        let refused = || {
+            dunwich_tracker()
+                .failing(Asked::Fingerprint, failing(FailureKind::Auth))
+                .failing(Asked::All, failing(FailureKind::Auth))
+        };
+        let mut collection = Collection::default();
+        watched(
+            &mut collection,
+            &Fakes::default().with("dunwich", refused()).with(
+                "ferry",
+                ferry_waiting().also(beads(
+                    r#"[{"id":"dun-1","title":"borrow dunwich's crane","status":"open",
+                         "priority":3,"issue_type":"task"}]"#,
+                )),
+            ),
+            &Wanted::Everything,
+        );
+        let trackers = Fakes::default()
+            .with("dunwich", refused())
+            .with("ferry", ferry_waiting().moved());
+        let nested = crate::model::tree::nestings_on_this_thread();
+        let mut drawn_before = Vec::new();
+
+        collection.watched(
+            &two_projects(),
+            &no_panes(),
+            &trackers,
+            &ferry(),
+            now(),
+            &mut |answer| {
+                let drawn = crate::model::tree::nestings_on_this_thread() - nested;
+                drawn_before.push((answer.project, drawn > 0));
+            },
+        );
+
+        assert_eq!(drawn_before, [("ferry".to_string(), true)]);
+    }
+
+    /// Dunwich is outside the projects the reader named, so it is never
+    /// read, and whether the epic ferry's bead waits on may block it turns on
+    /// which prefixes the answers carry. Ferry losing its one bead of
+    /// dunwich's prefix moves that without moving any edge, so ferry is told
+    /// only once the trees are drawn.
+    #[test]
+    fn a_read_while_a_project_outside_the_scope_is_unread_is_told_once_the_trees_are_drawn() {
+        let cfg = reading_ferry_where_dunwich(STATES_ITS_PREFIX)
+            .scoped_to(&["ferry".to_string()])
+            .expect("ferry is configured");
+        let mut collection = Collection::default();
+        told_by(
+            &mut collection,
+            &cfg,
+            &Fakes::default().with(
+                "ferry",
+                ferry_waiting().also(beads(
+                    r#"[{"id":"dun-1","title":"borrow dunwich's crane","status":"open",
+                         "priority":3,"issue_type":"task"}]"#,
+                )),
+            ),
+            &Wanted::Everything,
+            now(),
+        );
+        let trackers = Fakes::default().with("ferry", ferry_waiting().moved());
+        let nested = crate::model::tree::nestings_on_this_thread();
+        let mut drawn_before = Vec::new();
+
+        collection.watched(
+            &cfg,
+            &no_panes(),
+            &trackers,
+            &ferry(),
+            now(),
+            &mut |answer| {
+                let drawn = crate::model::tree::nestings_on_this_thread() - nested;
+                drawn_before.push((answer.project, drawn > 0));
+            },
+        );
+
+        assert_eq!(drawn_before, [("ferry".to_string(), true)]);
+    }
+
+    /// Ferry gained a bead nothing ties to dunwich, and its bead waiting on
+    /// dunwich's epic is still told it waits, as the trees last said.
+    #[test]
+    fn a_read_that_moved_no_bead_tied_across_keeps_what_the_trees_said_of_the_rest() {
+        let mut collection = watching_ferry_wait();
+        let trackers = Fakes::default().with("dunwich", dunwich_tracker()).with(
+            "ferry",
+            Fake::holding(beads(WAITING_ON_DUNWICH_AND_NOT))
+                .ready(["fer-2", "fer-3"])
+                .moved(),
+        );
+
+        let again = watched(&mut collection, &trackers, &ferry());
+
+        let waiting = held(&again.answers, "ferry", "fer-2");
+        assert_eq!(
+            (waiting.ready, waiting.blocked_by.as_slice()),
+            (false, ["dun-7".to_string()].as_slice())
+        );
+        assert!(held(&again.answers, "ferry", "fer-3").ready);
+    }
+
+    /// What the watcher was last told of bead `id` of `project`.
+    fn last_held<'a>(answers: &'a [Answer], project: &str, id: &str) -> &'a watcher::Held {
+        let last = answers
+            .iter()
+            .rev()
+            .find(|answer| answer.project == project)
+            .unwrap_or_else(|| panic!("{project} is answered for"));
+        held(std::slice::from_ref(last), project, id)
+    }
+
+    /// Dunwich cannot be reached, so the epic ferry's bead waits on is read
+    /// as one an unread project may hold, until ferry holds a bead of
+    /// dunwich's prefix itself. Nothing tied across moved, but what the trees
+    /// say of ferry's bead did, and the watcher is told what they now say.
+    #[test]
+    fn a_read_that_moved_only_what_a_tree_infers_is_told_what_the_trees_now_say() {
+        const DUNWICH_PREFIXED: &str = r#"[
+          {"id":"dun-1","title":"borrow dunwich's crane","status":"open",
+           "priority":3,"issue_type":"task"}
+        ]"#;
+        let refused = || {
+            dunwich_tracker()
+                .failing(Asked::Fingerprint, failing(FailureKind::Auth))
+                .failing(Asked::All, failing(FailureKind::Auth))
+        };
+        let gained = || {
+            Fakes::default().with("dunwich", refused()).with(
+                "ferry",
+                ferry_waiting().also(beads(DUNWICH_PREFIXED)).moved(),
+            )
+        };
+        let mut collection = Collection::default();
+        watched(
+            &mut collection,
+            &Fakes::default()
+                .with("dunwich", refused())
+                .with("ferry", ferry_waiting()),
+            &Wanted::Everything,
+        );
+
+        let again = watched(&mut collection, &gained(), &ferry());
+        let fresh = watched(&mut Collection::default(), &gained(), &Wanted::Everything);
+
+        let told = last_held(&again.answers, "ferry", "fer-2");
+        let drawn = last_held(&fresh.answers, "ferry", "fer-2");
+        assert_eq!(
+            (told.ready, &told.blocked_by),
+            (drawn.ready, &drawn.blocked_by)
+        );
+    }
+
+    /// A bead in dunwich waiting on ferry's bead, which dunwich's bd cannot
+    /// see and so calls ready.
+    const WAITING_ON_FERRY: &str = r#"[
+      {"id":"dun-21","title":"rig the barge's winch","status":"open",
+       "dependencies":[{"depends_on_id":"fer-2","type":"blocks"}],
+       "priority":2,"issue_type":"task"}
+    ]"#;
+
+    #[test]
+    fn a_read_that_gained_a_bead_waiting_on_another_project_is_told_it_waits() {
+        let mut collection = watching_ferry_wait();
+        let trackers = Fakes::default()
+            .with(
+                "dunwich",
+                dunwich_holding(DUNWICH_TREE)
+                    .also(beads(WAITING_ON_FERRY))
+                    .ready(["dun-7.2", "dun-21"])
+                    .moved(),
+            )
+            .with("ferry", ferry_waiting());
+
+        let again = watched(&mut collection, &trackers, &dunwich_alone());
+
+        let waiting = held(&again.answers, "dunwich", "dun-21");
+        assert_eq!(
+            (waiting.ready, waiting.blocked_by.as_slice()),
+            (false, ["fer-2".to_string()].as_slice())
+        );
+    }
+
+    /// Ferry's bead waits on dunwich's epic, so the epic going changes what
+    /// ferry's bead waits on, though ferry was not read.
+    #[test]
+    fn a_read_that_lost_a_bead_another_project_waits_on_tells_that_project() {
+        let mut collection = watching_ferry_wait();
+        let without_the_epic: Vec<Bead> = beads(DUNWICH_TREE)
+            .into_iter()
+            .filter(|bead| bead.id != "dun-7")
+            .collect();
+        let trackers = Fakes::default()
+            .with(
+                "dunwich",
+                Fake::holding(without_the_epic)
+                    .ready(["dun-7.2"])
+                    .blocked("dun-7.1", &["dun-9"])
+                    .moved(),
+            )
+            .with("ferry", ferry_waiting());
+
+        let again = watched(&mut collection, &trackers, &dunwich_alone());
+
+        assert_eq!(said_of(&again), [("dunwich", "read"), ("ferry", "read")]);
+    }
+
+    /// dun-21 waits on ferry's bead and on dun-22 in its own project. bd
+    /// sees only dun-22, so closing dun-22 moves what bd says of dun-21, and
+    /// what the watcher is told of it has to move with it.
+    #[test]
+    fn a_read_that_moved_bds_word_on_a_bead_waiting_on_another_project_is_told_it() {
+        fn winch(dun_22: &str) -> Vec<Bead> {
+            beads(&format!(
+                r#"[
+                  {{"id":"dun-21","title":"rig the barge's winch","status":"open",
+                   "dependencies":[{{"depends_on_id":"fer-2","type":"blocks"}},
+                                   {{"depends_on_id":"dun-22","type":"blocks"}}],
+                   "priority":2,"issue_type":"task"}},
+                  {{"id":"dun-22","title":"buy the winch","status":"{dun_22}",
+                   "priority":2,"issue_type":"task"}}
+                ]"#
+            ))
+        }
+        let with_ferry = |dunwich: Fake| {
+            Fakes::default()
+                .with("dunwich", dunwich)
+                .with("ferry", ferry_waiting())
+        };
+        let mut collection = Collection::default();
+        watched(
+            &mut collection,
+            &with_ferry(
+                dunwich_holding(DUNWICH_TREE)
+                    .also(winch("open"))
+                    .ready(["dun-7.2", "dun-22"])
+                    .blocked("dun-21", &["dun-22"]),
+            ),
+            &Wanted::Everything,
+        );
+
+        let again = watched(
+            &mut collection,
+            &with_ferry(
+                dunwich_holding(DUNWICH_TREE)
+                    .also(winch("closed"))
+                    .ready(["dun-7.2", "dun-21"])
+                    .moved(),
+            ),
+            &dunwich_alone(),
+        );
+
+        let waiting = held(&again.answers, "dunwich", "dun-21");
+        assert_eq!(
+            (waiting.ready, waiting.blocked_by.as_slice()),
+            (false, ["fer-2".to_string()].as_slice())
+        );
     }
 
     /// A project the collection was not asked to read, and whose beads it
