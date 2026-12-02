@@ -4,9 +4,10 @@
 //! produce. A surface a viewer refuses fails the format for the reason its
 //! expectation names, and for no earlier one.
 //!
-//! This checks the fixtures, not a renderer. It reads each surface only as far
-//! as the format and the answers need, so it resolves no binding and calls no
-//! function.
+//! This checks the fixtures, not a renderer. A drawn surface must also pass
+//! A2UI v1.0's own schemas, copied into `tests/fixtures/a2ui-v1_0/`. Beyond
+//! them it reads each surface only as far as the format and the answers need,
+//! so it resolves no binding and calls no function.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -19,6 +20,13 @@ use serde_json::{Map, Value};
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/a2ui-fixtures");
 
 const BASIC_CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+
+/// Where A2UI v1.0's message schema looks for the catalog a surface uses. The
+/// protocol leaves it a placeholder that a validator maps to that catalog.
+const CATALOG_PLACEHOLDER: &str = "https://a2ui.org/specification/v1_0/catalog.json";
+
+const CREATE_SURFACE_SCHEMA: &str =
+    "https://a2ui.org/specification/v1_0/agent_to_renderer.json#/$defs/CreateSurfaceMessage";
 
 const BASIC_COMPONENTS: [&str; 18] = [
     "Text",
@@ -289,6 +297,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     {
         return Err("agent_function");
     }
+    against_schemas(&message).map_err(|_| "malformed")?;
     let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
     let mut templated = BTreeMap::new();
     for (root, path) in templates {
@@ -306,6 +315,34 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         components,
         templated,
     })
+}
+
+/// Checks a stored surface against A2UI v1.0's own schemas, with the basic
+/// catalog in place of the placeholder.
+fn against_schemas(message: &Value) -> Result<(), String> {
+    let parse =
+        |text: &str| -> Value { serde_json::from_str(text).expect("A2UI's schemas are JSON") };
+    let envelope = parse(include_str!("../fixtures/a2ui-v1_0/agent_to_renderer.json"));
+    let common = parse(include_str!("../fixtures/a2ui-v1_0/common_types.json"));
+    let mut catalog = parse(include_str!("../fixtures/a2ui-v1_0/basic_catalog.json"));
+    catalog["$id"] = CATALOG_PLACEHOLDER.into();
+    let mut compiler = boon::Compiler::new();
+    for schema in [envelope, common, catalog] {
+        let id = schema["$id"]
+            .as_str()
+            .expect("each schema names itself")
+            .to_owned();
+        compiler
+            .add_resource(&id, schema)
+            .unwrap_or_else(|e| panic!("{id} is added once: {e:#}"));
+    }
+    let mut schemas = boon::Schemas::new();
+    let create_surface = compiler
+        .compile(CREATE_SURFACE_SCHEMA, &mut schemas)
+        .unwrap_or_else(|e| panic!("A2UI's schemas compile: {e:#}"));
+    schemas
+        .validate(message, create_surface)
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// The ids a component names as its children, adding to `templates` the id
@@ -410,10 +447,15 @@ fn problems(fixture: &Fixture) -> Vec<String> {
                 }
             }
         }
-        (Some(true), Err(reason)) => say(
-            &mut found,
-            format!("expects to be drawn, but is refused as {reason}"),
-        ),
+        (Some(true), Err(reason)) => {
+            let schemas = serde_json::from_str(&fixture.stored)
+                .map_or(Ok(()), |message| against_schemas(&message));
+            let why = schemas.err().map(|e| format!(": {e}")).unwrap_or_default();
+            say(
+                &mut found,
+                format!("expects to be drawn, but is refused as {reason}{why}"),
+            );
+        }
         (Some(true), Ok(surface)) => {
             if expect.get("because").is_some() {
                 say(

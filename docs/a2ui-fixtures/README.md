@@ -87,5 +87,6 @@ basic catalog between them:
 
 The set changes only through a pull request in this repository, where a test
 checks each fixture against the stored format and against its own
-expectation. A renderer in another repository tests against a copy pinned to
+expectation. It also checks each surface that a viewer draws against A2UI
+v1.0's own schemas. A renderer in another repository tests against a copy pinned to
 a commit.

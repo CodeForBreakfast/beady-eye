@@ -1,0 +1,12 @@
+These are A2UI v1.0's own schemas, copied unchanged, so that a test can check
+each fixture surface in docs/a2ui-fixtures/ against them.
+
+Upstream: https://github.com/a2ui-project/a2ui
+Commit:   9319cedd44ba9b0739afc5d2cf65460c9abe63b4
+Licence:  Apache License 2.0, in LICENSE beside this file
+
+    agent_to_renderer.json   specification/v1_0/json/agent_to_renderer.json
+    common_types.json        specification/v1_0/json/common_types.json
+    basic_catalog.json       catalogs/basic/v1/catalog.json
+
+They change only when docs/a2ui-surfaces.md moves to a newer A2UI version.
