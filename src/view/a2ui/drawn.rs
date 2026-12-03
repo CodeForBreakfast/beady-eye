@@ -268,10 +268,11 @@ impl<'a> Drawing<'a> {
                 };
                 greyed(label)
             }
+            // A placeholder is not drawn: in a window that is never typed
+            // into, it would read as a value somebody gave.
             Component::TextField {
                 label,
                 value,
-                placeholder,
                 obscured,
             } => {
                 let value = scope.text(value);
@@ -279,10 +280,6 @@ impl<'a> Drawing<'a> {
                     OBSCURED.repeat(value.chars().count())
                 } else {
                     value
-                };
-                let shown = match placeholder {
-                    Some(placeholder) if shown.is_empty() => scope.text(placeholder),
-                    _ => shown,
                 };
                 greyed(labelled(&scope.text(label), &shown, width))
             }

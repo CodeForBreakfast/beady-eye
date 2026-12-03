@@ -75,17 +75,25 @@ impl<'a> Scope<'a> {
         if !self.budget.spend(1) {
             return Value::Null;
         }
-        let Value::Object(fields) = value else {
-            return value.clone();
-        };
-        if let Some(path) = fields.get("@path").and_then(Value::as_str) {
-            return self.at(path).cloned().unwrap_or(Value::Null);
+        if let Value::Object(fields) = value {
+            if let Some(path) = fields.get("@path").and_then(Value::as_str) {
+                return self.paid_for(self.at(path));
+            }
+            if let Some(name) = fields.get("@call").and_then(Value::as_str) {
+                return self.call(name, fields.get("args").unwrap_or(&Value::Null));
+            }
         }
-        if let Some(name) = fields.get("@call").and_then(Value::as_str) {
-            let args = fields.get("args").cloned().unwrap_or(Value::Null);
-            return self.call(name, &args);
+        self.paid_for(Some(value))
+    }
+
+    /// A copy of `value`, paid for by its size, so a surface that binds a
+    /// large part of its data model in every item of a list pays for each
+    /// copy. Null where there is none, or nothing left to pay with.
+    fn paid_for(&self, value: Option<&Value>) -> Value {
+        match value {
+            Some(value) if self.budget.spend_on_value(value) => value.clone(),
+            _ => Value::Null,
         }
-        value.clone()
     }
 
     /// `value` resolved here, as the text a component shows for it.

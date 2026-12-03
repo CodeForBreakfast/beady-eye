@@ -262,6 +262,24 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
     assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
 }
 
+/// Every item of a list binds a large value in the data model. Each binding
+/// pays for what it copies, so the drawing runs out rather than copying the
+/// value once for every item.
+#[test]
+fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "List", "children": {"componentId": "tick", "path": "/items"}},
+            {"id": "tick", "component": "CheckBox", "label": "Seen", "value": {"@path": "/silt"}},
+        ],
+        "dataModel": {"items": vec![0; 1000], "silt": "x".repeat(100_000)},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
 /// Components nested deeper than the terminal draws are too large, and are
 /// refused as they are read.
 #[test]

@@ -108,8 +108,9 @@ const MOST_WORK: usize = 1_000_000;
 const BYTES_A_UNIT: usize = 16;
 
 /// What is left of the work one drawing of a surface may cost. Each
-/// component drawn, each value resolved and each row drawn costs one, and
-/// text costs one for every `BYTES_A_UNIT` of it.
+/// component drawn and each row drawn costs one. Each value resolved costs
+/// one for each value inside it, and text costs one for every `BYTES_A_UNIT`
+/// of it.
 ///
 /// Shared by the drawing and every scope it resolves values in, so a
 /// surface cannot spend it twice by spreading the cost across them.
@@ -143,6 +144,25 @@ impl Budget {
     /// Spend what `text` costs, answering whether there was that much left.
     pub(super) fn spend_on(&self, text: &str) -> bool {
         self.spend(1 + text.len() / BYTES_A_UNIT)
+    }
+
+    /// Spend what `value` costs: one for each value in it, and its text as
+    /// `spend_on` costs it. It stops weighing the moment nothing is left, so
+    /// weighing costs no more than the budget.
+    pub(super) fn spend_on_value(&self, value: &Value) -> bool {
+        match value {
+            Value::String(text) => self.spend_on(text),
+            Value::Array(items) => {
+                self.spend(1) && items.iter().all(|item| self.spend_on_value(item))
+            }
+            Value::Object(fields) => {
+                self.spend(1)
+                    && fields
+                        .iter()
+                        .all(|(key, field)| self.spend_on(key) && self.spend_on_value(field))
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => self.spend(1),
+        }
     }
 
     /// Whether the drawing has run out, so the surface is too large to draw.
@@ -191,7 +211,6 @@ enum Component {
     TextField {
         label: Value,
         value: Value,
-        placeholder: Option<Value>,
         obscured: bool,
     },
     CheckBox {
@@ -405,7 +424,6 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         "TextField" => Component::TextField {
             label: dynamic(written, "label")?,
             value: dynamic(written, "value")?,
-            placeholder: written.get("placeholder").cloned(),
             obscured: choice(written, "variant", "shortText")? == "obscured",
         },
         "CheckBox" => Component::CheckBox {
