@@ -257,7 +257,8 @@ const RULE: char = '─';
 /// wrote, spaces and all: nothing here reads a table's cells, and with the
 /// option off its rows arrive as prose and reflow into one.
 ///
-/// Nothing, once `allowance` cannot cover the text the lines hold.
+/// Nothing, once `allowance` cannot cover the lines so far, each a row at
+/// least, and the text they hold.
 fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
     let mut rendering = Rendering {
         width,
@@ -274,7 +275,7 @@ fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
-        if !allowance.covers(0, rendering.written) {
+        if !allowance.covers(rendering.lines.len(), rendering.written) {
             return None;
         }
     }
@@ -624,6 +625,22 @@ mod tests {
         );
         assert!(text.len() < 10_000);
         assert_eq!(rows_within(&text, 80, &at_most(10_000, 100_000)), None);
+    }
+
+    /// Short paragraphs are each a row and a blank row under it, so many of
+    /// them lay out to more rows than they hold bytes. The layout stops
+    /// once the rows it has kept would take more than it may, rather than
+    /// laying the whole text out first.
+    #[test]
+    fn many_short_paragraphs_stop_the_layout_at_the_rows_it_may_take() {
+        let text = "a\n\n".repeat(100_000);
+        let asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            asked.set(asked.get() + 1);
+            at_most(100, usize::MAX)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(asked.get() < 1_000, "asked {} times", asked.get());
     }
 
     /// A quote nested deeper than the window is wide draws its bars in
