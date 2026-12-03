@@ -1884,8 +1884,8 @@ sixteen bytes it holds. A Card pads each row inside it to its width, and
 children side by side pad each cell to its column's width, so each checks
 the budget can pay for that padding before laying it. A text is laid out as Markdown, which can write
 out more than the text holds, such as a link's destination after every
-link to it, so its layout stops once it would write more bytes than
-sixteen for each one left. A
+link to it, so its layout stops once the rows it is writing would cost
+more than is left. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
@@ -4302,8 +4302,10 @@ its own:
   a link the terminal can open, because the terminal decodes no image. A
   description that would push the link off the row is cut short. Where the
   URL is too wide to leave the description room, the description is the
-  link. Only an `http:` or `https:` URL with a host is linked, and any other
-  URL is left off the line.
+  link. Only an `http:` or `https:` URL a browser could open is linked: its
+  host is a name holding nothing a host cannot, an IPv4 address or a
+  bracketed IPv6 address, and any port it gives is a number that fits in
+  sixteen bits. Any other URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, a box `☑` where its value is true or a check that holds and `☐`

@@ -3,6 +3,7 @@
 //! because the terminal presses nothing.
 
 use std::collections::BTreeSet;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -253,8 +254,9 @@ impl<'a> Drawing<'a> {
                 if !self.budget.spend_on(&said) || !affords_rows(self.budget, &said, width) {
                     return Vec::new();
                 }
-                let most = self.budget.left().saturating_mul(BYTES_A_UNIT);
-                let Some(rows) = markdown::rows_within(&said, width, most) else {
+                let affords =
+                    |rows: usize, bytes: usize| self.budget.affords(rows + bytes / BYTES_A_UNIT);
+                let Some(rows) = markdown::rows_within(&said, width, &affords) else {
                     self.budget.exhaust();
                     return Vec::new();
                 };
@@ -551,11 +553,59 @@ fn web_address(url: &str) -> Option<&str> {
     let host_and_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, after)| after);
-    let host = match host_and_port.strip_prefix('[') {
-        Some(bracketed) => bracketed.split_once(']').map_or("", |(inside, _)| inside),
-        None => host_and_port.split(':').next().unwrap_or_default(),
+    let (named, port) = match host_and_port.strip_prefix('[') {
+        Some(bracketed) => {
+            let (inside, after) = bracketed.split_once(']')?;
+            let port = if after.is_empty() {
+                ""
+            } else {
+                after.strip_prefix(':')?
+            };
+            (inside.parse::<Ipv6Addr>().is_ok(), port)
+        }
+        None => {
+            let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
+            (a_host_name(host), port)
+        }
     };
-    (!host.is_empty() && openable(url, url)).then_some(url)
+    (named && a_port(port) && openable(url, url)).then_some(url)
+}
+
+/// Whether `port` is one a browser can open, where it is not left out:
+/// digits alone, whose number fits in sixteen bits.
+fn a_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit()) && (port.is_empty() || port.parse::<u16>().is_ok())
+}
+
+/// What a host's name cannot hold, as a browser reads one, besides a
+/// control character.
+const NOT_IN_A_HOST: &str = " #%/:<>?@[\\]^|";
+
+/// Whether `host` names a host a browser can open: it is not empty, it holds
+/// nothing a host cannot, and where it ends in a number it is an IPv4
+/// address written as four numbers.
+fn a_host_name(host: &str) -> bool {
+    let last = host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
+    let ends_in_a_number = !last.is_empty()
+        && (last.bytes().all(|b| b.is_ascii_digit())
+            || last
+                .get(..2)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x")));
+    !host.is_empty()
+        && !host
+            .chars()
+            .any(|c| c.is_control() || NOT_IN_A_HOST.contains(c))
+        && (!ends_in_a_number
+            || host
+                .strip_suffix('.')
+                .unwrap_or(host)
+                .parse::<Ipv4Addr>()
+                .is_ok())
 }
 
 /// An input's label, then its value, wrapped to `width`. The label takes a
@@ -707,7 +757,7 @@ mod tests {
     /// A budget with only `work` left.
     fn leaving(work: usize) -> Budget {
         let budget = Budget::new();
-        budget.spend(budget.left() - work);
+        budget.spend(budget.left.get() - work);
         budget
     }
 

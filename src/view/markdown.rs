@@ -12,20 +12,21 @@ use crate::view::palette;
 /// `text` laid out in `width` columns: one row per screen row, styled where
 /// the markdown says so.
 pub(crate) fn rows(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    rows_within(text, width, usize::MAX).unwrap_or_default()
+    rows_within(text, width, &|_, _| true).unwrap_or_default()
 }
 
-/// `text` laid out as `rows` lays it out, or nothing where the layout would
-/// write more than `most` bytes of text, its rows' indents and bars included.
-/// A text can say far more than it holds, such as a link's destination
-/// written out for every link to it, so the layout stops as soon as it has
-/// written that much rather than once it is done.
+/// `text` laid out as `rows` lays it out, or nothing once `affords` says
+/// the layout may not take the rows it is writing and the bytes of text
+/// they hold, their indents and bars included. A text can say far more than
+/// it holds, such as a link's destination written out after every link to
+/// it, so the layout stops as soon as it would take more than it may rather
+/// than once it is done.
 pub(crate) fn rows_within(
     text: &str,
     width: usize,
-    most: usize,
+    affords: &dyn Fn(usize, usize) -> bool,
 ) -> Option<Vec<Vec<Span<'static>>>> {
-    let allowance = Allowance::of(most);
+    let allowance = Allowance::of(affords);
     let mut rows = Vec::new();
     for line in lines(text, width, &allowance)? {
         rows.extend(line.wrap(width, &allowance)?);
@@ -33,27 +34,46 @@ pub(crate) fn rows_within(
     Some(rows)
 }
 
-/// The bytes of text a layout may still write, and nothing once it has
-/// wanted more than that.
-struct Allowance(Cell<Option<usize>>);
+/// What a layout has written so far, and whether it may write more.
+struct Allowance<'a> {
+    /// Whether the layout may take that many rows holding that many bytes
+    /// of text.
+    affords: &'a dyn Fn(usize, usize) -> bool,
+    rows: Cell<usize>,
+    bytes: Cell<usize>,
+}
 
-impl Allowance {
-    fn of(bytes: usize) -> Self {
-        Allowance(Cell::new(Some(bytes)))
+impl<'a> Allowance<'a> {
+    fn of(affords: &'a dyn Fn(usize, usize) -> bool) -> Self {
+        Allowance {
+            affords,
+            rows: Cell::new(0),
+            bytes: Cell::new(0),
+        }
     }
 
-    /// Whether `bytes` are left, without taking them.
-    fn covers(&self, bytes: usize) -> bool {
-        self.0.get().is_some_and(|left| bytes <= left)
+    /// Whether `rows` more rows holding `bytes` more bytes of text are left,
+    /// without taking them.
+    fn covers(&self, rows: usize, bytes: usize) -> bool {
+        (self.affords)(
+            self.rows.get().saturating_add(rows),
+            self.bytes.get().saturating_add(bytes),
+        )
     }
 
-    /// Take the bytes of text `row` holds, answering whether they were left.
+    /// Take `row`, answering whether it was left.
     fn take(&self, row: &[Span<'static>]) -> bool {
-        let bytes = row.iter().map(|span| span.content.len()).sum();
-        let left = self.0.get().and_then(|left| left.checked_sub(bytes));
-        self.0.set(left);
-        left.is_some()
+        let bytes = bytes_of(row);
+        let afforded = self.covers(1, bytes);
+        self.rows.set(self.rows.get().saturating_add(1));
+        self.bytes.set(self.bytes.get().saturating_add(bytes));
+        afforded
     }
+}
+
+/// The bytes of text `spans` hold.
+fn bytes_of(spans: &[Span<'static>]) -> usize {
+    spans.iter().map(|span| span.content.len()).sum()
 }
 
 /// One line of plain text wrapped into `width` columns, with no markdown
@@ -65,7 +85,7 @@ pub(crate) fn wrapped(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
         spans: vec![Span::raw(text.to_string())],
         ..Line::default()
     }
-    .wrap(width, &Allowance::of(usize::MAX))
+    .wrap(width, &Allowance::of(&|_, _| true))
     .unwrap_or_default()
 }
 
@@ -87,7 +107,7 @@ struct Line {
 
 impl Line {
     /// The line in rows of `width` columns, wrapped at the spaces, or nothing
-    /// once the rows hold more than `allowance` leaves. A word too wide for a
+    /// once `allowance` cannot cover the rows. A word too wide for a
     /// row is broken between glyphs rather than lost.
     fn wrap(self, width: usize, allowance: &Allowance) -> Option<Vec<Vec<Span<'static>>>> {
         let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
@@ -132,6 +152,9 @@ impl Line {
                 return None;
             };
             if columns(&word) > room(&rows) {
+                if !allowance.covers(columns(&word) / later + 1, bytes_of(&word)) {
+                    return None;
+                }
                 let mut pieces = pieces_of(word, room(&rows), later);
                 word = pieces.pop().unwrap_or_default();
                 for piece in pieces {
@@ -233,7 +256,7 @@ const RULE: char = '─';
 /// wrote, spaces and all: nothing here reads a table's cells, and with the
 /// option off its rows arrive as prose and reflow into one.
 ///
-/// Nothing, once the lines hold more text than `allowance` leaves.
+/// Nothing, once `allowance` cannot cover the text the lines hold.
 fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
     let mut rendering = Rendering {
         width,
@@ -250,7 +273,7 @@ fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
-        if !allowance.covers(rendering.written) {
+        if !allowance.covers(0, rendering.written) {
             return None;
         }
     }
@@ -550,11 +573,42 @@ mod tests {
         );
     }
 
+    /// What a layout may take: `most` bytes of text, in no more than `rows`
+    /// rows.
+    fn at_most(rows: usize, most: usize) -> impl Fn(usize, usize) -> bool {
+        move |taken, bytes| taken <= rows && bytes <= most
+    }
+
     /// A text laid out within what it may take is laid out as it always is.
     #[test]
     fn a_text_within_what_it_may_take_is_laid_out_whole() {
         let text = "Ebb at *noon*, [chart](https://example.com/tide)\n\n---\n\n> Slack";
-        assert_eq!(rows_within(text, 30, 10_000), Some(rows(text, 30)));
+        assert_eq!(
+            rows_within(text, 30, &at_most(100, 10_000)),
+            Some(rows(text, 30))
+        );
+    }
+
+    /// Links written out at a narrow width take many rows of few bytes each,
+    /// so the layout stops at the rows it may take as well as the bytes.
+    #[test]
+    fn links_that_wrap_to_more_rows_than_it_may_take_stop_the_layout() {
+        let text = format!(
+            "{}\n\n[r]: https://example.com/{}",
+            "[a][r] ".repeat(1_000),
+            "x".repeat(30)
+        );
+        assert_eq!(rows_within(&text, 10, &at_most(1_000, 1_000_000)), None);
+    }
+
+    /// A word too wide for a row is split into a row for every piece, and
+    /// the layout stops where it may not take that many rows.
+    #[test]
+    fn a_word_split_into_more_rows_than_it_may_take_stops_the_layout() {
+        assert_eq!(
+            rows_within(&"x".repeat(10_000), 1, &at_most(100, 1_000_000)),
+            None
+        );
     }
 
     /// Many short links to one long destination write the destination out
@@ -568,7 +622,7 @@ mod tests {
             "x".repeat(1_000)
         );
         assert!(text.len() < 10_000);
-        assert_eq!(rows_within(&text, 80, 100_000), None);
+        assert_eq!(rows_within(&text, 80, &at_most(10_000, 100_000)), None);
     }
 
     /// A quote nested deeper than the window is wide draws its bars in
@@ -578,7 +632,7 @@ mod tests {
     fn a_quote_nested_past_the_width_stops_the_wrapping() {
         let text = format!("{} {}", ">".repeat(100), "x".repeat(1_000));
         assert!(text.len() < 10_000);
-        assert_eq!(rows_within(&text, 20, 100_000), None);
+        assert_eq!(rows_within(&text, 20, &at_most(10_000, 100_000)), None);
     }
 
     /// An author hard-wraps a description for `bd show`, and the window is

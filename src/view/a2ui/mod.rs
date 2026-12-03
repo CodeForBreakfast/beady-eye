@@ -359,11 +359,6 @@ impl Budget {
         }
     }
 
-    /// What is left to spend.
-    pub(super) fn left(&self) -> usize {
-        self.left.get()
-    }
-
     /// Whether the drawing has run out, so the surface is too large to draw.
     pub(super) fn spent(&self) -> bool {
         self.left.get() == 0
