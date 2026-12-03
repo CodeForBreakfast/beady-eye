@@ -4283,7 +4283,8 @@ its own:
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph, and an icon the catalog does not name as `◇`.
 - **Image** draws as one stand-in line: `▣`, its description, and its URL as
-  a link the terminal can open, because the terminal decodes no image.
+  a link the terminal can open, because the terminal decodes no image. A
+  description that would push the link off the row is cut short.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, a box `☑` or `☐`, each option of a choice `◉` or `○`, or `☑` or

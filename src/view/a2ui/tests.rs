@@ -160,7 +160,7 @@ fn every_layout_and_display_component_draws_as_rows_of_its_own() {
             "│ Soundings taken at low water.                            │",
             "└──────────────────────────────────────────────────────────┘",
             "",
-            "▣ Depth chart of the north berth https://charts.example.org/north-berth.png",
+            "▣ Depth chart of… https://charts.example.org/north-berth.png",
             "",
             "[ Noted ]",
         ]
@@ -227,6 +227,31 @@ fn every_input_shows_the_value_the_data_model_holds() {
             "",
             "[ Book it ]",
         ]
+    );
+}
+
+/// An image's description too long for the row is cut short, so the row
+/// still reaches the URL the terminal opens the image at.
+#[test]
+fn an_image_whose_description_fills_the_row_still_shows_its_link() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Image",
+        "url": "https://charts.example.org/n.png",
+        "description": "Depth chart of the north berth at low water springs",
+    })];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(50))
+        .expect("it is drawn");
+    let row: String = drawn.rows[0]
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+
+    assert_eq!(row, "▣ Depth chart of… https://charts.example.org/n.png");
+    assert_eq!(
+        drawn.links,
+        [(0, 2, "https://charts.example.org/n.png".to_string())]
     );
 }
 
@@ -299,6 +324,37 @@ fn a_surface_nested_too_deep_is_too_large() {
     assert_eq!(
         read(&stored("ark-7d3", components), "ark-7d3"),
         Err(Refusal::TooLarge)
+    );
+}
+
+/// A `formatString` template read from the data model can call a function
+/// that reading the surface could not see. The catalog does not document
+/// it, so the surface falls back as it would for one written in place.
+#[test]
+fn a_template_from_the_data_model_calling_an_undocumented_function_falls_back() {
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": {"@path": "/said"}}}},
+        ],
+        "dataModel": {"said": "Tide at ${tideAt(berth: 'north')}"},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(
+        surface.drawn(60).err(),
+        Some(Refusal::AgentFunction("tideAt".to_string()))
+    );
+}
+
+/// A property the catalog types as a string, a binding or a call cannot be
+/// an object that is none of them.
+#[test]
+fn a_property_that_is_an_object_but_no_binding_or_call_is_malformed() {
+    let components = vec![json!({"id": "root", "component": "Text", "text": {"said": "Ebb"}})];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3").err(),
+        Some(Refusal::Malformed)
     );
 }
 

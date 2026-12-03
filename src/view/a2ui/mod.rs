@@ -55,7 +55,7 @@ pub(crate) const DRAWN_COMPONENTS: [&str; 13] = [
 /// The basic catalog's functions, and `@index`, which A2UI gives every
 /// catalog. A call to any other is one A2UI sends to the agent, which a
 /// stored surface has none of.
-const BASIC_FUNCTIONS: [&str; 15] = [
+pub(super) const BASIC_FUNCTIONS: [&str; 15] = [
     "required",
     "regex",
     "length",
@@ -113,16 +113,20 @@ const BYTES_A_UNIT: usize = 16;
 /// of it.
 ///
 /// Shared by the drawing and every scope it resolves values in, so a
-/// surface cannot spend it twice by spreading the cost across them.
+/// surface cannot spend it twice by spreading the cost across them. It also
+/// holds why the drawing stopped, where a value resolved on the way showed
+/// the surface cannot be drawn.
 #[derive(Debug)]
 pub(super) struct Budget {
     left: std::cell::Cell<usize>,
+    refused: std::cell::RefCell<Option<Refusal>>,
 }
 
 impl Budget {
     pub(super) fn new() -> Self {
         Budget {
             left: std::cell::Cell::new(MOST_WORK),
+            refused: std::cell::RefCell::new(None),
         }
     }
 
@@ -168,6 +172,19 @@ impl Budget {
     /// Whether the drawing has run out, so the surface is too large to draw.
     pub(super) fn spent(&self) -> bool {
         self.left.get() == 0
+    }
+
+    /// Stop the drawing, because a value resolved on the way showed the
+    /// surface cannot be drawn for `refusal`. The first reason found stands.
+    pub(super) fn refuse(&self, refusal: Refusal) {
+        self.refused.borrow_mut().get_or_insert(refusal);
+        self.exhaust();
+    }
+
+    /// Why the drawing stopped short, if it did.
+    pub(super) fn refusal(&self) -> Option<Refusal> {
+        let refused = self.refused.borrow().clone();
+        refused.or_else(|| self.spent().then_some(Refusal::TooLarge))
     }
 
     /// Spend whatever is left, for a surface found to be too large on the
@@ -359,7 +376,33 @@ fn text_at(written: &Map<String, Value>, key: &str) -> Result<String, Refusal> {
 
 /// A dynamic value `key` holds, which drawing resolves.
 fn dynamic(written: &Map<String, Value>, key: &str) -> Result<Value, Refusal> {
-    written.get(key).cloned().ok_or(Refusal::Malformed)
+    optional(written, key)?.ok_or(Refusal::Malformed)
+}
+
+/// A dynamic value `key` holds where it may be left out.
+fn optional(written: &Map<String, Value>, key: &str) -> Result<Option<Value>, Refusal> {
+    match written.get(key) {
+        Some(value) if !well_shaped(value) => Err(Refusal::Malformed),
+        value => Ok(value.cloned()),
+    }
+}
+
+/// Whether `value` is a dynamic value at all: a literal, a binding to a
+/// path, or a call whose arguments are dynamic values in turn. An object is
+/// only ever one of the last two.
+fn well_shaped(value: &Value) -> bool {
+    let Value::Object(fields) = value else {
+        return true;
+    };
+    if fields.get("@path").is_some_and(Value::is_string) {
+        return true;
+    }
+    fields.get("@call").is_some_and(Value::is_string)
+        && match fields.get("args") {
+            None => true,
+            Some(Value::Object(args)) => args.values().all(well_shaped),
+            Some(_) => false,
+        }
 }
 
 /// What one of `key`'s fixed choices is, or `default` where it is left out.
@@ -410,7 +453,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         "Icon" => Component::Icon(dynamic(written, "name")?),
         "Image" => Component::Image {
             url: dynamic(written, "url")?,
-            description: written.get("description").cloned(),
+            description: optional(written, "description")?,
         },
         "Button" => {
             if !written.contains_key("action") {
@@ -431,7 +474,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             value: dynamic(written, "value")?,
         },
         "ChoicePicker" => Component::ChoicePicker {
-            label: written.get("label").cloned(),
+            label: optional(written, "label")?,
             options: written
                 .get("options")
                 .and_then(Value::as_array)
@@ -449,7 +492,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             several: choice(written, "variant", "mutuallyExclusive")? == "multipleSelection",
         },
         "DateTimeInput" => Component::DateTimeInput {
-            label: written.get("label").cloned(),
+            label: optional(written, "label")?,
             value: dynamic(written, "value")?,
         },
         _ => return Err(Refusal::Component(kind)),

@@ -2,14 +2,16 @@
 //! own, laid out by the layout components around it, and every input greyed
 //! because the terminal presses nothing.
 
+use std::collections::BTreeSet;
+
 use ratatui::style::Style;
 use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, Scope};
 use super::{Budget, Children, Choice, Component, Refusal, Surface};
-use crate::view::fitted::{columns, openable};
-use crate::view::markdown;
+use crate::view::fitted::{columns, head_of, openable, CUT};
+use crate::view::markdown::{self, columns_of};
 use crate::view::palette;
 
 /// The id A2UI gives the component a surface starts from.
@@ -132,8 +134,8 @@ impl Surface {
         let budget = Budget::new();
         let mut drawing = Drawing::new(self, &budget);
         let rows = drawing.component(ROOT, &Scope::root(&self.model, &budget), width.max(1));
-        if budget.spent() {
-            return Err(Refusal::TooLarge);
+        if let Some(refusal) = budget.refusal() {
+            return Err(refusal);
         }
         let mut drawn = Drawn::default();
         for (at, row) in rows.into_iter().enumerate() {
@@ -249,7 +251,7 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|description| scope.text(description))
                     .filter(|description| !description.is_empty());
-                vec![image(description, url)]
+                vec![image(description, url, width)]
             }
             Component::Button { child, borderless } => {
                 let (open, close) = BUTTON;
@@ -295,16 +297,17 @@ impl<'a> Drawing<'a> {
                 several,
             } => {
                 let chosen = scope.resolve(value);
+                let chosen: BTreeSet<&str> = chosen
+                    .as_array()
+                    .map(|chosen| chosen.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
                 let mut rows = label
                     .as_ref()
                     .map(|label| wrapped(&scope.text(label), width))
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
                 for Choice { label, value } in options {
-                    let picked = chosen
-                        .as_array()
-                        .is_some_and(|chosen| chosen.iter().any(|one| one.as_str() == Some(value)));
-                    let mark = match (*several, picked) {
+                    let mark = match (*several, chosen.contains(value.as_str())) {
                         (true, true) => TICKED,
                         (true, false) => UNTICKED,
                         (false, true) => CHOSEN,
@@ -412,11 +415,22 @@ fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
 }
 
 /// The stand-in line for an image: its description, then its URL as a link
-/// the terminal can open.
-fn image(description: Option<String>, url: String) -> Row {
+/// the terminal can open. A description too long for `width` is cut short
+/// so that the link stays on the row.
+fn image(description: Option<String>, url: String, width: usize) -> Row {
     let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
     if let Some(description) = description {
-        row.spans.push(Span::raw(format!("{description} ")));
+        let room = width.saturating_sub(columns(&row.spans) + columns_of(&url) + 1);
+        let said = if columns_of(&description) <= room {
+            Some(description)
+        } else if room > 1 {
+            Some(format!("{}{CUT}", head_of(&description, room - 1)))
+        } else {
+            None
+        };
+        if let Some(said) = said {
+            row.spans.push(Span::raw(format!("{said} ")));
+        }
     }
     if openable(&url, &url) {
         row.links.push((row.spans.len(), url.clone()));

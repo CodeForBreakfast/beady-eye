@@ -109,14 +109,21 @@ impl<'a> Reader<'a> {
         }
         self.rest = self.rest.strip_prefix("${")?;
         self.blanks();
+        let start = self.rest;
         let name = self.word();
         self.blanks();
         let value = if self.rest.starts_with('(') && is_name(name) {
             self.call(name)?
-        } else if !name.is_empty() {
-            json!({ "@path": name })
         } else {
-            return None;
+            // A JSON Pointer's keys can hold spaces, so a path runs to the
+            // closing brace.
+            let end = start.find('}')?;
+            let path = start[..end].trim_end();
+            if path.is_empty() {
+                return None;
+            }
+            self.rest = &start[end..];
+            json!({ "@path": path })
         };
         self.blanks();
         let after = self.rest.strip_prefix('}')?;
@@ -238,6 +245,24 @@ mod tests {
                     "decimals": 1,
                 },
             }))]
+        );
+    }
+
+    /// A key in a JSON Pointer can hold a space, so a path in a template
+    /// runs to its closing brace, in a call's argument as anywhere else.
+    #[test]
+    fn a_path_whose_keys_hold_spaces_is_one_binding() {
+        assert_eq!(
+            pieces("Due ${/delivery date} by ${formatDate(value: ${/cut off }, format: 'd MMM')}"),
+            [
+                Piece::Text("Due ".to_string()),
+                Piece::Expression(json!({"@path": "/delivery date"})),
+                Piece::Text(" by ".to_string()),
+                Piece::Expression(json!({"@call": "formatDate", "args": {
+                    "value": {"@path": "/cut off"},
+                    "format": "d MMM",
+                }})),
+            ]
         );
     }
 

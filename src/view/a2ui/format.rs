@@ -95,16 +95,18 @@ fn written(value: f64, decimals: Decimals, grouping: bool) -> String {
 }
 
 /// The whole digits and `digits` fraction digits of `value`, which is not
-/// negative, rounded half away from zero on its exact decimal expansion.
+/// negative, rounded half away from zero.
 ///
-/// Rust's own rounding breaks an exact tie towards the even digit, where
-/// `Intl` breaks it away from zero, so the digits are rounded here.
+/// `Intl` rounds the shortest decimal that reads back as the same number,
+/// which is the one Rust writes, rather than the binary value under it. So
+/// `1.005` is a tie here, although the binary value is a hair under one.
 fn rounded(value: f64, digits: usize) -> (String, String) {
-    // Every f64 is a binary fraction, so its expansion ends; forty digits past
-    // the ones that are kept is enough to tell a tie from a near-tie.
-    let exact = format!("{value:.*}", digits + 40);
-    let (whole, fraction) = exact.split_once('.').unwrap_or((&exact, ""));
-    let mut kept: Vec<u8> = whole.bytes().chain(fraction.bytes().take(digits)).collect();
+    let written = value.to_string();
+    let (whole, fraction) = written.split_once('.').unwrap_or((&written, ""));
+    let mut kept: Vec<u8> = whole
+        .bytes()
+        .chain(fraction.bytes().chain(std::iter::repeat(b'0')).take(digits))
+        .collect();
     if fraction
         .as_bytes()
         .get(digits)
@@ -279,6 +281,16 @@ mod tests {
         assert_eq!(number(0.125, Some(2), true), "0.13");
         assert_eq!(number(-0.125, Some(2), true), "-0.13");
         assert_eq!(number(999.95, Some(1), true), "1,000.0");
+    }
+
+    /// `1.005` is held as a binary number a hair under the tie, and `Intl`
+    /// rounds the decimal the number is written as, so it rounds up.
+    #[test]
+    fn a_tie_as_the_number_is_written_rounds_away_from_zero_as_intl_rounds_it() {
+        assert_eq!(number(1.005, Some(2), true), "1.01");
+        assert_eq!(number(2.675, Some(2), true), "2.68");
+        assert_eq!(number(8.345, Some(2), true), "8.35");
+        assert_eq!(currency(1.005, "USD", None, true), "$1.01");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::format;
 use super::template::{self, Piece};
-use super::Budget;
+use super::{Budget, Refusal, BASIC_FUNCTIONS};
 
 /// The most fraction digits a number is written with, which is the most
 /// `Intl.NumberFormat` takes. A surface asking for more gets this many.
@@ -147,6 +147,13 @@ impl<'a> Scope<'a> {
             }
             "@index" => {
                 Value::from(self.index.unwrap_or(0) as f64 + number_arg("offset").unwrap_or(0.0))
+            }
+            // A template from the data model can call what reading the
+            // surface could not see.
+            undocumented if !BASIC_FUNCTIONS.contains(&undocumented) => {
+                self.budget
+                    .refuse(Refusal::AgentFunction(undocumented.to_string()));
+                Value::Null
             }
             _ => Value::Null,
         }

@@ -58,6 +58,7 @@ impl Line {
             };
             width.saturating_sub(columns_of(prefix)).max(1)
         };
+        let later = width.saturating_sub(columns_of(&self.hang)).max(1);
         let flush = |rows: &mut Vec<Vec<Span<'static>>>, row: Vec<Span<'static>>| {
             let prefix = if rows.is_empty() {
                 &self.lead
@@ -85,10 +86,12 @@ impl Line {
                 flush(&mut rows, std::mem::take(&mut row));
                 word
             };
-            while columns(&word) > room(&rows) {
-                let (head, rest) = split_at_columns(word, room(&rows));
-                flush(&mut rows, head);
-                word = rest;
+            if columns(&word) > room(&rows) {
+                let mut pieces = pieces_of(word, room(&rows), later);
+                word = pieces.pop().unwrap_or_default();
+                for piece in pieces {
+                    flush(&mut rows, piece);
+                }
             }
             row = word;
         }
@@ -133,38 +136,39 @@ pub fn columns_of(text: &str) -> usize {
     Span::raw(text).width()
 }
 
-/// `word` split after as many glyphs as fit in `limit` columns, never
-/// inside one. At least one glyph goes in the head, so a glyph wider than
-/// the limit is still drawn rather than looped over for ever.
-fn split_at_columns(
-    word: Vec<Span<'static>>,
-    limit: usize,
-) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
-    let mut head: Vec<Span<'static>> = Vec::new();
-    let mut rest: Vec<Span<'static>> = Vec::new();
+/// `word` broken between glyphs, never inside one, into pieces of at most
+/// `first` columns and then at most `later` columns each. Every piece holds
+/// at least one glyph, so a glyph wider than its piece is still drawn.
+fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Span<'static>>> {
+    let mut pieces: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut limit = first;
     let mut used = 0;
+    let mut holds_a_glyph = false;
     for span in word {
-        if !rest.is_empty() {
-            rest.push(span);
-            continue;
-        }
         let mut kept = String::new();
-        let mut glyphs = span.content.chars();
-        for glyph in glyphs.by_ref() {
-            let width = columns_of(&glyph.to_string());
-            if (!head.is_empty() || !kept.is_empty()) && used + width > limit {
-                let left: String = std::iter::once(glyph).chain(glyphs).collect();
-                rest.push(Span::styled(left, span.style));
-                break;
+        for glyph in span.content.chars() {
+            let width = columns_of(glyph.encode_utf8(&mut [0; 4]));
+            if holds_a_glyph && used + width > limit {
+                let piece = pieces.last_mut().expect("there is always a piece");
+                if !kept.is_empty() {
+                    piece.push(Span::styled(std::mem::take(&mut kept), span.style));
+                }
+                pieces.push(Vec::new());
+                limit = later;
+                used = 0;
             }
             used += width;
             kept.push(glyph);
+            holds_a_glyph = true;
         }
         if !kept.is_empty() {
-            head.push(Span::styled(kept, span.style));
+            pieces
+                .last_mut()
+                .expect("there is always a piece")
+                .push(Span::styled(kept, span.style));
         }
     }
-    (head, rest)
+    pieces
 }
 
 /// `bd show`'s own bullet.
@@ -582,6 +586,31 @@ mod tests {
     #[test]
     fn a_word_wider_than_the_window_is_broken_rather_than_lost() {
         assert_eq!(words(&rows("abcdefghij", 4)), ["abcd", "efgh", "ij"]);
+    }
+
+    /// A word far wider than the window is broken in one pass along it, so
+    /// the window is drawn as soon for a long word as for long prose.
+    #[test]
+    fn a_word_many_rows_long_is_broken_into_full_rows() {
+        let word = "ab".repeat(200_000);
+        let rows = rows(&word, 60);
+
+        assert_eq!(rows.len(), 400_000 / 60 + 1);
+        assert!(words(&rows)[..rows.len() - 1]
+            .iter()
+            .all(|row| row.len() == 60));
+        assert_eq!(words(&rows).concat(), word);
+    }
+
+    /// A word broken in a list item hangs under the item's text, so the
+    /// first piece of it has the room after the marker and every later
+    /// piece the room after the hang.
+    #[test]
+    fn a_word_broken_in_a_list_item_hangs_under_the_item() {
+        assert_eq!(
+            words(&rows("- abcdefghij", 6)),
+            ["• abcd", "  efgh", "  ij"]
+        );
     }
 
     /// A word whose style changes part way through is still one word: it
