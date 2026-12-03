@@ -660,10 +660,10 @@ fn a_port(port: &str) -> bool {
 /// control character.
 const NOT_IN_A_HOST: &str = " #%/:<>?@[\\]^|";
 
-/// Whether `host` names a host a browser can open: once its percent escapes
-/// are decoded it is UTF-8 and not empty, it holds nothing a host cannot,
-/// and where it ends in a number it is an IPv4 address written as four
-/// numbers.
+/// Whether `host` is a host as a browser reads one: once its percent
+/// escapes are decoded it is UTF-8 and not empty, it holds nothing a host
+/// cannot, and where it ends in a number it is an IPv4 address. A name is
+/// not checked against IDNA's rules.
 fn a_host_name(host: &str) -> bool {
     let Some(host) = percent_decoded(host) else {
         return false;

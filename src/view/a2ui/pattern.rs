@@ -6,8 +6,9 @@
 //! would: `.` matches no line terminator, `\s` is ECMAScript's whitespace,
 //! `\0`, `\cX`, a class's `\b` and a surrogate pair written as two `\u`
 //! escapes are the characters ECMAScript names by them, and a class holds its characters literally. A group that is not a plain
-//! `(?:…)` group, such as a lookahead, is not written at all, so the
-//! pattern matches nothing.
+//! `(?:…)` group, such as a lookahead, and an escape that ECMAScript does
+//! not allow or `regex-lite` reads otherwise, such as `\A` or `\p{L}`, is
+//! not written at all, so the pattern matches nothing.
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -19,6 +20,11 @@ const SPACE: &str =
 /// What ECMAScript's `\S` matches, as the inside of a class: every code
 /// point `SPACE` leaves out.
 const NOT_SPACE: &str = r"\x00-\x08\x0E-\x1F\x21-\x9F\xA1-\x{167F}\x{1681}-\x{1FFF}\x{200B}-\x{2027}\x{202A}-\x{202E}\x{2030}-\x{205E}\x{2060}-\x{2FFF}\x{3001}-\x{FEFE}\x{FF00}-\x{10FFFF}";
+
+/// The escapes ECMAScript's Unicode mode allows that `regex-lite` reads
+/// alike as written: the classes, the assertions, the control characters
+/// and the syntax characters.
+const PASSED_ESCAPES: &str = r"dDwWbBfnrtv^$\.*+?()[]{}|/";
 
 /// The line terminators ECMAScript's `.` does not match, as the inside of a
 /// class.
@@ -62,10 +68,12 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                     }
                     None => written.push_str(&format!(r"\u{}", hex_digits(&mut chars, 4)?)),
                 },
-                escaped => {
+                'B' if in_class => return None,
+                escaped if PASSED_ESCAPES.contains(escaped) || (escaped == '-' && in_class) => {
                     written.push('\\');
                     written.push(escaped);
                 }
+                _ => return None,
             },
             '[' if in_class => written.push_str(r"\["),
             '&' | '~' if in_class => {
@@ -212,9 +220,29 @@ mod tests {
         assert!(matches(r"^\cJ$", "\n"));
         assert!(matches(r"^[\cj]$", "\n"));
         assert!(matches(r"^\u0041\u{1F600}\x41$", "A\u{1F600}A"));
-        assert!(matches(r"^\/\-$", "/-"));
+        assert!(matches(r"^\/[\-]$", "/-"));
+        assert!(matches(r"^\f\v\t\n\r$", "\u{C}\u{B}\t\n\r"));
+        assert!(matches(r"^\d\D\w\W$", "1a_-"));
+        assert!(matches(r"^a\B", "ab"));
+        assert!(matches(
+            r"^\^\$\\\.\*\+\?\(\)\[\]\{\}\|$",
+            r"^$\.*+?()[]{}|"
+        ));
         assert_eq!(written(r"\01"), None);
         assert_eq!(written(r"\c1"), None);
+    }
+
+    /// An escape ECMAScript's Unicode mode does not allow is not written,
+    /// nor one `regex-lite` cannot read alike, so its pattern matches
+    /// nothing.
+    #[test]
+    fn an_escape_ecmascript_does_not_read_alike_is_not_written() {
+        for pattern in [
+            r"\Aabc\z", r"a\-", r"[\B]", r"\a", r"\e", r"\pL", r"\p{L}", r"\_", r"\=",
+        ] {
+            assert_eq!(written(pattern), None, "{pattern}");
+        }
+        assert_eq!(written(r"(a)\1"), None);
     }
 
     /// Two `\u` escapes that are a surrogate pair name one character, in a

@@ -4309,11 +4309,13 @@ its own:
   a link the terminal can open, because the terminal decodes no image. The
   description is drawn on one line. A description that would push the link off the row is cut short. Where the
   URL is too wide to leave the description room, the description is the
-  link. Only an `http:` or `https:` URL a browser could open is linked: its
-  host is a name holding nothing a host cannot once its percent escapes
-  are decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
+  link. Only an `http:` or `https:` URL is linked, and only where its host
+  is a name holding nothing a host cannot once its percent escapes are
+  decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
   bracketed IPv6 address, and any port it gives is a number that fits in
-  sixteen bits. Any other URL is left off the line.
+  sixteen bits. Any other URL is left off the line. The window does not
+  check a name against IDNA's rules, so a browser may still refuse a name
+  it links.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, each line of the value on rows of its own, a box `☑` where its value is true or a check that holds and `☐`
@@ -4339,7 +4341,9 @@ write that offset, and nothing where the timestamp writes none. `regex` writes A
 written as ECMAScript reads them, and a class holds its characters
 literally. In a class, a hyphen makes a range only between two
 characters. A pattern
-holding a group other than a plain one, such as a lookahead, matches nothing.
+holding a group other than a plain one, such as a lookahead, or an escape
+that ECMAScript does not allow or `regex-lite` reads otherwise, such as `\A`
+or `\p{L}`, matches nothing.
 A validation function works out to the result that renderer gives, valid or
 not with a message saying why. Text shows that result as JSON, with its keys
 in alphabetical order where that renderer keeps the order it wrote them in.
