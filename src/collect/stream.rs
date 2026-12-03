@@ -15,7 +15,7 @@
 //! and followed from the journal's head.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -147,16 +147,19 @@ fn field<'l>(line: &'l str, name: &str) -> Option<&'l str> {
     Some(value.strip_prefix(' ').unwrap_or(value))
 }
 
-/// As [`head`], or nothing where bd serve has not said it `within`,
-/// however slowly it is still answering.
+/// As [`head`], or nothing where bd serve has not said it `within` of
+/// taking the connection, however slowly it is still answering. The
+/// connection is closed either way.
 pub fn head_within(at: SocketAddr, within: Duration) -> Option<u64> {
+    let connection = connected(at, within)?;
+    let closing = connection.try_clone().ok()?;
     let (said, saying) = mpsc::channel();
-    // A thread left reading a bd serve that never finishes its answer ends
-    // with the run that reads once.
     thread::spawn(move || {
-        let _ = said.send(head(at, within));
+        let _ = said.send(head_on(connection, at));
     });
-    saying.recv_timeout(within).ok().flatten()
+    let head = saying.recv_timeout(within).ok().flatten();
+    let _ = closing.shutdown(Shutdown::Both);
+    head
 }
 
 /// The head of the journal the bd serve at `at` serves: the `seq` of the
@@ -164,11 +167,16 @@ pub fn head_within(at: SocketAddr, within: Duration) -> Option<u64> {
 /// `silent_after`. A journal pruned past the start refuses the read with
 /// the same head in its body.
 fn head(at: SocketAddr, silent_after: Duration) -> Option<u64> {
+    head_on(connected(at, silent_after)?, at)
+}
+
+/// As [`head`], asked on `connection` to the bd serve at `at`.
+fn head_on(connection: TcpStream, at: SocketAddr) -> Option<u64> {
     #[derive(Deserialize)]
     struct Head {
         head: u64,
     }
-    let response = get(at, "/v0/beads/events?since=0&limit=1", silent_after)?;
+    let response = asked(connection, at, "/v0/beads/events?since=0&limit=1")?;
     serde_json::from_reader::<_, Head>(response.body)
         .ok()
         .map(|read| read.head)
@@ -181,11 +189,22 @@ struct Response {
 }
 
 /// Ask the bd serve at `at` for `path`.
+fn get(at: SocketAddr, path: &str, silent_after: Duration) -> Option<Response> {
+    asked(connected(at, silent_after)?, at, path)
+}
+
+/// A connection to the bd serve at `at`, given up on where it says nothing
+/// for `silent_after`.
+fn connected(at: SocketAddr, silent_after: Duration) -> Option<TcpStream> {
+    let connection = TcpStream::connect_timeout(&at, silent_after).ok()?;
+    connection.set_read_timeout(Some(silent_after)).ok()?;
+    Some(connection)
+}
+
+/// Ask for `path` on `connection` to the bd serve at `at`.
 ///
 /// HTTP/1.0, so the body comes unchunked and ends when the connection does.
-fn get(at: SocketAddr, path: &str, silent_after: Duration) -> Option<Response> {
-    let mut connection = TcpStream::connect_timeout(&at, silent_after).ok()?;
-    connection.set_read_timeout(Some(silent_after)).ok()?;
+fn asked(mut connection: TcpStream, at: SocketAddr, path: &str) -> Option<Response> {
     write!(connection, "GET {path} HTTP/1.0\r\nHost: {at}\r\n\r\n").ok()?;
     let mut body = BufReader::new(connection);
     let mut head = Vec::new();
@@ -503,8 +522,12 @@ mod tests {
 
     /// A bd serve at a port of its own, which answers one request with
     /// `opening` and then sends `trickle` every 20 milliseconds for as long
-    /// as anyone reads.
-    fn a_bd_serve_answering(opening: &'static [u8], trickle: &'static [u8]) -> SocketAddr {
+    /// as anyone reads, saying on what it hands back once nobody does.
+    fn a_bd_serve_answering(
+        opening: &'static [u8],
+        trickle: &'static [u8],
+    ) -> (SocketAddr, Receiver<()>) {
+        let (hung_up, hanging_up) = mpsc::channel();
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port is ours to take");
         let at = listener.local_addr().expect("the port is bound");
         thread::spawn(move || {
@@ -522,13 +545,15 @@ mod tests {
             while connection.write_all(trickle).is_ok() {
                 thread::sleep(Duration::from_millis(20));
             }
+            let _ = hung_up.send(());
         });
-        at
+        (at, hanging_up)
     }
 
     #[test]
     fn the_head_is_what_bd_serve_says_it_is() {
-        let at = a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":12,\"records\":[]}", b"");
+        let (at, _) =
+            a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":12,\"records\":[]}", b"");
 
         assert_eq!(head_within(at, GIVING_UP), Some(12));
     }
@@ -537,7 +562,7 @@ mod tests {
     /// answer cannot hold it up for longer than it allows.
     #[test]
     fn the_head_is_given_up_on_once_its_time_is_up_however_slowly_bd_serve_answers() {
-        let at = a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":", b" ");
+        let (at, hanging_up) = a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":", b" ");
 
         let asked = Instant::now();
         let head = head_within(at, Duration::from_millis(300));
@@ -547,6 +572,11 @@ mod tests {
             asked.elapsed() < GIVING_UP / 4,
             "waited {:?}",
             asked.elapsed()
+        );
+        assert_eq!(
+            hanging_up.recv_timeout(GIVING_UP),
+            Ok(()),
+            "the read ends with the wait"
         );
     }
 }
