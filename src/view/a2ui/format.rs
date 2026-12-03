@@ -8,17 +8,44 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 const MOST_FRACTION_DIGITS: usize = 3;
 
 /// The fraction digits a currency's amounts carry where the call names
-/// none, which ISO 4217 gives per currency.
+/// none, unless the currency is one of those below.
 const CURRENCY_FRACTION_DIGITS: usize = 2;
 
-/// How `en-US` writes an amount in the currencies it has a symbol for, and
-/// how many fraction digits each carries. Any other currency is written
-/// with its code in front.
-const CURRENCIES: [(&str, &str, usize); 4] = [
-    ("USD", "$", 2),
-    ("GBP", "£", 2),
-    ("EUR", "€", 2),
-    ("JPY", "¥", 0),
+/// The currencies whose amounts `Intl` writes with no fraction digits.
+const WHOLE_CURRENCIES: [&str; 33] = [
+    "AFN", "ALL", "BIF", "CLP", "COP", "DJF", "GNF", "HUF", "IDR", "IQD", "IRR", "ISK", "JPY",
+    "KMF", "KPW", "KRW", "LAK", "LBP", "MGA", "MMK", "PKR", "PYG", "RWF", "SLL", "SOS", "SYP",
+    "UGX", "VND", "VUV", "XAF", "XOF", "XPF", "YER",
+];
+
+/// The currencies whose amounts `Intl` writes with three fraction digits.
+const THOUSANDTHS_CURRENCIES: [&str; 6] = ["BHD", "JOD", "KWD", "LYD", "OMR", "TND"];
+
+/// What `en-US` writes in front of an amount in the currencies it has a
+/// symbol for. Any other currency has its code and a space in front.
+const CURRENCY_SYMBOLS: [(&str, &str); 22] = [
+    ("AUD", "A$"),
+    ("BRL", "R$"),
+    ("CAD", "CA$"),
+    ("CNY", "CN¥"),
+    ("EUR", "€"),
+    ("GBP", "£"),
+    ("HKD", "HK$"),
+    ("ILS", "₪"),
+    ("INR", "₹"),
+    ("JPY", "¥"),
+    ("KRW", "₩"),
+    ("MXN", "MX$"),
+    ("NZD", "NZ$"),
+    ("PHP", "₱"),
+    ("TWD", "NT$"),
+    ("USD", "$"),
+    ("VND", "₫"),
+    ("XAF", "FCFA\u{a0}"),
+    ("XCD", "EC$"),
+    ("XCG", "Cg.\u{a0}"),
+    ("XOF", "F\u{202f}CFA\u{a0}"),
+    ("XPF", "CFPF\u{a0}"),
 ];
 
 /// How a number's fraction is written.
@@ -44,17 +71,21 @@ pub(super) fn currency(
     decimals: Option<usize>,
     grouping: bool,
 ) -> String {
-    let known = CURRENCIES.iter().find(|(code, _, _)| *code == currency);
-    let digits =
-        decimals.unwrap_or(known.map_or(CURRENCY_FRACTION_DIGITS, |(_, _, digits)| *digits));
+    let digits = decimals.unwrap_or(if WHOLE_CURRENCIES.contains(&currency) {
+        0
+    } else if THOUSANDTHS_CURRENCIES.contains(&currency) {
+        3
+    } else {
+        CURRENCY_FRACTION_DIGITS
+    });
     let amount = written(value.abs(), Decimals::Exactly(digits), grouping);
     let sign = if value < 0.0 && amount.chars().any(|c| c.is_ascii_digit() && c != '0') {
         "-"
     } else {
         ""
     };
-    match known {
-        Some((_, symbol, _)) => format!("{sign}{symbol}{amount}"),
+    match CURRENCY_SYMBOLS.iter().find(|(code, _)| *code == currency) {
+        Some((_, symbol)) => format!("{sign}{symbol}{amount}"),
         None => format!("{sign}{currency}\u{a0}{amount}"),
     }
 }
@@ -309,6 +340,17 @@ mod tests {
     #[test]
     fn a_currency_without_a_symbol_is_written_behind_its_code() {
         assert_eq!(currency(1234.5, "CHF", None, true), "CHF\u{a0}1,234.50");
+    }
+
+    /// A currency is written behind the symbol `en-US` gives it, or its code,
+    /// and with the fraction digits `Intl` gives it where the call names none.
+    #[test]
+    fn a_currency_is_written_with_the_symbol_and_digits_intl_gives_it() {
+        assert_eq!(currency(1.234, "KWD", None, true), "KWD\u{a0}1.234");
+        assert_eq!(currency(51200.4, "KRW", None, true), "₩51,200");
+        assert_eq!(currency(-1.0, "CAD", None, true), "-CA$1.00");
+        assert_eq!(currency(1.0, "XOF", None, true), "F\u{202f}CFA\u{a0}1");
+        assert_eq!(currency(1.234, "XYZ", None, true), "XYZ\u{a0}1.23");
     }
 
     #[test]

@@ -422,8 +422,7 @@ fn well_shaped(value: &Value, literal: Literal) -> bool {
 }
 
 /// Whether `value` is a binding to a path, or a call whose arguments are
-/// each a literal of any type or a binding or a call in turn. An object is
-/// only ever one of those two.
+/// each an argument in turn. An object is only ever one of those two.
 fn bound_or_called(value: &Value) -> bool {
     let Value::Object(fields) = value else {
         return false;
@@ -431,13 +430,43 @@ fn bound_or_called(value: &Value) -> bool {
     if fields.get("@path").is_some_and(Value::is_string) {
         return true;
     }
-    let argument = |value: &Value| !value.is_object() || bound_or_called(value);
     fields.get("@call").is_some_and(Value::is_string)
         && match fields.get("args") {
             None => true,
-            Some(Value::Object(args)) => args.values().all(argument),
+            Some(Value::Object(args)) => args.values().all(an_argument),
             Some(_) => false,
         }
+}
+
+/// Whether `value` can be passed to a function or carried in an event's
+/// context: a literal of any type, or a binding or a call.
+fn an_argument(value: &Value) -> bool {
+    !value.is_object() || bound_or_called(value)
+}
+
+/// Whether `value` is a Button's action: an event, which has a name and may
+/// have a message and a context, or a call to a function. The window
+/// presses no Button, but a surface whose Button could not be pressed is
+/// not one the catalog allows.
+fn an_action(value: &Value) -> bool {
+    let Value::Object(action) = value else {
+        return false;
+    };
+    match (action.get("event"), action.get("functionCall")) {
+        (Some(Value::Object(event)), None) => {
+            event.get("name").is_some_and(Value::is_string)
+                && event
+                    .get("userMessage")
+                    .is_none_or(|said| well_shaped(said, Literal::Text))
+                && match event.get("context") {
+                    None => true,
+                    Some(Value::Object(context)) => context.values().all(an_argument),
+                    Some(_) => false,
+                }
+        }
+        (None, Some(call)) => call.get("@call").is_some() && bound_or_called(call),
+        _ => false,
+    }
 }
 
 /// What one of `key`'s fixed choices is, or `default` where it is left out.
@@ -491,7 +520,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             description: optional(written, "description", Literal::Text)?,
         },
         "Button" => {
-            if !written.contains_key("action") {
+            if !written.get("action").is_some_and(an_action) {
                 return Err(Refusal::Malformed);
             }
             Component::Button {

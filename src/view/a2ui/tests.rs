@@ -255,6 +255,47 @@ fn an_image_whose_description_fills_the_row_still_shows_its_link() {
     );
 }
 
+/// An image links only to a web address with a host. A local file, a
+/// script, an address with no host and a relative path leave the line
+/// holding its description alone.
+#[test]
+fn an_image_links_only_to_a_web_address_with_a_host() {
+    let drawn = |url: &str| {
+        let components = vec![json!({
+            "id": "root",
+            "component": "Image",
+            "url": url,
+            "description": "North berth",
+        })];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(60))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        (row, drawn.links.len())
+    };
+    assert_eq!(
+        drawn(" HTTPS://charts.example.org/n.png\n"),
+        (
+            "▣ North berth HTTPS://charts.example.org/n.png".to_string(),
+            1
+        )
+    );
+    for url in [
+        "file:///home/skipper/chart.png",
+        "javascript:alert(1)",
+        "https:charts.example.org/n.png",
+        "https:///n.png",
+        "//charts.example.org/n.png",
+        "charts/n.png",
+        "data:image/png;base64,iVBORw0KGgo=",
+    ] {
+        assert_eq!(drawn(url), ("▣ North berth".to_string(), 0), "{url}");
+    }
+}
+
 /// A surface stored for `bead` from `components` and an empty data model.
 fn stored(bead: &str, components: Vec<Value>) -> String {
     json!({"version": "1.0", "createSurface": {
@@ -368,6 +409,26 @@ fn a_text_that_would_wrap_past_the_budget_is_too_large() {
     assert_eq!(surface.drawn(1).err(), Some(Refusal::TooLarge));
 }
 
+/// Each option of a choice fits the budget on its own, but together they
+/// would wrap to more rows than the drawing has left, so the choice is too
+/// large before every option is wrapped.
+#[test]
+fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
+    let options: Vec<Value> = (0..2_000)
+        .map(|n| json!({"label": {"@path": "/berth"}, "value": n.to_string()}))
+        .collect();
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "ChoicePicker", "options": options, "value": []},
+        ],
+        "dataModel": {"berth": "x".repeat(2_000)},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
+}
+
 /// Each property takes the literal the basic catalog types it as, or a
 /// binding or a call, and a surface giving it anything else is malformed.
 #[test]
@@ -384,6 +445,33 @@ fn a_property_given_a_literal_of_the_wrong_type_is_malformed() {
             read(&stored("ark-7d3", vec![component.clone()]), "ark-7d3").err(),
             Some(Refusal::Malformed),
             "{component}"
+        );
+    }
+}
+
+/// A Button's action is an event with a name, or a call, and nothing else,
+/// although the window never presses it.
+#[test]
+fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
+    let label = json!({"id": "said", "component": "Text", "text": "Noted"});
+    let button = |action: Value| json!({"id": "root", "component": "Button", "child": "said", "action": action});
+    for action in [
+        Value::Null,
+        json!({}),
+        json!({"event": {"context": {}}}),
+        json!({"event": {"name": "noted", "context": [1]}}),
+        json!({"event": {"name": "noted", "userMessage": 4}}),
+        json!({"functionCall": {"@path": "/url"}}),
+        json!({"event": {"name": "noted"}, "functionCall": {"@call": "openUrl"}}),
+    ] {
+        assert_eq!(
+            read(
+                &stored("ark-7d3", vec![button(action.clone()), label.clone()]),
+                "ark-7d3"
+            )
+            .err(),
+            Some(Refusal::Malformed),
+            "{action}"
         );
     }
 }

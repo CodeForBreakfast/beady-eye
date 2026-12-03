@@ -251,7 +251,7 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|description| scope.text(description))
                     .filter(|description| !description.is_empty());
-                vec![image(description, url, width)]
+                vec![image(description, &url, width)]
             }
             Component::Button { child, borderless } => {
                 let (open, close) = BUTTON;
@@ -307,6 +307,9 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
                 for Choice { label, value } in options {
+                    if !self.budget.affords(rows.len()) {
+                        return Vec::new();
+                    }
                     let mark = match (*several, chosen.contains(value.as_str())) {
                         (true, true) => TICKED,
                         (true, false) => UNTICKED,
@@ -416,11 +419,14 @@ fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
 
 /// The stand-in line for an image: its description, then its URL as a link
 /// the terminal can open. A description too long for `width` is cut short
-/// so that the link stays on the row.
-fn image(description: Option<String>, url: String, width: usize) -> Row {
+/// so that the link stays on the row. A URL that is no web address has
+/// nothing for the terminal to open, and is left off the line.
+fn image(description: Option<String>, url: &str, width: usize) -> Row {
     let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
+    let link = web_address(url);
     if let Some(description) = description {
-        let room = width.saturating_sub(columns(&row.spans) + columns_of(&url) + 1);
+        let after = link.map_or(0, |link| columns_of(link) + 1);
+        let room = width.saturating_sub(columns(&row.spans) + after);
         let said = if columns_of(&description) <= room {
             Some(description)
         } else if room > 1 {
@@ -429,16 +435,33 @@ fn image(description: Option<String>, url: String, width: usize) -> Row {
             None
         };
         if let Some(said) = said {
-            row.spans.push(Span::raw(format!("{said} ")));
+            let gap = if link.is_some() { " " } else { "" };
+            row.spans.push(Span::raw(format!("{said}{gap}")));
         }
     }
-    if openable(&url, &url) {
-        row.links.push((row.spans.len(), url.clone()));
-        row.spans.push(Span::styled(url, palette::LINK));
-    } else {
-        row.spans.push(Span::raw(url));
+    if let Some(link) = link {
+        row.links.push((row.spans.len(), link.to_string()));
+        row.spans
+            .push(Span::styled(link.to_string(), palette::LINK));
     }
     row
+}
+
+/// `url` trimmed, where it is an `http:` or `https:` address with a host.
+///
+/// A2UI's basic catalog guide checks a media URL so that it cannot run
+/// script or read a local file, and this is the part of that check a
+/// terminal needs. The guide also lets through a `data:` URL and a relative
+/// path, but neither is anything a terminal can open.
+fn web_address(url: &str) -> Option<&str> {
+    let url = url.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+    let scheme = ["https://", "http://"].into_iter().find(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|written| written.eq_ignore_ascii_case(scheme))
+    })?;
+    let host = url[scheme.len()..].chars().next()?;
+    let names_a_host = !['/', '\\', '?', '#'].contains(&host);
+    (names_a_host && openable(url, url)).then_some(url)
 }
 
 /// An input's label, then its value, wrapped to `width`. The label takes a
