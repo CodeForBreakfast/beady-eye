@@ -2,6 +2,7 @@
 //! read from the surface's data model, or a function call evaluated as the
 //! basic catalog defines it.
 
+use regex_lite::RegexBuilder;
 use serde_json::Value;
 
 use super::format;
@@ -16,6 +17,14 @@ const MOST_DECIMALS: usize = 100;
 /// another. A template that names itself would expand for ever, so past this
 /// the surface is too large to draw.
 pub(super) const MOST_EXPANDED: usize = 16;
+
+/// The longest pattern `regex` takes, in code points, as A2UI sets it. A
+/// longer one is rejected, and matches nothing.
+const LONGEST_PATTERN: usize = 256;
+
+/// What `email` takes for an address: one `@` between a name and a domain
+/// with a dot in it, and no space anywhere.
+const ADDRESS: &str = r"^[^\s@]+@[^\s@]+\.[^\s@]+$";
 
 /// Where a value is resolved: the surface's data model, and the item of a
 /// list template it is drawn for, where it is drawn for one.
@@ -112,9 +121,8 @@ impl<'a> Scope<'a> {
     }
 
     /// The function `name` called with `args`, as the basic catalog defines
-    /// it. Nothing for the functions the terminal never calls: a check
-    /// guards a press, and the terminal presses nothing, and `openUrl` is a
-    /// press's own.
+    /// it. Nothing for `openUrl`, which is a press's own, and the terminal
+    /// presses nothing.
     fn call(&self, name: &str, args: &Value) -> Value {
         let arg = |key: &str| self.resolve(args.get(key).unwrap_or(&Value::Null));
         let number_arg = |key: &str| number_of(&arg(key));
@@ -155,6 +163,19 @@ impl<'a> Scope<'a> {
                     chosen => chosen,
                 }
             }
+            "required" => Value::Bool(present(&arg("value"))),
+            "length" => {
+                let length = text_of(&arg("value")).encode_utf16().count();
+                Value::Bool(within(length as f64, number_arg("min"), number_arg("max")))
+            }
+            "numeric" => Value::Bool(
+                number_arg("value")
+                    .is_some_and(|value| within(value, number_arg("min"), number_arg("max"))),
+            ),
+            "regex" => {
+                Value::Bool(self.matches(&text_of(&arg("value")), &text_of(&arg("pattern"))))
+            }
+            "email" => Value::Bool(self.matches(&text_of(&arg("value")), ADDRESS)),
             "not" => Value::Bool(!truth_of(&arg("value"))),
             "and" => Value::Bool(self.truths(args).all(|truth| truth)),
             "or" => Value::Bool(self.truths(args).any(|truth| truth)),
@@ -170,6 +191,25 @@ impl<'a> Scope<'a> {
             }
             _ => Value::Null,
         }
+    }
+
+    /// Whether `value` holds a match for `pattern`, read as A2UI's regex
+    /// dialect: a portable subset of ECMAScript patterns, case-sensitive,
+    /// with `.` matching no line break. A pattern longer than A2UI allows, or
+    /// one that does not compile, matches nothing. Matching is paid for by
+    /// the pattern's length times the value's, which bounds what it costs.
+    fn matches(&self, value: &str, pattern: &str) -> bool {
+        if pattern.chars().count() > LONGEST_PATTERN
+            || !self
+                .budget
+                .spend(1 + pattern.len() * (1 + value.len()) / BYTES_A_UNIT)
+        {
+            return false;
+        }
+        RegexBuilder::new(pattern)
+            .crlf(true)
+            .build()
+            .is_ok_and(|regex| regex.is_match(value))
     }
 
     /// Whether each of the `values` a logic function is given holds, resolved
@@ -216,6 +256,23 @@ impl<'a> Scope<'a> {
         }
         said
     }
+}
+
+/// Whether `value` holds anything, which `required` asks: not null, and not
+/// an empty string or list.
+fn present(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
+/// Whether `value` lies between `min` and `max`, either of which may be
+/// left open.
+fn within(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
+    min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max)
 }
 
 /// Whether a resolved value holds, as A2UI's logic functions read it: true,

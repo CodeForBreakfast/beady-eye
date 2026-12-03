@@ -1881,7 +1881,8 @@ sixteen bytes it holds. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
-follows. The
+follows. Matching a pattern costs one, and one more for every sixteen bytes
+of the pattern's length times the value's. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 
@@ -4290,9 +4291,10 @@ its own:
   drawn from an SVG path, draws as `◇`.
 - **Image** draws as one stand-in line: `▣`, its description, and its URL as
   a link the terminal can open, because the terminal decodes no image. A
-  description that would push the link off the row is cut short. Only an
-  `http:` or `https:` URL with a host is linked, and any other URL is left
-  off the line.
+  description that would push the link off the row is cut short. Where the
+  URL is too wide to leave the description room, the description is the
+  link. Only an `http:` or `https:` URL with a host is linked, and any other
+  URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, a box `☑` or `☐`, each option of a choice `◉` or `○`, or `☑` or
@@ -4301,10 +4303,13 @@ its own:
 
 The window is read-only. It writes nothing into the data model and presses
 no Button, so it evaluates none of a Button's checks. It resolves the data
-bindings, `@index`, the format functions and `not`, `and` and `or` as
-A2UI's reference renderer
-does for the `en-US` locale, and `formatDate` reads a timestamp's date and
-time as they are written. A surface using any other component falls back, as
+bindings, `@index`, the format functions, the logic functions and the
+validation functions where a displayed value calls them, as A2UI's
+reference renderer does for the `en-US` locale. `formatDate` reads a
+timestamp's date and time as they are written. `regex` reads A2UI's pattern
+dialect with Rust's `regex-lite`, which takes the same portable subset of
+ECMAScript patterns, and `email` takes an address as one `@` between a name
+and a domain with a dot in it, with no space anywhere. A surface using any other component falls back, as
 *Degradation is the rule either way* says. Video and AudioPlayer join the
 list when a bead needs one.
 

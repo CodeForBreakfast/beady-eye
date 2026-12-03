@@ -1113,7 +1113,9 @@ pub fn show(
             .iter()
             .find(|(_, prose)| *prose == Prose::Description)
         {
-            view.reveal(rows.start);
+            // The section's first row is the blank one above its heading.
+            view.reveal(rows.end - 1);
+            view.reveal(rows.start + 1);
         }
     }
     let block = block.title(Span::styled(
@@ -3456,6 +3458,31 @@ mod tests {
 
         view.swap_description();
         let description = window(&mut view);
+        assert!(
+            description.contains(&phrase::description_asked()),
+            "{description}"
+        );
+    }
+
+    /// What the swap brings in is brought into view in a window too short to
+    /// show the bead's head and its description together: the section's
+    /// heading and what follows it, not the blank row above the heading.
+    #[test]
+    fn what_the_swap_brings_in_is_brought_into_a_short_window() {
+        let bead = a_bead();
+        let mut view = Show::default();
+        view.swap_description();
+        let description = drawn_describing(
+            &bead,
+            view.describing(Some(SURFACE)),
+            None,
+            &mut view,
+            60,
+            6,
+            &nothing_followable,
+        )
+        .join("\n");
+        assert!(description.contains(DESCRIPTION), "{description}");
         assert!(
             description.contains(&phrase::description_asked()),
             "{description}"

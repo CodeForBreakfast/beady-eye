@@ -667,6 +667,136 @@ fn a_checkbox_valued_by_a_logic_function_shows_what_it_works_out_to() {
     assert_eq!(rows, ["☑ Clear", "☑ Both", "☑ Either", "☐ Neither"]);
 }
 
+/// A CheckBox whose value is one of the basic catalog's validation
+/// functions shows what the check works out to, as a logic function's
+/// argument too.
+#[test]
+fn a_checkbox_valued_by_a_validation_function_shows_what_it_works_out_to() {
+    let checks = [
+        (
+            "Named",
+            json!({"@call": "required", "args": {"value": {"@path": "/vessel"}}}),
+            true,
+        ),
+        (
+            "Unnamed",
+            json!({"@call": "required", "args": {"value": {"@path": "/unnamed"}}}),
+            false,
+        ),
+        (
+            "Unlisted",
+            json!({"@call": "required", "args": {"value": {"@path": "/nowhere"}}}),
+            false,
+        ),
+        (
+            "Blank",
+            json!({"@call": "not", "args": {"value": {"@call": "required", "args": {"value": {"@path": "/unnamed"}}}}}),
+            true,
+        ),
+        (
+            "Long enough",
+            json!({"@call": "length", "args": {"value": {"@path": "/vessel"}, "min": 3, "max": 20}}),
+            true,
+        ),
+        (
+            "Short",
+            json!({"@call": "length", "args": {"value": {"@path": "/vessel"}, "max": 3}}),
+            false,
+        ),
+        (
+            "Deep",
+            json!({"@call": "numeric", "args": {"value": {"@path": "/depth"}, "min": 5}}),
+            true,
+        ),
+        (
+            "Shallow",
+            json!({"@call": "numeric", "args": {"value": {"@path": "/depth"}, "max": 5}}),
+            false,
+        ),
+        (
+            "Permitted",
+            json!({"@call": "regex", "args": {"value": {"@path": "/permit"}, "pattern": "^MP-\\d{4}$"}}),
+            true,
+        ),
+        (
+            "Unpermitted",
+            json!({"@call": "regex", "args": {"value": {"@path": "/vessel"}, "pattern": "^MP-"}}),
+            false,
+        ),
+        (
+            "Reachable",
+            json!({"@call": "email", "args": {"value": {"@path": "/harbour"}}}),
+            true,
+        ),
+        (
+            "Unreachable",
+            json!({"@call": "email", "args": {"value": {"@path": "/vessel"}}}),
+            false,
+        ),
+    ];
+    let mut components = vec![json!({
+        "id": "root",
+        "component": "Column",
+        "children": checks.iter().map(|(label, _, _)| *label).collect::<Vec<_>>(),
+    })];
+    components.extend(checks.iter().map(|(label, value, _)| {
+        json!({"id": label, "component": "CheckBox", "label": label, "value": value})
+    }));
+    let model = json!({
+        "vessel": "Kittiwake",
+        "unnamed": "",
+        "depth": 7,
+        "permit": "MP-0042",
+        "harbour": "berths@harbour.example.org",
+    });
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60).expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    let expected: Vec<String> = checks
+        .iter()
+        .map(|(label, _, holds)| format!("{} {label}", if *holds { "☑" } else { "☐" }))
+        .collect();
+    assert_eq!(rows, expected);
+}
+
+/// An image whose URL is too wide to leave its description room shows the
+/// description, and the description is the link.
+#[test]
+fn an_image_whose_url_fills_the_row_links_from_its_description() {
+    let url = "https://charts.example.org/depths/north-berth/low-water-springs.png";
+    let drawn = |description: Option<&str>| {
+        let mut image = json!({"id": "root", "component": "Image", "url": url});
+        if let Some(description) = description {
+            image["description"] = json!(description);
+        }
+        let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
+            .and_then(|surface| surface.drawn(30))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        (row, drawn.links)
+    };
+    let linked = |span| vec![(0, span, url.to_string())];
+
+    assert_eq!(
+        drawn(Some("North berth")),
+        ("▣ North berth".to_string(), linked(1))
+    );
+    assert_eq!(
+        drawn(Some("Depth chart of the north berth at low water springs")),
+        ("▣ Depth chart of the north be…".to_string(), linked(1))
+    );
+    assert_eq!(
+        drawn(None),
+        ("▣ https://charts.example.org/…".to_string(), linked(1))
+    );
+}
+
 /// A component holds only the properties the basic catalog gives it, each of
 /// the type the catalog gives it, whether or not the window draws it.
 #[test]

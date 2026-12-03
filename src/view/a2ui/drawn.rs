@@ -86,6 +86,14 @@ impl Row {
             / BYTES_A_UNIT
     }
 
+    /// `label` added to the end of the row as a link to `to`.
+    fn linked(&mut self, to: &str, label: Option<String>) {
+        if let Some(label) = label {
+            self.links.push((self.spans.len(), to.to_string()));
+            self.spans.push(Span::styled(label, palette::LINK));
+        }
+    }
+
     /// The row with `spans` in front of it.
     fn behind(mut self, spans: Vec<Span<'static>>) -> Self {
         let shift = spans.len();
@@ -362,6 +370,7 @@ impl<'a> Drawing<'a> {
         match children {
             Children::Listed(ids) => ids
                 .iter()
+                .take_while(|_| !self.budget.spent())
                 .map(|id| self.component(id, scope, width))
                 .collect(),
             Children::Template { component, path } => {
@@ -447,32 +456,47 @@ fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
 
 /// The stand-in line for an image: its description, then its URL as a link
 /// the terminal can open. A description too long for `width` is cut short
-/// so that the link stays on the row. A URL that is no web address has
+/// so that the link stays on the row. Where the URL is too wide to leave the
+/// description room, the description alone is the link, and an image with
+/// no description shows its URL cut short. A URL that is no web address has
 /// nothing for the terminal to open, and is left off the line.
 fn image(description: Option<String>, url: &str, width: usize) -> Row {
     let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
+    let room = width.saturating_sub(columns(&row.spans));
     let link = web_address(url);
-    if let Some(description) = description {
-        let after = link.map_or(0, |link| columns_of(link) + 1);
-        let room = width.saturating_sub(columns(&row.spans) + after);
-        let said = if columns_of(&description) <= room {
-            Some(description)
-        } else if room > 1 {
-            Some(format!("{}{CUT}", head_of(&description, room - 1)))
-        } else {
-            None
-        };
-        if let Some(said) = said {
-            let gap = if link.is_some() { " " } else { "" };
-            row.spans.push(Span::raw(format!("{said}{gap}")));
+    let beside = |link: &str| columns_of(link) + 1;
+    match (description, link) {
+        (Some(description), Some(link)) if beside(link) + 1 >= room => {
+            row.linked(link, cut_to(description, room));
         }
-    }
-    if let Some(link) = link {
-        row.links.push((row.spans.len(), link.to_string()));
-        row.spans
-            .push(Span::styled(link.to_string(), palette::LINK));
+        (description, Some(link)) => {
+            if let Some(said) =
+                description.and_then(|description| cut_to(description, room - beside(link)))
+            {
+                row.spans.push(Span::raw(format!("{said} ")));
+            }
+            row.linked(link, cut_to(link.to_string(), room));
+        }
+        (Some(description), None) => {
+            if let Some(said) = cut_to(description, room) {
+                row.spans.push(Span::raw(said));
+            }
+        }
+        (None, None) => {}
     }
     row
+}
+
+/// `text` as it fits in `room` columns: whole, or cut short where there is
+/// room for more than the mark that says it was cut.
+fn cut_to(text: String, room: usize) -> Option<String> {
+    if columns_of(&text) <= room {
+        Some(text)
+    } else if room > 1 {
+        Some(format!("{}{CUT}", head_of(&text, room - 1)))
+    } else {
+        None
+    }
 }
 
 /// `url` trimmed, where it is an `http:` or `https:` address with a host.
@@ -666,6 +690,31 @@ mod tests {
                 .len(),
             3
         );
+        budget.refuse(Refusal::TooLarge);
+        assert!(Drawing::new(&surface, &budget)
+            .children(children, &scope, 60)
+            .is_empty());
+    }
+
+    /// Once the drawing has nothing left to spend, a component stops at the
+    /// children it names instead of looking each of the rest up.
+    #[test]
+    fn a_list_of_named_children_draws_none_once_the_budget_is_spent() {
+        let stored = json!({"version": "1.0", "createSurface": {
+            "surfaceId": "ark-7d3",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "Column", "children": ["berth", "berth", "berth"]},
+                {"id": "berth", "component": "Divider"},
+            ],
+        }})
+        .to_string();
+        let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
+        let Some(Component::Column(children)) = surface.components.get(ROOT) else {
+            panic!("the root is a Column");
+        };
+        let budget = Budget::new();
+        let scope = Scope::root(&surface.model, &budget);
         budget.refuse(Refusal::TooLarge);
         assert!(Drawing::new(&surface, &budget)
             .children(children, &scope, 60)
