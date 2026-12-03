@@ -4321,7 +4321,9 @@ The window is read-only. It writes nothing into the data model and presses
 no Button, so it evaluates none of a Button's checks. It resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
-reference renderer does for the `en-US` locale. `@index` gives an item's
+reference renderer does for the `en-US` locale. Like that renderer, it
+resolves every argument of a call, including one the function does not
+need. `@index` gives an item's
 place in the list its template draws, and a surface calling it anywhere
 else is malformed. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it

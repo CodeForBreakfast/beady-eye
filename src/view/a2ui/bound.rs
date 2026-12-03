@@ -3,7 +3,7 @@
 //! basic catalog defines it.
 
 use regex_lite::RegexBuilder;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::format;
 use super::pattern;
@@ -129,8 +129,28 @@ impl<'a> Scope<'a> {
     /// The function `name` called with `args`, as the basic catalog defines
     /// it. Nothing for `openUrl`, which is a press's own, and the terminal
     /// presses nothing.
+    ///
+    /// Every argument is resolved before the call, each of the values `and`
+    /// and `or` are given included, as A2UI's reference renderer resolves
+    /// them, so one the function does not need still stops the drawing
+    /// where it cannot be resolved.
     fn call(&self, name: &str, args: &Value) -> Value {
-        let arg = |key: &str| self.resolve(args.get(key).unwrap_or(&Value::Null));
+        let given_truths = matches!(name, "and" | "or");
+        let resolved: Map<String, Value> = args
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| {
+                let value = match value {
+                    Value::Array(values) if given_truths && key == "values" => {
+                        Value::Array(values.iter().map(|value| self.resolve(value)).collect())
+                    }
+                    _ => self.resolve(value),
+                };
+                (key.clone(), value)
+            })
+            .collect();
+        let arg = |key: &str| resolved.get(key).cloned().unwrap_or(Value::Null);
         let number_arg = |key: &str| number_of(&arg(key));
         let digits = |key: &str| {
             number_arg(key)
@@ -183,8 +203,8 @@ impl<'a> Scope<'a> {
             }
             "email" => Value::Bool(self.matches(&text_of(&arg("value")), ADDRESS)),
             "not" => Value::Bool(!truth_of(&arg("value"))),
-            "and" => Value::Bool(self.truths(args).all(|truth| truth)),
-            "or" => Value::Bool(self.truths(args).any(|truth| truth)),
+            "and" => Value::Bool(truths(&resolved).all(|truth| truth)),
+            "or" => Value::Bool(truths(&resolved).any(|truth| truth)),
             "@index" => match self.index {
                 Some(index) => Value::from(index as f64 + number_arg("offset").unwrap_or(0.0)),
                 None => {
@@ -228,16 +248,6 @@ impl<'a> Scope<'a> {
             })
             .as_ref()
             .is_some_and(|regex| regex.is_match(value))
-    }
-
-    /// Whether each of the `values` a logic function is given holds, resolved
-    /// one at a time, as the function needs them.
-    fn truths<'b>(&'b self, args: &'b Value) -> impl Iterator<Item = bool> + 'b {
-        args.get("values")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|value| truth_of(&self.resolve(value)))
     }
 
     /// A `formatString` template with each expression in it resolved.
@@ -307,6 +317,15 @@ fn present(value: &Value) -> bool {
 /// left open.
 fn within(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
     min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max)
+}
+
+/// Whether each of the resolved `values` a logic function is given holds.
+fn truths(args: &Map<String, Value>) -> impl Iterator<Item = bool> + '_ {
+    args.get("values")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(truth_of)
 }
 
 /// Whether a resolved value holds, as A2UI's logic functions read it: true,

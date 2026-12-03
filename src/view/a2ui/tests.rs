@@ -472,9 +472,15 @@ fn an_index_is_the_items_place_in_its_list_and_malformed_outside_one() {
         drawn_rows(&listed, 40),
         Ok(vec!["1. North".to_string(), "2. South".to_string()])
     );
+    let in_template = json!({"@call": "formatString", "args": {"value": "${@index()}"}});
+    // Every argument of a call is evaluated, as A2UI's reference renderer
+    // evaluates them, whether or not the call needs it.
     for index in [
         json!({"@call": "@index"}),
-        json!({"@call": "formatString", "args": {"value": "${@index()}"}}),
+        in_template.clone(),
+        json!({"@call": "or", "args": {"values": [true, {"@call": "@index"}]}}),
+        json!({"@call": "and", "args": {"values": [false, {"@call": "@index"}]}}),
+        json!({"@call": "pluralize", "args": {"value": 1, "one": "berth", "few": in_template, "other": "berths"}}),
     ] {
         let alone = stored(
             "ark-7d3",
