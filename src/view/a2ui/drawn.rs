@@ -661,11 +661,10 @@ fn a_host_name(host: &str) -> bool {
         .rsplit('.')
         .next()
         .unwrap_or_default();
+    let hex = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"));
     let ends_in_a_number = !last.is_empty()
         && (last.bytes().all(|b| b.is_ascii_digit())
-            || last
-                .get(..2)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("0x")));
+            || hex.is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit())));
     !host.is_empty()
         && !host
             .chars()
