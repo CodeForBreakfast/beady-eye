@@ -455,10 +455,12 @@ pub enum Events {
 
 /// How current `project`'s beads are: as of `as_of`, and whether the last
 /// attempt to reach its tracker failed, which the watcher reaches as
-/// `reach` says, and whether its event records are sent. It carries the
-/// protocol every line about a watch is written in, and whether the
-/// consumer it goes to has been sent who watches the project's beads ahead
-/// of it.
+/// `reach` says, and whether its event records are sent, with the `seq` of
+/// its journal that the beads sent are at least as new as, where the
+/// journal has been read. It carries the protocol every line about a watch
+/// is written in, and whether the consumer it goes to has been sent who
+/// watches the project's beads ahead of it.
+#[allow(clippy::too_many_arguments)]
 pub fn freshness_line(
     project: &str,
     reach: &Reach,
@@ -466,6 +468,7 @@ pub fn freshness_line(
     unreachable: Option<&TrackerFailure>,
     lapsed: bool,
     events: &Events,
+    seq: Option<u64>,
     watching: bool,
 ) -> String {
     let tracker = unreachable.map_or(TrackerState::Ok, |failure| {
@@ -478,6 +481,7 @@ pub fn freshness_line(
         "tracker": tracker,
         "lapsed": lapsed,
         "events": events,
+        "seq": seq,
         "protocol": PROTOCOL,
         "unwatch": true,
         "watching": watching,
@@ -1169,13 +1173,14 @@ mod tests {
             None,
             false,
             &Events::Off,
+            None,
             true,
         ))
         .expect("JSON");
 
         assert_eq!(
             line,
-            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
+            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "seq": null, "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
         );
     }
 

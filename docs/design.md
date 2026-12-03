@@ -2636,7 +2636,7 @@ watch is answered by the freshness line alone.
 **A freshness line** says how current a project's beads are:
 
 ```json
-{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
+{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "seq": 412, "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
 ```
 
 It closes every answer the source gives for the project. It follows the beads
@@ -2659,7 +2659,9 @@ nothing vouching for it, such as a project whose stream is down. The watcher
 sends the freshness line alone when that happens, and the next read or vouch
 sends one with `lapsed` back to `false`. A project that has never been
 read is sent no beads, and its `as_of` is `null`. `events` is explained under
-*bd's events*. `reach` is the `path` and `environment_command` the watcher's
+*bd's events*. `seq` is the last record of the project's journal that the
+beads sent are at least as new as, because the journal was read up to it
+before they were. It is `null` for a project whose journal has not been read. `reach` is the `path` and `environment_command` the watcher's
 config gives the project, which together decide the tracker bd reaches, with
 the command as a list of words. A project read from its server with no
 checkout adds `server`, which holds its `host` and `database`, and its `port`
@@ -2930,6 +2932,22 @@ project to the view, which is not this notice.
 and `bd`. The run's own trees work out `bdi`'s readiness again, so the screen
 and `--json` say what a read of their own would say, whichever projects it
 read itself.
+
+**A one-shot waits for the watcher to catch up with a write.** A run that
+reads once asks each project's bd serve, where its entry names one, where the
+journal ends. It takes the watcher's answer for that project once its
+freshness line's `seq` has reached that head, so a read made straight after a
+write takes the write in. The watcher hears of the write on the stream and
+reads the project in a few seconds, which is sooner than the one-shot could
+read the tracker itself. A project the watcher has answered and not caught
+up on within 15 seconds of the run starting is read by the run itself. One
+whose bd serve gives no head is taken as it stands, as is an answer with no
+`seq`, such as one for a project that does not claim `events_journal`,
+because nothing says how far behind it is. The 15 seconds are the run's and
+not each project's, so several projects behind cost the run one wait. Asking
+bd serve for the head is given up on after 2 seconds, and a project asked for
+once the 15 seconds are up still has its head asked for. The wait for the
+watcher's first answer is still the minute above.
 
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So
