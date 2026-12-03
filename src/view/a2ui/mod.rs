@@ -509,13 +509,12 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     if surface_id != bead {
         return Err(Refusal::SurfaceId(surface_id.to_string()));
     }
-    let catalog = create
-        .get("catalogId")
-        .and_then(Value::as_str)
-        .ok_or(Refusal::Malformed)?;
-    if catalog != BASIC_CATALOG {
-        return Err(Refusal::Catalog(catalog.to_string()));
-    }
+    let has_a_default_catalog = match create.get("catalogId") {
+        None => false,
+        Some(Value::String(catalog)) if catalog == BASIC_CATALOG => true,
+        Some(Value::String(catalog)) => return Err(Refusal::Catalog(catalog.to_string())),
+        Some(_) => return Err(Refusal::Malformed),
+    };
     let model = match create.get("dataModel") {
         None => Value::Object(Map::new()),
         Some(model @ Value::Object(_)) => model.clone(),
@@ -534,14 +533,25 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         if !DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind) {
             return Err(Refusal::Component(kind));
         }
-        if let Some(own) = written.get("@catalogId") {
-            let own = own.as_str().ok_or(Refusal::Malformed)?;
-            if own != BASIC_CATALOG {
-                return Err(Refusal::Catalog(own.to_string()));
+        match written.get("@catalogId") {
+            None if !has_a_default_catalog => return Err(Refusal::Malformed),
+            None => {}
+            Some(own) => {
+                let own = own.as_str().ok_or(Refusal::Malformed)?;
+                if own != BASIC_CATALOG {
+                    return Err(Refusal::Catalog(own.to_string()));
+                }
             }
         }
         if let Some(other) = expressions(written).into_iter().find_map(another_catalog) {
             return Err(Refusal::Catalog(other));
+        }
+        if !has_a_default_catalog
+            && expressions(written)
+                .into_iter()
+                .any(a_call_naming_no_catalog)
+        {
+            return Err(Refusal::Malformed);
         }
         if kinds.insert(id, written).is_some() {
             return Err(Refusal::Malformed);
@@ -635,6 +645,28 @@ pub(super) fn expression_arguments(fields: &Map<String, Value>) -> Vec<&Value> {
         }
     }
     found
+}
+
+/// Whether a call inside `value`, written as JSON, names no catalog of its
+/// own and is not one of A2UI's `@` system functions, which belong to no
+/// catalog. A call inside a `formatString` template takes the catalog of the
+/// call holding it.
+fn a_call_naming_no_catalog(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) if fields.contains_key("@call") => {
+            let system = fields
+                .get("@call")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.starts_with('@'));
+            (!system && !fields.contains_key("catalogId"))
+                || expression_arguments(fields)
+                    .into_iter()
+                    .any(a_call_naming_no_catalog)
+        }
+        Value::Object(fields) => fields.values().any(a_call_naming_no_catalog),
+        Value::Array(values) => values.iter().any(a_call_naming_no_catalog),
+        _ => false,
+    }
 }
 
 /// Whether `value` is written as a binding or a call rather than a literal.

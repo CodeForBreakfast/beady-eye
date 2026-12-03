@@ -1564,3 +1564,51 @@ fn an_icon_drawn_from_an_svg_path_stands_in_as_one_glyph() {
         );
     }
 }
+
+/// `stored`, its surface naming no default catalog.
+fn with_no_default_catalog(stored: &str) -> String {
+    let mut message: Value = serde_json::from_str(stored).expect("it is JSON");
+    message["createSurface"]
+        .as_object_mut()
+        .expect("a createSurface")
+        .remove("catalogId");
+    message.to_string()
+}
+
+/// A surface may leave out its default catalog where each component and
+/// each call it holds names the basic catalog itself. A call inside a
+/// template takes the catalog of the `formatString` holding it, and
+/// `@index` is no catalog's.
+#[test]
+fn a_surface_whose_components_and_calls_name_their_catalog_needs_no_default() {
+    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+    let said = json!({"@call": "formatString", "catalogId": basic, "args": {
+        "value": "${@index(offset: 1)}. ${formatNumber(value: 1200)}"
+    }});
+    let stored = with_no_default_catalog(&stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "@catalogId": basic,
+                   "children": {"componentId": "said", "path": "/items"}}),
+            json!({"id": "said", "component": "Text", "@catalogId": basic, "text": said}),
+        ],
+        json!({"items": [0]}),
+    ));
+    assert_eq!(drawn_rows(&stored, 60), Ok(vec!["1. 1,200".to_string()]));
+}
+
+/// Where a surface names no default catalog, a component or a call that
+/// names none of its own resolves to no catalog, so the surface is not
+/// drawn.
+#[test]
+fn a_component_or_call_with_no_catalog_to_resolve_to_is_malformed() {
+    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+    for root in [
+        json!({"id": "root", "component": "Text", "text": "Silted"}),
+        json!({"id": "root", "component": "Text", "@catalogId": basic,
+               "text": {"@call": "formatNumber", "args": {"value": 3}}}),
+    ] {
+        let stored = with_no_default_catalog(&stored("ark-7d3", vec![root.clone()]));
+        assert_eq!(drawn_rows(&stored, 60), Err(Refusal::Malformed), "{root}");
+    }
+}

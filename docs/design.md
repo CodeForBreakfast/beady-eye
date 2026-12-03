@@ -1870,7 +1870,9 @@ not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
 which every call to a basic catalog function gives the arguments the catalog
 defines for it, as A2UI's reference renderer checks them, whether the call is written as JSON or inside a
 `formatString` template, and every `${` a template does not escape opens an
-expression that reads by the grammar of A2UI's reference renderer; its
+expression that reads by the grammar of A2UI's reference renderer, and
+every component and call resolves to a catalog, its own or the surface's
+default, as that renderer resolves them; its
 version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
