@@ -359,6 +359,11 @@ impl Budget {
         }
     }
 
+    /// What is left to spend.
+    pub(super) fn left(&self) -> usize {
+        self.left.get()
+    }
+
     /// Whether the drawing has run out, so the surface is too large to draw.
     pub(super) fn spent(&self) -> bool {
         self.left.get() == 0
@@ -542,13 +547,17 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     }
 
     let mut calls = BTreeSet::new();
+    let mut templates_as_defined = true;
     for written in kinds.values() {
         for expression in expressions(written) {
-            template::called(expression, &mut calls);
+            templates_as_defined &= template::called(expression, &mut calls);
         }
     }
     if let Some(call) = calls.into_iter().find(|call| !a_basic_function(call)) {
         return Err(Refusal::AgentFunction(call));
+    }
+    if !templates_as_defined {
+        return Err(Refusal::Malformed);
     }
 
     let components = kinds
@@ -712,7 +721,7 @@ fn well_shaped(value: &Value, literal: Literal) -> bool {
 
 /// Whether `value` is a binding to a path, or a call whose arguments are
 /// each an argument in turn. An object is only ever one of those two.
-fn bound_or_called(value: &Value) -> bool {
+pub(super) fn bound_or_called(value: &Value) -> bool {
     let Value::Object(fields) = value else {
         return false;
     };
@@ -725,23 +734,29 @@ fn bound(fields: &Map<String, Value>) -> bool {
 }
 
 /// Whether `fields` are a call: a function's name, perhaps the catalog it
-/// is from, and perhaps its arguments, each an argument in turn. A call to
-/// one of the basic catalog's functions gives the arguments it defines.
+/// is from, and perhaps its arguments. A call to one of the basic catalog's
+/// functions gives the arguments it defines, and a call to any other gives
+/// each an argument in turn. Each argument is checked once, so a chain of
+/// calls costs no more to check than it holds.
 fn called(fields: &Map<String, Value>) -> bool {
     let Some(name) = fields.get("@call").and_then(Value::as_str) else {
         return false;
     };
     let catalog = fields.get("catalogId");
+    let args = fields.get("args");
+    let basic = catalog.is_none_or(|catalog| catalog == BASIC_CATALOG) && a_basic_function(name);
     catalog.is_none_or(Value::is_string)
-        && fields.iter().all(|(key, value)| match key.as_str() {
-            "@call" | "catalogId" => true,
-            "args" => value
-                .as_object()
-                .is_some_and(|args| args.values().all(an_argument)),
-            _ => false,
-        })
-        && (catalog.is_some_and(|catalog| catalog != BASIC_CATALOG)
-            || given_its_arguments(name, fields.get("args")))
+        && fields
+            .keys()
+            .all(|key| ["@call", "catalogId", "args"].contains(&key.as_str()))
+        && if basic {
+            given_its_arguments(name, args)
+        } else {
+            args.is_none_or(|args| {
+                args.as_object()
+                    .is_some_and(|args| args.values().all(an_argument))
+            })
+        }
 }
 
 /// Whether `value` can be passed to a function or carried in an event's

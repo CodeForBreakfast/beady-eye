@@ -253,7 +253,12 @@ impl<'a> Drawing<'a> {
                 if !self.budget.spend_on(&said) || !affords_rows(self.budget, &said, width) {
                     return Vec::new();
                 }
-                let rows = markdown::rows(&said, width).into_iter().map(Row::of);
+                let most = self.budget.left().saturating_mul(BYTES_A_UNIT);
+                let Some(rows) = markdown::rows_within(&said, width, most) else {
+                    self.budget.exhaust();
+                    return Vec::new();
+                };
+                let rows = rows.into_iter().map(Row::of);
                 if *caption {
                     rows.map(|row| row.toned(palette::QUIET)).collect()
                 } else {

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Number, Value};
 
-use super::expression_arguments;
+use super::{bound_or_called, expression_arguments};
 
 /// What a template is made of, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,14 +57,19 @@ pub(super) fn pieces(written: &str) -> Vec<Piece> {
 /// Adds to `calls` the name of every function `value` calls, directly, in
 /// its arguments, or inside a `formatString` template it holds as text. A
 /// literal argument calls nothing, whatever it holds.
-pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) {
+///
+/// Answers whether every expression read from a template inside `value` is
+/// a binding or a call as the catalog defines it, which an expression
+/// written as JSON has already been checked for.
+pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) -> bool {
+    let mut as_defined = true;
     match value {
         Value::Object(fields) => {
             let Some(name) = fields.get("@call").and_then(Value::as_str) else {
                 for field in fields.values() {
-                    called(field, calls);
+                    as_defined &= called(field, calls);
                 }
-                return;
+                return as_defined;
             };
             calls.insert(name.to_string());
             if name == "formatString" {
@@ -75,22 +80,24 @@ pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) {
                 {
                     for piece in pieces(template) {
                         if let Piece::Expression(expression) = piece {
-                            called(&expression, calls);
+                            as_defined &= bound_or_called(&expression);
+                            as_defined &= called(&expression, calls);
                         }
                     }
                 }
             }
             for argument in expression_arguments(fields) {
-                called(argument, calls);
+                as_defined &= called(argument, calls);
             }
         }
         Value::Array(values) => {
             for value in values {
-                called(value, calls);
+                as_defined &= called(value, calls);
             }
         }
         _ => {}
     }
+    as_defined
 }
 
 /// The deepest one expression may be nested in another. One nested deeper

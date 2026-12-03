@@ -1031,6 +1031,59 @@ fn a_call_missing_or_mistyping_its_arguments_is_malformed() {
     }
 }
 
+/// A call nested in calls as deep as JSON is read is checked once for each
+/// call, so a chain of them reads at once.
+#[test]
+fn a_chain_of_calls_each_given_the_next_reads_at_once() {
+    let mut chain = json!({"@path": "/moored"});
+    for _ in 0..50 {
+        chain = json!({"@call": "not", "args": {"value": chain}});
+    }
+    let components =
+        vec![json!({"id": "root", "component": "CheckBox", "label": "Moored", "value": chain})];
+    let rows = drawn_rows(
+        &stored_with("ark-7d3", components, json!({"moored": true})),
+        60,
+    )
+    .expect("it is drawn");
+    assert_eq!(rows, ["☑ Moored"]);
+}
+
+/// A call inside a `formatString` template gives the arguments the catalog
+/// defines for it, as one written as JSON does, wherever the template is
+/// read from.
+#[test]
+fn a_template_calling_a_function_without_its_arguments_is_malformed() {
+    let format = |template: Value| json!({"@call": "formatString", "args": {"value": template}});
+    let text = |template: Value, model: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": format(template)})];
+        drawn_rows(&stored_with("ark-7d3", components, model), 60)
+    };
+    let model = json!({"depth": 4.5, "said": "Depth ${formatNumber()}"});
+    assert_eq!(
+        text(
+            json!("Depth ${formatNumber(value: ${/depth}, decimals: 1)}"),
+            model.clone()
+        ),
+        Ok(vec!["Depth 4.5".to_string()])
+    );
+    assert_eq!(
+        text(json!("Depth ${formatNumber()}"), model.clone()),
+        Err(Refusal::Malformed)
+    );
+    assert_eq!(
+        text(
+            json!("Depth ${formatNumber(value: ${/depth}, places: 1)}"),
+            model.clone()
+        ),
+        Err(Refusal::Malformed)
+    );
+    assert_eq!(
+        text(json!({"@path": "/said"}), model),
+        Err(Refusal::Malformed)
+    );
+}
+
 /// A CheckBox bound to a check's result shows whether the check holds, as
 /// the catalog reads a truth.
 #[test]

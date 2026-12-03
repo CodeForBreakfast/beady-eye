@@ -1,6 +1,8 @@
 //! The description and the notes, rendered as markdown into the rows the
 //! window scrolls.
 
+use std::cell::Cell;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -10,10 +12,48 @@ use crate::view::palette;
 /// `text` laid out in `width` columns: one row per screen row, styled where
 /// the markdown says so.
 pub(crate) fn rows(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    lines(text, width)
-        .into_iter()
-        .flat_map(|line| line.wrap(width))
-        .collect()
+    rows_within(text, width, usize::MAX).unwrap_or_default()
+}
+
+/// `text` laid out as `rows` lays it out, or nothing where the layout would
+/// write more than `most` bytes of text, its rows' indents and bars included.
+/// A text can say far more than it holds, such as a link's destination
+/// written out for every link to it, so the layout stops as soon as it has
+/// written that much rather than once it is done.
+pub(crate) fn rows_within(
+    text: &str,
+    width: usize,
+    most: usize,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    let allowance = Allowance::of(most);
+    let mut rows = Vec::new();
+    for line in lines(text, width, &allowance)? {
+        rows.extend(line.wrap(width, &allowance)?);
+    }
+    Some(rows)
+}
+
+/// The bytes of text a layout may still write, and nothing once it has
+/// wanted more than that.
+struct Allowance(Cell<Option<usize>>);
+
+impl Allowance {
+    fn of(bytes: usize) -> Self {
+        Allowance(Cell::new(Some(bytes)))
+    }
+
+    /// Whether `bytes` are left, without taking them.
+    fn covers(&self, bytes: usize) -> bool {
+        self.0.get().is_some_and(|left| bytes <= left)
+    }
+
+    /// Take the bytes of text `row` holds, answering whether they were left.
+    fn take(&self, row: &[Span<'static>]) -> bool {
+        let bytes = row.iter().map(|span| span.content.len()).sum();
+        let left = self.0.get().and_then(|left| left.checked_sub(bytes));
+        self.0.set(left);
+        left.is_some()
+    }
 }
 
 /// One line of plain text wrapped into `width` columns, with no markdown
@@ -25,7 +65,8 @@ pub(crate) fn wrapped(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
         spans: vec![Span::raw(text.to_string())],
         ..Line::default()
     }
-    .wrap(width)
+    .wrap(width, &Allowance::of(usize::MAX))
+    .unwrap_or_default()
 }
 
 /// One line of the rendered text before it is wrapped: what it says, in
@@ -45,9 +86,10 @@ struct Line {
 }
 
 impl Line {
-    /// The line in rows of `width` columns, wrapped at the spaces. A word too
-    /// wide for a row is broken between glyphs rather than lost.
-    fn wrap(self, width: usize) -> Vec<Vec<Span<'static>>> {
+    /// The line in rows of `width` columns, wrapped at the spaces, or nothing
+    /// once the rows hold more than `allowance` leaves. A word too wide for a
+    /// row is broken between glyphs rather than lost.
+    fn wrap(self, width: usize, allowance: &Allowance) -> Option<Vec<Vec<Span<'static>>>> {
         let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
         let mut row: Vec<Span<'static>> = Vec::new();
         let room = |rows: &Vec<Vec<Span<'static>>>| {
@@ -67,7 +109,9 @@ impl Line {
             };
             let mut prefixed = vec![Span::raw(prefix.clone())];
             prefixed.extend(row);
+            let afforded = allowance.take(&prefixed);
             rows.push(prefixed);
+            afforded
         };
 
         let words = if self.verbatim {
@@ -82,21 +126,23 @@ impl Line {
                 row.push(Span::raw(" "));
                 row.extend(word);
                 continue;
-            } else {
-                flush(&mut rows, std::mem::take(&mut row));
+            } else if flush(&mut rows, std::mem::take(&mut row)) {
                 word
+            } else {
+                return None;
             };
             if columns(&word) > room(&rows) {
                 let mut pieces = pieces_of(word, room(&rows), later);
                 word = pieces.pop().unwrap_or_default();
                 for piece in pieces {
-                    flush(&mut rows, piece);
+                    if !flush(&mut rows, piece) {
+                        return None;
+                    }
                 }
             }
             row = word;
         }
-        flush(&mut rows, row);
-        rows
+        flush(&mut rows, row).then_some(rows)
     }
 }
 
@@ -186,7 +232,9 @@ const RULE: char = '─';
 /// Tables are parsed so that a table can be drawn as the rows its author
 /// wrote, spaces and all: nothing here reads a table's cells, and with the
 /// option off its rows arrive as prose and reflow into one.
-fn lines(text: &str, width: usize) -> Vec<Line> {
+///
+/// Nothing, once the lines hold more text than `allowance` leaves.
+fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
     let mut rendering = Rendering {
         width,
         ..Rendering::default()
@@ -202,9 +250,12 @@ fn lines(text: &str, width: usize) -> Vec<Line> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
+        if !allowance.covers(rendering.written) {
+            return None;
+        }
     }
     rendering.close();
-    rendering.lines
+    Some(rendering.lines)
 }
 
 /// A table's source with what it sits inside taken off the front of each
@@ -240,6 +291,8 @@ struct Rendering {
     prefixes: Vec<String>,
     lists: Vec<List>,
     links: Vec<String>,
+    /// The bytes of text the lines hold, with what goes in front of them.
+    written: usize,
 }
 
 impl Rendering {
@@ -376,7 +429,7 @@ impl Rendering {
         self.close();
         if !self.lines.is_empty() {
             let indent = self.indent();
-            self.lines.push(Line {
+            self.keep(Line {
                 lead: indent.trim_end().to_string(),
                 hang: indent,
                 spans: Vec::new(),
@@ -410,9 +463,15 @@ impl Rendering {
     /// End the line being written, where there is one.
     fn close(&mut self) {
         if let Some(line) = self.current.take() {
-            self.lines.push(line);
+            self.keep(line);
         }
         self.fresh = false;
+    }
+
+    /// Add `line` to the lines so far.
+    fn keep(&mut self, line: Line) {
+        self.written += line.lead.len() + line.hang.len();
+        self.lines.push(line);
     }
 
     /// End the line being written and carry on under it, laid out the same
@@ -458,6 +517,7 @@ impl Rendering {
                 self.break_line();
             }
             if !line.is_empty() {
+                self.written += line.len();
                 self.line()
                     .spans
                     .push(Span::styled(line.to_string(), style));
@@ -488,6 +548,37 @@ mod tests {
             words(&rows("one two three\nfour\n\nfive", 9)),
             ["one two", "three", "four", "", "five"]
         );
+    }
+
+    /// A text laid out within what it may take is laid out as it always is.
+    #[test]
+    fn a_text_within_what_it_may_take_is_laid_out_whole() {
+        let text = "Ebb at *noon*, [chart](https://example.com/tide)\n\n---\n\n> Slack";
+        assert_eq!(rows_within(text, 30, 10_000), Some(rows(text, 30)));
+    }
+
+    /// Many short links to one long destination write the destination out
+    /// for every link, so the layout stops once it would take more than it
+    /// may, however little the text it is laid out from holds.
+    #[test]
+    fn links_that_write_a_long_destination_out_many_times_stop_the_layout() {
+        let text = format!(
+            "{}\n\n[r]: https://example.com/{}",
+            "[a][r] ".repeat(1_000),
+            "x".repeat(1_000)
+        );
+        assert!(text.len() < 10_000);
+        assert_eq!(rows_within(&text, 80, 100_000), None);
+    }
+
+    /// A quote nested deeper than the window is wide draws its bars in
+    /// front of every glyph, so the wrapping stops once it would take more
+    /// than it may.
+    #[test]
+    fn a_quote_nested_past_the_width_stops_the_wrapping() {
+        let text = format!("{} {}", ">".repeat(100), "x".repeat(1_000));
+        assert!(text.len() < 10_000);
+        assert_eq!(rows_within(&text, 20, 100_000), None);
     }
 
     /// An author hard-wraps a description for `bd show`, and the window is

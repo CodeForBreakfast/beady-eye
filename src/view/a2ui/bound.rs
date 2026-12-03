@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::format;
 use super::pattern;
 use super::template::{self, Piece};
-use super::{a_basic_function, Budget, Refusal, BYTES_A_UNIT};
+use super::{a_basic_function, bound_or_called, Budget, Refusal, BYTES_A_UNIT};
 
 /// The most fraction digits a number is written with, which is the most
 /// `Intl.NumberFormat` takes. A surface asking for more gets this many.
@@ -241,7 +241,9 @@ impl<'a> Scope<'a> {
     /// The template can come from the data model, and an expression in it
     /// can call `formatString` on another, so how deep templates expand one
     /// another is counted, and each template read and the text it makes are
-    /// paid for.
+    /// paid for. Reading the surface could not check an expression in a
+    /// template from the data model, so each is checked here, and one not
+    /// written as the catalog defines stops the drawing.
     fn format_string(&self, template: &Value) -> String {
         let Value::String(written) = template else {
             return text_of(template);
@@ -261,7 +263,13 @@ impl<'a> Scope<'a> {
         for piece in template::pieces(written) {
             let text = match piece {
                 Piece::Text(text) => text,
-                Piece::Expression(expression) => inside.text(&expression),
+                Piece::Expression(expression) if bound_or_called(&expression) => {
+                    inside.text(&expression)
+                }
+                Piece::Expression(_) => {
+                    self.budget.refuse(Refusal::Malformed);
+                    return String::new();
+                }
             };
             if !self.budget.spend_on(&text) {
                 return String::new();

@@ -1868,7 +1868,8 @@ description,** under one quiet line saying why. These are the reasons in
 section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
 not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
 which every call to a basic catalog function gives the arguments the catalog
-defines for it; its version is
+defines for it, whether the call is written as JSON or inside a
+`formatString` template; its version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
@@ -1879,7 +1880,10 @@ deep, where a `formatString` template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
 budget of a million. Each component drawn and each cell of a row laid
 side by side costs one. Each row drawn costs one, and one more for every
-sixteen bytes it holds. A
+sixteen bytes it holds. A text is laid out as Markdown, which can write
+out more than the text holds, such as a link's destination after every
+link to it, so its layout stops once it would write more bytes than
+sixteen for each one left. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
