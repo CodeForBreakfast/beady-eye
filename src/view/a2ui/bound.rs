@@ -185,9 +185,13 @@ impl<'a> Scope<'a> {
             "not" => Value::Bool(!truth_of(&arg("value"))),
             "and" => Value::Bool(self.truths(args).all(|truth| truth)),
             "or" => Value::Bool(self.truths(args).any(|truth| truth)),
-            "@index" => {
-                Value::from(self.index.unwrap_or(0) as f64 + number_arg("offset").unwrap_or(0.0))
-            }
+            "@index" => match self.index {
+                Some(index) => Value::from(index as f64 + number_arg("offset").unwrap_or(0.0)),
+                None => {
+                    self.budget.refuse(Refusal::Malformed);
+                    Value::Null
+                }
+            },
             // A template from the data model can call what reading the
             // surface could not see.
             undocumented if !a_basic_function(undocumented) => {

@@ -4317,12 +4317,15 @@ The window is read-only. It writes nothing into the data model and presses
 no Button, so it evaluates none of a Button's checks. It resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
-reference renderer does for the `en-US` locale. `formatDate` reads a
+reference renderer does for the `en-US` locale. `@index` gives an item's
+place in the list its template draws, and a surface calling it anywhere
+else is malformed. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it
 only where one is written. TR35's offset fields, `X`, `x`, `Z` and `O`,
 write that offset, and nothing where the timestamp writes none. `regex` writes A2UI's pattern dialect for Rust's
-`regex-lite`, which reads most of it alike: `.` and `\s` are written as
-ECMAScript reads them, and a class holds its characters literally. A pattern
+`regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX` and a class's `\b` are
+written as ECMAScript reads them, and a class holds its characters
+literally. A pattern
 holding a group other than a plain one, such as a lookahead, matches nothing.
 `email` takes an address as one `@` between a name and a domain with a dot
 in it, with no space anywhere. A surface using any other component falls

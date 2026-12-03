@@ -370,6 +370,36 @@ fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
     assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
 }
 
+/// `@index` is the item's place in the list a template draws, and there
+/// is no place for it to give outside one, so the surface is malformed.
+#[test]
+fn an_index_is_the_items_place_in_its_list_and_malformed_outside_one() {
+    let numbered =
+        json!({"@call": "formatString", "args": {"value": "${@index(offset:1)}. ${name}"}});
+    let listed = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+            json!({"id": "berth", "component": "Text", "text": numbered}),
+        ],
+        json!({"berths": [{"name": "North"}, {"name": "South"}]}),
+    );
+    assert_eq!(
+        drawn_rows(&listed, 40),
+        Ok(vec!["1. North".to_string(), "2. South".to_string()])
+    );
+    for index in [
+        json!({"@call": "@index"}),
+        json!({"@call": "formatString", "args": {"value": "${@index()}"}}),
+    ] {
+        let alone = stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Text", "text": index})],
+        );
+        assert_eq!(drawn_rows(&alone, 40), Err(Refusal::Malformed), "{index}");
+    }
+}
+
 /// Components nested deeper than the terminal draws are too large, and are
 /// refused as they are read.
 #[test]

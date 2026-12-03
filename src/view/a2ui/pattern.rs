@@ -4,7 +4,8 @@
 //! with no flags. `regex-lite` reads most of it alike. Where the two differ,
 //! this writes the pattern so that `regex-lite` matches what ECMAScript
 //! would: `.` matches no line terminator, `\s` is ECMAScript's whitespace,
-//! and a class holds its characters literally. A group that is not a plain
+//! `\0`, `\cX` and a class's `\b` are the characters ECMAScript names by
+//! them, and a class holds its characters literally. A group that is not a plain
 //! `(?:…)` group, such as a lookahead, is not written at all, so the
 //! pattern matches nothing.
 
@@ -33,6 +34,13 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                 's' => written.push_str(&format!("[{SPACE}]")),
                 'S' if in_class => written.push_str(NOT_SPACE),
                 'S' => written.push_str(&format!("[{NOT_SPACE}]")),
+                '0' if chars.peek().is_some_and(char::is_ascii_digit) => return None,
+                '0' => written.push_str(r"\x00"),
+                'b' if in_class => written.push_str(r"\x08"),
+                'c' => {
+                    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+                    written.push_str(&format!(r"\x{:02X}", letter as u32 % 32));
+                }
                 escaped => {
                     written.push('\\');
                     written.push(escaped);
@@ -132,6 +140,23 @@ mod tests {
     fn an_empty_class_matches_nothing_and_its_negation_anything() {
         assert!(!matches("a[]", "a"));
         assert!(matches("^a[^]$", "a\n"));
+    }
+
+    /// ECMAScript's character escapes match the character they name, in a
+    /// class or out of one, and `\\b` in a class is a backspace.
+    #[test]
+    fn a_character_escape_matches_the_character_it_names() {
+        assert!(matches(r"^\0$", "\0"));
+        assert!(matches(r"^[\0]$", "\0"));
+        assert!(matches(r"^[\b]$", "\u{8}"));
+        assert!(!matches(r"^[\b]$", "b"));
+        assert!(matches(r"^a\b", "a b"));
+        assert!(matches(r"^\cJ$", "\n"));
+        assert!(matches(r"^[\cj]$", "\n"));
+        assert!(matches(r"^\u0041\u{1F600}\x41$", "A\u{1F600}A"));
+        assert!(matches(r"^\/\-$", "/-"));
+        assert_eq!(written(r"\01"), None);
+        assert_eq!(written(r"\c1"), None);
     }
 
     /// An empty class is one atom, so a quantifier after it repeats the
