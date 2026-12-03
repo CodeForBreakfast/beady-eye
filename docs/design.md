@@ -2901,8 +2901,10 @@ up on within 15 seconds of the run starting is read by the run itself. One
 whose bd serve gives no head is taken as it stands, as is an answer with no
 `seq`, such as one for a project that does not claim `events_journal`,
 because nothing says how far behind it is. The 15 seconds are the run's and
-not each project's, so several projects behind cost the run one wait. The
-wait for the watcher's first answer is still the minute above.
+not each project's, so several projects behind cost the run one wait. Asking
+bd serve for the head is given up on after 2 seconds, and a project asked for
+once the 15 seconds are up still has its head asked for. The wait for the
+watcher's first answer is still the minute above.
 
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So

@@ -766,10 +766,10 @@ const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
 /// How long the project's bd serve has to say where its journal ends.
 const SAYING_THE_HEAD_WITHIN: Duration = Duration::from_secs(2);
 
-/// Where `project`'s journal ends, as its bd serve says within `left`, and
-/// within [`SAYING_THE_HEAD_WITHIN`], where its config names one.
-fn the_journals_head(project: &Project, left: Duration) -> Option<u64> {
-    stream::head_within(project.serve?, left.min(SAYING_THE_HEAD_WITHIN))
+/// Where `project`'s journal ends, as its bd serve says, where its config
+/// names one.
+fn the_journals_head(project: &Project) -> Option<u64> {
+    stream::head_within(project.serve?, SAYING_THE_HEAD_WITHIN)
 }
 
 /// Where `bdi` run on this machine looks for `bdi watch`.
