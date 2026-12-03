@@ -1889,8 +1889,9 @@ sixteen bytes it holds. A Card pads each row inside it to its width, and
 children side by side pad each cell to its column's width, so each checks
 the budget can pay for that padding before laying it. A text is laid out as Markdown, which can write
 out more than the text holds, such as a link's destination after every
-link to it, so its layout stops once the rows it is writing would cost
-more than is left. A
+link to it, so its layout stops once the rows it is writing, and the
+destinations it holds until their links close, would cost more than is
+left. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
@@ -4340,7 +4341,8 @@ write that offset, and nothing where the timestamp writes none. `regex` writes A
 `regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX`, a class's `\b` and a surrogate pair written as two `\u` escapes are
 written as ECMAScript reads them, and a class holds its characters
 literally. In a class, a hyphen makes a range only between two
-characters. A pattern
+characters, and a pattern with a set such as `\d` at either end of a range
+matches nothing. A pattern
 holding a group other than a plain one, such as a lookahead, or an escape
 that ECMAScript does not allow or `regex-lite` reads otherwise, such as `\A`
 or `\p{L}`, matches nothing.

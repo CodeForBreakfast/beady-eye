@@ -26,6 +26,10 @@ const NOT_SPACE: &str = r"\x00-\x08\x0E-\x1F\x21-\x9F\xA1-\x{167F}\x{1681}-\x{1F
 /// and the syntax characters.
 const PASSED_ESCAPES: &str = r"dDwWbBfnrtv^$\.*+?()[]{}|/";
 
+/// The escapes that stand for a set of characters rather than one, which a
+/// range cannot start or end on.
+const SETS: &str = "dDsSwW";
+
 /// The line terminators ECMAScript's `.` does not match, as the inside of a
 /// class.
 const LINE_TERMINATORS: &str = r"\n\r\x{2028}\x{2029}";
@@ -36,14 +40,20 @@ pub(super) fn written(pattern: &str) -> Option<String> {
     let mut written = String::new();
     let mut in_class = false;
     let mut chars = pattern.chars().peekable();
-    // Whether the class's last atom could start a range, and whether the
-    // next atom ends one. Every hyphen that is not a range's own is written
-    // escaped, so `regex-lite` reads none as a range or an operator.
-    let (mut after_an_atom, mut ending_a_range) = (false, false);
+    // Whether the class's last atom could start a range, whether it is a
+    // set, and whether the next atom ends a range. Every hyphen that is not
+    // a range's own is written escaped, so `regex-lite` reads none as a
+    // range or an operator.
+    let (mut after_an_atom, mut after_a_set, mut ending_a_range) = (false, false, false);
     while let Some(c) = chars.next() {
         let was_in_class = in_class;
         let could_start_a_range = std::mem::take(&mut after_an_atom);
+        let follows_a_set = std::mem::take(&mut after_a_set);
         let ends_a_range = std::mem::take(&mut ending_a_range);
+        let a_set = in_class && c == '\\' && chars.peek().is_some_and(|&e| SETS.contains(e));
+        if ends_a_range && a_set {
+            return None;
+        }
         match c {
             '\\' => match chars.next()? {
                 's' if in_class => written.push_str(SPACE),
@@ -84,6 +94,9 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                 && could_start_a_range
                 && chars.peek().is_some_and(|&next| next != ']') =>
             {
+                if follows_a_set {
+                    return None;
+                }
                 written.push('-');
                 ending_a_range = true;
                 continue;
@@ -115,6 +128,7 @@ pub(super) fn written(pattern: &str) -> Option<String> {
         }
         if was_in_class && in_class {
             after_an_atom = !ends_a_range;
+            after_a_set = a_set;
         }
     }
     Some(written)
@@ -230,6 +244,22 @@ mod tests {
         ));
         assert_eq!(written(r"\01"), None);
         assert_eq!(written(r"\c1"), None);
+    }
+
+    /// A class escape such as `\d` stands for a set, so a range cannot start
+    /// or end on one, and a hyphen beside one where no range can be is a
+    /// character.
+    #[test]
+    fn a_range_cannot_start_or_end_on_a_set() {
+        for pattern in [r"[\s-z]", r"[\d-z]", r"[a-\d]", r"[\S--]", r"[\w-\x7A]"] {
+            assert_eq!(written(pattern), None, "{pattern}");
+        }
+        assert!(matches(r"^[\w-]$", "-"));
+        assert!(matches(r"^[-\w]$", "-"));
+        for inside in ["5", "-", "b"] {
+            assert!(matches(r"^[a-c-\d]$", inside), "{inside}");
+        }
+        assert!(matches(r"^[\d\-z]$", "-"));
     }
 
     /// An escape ECMAScript's Unicode mode does not allow is not written,

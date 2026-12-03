@@ -275,7 +275,7 @@ fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
-        if !allowance.covers(rendering.lines.len(), rendering.written) {
+        if !allowance.covers(rendering.lines.len(), rendering.written + rendering.held) {
             return None;
         }
     }
@@ -316,6 +316,8 @@ struct Rendering {
     prefixes: Vec<String>,
     lists: Vec<List>,
     links: Vec<String>,
+    /// The bytes of the destinations `links` holds until their links close.
+    held: usize,
     /// The bytes of text the lines hold, with what goes in front of them.
     written: usize,
 }
@@ -375,11 +377,13 @@ impl Rendering {
             }
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 self.push_style(palette::LINK);
+                self.held += dest_url.len();
                 self.links.push(dest_url.to_string());
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
                 self.styles.pop();
                 let destination = self.links.pop().unwrap_or_default();
+                self.held -= destination.len();
                 self.say(&format!(" ({destination})"));
             }
             Event::Code(said) => {
@@ -631,6 +635,27 @@ mod tests {
         );
         assert!(text.len() < 10_000);
         assert_eq!(rows_within(&text, 80, &at_most(10_000, 100_000)), None);
+    }
+
+    /// Images nested in one another each hold their destination until they
+    /// close, so the layout stops once the destinations it holds would take
+    /// more than it may, before any of them is written out.
+    #[test]
+    fn nested_images_stop_the_layout_at_the_destinations_they_hold() {
+        let deep = 3_000;
+        let text = format!(
+            "{}x{}\n\n[r]: https://example.com/{}",
+            "![".repeat(deep),
+            "][r]".repeat(deep),
+            "x".repeat(10)
+        );
+        let asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            asked.set(asked.get() + 1);
+            at_most(10_000, 10_000)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(asked.get() < 1_000, "asked {} times", asked.get());
     }
 
     /// Short paragraphs are each a row and a blank row under it, so many of
