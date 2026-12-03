@@ -27,7 +27,11 @@ pub(super) fn written(pattern: &str) -> Option<String> {
     let mut written = String::new();
     let mut in_class = false;
     let mut chars = pattern.chars().peekable();
+    // Whether the class's last character written is a hyphen no backslash
+    // escapes, which `regex-lite` would read with a second as an operator.
+    let mut bare_hyphen = false;
     while let Some(c) = chars.next() {
+        let after_a_bare_hyphen = std::mem::take(&mut bare_hyphen);
         match c {
             '\\' => match chars.next()? {
                 's' if in_class => written.push_str(SPACE),
@@ -51,7 +55,11 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                 written.push('\\');
                 written.push(c);
             }
-            '-' if in_class && written.ends_with('-') => written.push_str(r"\-"),
+            '-' if in_class && after_a_bare_hyphen => written.push_str(r"\-"),
+            '-' if in_class => {
+                written.push('-');
+                bare_hyphen = true;
+            }
             ']' if in_class => {
                 in_class = false;
                 written.push(']');
@@ -157,6 +165,16 @@ mod tests {
         assert!(matches(r"^\/\-$", "/-"));
         assert_eq!(written(r"\01"), None);
         assert_eq!(written(r"\c1"), None);
+    }
+
+    /// An escaped hyphen is a character a range can start from, so the
+    /// hyphen after it is the range's own.
+    #[test]
+    fn a_range_can_start_from_an_escaped_hyphen() {
+        for inside in ["-", ".", "/", "0"] {
+            assert!(matches(r"^[\--0]$", inside), "{inside}");
+        }
+        assert!(!matches(r"^[\--0]$", "a"));
     }
 
     /// An empty class is one atom, so a quantifier after it repeats the

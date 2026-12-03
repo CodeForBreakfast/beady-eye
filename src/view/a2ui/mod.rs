@@ -401,7 +401,11 @@ enum Component {
         across: bool,
     },
     Card(String),
-    Divider,
+    /// A rule, down between children side by side where `down`, and
+    /// across otherwise.
+    Divider {
+        down: bool,
+    },
     Text {
         text: Value,
         caption: bool,
@@ -542,18 +546,16 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     }
 
     let mut calls = BTreeSet::new();
-    let mut templates_as_defined = true;
+    let mut templates = Ok(());
     for written in kinds.values() {
         for expression in expressions(written) {
-            templates_as_defined &= template::called(expression, &mut calls);
+            templates = templates.and(template::called(expression, &mut calls));
         }
     }
     if let Some(call) = calls.into_iter().find(|call| !a_basic_function(call)) {
         return Err(Refusal::AgentFunction(call));
     }
-    if !templates_as_defined {
-        return Err(Refusal::Malformed);
-    }
+    templates?;
 
     let components = kinds
         .into_iter()
@@ -956,7 +958,9 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             across: choice(written, "direction", "vertical") == "horizontal",
         },
         "Card" => Component::Card(text_at(written, "child")?),
-        "Divider" => Component::Divider,
+        "Divider" => Component::Divider {
+            down: choice(written, "axis", "horizontal") == "vertical",
+        },
         "Text" => Component::Text {
             text: dynamic(written, "text", Literal::Text)?,
             caption: choice(written, "variant", "body") == "caption",
@@ -1021,7 +1025,7 @@ impl Component {
             | Component::Row(children)
             | Component::List { children, .. } => children.ids(),
             Component::Card(child) | Component::Button { child, .. } => vec![child.as_str()],
-            Component::Divider
+            Component::Divider { .. }
             | Component::Text { .. }
             | Component::Icon(_)
             | Component::Image { .. }

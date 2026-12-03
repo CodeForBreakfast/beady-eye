@@ -245,9 +245,10 @@ impl<'a> Scope<'a> {
     /// The template can come from the data model, and an expression in it
     /// can call `formatString` on another, so how deep templates expand one
     /// another is counted, and each template read and the text it makes are
-    /// paid for. Reading the surface could not check an expression in a
-    /// template from the data model, so each is checked here, and one not
-    /// written as the catalog defines stops the drawing.
+    /// paid for. Reading the surface could not check a template from the
+    /// data model, so each is checked here, and one that does not read, or
+    /// holds an expression not written as the catalog defines, stops the
+    /// drawing.
     fn format_string(&self, template: &Value) -> String {
         let Value::String(written) = template else {
             return text_of(template);
@@ -263,8 +264,15 @@ impl<'a> Scope<'a> {
             expanded: self.expanded + 1,
             ..self.clone()
         };
+        let pieces = match template::pieces(written) {
+            Ok(pieces) => pieces,
+            Err(refusal) => {
+                self.budget.refuse(refusal);
+                return String::new();
+            }
+        };
         let mut said = String::new();
-        for piece in template::pieces(written) {
+        for piece in pieces {
             let text = match piece {
                 Piece::Text(text) => text,
                 Piece::Expression(expression) if bound_or_called(&expression) => {

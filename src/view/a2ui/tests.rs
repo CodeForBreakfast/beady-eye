@@ -230,6 +230,90 @@ fn every_input_shows_the_value_the_data_model_holds() {
     );
 }
 
+/// A field's value keeps the lines it was written in, blank ones and all.
+#[test]
+fn a_field_keeps_the_lines_its_value_was_written_in() {
+    let field = json!({"id": "root", "component": "TextField", "label": "Address", "variant": "longText", "value": {"@path": "/address"}});
+    let stored = stored_with(
+        "ark-7d3",
+        vec![field],
+        json!({"address": "4 Quay Road\n\nSaltmarsh"}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 40),
+        Ok(vec![
+            "Address: 4 Quay Road".to_string(),
+            String::new(),
+            "Saltmarsh".to_string()
+        ])
+    );
+}
+
+/// A vertical divider stands between children side by side, as tall as
+/// the tallest of them. Laid one under another, as in a Column or a Row
+/// too wide for the window, it has nothing beside it to stand between and
+/// draws nothing.
+#[test]
+fn a_vertical_divider_stands_between_children_side_by_side() {
+    let components = |row: &str| {
+        vec![
+            json!({"id": "root", "component": row, "children": ["tides", "line", "slack"]}),
+            json!({"id": "tides", "component": "Column", "children": ["ebb", "flood"]}),
+            json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+            json!({"id": "flood", "component": "Text", "text": "Flood"}),
+            json!({"id": "line", "component": "Divider", "axis": "vertical"}),
+            json!({"id": "slack", "component": "Text", "text": "Slack"}),
+        ]
+    };
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Row")), 40),
+        Ok(vec![
+            "Ebb    │  Slack".to_string(),
+            "       │  ".to_string(),
+            "Flood  │  ".to_string(),
+        ])
+    );
+    let under = ["Ebb", "", "Flood", "Slack"].map(String::from).to_vec();
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Row")), 12),
+        Ok(under.clone())
+    );
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Column")), 40),
+        Ok(["Ebb", "", "Flood", "", "Slack"].map(String::from).to_vec())
+    );
+}
+
+/// Every `${` a template does not escape opens an expression, as A2UI reads
+/// a template, so one that does not read is malformed, whether the surface
+/// writes the template or its data model holds it.
+#[test]
+fn a_template_holding_an_expression_that_does_not_read_is_malformed() {
+    let text = |template: Value| {
+        vec![
+            json!({"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": template}}}),
+        ]
+    };
+    for template in ["${formatNumber(value: )}", "Due ${/cutoff", "${}"] {
+        assert_eq!(
+            read(&stored("ark-7d3", text(json!(template))), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{template}"
+        );
+        let held = stored_with(
+            "ark-7d3",
+            text(json!({"@path": "/note"})),
+            json!({"note": template}),
+        );
+        assert_eq!(drawn_rows(&held, 40), Err(Refusal::Malformed), "{template}");
+    }
+    let deep = format!("{}${{/x}}{}", "${not(value:".repeat(20), ")}".repeat(20));
+    assert_eq!(
+        read(&stored("ark-7d3", text(json!(deep))), "ark-7d3").err(),
+        Some(Refusal::TooLarge)
+    );
+}
+
 /// An image's description too long for the row is cut short, so the row
 /// still reaches the URL the terminal opens the image at.
 #[test]

@@ -221,17 +221,21 @@ impl<'a> Drawing<'a> {
                 spaced(drawn)
             }
             Component::Row(children) => {
-                let drawn = self.children(children, scope, width);
-                beside_or_under(self.budget, drawn, width)
+                let beside = self.beside(children, scope, width);
+                beside_or_under(self.budget, beside, width)
             }
-            Component::List { children, across } => {
-                let drawn = self.children(children, scope, width);
-                if *across {
-                    beside_or_under(self.budget, drawn, width)
-                } else {
-                    drawn.into_iter().flatten().collect()
-                }
+            Component::List {
+                children,
+                across: true,
+            } => {
+                let beside = self.beside(children, scope, width);
+                beside_or_under(self.budget, beside, width)
             }
+            Component::List { children, .. } => self
+                .children(children, scope, width)
+                .into_iter()
+                .flatten()
+                .collect(),
             Component::Card(child) => {
                 if width <= CARD_SIDES {
                     return self.component(child, scope, width);
@@ -239,10 +243,12 @@ impl<'a> Drawing<'a> {
                 let inner = width - CARD_SIDES;
                 carded(self.budget, self.component(child, scope, inner), inner)
             }
-            Component::Divider => vec![Row::of(vec![Span::styled(
+            Component::Divider { down: false } => vec![Row::of(vec![Span::styled(
                 ACROSS.repeat(width),
                 palette::QUIET,
             )])],
+            // Drawn only beside other children, as tall as they are.
+            Component::Divider { down: true } => Vec::new(),
             Component::Text { text, caption } => {
                 let said = scope.text(text);
                 #[cfg(test)]
@@ -373,6 +379,25 @@ impl<'a> Drawing<'a> {
 
     /// Each of `children` drawn in `width` columns: the ones it names, or
     /// its template once for each item of the array it reads.
+    /// `children` drawn to lie side by side, each in `width` columns.
+    fn beside(&mut self, children: &Children, scope: &Scope, width: usize) -> Vec<Beside> {
+        let drawn = self.children(children, scope, width);
+        drawn
+            .into_iter()
+            .enumerate()
+            .map(|(n, rows)| {
+                let id = match children {
+                    Children::Listed(ids) => ids[n].as_str(),
+                    Children::Template { component, .. } => component.as_str(),
+                };
+                match self.surface.components.get(id) {
+                    Some(Component::Divider { down: true }) => Beside::Divider,
+                    _ => Beside::Drawn(rows),
+                }
+            })
+            .collect()
+    }
+
     fn children(&mut self, children: &Children, scope: &Scope, width: usize) -> Vec<Vec<Row>> {
         match children {
             Children::Listed(ids) => ids
@@ -404,23 +429,67 @@ fn spaced(children: Vec<Vec<Row>>) -> Vec<Row> {
     rows
 }
 
+/// A child to lie beside others.
+enum Beside {
+    /// The rows it drew.
+    Drawn(Vec<Row>),
+    /// A vertical divider, which draws a rule down as tall as the tallest
+    /// child beside it.
+    Divider,
+}
+
+impl Beside {
+    /// The rows it drew, where it drew any of its own.
+    fn rows(&self) -> Option<&Vec<Row>> {
+        match self {
+            Beside::Drawn(rows) => Some(rows),
+            Beside::Divider => None,
+        }
+    }
+}
+
 /// Children side by side, `BESIDE` columns apart, where they fit across
-/// `width` as they are drawn, and one under another where they do not.
+/// `width` as they are drawn, and one under another where they do not. A
+/// vertical divider stands between children side by side, and has nothing
+/// to stand between one under another.
 ///
 /// Side by side, each child takes a cell on every row of the tallest, empty
 /// or not, and each cell costs one. They are paid for before they are laid,
 /// and the spaces padding each cell to its column's width are afforded.
-fn beside_or_under(budget: &Budget, children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
-    let children: Vec<Vec<Row>> = children
+fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<Row> {
+    let tallest = children
+        .iter()
+        .filter_map(Beside::rows)
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0);
+    let rule = Row::of(vec![Span::styled(DOWN, palette::QUIET)]);
+    let children: Vec<Beside> = children
         .into_iter()
-        .filter(|child| !child.is_empty())
+        .filter(|child| child.rows().map_or(tallest > 0, |rows| !rows.is_empty()))
         .collect();
-    let widths: Vec<usize> = children.iter().map(|child| widest(child)).collect();
+    let widths: Vec<usize> = children
+        .iter()
+        .map(|child| child.rows().map_or(rule.width(), |rows| widest(rows)))
+        .collect();
     let across = widths.iter().sum::<usize>() + BESIDE * children.len().saturating_sub(1);
     if across > width {
-        return children.into_iter().flatten().collect();
+        return children
+            .into_iter()
+            .filter_map(|child| match child {
+                Beside::Drawn(rows) => Some(rows),
+                Beside::Divider => None,
+            })
+            .flatten()
+            .collect();
     }
-    let tallest = children.iter().map(Vec::len).max().unwrap_or(0);
+    let children: Vec<Vec<Row>> = children
+        .into_iter()
+        .map(|child| match child {
+            Beside::Drawn(rows) => rows,
+            Beside::Divider => vec![rule.clone(); tallest],
+        })
+        .collect();
     if !budget.spend(tallest * children.len()) {
         return Vec::new();
     }
@@ -651,14 +720,18 @@ fn affords_rows(budget: &Budget, text: &str, width: usize) -> bool {
     budget.affords(rows)
 }
 
-/// Plain text wrapped to `width`, with no markdown read in it, or nothing
+/// Plain text wrapped to `width`, each line it was written in on rows of
+/// its own, with no markdown read in it, or nothing
 /// where the drawing cannot afford the rows it would take.
 fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
     if !affords_rows(budget, text, width) {
         return Vec::new();
     }
-    markdown::wrapped(text, width)
-        .into_iter()
+    text.split('\n')
+        .flat_map(|line| match markdown::wrapped(line, width) {
+            rows if rows.is_empty() => vec![Vec::new()],
+            rows => rows,
+        })
         .map(Row::of)
         .collect()
 }
@@ -776,8 +849,10 @@ mod tests {
     #[test]
     fn children_side_by_side_lay_no_padding_the_budget_cannot_pay_for() {
         let wide = vec![Row::of(vec![Span::raw("N".repeat(100))])];
-        let beside =
-            |budget: &Budget| beside_or_under(budget, vec![wide.clone(), letters(1_000)], 200);
+        let beside = |budget: &Budget| {
+            let children = vec![Beside::Drawn(wide.clone()), Beside::Drawn(letters(1_000))];
+            beside_or_under(budget, children, 200)
+        };
         assert_eq!(beside(&leaving(100_000)).len(), 1_000);
         let budget = leaving(3_000);
         assert!(beside(&budget).is_empty());

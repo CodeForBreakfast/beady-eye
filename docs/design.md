@@ -1869,14 +1869,16 @@ section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
 not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
 which every call to a basic catalog function gives the arguments the catalog
 defines for it, whether the call is written as JSON or inside a
-`formatString` template; its version is
+`formatString` template, and every `${` a template does not escape opens an
+expression that reads; its version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
 named, cut short past sixty-four characters. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
-deep, where a `formatString` template read from its data model expands
+deep, where a `formatString` template nests one expression in another more
+than sixteen deep, where a template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
 budget of a million. Each component drawn and each cell of a row laid
 side by side costs one. Each row drawn costs one, and one more for every
@@ -4293,7 +4295,9 @@ its own:
   them one under another without one, or side by side where its direction is
   horizontal. **Row** draws them side by side, two columns apart, where they
   fit across the window, and one under another where they do not.
-- **Card** draws its child in a box, and **Divider** draws a rule across.
+- **Card** draws its child in a box. **Divider** draws a rule across, or,
+  where its axis is vertical, a rule down between children side by side, as
+  tall as the tallest of them, and nothing where nothing lies beside it.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
@@ -4308,7 +4312,7 @@ its own:
   sixteen bits. Any other URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
-  value, a box `☑` where its value is true or a check that holds and `☐`
+  value, each line of the value on rows of its own, a box `☑` where its value is true or a check that holds and `☐`
   where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen, and a date as written. **Button** draws
   its child greyed, between brackets unless it is borderless.

@@ -4,14 +4,15 @@
 //! An expression is a data path, such as `${/count}` or `${name}`, or a call
 //! with named arguments, such as `${formatNumber(value:${/volume},
 //! decimals:1)}`. An argument is a nested expression, a quoted string, a
-//! number, `true` or `false`. A backslash in a quoted string escapes the
-//! character after it. `\${` is a literal `${`.
+//! number, `true`, `false` or `null`, or a call or a path written without
+//! `${`. A backslash in a quoted string escapes the character after it.
+//! Every `${` opens an expression, and `\${` is a literal `${`.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Number, Value};
 
-use super::{bound_or_called, expression_arguments};
+use super::{bound_or_called, expression_arguments, Refusal};
 
 /// What a template is made of, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,10 +23,10 @@ pub(super) enum Piece {
     Expression(Value),
 }
 
-/// The template `written`, as its text and its expressions. An expression
-/// that does not read is kept as text, `${` and all, so nothing its writer
-/// put in is lost.
-pub(super) fn pieces(written: &str) -> Vec<Piece> {
+/// The template `written`, as its text and its expressions, or why it does
+/// not read: an expression that does not read makes it malformed, and one
+/// nested deeper than `MOST_NESTED` too large.
+pub(super) fn pieces(written: &str) -> Result<Vec<Piece>, Refusal> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     let mut rest = written;
@@ -36,14 +37,13 @@ pub(super) fn pieces(written: &str) -> Vec<Piece> {
             continue;
         }
         if rest.starts_with("${") {
-            if let Some((expression, after)) = Reader::new(rest, 0).expression() {
-                if !text.is_empty() {
-                    pieces.push(Piece::Text(std::mem::take(&mut text)));
-                }
-                pieces.push(Piece::Expression(expression));
-                rest = after;
-                continue;
+            let (expression, after) = Reader::new(rest, 0).expression()?;
+            if !text.is_empty() {
+                pieces.push(Piece::Text(std::mem::take(&mut text)));
             }
+            pieces.push(Piece::Expression(expression));
+            rest = after;
+            continue;
         }
         let mut chars = rest.chars();
         text.extend(chars.next());
@@ -52,25 +52,25 @@ pub(super) fn pieces(written: &str) -> Vec<Piece> {
     if !text.is_empty() {
         pieces.push(Piece::Text(text));
     }
-    pieces
+    Ok(pieces)
 }
 
 /// Adds to `calls` the name of every function `value` calls, directly, in
 /// its arguments, or inside a `formatString` template it holds as text. A
 /// literal argument calls nothing, whatever it holds.
 ///
-/// Answers whether every expression read from a template inside `value` is
-/// a binding or a call as the catalog defines it, which an expression
-/// written as JSON has already been checked for.
-pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) -> bool {
-    let mut as_defined = true;
+/// Answers why not where a template inside `value` does not read, or reads
+/// an expression that is not a binding or a call as the catalog defines it,
+/// which an expression written as JSON has already been checked for.
+pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) -> Result<(), Refusal> {
+    let mut read = Ok(());
     match value {
         Value::Object(fields) => {
             let Some(name) = fields.get("@call").and_then(Value::as_str) else {
                 for field in fields.values() {
-                    as_defined &= called(field, calls);
+                    read = read.and(called(field, calls));
                 }
-                return as_defined;
+                return read;
             };
             calls.insert(name.to_string());
             if name == "formatString" {
@@ -79,31 +79,38 @@ pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) -> bool {
                     .and_then(|args| args.get("value"))
                     .and_then(Value::as_str)
                 {
-                    for piece in pieces(template) {
+                    for piece in pieces(template)? {
                         if let Piece::Expression(expression) = piece {
-                            as_defined &= bound_or_called(&expression);
-                            as_defined &= called(&expression, calls);
+                            if !bound_or_called(&expression) {
+                                read = read.and(Err(Refusal::Malformed));
+                            }
+                            read = read.and(called(&expression, calls));
                         }
                     }
                 }
             }
             for argument in expression_arguments(fields) {
-                as_defined &= called(argument, calls);
+                read = read.and(called(argument, calls));
             }
         }
         Value::Array(values) => {
             for value in values {
-                as_defined &= called(value, calls);
+                read = read.and(called(value, calls));
             }
         }
         _ => {}
     }
-    as_defined
+    read
 }
 
-/// The deepest one expression may be nested in another. One nested deeper
-/// does not read, and is kept as text.
+/// The deepest one expression may be nested in another, with `${` or
+/// without.
 const MOST_NESTED: usize = 16;
+
+/// What was read, or a malformed template where nothing was.
+fn or_malformed<T>(read: Option<T>) -> Result<T, Refusal> {
+    read.ok_or(Refusal::Malformed)
+}
 
 /// A cursor over the text of one expression.
 struct Reader<'a> {
@@ -118,11 +125,11 @@ impl<'a> Reader<'a> {
     }
 
     /// `${…}` at the cursor, as JSON, with the text after it.
-    fn expression(mut self) -> Option<(Value, &'a str)> {
+    fn expression(mut self) -> Result<(Value, &'a str), Refusal> {
         if self.depth >= MOST_NESTED {
-            return None;
+            return Err(Refusal::TooLarge);
         }
-        self.rest = self.rest.strip_prefix("${")?;
+        self.rest = or_malformed(self.rest.strip_prefix("${"))?;
         self.blanks();
         let start = self.rest;
         let name = self.word();
@@ -131,26 +138,27 @@ impl<'a> Reader<'a> {
             self.call(name)?
         } else {
             // A JSON Pointer's keys can hold spaces, so a path runs to the
-            // closing brace. It stops at an opening brace too, so an
-            // expression that never closes is read no further than the next.
-            let end = start
-                .find(['}', '{'])
-                .filter(|end| start[*end..].starts_with('}'))?;
+            // closing brace.
+            let end = or_malformed(
+                start
+                    .find(['}', '{'])
+                    .filter(|end| start[*end..].starts_with('}')),
+            )?;
             let path = start[..end].trim_end();
             if path.is_empty() {
-                return None;
+                return Err(Refusal::Malformed);
             }
             self.rest = &start[end..];
             json!({ "@path": path })
         };
         self.blanks();
-        let after = self.rest.strip_prefix('}')?;
-        Some((value, after))
+        let after = or_malformed(self.rest.strip_prefix('}'))?;
+        Ok((value, after))
     }
 
     /// The arguments of a call to `name`, from its opening bracket.
-    fn call(&mut self, name: &str) -> Option<Value> {
-        self.rest = self.rest.strip_prefix('(')?;
+    fn call(&mut self, name: &str) -> Result<Value, Refusal> {
+        self.rest = or_malformed(self.rest.strip_prefix('('))?;
         let mut args = Map::new();
         loop {
             self.blanks();
@@ -160,10 +168,10 @@ impl<'a> Reader<'a> {
             }
             let arg = self.word();
             if !is_name(arg) {
-                return None;
+                return Err(Refusal::Malformed);
             }
             self.blanks();
-            self.rest = self.rest.strip_prefix(':')?;
+            self.rest = or_malformed(self.rest.strip_prefix(':'))?;
             self.blanks();
             let value = self.argument()?;
             args.insert(arg.to_string(), value);
@@ -171,35 +179,40 @@ impl<'a> Reader<'a> {
             if let Some(after) = self.rest.strip_prefix(',') {
                 self.rest = after;
             } else if !self.rest.starts_with(')') {
-                return None;
+                return Err(Refusal::Malformed);
             }
         }
-        Some(json!({ "@call": name, "args": args }))
+        Ok(json!({ "@call": name, "args": args }))
     }
 
     /// One argument's value.
-    fn argument(&mut self) -> Option<Value> {
+    fn argument(&mut self) -> Result<Value, Refusal> {
         if self.rest.starts_with("${") {
             let (value, after) = Reader::new(self.rest, self.depth + 1).expression()?;
             self.rest = after;
-            return Some(value);
+            return Ok(value);
         }
         if let Some(quote) = self.rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
-            return self.quoted(quote).map(Value::String);
+            return or_malformed(self.quoted(quote)).map(Value::String);
         }
         let word = self.word();
-        match word {
-            "true" => Some(Value::Bool(true)),
-            "false" => Some(Value::Bool(false)),
-            _ => word
-                .parse::<f64>()
-                .ok()
-                .and_then(Number::from_f64)
-                .map(|number| match word.parse::<i64>() {
-                    Ok(whole) => Value::from(whole),
-                    Err(_) => Value::Number(number),
-                }),
+        self.blanks();
+        if self.rest.starts_with('(') && is_name(word) {
+            let mut inner = Reader::new(self.rest, self.depth + 1);
+            if inner.depth >= MOST_NESTED {
+                return Err(Refusal::TooLarge);
+            }
+            let value = inner.call(word)?;
+            self.rest = inner.rest;
+            return Ok(value);
         }
+        Ok(match word {
+            "" => return Err(Refusal::Malformed),
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            "null" => Value::String(String::new()),
+            _ => number(word).unwrap_or_else(|| json!({ "@path": word })),
+        })
     }
 
     /// The string quoted by `quote` at the cursor, read past its closing
@@ -242,6 +255,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The number `word` writes, a whole one where it is whole.
+fn number(word: &str) -> Option<Value> {
+    let number = Number::from_f64(word.parse::<f64>().ok()?)?;
+    Some(match word.parse::<i64>() {
+        Ok(whole) => Value::from(whole),
+        Err(_) => Value::Number(number),
+    })
+}
+
 /// Whether `word` can name a function or an argument.
 fn is_name(word: &str) -> bool {
     let mut chars = word.chars();
@@ -256,10 +278,15 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
+    /// The pieces of a template that reads.
+    fn read(written: &str) -> Vec<Piece> {
+        pieces(written).expect("the template reads")
+    }
+
     #[test]
     fn a_template_is_its_text_and_its_bindings_in_order() {
         assert_eq!(
-            pieces("${/count} tenders came back for ${name}."),
+            read("${/count} tenders came back for ${name}."),
             [
                 Piece::Expression(json!({"@path": "/count"})),
                 Piece::Text(" tenders came back for ".to_string()),
@@ -272,7 +299,7 @@ mod tests {
     #[test]
     fn a_call_in_a_template_takes_named_arguments_of_every_kind() {
         assert_eq!(
-            pieces(
+            read(
                 "${formatDate(value:${/cutoff}, format:'EEEE d MMMM', grouping:false, decimals:1)}"
             ),
             [Piece::Expression(json!({
@@ -292,7 +319,7 @@ mod tests {
     /// carriage return.
     #[test]
     fn a_quoted_argument_reads_what_a_backslash_escapes() {
-        let value = |template: &str| match pieces(template).as_slice() {
+        let value = |template: &str| match read(template).as_slice() {
             [Piece::Expression(call)] => call["args"]["value"].clone(),
             pieces => panic!("{template} read as {pieces:?}"),
         };
@@ -306,9 +333,7 @@ mod tests {
         assert_eq!(value(r"${formatString(value:'}{')}"), "}{");
         assert_eq!(
             pieces(r"${formatString(value:'never closed\')}"),
-            [Piece::Text(
-                r"${formatString(value:'never closed\')}".to_string()
-            )]
+            Err(Refusal::Malformed)
         );
     }
 
@@ -317,7 +342,7 @@ mod tests {
     #[test]
     fn a_path_whose_keys_hold_spaces_is_one_binding() {
         assert_eq!(
-            pieces("Due ${/delivery date} by ${formatDate(value: ${/cut off }, format: 'd MMM')}"),
+            read("Due ${/delivery date} by ${formatDate(value: ${/cut off }, format: 'd MMM')}"),
             [
                 Piece::Text("Due ".to_string()),
                 Piece::Expression(json!({"@path": "/delivery date"})),
@@ -330,47 +355,87 @@ mod tests {
         );
     }
 
-    /// Each opening that never closes is read only as far as the next
-    /// opening, so a template of them is read in one pass along it.
+    /// An opening that never closes is malformed, and a template of them
+    /// is found so in one pass along it.
     #[test]
-    fn a_template_of_openings_that_never_close_is_its_text() {
+    fn a_template_of_openings_that_never_close_is_malformed() {
         let written = "${tide ".repeat(100_000);
-        assert_eq!(pieces(&written), [Piece::Text(written.clone())]);
+        assert_eq!(pieces(&written), Err(Refusal::Malformed));
     }
 
     #[test]
     fn an_escaped_opening_is_text() {
         assert_eq!(
-            pieces("costs \\${price}"),
+            read("costs \\${price}"),
             [Piece::Text("costs ${price}".to_string())]
         );
     }
 
+    /// Every `${` that is not escaped opens an expression, so one that
+    /// does not read is malformed.
     #[test]
-    fn an_expression_that_does_not_read_is_kept_as_its_writer_wrote_it() {
+    fn an_expression_that_does_not_read_is_malformed() {
+        for written in [
+            "a ${formatNumber(value: } b",
+            "${formatNumber(value: )}",
+            "${formatNumber(value 1)}",
+            "${formatNumber(value:1 decimals:2)}",
+            "${}",
+            "${a{b}",
+        ] {
+            assert_eq!(pieces(written), Err(Refusal::Malformed), "{written}");
+        }
+    }
+
+    /// An argument can be a call or a path written without `${`, and `null`,
+    /// as A2UI's reference renderer reads them.
+    #[test]
+    fn an_argument_can_be_a_bare_call_a_bare_path_or_null() {
         assert_eq!(
-            pieces("a ${formatNumber(value: } b"),
-            [Piece::Text("a ${formatNumber(value: } b".to_string())]
+            read("${not(value: required(value: /berth/name))}"),
+            [Piece::Expression(json!({"@call": "not", "args": {
+                "value": {"@call": "required", "args": {"value": {"@path": "/berth/name"}}},
+            }}))]
+        );
+        assert_eq!(
+            read("${formatNumber(value:depth, decimals:-1)}"),
+            [Piece::Expression(json!({"@call": "formatNumber", "args": {
+                "value": {"@path": "depth"},
+                "decimals": -1,
+            }}))]
+        );
+        assert_eq!(
+            read("${pluralize(value:1, one:null, other:'berths')}"),
+            [Piece::Expression(json!({"@call": "pluralize", "args": {
+                "value": 1,
+                "one": "",
+                "other": "berths",
+            }}))]
         );
     }
 
+    /// Expressions nested deeper than the terminal reads are too large,
+    /// written with `${` or without.
     #[test]
-    fn an_expression_nested_deeper_than_the_terminal_reads_is_kept_as_text() {
-        let nested =
+    fn an_expression_nested_deeper_than_the_terminal_reads_is_too_large() {
+        let braced =
             |depth: usize| format!("{}${{/x}}{}", "${f(v:".repeat(depth), ")}".repeat(depth));
-        let deepest = nested(MOST_NESTED - 1);
-        assert!(
-            matches!(pieces(&deepest)[..], [Piece::Expression(_)]),
-            "{deepest}"
-        );
-        let deeper = nested(MOST_NESTED);
-        assert_eq!(pieces(&deeper)[0], Piece::Text("${f(v:".to_string()));
+        let bare = |depth: usize| format!("${{{}/x{}}}", "f(v:".repeat(depth), ")".repeat(depth));
+        for deepest in [braced(MOST_NESTED - 1), bare(MOST_NESTED)] {
+            assert!(
+                matches!(read(&deepest)[..], [Piece::Expression(_)]),
+                "{deepest}"
+            );
+        }
+        for deeper in [braced(MOST_NESTED), bare(MOST_NESTED + 1)] {
+            assert_eq!(pieces(&deeper), Err(Refusal::TooLarge), "{deeper}");
+        }
     }
 
     #[test]
     fn a_call_with_no_arguments_reads() {
         assert_eq!(
-            pieces("${now()}"),
+            read("${now()}"),
             [Piece::Expression(json!({"@call": "now", "args": {}}))]
         );
     }
@@ -378,9 +443,12 @@ mod tests {
     #[test]
     fn every_function_a_value_calls_is_found_inside_its_templates_too() {
         let mut calls = BTreeSet::new();
-        called(
-            &json!({"text": {"@call": "formatString", "args": {"value": "${tideHeight(at:${/at})} m"}}}),
-            &mut calls,
+        assert_eq!(
+            called(
+                &json!({"text": {"@call": "formatString", "args": {"value": "${tideHeight(at:${/at})} m"}}}),
+                &mut calls,
+            ),
+            Ok(())
         );
         assert_eq!(
             calls.into_iter().collect::<Vec<_>>(),
