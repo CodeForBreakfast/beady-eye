@@ -789,6 +789,33 @@ fn a_call_naming_another_catalog_falls_back_for_that_catalog() {
     );
 }
 
+/// A component's metadata is opaque to the window: what its extensions hold
+/// is neither called nor read for a catalog.
+#[test]
+fn what_a_components_metadata_holds_is_not_read_for_calls() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Text",
+        "text": "Silted",
+        "@metadata": {"extensions": {"tide": {"@call": "tideAt", "catalogId": "https://charts.example.org/catalog.json"}}},
+    })];
+    assert_eq!(read(&stored("ark-7d3", components), "ark-7d3").err(), None);
+}
+
+/// Each item of a list looks up a long path. Each lookup pays for the path
+/// it follows, found or not, so the drawing runs out rather than following
+/// it once for every item.
+#[test]
+fn a_list_that_looks_up_a_long_path_for_every_item_is_too_large() {
+    let path = format!("/{}", "x".repeat(10_000));
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "Text", "text": {"@path": path}}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 10_000]}));
+    assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
+}
+
 /// Each row drawn pays for the bytes it holds, so a list that draws a Card
 /// round every item pays for each Card's borders across the window.
 #[test]

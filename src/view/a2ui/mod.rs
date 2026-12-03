@@ -393,7 +393,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
                 return Err(Refusal::Catalog(own.to_string()));
             }
         }
-        if let Some(other) = written.values().find_map(another_catalog) {
+        if let Some(other) = expressions(written).find_map(another_catalog) {
             return Err(Refusal::Catalog(other));
         }
         if kinds.insert(id, written).is_some() {
@@ -403,7 +403,9 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
 
     let mut calls = BTreeSet::new();
     for written in kinds.values() {
-        template::called(&Value::Object((*written).clone()), &mut calls);
+        for expression in expressions(written) {
+            template::called(expression, &mut calls);
+        }
     }
     if let Some(call) = calls
         .into_iter()
@@ -428,6 +430,15 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     }
     nested_well(&components)?;
     Ok(Surface { components, model })
+}
+
+/// The properties of a component that can hold a binding or a call, which
+/// are all but its metadata: what an extension keeps there is its own.
+fn expressions(written: &Map<String, Value>) -> impl Iterator<Item = &Value> {
+    written
+        .iter()
+        .filter(|(key, _)| *key != "@metadata")
+        .map(|(_, value)| value)
 }
 
 /// The first catalog other than the basic catalog that a call inside `value`

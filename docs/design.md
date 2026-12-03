@@ -1879,7 +1879,9 @@ budget of a million. Each component drawn and each cell of a row laid
 side by side costs one. Each row drawn costs one, and one more for every
 sixteen bytes it holds. A
 value costs one for each value inside it, and its text costs one for every
-sixteen bytes, each time the surface resolves it. The
+sixteen bytes, each time the surface resolves it. Following a path into the
+data model costs one, and one more for every sixteen bytes of the pointer it
+follows. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 
@@ -4266,7 +4268,8 @@ presentation of the description rather than a section of its own. A quiet
 line under the heading says the surface is drawn in place of the
 description, because nothing else on the page says the description is there.
 `i` shows the description instead, under a line saying the surface is still
-there, and `i` again draws the surface.
+there, and `i` again draws the surface. Either way the window brings the
+section into view and comes off any bead it was on.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,
 and interprets none of it, as it renders the markdown an agent writes in a

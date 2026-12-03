@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::format;
 use super::template::{self, Piece};
-use super::{Budget, Refusal, BASIC_FUNCTIONS};
+use super::{Budget, Refusal, BASIC_FUNCTIONS, BYTES_A_UNIT};
 
 /// The most fraction digits a number is written with, which is the most
 /// `Intl.NumberFormat` takes. A surface asking for more gets this many.
@@ -46,6 +46,7 @@ impl<'a> Scope<'a> {
 
     /// The scope of item `index` of the array at `path`.
     pub(super) fn item(&self, path: &str, index: usize) -> Self {
+        self.budget.spend(self.cost_of_following(path));
         Scope {
             base: format!("{}/{index}", self.pointer(path)),
             index: Some(index),
@@ -66,7 +67,16 @@ impl<'a> Scope<'a> {
 
     /// What the data model holds at `path`, where it holds anything.
     pub(super) fn at(&self, path: &str) -> Option<&'a Value> {
+        if !self.budget.spend(self.cost_of_following(path)) {
+            return None;
+        }
         self.model.pointer(&self.pointer(path))
+    }
+
+    /// What following `path` from here costs, before the pointer it names
+    /// is made: its text and the item's own pointer, as text is paid for.
+    fn cost_of_following(&self, path: &str) -> usize {
+        1 + (self.base.len() + path.len()) / BYTES_A_UNIT
     }
 
     /// What `value` resolves to here. Null once the drawing has nothing left

@@ -131,6 +131,9 @@ pub struct Show {
     /// surface. Kept for the one bead the window was opened on, as how far
     /// down it is scrolled is.
     description_asked: bool,
+    /// Whether the next frame brings the description's section into view,
+    /// because the reader has just swapped what it holds.
+    description_swapped: bool,
 }
 
 impl Show {
@@ -196,8 +199,14 @@ impl Show {
 
     /// Show the description in place of the bead's A2UI surface, or the
     /// surface again in place of the description.
+    ///
+    /// What the swap brings in is what the reader asked to see, so the next
+    /// frame brings it into view, and the window comes off any bead it was
+    /// on, which would otherwise pull the view back to that bead's row.
     pub fn swap_description(&mut self) {
         self.description_asked = !self.description_asked;
+        self.description_swapped = true;
+        self.on = None;
     }
 
     /// What the window draws in the description's place for a bead whose
@@ -1097,6 +1106,15 @@ pub fn show(
         .and_then(|at| page.related.get(at).copied());
     if let Some(row) = on {
         view.reveal(row);
+    }
+    if std::mem::take(&mut view.description_swapped) {
+        if let Some((rows, _)) = page
+            .prose
+            .iter()
+            .find(|(_, prose)| *prose == Prose::Description)
+        {
+            view.reveal(rows.start);
+        }
     }
     let block = block.title(Span::styled(
         phrase::bead_window_title(&node.id, view.from, view.room, view.total),
@@ -3415,6 +3433,33 @@ mod tests {
         assert_eq!(view.describing(None), Describing::Description);
         view.swap_description();
         assert_eq!(view.describing(Some(SURFACE)), Describing::Surface(SURFACE));
+    }
+
+    /// What the swap brings in is brought into view, even where the reader
+    /// had scrolled below it onto a bead the page names further down.
+    #[test]
+    fn what_the_swap_brings_in_is_brought_into_view() {
+        let bead = a_bead();
+        let last = super::related(&bead, &[])
+            .last()
+            .map(|related| related.id.clone())
+            .expect("the bead names others");
+        let mut view = Show::default();
+        view.go_to(&last);
+        let window = |view: &mut Show| {
+            let describing = view.describing(Some(SURFACE));
+            drawn_describing(&bead, describing, None, view, 60, 14, &nothing_followable).join("\n")
+        };
+        let surface = window(&mut view);
+        assert!(surface.contains(&last), "{surface}");
+        assert!(!surface.contains("Re-point it"), "{surface}");
+
+        view.swap_description();
+        let description = window(&mut view);
+        assert!(
+            description.contains(&phrase::description_asked()),
+            "{description}"
+        );
     }
 
     /// A surface is read from the key the config names, and from no other.
