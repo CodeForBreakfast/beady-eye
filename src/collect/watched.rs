@@ -438,12 +438,14 @@ impl<O: Trackers> Trackers for Through<O> {
         let told = self.watcher.answer_for(&project.name);
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
         let answered = match (answered, &self.catching_up) {
-            (Some(told), Some(catching_up)) => match (catching_up.head)(project) {
-                Some(head) => self
-                    .watcher
-                    .caught_up(&project.name, head, catching_up.until),
-                None => Some(told),
-            },
+            (Some(told), Some(catching_up)) if told.seq.is_some() => {
+                match (catching_up.head)(project) {
+                    Some(head) => self
+                        .watcher
+                        .caught_up(&project.name, head, catching_up.until),
+                    None => Some(told),
+                }
+            }
             (answered, _) => answered,
         };
         self.watcher
@@ -2307,6 +2309,32 @@ path = "/srv/work/ferry"
             asked.elapsed()
         );
         assert!(own.tracker("dunwich").asked().is_empty());
+    }
+
+    /// Nothing the head says could change which answer is taken.
+    #[test]
+    fn an_answer_that_says_no_seq_has_its_journals_head_left_unasked() {
+        let at = a_watcher_saying(
+            "watched-no-seq-unasked",
+            vec![bead("dunwich", "dun-1", true, &[]), fresh_as_of_seq(None)],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+        let asked_for_the_head = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asking = Arc::clone(&asked_for_the_head);
+
+        let through = through(&at, &own, A_MOMENT).catching_up(
+            move |_: &Project| {
+                asking.store(true, std::sync::atomic::Ordering::SeqCst);
+                Some(3)
+            },
+            A_MOMENT,
+        );
+        through
+            .of(project(&cfg, "dunwich"))
+            .unwrap_or_else(|_| panic!("the watcher answers"));
+
+        assert!(!asked_for_the_head.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
