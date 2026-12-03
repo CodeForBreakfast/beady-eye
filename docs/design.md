@@ -1870,15 +1870,18 @@ not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
 which every call to a basic catalog function gives the arguments the catalog
 defines for it, whether the call is written as JSON or inside a
 `formatString` template, and every `${` a template does not escape opens an
-expression that reads; its version is
+expression that reads by the grammar of A2UI's reference renderer; its
+version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
 named, cut short past sixty-four characters. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
-deep, where a `formatString` template nests one expression in another more
-than sixteen deep, where a template read from its data model expands
+deep, where a `formatString` template is longer than ten thousand
+characters or made of more than a thousand pieces, where it nests one
+expression in another more than sixteen deep, counting each `${` and each
+argument, where a template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
 budget of a million. Each component drawn and each cell of a row laid
 side by side costs one. Each row drawn costs one, and one more for every

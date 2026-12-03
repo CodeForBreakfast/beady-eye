@@ -294,7 +294,7 @@ fn a_template_holding_an_expression_that_does_not_read_is_malformed() {
             json!({"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": template}}}),
         ]
     };
-    for template in ["${formatNumber(value: )}", "Due ${/cutoff", "${}"] {
+    for template in ["${formatNumber(value: )}", "Due ${/cutoff", "${/cut off}"] {
         assert_eq!(
             read(&stored("ark-7d3", text(json!(template))), "ark-7d3").err(),
             Some(Refusal::Malformed),
@@ -312,6 +312,29 @@ fn a_template_holding_an_expression_that_does_not_read_is_malformed() {
         read(&stored("ark-7d3", text(json!(deep))), "ark-7d3").err(),
         Some(Refusal::TooLarge)
     );
+}
+
+/// A template's expression can be a literal, whether the surface writes the
+/// template or its data model holds it.
+#[test]
+fn a_template_draws_a_literal_it_holds() {
+    let text = |template: Value| {
+        vec![
+            json!({"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": template}}}),
+        ]
+    };
+    let template = "Status: ${'ready'}, ${42} berths${''}";
+    let shown = Ok(vec!["Status: ready, 42 berths".to_string()]);
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", text(json!(template))), 40),
+        shown
+    );
+    let held = stored_with(
+        "ark-7d3",
+        text(json!({"@path": "/note"})),
+        json!({"note": template}),
+    );
+    assert_eq!(drawn_rows(&held, 40), shown);
 }
 
 /// An image's description too long for the row is cut short, so the row

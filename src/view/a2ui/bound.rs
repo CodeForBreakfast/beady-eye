@@ -319,7 +319,9 @@ impl<'a> Scope<'a> {
         for piece in pieces {
             let text = match piece {
                 Piece::Text(text) => text,
-                Piece::Expression(expression) if bound_or_called(&expression) => {
+                Piece::Expression(expression)
+                    if !expression.is_object() || bound_or_called(&expression) =>
+                {
                     inside.text(&expression)
                 }
                 Piece::Expression(_) => {
