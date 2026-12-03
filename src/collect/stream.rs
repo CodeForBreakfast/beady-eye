@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -147,17 +147,20 @@ fn field<'l>(line: &'l str, name: &str) -> Option<&'l str> {
     Some(value.strip_prefix(' ').unwrap_or(value))
 }
 
-/// As [`head`], or nothing where bd serve has not said it `within` of
-/// taking the connection, however slowly it is still answering. The
-/// connection is closed either way.
+/// As [`head`], or nothing where bd serve has not said it `within`, however
+/// slowly it is still answering. The connection is closed either way.
 pub fn head_within(at: SocketAddr, within: Duration) -> Option<u64> {
+    let until = Instant::now() + within;
     let connection = connected(at, within)?;
     let closing = connection.try_clone().ok()?;
     let (said, saying) = mpsc::channel();
     thread::spawn(move || {
         let _ = said.send(head_on(connection, at));
     });
-    let head = saying.recv_timeout(within).ok().flatten();
+    let head = saying
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .ok()
+        .flatten();
     let _ = closing.shutdown(Shutdown::Both);
     head
 }
