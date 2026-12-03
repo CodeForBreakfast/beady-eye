@@ -3,7 +3,8 @@
 This page is a convention on plain [beads](https://github.com/gastownhall/beads)
 for showing part of a bead as an [A2UI](https://a2ui.org) v1.0 surface. A
 writer, usually an agent, composes the surface, and a person reading the bead
-sees it in place of the description. A viewer that reads beads through `bd` and
+sees it under the description, which leaves out the part the surface
+replaces. A viewer that reads beads through `bd` and
 can run `bd` implements all of it.
 
 The page defines the format and says what a viewer does with what it finds. It
@@ -101,6 +102,29 @@ which bounds how large a row can grow.
 **A viewer treats the description as the bead's record** and the surface as a
 second presentation of it. No viewer checks what a surface says against the
 description, because telling an explanation from a new claim is a judgement.
+
+**A viewer draws a bead's surface under its description, never in place of
+it,** and leaves out the part of the description the surface replaces. This
+holds on every bead with a surface, because a reader without A2UI must still
+get the whole bead from its description.
+
+A description marks the part a surface replaces with two marker lines. A
+marker line is a line whose content, once leading and trailing whitespace is
+removed, is exactly `<!-- a2ui -->`, which opens the part, or exactly
+`<!-- /a2ui -->`, which closes it. The markers are well-formed when the
+description holds exactly one opening line and exactly one closing line, with
+the opening line first.
+
+- A viewer that draws the surface, where the markers are well-formed, hides
+  both marker lines and every line between them, and draws the rest of the
+  description above the surface.
+- A viewer that draws the description without the surface, where the markers
+  are well-formed, hides only the two marker lines.
+- Where the description has no marker lines, or the markers are not
+  well-formed, a viewer hides nothing and draws the description exactly as
+  stored, with the surface under it where it draws one.
+
+The marker names no viewer and no question format.
 
 **A viewer draws the description wherever it cannot draw the surface.** A
 surface may be missing, malformed, carrying a `surfaceId` that is not the
@@ -268,6 +292,7 @@ it implements the page, and links it rather than defining the format again.
 
 [`a2ui-fixtures/`](a2ui-fixtures/) holds stored surfaces with what a viewer
 does with each: the text a Text shows, the answer or dismissal a press on each
-Button produces, and the reason a viewer draws the description instead. They
+Button produces, the reason a viewer draws the description instead, and what
+it draws of a description with marker lines. They
 are test data for renderers, not rules for writers, and its README describes
 their format.
