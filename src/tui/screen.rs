@@ -71,7 +71,7 @@ pub(super) struct Drawing {
     /// Where the tail cuts each agent's screen.
     crops: config::Tail,
     /// The metadata key holding a bead's A2UI surface, which the bead window
-    /// draws in place of the description. None draws no surface.
+    /// draws under the description. None draws no surface.
     surface_key: Option<String>,
 }
 
@@ -983,9 +983,9 @@ impl Shown {
         self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
     }
 
-    /// Show the bead window's description in place of the bead's A2UI
-    /// surface, or the surface in place of the description, reporting
-    /// whether the window changed. A bead with no surface has nothing to
+    /// Show the bead window's description without the bead's A2UI surface,
+    /// or the surface under the description again, reporting whether the
+    /// window changed. A bead with no surface has nothing to
     /// swap, and changes nothing.
     fn swap_description(&mut self) -> bool {
         let has_surface = show::selected(&self.forest)
@@ -1775,7 +1775,7 @@ mod tests {
                 "  q, ^C     quit",
                 "  Esc       go back to the forest from the bead view",
                 "  Tab       move to the next bead the shown bead names; Enter follows it",
-                "  i         in the bead view, show the description or the A2UI surface",
+                "  i         in the bead view, hide or show the A2UI surface",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -2768,17 +2768,18 @@ mod tests {
         snapshot
     }
 
-    /// A bead with a surface shows it in the window in place of its
-    /// description, and `i` swaps the two each time it is pressed.
+    /// A bead with a surface shows it in the window under its description,
+    /// and `i` takes the surface away and brings it back each time it is
+    /// pressed.
     #[test]
-    fn i_swaps_a_beads_surface_and_its_description() {
+    fn i_switches_between_a_beads_surface_and_its_description_alone() {
         let mut shown = shown(a_surfaced_grove(2));
         assert!(shown.apply(Action::ShowBead));
         let surface = |inner: &[String]| inner.contains(&"Fell the old oak?".to_string());
         let description = |inner: &[String]| inner.contains(&"what grv-1 is about".to_string());
 
         let inner = bead_page(&mut shown, 90, 30);
-        assert!(surface(&inner) && !description(&inner), "{inner:#?}");
+        assert!(surface(&inner) && description(&inner), "{inner:#?}");
 
         assert!(press(&mut shown, KeyCode::Char('i')));
         let inner = bead_page(&mut shown, 90, 30);
@@ -2786,7 +2787,7 @@ mod tests {
 
         assert!(press(&mut shown, KeyCode::Char('i')));
         let inner = bead_page(&mut shown, 90, 30);
-        assert!(surface(&inner) && !description(&inner), "{inner:#?}");
+        assert!(surface(&inner) && description(&inner), "{inner:#?}");
     }
 
     /// A bead with no surface has nothing to swap, so `i` changes nothing.

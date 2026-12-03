@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
-use super::{read, Refusal};
+use super::{above_surface, read, without_surface, Refusal};
 
 struct Fixture {
     name: String,
@@ -114,6 +114,32 @@ fn every_text_a_fixture_names_shows_what_it_says() {
             assert_eq!(found, Some(&wanted), "in {}", fixture.name);
         }
     }
+}
+
+#[test]
+fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_surface() {
+    let mut described = 0;
+    for fixture in fixtures() {
+        let Some(description) = fixture.expect["description"].as_str() else {
+            continue;
+        };
+        described += 1;
+        assert_eq!(
+            without_surface(description),
+            fixture.expect["without_surface"],
+            "{} without its surface",
+            fixture.name
+        );
+        if fixture.expect["draws"] == Value::Bool(true) {
+            assert_eq!(
+                above_surface(description),
+                fixture.expect["above_surface"],
+                "{} above its surface",
+                fixture.name
+            );
+        }
+    }
+    assert!(described > 0, "no fixture gives a description");
 }
 
 /// The fixture `name`, drawn in `width` columns, a row of text at a time.

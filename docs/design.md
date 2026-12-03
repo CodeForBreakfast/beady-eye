@@ -593,7 +593,7 @@ it rather than defining the format.
 
 `bdi` implements the convention as a viewer where `[a2ui] surface_key` names
 `a2ui_surface`, the convention's key. The bead window draws a bead's A2UI
-surface in place of its description, as *The bead* says, and falls back to
+surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
 *Degradation is the rule either way* says. `bdi web` draws the description,
 and no A2UI surface. `bdi` never presses a surface's Buttons, and the
@@ -4277,15 +4277,21 @@ an author wraps for, so nothing reads worse than its source. Text that is
 broken markdown is drawn as written: a renderer that drops text is worse than
 none.
 
-**A bead's A2UI surface takes the description's place** where the config
+**A bead's A2UI surface is drawn under its description** where the config
 names `[a2ui] surface_key` and the bead holds a value under that key. The
-section keeps its `DESCRIPTION` heading, because the surface is a second
-presentation of the description rather than a section of its own. A quiet
-line under the heading says the surface is drawn in place of the
-description, because nothing else on the page says the description is there.
-`i` shows the description instead, under a line saying the surface is still
-there, and `i` again draws the surface. Either way the window brings the
-section into view and comes off any bead it was on.
+surface stays in the `DESCRIPTION` section, because it is a second
+presentation of the description rather than a section of its own. Where the
+description marks a part with the convention's marker lines, the window
+leaves out that part and both marker lines, and draws the rest above the
+surface. A quiet line over the surface says it is the surface, and says it
+takes the place of part of the description where the description marks one.
+A description whose markers are not well-formed is drawn whole.
+
+`i` shows the description alone, under a line saying the surface is still
+there, with only its marker lines left out, and `i` again draws the surface.
+Either way the window brings the section into view and comes off any bead it
+was on. Wherever the window draws no surface, it leaves out only the marker
+lines, and so does `bdi web`.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,
 and interprets none of it, as it renders the markdown an agent writes in a
@@ -4714,7 +4720,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `q`, `^C` | quit |
 | `Esc` | go back to the forest from the bead view |
 | `Tab` | move to the next bead the shown bead names; Enter follows it |
-| `i` | in the bead view, show the description or the A2UI surface |
+| `i` | in the bead view, hide or show the A2UI surface |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |
@@ -5032,8 +5038,8 @@ written as HTML where the terminal writes them into a frame. A row is never
 cut, because a browser scrolls and the terminal does not.
 
 A bead's A2UI surface is the one place the page does not draw what the
-terminal draws. The bead window draws the surface in place of the
-description, and the page draws the description.
+terminal draws. The bead window draws the surface under the description,
+and the page draws the description alone, leaving out only its marker lines.
 
 **Every bead the page names is a reference to it.** One component draws the
 bead's glyph, its id second to its title, and a link that opens the bead. A

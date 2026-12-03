@@ -1,5 +1,5 @@
-//! A bead's A2UI surface, drawn as the bead window's rows in place of its
-//! description, under the convention `docs/a2ui-surfaces.md` writes down.
+//! A bead's A2UI surface, drawn as the bead window's rows under its
+//! description, by the convention `docs/a2ui-surfaces.md` writes down.
 //!
 //! A surface is read, then drawn. Reading checks it the way the convention's
 //! section 2 says a viewer does, and names the first reason it cannot be
@@ -10,6 +10,7 @@
 mod bound;
 mod drawn;
 mod format;
+mod marked;
 mod pattern;
 mod template;
 #[cfg(test)]
@@ -18,6 +19,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
+
+pub use marked::{above_surface, without_surface};
 
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";

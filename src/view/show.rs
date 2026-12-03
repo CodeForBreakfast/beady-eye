@@ -197,8 +197,8 @@ impl Show {
         self.on = None;
     }
 
-    /// Show the description in place of the bead's A2UI surface, or the
-    /// surface again in place of the description.
+    /// Show the description without the bead's A2UI surface, or the surface
+    /// under the description again.
     ///
     /// What the swap brings in is what the reader asked to see, so the next
     /// frame brings it into view, and the window comes off any bead it was
@@ -209,7 +209,7 @@ impl Show {
         self.on = None;
     }
 
-    /// What the window draws in the description's place for a bead whose
+    /// What the window draws under `DESCRIPTION` for a bead whose
     /// surface key holds `stored`, which is nothing where the bead has no
     /// surface or the configuration names no key.
     pub fn describing<'a>(&self, stored: Option<&'a str>) -> Describing<'a> {
@@ -444,10 +444,11 @@ pub enum Describing<'a> {
     /// The description, for a bead with no A2UI surface or a page that
     /// draws none.
     Description,
-    /// The bead's A2UI surface, as its surface key stores it: drawn where
-    /// it can be, and the description with a line saying why where not.
+    /// The bead's A2UI surface, as its surface key stores it: drawn under
+    /// the description where it can be, and the description with a line
+    /// saying why where not.
     Surface(&'a str),
-    /// The description, which the reader asked for over the bead's A2UI
+    /// The description, which the reader asked for without the bead's A2UI
     /// surface.
     DescriptionAsked,
 }
@@ -857,18 +858,19 @@ pub fn said(
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent, with
 /// the links among them by the row of the section they are on.
 ///
-/// A surface the window draws starts with a quiet line saying it is the
-/// surface, because nothing else on the page says the description is there.
-/// One it cannot draw starts with a line saying why, then the description,
-/// which is the bead's record. The line wraps rather than being cut, because
-/// the reason is what it is there to say.
+/// A surface the window draws comes under the description, less the part
+/// the description marks for the surface to replace, after a quiet line
+/// saying it is the surface. One it cannot draw starts with a line saying
+/// why, then the description, which is the bead's record. The line wraps
+/// rather than being cut, because the reason is what it is there to say.
 fn described(
     node: &Node,
     describing: Describing,
     room: usize,
     prose: &dyn Fn(&str) -> Vec<Vec<Span<'static>>>,
 ) -> (Vec<Vec<Span<'static>>>, Vec<(usize, Mark)>) {
-    let description = || prose(&node.description().unwrap_or_default());
+    let said = node.description().unwrap_or_default();
+    let description = || prose(&a2ui::without_surface(&said));
     let quiet = |said: String| {
         markdown::wrapped(&said, room)
             .into_iter()
@@ -902,7 +904,12 @@ fn described(
             )
         }
     };
-    let mut rows = quiet(phrase::surface_drawn());
+    let above = a2ui::above_surface(&said);
+    let mut rows = prose(&above);
+    if !rows.is_empty() {
+        rows.push(Vec::new());
+    }
+    rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
     let links = drawn
         .links
@@ -3351,8 +3358,12 @@ mod tests {
     }
 
     fn section_describing(describing: Describing) -> Vec<String> {
+        section_of(&a_bead(), describing)
+    }
+
+    fn section_of(node: &Node, describing: Describing) -> Vec<String> {
         let rows = drawn_describing(
-            &a_bead(),
+            node,
             describing,
             None,
             &mut Show::default(),
@@ -3363,22 +3374,74 @@ mod tests {
         description_section(&rows)
     }
 
-    /// The surface takes the description's place, under a line saying it is
-    /// the surface, so a reader knows the description is still there. The
-    /// sections around it are drawn as they always are.
+    /// `a_bead`, saying `said`.
+    fn a_marked_bead(said: &str) -> Node {
+        Node {
+            row: Printed::saying(said, NOTED),
+            ..a_bead()
+        }
+    }
+
+    /// `SAID`, with a part between marker lines for `SURFACE` to replace.
+    const MARKED: &str = "Point it at the new bird.\n\n  <!-- a2ui -->\n\
+                          Re-point it tonight, or wait for dawn?\n<!-- /a2ui -->\n\n\
+                          The old one is gone.";
+
+    const SURFACE_ROWS: [&str; 6] = [
+        "│   the bead's A2UI surface",
+        "│   Re-point it tonight?",
+        "│",
+        "│   ☑ Wait for dawn",
+        "│",
+        "│   ▣ The mount https://dishes.example.org/mount.png",
+    ];
+
+    /// The surface is drawn under the description, after a line saying it
+    /// is the surface. The sections around it are drawn as they always are.
     #[test]
-    fn a_beads_surface_is_drawn_in_place_of_its_description() {
+    fn a_beads_surface_is_drawn_under_its_description() {
+        let mut wanted = vec![
+            "│ DESCRIPTION",
+            "│   Point it at the new bird.",
+            "│",
+            "│   The old one is gone.",
+            "│",
+        ];
+        wanted.extend(SURFACE_ROWS);
+        assert_eq!(section_describing(Describing::Surface(SURFACE)), wanted);
+    }
+
+    /// The part of the description its marker lines mark is left out where
+    /// the surface is drawn, and the line over the surface says so.
+    #[test]
+    fn a_beads_surface_takes_the_place_of_the_part_its_description_marks() {
+        let mut wanted = vec![
+            "│ DESCRIPTION",
+            "│   Point it at the new bird.",
+            "│",
+            "│   The old one is gone.",
+            "│",
+            "│   the bead's A2UI surface, in place of part of its description",
+        ];
+        wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_describing(Describing::Surface(SURFACE)),
-            [
-                "│ DESCRIPTION",
-                "│   the bead's A2UI surface, in place of its description",
-                "│   Re-point it tonight?",
-                "│",
-                "│   ☑ Wait for dawn",
-                "│",
-                "│   ▣ The mount https://dishes.example.org/mount.png",
-            ]
+            section_of(&a_marked_bead(MARKED), Describing::Surface(SURFACE)),
+            wanted
+        );
+    }
+
+    /// A description marked whole leaves nothing above the surface.
+    #[test]
+    fn a_surface_replacing_the_whole_description_is_all_the_section_draws() {
+        let whole = "<!-- a2ui -->\nRe-point it tonight, or wait for dawn?\n<!-- /a2ui -->";
+        let mut wanted = vec![
+            "│ DESCRIPTION",
+            "│   the bead's A2UI surface, in place of part of its description",
+        ];
+        wanted.extend(&SURFACE_ROWS[1..]);
+        assert_eq!(
+            section_of(&a_marked_bead(whole), Describing::Surface(SURFACE)),
+            wanted
         );
     }
 
@@ -3410,15 +3473,40 @@ mod tests {
         );
     }
 
-    /// Asked for over the surface, the description is drawn under a line
-    /// saying the surface is still there.
+    /// Wherever the surface is not drawn, the part the description marks is
+    /// drawn, and only its marker lines are left out.
+    #[test]
+    fn a_description_drawn_without_its_surface_leaves_out_only_its_marker_lines() {
+        let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
+        for describing in [
+            Describing::Description,
+            Describing::DescriptionAsked,
+            Describing::Surface(&elsewhere),
+        ] {
+            let section = section_of(&a_marked_bead(MARKED), describing);
+            assert_eq!(
+                section[section.len() - 5..],
+                [
+                    "│   Point it at the new bird.",
+                    "│",
+                    "│   Re-point it tonight, or wait for dawn?",
+                    "│",
+                    "│   The old one is gone.",
+                ],
+                "{describing:?}"
+            );
+        }
+    }
+
+    /// Asked for over the surface, the description is drawn alone under a
+    /// line saying the surface is still there.
     #[test]
     fn the_description_the_reader_asked_for_says_the_surface_is_there() {
         assert_eq!(
             section_describing(Describing::DescriptionAsked),
             [
                 "│ DESCRIPTION",
-                "│   the description, in place of the bead's A2UI surface",
+                "│   the description, without the bead's A2UI surface",
                 "│   Point it at the new bird.",
                 "│",
                 "│   The old one is gone.",

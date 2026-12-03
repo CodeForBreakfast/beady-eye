@@ -1228,10 +1228,11 @@ impl Drawing<'_> {
     /// drawn as the reference that opens it.
     fn prose(&self, html: &mut String, node: &Node, which: Prose) {
         let text = match which {
-            Prose::Description => node.description(),
-            Prose::Notes => node.notes(),
-        }
-        .unwrap_or_default();
+            Prose::Description => {
+                crate::view::a2ui::without_surface(&node.description().unwrap_or_default())
+            }
+            Prose::Notes => node.notes().unwrap_or_default(),
+        };
         let named = |id: &str| {
             let related = show::named_in(self.forest, node, id)?;
             let mut reference = String::new();
@@ -6886,6 +6887,20 @@ mod tests {
             text_of(description),
             "<script>alert(1)</script>A <img src=x onerror=alert(2)> lamp."
         );
+    }
+
+    /// The page draws no A2UI surface, so a description's marker lines are
+    /// left out and the part they mark is drawn.
+    #[test]
+    fn a_description_reaches_the_page_without_its_a2ui_marker_lines() {
+        let prose = prose_of(
+            "The lamp is dim.\n\n<!-- a2ui -->\nRe-silver it?\n<!-- /a2ui -->",
+            "",
+        );
+        let [description] = prose.as_slice() else {
+            panic!("one element of prose: {prose:#?}");
+        };
+        assert_eq!(text_of(description), "The lamp is dim.Re-silver it?");
     }
 
     /// A code span in the bead view's prose is marked as code, so a phone can

@@ -1289,16 +1289,21 @@ pub fn bead_window_title(id: &str, from: usize, room: usize, total: usize) -> St
     format!("{id} · {first}–{last} of {total}")
 }
 
-/// The line over a bead's A2UI surface where the bead window draws it, so a
-/// reader knows the description is still there to be shown.
-pub fn surface_drawn() -> String {
-    "the bead's A2UI surface, in place of its description".to_string()
+/// The line over a bead's A2UI surface where the bead window draws it under
+/// the description, saying so where the surface `replaces_a_part` of the
+/// description, which the window then leaves out.
+pub fn surface_drawn(replaces_a_part: bool) -> String {
+    if replaces_a_part {
+        "the bead's A2UI surface, in place of part of its description".to_string()
+    } else {
+        "the bead's A2UI surface".to_string()
+    }
 }
 
-/// The line over a bead's description where the reader asked for it over
-/// the bead's A2UI surface.
+/// The line over a bead's description where the reader asked for it
+/// without the bead's A2UI surface.
 pub fn description_asked() -> String {
-    "the description, in place of the bead's A2UI surface".to_string()
+    "the description, without the bead's A2UI surface".to_string()
 }
 
 /// The line over a bead's description where its A2UI surface cannot be

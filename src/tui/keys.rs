@@ -169,7 +169,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Char('i'), "i")],
         action: Action::SwapDescription,
-        does: "in the bead view, show the description or the A2UI surface",
+        does: "in the bead view, hide or show the A2UI surface",
         hint: None,
     },
     Binding {
