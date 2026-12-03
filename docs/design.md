@@ -1875,7 +1875,8 @@ named. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
 deep, where a `formatString` template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
-budget of a million. Each component drawn and each row drawn costs one. A
+budget of a million. Each component drawn, each row drawn and each cell
+of a row laid side by side costs one. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. The
 convention sets no limit, and these keep one bead from costing the window

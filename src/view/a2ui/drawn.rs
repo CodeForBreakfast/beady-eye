@@ -203,12 +203,12 @@ impl<'a> Drawing<'a> {
             }
             Component::Row(children) => {
                 let drawn = self.children(children, scope, width);
-                beside_or_under(drawn, width)
+                beside_or_under(self.budget, drawn, width)
             }
             Component::List { children, across } => {
                 let drawn = self.children(children, scope, width);
                 if *across {
-                    beside_or_under(drawn, width)
+                    beside_or_under(self.budget, drawn, width)
                 } else {
                     drawn.into_iter().flatten().collect()
                 }
@@ -368,7 +368,10 @@ fn spaced(children: Vec<Vec<Row>>) -> Vec<Row> {
 
 /// Children side by side, `BESIDE` columns apart, where they fit across
 /// `width` as they are drawn, and one under another where they do not.
-fn beside_or_under(children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
+///
+/// Side by side, each child takes a cell on every row of the tallest, empty
+/// or not, and each cell costs one. They are paid for before they are laid.
+fn beside_or_under(budget: &Budget, children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
     let children: Vec<Vec<Row>> = children
         .into_iter()
         .filter(|child| !child.is_empty())
@@ -379,6 +382,9 @@ fn beside_or_under(children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
         return children.into_iter().flatten().collect();
     }
     let tallest = children.iter().map(Vec::len).max().unwrap_or(0);
+    if !budget.spend(tallest * children.len()) {
+        return Vec::new();
+    }
     (0..tallest)
         .map(|at| {
             let mut row = Row::default();

@@ -469,16 +469,81 @@ fn an_action(value: &Value) -> bool {
     }
 }
 
+/// The properties of the drawn components that the basic catalog gives a
+/// fixed set of choices, and the choices it gives each.
+const CHOICES: [(&str, &str, &[&str]); 14] = [
+    ("Text", "variant", &["caption", "body"]),
+    (
+        "Image",
+        "fit",
+        &["contain", "cover", "fill", "none", "scaleDown"],
+    ),
+    (
+        "Image",
+        "variant",
+        &[
+            "icon",
+            "avatar",
+            "smallFeature",
+            "mediumFeature",
+            "largeFeature",
+            "header",
+        ],
+    ),
+    ("Row", "justify", &JUSTIFIED),
+    ("Row", "align", &ALIGNED),
+    ("Column", "justify", &JUSTIFIED),
+    ("Column", "align", &ALIGNED),
+    ("List", "direction", &["vertical", "horizontal"]),
+    ("List", "align", &ALIGNED),
+    ("Divider", "axis", &["horizontal", "vertical"]),
+    ("Button", "variant", &["default", "primary", "borderless"]),
+    (
+        "TextField",
+        "variant",
+        &["longText", "number", "shortText", "obscured"],
+    ),
+    (
+        "ChoicePicker",
+        "variant",
+        &["multipleSelection", "mutuallyExclusive"],
+    ),
+    ("ChoicePicker", "displayStyle", &["checkbox", "chips"]),
+];
+
+/// How a Row or a Column may lay its children along itself.
+const JUSTIFIED: [&str; 7] = [
+    "start",
+    "center",
+    "end",
+    "spaceBetween",
+    "spaceAround",
+    "spaceEvenly",
+    "stretch",
+];
+
+/// How a Row, a Column or a List may lay its children across itself.
+const ALIGNED: [&str; 4] = ["start", "center", "end", "stretch"];
+
+/// Whether every fixed choice a `kind` of component makes is one the
+/// catalog offers.
+fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
+    CHOICES
+        .iter()
+        .filter(|(component, _, _)| *component == kind)
+        .all(|(_, key, offered)| {
+            written.get(*key).is_none_or(|chosen| {
+                chosen
+                    .as_str()
+                    .is_some_and(|chosen| offered.contains(&chosen))
+            })
+        })
+}
+
 /// What one of `key`'s fixed choices is, or `default` where it is left out.
-fn choice<'a>(
-    written: &'a Map<String, Value>,
-    key: &str,
-    default: &'a str,
-) -> Result<&'a str, Refusal> {
-    match written.get(key) {
-        None => Ok(default),
-        Some(value) => value.as_str().ok_or(Refusal::Malformed),
-    }
+/// `offers_its_choices` has already checked it.
+fn choice<'a>(written: &'a Map<String, Value>, key: &str, default: &'a str) -> &'a str {
+    written.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
 /// The children a layout component names.
@@ -501,18 +566,21 @@ fn children(written: &Map<String, Value>) -> Result<Children, Refusal> {
 /// basic catalog requires of it.
 fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
     let kind = text_at(written, "component")?;
+    if !offers_its_choices(&kind, written) {
+        return Err(Refusal::Malformed);
+    }
     Ok(match kind.as_str() {
         "Column" => Component::Column(children(written)?),
         "Row" => Component::Row(children(written)?),
         "List" => Component::List {
             children: children(written)?,
-            across: choice(written, "direction", "vertical")? == "horizontal",
+            across: choice(written, "direction", "vertical") == "horizontal",
         },
         "Card" => Component::Card(text_at(written, "child")?),
         "Divider" => Component::Divider,
         "Text" => Component::Text {
             text: dynamic(written, "text", Literal::Text)?,
-            caption: choice(written, "variant", "body")? == "caption",
+            caption: choice(written, "variant", "body") == "caption",
         },
         "Icon" => Component::Icon(dynamic(written, "name", Literal::Text)?),
         "Image" => Component::Image {
@@ -525,13 +593,13 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             }
             Component::Button {
                 child: text_at(written, "child")?,
-                borderless: choice(written, "variant", "default")? == "borderless",
+                borderless: choice(written, "variant", "default") == "borderless",
             }
         }
         "TextField" => Component::TextField {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Text)?,
-            obscured: choice(written, "variant", "shortText")? == "obscured",
+            obscured: choice(written, "variant", "shortText") == "obscured",
         },
         "CheckBox" => Component::CheckBox {
             label: dynamic(written, "label", Literal::Text)?,
@@ -553,7 +621,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 })
                 .collect::<Result<_, Refusal>>()?,
             value: dynamic(written, "value", Literal::Texts)?,
-            several: choice(written, "variant", "mutuallyExclusive")? == "multipleSelection",
+            several: choice(written, "variant", "mutuallyExclusive") == "multipleSelection",
         },
         "DateTimeInput" => Component::DateTimeInput {
             label: optional(written, "label", Literal::Text)?,

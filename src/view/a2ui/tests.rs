@@ -429,6 +429,53 @@ fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
     assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
 }
 
+/// A Row lays one tall child beside many short ones, and every cell beside
+/// the tall one is laid out, whether or not anything is in it. The cells
+/// are paid for, so the drawing runs out before it lays them all.
+#[test]
+fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
+    let short: Vec<String> = (0..90).map(|n| format!("s{n}")).collect();
+    let children = [vec!["tall".to_string()], short.clone()].concat();
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": children}),
+        json!({"id": "tall", "component": "List", "children": {"componentId": "tick", "path": "/items"}}),
+        json!({"id": "tick", "component": "Text", "text": "a"}),
+    ];
+    components.extend(
+        short
+            .iter()
+            .map(|id| json!({"id": id, "component": "Text", "text": "a"})),
+    );
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": components,
+        "dataModel": {"items": vec![0; 15_000]},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(300).err(), Some(Refusal::TooLarge));
+}
+
+/// A property the catalog gives a fixed set of choices takes one of them,
+/// and a surface naming any other is malformed rather than drawn as the
+/// default.
+#[test]
+fn a_property_naming_a_choice_the_catalog_does_not_offer_is_malformed() {
+    let wrong = [
+        json!({"id": "root", "component": "List", "children": [], "direction": "diagonal"}),
+        json!({"id": "root", "component": "Text", "text": "Ebb", "variant": "h1"}),
+        json!({"id": "root", "component": "Divider", "axis": "sideways"}),
+        json!({"id": "root", "component": "Image", "url": "https://charts.example.org/n.png", "fit": 3}),
+    ];
+    for component in wrong {
+        assert_eq!(
+            read(&stored("ark-7d3", vec![component.clone()]), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{component}"
+        );
+    }
+}
+
 /// Each property takes the literal the basic catalog types it as, or a
 /// binding or a call, and a surface giving it anything else is malformed.
 #[test]

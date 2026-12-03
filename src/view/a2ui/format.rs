@@ -79,11 +79,7 @@ pub(super) fn currency(
         CURRENCY_FRACTION_DIGITS
     });
     let amount = written(value.abs(), Decimals::Exactly(digits), grouping);
-    let sign = if value < 0.0 && amount.chars().any(|c| c.is_ascii_digit() && c != '0') {
-        "-"
-    } else {
-        ""
-    };
+    let sign = if value.is_sign_negative() { "-" } else { "" };
     match CURRENCY_SYMBOLS.iter().find(|(code, _)| *code == currency) {
         Some((_, symbol)) => format!("{sign}{symbol}{amount}"),
         None => format!("{sign}{currency}\u{a0}{amount}"),
@@ -117,8 +113,7 @@ fn written(value: f64, decimals: Decimals, grouping: bool) -> String {
     } else {
         format!("{whole}.{fraction}")
     };
-    let zero = unsigned.chars().all(|c| !c.is_ascii_digit() || c == '0');
-    if value < 0.0 && !zero {
+    if value.is_sign_negative() {
         format!("-{unsigned}")
     } else {
         unsigned
@@ -324,9 +319,13 @@ mod tests {
         assert_eq!(currency(1.005, "USD", None, true), "$1.01");
     }
 
+    /// `Intl` keeps the sign of a negative number that rounds to zero, so a
+    /// small loss never reads as nothing lost.
     #[test]
-    fn a_negative_number_that_rounds_to_zero_carries_no_sign() {
-        assert_eq!(number(-0.0001, Some(2), true), "0.00");
+    fn a_negative_number_that_rounds_to_zero_keeps_its_sign() {
+        assert_eq!(number(-0.0001, Some(2), true), "-0.00");
+        assert_eq!(number(-0.1, Some(0), true), "-0");
+        assert_eq!(currency(-0.001, "USD", None, true), "-$0.00");
     }
 
     #[test]
