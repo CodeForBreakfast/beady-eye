@@ -171,9 +171,9 @@ fn grouped(whole: &str) -> String {
 }
 
 /// Which of `pluralize`'s strings `count` takes in English, by CLDR's rule:
-/// `one` for exactly one, and `other` for every other count.
+/// `one` for exactly one or minus one, and `other` for every other count.
 pub(super) fn plural_category(count: f64) -> &'static str {
-    if count == 1.0 {
+    if count.abs() == 1.0 {
         "one"
     } else {
         "other"
@@ -358,6 +358,8 @@ mod tests {
         assert_eq!(plural_category(0.0), "other");
         assert_eq!(plural_category(2.0), "other");
         assert_eq!(plural_category(1.5), "other");
+        assert_eq!(plural_category(-1.0), "one");
+        assert_eq!(plural_category(-2.0), "other");
     }
 
     fn at(written: &str) -> NaiveDateTime {

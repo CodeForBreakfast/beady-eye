@@ -288,6 +288,9 @@ fn an_image_links_only_to_a_web_address_with_a_host() {
         "javascript:alert(1)",
         "https:charts.example.org/n.png",
         "https:///n.png",
+        "https://:443/n.png",
+        "https://skipper@/n.png",
+        "https://skipper@:443/n.png",
         "//charts.example.org/n.png",
         "charts/n.png",
         "data:image/png;base64,iVBORw0KGgo=",
@@ -535,4 +538,52 @@ fn a_surface_whose_components_loop_is_malformed() {
         read(&stored("ark-7d3", components), "ark-7d3"),
         Err(Refusal::Malformed)
     );
+}
+
+/// A bordered Button whose label wraps keeps its brackets: the first row
+/// opens them and the last closes them.
+#[test]
+fn a_button_whose_label_wraps_keeps_its_brackets() {
+    let components = vec![
+        json!({"id": "root", "component": "Button", "child": "said", "action": {"event": {"name": "dredge"}}}),
+        json!({"id": "said", "component": "Text", "text": "Dredge the north berth"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(14))
+        .expect("it is drawn");
+    let rows: Vec<String> = drawn
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect();
+    assert_eq!(rows, ["[ Dredge the", "  north", "  berth ]"]);
+}
+
+/// The options a `createSurface` message may carry must have the types A2UI
+/// gives them, though the window uses none of them.
+#[test]
+fn a_surface_whose_options_have_the_wrong_types_is_malformed() {
+    let with = |key: &str, value: Value| {
+        let mut message: Value = serde_json::from_str(&stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Divider"})],
+        ))
+        .expect("it is JSON");
+        message["createSurface"][key] = value;
+        read(&message.to_string(), "ark-7d3").err()
+    };
+    assert_eq!(with("sendDataModel", json!(true)), None);
+    assert_eq!(with("metadata", json!({"extensions": {"tide": 1}})), None);
+    for (key, value) in [
+        ("sendDataModel", json!("yes")),
+        ("metadata", json!("berth")),
+        ("metadata", json!({"tide": 1})),
+        ("metadata", json!({"extensions": [1]})),
+    ] {
+        assert_eq!(
+            with(key, value.clone()),
+            Some(Refusal::Malformed),
+            "{key}: {value}"
+        );
+    }
 }

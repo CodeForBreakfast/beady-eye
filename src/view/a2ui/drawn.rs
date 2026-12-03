@@ -260,13 +260,24 @@ impl<'a> Drawing<'a> {
                 } else {
                     let inner = width.saturating_sub(open.len() + close.len()).max(1);
                     let label = self.component(child, scope, inner);
-                    match label.as_slice() {
-                        [only] => vec![only
-                            .clone()
-                            .behind(vec![Span::raw(open)])
-                            .before(vec![Span::raw(close)])],
-                        _ => label,
-                    }
+                    let last = label.len().saturating_sub(1);
+                    label
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, row)| {
+                            let lead = if at == 0 {
+                                open.to_string()
+                            } else {
+                                " ".repeat(open.len())
+                            };
+                            let row = row.behind(vec![Span::raw(lead)]);
+                            if at == last {
+                                row.before(vec![Span::raw(close)])
+                            } else {
+                                row
+                            }
+                        })
+                        .collect()
                 };
                 greyed(label)
             }
@@ -346,6 +357,7 @@ impl<'a> Drawing<'a> {
             Children::Template { component, path } => {
                 let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
                 (0..count)
+                    .take_while(|_| !self.budget.spent())
                     .map(|index| self.component(component, &scope.item(path, index), width))
                     .collect()
             }
@@ -465,9 +477,16 @@ fn web_address(url: &str) -> Option<&str> {
         url.get(..scheme.len())
             .is_some_and(|written| written.eq_ignore_ascii_case(scheme))
     })?;
-    let host = url[scheme.len()..].chars().next()?;
-    let names_a_host = !['/', '\\', '?', '#'].contains(&host);
-    (names_a_host && openable(url, url)).then_some(url)
+    let rest = &url[scheme.len()..];
+    let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, after)| after);
+    let host = match host_and_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']').map_or("", |(inside, _)| inside),
+        None => host_and_port.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty() && openable(url, url)).then_some(url)
 }
 
 /// An input's label, then its value, wrapped to `width`. The label takes a
@@ -587,5 +606,44 @@ fn icon(name: &str) -> &'static str {
         "volumeUp" => "🔊",
         "warning" => "⚠",
         _ => "◇",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Once the drawing has nothing left to spend, a list template stops
+    /// drawing items instead of going on to the end of its array.
+    #[test]
+    fn a_list_template_draws_no_item_once_the_budget_is_spent() {
+        let stored = json!({"version": "1.0", "createSurface": {
+            "surfaceId": "ark-7d3",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}},
+                {"id": "berth", "component": "Divider"},
+            ],
+            "dataModel": {"berths": [1, 2, 3]},
+        }})
+        .to_string();
+        let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
+        let Some(Component::List { children, .. }) = surface.components.get(ROOT) else {
+            panic!("the root is a List");
+        };
+        let budget = Budget::new();
+        let scope = Scope::root(&surface.model, &budget);
+        assert_eq!(
+            Drawing::new(&surface, &budget)
+                .children(children, &scope, 60)
+                .len(),
+            3
+        );
+        budget.refuse(Refusal::TooLarge);
+        assert!(Drawing::new(&surface, &budget)
+            .children(children, &scope, 60)
+            .is_empty());
     }
 }

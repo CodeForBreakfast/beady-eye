@@ -280,6 +280,16 @@ impl Children {
     }
 }
 
+/// Whether `value` is what A2UI allows as a surface's `metadata`: an object
+/// holding at most an `extensions` object.
+fn surface_metadata(value: &Value) -> bool {
+    value.as_object().is_some_and(|metadata| {
+        metadata
+            .iter()
+            .all(|(key, value)| key == "extensions" && value.is_object())
+    })
+}
+
 /// Read `stored`, the value a bead's surface key holds, as a viewer of the
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
@@ -300,6 +310,8 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     if create
         .keys()
         .any(|key| !CREATE_SURFACE_KEYS.contains(&key.as_str()))
+        || !create.get("sendDataModel").is_none_or(Value::is_boolean)
+        || !create.get("metadata").is_none_or(surface_metadata)
     {
         return Err(Refusal::Malformed);
     }
