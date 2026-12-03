@@ -588,7 +588,7 @@ surface_key = "a2ui_surface"
 
 [A2UI surfaces on beads](a2ui-surfaces.md) is a convention on plain bd for
 showing part of a bead as an A2UI surface, which a writer stores in the bead's
-metadata and a viewer draws in place of the description. This document links
+metadata and a viewer draws under the description. This document links
 it rather than defining the format.
 
 `bdi` implements the convention as a viewer where `[a2ui] surface_key` names
