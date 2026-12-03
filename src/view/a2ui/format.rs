@@ -12,18 +12,22 @@ const MOST_FRACTION_DIGITS: usize = 3;
 const CURRENCY_FRACTION_DIGITS: usize = 2;
 
 /// The currencies whose amounts `Intl` writes with no fraction digits.
-const WHOLE_CURRENCIES: [&str; 33] = [
+const WHOLE_CURRENCIES: [&str; 46] = [
     "AFN", "ALL", "BIF", "CLP", "COP", "DJF", "GNF", "HUF", "IDR", "IQD", "IRR", "ISK", "JPY",
     "KMF", "KPW", "KRW", "LAK", "LBP", "MGA", "MMK", "PKR", "PYG", "RWF", "SLL", "SOS", "SYP",
-    "UGX", "VND", "VUV", "XAF", "XOF", "XPF", "YER",
+    "UGX", "VND", "VUV", "XAF", "XOF", "XPF", "YER", "ADP", "BYR", "ESP", "ITL", "LUF", "MGF",
+    "MRO", "STD", "TMM", "TRL", "UYI", "ZMK", "ZWD",
 ];
 
 /// The currencies whose amounts `Intl` writes with three fraction digits.
 const THOUSANDTHS_CURRENCIES: [&str; 6] = ["BHD", "JOD", "KWD", "LYD", "OMR", "TND"];
 
+/// The currencies whose amounts `Intl` writes with four fraction digits.
+const TEN_THOUSANDTHS_CURRENCIES: [&str; 2] = ["CLF", "UYW"];
+
 /// What `en-US` writes in front of an amount in the currencies it has a
 /// symbol for. Any other currency has its code and a space in front.
-const CURRENCY_SYMBOLS: [(&str, &str); 22] = [
+const CURRENCY_SYMBOLS: [(&str, &str); 23] = [
     ("AUD", "A$"),
     ("BRL", "R$"),
     ("CAD", "CA$"),
@@ -46,6 +50,7 @@ const CURRENCY_SYMBOLS: [(&str, &str); 22] = [
     ("XCG", "Cg.\u{a0}"),
     ("XOF", "F\u{202f}CFA\u{a0}"),
     ("XPF", "CFPF\u{a0}"),
+    ("XXX", "¤"),
 ];
 
 /// How a number's fraction is written.
@@ -71,10 +76,14 @@ pub(super) fn currency(
     decimals: Option<usize>,
     grouping: bool,
 ) -> String {
+    let currency = currency.to_ascii_uppercase();
+    let currency = currency.as_str();
     let digits = decimals.unwrap_or(if WHOLE_CURRENCIES.contains(&currency) {
         0
     } else if THOUSANDTHS_CURRENCIES.contains(&currency) {
         3
+    } else if TEN_THOUSANDTHS_CURRENCIES.contains(&currency) {
+        4
     } else {
         CURRENCY_FRACTION_DIGITS
     });
@@ -350,6 +359,17 @@ mod tests {
         assert_eq!(currency(-1.0, "CAD", None, true), "-CA$1.00");
         assert_eq!(currency(1.0, "XOF", None, true), "F\u{202f}CFA\u{a0}1");
         assert_eq!(currency(1.234, "XYZ", None, true), "XYZ\u{a0}1.23");
+        assert_eq!(currency(1.23456, "CLF", None, true), "CLF\u{a0}1.2346");
+        assert_eq!(currency(1.23456, "UYW", None, true), "UYW\u{a0}1.2346");
+        assert_eq!(currency(1.23456, "ITL", None, true), "ITL\u{a0}1");
+        assert_eq!(currency(1.23456, "XXX", None, true), "¤1.23");
+    }
+
+    #[test]
+    fn a_currency_code_is_read_in_either_case_as_intl_reads_it() {
+        assert_eq!(currency(1.23456, "usd", None, true), "$1.23");
+        assert_eq!(currency(1.23456, "jpy", None, true), "¥1");
+        assert_eq!(currency(1.23456, "Clf", None, true), "CLF\u{a0}1.2346");
     }
 
     #[test]

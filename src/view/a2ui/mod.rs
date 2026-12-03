@@ -542,9 +542,15 @@ fn an_action(value: &Value) -> bool {
     let Value::Object(action) = value else {
         return false;
     };
+    if action.len() != 1 {
+        return false;
+    }
     match (action.get("event"), action.get("functionCall")) {
         (Some(Value::Object(event)), None) => {
             event.get("name").is_some_and(Value::is_string)
+                && event
+                    .keys()
+                    .all(|key| ["name", "userMessage", "context"].contains(&key.as_str()))
                 && event
                     .get("userMessage")
                     .is_none_or(|said| well_shaped(said, Literal::Text))

@@ -531,10 +531,15 @@ fn marked(budget: &Budget, mark: &str, text: &str, width: usize) -> Vec<Row> {
 }
 
 /// Whether the drawing has left the rows `text` would take at the least,
-/// wrapped to `width`. The rows are paid for once they are drawn, and this
-/// keeps a text too long for the budget from being wrapped at all.
+/// wrapped to `width`: one for each line, and one more for each `width`
+/// columns of it. The rows are paid for once they are drawn, and this keeps
+/// a text too long for the budget from being wrapped at all.
 fn affords_rows(budget: &Budget, text: &str, width: usize) -> bool {
-    budget.affords(columns_of(text) / width.max(1))
+    let rows = text
+        .split('\n')
+        .map(|line| 1 + columns_of(line) / width.max(1))
+        .sum();
+    budget.affords(rows)
 }
 
 /// Plain text wrapped to `width`, with no markdown read in it, or nothing
@@ -624,6 +629,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A text of many short lines takes a row for each line however few
+    /// columns it holds, so it is not wrapped where the budget cannot pay
+    /// for them.
+    #[test]
+    fn a_text_of_more_lines_than_the_budget_is_not_wrapped() {
+        let budget = Budget::new();
+        assert!(affords_rows(&budget, &"\n".repeat(10), 80));
+        assert!(!affords_rows(&budget, &"\n".repeat(2_000_000), 80));
+    }
 
     /// Once the drawing has nothing left to spend, a list template stops
     /// drawing items instead of going on to the end of its array.
