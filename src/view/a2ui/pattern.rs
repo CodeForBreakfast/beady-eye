@@ -1,0 +1,144 @@
+//! A2UI's regex dialect, written as `regex-lite` reads it.
+//!
+//! The dialect is a portable subset of ECMAScript patterns in Unicode mode
+//! with no flags. `regex-lite` reads most of it alike. Where the two differ,
+//! this writes the pattern so that `regex-lite` matches what ECMAScript
+//! would: `.` matches no line terminator, `\s` is ECMAScript's whitespace,
+//! and a class holds its characters literally. A group that is not a plain
+//! `(?:…)` group, such as a lookahead, is not written at all, so the
+//! pattern matches nothing.
+
+/// What ECMAScript's `\s` matches, as the inside of a class.
+const SPACE: &str =
+    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+
+/// What ECMAScript's `\S` matches, as the inside of a class: every code
+/// point `SPACE` leaves out.
+const NOT_SPACE: &str = r"\x00-\x08\x0E-\x1F\x21-\x9F\xA1-\x{167F}\x{1681}-\x{1FFF}\x{200B}-\x{2027}\x{202A}-\x{202E}\x{2030}-\x{205E}\x{2060}-\x{2FFF}\x{3001}-\x{FEFE}\x{FF00}-\x{10FFFF}";
+
+/// The line terminators ECMAScript's `.` does not match, as the inside of a
+/// class.
+const LINE_TERMINATORS: &str = r"\n\r\x{2028}\x{2029}";
+
+/// `pattern` as `regex-lite` reads it to match what ECMAScript would, or
+/// nothing where it holds what `regex-lite` cannot match alike.
+pub(super) fn written(pattern: &str) -> Option<String> {
+    let mut written = String::new();
+    let mut in_class = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                's' if in_class => written.push_str(SPACE),
+                's' => written.push_str(&format!("[{SPACE}]")),
+                'S' if in_class => written.push_str(NOT_SPACE),
+                'S' => written.push_str(&format!("[{NOT_SPACE}]")),
+                escaped => {
+                    written.push('\\');
+                    written.push(escaped);
+                }
+            },
+            '[' if in_class => written.push_str(r"\["),
+            '&' | '~' if in_class => {
+                written.push('\\');
+                written.push(c);
+            }
+            '-' if in_class && written.ends_with('-') => written.push_str(r"\-"),
+            ']' if in_class => {
+                in_class = false;
+                written.push(']');
+            }
+            '[' => {
+                let negated = chars.next_if_eq(&'^').is_some();
+                if chars.next_if_eq(&']').is_some() {
+                    // ECMAScript's `[]` matches nothing, and `[^]` anything.
+                    written.push_str(if negated { r"(?s:.)" } else { r"\b\B" });
+                } else {
+                    in_class = true;
+                    written.push_str(if negated { "[^" } else { "[" });
+                }
+            }
+            '(' if !in_class && chars.peek() == Some(&'?') => {
+                chars.next();
+                if chars.next()? != ':' {
+                    return None;
+                }
+                written.push_str("(?:");
+            }
+            '.' if !in_class => written.push_str(&format!("[^{LINE_TERMINATORS}]")),
+            _ => written.push(c),
+        }
+    }
+    Some(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use regex_lite::Regex;
+
+    use super::*;
+
+    fn matches(pattern: &str, value: &str) -> bool {
+        let written = written(pattern).expect("the pattern is written");
+        Regex::new(&written)
+            .expect("regex-lite reads it")
+            .is_match(value)
+    }
+
+    #[test]
+    fn a_dot_matches_no_line_terminator() {
+        assert!(matches("^.$", "a"));
+        for terminator in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+            assert!(!matches("^.$", terminator), "{terminator:?}");
+        }
+    }
+
+    #[test]
+    fn a_space_is_ecmascripts_whitespace() {
+        for space in [" ", "\t", "\u{A0}", "\u{2003}", "\u{3000}", "\u{FEFF}"] {
+            assert!(matches(r"^\s$", space), "{space:?}");
+            assert!(matches(r"^[\s]$", space), "{space:?}");
+            assert!(!matches(r"^\S$", space), "{space:?}");
+        }
+        assert!(matches(r"^\S$", "a"));
+        assert!(matches(r"^[\S]$", "a"));
+        assert!(!matches(r"^[\S]$", "\u{3000}"));
+        assert!(matches(r"^[^\S]$", "\u{3000}"));
+        assert!(matches(r"^[\s\S]+$", "a \u{2028}b"));
+    }
+
+    #[test]
+    fn every_character_is_a_space_or_not_one() {
+        let regex = |pattern: &str| {
+            Regex::new(&written(pattern).expect("the pattern is written")).expect("it reads")
+        };
+        let (space, not_space) = (regex(r"^\s$"), regex(r"^\S$"));
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let c = c.to_string();
+            assert_ne!(space.is_match(&c), not_space.is_match(&c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_class_holds_its_characters_literally() {
+        assert!(matches("^[[]$", "["));
+        assert!(matches("^[a&&b]$", "&"));
+        assert!(matches("^[~~]$", "~"));
+        assert!(matches("^[.]$", "."));
+        assert!(!matches("^[.]$", "a"));
+    }
+
+    #[test]
+    fn an_empty_class_matches_nothing_and_its_negation_anything() {
+        assert!(!matches("a[]", "a"));
+        assert!(matches("^a[^]$", "a\n"));
+    }
+
+    #[test]
+    fn only_a_plain_group_is_written() {
+        assert!(matches("^(?:ab)+$", "abab"));
+        assert_eq!(written("(?=a)"), None);
+        assert_eq!(written("(?i)a"), None);
+        assert_eq!(written("(?<n>a)"), None);
+    }
+}

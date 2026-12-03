@@ -8,7 +8,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use serde_json::Value;
 
-use super::bound::{text_of, Scope};
+use super::bound::{text_of, truth_of, Scope};
 use super::{Budget, Children, Choice, Component, Refusal, Surface, BYTES_A_UNIT};
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -315,7 +315,7 @@ impl<'a> Drawing<'a> {
                 greyed(labelled(self.budget, &scope.text(label), &shown, width))
             }
             Component::CheckBox { label, value } => {
-                let ticked = scope.resolve(value) == Value::Bool(true);
+                let ticked = truth_of(&scope.resolve(value));
                 let mark = if ticked { TICKED } else { UNTICKED };
                 greyed(marked(self.budget, mark, &scope.text(label), width))
             }

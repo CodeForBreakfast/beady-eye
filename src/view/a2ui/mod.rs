@@ -10,6 +10,7 @@
 mod bound;
 mod drawn;
 mod format;
+mod pattern;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -95,23 +96,157 @@ const LIVE: [&str; 3] = ["off", "polite", "assertive"];
 /// The basic catalog's functions, and `@index`, which A2UI gives every
 /// catalog. A call to any other is one A2UI sends to the agent, which a
 /// stored surface has none of.
-pub(super) const BASIC_FUNCTIONS: [&str; 15] = [
-    "required",
-    "regex",
-    "length",
-    "numeric",
-    "email",
-    "formatString",
-    "formatNumber",
-    "formatCurrency",
-    "formatDate",
-    "pluralize",
-    "openUrl",
-    "and",
-    "or",
-    "not",
-    "@index",
-];
+///
+/// `@index` alone may be called with no arguments at all.
+const BASIC_FUNCTIONS: [Function; 15] = {
+    use Argument::{Any, Count, Dynamic, Number, Text, Truths};
+    const STRING: Argument = Dynamic(Literal::Text);
+    const NUMBER: Argument = Dynamic(Literal::Number);
+    const BOOLEAN: Argument = Dynamic(Literal::Truth);
+    [
+        ("required", &["value"], &[("value", Any)]),
+        (
+            "regex",
+            &["value", "pattern"],
+            &[("value", STRING), ("pattern", Text)],
+        ),
+        (
+            "length",
+            &["value"],
+            &[("value", STRING), ("min", Count), ("max", Count)],
+        ),
+        (
+            "numeric",
+            &["value"],
+            &[("value", NUMBER), ("min", Number), ("max", Number)],
+        ),
+        ("email", &["value"], &[("value", STRING)]),
+        ("formatString", &["value"], &[("value", STRING)]),
+        (
+            "formatNumber",
+            &["value"],
+            &[
+                ("value", NUMBER),
+                ("decimals", NUMBER),
+                ("grouping", BOOLEAN),
+            ],
+        ),
+        (
+            "formatCurrency",
+            &["value", "currency"],
+            &[
+                ("value", NUMBER),
+                ("currency", STRING),
+                ("decimals", NUMBER),
+                ("grouping", BOOLEAN),
+            ],
+        ),
+        (
+            "formatDate",
+            &["value", "format"],
+            &[("value", Any), ("format", STRING)],
+        ),
+        (
+            "pluralize",
+            &["value", "other"],
+            &[
+                ("value", NUMBER),
+                ("zero", STRING),
+                ("one", STRING),
+                ("two", STRING),
+                ("few", STRING),
+                ("many", STRING),
+                ("other", STRING),
+            ],
+        ),
+        ("openUrl", &["url"], &[("url", STRING)]),
+        ("and", &["values"], &[("values", Truths)]),
+        ("or", &["values"], &[("values", Truths)]),
+        ("not", &["value"], &[("value", BOOLEAN)]),
+        ("@index", &[], &[("offset", NUMBER)]),
+    ]
+};
+
+/// A function: its name, the arguments a call to it must give, and every
+/// argument it may give with what that argument holds.
+type Function = (
+    &'static str,
+    &'static [&'static str],
+    &'static [(&'static str, Argument)],
+);
+
+/// The basic catalog's functions that check a value against a bound, which
+/// a call must give at least one of.
+const BOUNDED_FUNCTIONS: [&str; 2] = ["length", "numeric"];
+
+/// What an argument to one of the basic catalog's functions holds.
+#[derive(Debug, Clone, Copy)]
+enum Argument {
+    /// A literal of that type, or a binding or a call.
+    Dynamic(Literal),
+    /// A literal of any type, or a binding or a call.
+    Any,
+    /// Text, written as it stands.
+    Text,
+    /// A whole number of zero or more, written as it stands.
+    Count,
+    /// A number, written as it stands.
+    Number,
+    /// Two or more truths, each a literal, a binding or a call.
+    Truths,
+}
+
+impl Argument {
+    fn holds(self, value: &Value) -> bool {
+        match self {
+            Argument::Dynamic(literal) => well_shaped(value, literal),
+            Argument::Any => an_argument(value),
+            Argument::Text => value.is_string(),
+            Argument::Count => value
+                .as_f64()
+                .is_some_and(|count| count >= 0.0 && count.fract() == 0.0),
+            Argument::Number => value.is_number(),
+            Argument::Truths => value.as_array().is_some_and(|truths| {
+                truths.len() >= 2
+                    && truths
+                        .iter()
+                        .all(|truth| well_shaped(truth, Literal::Truth))
+            }),
+        }
+    }
+}
+
+/// Whether the basic catalog defines the function `name`.
+pub(super) fn a_basic_function(name: &str) -> bool {
+    BASIC_FUNCTIONS
+        .iter()
+        .any(|(function, ..)| *function == name)
+}
+
+/// Whether a call to `name` gives `args` as the basic catalog defines the
+/// function. A function it does not define takes whatever the agent says.
+fn given_its_arguments(name: &str, args: Option<&Value>) -> bool {
+    let Some((_, must, may)) = BASIC_FUNCTIONS
+        .iter()
+        .find(|(function, ..)| *function == name)
+    else {
+        return true;
+    };
+    let none = Map::new();
+    let args = match args {
+        Some(Value::Object(args)) => args,
+        None if must.is_empty() => &none,
+        _ => return false,
+    };
+    must.iter().all(|key| args.contains_key(*key))
+        && args.iter().all(|(key, value)| {
+            may.iter()
+                .any(|(allowed, argument)| allowed == key && argument.holds(value))
+        })
+        && (!BOUNDED_FUNCTIONS.contains(&name)
+            || args.contains_key("min")
+            || args.contains_key("max"))
+}
 
 /// Why a stored surface is not drawn, in the order the convention's section
 /// 2 gives the reasons and the order a surface is checked in.
@@ -412,10 +547,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
             template::called(expression, &mut calls);
         }
     }
-    if let Some(call) = calls
-        .into_iter()
-        .find(|call| !BASIC_FUNCTIONS.contains(&call.as_str()))
-    {
+    if let Some(call) = calls.into_iter().find(|call| !a_basic_function(call)) {
         return Err(Refusal::AgentFunction(call));
     }
 
@@ -453,7 +585,8 @@ fn expressions(written: &Map<String, Value>) -> Vec<&Value> {
 }
 
 /// The values of an action that can hold a binding or a call: an event's
-/// message and each value of its context, or the function it calls.
+/// message and each value of its context written as one, or the function it
+/// calls.
 fn action_expressions(action: &Value) -> impl Iterator<Item = &Value> {
     let event = action.get("event");
     let context = event
@@ -462,21 +595,61 @@ fn action_expressions(action: &Value) -> impl Iterator<Item = &Value> {
     event
         .and_then(|event| event.get("userMessage"))
         .into_iter()
-        .chain(context.into_iter().flat_map(Map::values))
+        .chain(
+            context
+                .into_iter()
+                .flat_map(Map::values)
+                .filter(|value| an_expression(value)),
+        )
         .chain(action.get("functionCall"))
+}
+
+/// The arguments of the call `fields` that are bindings or calls: each one
+/// written as one, and each of the values `and` and `or` are given. Any other
+/// argument is a literal, which binds and calls nothing however deep.
+pub(super) fn expression_arguments(fields: &Map<String, Value>) -> Vec<&Value> {
+    let Some(args) = fields.get("args").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let given_truths = matches!(
+        fields.get("@call").and_then(Value::as_str),
+        Some("and" | "or")
+    );
+    let mut found = Vec::new();
+    for (key, argument) in args {
+        match argument {
+            Value::Array(values) if given_truths && key == "values" => {
+                found.extend(values.iter().filter(|value| an_expression(value)));
+            }
+            _ if an_expression(argument) => found.push(argument),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Whether `value` is written as a binding or a call rather than a literal.
+fn an_expression(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|fields| fields.contains_key("@path") || fields.contains_key("@call"))
 }
 
 /// The first catalog other than the basic catalog that a call inside `value`
 /// names as its own.
 fn another_catalog(value: &Value) -> Option<String> {
     match value {
-        Value::Object(fields) => fields
-            .get("@call")
-            .and(fields.get("catalogId"))
+        Value::Object(fields) if fields.contains_key("@call") => fields
+            .get("catalogId")
             .and_then(Value::as_str)
             .filter(|catalog| *catalog != BASIC_CATALOG)
             .map(str::to_string)
-            .or_else(|| fields.values().find_map(another_catalog)),
+            .or_else(|| {
+                expression_arguments(fields)
+                    .into_iter()
+                    .find_map(another_catalog)
+            }),
+        Value::Object(fields) => fields.values().find_map(another_catalog),
         Value::Array(values) => values.iter().find_map(another_catalog),
         _ => None,
     }
@@ -493,9 +666,10 @@ fn text_at(written: &Map<String, Value>, key: &str) -> Result<String, Refusal> {
 
 /// The literal the basic catalog types a dynamic property as, where it is
 /// not a binding or a call.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Literal {
     Text,
+    Number,
     Truth,
     Texts,
     /// An icon's name, or the SVG path it is drawn from.
@@ -523,9 +697,9 @@ fn optional(
 /// binding to a path, or a call.
 fn well_shaped(value: &Value, literal: Literal) -> bool {
     match (value, literal) {
-        (Value::String(_), Literal::Text | Literal::Icon) | (Value::Bool(_), Literal::Truth) => {
-            true
-        }
+        (Value::String(_), Literal::Text | Literal::Icon)
+        | (Value::Number(_), Literal::Number)
+        | (Value::Bool(_), Literal::Truth) => true,
         (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
         (Value::Object(fields), Literal::Icon) => match fields.get("svgPath") {
             Some(path) => fields.len() == 1 && well_shaped(path, Literal::Text),
@@ -551,10 +725,14 @@ fn bound(fields: &Map<String, Value>) -> bool {
 }
 
 /// Whether `fields` are a call: a function's name, perhaps the catalog it
-/// is from, and perhaps its arguments, each an argument in turn.
+/// is from, and perhaps its arguments, each an argument in turn. A call to
+/// one of the basic catalog's functions gives the arguments it defines.
 fn called(fields: &Map<String, Value>) -> bool {
-    fields.get("@call").is_some_and(Value::is_string)
-        && fields.get("catalogId").is_none_or(Value::is_string)
+    let Some(name) = fields.get("@call").and_then(Value::as_str) else {
+        return false;
+    };
+    let catalog = fields.get("catalogId");
+    catalog.is_none_or(Value::is_string)
         && fields.iter().all(|(key, value)| match key.as_str() {
             "@call" | "catalogId" => true,
             "args" => value
@@ -562,12 +740,21 @@ fn called(fields: &Map<String, Value>) -> bool {
                 .is_some_and(|args| args.values().all(an_argument)),
             _ => false,
         })
+        && (catalog.is_some_and(|catalog| catalog != BASIC_CATALOG)
+            || given_its_arguments(name, fields.get("args")))
 }
 
 /// Whether `value` can be passed to a function or carried in an event's
-/// context: a literal of any type, or a binding or a call.
+/// context: a binding or a call, or a literal of any type. A literal object
+/// names none of its keys as a binding or a call would, with one `@`.
 fn an_argument(value: &Value) -> bool {
-    !value.is_object() || bound_or_called(value)
+    match value {
+        Value::Object(_) if an_expression(value) => bound_or_called(value),
+        Value::Object(fields) => fields
+            .keys()
+            .all(|key| !key.starts_with('@') || key.starts_with("@@")),
+        _ => true,
+    }
 }
 
 /// Whether `value` is a Button's action: an event, which has a name and may

@@ -6,8 +6,9 @@ use regex_lite::RegexBuilder;
 use serde_json::Value;
 
 use super::format;
+use super::pattern;
 use super::template::{self, Piece};
-use super::{Budget, Refusal, BASIC_FUNCTIONS, BYTES_A_UNIT};
+use super::{a_basic_function, Budget, Refusal, BYTES_A_UNIT};
 
 /// The most fraction digits a number is written with, which is the most
 /// `Intl.NumberFormat` takes. A surface asking for more gets this many.
@@ -189,7 +190,7 @@ impl<'a> Scope<'a> {
             }
             // A template from the data model can call what reading the
             // surface could not see.
-            undocumented if !BASIC_FUNCTIONS.contains(&undocumented) => {
+            undocumented if !a_basic_function(undocumented) => {
                 self.budget
                     .refuse(Refusal::AgentFunction(undocumented.to_string()));
                 Value::Null
@@ -199,14 +200,13 @@ impl<'a> Scope<'a> {
     }
 
     /// Whether `value` holds a match for `pattern`, read as A2UI's regex
-    /// dialect: a portable subset of ECMAScript patterns, case-sensitive,
-    /// with `.` matching no line break. A pattern longer than A2UI allows, or
-    /// one that does not compile within `LARGEST_COMPILED_PATTERN`, matches
-    /// nothing. Each match is paid for as though the pattern compiled to the
-    /// most it may, times the value's length, which bounds what compiling
-    /// and matching cost.
+    /// dialect, as `pattern::written` says. A pattern longer than A2UI
+    /// allows, one `regex-lite` cannot match alike, or one that does not
+    /// compile within `LARGEST_COMPILED_PATTERN`, matches nothing. Each match is paid for as though the pattern compiled to the
+    /// most it may, times every byte of the value, which bounds what
+    /// compiling and matching cost.
     fn matches(&self, value: &str, pattern: &str) -> bool {
-        let cost = 1 + (LARGEST_COMPILED_PATTERN / BYTES_A_UNIT) * (1 + value.len() / BYTES_A_UNIT);
+        let cost = 1 + LARGEST_COMPILED_PATTERN.saturating_mul(1 + value.len()) / BYTES_A_UNIT;
         if pattern.chars().count() > LONGEST_PATTERN || !self.budget.spend(cost) {
             return false;
         }
@@ -215,11 +215,12 @@ impl<'a> Scope<'a> {
             .borrow_mut()
             .entry(pattern.to_string())
             .or_insert_with(|| {
-                RegexBuilder::new(pattern)
-                    .crlf(true)
-                    .size_limit(LARGEST_COMPILED_PATTERN)
-                    .build()
-                    .ok()
+                pattern::written(pattern).and_then(|written| {
+                    RegexBuilder::new(&written)
+                        .size_limit(LARGEST_COMPILED_PATTERN)
+                        .build()
+                        .ok()
+                })
             })
             .as_ref()
             .is_some_and(|regex| regex.is_match(value))
@@ -290,7 +291,7 @@ fn within(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
 
 /// Whether a resolved value holds, as A2UI's logic functions read it: true,
 /// or a check's result that is valid.
-fn truth_of(value: &Value) -> bool {
+pub(super) fn truth_of(value: &Value) -> bool {
     match value {
         Value::Bool(truth) => *truth,
         Value::Object(result) => result.get("valid") == Some(&Value::Bool(true)),

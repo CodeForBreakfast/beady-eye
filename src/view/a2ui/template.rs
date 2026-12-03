@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Number, Value};
 
+use super::expression_arguments;
+
 /// What a template is made of, in order.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Piece {
@@ -52,29 +54,34 @@ pub(super) fn pieces(written: &str) -> Vec<Piece> {
     pieces
 }
 
-/// Adds to `calls` the name of every function `value` calls, directly or
-/// inside a `formatString` template it holds as text.
+/// Adds to `calls` the name of every function `value` calls, directly, in
+/// its arguments, or inside a `formatString` template it holds as text. A
+/// literal argument calls nothing, whatever it holds.
 pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) {
     match value {
         Value::Object(fields) => {
-            if let Some(name) = fields.get("@call").and_then(Value::as_str) {
-                calls.insert(name.to_string());
-                if name == "formatString" {
-                    if let Some(template) = fields
-                        .get("args")
-                        .and_then(|args| args.get("value"))
-                        .and_then(Value::as_str)
-                    {
-                        for piece in pieces(template) {
-                            if let Piece::Expression(expression) = piece {
-                                called(&expression, calls);
-                            }
+            let Some(name) = fields.get("@call").and_then(Value::as_str) else {
+                for field in fields.values() {
+                    called(field, calls);
+                }
+                return;
+            };
+            calls.insert(name.to_string());
+            if name == "formatString" {
+                if let Some(template) = fields
+                    .get("args")
+                    .and_then(|args| args.get("value"))
+                    .and_then(Value::as_str)
+                {
+                    for piece in pieces(template) {
+                        if let Piece::Expression(expression) = piece {
+                            called(&expression, calls);
                         }
                     }
                 }
             }
-            for field in fields.values() {
-                called(field, calls);
+            for argument in expression_arguments(fields) {
+                called(argument, calls);
             }
         }
         Value::Array(values) => {

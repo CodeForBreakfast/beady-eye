@@ -179,8 +179,8 @@ struct Row {
     parent: Option<String>,
     #[serde(default, deserialize_with = "none_is_empty")]
     dependencies: Vec<RowDependency>,
-    #[serde(default, deserialize_with = "text_of_each_value")]
-    metadata: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "metadata_written")]
+    metadata: Metadata,
     /// The row's `created_by`. The row's `owner` is an address and is not
     /// read: nothing draws it.
     #[serde(default)]
@@ -251,7 +251,8 @@ impl Row {
                     }
                 })
                 .collect(),
-            metadata: row.metadata,
+            metadata: row.metadata.text,
+            metadata_not_strings: row.metadata.not_strings,
             created_by: row.created_by,
             assignee: row.assignee,
             labels: row.labels,
@@ -296,6 +297,14 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
     Ok(Option::<Status>::deserialize(d)?.unwrap_or_else(|| Status::Other(String::new())))
 }
 
+/// A bead's metadata as `bdi` holds it: each value as the text it prints as,
+/// and which of them were written as JSON other than a string.
+#[derive(Default)]
+struct Metadata {
+    text: BTreeMap<String, String>,
+    not_strings: BTreeSet<String>,
+}
+
 /// A bead's metadata is whatever JSON was written into it, and bdi draws it
 /// as text. So each value is read as the text it prints as, and a value that
 /// is not a string costs nothing.
@@ -307,9 +316,7 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
 ///
 /// A tracker is read whole, so the alternative is not a bead without its
 /// badge — it is every bead in that project, gone.
-fn text_of_each_value<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
+fn metadata_written<'de, D: Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
     Ok(Option::<serde_json::Value>::deserialize(d)?
         .as_ref()
         .and_then(object_written_either_way)
@@ -333,14 +340,19 @@ fn object_written_either_way(
     }
 }
 
-fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> BTreeMap<String, String> {
-    fields
-        .into_iter()
-        .map(|(key, value)| match value {
-            serde_json::Value::String(text) => (key, text),
-            written => (key, written.to_string()),
-        })
-        .collect()
+fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> Metadata {
+    let mut metadata = Metadata::default();
+    for (key, value) in fields {
+        let text = match value {
+            serde_json::Value::String(text) => text,
+            written => {
+                metadata.not_strings.insert(key.clone());
+                written.to_string()
+            }
+        };
+        metadata.text.insert(key, text);
+    }
+    metadata
 }
 
 /// One row of `bd blocked --json`, which carries a blocker set no dep-tree
@@ -2310,6 +2322,11 @@ mod tests {
             beads[1].metadata.get("working_topic"),
             Some(&"x".to_string()),
             "a string keeps its own text, without the quotes JSON writes it in"
+        );
+        assert_eq!(
+            beads[1].metadata_not_strings,
+            BTreeSet::from(["attempts".to_string()]),
+            "the bead says which values were not strings"
         );
     }
 

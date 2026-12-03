@@ -1,7 +1,7 @@
 //! What a tracker and a session say, as `bdi` holds it.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -101,6 +101,9 @@ pub struct Bead {
     /// Whatever was written into the bead's metadata, each value as the
     /// text it prints as.
     pub metadata: BTreeMap<String, String>,
+    /// The keys of `metadata` whose values were written as JSON other than a
+    /// string.
+    pub metadata_not_strings: BTreeSet<String>,
     /// Every value the row held that no text field here holds, under the key
     /// that names it: a field by its own name, and a member of a field's
     /// object by the two joined with a dot. So a field bd grows is drawable

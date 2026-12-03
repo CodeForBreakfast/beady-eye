@@ -1866,7 +1866,9 @@ a root silently missing — the same principle as the default filter.
 **A bead's A2UI surface the window cannot draw falls back to the
 description,** under one quiet line saying why. These are the reasons in
 section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
-not one whole A2UI v1.0 `createSurface` message, or not JSON; its version is
+not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
+which every call to a basic catalog function gives the arguments the catalog
+defines for it; its version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
@@ -1882,9 +1884,8 @@ value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
 follows. A pattern may compile to four kilobytes, and one that compiles
-larger matches nothing. Each match costs one, and 256 more for the value's
-first sixteen bytes and for each sixteen after, as though the pattern
-compiled to the most it may. The
+larger matches nothing. Each match costs 257, and 256 more for each byte of
+the value, as though the pattern compiled to the most it may. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 
@@ -4299,7 +4300,8 @@ its own:
   URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
-  value, a box `☑` or `☐`, each option of a choice `◉` or `○`, or `☑` or
+  value, a box `☑` where its value is true or a check that holds and `☐`
+  where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen, and a date as written. **Button** draws
   its child greyed, between brackets unless it is borderless.
 
@@ -4308,10 +4310,14 @@ no Button, so it evaluates none of a Button's checks. It resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. `formatDate` reads a
-timestamp's date and time as they are written. `regex` reads A2UI's pattern
-dialect with Rust's `regex-lite`, which takes the same portable subset of
-ECMAScript patterns, and `email` takes an address as one `@` between a name
-and a domain with a dot in it, with no space anywhere. A surface using any other component falls back, as
+timestamp's date and time as they are written, and an offset after it
+only where one is written. `regex` writes A2UI's pattern dialect for Rust's
+`regex-lite`, which reads most of it alike: `.` and `\s` are written as
+ECMAScript reads them, and a class holds its characters literally. A pattern
+holding a group other than a plain one, such as a lookahead, matches nothing.
+`email` takes an address as one `@` between a name and a domain with a dot
+in it, with no space anywhere. A surface using any other component falls
+back, as
 *Degradation is the rule either way* says. Video and AudioPlayer join the
 list when a bead needs one.
 

@@ -421,9 +421,22 @@ pub struct Page {
 /// What `node` holds under `surface_key`, the key the config names for a
 /// bead's A2UI surface. Nothing where the config names no key, so `bdi` draws
 /// nothing from a key no configuration names.
+///
+/// The convention stores a surface as a JSON string. A value written as
+/// anything else is given as `NOT_A_STORED_SURFACE`, which reads as
+/// malformed, so the window says why it draws the description instead.
 pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a str> {
-    node.metadata.get(surface_key?).map(String::as_str)
+    let key = surface_key?;
+    let stored = node.metadata.get(key)?;
+    if node.metadata_not_strings.contains(key) {
+        return Some(NOT_A_STORED_SURFACE);
+    }
+    Some(stored)
 }
+
+/// What a surface key holding a value that is not a string is read as: no
+/// JSON at all.
+const NOT_A_STORED_SURFACE: &str = "";
 
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1234,6 +1247,7 @@ mod tests {
             due_at: None,
             lease_expires_at: None,
             metadata: Default::default(),
+            metadata_not_strings: Default::default(),
             parent: Some(related(
                 "dun-7",
                 Edge::ParentChild,
@@ -1378,6 +1392,7 @@ mod tests {
             created_at: None,
             updated_at: None,
             metadata: Default::default(),
+            metadata_not_strings: Default::default(),
             parent: None,
             depends_on: Vec::new(),
             children: Vec::new(),
@@ -3499,5 +3514,21 @@ mod tests {
         assert_eq!(surface_of(&bead, Some("a2ui_surface")), Some(SURFACE));
         assert_eq!(surface_of(&bead, Some("another_key")), None);
         assert_eq!(surface_of(&bead, None), None);
+    }
+
+    /// The convention stores a surface as a JSON string. One written as an
+    /// object reads as the same text, and is malformed all the same.
+    #[test]
+    fn a_surface_stored_as_anything_but_a_string_is_malformed() {
+        let bead = Node {
+            metadata: [("a2ui_surface".to_string(), SURFACE.to_string())].into(),
+            metadata_not_strings: ["a2ui_surface".to_string()].into(),
+            ..a_bead()
+        };
+        let stored = surface_of(&bead, Some("a2ui_surface")).expect("the bead stores a surface");
+        assert_eq!(
+            crate::view::a2ui::read(stored, &bead.id).err(),
+            Some(crate::view::a2ui::Refusal::Malformed)
+        );
     }
 }

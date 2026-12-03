@@ -969,6 +969,88 @@ fn an_events_context_is_read_for_its_values_not_its_keys() {
     );
 }
 
+/// An event's context may carry a literal object. What it holds is data,
+/// however it is written deeper down, so long as none of its own keys is
+/// written as a binding's or a call's would be.
+#[test]
+fn an_events_context_carries_literal_objects() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "award", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Award"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(button(json!({"selection": {"id": "gullrock"}})), None);
+    assert_eq!(
+        button(json!({"selection": {"@@id": "gullrock", "tender": {"@call": "tideAt"}}})),
+        None
+    );
+    assert_eq!(
+        button(json!({"selection": {"@id": "gullrock"}})),
+        Some(Refusal::Malformed)
+    );
+}
+
+/// A call to one of the basic catalog's functions gives the arguments the
+/// catalog defines for it, or the surface is malformed.
+#[test]
+fn a_call_missing_or_mistyping_its_arguments_is_malformed() {
+    let text = |call: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": call})];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    let depth = json!({"@path": "/depth"});
+    for call in [
+        json!({"@call": "formatNumber", "args": {"value": depth}}),
+        json!({"@call": "formatNumber", "args": {"value": 4.5, "decimals": 1, "grouping": false}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "min": 3}}),
+        json!({"@call": "and", "args": {"values": [true, depth]}}),
+        json!({"@call": "@index"}),
+    ] {
+        assert_eq!(text(call.clone()), None, "{call}");
+    }
+    for call in [
+        json!({"@call": "formatNumber"}),
+        json!({"@call": "formatNumber", "args": {}}),
+        json!({"@call": "formatNumber", "args": {"value": "4.5"}}),
+        json!({"@call": "formatNumber", "args": {"value": depth, "places": 1}}),
+        json!({"@call": "formatCurrency", "args": {"value": depth}}),
+        json!({"@call": "regex", "args": {"value": "MP-0042", "pattern": depth}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake"}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "min": 1.5}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "max": -1}}),
+        json!({"@call": "numeric", "args": {"value": depth, "min": "5"}}),
+        json!({"@call": "and", "args": {"values": [true]}}),
+        json!({"@call": "or", "args": {"values": [true, "yes"]}}),
+        json!({"@call": "not", "args": {"value": 1}}),
+        json!({"@call": "pluralize", "args": {"value": 2, "one": "berth"}}),
+    ] {
+        assert_eq!(text(call.clone()), Some(Refusal::Malformed), "{call}");
+    }
+}
+
+/// A CheckBox bound to a check's result shows whether the check holds, as
+/// the catalog reads a truth.
+#[test]
+fn a_checkbox_bound_to_a_checks_result_shows_whether_it_holds() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["held", "failed"]}),
+        json!({"id": "held", "component": "CheckBox", "label": "Held", "value": {"@path": "/held"}}),
+        json!({"id": "failed", "component": "CheckBox", "label": "Failed", "value": {"@path": "/failed"}}),
+    ];
+    let model =
+        json!({"held": {"valid": true}, "failed": {"valid": false, "message": "Too shallow"}});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60).expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(rows, ["☑ Held", "☐ Failed"]);
+}
+
 /// Each item of a list looks up a long path. Each lookup pays for the path
 /// it follows, found or not, so the drawing runs out rather than following
 /// it once for every item.
@@ -980,6 +1062,22 @@ fn a_list_that_looks_up_a_long_path_for_every_item_is_too_large() {
         json!({"id": "berth", "component": "Text", "text": {"@path": path}}),
     ];
     let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 10_000]}));
+    assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
+}
+
+/// Each item of a list matches a pattern against a value. Each match pays
+/// for the most the pattern may compile to times every byte of the value,
+/// so the drawing runs out rather than matching it for every item.
+#[test]
+fn a_list_that_matches_a_pattern_for_every_item_is_too_large() {
+    let matched =
+        json!({"@call": "regex", "args": {"value": {"@path": "/log"}, "pattern": "silt"}});
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "CheckBox", "label": "Silted", "value": matched}),
+    ];
+    let model = json!({"log": "x".repeat(100), "berths": vec![0; 100]});
+    let stored = stored_with("ark-7d3", components, model);
     assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
 }
 
