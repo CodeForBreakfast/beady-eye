@@ -4,7 +4,8 @@
 //! An expression is a data path, such as `${/count}` or `${name}`, or a call
 //! with named arguments, such as `${formatNumber(value:${/volume},
 //! decimals:1)}`. An argument is a nested expression, a quoted string, a
-//! number, `true` or `false`. `\${` is a literal `${`.
+//! number, `true` or `false`. A backslash in a quoted string escapes the
+//! character after it. `\${` is a literal `${`.
 
 use std::collections::BTreeSet;
 
@@ -184,10 +185,7 @@ impl<'a> Reader<'a> {
             return Some(value);
         }
         if let Some(quote) = self.rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
-            let body = &self.rest[1..];
-            let end = body.find(quote)?;
-            self.rest = &body[end + 1..];
-            return Some(Value::String(body[..end].to_string()));
+            return self.quoted(quote).map(Value::String);
         }
         let word = self.word();
         match word {
@@ -202,6 +200,30 @@ impl<'a> Reader<'a> {
                     Err(_) => Value::Number(number),
                 }),
         }
+    }
+
+    /// The string quoted by `quote` at the cursor, read past its closing
+    /// quote. A backslash escapes the character after it, and `\\n`, `\\t`
+    /// and `\\r` are a newline, a tab and a carriage return.
+    fn quoted(&mut self, quote: char) -> Option<String> {
+        let mut said = String::new();
+        let mut chars = self.rest.char_indices().skip(1);
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '\\' => said.push(match chars.next()?.1 {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    escaped => escaped,
+                }),
+                _ if c == quote => {
+                    self.rest = &self.rest[at + c.len_utf8()..];
+                    return Some(said);
+                }
+                _ => said.push(c),
+            }
+        }
+        None
     }
 
     /// The run of characters a name, a path or a number is made of.
@@ -262,6 +284,31 @@ mod tests {
                     "decimals": 1,
                 },
             }))]
+        );
+    }
+
+    /// A quoted argument holds its own quote, and a backslash, after a
+    /// backslash, and `\\n`, `\\t` and `\\r` are a newline, a tab and a
+    /// carriage return.
+    #[test]
+    fn a_quoted_argument_reads_what_a_backslash_escapes() {
+        let value = |template: &str| match pieces(template).as_slice() {
+            [Piece::Expression(call)] => call["args"]["value"].clone(),
+            pieces => panic!("{template} read as {pieces:?}"),
+        };
+        assert_eq!(value(r"${formatString(value:'It\'s ready')}"), "It's ready");
+        assert_eq!(
+            value(r#"${formatString(value:"say \"hi\"")}"#),
+            "say \"hi\""
+        );
+        assert_eq!(value(r"${formatString(value:'a\\b')}"), "a\\b");
+        assert_eq!(value(r"${formatString(value:'a\nb\tc\rd')}"), "a\nb\tc\rd");
+        assert_eq!(value(r"${formatString(value:'}{')}"), "}{");
+        assert_eq!(
+            pieces(r"${formatString(value:'never closed\')}"),
+            [Piece::Text(
+                r"${formatString(value:'never closed\')}".to_string()
+            )]
         );
     }
 

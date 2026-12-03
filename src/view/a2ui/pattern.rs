@@ -52,7 +52,7 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                 let negated = chars.next_if_eq(&'^').is_some();
                 if chars.next_if_eq(&']').is_some() {
                     // ECMAScript's `[]` matches nothing, and `[^]` anything.
-                    written.push_str(if negated { r"(?s:.)" } else { r"\b\B" });
+                    written.push_str(if negated { r"(?s:.)" } else { r"(?:\b\B)" });
                 } else {
                     in_class = true;
                     written.push_str(if negated { "[^" } else { "[" });
@@ -132,6 +132,15 @@ mod tests {
     fn an_empty_class_matches_nothing_and_its_negation_anything() {
         assert!(!matches("a[]", "a"));
         assert!(matches("^a[^]$", "a\n"));
+    }
+
+    /// An empty class is one atom, so a quantifier after it repeats the
+    /// whole of it.
+    #[test]
+    fn a_quantifier_after_an_empty_class_repeats_the_whole_class() {
+        assert!(matches("^a[]*b$", "ab"));
+        assert!(matches("^a[]?b$", "ab"));
+        assert!(!matches("^a[]+b$", "ab"));
     }
 
     #[test]

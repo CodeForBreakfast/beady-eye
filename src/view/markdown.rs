@@ -215,8 +215,9 @@ fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Sp
     let mut holds_a_glyph = false;
     for span in word {
         let mut kept = String::new();
-        for glyph in span.content.chars() {
-            let width = columns_of(glyph.encode_utf8(&mut [0; 4]));
+        for glyph in span.styled_graphemes(Style::default()) {
+            let glyph = glyph.symbol;
+            let width = columns_of(glyph);
             if holds_a_glyph && used + width > limit {
                 let piece = pieces.last_mut().expect("there is always a piece");
                 if !kept.is_empty() {
@@ -227,7 +228,7 @@ fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Sp
                 used = 0;
             }
             used += width;
-            kept.push(glyph);
+            kept.push_str(glyph);
             holds_a_glyph = true;
         }
         if !kept.is_empty() {
@@ -731,6 +732,16 @@ mod tests {
     #[test]
     fn a_word_wider_than_the_window_is_broken_rather_than_lost() {
         assert_eq!(words(&rows("abcdefghij", 4)), ["abcd", "efgh", "ij"]);
+    }
+
+    /// A glyph made of several characters, such as an emoji joined from
+    /// others or a letter with a combining accent, is never split across
+    /// rows.
+    #[test]
+    fn a_word_is_never_broken_inside_a_glyph() {
+        let coder = "\u{1F469}\u{200D}\u{1F4BB}";
+        assert_eq!(words(&rows(&format!("ab{coder}"), 2)), ["ab", coder]);
+        assert_eq!(words(&rows("abe\u{301}cd", 3)), ["abe\u{301}", "cd"]);
     }
 
     /// A word far wider than the window is broken in one pass along it, so
