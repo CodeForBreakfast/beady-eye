@@ -2330,7 +2330,10 @@ fn a_watcher_says_whether_it_writes_to_a_socket_while_its_threads_come_and_go() 
         })
         .collect();
 
-    while !coming_and_going.iter().all(|consumers| consumers.is_finished()) {
+    while !coming_and_going
+        .iter()
+        .all(|consumers| consumers.is_finished())
+    {
         writing_to_a_socket(watcher.pid());
     }
 
