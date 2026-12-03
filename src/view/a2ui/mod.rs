@@ -159,7 +159,7 @@ const BASIC_FUNCTIONS: [Function; 15] = {
                 ("other", STRING),
             ],
         ),
-        ("openUrl", &["url"], &[("url", STRING)]),
+        ("openUrl", &["url"], &[("url", Dynamic(Literal::Address))]),
         ("and", &["values"], &[("values", Truths)]),
         ("or", &["values"], &[("values", Truths)]),
         ("not", &["value"], &[("value", BOOLEAN)]),
@@ -680,6 +680,9 @@ enum Literal {
     Texts,
     /// An icon's name, or the SVG path it is drawn from.
     Icon,
+    /// An address to open, which A2UI's reference renderer takes as text
+    /// holding no white space once trimmed.
+    Address,
 }
 
 /// A dynamic value `key` holds, which drawing resolves.
@@ -707,6 +710,10 @@ fn well_shaped(value: &Value, literal: Literal) -> bool {
         | (Value::Number(_), Literal::Number)
         | (Value::Bool(_), Literal::Truth) => true,
         (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
+        (Value::String(address), Literal::Address) => {
+            let address = address.trim_matches(bound::a_javascript_space);
+            !address.is_empty() && !address.contains(bound::a_javascript_space)
+        }
         (Value::Object(fields), Literal::Icon) => match fields.get("svgPath") {
             Some(path) => fields.len() == 1 && well_shaped(path, Literal::Text),
             None => bound(fields),

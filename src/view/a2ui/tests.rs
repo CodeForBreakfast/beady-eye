@@ -711,6 +711,73 @@ fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
     }
 }
 
+/// An image's stand-in is one line, so its description is drawn on one,
+/// and stays a link the terminal can open where it is the link.
+#[test]
+fn an_image_description_of_several_lines_is_drawn_on_one() {
+    let drawn = |url: &str, width: usize| {
+        let components = vec![json!({
+            "id": "root",
+            "component": "Image",
+            "url": url,
+            "description": "North\n\tberth\u{7}",
+        })];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(width))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let openable = drawn.links.iter().all(|(row, span, to)| {
+            crate::view::fitted::openable(&drawn.rows[*row][*span].content, to)
+        });
+        (row, drawn.links.len(), openable)
+    };
+    assert_eq!(
+        drawn("https://charts.example.org/n.png", 60),
+        (
+            "▣ North berth https://charts.example.org/n.png".to_string(),
+            1,
+            true
+        )
+    );
+    assert_eq!(
+        drawn("https://charts.example.org/n.png", 20),
+        ("▣ North berth".to_string(), 1, true)
+    );
+}
+
+/// `openUrl` takes an address as A2UI's reference renderer checks one: text
+/// that holds no space once trimmed, relative or not, or a binding or a
+/// call.
+#[test]
+fn a_call_to_open_an_address_that_holds_a_space_is_malformed() {
+    let label = json!({"id": "said", "component": "Text", "text": "Chart"});
+    let opening = |url: Value| {
+        let action = json!({"functionCall": {"@call": "openUrl", "args": {"url": url}}});
+        let button =
+            json!({"id": "root", "component": "Button", "child": "said", "action": action});
+        read(&stored("ark-7d3", vec![button, label.clone()]), "ark-7d3").err()
+    };
+    for url in [
+        json!("https://charts.example.org/n.png"),
+        json!(" charts/n.png\n"),
+        json!({"@path": "/chart"}),
+    ] {
+        assert_eq!(opening(url.clone()), None, "{url}");
+    }
+    for url in [
+        json!(""),
+        json!(" \u{FEFF}"),
+        json!("charts/north berth.png"),
+        json!("a\u{3000}b"),
+    ] {
+        assert_eq!(opening(url.clone()), Some(Refusal::Malformed), "{url}");
+    }
+    assert_eq!(opening(json!("charts/\u{85}n.png")), None);
+}
+
 /// A component drawn inside itself would draw for ever, so the surface is
 /// not one whole surface.
 #[test]

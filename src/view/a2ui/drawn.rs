@@ -280,7 +280,7 @@ impl<'a> Drawing<'a> {
                 let url = scope.text(url);
                 let description = description
                     .as_ref()
-                    .map(|description| scope.text(description))
+                    .map(|description| one_line(&scope.text(description)))
                     .filter(|description| !description.is_empty());
                 vec![image(description, &url, width)]
             }
@@ -592,6 +592,15 @@ fn image(description: Option<String>, url: &str, width: usize) -> Row {
         (None, None) => {}
     }
     row
+}
+
+/// `text` on one line: each run of white space and control characters in it
+/// a single space, and none at either end.
+fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `text` as it fits in `room` columns: whole, or cut short where there is

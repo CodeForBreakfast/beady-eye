@@ -1868,7 +1868,7 @@ description,** under one quiet line saying why. These are the reasons in
 section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
 not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
 which every call to a basic catalog function gives the arguments the catalog
-defines for it, whether the call is written as JSON or inside a
+defines for it, as A2UI's reference renderer checks them, whether the call is written as JSON or inside a
 `formatString` template, and every `${` a template does not escape opens an
 expression that reads by the grammar of A2UI's reference renderer; its
 version is
@@ -4306,8 +4306,8 @@ its own:
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
   drawn from an SVG path, draws as `◇`.
 - **Image** draws as one stand-in line: `▣`, its description, and its URL as
-  a link the terminal can open, because the terminal decodes no image. A
-  description that would push the link off the row is cut short. Where the
+  a link the terminal can open, because the terminal decodes no image. The
+  description is drawn on one line. A description that would push the link off the row is cut short. Where the
   URL is too wide to leave the description room, the description is the
   link. Only an `http:` or `https:` URL a browser could open is linked: its
   host is a name holding nothing a host cannot once its percent escapes

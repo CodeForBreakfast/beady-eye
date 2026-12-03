@@ -381,11 +381,17 @@ fn javascript_number(value: &Value) -> f64 {
     }
 }
 
+/// Whether JavaScript's `trim` and `\s` take `c` as white space: Unicode's
+/// white space but the next-line control, and the byte order mark.
+pub(super) fn a_javascript_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
 /// The number JavaScript reads `text` as: nothing but white space is zero,
 /// a `0x`, `0o` or `0b` prefix gives the base of the digits after it, and
 /// `Infinity` is written out.
 fn number_written(text: &str) -> f64 {
-    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    let text = text.trim_matches(a_javascript_space);
     if text.is_empty() {
         return 0.0;
     }
@@ -569,6 +575,14 @@ mod tests {
         assert_eq!(text_of(&json!(1e21)), "1e+21");
         assert_eq!(text_of(&json!(1.5e300)), "1.5e+300");
         assert_eq!(text_of(&json!(u64::MAX)), "18446744073709552000");
+    }
+
+    /// Text reads as a number past the white space JavaScript trims, which
+    /// takes in the byte order mark and leaves out the next-line control.
+    #[test]
+    fn text_reads_as_a_number_past_javascripts_white_space() {
+        assert_eq!(number_written("\u{FEFF} 16\u{3000}\n"), 16.0);
+        assert!(number_written("\u{85}16").is_nan());
     }
 
     /// An array or an object shows as JSON, its numbers as JavaScript
