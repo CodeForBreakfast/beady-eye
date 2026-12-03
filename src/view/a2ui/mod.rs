@@ -145,6 +145,16 @@ impl Budget {
         }
     }
 
+    /// Whether `work` is left, without spending it, for work that is paid
+    /// for once it is done but cannot be undone once started. Where it is
+    /// not, nothing is left at all.
+    pub(super) fn affords(&self, work: usize) -> bool {
+        if work > self.left.get() {
+            self.exhaust();
+        }
+        !self.spent()
+    }
+
     /// Spend what `text` costs, answering whether there was that much left.
     pub(super) fn spend_on(&self, text: &str) -> bool {
         self.spend(1 + text.len() / BYTES_A_UNIT)
@@ -374,33 +384,58 @@ fn text_at(written: &Map<String, Value>, key: &str) -> Result<String, Refusal> {
         .ok_or(Refusal::Malformed)
 }
 
+/// The literal the basic catalog types a dynamic property as, where it is
+/// not a binding or a call.
+#[derive(Clone, Copy)]
+enum Literal {
+    Text,
+    Truth,
+    Texts,
+}
+
 /// A dynamic value `key` holds, which drawing resolves.
-fn dynamic(written: &Map<String, Value>, key: &str) -> Result<Value, Refusal> {
-    optional(written, key)?.ok_or(Refusal::Malformed)
+fn dynamic(written: &Map<String, Value>, key: &str, literal: Literal) -> Result<Value, Refusal> {
+    optional(written, key, literal)?.ok_or(Refusal::Malformed)
 }
 
 /// A dynamic value `key` holds where it may be left out.
-fn optional(written: &Map<String, Value>, key: &str) -> Result<Option<Value>, Refusal> {
+fn optional(
+    written: &Map<String, Value>,
+    key: &str,
+    literal: Literal,
+) -> Result<Option<Value>, Refusal> {
     match written.get(key) {
-        Some(value) if !well_shaped(value) => Err(Refusal::Malformed),
+        Some(value) if !well_shaped(value, literal) => Err(Refusal::Malformed),
         value => Ok(value.cloned()),
     }
 }
 
-/// Whether `value` is a dynamic value at all: a literal, a binding to a
-/// path, or a call whose arguments are dynamic values in turn. An object is
-/// only ever one of the last two.
-fn well_shaped(value: &Value) -> bool {
+/// Whether `value` is a dynamic value typed as `literal`: that literal, a
+/// binding to a path, or a call.
+fn well_shaped(value: &Value, literal: Literal) -> bool {
+    match (value, literal) {
+        (Value::String(_), Literal::Text) | (Value::Bool(_), Literal::Truth) => true,
+        (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
+        (Value::Object(_), _) => bound_or_called(value),
+        _ => false,
+    }
+}
+
+/// Whether `value` is a binding to a path, or a call whose arguments are
+/// each a literal of any type or a binding or a call in turn. An object is
+/// only ever one of those two.
+fn bound_or_called(value: &Value) -> bool {
     let Value::Object(fields) = value else {
-        return true;
+        return false;
     };
     if fields.get("@path").is_some_and(Value::is_string) {
         return true;
     }
+    let argument = |value: &Value| !value.is_object() || bound_or_called(value);
     fields.get("@call").is_some_and(Value::is_string)
         && match fields.get("args") {
             None => true,
-            Some(Value::Object(args)) => args.values().all(well_shaped),
+            Some(Value::Object(args)) => args.values().all(argument),
             Some(_) => false,
         }
 }
@@ -447,13 +482,13 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         "Card" => Component::Card(text_at(written, "child")?),
         "Divider" => Component::Divider,
         "Text" => Component::Text {
-            text: dynamic(written, "text")?,
+            text: dynamic(written, "text", Literal::Text)?,
             caption: choice(written, "variant", "body")? == "caption",
         },
-        "Icon" => Component::Icon(dynamic(written, "name")?),
+        "Icon" => Component::Icon(dynamic(written, "name", Literal::Text)?),
         "Image" => Component::Image {
-            url: dynamic(written, "url")?,
-            description: optional(written, "description")?,
+            url: dynamic(written, "url", Literal::Text)?,
+            description: optional(written, "description", Literal::Text)?,
         },
         "Button" => {
             if !written.contains_key("action") {
@@ -465,16 +500,16 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             }
         }
         "TextField" => Component::TextField {
-            label: dynamic(written, "label")?,
-            value: dynamic(written, "value")?,
+            label: dynamic(written, "label", Literal::Text)?,
+            value: dynamic(written, "value", Literal::Text)?,
             obscured: choice(written, "variant", "shortText")? == "obscured",
         },
         "CheckBox" => Component::CheckBox {
-            label: dynamic(written, "label")?,
-            value: dynamic(written, "value")?,
+            label: dynamic(written, "label", Literal::Text)?,
+            value: dynamic(written, "value", Literal::Truth)?,
         },
         "ChoicePicker" => Component::ChoicePicker {
-            label: optional(written, "label")?,
+            label: optional(written, "label", Literal::Text)?,
             options: written
                 .get("options")
                 .and_then(Value::as_array)
@@ -483,17 +518,17 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 .map(|option| {
                     let option = option.as_object().ok_or(Refusal::Malformed)?;
                     Ok(Choice {
-                        label: dynamic(option, "label")?,
+                        label: dynamic(option, "label", Literal::Text)?,
                         value: text_at(option, "value")?,
                     })
                 })
                 .collect::<Result<_, Refusal>>()?,
-            value: dynamic(written, "value")?,
+            value: dynamic(written, "value", Literal::Texts)?,
             several: choice(written, "variant", "mutuallyExclusive")? == "multipleSelection",
         },
         "DateTimeInput" => Component::DateTimeInput {
-            label: optional(written, "label")?,
-            value: dynamic(written, "value")?,
+            label: optional(written, "label", Literal::Text)?,
+            value: dynamic(written, "value", Literal::Text)?,
         },
         _ => return Err(Refusal::Component(kind)),
     })

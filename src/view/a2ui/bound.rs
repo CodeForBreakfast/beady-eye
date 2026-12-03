@@ -163,13 +163,17 @@ impl<'a> Scope<'a> {
     ///
     /// The template can come from the data model, and an expression in it
     /// can call `formatString` on another, so how deep templates expand one
-    /// another is counted, and the text they make is paid for.
+    /// another is counted, and each template read and the text it makes are
+    /// paid for.
     fn format_string(&self, template: &Value) -> String {
         let Value::String(written) = template else {
             return text_of(template);
         };
         if self.expanded >= MOST_EXPANDED {
             self.budget.exhaust();
+            return String::new();
+        }
+        if !self.budget.spend_on(written) {
             return String::new();
         }
         let inside = Scope {

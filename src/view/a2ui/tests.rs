@@ -358,6 +358,36 @@ fn a_property_that_is_an_object_but_no_binding_or_call_is_malformed() {
     );
 }
 
+/// A text that would wrap to more rows than the drawing has left is too
+/// large before a row of it is made.
+#[test]
+fn a_text_that_would_wrap_past_the_budget_is_too_large() {
+    let components =
+        vec![json!({"id": "root", "component": "Text", "text": "silt".repeat(300_000)})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(1).err(), Some(Refusal::TooLarge));
+}
+
+/// Each property takes the literal the basic catalog types it as, or a
+/// binding or a call, and a surface giving it anything else is malformed.
+#[test]
+fn a_property_given_a_literal_of_the_wrong_type_is_malformed() {
+    let wrong = [
+        json!({"id": "root", "component": "Text", "text": null}),
+        json!({"id": "root", "component": "Text", "text": 4}),
+        json!({"id": "root", "component": "CheckBox", "label": "Moored", "value": "yes"}),
+        json!({"id": "root", "component": "ChoicePicker", "options": [], "value": [1]}),
+        json!({"id": "root", "component": "Image", "url": "https://charts.example.org/n.png", "description": false}),
+    ];
+    for component in wrong {
+        assert_eq!(
+            read(&stored("ark-7d3", vec![component.clone()]), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{component}"
+        );
+    }
+}
+
 /// A component drawn inside itself would draw for ever, so the surface is
 /// not one whole surface.
 #[test]

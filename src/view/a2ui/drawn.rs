@@ -232,7 +232,7 @@ impl<'a> Drawing<'a> {
                     item: scope.index,
                     text: said.clone(),
                 });
-                if !self.budget.spend_on(&said) {
+                if !self.budget.spend_on(&said) || !affords_rows(self.budget, &said, width) {
                     return Vec::new();
                 }
                 let rows = markdown::rows(&said, width).into_iter().map(Row::of);
@@ -283,12 +283,12 @@ impl<'a> Drawing<'a> {
                 } else {
                     value
                 };
-                greyed(labelled(&scope.text(label), &shown, width))
+                greyed(labelled(self.budget, &scope.text(label), &shown, width))
             }
             Component::CheckBox { label, value } => {
                 let ticked = scope.resolve(value) == Value::Bool(true);
                 let mark = if ticked { TICKED } else { UNTICKED };
-                greyed(marked(mark, &scope.text(label), width))
+                greyed(marked(self.budget, mark, &scope.text(label), width))
             }
             Component::ChoicePicker {
                 label,
@@ -303,7 +303,7 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let mut rows = label
                     .as_ref()
-                    .map(|label| wrapped(&scope.text(label), width))
+                    .map(|label| wrapped(self.budget, &scope.text(label), width))
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
                 for Choice { label, value } in options {
@@ -315,7 +315,7 @@ impl<'a> Drawing<'a> {
                     };
                     let room = width.saturating_sub(indent).max(1);
                     rows.extend(
-                        marked(mark, &scope.text(label), room)
+                        marked(self.budget, mark, &scope.text(label), room)
                             .into_iter()
                             .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
                     );
@@ -327,7 +327,7 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|label| scope.text(label))
                     .unwrap_or_default();
-                greyed(labelled(&label, &scope.text(value), width))
+                greyed(labelled(self.budget, &label, &scope.text(value), width))
             }
         }
     }
@@ -444,21 +444,21 @@ fn image(description: Option<String>, url: String, width: usize) -> Row {
 /// An input's label, then its value, wrapped to `width`. The label takes a
 /// colon unless it ends in punctuation of its own, and a value nobody has
 /// given is drawn as a dash, so an empty input still reads as one.
-fn labelled(label: &str, value: &str, width: usize) -> Vec<Row> {
+fn labelled(budget: &Budget, label: &str, value: &str, width: usize) -> Vec<Row> {
     let value = if value.is_empty() { EMPTY } else { value };
     let said = match label.chars().last() {
         None => value.to_string(),
         Some(last) if last.is_ascii_punctuation() => format!("{label} {value}"),
         Some(_) => format!("{label}: {value}"),
     };
-    wrapped(&said, width)
+    wrapped(budget, &said, width)
 }
 
 /// A box or a dot, then the text it stands beside, hanging under the text.
-fn marked(mark: &str, text: &str, width: usize) -> Vec<Row> {
+fn marked(budget: &Budget, mark: &str, text: &str, width: usize) -> Vec<Row> {
     let lead = format!("{mark} ");
     let hang = columns(&[Span::raw(lead.clone())]);
-    wrapped(text, width.saturating_sub(hang).max(1))
+    wrapped(budget, text, width.saturating_sub(hang).max(1))
         .into_iter()
         .enumerate()
         .map(|(at, row)| {
@@ -472,8 +472,19 @@ fn marked(mark: &str, text: &str, width: usize) -> Vec<Row> {
         .collect()
 }
 
-/// Plain text wrapped to `width`, with no markdown read in it.
-fn wrapped(text: &str, width: usize) -> Vec<Row> {
+/// Whether the drawing has left the rows `text` would take at the least,
+/// wrapped to `width`. The rows are paid for once they are drawn, and this
+/// keeps a text too long for the budget from being wrapped at all.
+fn affords_rows(budget: &Budget, text: &str, width: usize) -> bool {
+    budget.affords(columns_of(text) / width.max(1))
+}
+
+/// Plain text wrapped to `width`, with no markdown read in it, or nothing
+/// where the drawing cannot afford the rows it would take.
+fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
+    if !affords_rows(budget, text, width) {
+        return Vec::new();
+    }
     markdown::wrapped(text, width)
         .into_iter()
         .map(Row::of)

@@ -116,8 +116,11 @@ impl<'a> Reader<'a> {
             self.call(name)?
         } else {
             // A JSON Pointer's keys can hold spaces, so a path runs to the
-            // closing brace.
-            let end = start.find('}')?;
+            // closing brace. It stops at an opening brace too, so an
+            // expression that never closes is read no further than the next.
+            let end = start
+                .find(['}', '{'])
+                .filter(|end| start[*end..].starts_with('}'))?;
             let path = start[..end].trim_end();
             if path.is_empty() {
                 return None;
@@ -264,6 +267,14 @@ mod tests {
                 }})),
             ]
         );
+    }
+
+    /// Each opening that never closes is read only as far as the next
+    /// opening, so a template of them is read in one pass along it.
+    #[test]
+    fn a_template_of_openings_that_never_close_is_its_text() {
+        let written = "${tide ".repeat(100_000);
+        assert_eq!(pieces(&written), [Piece::Text(written.clone())]);
     }
 
     #[test]
