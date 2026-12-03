@@ -14,7 +14,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::app::{
     allocate_from_one_arena, armed_unread, hold, raise_the_open_files_limit, serve, Armed, Arming,
-    Hold, Outstanding, Parses, ReadingTrackers, Reads, Reload, CHECKED_EVERY,
+    Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
 use crate::collect::agents::{Agents, Unasked};
@@ -871,16 +871,12 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
     );
 
     let reading = crate::app::Reading::of(armed, reported).unread(armed_unread(&arms, &cfg));
-    let outstanding = Outstanding::for_a_run(cfg.tui.unanswered_after());
-    let mut collection = crate::app::Collection::default();
     let trackers = bd::Cli::new(&RealRunner)
         .waiting_at_most(cfg.bd.deadline())
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
-    let reads: Reads = Box::new(move |wanted, now, told| {
-        collection.watched(&cfg, &Unasked, &trackers, wanted, now, told)
-    });
-    let mut source = ReadingTrackers::new(reads, heard, outstanding, reading);
+    let watching = Watching::new(cfg, Box::new(Unasked), Arc::new(trackers));
+    let mut source = ReadingTrackers::for_a_run(watching, heard, reading);
     std::thread::spawn(move || {
         let log = watcher_log();
         hold(&mut source, &held, &mut |project, failure| {
