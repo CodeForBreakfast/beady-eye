@@ -23,6 +23,9 @@ Every fixture is two files:
 | `because` | Why a viewer draws the description, only where `draws` is `false`. |
 | `texts` | What some Text components show before the reader touches anything. |
 | `presses` | What a press on a Button does, starting each time from the surface as stored. |
+| `description` | The bead's description, as stored. |
+| `above_surface` | What a viewer draws of the description above the surface, only where `draws` is `true`. |
+| `without_surface` | What a viewer draws of the description where it draws the description alone. |
 
 `because` names one of the reasons in section 2 of the convention:
 
@@ -60,6 +63,12 @@ Each entry in `presses` holds these keys:
 A renderer builds the action message itself, so its keys can come in any
 order. Compare the answer's last line as JSON, by value, and every line
 before it as text.
+
+A fixture that gives a `description` gives `without_surface` too, and
+`above_surface` where a viewer draws the surface. Section 2 of the convention
+says which marker lines and which lines between them a viewer hides.
+`replaced-part` marks a part with well-formed markers, and
+`markers-not-well-formed` has a closing marker line before its opening one.
 
 Every fixture's bead is open and labelled `human`, so each Button is live
 unless a check disables it.

@@ -137,7 +137,17 @@ const ACTION_KEYS: [&str; 7] = [
 
 const OUTCOMES: [&str; 4] = ["respond", "dismiss", "opens", "disabled"];
 
-const EXPECTATION_KEYS: [&str; 6] = ["about", "bead", "draws", "because", "texts", "presses"];
+const EXPECTATION_KEYS: [&str; 9] = [
+    "about",
+    "bead",
+    "draws",
+    "because",
+    "texts",
+    "presses",
+    "description",
+    "above_surface",
+    "without_surface",
+];
 
 const TEXT_KEYS: [&str; 3] = ["component", "item", "text"];
 
@@ -148,6 +158,10 @@ const PRESS_KEYS: [&str; 8] = [
 const SET_KEYS: [&str; 2] = ["component", "value"];
 
 const DISMISS: &str = "beads.dismiss";
+
+const OPENS_REPLACED_PART: &str = "<!-- a2ui -->";
+
+const CLOSES_REPLACED_PART: &str = "<!-- /a2ui -->";
 
 const ACTION_PREFIX: &str = "a2ui-action: ";
 
@@ -524,7 +538,81 @@ fn problems(fixture: &Fixture) -> Vec<String> {
             "says neither that it draws nor that it is refused".into(),
         ),
     }
+    let draws = expect.get("draws").and_then(Value::as_bool) == Some(true);
+    if let Err(what) = check_description(expect, draws) {
+        say(&mut found, what);
+    }
     found
+}
+
+/// The lines that open and close the part of a description a surface
+/// replaces, where the description marks exactly one such part.
+fn replaced_part(lines: &[&str]) -> Option<(usize, usize)> {
+    let marker_lines = |marker: &str| -> Vec<usize> {
+        (0..lines.len())
+            .filter(|&index| lines[index].trim() == marker)
+            .collect()
+    };
+    match (
+        marker_lines(OPENS_REPLACED_PART).as_slice(),
+        marker_lines(CLOSES_REPLACED_PART).as_slice(),
+    ) {
+        (&[opens], &[closes]) if opens < closes => Some((opens, closes)),
+        _ => None,
+    }
+}
+
+/// What a viewer draws of a description: above the surface where it draws
+/// one, and alone where it does not.
+fn drawn_description(description: &str, with_surface: bool) -> String {
+    let lines: Vec<&str> = description.split('\n').collect();
+    let Some((opens, closes)) = replaced_part(&lines) else {
+        return description.to_owned();
+    };
+    let hidden = |index: usize| {
+        if with_surface {
+            (opens..=closes).contains(&index)
+        } else {
+            index == opens || index == closes
+        }
+    };
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !hidden(*index))
+        .map(|(_, line)| *line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn check_description(expect: &Value, draws: bool) -> Result<(), String> {
+    let Some(description) = expect.get("description") else {
+        return match ["above_surface", "without_surface"]
+            .into_iter()
+            .find(|key| expect.get(key).is_some())
+        {
+            Some(key) => Err(format!("gives no description, so draws no {key}")),
+            None => Ok(()),
+        };
+    };
+    let description = description
+        .as_str()
+        .ok_or("gives a description that is not a string")?;
+    let mut drawn = vec![("without_surface", false)];
+    if draws {
+        drawn.push(("above_surface", true));
+    } else if expect.get("above_surface").is_some() {
+        return Err("is refused, so draws nothing above a surface".into());
+    }
+    for (key, with_surface) in drawn {
+        let expected = drawn_description(description, with_surface);
+        match expect.get(key).and_then(Value::as_str) {
+            Some(given) if given == expected => {}
+            Some(given) => return Err(format!("gives {key} {given:?}, not {expected:?}")),
+            None => return Err(format!("gives a description, but no {key}")),
+        }
+    }
+    Ok(())
 }
 
 /// A key the README does not define is one no renderer's test reads, so a
@@ -1074,4 +1162,29 @@ fn the_refused_fixtures_cover_every_reason_for_drawing_the_description() {
         .filter(|reason| !given.contains(**reason))
         .collect();
     assert!(missing.is_empty(), "no fixture is refused as {missing:?}");
+}
+
+#[test]
+fn the_described_fixtures_mark_a_replaced_part_and_markers_that_are_not_well_formed() {
+    let mut well_formed = false;
+    let mut not_well_formed = false;
+    for fixture in fixtures() {
+        let Some(description) = fixture.expect.get("description").and_then(Value::as_str) else {
+            continue;
+        };
+        let lines: Vec<&str> = description.split('\n').collect();
+        let marked = lines.iter().any(|line| {
+            [OPENS_REPLACED_PART, CLOSES_REPLACED_PART].contains(&line.trim())
+        });
+        match replaced_part(&lines) {
+            Some(_) => well_formed = true,
+            None if marked => not_well_formed = true,
+            None => {}
+        }
+    }
+    assert!(well_formed, "no fixture's description marks a replaced part");
+    assert!(
+        not_well_formed,
+        "no fixture's description has markers that are not well-formed"
+    );
 }
