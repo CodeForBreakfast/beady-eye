@@ -4289,8 +4289,8 @@ A description whose markers are not well-formed is drawn whole.
 
 `i` shows the description alone, under a line saying the surface is still
 there, with only its marker lines left out, and `i` again draws the surface.
-Either way the window brings the section into view and comes off any bead it
-was on. Wherever the window draws no surface, it leaves out only the marker
+The window brings what `i` brought in into view: the section's heading, or
+the start of the surface. Either way it comes off any bead it was on. Wherever the window draws no surface, it leaves out only the marker
 lines, and so does `bdi web`.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,

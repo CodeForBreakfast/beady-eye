@@ -257,7 +257,7 @@ impl<'a> Drawing<'a> {
                     item: scope.index,
                     text: said.clone(),
                 });
-                if !self.budget.spend_on(&said) || !affords_rows(self.budget, &said, width) {
+                if !self.budget.spend_on(&said) {
                     return Vec::new();
                 }
                 let affords =

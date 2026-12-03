@@ -481,6 +481,18 @@ fn stored(bead: &str, components: Vec<Value>) -> String {
     .to_string()
 }
 
+/// A Text's link reference definitions draw no rows, so a Text holding many
+/// of them is not too large for the rows its source would take written out.
+#[test]
+fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
+    let definitions: String = (0..120_000).map(|n| format!("[r{n}]: /x\n")).collect();
+    let text = format!("Fell.\n\n{definitions}");
+    let components = vec![json!({"id": "root", "component": "Text", "text": text})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let drawn = surface.drawn(1).expect("it is not too large");
+    assert_eq!(drawn.rows.len(), "Fell.".len());
+}
+
 /// Each level draws the one below it ten times, so seven levels would draw
 /// ten million components. The drawing runs out long before, and says the
 /// surface is too large rather than drawing part of it.

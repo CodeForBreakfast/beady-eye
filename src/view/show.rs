@@ -413,6 +413,8 @@ pub struct Page {
     /// The rows the description's and the notes' sections each take, from
     /// the blank over the heading, with which of the two each is.
     pub prose: Vec<(Range<usize>, Prose)>,
+    /// The row the bead's A2UI surface starts on, where it is drawn.
+    pub surface: Option<usize>,
     /// Which spans of which rows are marked, and as what, for
     /// the rows that hold a mark at all.
     pub(crate) marks: HashMap<usize, Vec<Mark>>,
@@ -778,7 +780,12 @@ pub fn said(
             .collect::<Vec<_>>()
     };
 
-    let (described, mut surface_links) = described(node, describing, room, &prose);
+    let Described {
+        rows: described,
+        links: mut surface_links,
+        surface,
+    } = described(node, describing, room, &prose);
+    let mut surface_at = None;
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -822,6 +829,7 @@ pub fn said(
         match holds {
             Holds::Prose(prose) => {
                 if prose == Prose::Description {
+                    surface_at = surface.map(|row| drawn.start + row);
                     for (row, link) in surface_links.drain(..) {
                         marks
                             .entry(drawn.start + row)
@@ -851,12 +859,21 @@ pub fn said(
         related,
         tied: lists,
         prose: written,
+        surface: surface_at,
         marks,
     }
 }
 
-/// The rows under `DESCRIPTION`, `room` columns wide inside the indent, with
-/// the links among them by the row of the section they are on.
+/// The rows under `DESCRIPTION`, with the links among the surface's rows
+/// and the row the surface starts on, where it is drawn, by the row of the
+/// section they are on.
+struct Described {
+    rows: Vec<Vec<Span<'static>>>,
+    links: Vec<(usize, Mark)>,
+    surface: Option<usize>,
+}
+
+/// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
 ///
 /// A surface the window draws comes under the description, less the part
 /// the description marks for the surface to replace, after a quiet line
@@ -868,7 +885,7 @@ fn described(
     describing: Describing,
     room: usize,
     prose: &dyn Fn(&str) -> Vec<Vec<Span<'static>>>,
-) -> (Vec<Vec<Span<'static>>>, Vec<(usize, Mark)>) {
+) -> Described {
     let said = node.description().unwrap_or_default();
     let description = || prose(&a2ui::without_surface(&said));
     let quiet = |said: String| {
@@ -883,32 +900,31 @@ fn described(
             })
             .collect::<Vec<_>>()
     };
+    let alone = |rows| Described {
+        rows,
+        links: Vec::new(),
+        surface: None,
+    };
     let with_description = |line: String| {
         let mut rows = quiet(line);
         rows.extend(description());
-        rows
+        alone(rows)
     };
     let stored = match describing {
-        Describing::Description => return (description(), Vec::new()),
-        Describing::DescriptionAsked => {
-            return (with_description(phrase::description_asked()), Vec::new())
-        }
+        Describing::Description => return alone(description()),
+        Describing::DescriptionAsked => return with_description(phrase::description_asked()),
         Describing::Surface(stored) => stored,
     };
     let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
         Ok(drawn) => drawn,
-        Err(refusal) => {
-            return (
-                with_description(phrase::surface_refused(&refusal)),
-                Vec::new(),
-            )
-        }
+        Err(refusal) => return with_description(phrase::surface_refused(&refusal)),
     };
     let above = a2ui::above_surface(&said);
     let mut rows = prose(&above);
     if !rows.is_empty() {
         rows.push(Vec::new());
     }
+    let surface = rows.len();
     rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
     let links = drawn
@@ -925,7 +941,11 @@ fn described(
         })
         .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    (rows, links)
+    Described {
+        rows,
+        links,
+        surface: Some(surface),
+    }
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,
@@ -1133,9 +1153,9 @@ pub fn show(
             .iter()
             .find(|(_, prose)| *prose == Prose::Description)
         {
-            // The section's first row is the blank one above its heading.
             view.reveal(rows.end - 1);
-            view.reveal(rows.start + 1);
+            // The section's first row is the blank one above its heading.
+            view.reveal(page.surface.unwrap_or(rows.start + 1));
         }
     }
     let block = block.title(Span::styled(
@@ -3590,6 +3610,31 @@ mod tests {
             description.contains(&phrase::description_asked()),
             "{description}"
         );
+    }
+
+    /// Brought back under a description taller than the window, the surface
+    /// is what the swap brings into view, not the description above it.
+    #[test]
+    fn the_surface_brought_back_under_a_long_description_is_brought_into_view() {
+        let long: String = (1..=30)
+            .map(|n| format!("Line {n} of the log.\n\n"))
+            .collect();
+        let bead = a_marked_bead(&long);
+        let mut view = Show::default();
+        view.swap_description();
+        view.swap_description();
+        let window = drawn_describing(
+            &bead,
+            view.describing(Some(SURFACE)),
+            None,
+            &mut view,
+            60,
+            12,
+            &nothing_followable,
+        )
+        .join("\n");
+        assert!(window.contains(&phrase::surface_drawn(false)), "{window}");
+        assert!(window.contains("Re-point it tonight?"), "{window}");
     }
 
     /// A surface is read from the key the config names, and from no other.
