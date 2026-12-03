@@ -4264,8 +4264,7 @@ presentation of the description rather than a section of its own. A quiet
 line under the heading says the surface is drawn in place of the
 description, because nothing else on the page says the description is there.
 `i` shows the description instead, under a line saying the surface is still
-there, and `i` again draws the surface. The head, the notes, the other
-sections and the forest row are drawn as they are for any bead.
+there, and `i` again draws the surface.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,
 and interprets none of it, as it renders the markdown an agent writes in a
