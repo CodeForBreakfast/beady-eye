@@ -4310,7 +4310,8 @@ its own:
   description that would push the link off the row is cut short. Where the
   URL is too wide to leave the description room, the description is the
   link. Only an `http:` or `https:` URL a browser could open is linked: its
-  host is a name holding nothing a host cannot, an IPv4 address or a
+  host is a name holding nothing a host cannot once its percent escapes
+  are decoded, an IPv4 address or a
   bracketed IPv6 address, and any port it gives is a number that fits in
   sixteen bits. Any other URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
@@ -4327,7 +4328,8 @@ validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
 resolves every argument of a call, including one the function does not
 need. A number shows as JavaScript writes it, inside JSON too, so
-`1e-7` stays `1e-7`. `@index` gives an item's
+`1e-7` stays `1e-7`. `pluralize` rounds a count to three decimal
+places before it chooses, so `1.0001` takes the string for one. `@index` gives an item's
 place in the list its template draws, and a surface calling it anywhere
 else is malformed. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it

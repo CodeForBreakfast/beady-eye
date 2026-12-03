@@ -180,9 +180,11 @@ fn grouped(whole: &str) -> String {
 }
 
 /// Which of `pluralize`'s strings `count` takes in English, by CLDR's rule:
-/// `one` for exactly one or minus one, and `other` for every other count.
+/// `one` for one or minus one, and `other` for every other count. The count
+/// is first rounded to three decimal places, as `Intl.PluralRules` rounds
+/// it.
 pub(super) fn plural_category(count: f64) -> &'static str {
-    if count.abs() == 1.0 {
+    if format!("{:.3}", count.abs()) == "1.000" {
         "one"
     } else {
         "other"
@@ -480,14 +482,18 @@ mod tests {
         assert_eq!(currency(1.23456, "Clf", None, true), "CLF\u{a0}1.2346");
     }
 
+    /// English says `one` for a count that is one at three decimal places,
+    /// to which `Intl.PluralRules` rounds it, and `other` for every other.
     #[test]
-    fn english_says_one_for_exactly_one_and_other_for_every_other_count() {
-        assert_eq!(plural_category(1.0), "one");
-        assert_eq!(plural_category(0.0), "other");
-        assert_eq!(plural_category(2.0), "other");
-        assert_eq!(plural_category(1.5), "other");
-        assert_eq!(plural_category(-1.0), "one");
-        assert_eq!(plural_category(-2.0), "other");
+    fn english_says_one_for_a_count_of_one_at_three_places() {
+        // Neither 0.9995 nor 1.0005 is a double, and the nearest double to
+        // each rounds to one.
+        for one in [1.0, -1.0, 1.0001, 0.9995, 1.0005, -1.0005] {
+            assert_eq!(plural_category(one), "one", "{one}");
+        }
+        for other in [0.0, 2.0, 1.5, -2.0, 1.0006, 0.9995 - 1e-12, 1.001, f64::NAN] {
+            assert_eq!(plural_category(other), "other", "{other}");
+        }
     }
 
     fn at(written: &str) -> NaiveDateTime {

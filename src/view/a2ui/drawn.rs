@@ -651,10 +651,15 @@ fn a_port(port: &str) -> bool {
 /// control character.
 const NOT_IN_A_HOST: &str = " #%/:<>?@[\\]^|";
 
-/// Whether `host` names a host a browser can open: it is not empty, it holds
-/// nothing a host cannot, and where it ends in a number it is an IPv4
-/// address written as four numbers.
+/// Whether `host` names a host a browser can open: once its percent escapes
+/// are decoded it is UTF-8 and not empty, it holds nothing a host cannot,
+/// and where it ends in a number it is an IPv4 address written as four
+/// numbers.
 fn a_host_name(host: &str) -> bool {
+    let Some(host) = percent_decoded(host) else {
+        return false;
+    };
+    let host = host.as_str();
     let last = host
         .strip_suffix('.')
         .unwrap_or(host)
@@ -675,6 +680,32 @@ fn a_host_name(host: &str) -> bool {
                 .unwrap_or(host)
                 .parse::<Ipv4Addr>()
                 .is_ok())
+}
+
+/// `written` with each `%` and two hex digits after it read as the byte
+/// they name, where the bytes that makes are UTF-8. A `%` without two hex
+/// digits after it stays as written.
+fn percent_decoded(written: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(written.len());
+    let mut rest = written.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let escaped = (byte == b'%')
+            .then(|| after.get(..2))
+            .flatten()
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        match escaped {
+            Some(decoded) => {
+                bytes.push(decoded);
+                rest = &after[2..];
+            }
+            None => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// An input's label, then its value, wrapped to `width`. The label takes a

@@ -398,6 +398,7 @@ fn an_image_links_only_to_a_web_address_with_a_host() {
         "https://[2001:db8::1]:8443/n.png",
         "https://kai.example.org./n.png",
         "https://charts.0xample/n.png",
+        "https://ch%61rts.example.org/n.png",
     ] {
         assert_eq!(drawn(url).1, 1, "{url}");
     }
@@ -415,6 +416,10 @@ fn an_image_links_only_to_a_web_address_with_a_host() {
         "https://charts example.org/n.png",
         "https://charts|example.org/n.png",
         "https://charts.example.org%/n.png",
+        "https://charts%2Fexample.org/n.png",
+        "https://charts%25.example.org/n.png",
+        "https://charts.%FF.example.org/n.png",
+        "https://999.1.1.%31/n.png",
         "https://999.1.1.1/n.png",
         "https://10.0.0.0x7/n.png",
         "https://charts.0x/n.png",
