@@ -446,6 +446,14 @@ impl Beside {
             Beside::Divider => None,
         }
     }
+
+    /// Its cell on row `at`, where a divider draws `rule` on every row.
+    fn cell<'a>(&'a self, at: usize, rule: &'a Row) -> Option<&'a Row> {
+        match self {
+            Beside::Drawn(rows) => rows.get(at),
+            Beside::Divider => Some(rule),
+        }
+    }
 }
 
 /// Children side by side, `BESIDE` columns apart, where they fit across
@@ -483,13 +491,6 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
             .flatten()
             .collect();
     }
-    let children: Vec<Vec<Row>> = children
-        .into_iter()
-        .map(|child| match child {
-            Beside::Drawn(rows) => rows,
-            Beside::Divider => vec![rule.clone(); tallest],
-        })
-        .collect();
     if !budget.spend(tallest * children.len()) {
         return Vec::new();
     }
@@ -499,7 +500,7 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
             let short: usize = children[..last]
                 .iter()
                 .zip(&widths)
-                .map(|(child, wide)| wide - child.get(at).map_or(0, Row::width))
+                .map(|(child, wide)| wide - child.cell(at, &rule).map_or(0, Row::width))
                 .sum();
             short + BESIDE * last
         })
@@ -512,7 +513,7 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
             let mut row = Row::default();
             let last = children.len() - 1;
             for (n, (child, wide)) in children.iter().zip(&widths).enumerate() {
-                let cell = child.get(at).cloned().unwrap_or_default();
+                let cell = child.cell(at, &rule).cloned().unwrap_or_default();
                 let cell = if n == last { cell } else { cell.padded(*wide) };
                 if n > 0 {
                     row = row.before(vec![Span::raw(" ".repeat(BESIDE))]);
@@ -856,6 +857,17 @@ mod tests {
         assert_eq!(beside(&leaving(100_000)).len(), 1_000);
         let budget = leaving(3_000);
         assert!(beside(&budget).is_empty());
+        assert!(budget.spent());
+    }
+
+    /// Dividers beside a tall child are paid for before any is drawn, so a
+    /// drawing that cannot pay for them draws none.
+    #[test]
+    fn dividers_beside_a_tall_child_are_paid_for_before_any_is_drawn() {
+        let mut children = vec![Beside::Drawn(letters(100_000))];
+        children.extend((0..10_000).map(|_| Beside::Divider));
+        let budget = leaving(1_000);
+        assert!(beside_or_under(&budget, children, 1_000_000).is_empty());
         assert!(budget.spent());
     }
 

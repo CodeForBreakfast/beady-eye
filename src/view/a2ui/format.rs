@@ -203,9 +203,12 @@ pub(super) fn moment(written: &str) -> Option<Moment> {
     let written = written.trim();
     let (local, offset) = match written.strip_suffix(['Z', 'z']) {
         Some(local) => (local, Some(0)),
-        None => match written.get(10..).and_then(|time| time.rfind(['+', '-'])) {
-            Some(sign) if written.contains('T') || written.contains(' ') => {
-                let (local, offset) = written.split_at(10 + sign);
+        None => match written
+            .find(':')
+            .and_then(|time| Some(time + written[time..].rfind(['+', '-'])?))
+        {
+            Some(sign) => {
+                let (local, offset) = written.split_at(sign);
                 match minutes_east(offset) {
                     Some(minutes) => (local, Some(minutes)),
                     None => (written, None),
@@ -541,6 +544,27 @@ mod tests {
         assert_eq!(at("2027-03-14T12:00:00-08:00"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00+0530"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00-03"), at("2027-03-14T12:00"));
+    }
+
+    /// A time written with no date keeps the offset written after it, as a
+    /// timestamp does.
+    #[test]
+    fn a_time_alone_keeps_the_offset_written_after_it() {
+        assert_eq!(
+            moment("14:30:00+05:30"),
+            Some(Moment {
+                at: at("14:30:00"),
+                offset: Some(330)
+            })
+        );
+        assert_eq!(
+            moment("14:30-08"),
+            Some(Moment {
+                at: at("14:30"),
+                offset: Some(-480)
+            })
+        );
+        assert_eq!(moment("14:30:00-5"), None);
     }
 
     /// What follows the time after a sign is an offset only where it is
