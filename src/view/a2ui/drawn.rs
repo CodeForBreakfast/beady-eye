@@ -508,7 +508,6 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
     if !affords_padding(budget, padding) {
         return Vec::new();
     }
-    let last = children.len() - 1;
     // Each child's rows are moved into the rows they are laid beside, so
     // nesting copies none of what a row holds.
     let mut columns: Vec<Option<std::vec::IntoIter<Row>>> = children
@@ -521,6 +520,7 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
     (0..tallest)
         .map(|_| {
             let mut row = Row::default();
+            let last = columns.len() - 1;
             for (n, (column, wide)) in columns.iter_mut().zip(&widths).enumerate() {
                 let cell = match column {
                     Some(rows) => rows.next().unwrap_or_default(),
@@ -940,6 +940,19 @@ mod tests {
         let budget = leaving(3_000);
         assert!(beside(&budget).is_empty());
         assert!(budget.spent());
+    }
+
+    /// Children side by side that draw nothing, such as a row's template
+    /// over an empty array, or dividers with nothing to stand between, lay
+    /// no rows.
+    #[test]
+    fn children_side_by_side_that_draw_nothing_lay_no_rows() {
+        let budget = Budget::new();
+        assert!(beside_or_under(&budget, Vec::new(), 80).is_empty());
+        let only_dividers = vec![Beside::Divider, Beside::Divider];
+        assert!(beside_or_under(&budget, only_dividers, 80).is_empty());
+        let empty = vec![Beside::Drawn(Vec::new()), Beside::Divider];
+        assert!(beside_or_under(&budget, empty, 80).is_empty());
     }
 
     /// Dividers beside a tall child are paid for before any is drawn, so a
