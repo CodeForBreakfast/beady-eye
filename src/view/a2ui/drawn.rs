@@ -3,7 +3,7 @@
 //! because the terminal presses nothing.
 
 use std::collections::BTreeSet;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv6Addr;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -683,12 +683,43 @@ fn a_host_name(host: &str) -> bool {
         && !host
             .chars()
             .any(|c| c.is_control() || NOT_IN_A_HOST.contains(c))
-        && (!ends_in_a_number
-            || host
-                .strip_suffix('.')
-                .unwrap_or(host)
-                .parse::<Ipv4Addr>()
-                .is_ok())
+        && (!ends_in_a_number || an_ipv4_address(host))
+}
+
+/// Whether a browser reads `host` as an IPv4 address: one to four numbers
+/// between dots, each decimal, hex after `0x` or octal after a leading
+/// `0`, every one but the last under 256 and the last filling the bytes
+/// the others leave. A single dot after the last number is allowed.
+fn an_ipv4_address(host: &str) -> bool {
+    let mut parts: Vec<&str> = host.split('.').collect();
+    if parts.len() > 1 && parts.last() == Some(&"") {
+        parts.pop();
+    }
+    let numbers: Option<Vec<u64>> = parts.iter().map(|part| ipv4_number(part)).collect();
+    let Some(numbers) = numbers.filter(|numbers| numbers.len() <= 4) else {
+        return false;
+    };
+    let (last, rest) = numbers
+        .split_last()
+        .expect("a host splits into one part at least");
+    rest.iter().all(|&number| number < 256) && *last < 256u64.pow(5 - numbers.len() as u32)
+}
+
+/// The number one part of an IPv4 address is, as a browser reads it.
+fn ipv4_number(part: &str) -> Option<u64> {
+    let (digits, radix) = match part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        Some(hex) => (hex, 16),
+        None if part.len() > 1 && part.starts_with('0') => (&part[1..], 8),
+        None if part.is_empty() => return None,
+        None => (part, 10),
+    };
+    if digits.is_empty() {
+        return Some(0);
+    }
+    if !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    u64::from_str_radix(digits, radix).ok()
 }
 
 /// `written` with each `%` and two hex digits after it read as the byte

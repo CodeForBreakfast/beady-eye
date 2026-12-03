@@ -4311,7 +4311,7 @@ its own:
   URL is too wide to leave the description room, the description is the
   link. Only an `http:` or `https:` URL a browser could open is linked: its
   host is a name holding nothing a host cannot once its percent escapes
-  are decoded, an IPv4 address or a
+  are decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
   bracketed IPv6 address, and any port it gives is a number that fits in
   sixteen bits. Any other URL is left off the line.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
@@ -4335,7 +4335,7 @@ else is malformed. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it
 only where one is written. TR35's offset fields, `X`, `x`, `Z` and `O`,
 write that offset, and nothing where the timestamp writes none. `regex` writes A2UI's pattern dialect for Rust's
-`regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX` and a class's `\b` are
+`regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX`, a class's `\b` and a surrogate pair written as two `\u` escapes are
 written as ECMAScript reads them, and a class holds its characters
 literally. In a class, a hyphen makes a range only between two
 characters. A pattern

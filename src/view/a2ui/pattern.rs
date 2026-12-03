@@ -4,10 +4,13 @@
 //! with no flags. `regex-lite` reads most of it alike. Where the two differ,
 //! this writes the pattern so that `regex-lite` matches what ECMAScript
 //! would: `.` matches no line terminator, `\s` is ECMAScript's whitespace,
-//! `\0`, `\cX` and a class's `\b` are the characters ECMAScript names by
-//! them, and a class holds its characters literally. A group that is not a plain
+//! `\0`, `\cX`, a class's `\b` and a surrogate pair written as two `\u`
+//! escapes are the characters ECMAScript names by them, and a class holds its characters literally. A group that is not a plain
 //! `(?:…)` group, such as a lookahead, is not written at all, so the
 //! pattern matches nothing.
+
+use std::iter::Peekable;
+use std::str::Chars;
 
 /// What ECMAScript's `\s` matches, as the inside of a class.
 const SPACE: &str =
@@ -48,6 +51,10 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                     let letter = chars.next().filter(char::is_ascii_alphabetic)?;
                     written.push_str(&format!(r"\x{:02X}", letter as u32 % 32));
                 }
+                'u' => match paired_surrogates(&mut chars) {
+                    Some(paired) => written.push_str(&format!(r"\x{{{:X}}}", paired as u32)),
+                    None => written.push_str(r"\u"),
+                },
                 escaped => {
                     written.push('\\');
                     written.push(escaped);
@@ -96,6 +103,27 @@ pub(super) fn written(pattern: &str) -> Option<String> {
         }
     }
     Some(written)
+}
+
+/// The character a surrogate pair names, where `chars`, just past a `\u`,
+/// holds the four hex digits of a high surrogate and then a low one
+/// written as a `\u` escape too. Reads past the pair only where it is one.
+fn paired_surrogates(chars: &mut Peekable<Chars>) -> Option<char> {
+    let unit = |ahead: &mut Peekable<Chars>| {
+        let hex: String = ahead.by_ref().take(4).collect();
+        let all_hex = hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit());
+        all_hex
+            .then(|| u32::from_str_radix(&hex, 16).ok())
+            .flatten()
+    };
+    let mut ahead = chars.clone();
+    let high = unit(&mut ahead).filter(|high| (0xD800..0xDC00).contains(high))?;
+    if ahead.next() != Some('\\') || ahead.next() != Some('u') {
+        return None;
+    }
+    let low = unit(&mut ahead).filter(|low| (0xDC00..0xE000).contains(low))?;
+    *chars = ahead;
+    char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
 }
 
 #[cfg(test)]
@@ -175,6 +203,17 @@ mod tests {
         assert!(matches(r"^\/\-$", "/-"));
         assert_eq!(written(r"\01"), None);
         assert_eq!(written(r"\c1"), None);
+    }
+
+    /// Two `\u` escapes that are a surrogate pair name one character, in a
+    /// class or out of one.
+    #[test]
+    fn a_surrogate_pair_of_escapes_is_one_character() {
+        assert!(matches(r"^\uD83D\uDE00$", "\u{1F600}"));
+        assert!(matches(r"^[\uD83D\uDE00]$", "\u{1F600}"));
+        assert!(matches(r"^[\uD83D\uDE00-\uD83D\uDE4F]$", "\u{1F642}"));
+        assert!(!matches(r"^[\uD83D\uDE00-\uD83D\uDE4F]$", "\u{1F650}"));
+        assert!(matches(r"^\u0041(?:\uD83D\uDE00)?$", "A"));
     }
 
     /// An escaped hyphen is a character a range can start from, so the
