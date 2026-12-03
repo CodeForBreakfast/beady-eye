@@ -28,7 +28,7 @@ use crate::collect::run::{self, RealRunner, Runner};
 use crate::collect::stream;
 use crate::collect::tracker::Trackers;
 use crate::collect::watched::Through;
-use crate::config::{Config, Delivery, Poll};
+use crate::config::{Config, Delivery, Poll, Project};
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{DependencyListing, Filter, Listing, Only, ReadyListing, Snapshot};
 use crate::tui::Hearing;
@@ -680,7 +680,8 @@ fn read_for_each_bead(
                 .waiting_at_most(cfg.bd.deadline())
                 .for_unfinished_work()
                 .caching_environments(cache),
-        ),
+        )
+        .catching_up(the_journals_head, CATCHING_UP_FOR),
         Filter::All,
         now,
     )
@@ -753,6 +754,22 @@ fn through_the_watcher<O: Trackers>(cfg: &Config, watcher_at: Option<&Path>, own
         cfg.read().map(|project| project.name.as_str()),
         own,
     )
+    .catching_up(the_journals_head, CATCHING_UP_FOR)
+}
+
+/// How long a run that reads once waits for the watcher to have read each
+/// project as far as its journal reached, before reading the project
+/// itself. A watcher following the project's stream has usually caught up
+/// within a few seconds of a write.
+const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
+
+/// How long the project's bd serve has to say where its journal ends.
+const SAYING_THE_HEAD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Where `project`'s journal ends, as its bd serve says, where its config
+/// names one.
+fn the_journals_head(project: &Project) -> Option<u64> {
+    stream::head(project.serve?, SAYING_THE_HEAD_WITHIN)
 }
 
 /// Where `bdi` run on this machine looks for `bdi watch`.

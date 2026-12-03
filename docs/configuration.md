@@ -268,7 +268,10 @@ polled as `poll` says.
 
 `bdi web` and the view do not follow the stream themselves. Each reads a
 project through the watcher where one runs, so a write the stream carries
-reaches them as soon as the watcher has read it.
+reaches them as soon as the watcher has read it. `bdi --json` and `bdi
+--beads` ask bd serve where the journal ends, and wait up to 15 seconds for
+the watcher to have read that far, so a run straight after a journalled
+write shows it. Past that, the run reads the project itself.
 
 ### A project with no checkout
 

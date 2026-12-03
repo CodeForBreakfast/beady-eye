@@ -2442,7 +2442,11 @@ mod tests {
 
         assert_eq!(
             seqs(&connection.told),
-            [serde_json::json!(3), serde_json::json!(3), serde_json::json!(3)]
+            [
+                serde_json::json!(3),
+                serde_json::json!(3),
+                serde_json::json!(3)
+            ]
         );
     }
 

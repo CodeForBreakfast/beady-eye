@@ -50,7 +50,7 @@ pub fn follow(project: &str, at: SocketAddr, report: &impl Report, timing: Timin
         let since = match resuming {
             Some(seq) => seq,
             None => {
-                let Some(head) = head(at, timing) else {
+                let Some(head) = head(at, timing.silent_after) else {
                     thread::sleep(timing.again_after);
                     continue;
                 };
@@ -91,7 +91,11 @@ fn read_stream(
 ) -> Ended {
     let mut resume_after = since;
     let dropped = |resume_after| Ended::Dropped { resume_after };
-    let Some(response) = get(at, &format!("/v0/beads/events:watch?since={since}"), timing) else {
+    let Some(response) = get(
+        at,
+        &format!("/v0/beads/events:watch?since={since}"),
+        timing.silent_after,
+    ) else {
         return dropped(resume_after);
     };
     match response.status {
@@ -142,14 +146,16 @@ fn field<'l>(line: &'l str, name: &str) -> Option<&'l str> {
     Some(value.strip_prefix(' ').unwrap_or(value))
 }
 
-/// The journal's head: the `seq` of the last record it holds. A journal
-/// pruned past the start refuses the read with the same head in its body.
-fn head(at: SocketAddr, timing: Timing) -> Option<u64> {
+/// The head of the journal the bd serve at `at` serves: the `seq` of the
+/// last record it holds, or nothing where bd serve says nothing for
+/// `silent_after`. A journal pruned past the start refuses the read with
+/// the same head in its body.
+pub fn head(at: SocketAddr, silent_after: Duration) -> Option<u64> {
     #[derive(Deserialize)]
     struct Head {
         head: u64,
     }
-    let response = get(at, "/v0/beads/events?since=0&limit=1", timing)?;
+    let response = get(at, "/v0/beads/events?since=0&limit=1", silent_after)?;
     serde_json::from_reader::<_, Head>(response.body)
         .ok()
         .map(|read| read.head)
@@ -164,11 +170,9 @@ struct Response {
 /// Ask the bd serve at `at` for `path`.
 ///
 /// HTTP/1.0, so the body comes unchunked and ends when the connection does.
-fn get(at: SocketAddr, path: &str, timing: Timing) -> Option<Response> {
-    let mut connection = TcpStream::connect_timeout(&at, timing.silent_after).ok()?;
-    connection
-        .set_read_timeout(Some(timing.silent_after))
-        .ok()?;
+fn get(at: SocketAddr, path: &str, silent_after: Duration) -> Option<Response> {
+    let mut connection = TcpStream::connect_timeout(&at, silent_after).ok()?;
+    connection.set_read_timeout(Some(silent_after)).ok()?;
     write!(connection, "GET {path} HTTP/1.0\r\nHost: {at}\r\n\r\n").ok()?;
     let mut body = BufReader::new(connection);
     let mut head = Vec::new();

@@ -5741,10 +5741,7 @@ prefix = "kad"
         assert_eq!(
             journal,
             Some(Journal::Read {
-                records: vec![
-                    record(2, "comment", "dun-7"),
-                    record(3, "close", "dun-7.2")
-                ],
+                records: vec![record(2, "comment", "dun-7"), record(3, "close", "dun-7.2")],
                 seq: 3
             })
         );
@@ -5815,7 +5812,9 @@ prefix = "kad"
         let first = collection.answers(&snapshot);
         let again = collection.answers(&snapshot);
 
-        assert!(matches!(&first[0].journal, Some(Journal::Read { records, .. }) if records.len() == 1));
+        assert!(
+            matches!(&first[0].journal, Some(Journal::Read { records, .. }) if records.len() == 1)
+        );
         assert_eq!(again[0].journal, None);
     }
 
@@ -5918,10 +5917,7 @@ prefix = "kad"
         assert_eq!(
             after,
             Some(Journal::Read {
-                records: vec![
-                    record(3, "comment", "dun-7"),
-                    record(4, "comment", "dun-7")
-                ],
+                records: vec![record(3, "comment", "dun-7"), record(4, "comment", "dun-7")],
                 seq: 4
             })
         );
