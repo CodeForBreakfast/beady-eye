@@ -194,7 +194,12 @@ pub(super) fn plural_category(count: f64) -> &'static str {
 pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
     let local = written.trim().trim_end_matches('Z').trim_end_matches('z');
     let local = match local.get(10..).and_then(|time| time.rfind(['+', '-'])) {
-        Some(offset) if local.contains('T') || local.contains(' ') => &local[..10 + offset],
+        Some(offset)
+            if (local.contains('T') || local.contains(' '))
+                && an_offset(&local[10 + offset + 1..]) =>
+        {
+            &local[..10 + offset]
+        }
         _ => local,
     };
     if let Ok(date) = NaiveDate::parse_from_str(local, "%Y-%m-%d") {
@@ -216,6 +221,20 @@ pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
         }
     }
     None
+}
+
+/// Whether `written`, after an offset's sign, is the rest of one, as ISO
+/// 8601 writes it: hours, hours and minutes, or the two with a colon.
+fn an_offset(written: &str) -> bool {
+    let colon_at = (written.len() == 5).then_some(2);
+    matches!(written.len(), 2 | 4 | 5)
+        && written.bytes().enumerate().all(|(at, byte)| {
+            if Some(at) == colon_at {
+                byte == b':'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
 }
 
 /// `moment` written by `pattern`, a Unicode TR35 date pattern. A letter the
@@ -391,6 +410,23 @@ mod tests {
         assert_eq!(at("2027-03-14T12:00:00Z"), at("2027-03-14T12:00:00"));
         assert_eq!(at("2027-03-14T12:00:00+05:00"), at("2027-03-14T12:00:00"));
         assert_eq!(at("2027-03-14T12:00:00-08:00"), at("2027-03-14T12:00"));
+        assert_eq!(at("2027-03-14T12:00:00+0530"), at("2027-03-14T12:00"));
+        assert_eq!(at("2027-03-14T12:00:00-03"), at("2027-03-14T12:00"));
+    }
+
+    /// What follows the time after a sign is an offset only where it is
+    /// written as one, and a moment followed by anything else does not read.
+    #[test]
+    fn a_moment_followed_by_no_offset_does_not_read() {
+        for written in [
+            "2027-03-14T12:00:00+oops",
+            "2027-03-14T12:00:00+",
+            "2027-03-14T12:00:00-5",
+            "2027-03-14T12:00:00+05:0",
+            "2027-03-14 12:00-tide",
+        ] {
+            assert_eq!(moment(written), None, "{written}");
+        }
     }
 
     #[test]

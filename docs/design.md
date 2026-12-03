@@ -1881,8 +1881,10 @@ sixteen bytes it holds. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
-follows. Matching a pattern costs one, and one more for every sixteen bytes
-of the pattern's length times the value's. The
+follows. A pattern may compile to four kilobytes, and one that compiles
+larger matches nothing. Each match costs one, and 256 more for the value's
+first sixteen bytes and for each sixteen after, as though the pattern
+compiled to the most it may. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 

@@ -22,6 +22,11 @@ pub(super) const MOST_EXPANDED: usize = 16;
 /// longer one is rejected, and matches nothing.
 const LONGEST_PATTERN: usize = 256;
 
+/// The most bytes a pattern may compile to. A short pattern can repeat a
+/// repetition into far more than its length, and matching costs what it
+/// compiles to times the value's length, so past this it matches nothing.
+const LARGEST_COMPILED_PATTERN: usize = 4 * 1024;
+
 /// What `email` takes for an address: one `@` between a name and a domain
 /// with a dot in it, and no space anywhere.
 const ADDRESS: &str = r"^[^\s@]+@[^\s@]+\.[^\s@]+$";
@@ -196,20 +201,28 @@ impl<'a> Scope<'a> {
     /// Whether `value` holds a match for `pattern`, read as A2UI's regex
     /// dialect: a portable subset of ECMAScript patterns, case-sensitive,
     /// with `.` matching no line break. A pattern longer than A2UI allows, or
-    /// one that does not compile, matches nothing. Matching is paid for by
-    /// the pattern's length times the value's, which bounds what it costs.
+    /// one that does not compile within `LARGEST_COMPILED_PATTERN`, matches
+    /// nothing. Each match is paid for as though the pattern compiled to the
+    /// most it may, times the value's length, which bounds what compiling
+    /// and matching cost.
     fn matches(&self, value: &str, pattern: &str) -> bool {
-        if pattern.chars().count() > LONGEST_PATTERN
-            || !self
-                .budget
-                .spend(1 + pattern.len() * (1 + value.len()) / BYTES_A_UNIT)
-        {
+        let cost = 1 + (LARGEST_COMPILED_PATTERN / BYTES_A_UNIT) * (1 + value.len() / BYTES_A_UNIT);
+        if pattern.chars().count() > LONGEST_PATTERN || !self.budget.spend(cost) {
             return false;
         }
-        RegexBuilder::new(pattern)
-            .crlf(true)
-            .build()
-            .is_ok_and(|regex| regex.is_match(value))
+        self.budget
+            .patterns
+            .borrow_mut()
+            .entry(pattern.to_string())
+            .or_insert_with(|| {
+                RegexBuilder::new(pattern)
+                    .crlf(true)
+                    .size_limit(LARGEST_COMPILED_PATTERN)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(value))
     }
 
     /// Whether each of the `values` a logic function is given holds, resolved

@@ -669,7 +669,8 @@ fn a_checkbox_valued_by_a_logic_function_shows_what_it_works_out_to() {
 
 /// A CheckBox whose value is one of the basic catalog's validation
 /// functions shows what the check works out to, as a logic function's
-/// argument too.
+/// argument too. A pattern that compiles larger than the terminal allows
+/// matches nothing, though it would match any value.
 #[test]
 fn a_checkbox_valued_by_a_validation_function_shows_what_it_works_out_to() {
     let checks = [
@@ -721,6 +722,11 @@ fn a_checkbox_valued_by_a_validation_function_shows_what_it_works_out_to() {
         (
             "Unpermitted",
             json!({"@call": "regex", "args": {"value": {"@path": "/vessel"}, "pattern": "^MP-"}}),
+            false,
+        ),
+        (
+            "Sprawling",
+            json!({"@call": "regex", "args": {"value": {"@path": "/vessel"}, "pattern": "(?:a{100}){100}|^"}}),
             false,
         ),
         (
@@ -930,6 +936,37 @@ fn what_a_components_metadata_holds_is_not_read_for_calls() {
         "@metadata": {"extensions": {"tide": {"@call": "tideAt", "catalogId": "https://charts.example.org/catalog.json"}}},
     })];
     assert_eq!(read(&stored("ark-7d3", components), "ark-7d3").err(), None);
+}
+
+/// An event's context names its values with keys of the agent's choosing,
+/// so a context with keys a call would have is not read as a call. Its
+/// values are, and a value calling another catalog falls back for it.
+#[test]
+fn an_events_context_is_read_for_its_values_not_its_keys() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "dredge", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Dredge"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(
+        button(json!({"@call": "tideAt", "catalogId": "https://charts.example.org/catalog.json"})),
+        None
+    );
+    assert_eq!(
+        button(
+            json!({"depth": {"@call": "tideAt", "args": {}, "catalogId": "https://charts.example.org/catalog.json"}})
+        ),
+        Some(Refusal::Catalog(
+            "https://charts.example.org/catalog.json".to_string()
+        ))
+    );
+    assert_eq!(
+        button(json!({"depth": {"@call": "tideAt", "args": {}}})),
+        Some(Refusal::AgentFunction("tideAt".to_string()))
+    );
 }
 
 /// Each item of a list looks up a long path. Each lookup pays for the path

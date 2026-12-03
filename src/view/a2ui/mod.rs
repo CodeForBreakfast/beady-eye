@@ -155,11 +155,15 @@ pub(super) const BYTES_A_UNIT: usize = 16;
 /// Shared by the drawing and every scope it resolves values in, so a
 /// surface cannot spend it twice by spreading the cost across them. It also
 /// holds why the drawing stopped, where a value resolved on the way showed
-/// the surface cannot be drawn.
+/// the surface cannot be drawn, and the patterns `regex` has compiled, so a
+/// list compiles each one once however many items match it.
 #[derive(Debug)]
 pub(super) struct Budget {
     left: std::cell::Cell<usize>,
     refused: std::cell::RefCell<Option<Refusal>>,
+    /// Each pattern compiled so far by its text, and nothing for one that
+    /// would not compile.
+    patterns: std::cell::RefCell<BTreeMap<String, Option<regex_lite::Regex>>>,
 }
 
 impl Budget {
@@ -167,6 +171,7 @@ impl Budget {
         Budget {
             left: std::cell::Cell::new(MOST_WORK),
             refused: std::cell::RefCell::new(None),
+            patterns: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -393,7 +398,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
                 return Err(Refusal::Catalog(own.to_string()));
             }
         }
-        if let Some(other) = expressions(written).find_map(another_catalog) {
+        if let Some(other) = expressions(written).into_iter().find_map(another_catalog) {
             return Err(Refusal::Catalog(other));
         }
         if kinds.insert(id, written).is_some() {
@@ -432,13 +437,33 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     Ok(Surface { components, model })
 }
 
-/// The properties of a component that can hold a binding or a call, which
-/// are all but its metadata: what an extension keeps there is its own.
-fn expressions(written: &Map<String, Value>) -> impl Iterator<Item = &Value> {
-    written
-        .iter()
-        .filter(|(key, _)| *key != "@metadata")
-        .map(|(_, value)| value)
+/// The values of a component that can hold a binding or a call: every
+/// property but its metadata, which is an extension's own, and its action,
+/// whose context names its values with keys of the agent's choosing.
+fn expressions(written: &Map<String, Value>) -> Vec<&Value> {
+    let mut found = Vec::new();
+    for (key, value) in written {
+        match key.as_str() {
+            "@metadata" => {}
+            "action" => found.extend(action_expressions(value)),
+            _ => found.push(value),
+        }
+    }
+    found
+}
+
+/// The values of an action that can hold a binding or a call: an event's
+/// message and each value of its context, or the function it calls.
+fn action_expressions(action: &Value) -> impl Iterator<Item = &Value> {
+    let event = action.get("event");
+    let context = event
+        .and_then(|event| event.get("context"))
+        .and_then(Value::as_object);
+    event
+        .and_then(|event| event.get("userMessage"))
+        .into_iter()
+        .chain(context.into_iter().flat_map(Map::values))
+        .chain(action.get("functionCall"))
 }
 
 /// The first catalog other than the basic catalog that a call inside `value`
