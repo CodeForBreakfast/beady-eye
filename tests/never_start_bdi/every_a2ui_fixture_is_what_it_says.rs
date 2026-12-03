@@ -1173,16 +1173,19 @@ fn the_described_fixtures_mark_a_replaced_part_and_markers_that_are_not_well_for
             continue;
         };
         let lines: Vec<&str> = description.split('\n').collect();
-        let marked = lines.iter().any(|line| {
-            [OPENS_REPLACED_PART, CLOSES_REPLACED_PART].contains(&line.trim())
-        });
+        let marked = lines
+            .iter()
+            .any(|line| [OPENS_REPLACED_PART, CLOSES_REPLACED_PART].contains(&line.trim()));
         match replaced_part(&lines) {
             Some(_) => well_formed = true,
             None if marked => not_well_formed = true,
             None => {}
         }
     }
-    assert!(well_formed, "no fixture's description marks a replaced part");
+    assert!(
+        well_formed,
+        "no fixture's description marks a replaced part"
+    );
     assert!(
         not_well_formed,
         "no fixture's description has markers that are not well-formed"
