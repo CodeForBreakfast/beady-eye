@@ -1,0 +1,323 @@
+//! The basic catalog's format functions, as A2UI's reference renderer writes
+//! them for the `en-US` locale it uses by default.
+
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+
+/// The most fraction digits a number is given where its call names none,
+/// which is `Intl.NumberFormat`'s own default.
+const MOST_FRACTION_DIGITS: usize = 3;
+
+/// The fraction digits a currency's amounts carry where the call names
+/// none, which ISO 4217 gives per currency.
+const CURRENCY_FRACTION_DIGITS: usize = 2;
+
+/// How `en-US` writes an amount in the currencies it has a symbol for, and
+/// how many fraction digits each carries. Any other currency is written
+/// with its code in front.
+const CURRENCIES: [(&str, &str, usize); 4] = [
+    ("USD", "$", 2),
+    ("GBP", "£", 2),
+    ("EUR", "€", 2),
+    ("JPY", "¥", 0),
+];
+
+/// How a number's fraction is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decimals {
+    /// Exactly this many digits.
+    Exactly(usize),
+    /// As many as it needs, up to this many.
+    AtMost(usize),
+}
+
+/// `value` written with `decimals`, and with a comma between each group of
+/// three whole digits where `grouping` asks for one.
+pub(super) fn number(value: f64, decimals: Option<usize>, grouping: bool) -> String {
+    let decimals = decimals.map_or(Decimals::AtMost(MOST_FRACTION_DIGITS), Decimals::Exactly);
+    written(value, decimals, grouping)
+}
+
+/// `value` as an amount of `currency`, an ISO 4217 code.
+pub(super) fn currency(value: f64, currency: &str, decimals: Option<usize>, grouping: bool) -> String {
+    let known = CURRENCIES.iter().find(|(code, _, _)| *code == currency);
+    let digits = decimals.unwrap_or(known.map_or(CURRENCY_FRACTION_DIGITS, |(_, _, digits)| *digits));
+    let amount = written(value.abs(), Decimals::Exactly(digits), grouping);
+    let sign = if value < 0.0 && amount.chars().any(|c| c.is_ascii_digit() && c != '0') {
+        "-"
+    } else {
+        ""
+    };
+    match known {
+        Some((_, symbol, _)) => format!("{sign}{symbol}{amount}"),
+        None => format!("{sign}{currency}\u{a0}{amount}"),
+    }
+}
+
+/// `value` rounded to `decimals`, half away from zero as `Intl` rounds, and
+/// written with its whole digits grouped where `grouping` asks.
+fn written(value: f64, decimals: Decimals, grouping: bool) -> String {
+    if !value.is_finite() {
+        return if value.is_nan() {
+            "NaN".to_string()
+        } else if value > 0.0 {
+            "∞".to_string()
+        } else {
+            "-∞".to_string()
+        };
+    }
+    let most = match decimals {
+        Decimals::Exactly(digits) | Decimals::AtMost(digits) => digits,
+    };
+    let (whole, mut fraction) = rounded(value.abs(), most);
+    if let Decimals::AtMost(_) = decimals {
+        while fraction.ends_with('0') {
+            fraction.pop();
+        }
+    }
+    let whole = if grouping { grouped(&whole) } else { whole };
+    let unsigned = if fraction.is_empty() {
+        whole
+    } else {
+        format!("{whole}.{fraction}")
+    };
+    let zero = unsigned.chars().all(|c| !c.is_ascii_digit() || c == '0');
+    if value < 0.0 && !zero {
+        format!("-{unsigned}")
+    } else {
+        unsigned
+    }
+}
+
+/// The whole digits and `digits` fraction digits of `value`, which is not
+/// negative, rounded half away from zero on its exact decimal expansion.
+///
+/// Rust's own rounding breaks an exact tie towards the even digit, where
+/// `Intl` breaks it away from zero, so the digits are rounded here.
+fn rounded(value: f64, digits: usize) -> (String, String) {
+    // Every f64 is a binary fraction, so its expansion ends; forty digits past
+    // the ones that are kept is enough to tell a tie from a near-tie.
+    let exact = format!("{value:.*}", digits + 40);
+    let (whole, fraction) = exact.split_once('.').unwrap_or((&exact, ""));
+    let mut kept: Vec<u8> = whole.bytes().chain(fraction.bytes().take(digits)).collect();
+    if fraction.as_bytes().get(digits).is_some_and(|next| *next >= b'5') {
+        let mut at = kept.len();
+        loop {
+            if at == 0 {
+                kept.insert(0, b'1');
+                break;
+            }
+            at -= 1;
+            if kept[at] == b'9' {
+                kept[at] = b'0';
+            } else {
+                kept[at] += 1;
+                break;
+            }
+        }
+    }
+    let split = kept.len() - digits;
+    let text = String::from_utf8(kept).unwrap_or_default();
+    (text[..split].to_string(), text[split..].to_string())
+}
+
+/// Whole digits with a comma between each group of three.
+fn grouped(whole: &str) -> String {
+    let mut grouped = String::new();
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+/// Which of `pluralize`'s strings `count` takes in English, by CLDR's rule:
+/// `one` for exactly one, and `other` for every other count.
+pub(super) fn plural_category(count: f64) -> &'static str {
+    if count == 1.0 {
+        "one"
+    } else {
+        "other"
+    }
+}
+
+/// The date and time `written` names, read as written: an offset or a `Z`
+/// after the time changes neither.
+pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
+    let local = written
+        .trim()
+        .trim_end_matches('Z')
+        .trim_end_matches('z');
+    let local = match local.get(10..).and_then(|time| time.rfind(['+', '-'])) {
+        Some(offset) if local.contains('T') || local.contains(' ') => &local[..10 + offset],
+        _ => local,
+    };
+    if let Ok(date) = NaiveDate::parse_from_str(local, "%Y-%m-%d") {
+        return date.and_hms_opt(0, 0, 0);
+    }
+    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"] {
+        if let Ok(moment) = NaiveDateTime::parse_from_str(local, format) {
+            return Some(moment);
+        }
+    }
+    for format in ["%H:%M:%S%.f", "%H:%M"] {
+        if let Ok(time) = NaiveTime::parse_from_str(local, format) {
+            return NaiveDate::from_ymd_opt(1970, 1, 1).map(|day| day.and_time(time));
+        }
+    }
+    None
+}
+
+/// `moment` written by `pattern`, a Unicode TR35 date pattern. A letter the
+/// basic catalog does not name is written as it stands, and text in single
+/// quotes is written as text, with `''` for a quote.
+pub(super) fn date(moment: NaiveDateTime, pattern: &str) -> String {
+    let mut said = String::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+                said.push('\'');
+                continue;
+            }
+            while let Some(quoted) = chars.next() {
+                if quoted != '\'' {
+                    said.push(quoted);
+                } else if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    said.push('\'');
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            said.push(c);
+            continue;
+        }
+        let mut run = 1;
+        while chars.peek() == Some(&c) {
+            chars.next();
+            run += 1;
+        }
+        said.push_str(&field(moment, c, run));
+    }
+    said
+}
+
+/// One field of a date pattern: the letter `c` written `run` times.
+fn field(moment: NaiveDateTime, c: char, run: usize) -> String {
+    let padded = |value: u32, width: usize| format!("{value:0width$}");
+    let hour12 = match moment.hour() % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    match (c, run) {
+        ('y', 2) => padded(moment.year().rem_euclid(100) as u32, 2),
+        ('y', _) => format!("{:0run$}", moment.year()),
+        ('M', 1) => moment.month().to_string(),
+        ('M', 2) => padded(moment.month(), 2),
+        ('M', 3) => moment.format("%b").to_string(),
+        ('M', _) => moment.format("%B").to_string(),
+        ('d', 1) => moment.day().to_string(),
+        ('d', _) => padded(moment.day(), 2),
+        ('E', 4) => moment.format("%A").to_string(),
+        ('E', _) => moment.format("%a").to_string(),
+        ('h', 1) => hour12.to_string(),
+        ('h', _) => padded(hour12, 2),
+        ('H', 1) => moment.hour().to_string(),
+        ('H', _) => padded(moment.hour(), 2),
+        ('m', 1) => moment.minute().to_string(),
+        ('m', _) => padded(moment.minute(), 2),
+        ('s', 1) => moment.second().to_string(),
+        ('s', _) => padded(moment.second(), 2),
+        ('a', _) => if moment.hour() < 12 { "AM" } else { "PM" }.to_string(),
+        _ => c.to_string().repeat(run),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_number_is_grouped_and_given_at_most_three_fraction_digits_by_default() {
+        assert_eq!(number(12345.678, None, true), "12,345.678");
+        assert_eq!(number(1234.5, None, true), "1,234.5");
+        assert_eq!(number(2.0, None, true), "2");
+    }
+
+    #[test]
+    fn a_number_named_decimals_carries_exactly_that_many() {
+        assert_eq!(number(12345.678, Some(1), true), "12,345.7");
+        assert_eq!(number(3.0, Some(2), true), "3.00");
+    }
+
+    #[test]
+    fn a_number_without_grouping_is_its_raw_digits() {
+        assert_eq!(number(20271.0, None, false), "20271");
+    }
+
+    #[test]
+    fn an_exact_tie_rounds_away_from_zero_as_intl_rounds_it() {
+        assert_eq!(number(0.125, Some(2), true), "0.13");
+        assert_eq!(number(-0.125, Some(2), true), "-0.13");
+        assert_eq!(number(999.95, Some(1), true), "1,000.0");
+    }
+
+    #[test]
+    fn a_negative_number_that_rounds_to_zero_carries_no_sign() {
+        assert_eq!(number(-0.0001, Some(2), true), "0.00");
+    }
+
+    #[test]
+    fn a_currency_en_us_has_a_symbol_for_is_written_behind_it() {
+        assert_eq!(currency(18250.0, "GBP", Some(0), true), "£18,250");
+        assert_eq!(currency(4200.0, "GBP", None, true), "£4,200.00");
+        assert_eq!(currency(-5.5, "USD", None, true), "-$5.50");
+        assert_eq!(currency(1200.0, "JPY", None, true), "¥1,200");
+    }
+
+    #[test]
+    fn a_currency_without_a_symbol_is_written_behind_its_code() {
+        assert_eq!(currency(1234.5, "CHF", None, true), "CHF\u{a0}1,234.50");
+    }
+
+    #[test]
+    fn english_says_one_for_exactly_one_and_other_for_every_other_count() {
+        assert_eq!(plural_category(1.0), "one");
+        assert_eq!(plural_category(0.0), "other");
+        assert_eq!(plural_category(2.0), "other");
+        assert_eq!(plural_category(1.5), "other");
+    }
+
+    fn at(written: &str) -> NaiveDateTime {
+        moment(written).expect("the moment reads")
+    }
+
+    #[test]
+    fn a_moment_is_read_as_written_whatever_its_offset() {
+        assert_eq!(at("2027-03-14T12:00:00Z"), at("2027-03-14T12:00:00"));
+        assert_eq!(at("2027-03-14T12:00:00+05:00"), at("2027-03-14T12:00:00"));
+        assert_eq!(at("2027-03-14T12:00:00-08:00"), at("2027-03-14T12:00"));
+    }
+
+    #[test]
+    fn a_date_pattern_writes_each_field_the_basic_catalog_names() {
+        let moment = at("2027-03-14T15:05:09");
+        assert_eq!(date(moment, "EEEE d MMMM yyyy"), "Sunday 14 March 2027");
+        assert_eq!(date(moment, "d MMMM yyyy, HH:mm"), "14 March 2027, 15:05");
+        assert_eq!(date(moment, "MMM dd, yy"), "Mar 14, 27");
+        assert_eq!(date(moment, "E M/d h:mm:ss a"), "Sun 3/14 3:05:09 PM");
+    }
+
+    #[test]
+    fn quoted_text_in_a_date_pattern_is_written_as_text() {
+        let moment = at("2027-03-14T06:30:00");
+        assert_eq!(date(moment, "'at' HH:mm 'o''clock'"), "at 06:30 o'clock");
+    }
+}

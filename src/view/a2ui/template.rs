@@ -1,0 +1,269 @@
+//! The `${…}` expressions inside a `formatString` template, read into the
+//! same calls and bindings a component writes as JSON.
+//!
+//! An expression is a data path, such as `${/count}` or `${name}`, or a call
+//! with named arguments, such as `${formatNumber(value:${/volume},
+//! decimals:1)}`. An argument is a nested expression, a quoted string, a
+//! number, `true` or `false`. `\${` is a literal `${`.
+
+use std::collections::BTreeSet;
+
+use serde_json::{json, Map, Number, Value};
+
+/// What a template is made of, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Piece {
+    /// Text drawn as it is.
+    Text(String),
+    /// A binding or a call, as the JSON a component would write for it.
+    Expression(Value),
+}
+
+/// The template `written`, as its text and its expressions. An expression
+/// that does not read is kept as text, `${` and all, so nothing its writer
+/// put in is lost.
+pub(super) fn pieces(written: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut rest = written;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("\\${") {
+            text.push_str("${");
+            rest = after;
+            continue;
+        }
+        if rest.starts_with("${") {
+            if let Some((expression, after)) = Reader::new(rest).expression() {
+                if !text.is_empty() {
+                    pieces.push(Piece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(Piece::Expression(expression));
+                rest = after;
+                continue;
+            }
+        }
+        let mut chars = rest.chars();
+        text.extend(chars.next());
+        rest = chars.as_str();
+    }
+    if !text.is_empty() {
+        pieces.push(Piece::Text(text));
+    }
+    pieces
+}
+
+/// Adds to `calls` the name of every function `value` calls, directly or
+/// inside a `formatString` template it holds as text.
+pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(name) = fields.get("@call").and_then(Value::as_str) {
+                calls.insert(name.to_string());
+                if name == "formatString" {
+                    if let Some(template) = fields
+                        .get("args")
+                        .and_then(|args| args.get("value"))
+                        .and_then(Value::as_str)
+                    {
+                        for piece in pieces(template) {
+                            if let Piece::Expression(expression) = piece {
+                                called(&expression, calls);
+                            }
+                        }
+                    }
+                }
+            }
+            for field in fields.values() {
+                called(field, calls);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                called(value, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A cursor over the text of one expression.
+struct Reader<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Reader<'a> {
+    fn new(rest: &'a str) -> Self {
+        Reader { rest }
+    }
+
+    /// `${…}` at the cursor, as JSON, with the text after it.
+    fn expression(mut self) -> Option<(Value, &'a str)> {
+        self.rest = self.rest.strip_prefix("${")?;
+        self.blanks();
+        let name = self.word();
+        self.blanks();
+        let value = if self.rest.starts_with('(') && is_name(name) {
+            self.call(name)?
+        } else if !name.is_empty() {
+            json!({ "@path": name })
+        } else {
+            return None;
+        };
+        self.blanks();
+        let after = self.rest.strip_prefix('}')?;
+        Some((value, after))
+    }
+
+    /// The arguments of a call to `name`, from its opening bracket.
+    fn call(&mut self, name: &str) -> Option<Value> {
+        self.rest = self.rest.strip_prefix('(')?;
+        let mut args = Map::new();
+        loop {
+            self.blanks();
+            if let Some(after) = self.rest.strip_prefix(')') {
+                self.rest = after;
+                break;
+            }
+            let arg = self.word();
+            if !is_name(arg) {
+                return None;
+            }
+            self.blanks();
+            self.rest = self.rest.strip_prefix(':')?;
+            self.blanks();
+            let value = self.argument()?;
+            args.insert(arg.to_string(), value);
+            self.blanks();
+            if let Some(after) = self.rest.strip_prefix(',') {
+                self.rest = after;
+            } else if !self.rest.starts_with(')') {
+                return None;
+            }
+        }
+        Some(json!({ "@call": name, "args": args }))
+    }
+
+    /// One argument's value.
+    fn argument(&mut self) -> Option<Value> {
+        if self.rest.starts_with("${") {
+            let (value, after) = Reader::new(self.rest).expression()?;
+            self.rest = after;
+            return Some(value);
+        }
+        if let Some(quote) = self.rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
+            let body = &self.rest[1..];
+            let end = body.find(quote)?;
+            self.rest = &body[end + 1..];
+            return Some(Value::String(body[..end].to_string()));
+        }
+        let word = self.word();
+        match word {
+            "true" => Some(Value::Bool(true)),
+            "false" => Some(Value::Bool(false)),
+            _ => word
+                .parse::<f64>()
+                .ok()
+                .and_then(Number::from_f64)
+                .map(|number| match word.parse::<i64>() {
+                    Ok(whole) => Value::from(whole),
+                    Err(_) => Value::Number(number),
+                }),
+        }
+    }
+
+    /// The run of characters a name, a path or a number is made of.
+    fn word(&mut self) -> &'a str {
+        let end = self
+            .rest
+            .find(|c: char| !(c.is_alphanumeric() || "/_-.~@".contains(c)))
+            .unwrap_or(self.rest.len());
+        let (word, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        word
+    }
+
+    fn blanks(&mut self) {
+        self.rest = self.rest.trim_start();
+    }
+}
+
+/// Whether `word` can name a function or an argument.
+fn is_name(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '@')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_template_is_its_text_and_its_bindings_in_order() {
+        assert_eq!(
+            pieces("${/count} tenders came back for ${name}."),
+            [
+                Piece::Expression(json!({"@path": "/count"})),
+                Piece::Text(" tenders came back for ".to_string()),
+                Piece::Expression(json!({"@path": "name"})),
+                Piece::Text(".".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_in_a_template_takes_named_arguments_of_every_kind() {
+        assert_eq!(
+            pieces("${formatDate(value:${/cutoff}, format:'EEEE d MMMM', grouping:false, decimals:1)}"),
+            [Piece::Expression(json!({
+                "@call": "formatDate",
+                "args": {
+                    "value": {"@path": "/cutoff"},
+                    "format": "EEEE d MMMM",
+                    "grouping": false,
+                    "decimals": 1,
+                },
+            }))]
+        );
+    }
+
+    #[test]
+    fn an_escaped_opening_is_text() {
+        assert_eq!(
+            pieces("costs \\${price}"),
+            [Piece::Text("costs ${price}".to_string())]
+        );
+    }
+
+    #[test]
+    fn an_expression_that_does_not_read_is_kept_as_its_writer_wrote_it() {
+        assert_eq!(
+            pieces("a ${formatNumber(value: } b"),
+            [Piece::Text("a ${formatNumber(value: } b".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_call_with_no_arguments_reads() {
+        assert_eq!(
+            pieces("${now()}"),
+            [Piece::Expression(json!({"@call": "now", "args": {}}))]
+        );
+    }
+
+    #[test]
+    fn every_function_a_value_calls_is_found_inside_its_templates_too() {
+        let mut calls = BTreeSet::new();
+        called(
+            &json!({"text": {"@call": "formatString", "args": {"value": "${tideHeight(at:${/at})} m"}}}),
+            &mut calls,
+        );
+        assert_eq!(
+            calls.into_iter().collect::<Vec<_>>(),
+            ["formatString", "tideHeight"]
+        );
+    }
+}

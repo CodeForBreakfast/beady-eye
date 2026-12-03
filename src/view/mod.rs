@@ -9,6 +9,7 @@ use crate::app::Awaited;
 pub use crate::collect::bd::Write;
 use crate::model::join::BeadKey;
 
+pub mod a2ui;
 pub mod address;
 pub mod bindings;
 pub mod draw;

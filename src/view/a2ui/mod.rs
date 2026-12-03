@@ -1,0 +1,387 @@
+//! A bead's A2UI surface, drawn as the bead window's rows in place of its
+//! description, under the convention `docs/a2ui-surfaces.md` writes down.
+//!
+//! A surface is read, then drawn. Reading checks it the way the convention's
+//! section 2 says a viewer does, and names the first reason it cannot be
+//! drawn. Drawing turns what reading kept into rows, resolving each data
+//! binding and function call against the surface's own data model. Nothing
+//! here interprets what a surface says: it is drawn as the description is.
+
+mod bound;
+mod drawn;
+mod format;
+mod template;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map, Value};
+
+pub(crate) use drawn::Drawn;
+
+/// The A2UI version this renderer speaks.
+const VERSION: &str = "1.0";
+
+/// A2UI v1.0's basic catalog, the one catalog this renderer knows.
+const BASIC_CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+
+/// The keys A2UI v1.0 defines on a `createSurface` message.
+const CREATE_SURFACE_KEYS: [&str; 6] = [
+    "surfaceId",
+    "catalogId",
+    "sendDataModel",
+    "components",
+    "dataModel",
+    "metadata",
+];
+
+/// The basic catalog's components that the terminal draws, which
+/// `docs/design.md` names. A surface using any other is not drawn.
+pub(crate) const DRAWN_COMPONENTS: [&str; 13] = [
+    "Column",
+    "Row",
+    "List",
+    "Card",
+    "Divider",
+    "Text",
+    "Icon",
+    "Image",
+    "Button",
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "DateTimeInput",
+];
+
+/// The basic catalog's functions, and `@index`, which A2UI gives every
+/// catalog. A call to any other is one A2UI sends to the agent, which a
+/// stored surface has none of.
+const BASIC_FUNCTIONS: [&str; 15] = [
+    "required",
+    "regex",
+    "length",
+    "numeric",
+    "email",
+    "formatString",
+    "formatNumber",
+    "formatCurrency",
+    "formatDate",
+    "pluralize",
+    "openUrl",
+    "and",
+    "or",
+    "not",
+    "@index",
+];
+
+/// Why a stored surface is not drawn, in the order the convention's section
+/// 2 gives the reasons and the order a surface is checked in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Not one whole A2UI v1.0 `createSurface` message, or not JSON at all.
+    Malformed,
+    /// In a version this renderer does not speak, which it names.
+    Version(String),
+    /// Written for another bead, whose id its `surfaceId` names.
+    SurfaceId(String),
+    /// Naming a catalog other than the basic catalog, which it names.
+    Catalog(String),
+    /// Using a component the terminal does not draw, which it names.
+    Component(String),
+    /// Calling a function the basic catalog does not define, which A2UI would
+    /// send to the agent.
+    AgentFunction(String),
+}
+
+/// A surface that read as one the terminal can draw.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Surface {
+    components: BTreeMap<String, Component>,
+    model: Value,
+}
+
+/// One component of a surface, with what drawing it reads.
+#[derive(Debug, Clone, PartialEq)]
+enum Component {
+    Column(Children),
+    Row(Children),
+    List { children: Children, across: bool },
+    Card(String),
+    Divider,
+    Text { text: Value, caption: bool },
+    Icon(Value),
+    Image { url: Value, description: Option<Value> },
+    Button { child: String, borderless: bool },
+    TextField { label: Value, value: Value, placeholder: Option<Value>, obscured: bool },
+    CheckBox { label: Value, value: Value },
+    ChoicePicker { label: Option<Value>, options: Vec<Choice>, value: Value, several: bool },
+    DateTimeInput { label: Option<Value>, value: Value },
+}
+
+/// One option a `ChoicePicker` offers.
+#[derive(Debug, Clone, PartialEq)]
+struct Choice {
+    label: Value,
+    value: String,
+}
+
+/// The children of a layout component: named one by one, or drawn once for
+/// each item of an array in the data model.
+#[derive(Debug, Clone, PartialEq)]
+enum Children {
+    Listed(Vec<String>),
+    Template { component: String, path: String },
+}
+
+impl Children {
+    fn ids(&self) -> Vec<&str> {
+        match self {
+            Children::Listed(ids) => ids.iter().map(String::as_str).collect(),
+            Children::Template { component, .. } => vec![component.as_str()],
+        }
+    }
+}
+
+/// Read `stored`, the value a bead's surface key holds, as a viewer of the
+/// bead `bead` must: a surface to draw, or the first reason the convention
+/// gives for drawing the description instead.
+pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
+    let message: Value = serde_json::from_str(stored).map_err(|_| Refusal::Malformed)?;
+    let envelope = message.as_object().ok_or(Refusal::Malformed)?;
+    let version = envelope.get("version").and_then(Value::as_str);
+    let create = envelope.get("createSurface").and_then(Value::as_object);
+    let (Some(version), Some(create)) = (version, create) else {
+        return Err(Refusal::Malformed);
+    };
+    if envelope.len() != 2 {
+        return Err(Refusal::Malformed);
+    }
+    if version != VERSION {
+        return Err(Refusal::Version(version.to_string()));
+    }
+    if create
+        .keys()
+        .any(|key| !CREATE_SURFACE_KEYS.contains(&key.as_str()))
+    {
+        return Err(Refusal::Malformed);
+    }
+    let surface_id = create
+        .get("surfaceId")
+        .and_then(Value::as_str)
+        .ok_or(Refusal::Malformed)?;
+    if surface_id != bead {
+        return Err(Refusal::SurfaceId(surface_id.to_string()));
+    }
+    let catalog = create
+        .get("catalogId")
+        .and_then(Value::as_str)
+        .ok_or(Refusal::Malformed)?;
+    if catalog != BASIC_CATALOG {
+        return Err(Refusal::Catalog(catalog.to_string()));
+    }
+    let model = match create.get("dataModel") {
+        None => Value::Object(Map::new()),
+        Some(model @ Value::Object(_)) => model.clone(),
+        Some(_) => return Err(Refusal::Malformed),
+    };
+    let listed = create
+        .get("components")
+        .and_then(Value::as_array)
+        .ok_or(Refusal::Malformed)?;
+
+    let mut kinds = BTreeMap::new();
+    for written in listed {
+        let written = written.as_object().ok_or(Refusal::Malformed)?;
+        let id = text_at(written, "id")?;
+        let kind = text_at(written, "component")?;
+        if !DRAWN_COMPONENTS.contains(&kind.as_str()) {
+            return Err(Refusal::Component(kind));
+        }
+        if let Some(own) = written.get("@catalogId") {
+            let own = own.as_str().ok_or(Refusal::Malformed)?;
+            if own != BASIC_CATALOG {
+                return Err(Refusal::Catalog(own.to_string()));
+            }
+        }
+        if kinds.insert(id, written).is_some() {
+            return Err(Refusal::Malformed);
+        }
+    }
+
+    let mut calls = BTreeSet::new();
+    for written in kinds.values() {
+        template::called(&Value::Object((*written).clone()), &mut calls);
+    }
+    if let Some(call) = calls
+        .into_iter()
+        .find(|call| !BASIC_FUNCTIONS.contains(&call.as_str()))
+    {
+        return Err(Refusal::AgentFunction(call));
+    }
+
+    let components = kinds
+        .into_iter()
+        .map(|(id, written)| Ok((id, component(written)?)))
+        .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
+    if !components.contains_key(drawn::ROOT) {
+        return Err(Refusal::Malformed);
+    }
+    let named_by_another = components
+        .values()
+        .flat_map(Component::children)
+        .all(|child| components.contains_key(child));
+    if !named_by_another || leads_back_to_itself(&components) {
+        return Err(Refusal::Malformed);
+    }
+    Ok(Surface { components, model })
+}
+
+/// The text `key` holds, where the component holds one there.
+fn text_at(written: &Map<String, Value>, key: &str) -> Result<String, Refusal> {
+    written
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or(Refusal::Malformed)
+}
+
+/// A dynamic value `key` holds, which drawing resolves.
+fn dynamic(written: &Map<String, Value>, key: &str) -> Result<Value, Refusal> {
+    written.get(key).cloned().ok_or(Refusal::Malformed)
+}
+
+/// What one of `key`'s fixed choices is, or `default` where it is left out.
+fn choice<'a>(written: &'a Map<String, Value>, key: &str, default: &'a str) -> Result<&'a str, Refusal> {
+    match written.get(key) {
+        None => Ok(default),
+        Some(value) => value.as_str().ok_or(Refusal::Malformed),
+    }
+}
+
+/// The children a layout component names.
+fn children(written: &Map<String, Value>) -> Result<Children, Refusal> {
+    match written.get("children") {
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|id| id.as_str().map(str::to_string).ok_or(Refusal::Malformed))
+            .collect::<Result<_, _>>()
+            .map(Children::Listed),
+        Some(Value::Object(template)) => Ok(Children::Template {
+            component: text_at(template, "componentId")?,
+            path: text_at(template, "path")?,
+        }),
+        _ => Err(Refusal::Malformed),
+    }
+}
+
+/// One component as drawing reads it, or `Malformed` where it lacks what the
+/// basic catalog requires of it.
+fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
+    let kind = text_at(written, "component")?;
+    Ok(match kind.as_str() {
+        "Column" => Component::Column(children(written)?),
+        "Row" => Component::Row(children(written)?),
+        "List" => Component::List {
+            children: children(written)?,
+            across: choice(written, "direction", "vertical")? == "horizontal",
+        },
+        "Card" => Component::Card(text_at(written, "child")?),
+        "Divider" => Component::Divider,
+        "Text" => Component::Text {
+            text: dynamic(written, "text")?,
+            caption: choice(written, "variant", "body")? == "caption",
+        },
+        "Icon" => Component::Icon(dynamic(written, "name")?),
+        "Image" => Component::Image {
+            url: dynamic(written, "url")?,
+            description: written.get("description").cloned(),
+        },
+        "Button" => {
+            if !written.contains_key("action") {
+                return Err(Refusal::Malformed);
+            }
+            Component::Button {
+                child: text_at(written, "child")?,
+                borderless: choice(written, "variant", "default")? == "borderless",
+            }
+        }
+        "TextField" => Component::TextField {
+            label: dynamic(written, "label")?,
+            value: dynamic(written, "value")?,
+            placeholder: written.get("placeholder").cloned(),
+            obscured: choice(written, "variant", "shortText")? == "obscured",
+        },
+        "CheckBox" => Component::CheckBox {
+            label: dynamic(written, "label")?,
+            value: dynamic(written, "value")?,
+        },
+        "ChoicePicker" => Component::ChoicePicker {
+            label: written.get("label").cloned(),
+            options: written
+                .get("options")
+                .and_then(Value::as_array)
+                .ok_or(Refusal::Malformed)?
+                .iter()
+                .map(|option| {
+                    let option = option.as_object().ok_or(Refusal::Malformed)?;
+                    Ok(Choice {
+                        label: dynamic(option, "label")?,
+                        value: text_at(option, "value")?,
+                    })
+                })
+                .collect::<Result<_, Refusal>>()?,
+            value: dynamic(written, "value")?,
+            several: choice(written, "variant", "mutuallyExclusive")? == "multipleSelection",
+        },
+        "DateTimeInput" => Component::DateTimeInput {
+            label: written.get("label").cloned(),
+            value: dynamic(written, "value")?,
+        },
+        _ => return Err(Refusal::Component(kind)),
+    })
+}
+
+impl Component {
+    /// The ids of the components this one draws inside itself.
+    fn children(&self) -> Vec<&str> {
+        match self {
+            Component::Column(children)
+            | Component::Row(children)
+            | Component::List { children, .. } => children.ids(),
+            Component::Card(child) | Component::Button { child, .. } => vec![child.as_str()],
+            Component::Divider
+            | Component::Text { .. }
+            | Component::Icon(_)
+            | Component::Image { .. }
+            | Component::TextField { .. }
+            | Component::CheckBox { .. }
+            | Component::ChoicePicker { .. }
+            | Component::DateTimeInput { .. } => Vec::new(),
+        }
+    }
+}
+
+/// Whether any component reached from the root draws itself inside itself,
+/// which would draw for ever.
+fn leads_back_to_itself(components: &BTreeMap<String, Component>) -> bool {
+    fn leads_back(
+        components: &BTreeMap<String, Component>,
+        id: &str,
+        on_the_way: &mut Vec<String>,
+    ) -> bool {
+        if on_the_way.iter().any(|seen| seen == id) {
+            return true;
+        }
+        on_the_way.push(id.to_string());
+        let looped = components.get(id).is_some_and(|component| {
+            component
+                .children()
+                .into_iter()
+                .any(|child| leads_back(components, child, on_the_way))
+        });
+        on_the_way.pop();
+        looped
+    }
+    leads_back(components, drawn::ROOT, &mut Vec::new())
+}

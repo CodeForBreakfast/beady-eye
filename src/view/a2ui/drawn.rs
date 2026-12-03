@@ -1,0 +1,501 @@
+//! A surface drawn as rows of the bead window: each component as rows of its
+//! own, laid out by the layout components around it, and every input greyed
+//! because the terminal presses nothing.
+
+use ratatui::style::Style;
+use ratatui::text::Span;
+use serde_json::Value;
+
+use super::bound::{text_of, Scope};
+use super::{Children, Choice, Component, Surface};
+use crate::view::fitted::{columns, openable};
+use crate::view::markdown;
+use crate::view::palette;
+
+/// The id A2UI gives the component a surface starts from.
+pub(super) const ROOT: &str = "root";
+
+/// The columns between two children drawn side by side.
+const BESIDE: usize = 2;
+
+/// What stands in for an image, which the terminal does not decode.
+const IMAGE: &str = "▣";
+
+/// A ticked and an unticked box, for a `CheckBox` and a choice of several.
+const TICKED: &str = "☑";
+const UNTICKED: &str = "☐";
+
+/// A chosen and an unchosen option, for a choice of one.
+const CHOSEN: &str = "◉";
+const UNCHOSEN: &str = "○";
+
+/// What an input draws for a value nobody has given it.
+const EMPTY: &str = "—";
+
+/// What an obscured field draws for each character of its value.
+const OBSCURED: &str = "•";
+
+/// The rule a `Divider` draws, across or down.
+const ACROSS: &str = "─";
+const DOWN: &str = "│";
+
+/// A `Card`'s corners and sides.
+const CARD_TOP: (&str, &str) = ("┌", "┐");
+const CARD_FOOT: (&str, &str) = ("└", "┘");
+const CARD_SIDES: usize = 4;
+
+/// The brackets a bordered `Button` is drawn between.
+const BUTTON: (&str, &str) = ("[ ", " ]");
+
+/// The rows a surface draws, with the URL each linked span goes to.
+#[derive(Debug, Default)]
+pub(crate) struct Drawn {
+    pub(crate) rows: Vec<Vec<Span<'static>>>,
+    /// Which span of which row is a link, and where it goes.
+    pub(crate) links: Vec<(usize, usize, String)>,
+}
+
+/// One row while it is being laid out: its spans and the links among them.
+#[derive(Debug, Clone, Default)]
+struct Row {
+    spans: Vec<Span<'static>>,
+    links: Vec<(usize, String)>,
+}
+
+impl Row {
+    fn of(spans: Vec<Span<'static>>) -> Self {
+        Row {
+            spans,
+            links: Vec::new(),
+        }
+    }
+
+    fn width(&self) -> usize {
+        columns(&self.spans)
+    }
+
+    /// The row with `spans` in front of it.
+    fn behind(mut self, spans: Vec<Span<'static>>) -> Self {
+        let shift = spans.len();
+        for (at, _) in &mut self.links {
+            *at += shift;
+        }
+        let mut row = spans;
+        row.append(&mut self.spans);
+        self.spans = row;
+        self
+    }
+
+    /// The row with `spans` after it.
+    fn before(mut self, spans: Vec<Span<'static>>) -> Self {
+        self.spans.extend(spans);
+        self
+    }
+
+    /// The row padded with spaces to `width` columns.
+    fn padded(self, width: usize) -> Self {
+        let short = width.saturating_sub(self.width());
+        if short == 0 {
+            self
+        } else {
+            self.before(vec![Span::raw(" ".repeat(short))])
+        }
+    }
+
+    /// The row with `tone` laid over every span.
+    fn toned(mut self, tone: Style) -> Self {
+        for span in &mut self.spans {
+            span.style = span.style.patch(tone);
+        }
+        self
+    }
+}
+
+/// The widest of `rows`, in columns.
+fn widest(rows: &[Row]) -> usize {
+    rows.iter().map(Row::width).max().unwrap_or(0)
+}
+
+/// What a Text shows where it is drawn: its id, which item of its list
+/// template it is drawn for, and the text it resolves to.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Shown {
+    pub(super) component: String,
+    pub(super) item: Option<usize>,
+    pub(super) text: String,
+}
+
+impl Surface {
+    /// The surface drawn in `width` columns.
+    pub(crate) fn drawn(&self, width: usize) -> Drawn {
+        let rows = Drawing::new(self).component(ROOT, &Scope::root(&self.model), width.max(1));
+        let mut drawn = Drawn::default();
+        for (at, row) in rows.into_iter().enumerate() {
+            drawn
+                .links
+                .extend(row.links.into_iter().map(|(span, to)| (at, span, to)));
+            drawn.rows.push(row.spans);
+        }
+        drawn
+    }
+
+    /// What each Text the surface draws shows, in the order it is drawn.
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> Vec<Shown> {
+        let mut drawing = Drawing::new(self);
+        drawing.component(ROOT, &Scope::root(&self.model), 80);
+        drawing.shown
+    }
+}
+
+/// One drawing of a surface.
+struct Drawing<'a> {
+    surface: &'a Surface,
+    #[cfg(test)]
+    shown: Vec<Shown>,
+}
+
+impl<'a> Drawing<'a> {
+    fn new(surface: &'a Surface) -> Self {
+        Drawing {
+            surface,
+            #[cfg(test)]
+            shown: Vec::new(),
+        }
+    }
+
+    /// The component `id` drawn in `width` columns.
+    fn component(&mut self, id: &str, scope: &Scope, width: usize) -> Vec<Row> {
+        let Some(component) = self.surface.components.get(id) else {
+            return Vec::new();
+        };
+        match component {
+            Component::Column(children) => {
+                let drawn = self.children(children, scope, width);
+                spaced(drawn)
+            }
+            Component::Row(children) => {
+                let drawn = self.children(children, scope, width);
+                beside_or_under(drawn, width)
+            }
+            Component::List { children, across } => {
+                let drawn = self.children(children, scope, width);
+                if *across {
+                    beside_or_under(drawn, width)
+                } else {
+                    drawn.into_iter().flatten().collect()
+                }
+            }
+            Component::Card(child) => {
+                if width <= CARD_SIDES {
+                    return self.component(child, scope, width);
+                }
+                let inner = width - CARD_SIDES;
+                carded(self.component(child, scope, inner), inner)
+            }
+            Component::Divider => vec![Row::of(vec![Span::styled(
+                ACROSS.repeat(width),
+                palette::QUIET,
+            )])],
+            Component::Text { text, caption } => {
+                let said = scope.text(text);
+                #[cfg(test)]
+                self.shown.push(Shown {
+                    component: id.to_string(),
+                    item: scope.index,
+                    text: said.clone(),
+                });
+                let rows = markdown::rows(&said, width).into_iter().map(Row::of);
+                if *caption {
+                    rows.map(|row| row.toned(palette::QUIET)).collect()
+                } else {
+                    rows.collect()
+                }
+            }
+            Component::Icon(name) => vec![Row::of(vec![Span::raw(
+                icon(&text_of(&scope.resolve(name))).to_string(),
+            )])],
+            Component::Image { url, description } => {
+                let url = scope.text(url);
+                let description = description
+                    .as_ref()
+                    .map(|description| scope.text(description))
+                    .filter(|description| !description.is_empty());
+                vec![image(description, url)]
+            }
+            Component::Button { child, borderless } => {
+                let (open, close) = BUTTON;
+                let label = if *borderless {
+                    self.component(child, scope, width)
+                } else {
+                    let inner = width.saturating_sub(open.len() + close.len()).max(1);
+                    let label = self.component(child, scope, inner);
+                    match label.as_slice() {
+                        [only] => vec![only
+                            .clone()
+                            .behind(vec![Span::raw(open)])
+                            .before(vec![Span::raw(close)])],
+                        _ => label,
+                    }
+                };
+                greyed(label)
+            }
+            Component::TextField {
+                label,
+                value,
+                placeholder,
+                obscured,
+            } => {
+                let value = scope.text(value);
+                let shown = if *obscured {
+                    OBSCURED.repeat(value.chars().count())
+                } else {
+                    value
+                };
+                let shown = match placeholder {
+                    Some(placeholder) if shown.is_empty() => scope.text(placeholder),
+                    _ => shown,
+                };
+                greyed(labelled(&scope.text(label), &shown, width))
+            }
+            Component::CheckBox { label, value } => {
+                let ticked = scope.resolve(value) == Value::Bool(true);
+                let mark = if ticked { TICKED } else { UNTICKED };
+                greyed(marked(mark, &scope.text(label), width))
+            }
+            Component::ChoicePicker {
+                label,
+                options,
+                value,
+                several,
+            } => {
+                let chosen = scope.resolve(value);
+                let mut rows = label
+                    .as_ref()
+                    .map(|label| wrapped(&scope.text(label), width))
+                    .unwrap_or_default();
+                let indent = if rows.is_empty() { 0 } else { BESIDE };
+                for Choice { label, value } in options {
+                    let picked = chosen
+                        .as_array()
+                        .is_some_and(|chosen| chosen.iter().any(|one| one.as_str() == Some(value)));
+                    let mark = match (*several, picked) {
+                        (true, true) => TICKED,
+                        (true, false) => UNTICKED,
+                        (false, true) => CHOSEN,
+                        (false, false) => UNCHOSEN,
+                    };
+                    let room = width.saturating_sub(indent).max(1);
+                    rows.extend(
+                        marked(mark, &scope.text(label), room)
+                            .into_iter()
+                            .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
+                    );
+                }
+                greyed(rows)
+            }
+            Component::DateTimeInput { label, value } => {
+                let label = label
+                    .as_ref()
+                    .map(|label| scope.text(label))
+                    .unwrap_or_default();
+                greyed(labelled(&label, &scope.text(value), width))
+            }
+        }
+    }
+
+    /// Each of `children` drawn in `width` columns: the ones it names, or
+    /// its template once for each item of the array it reads.
+    fn children(&mut self, children: &Children, scope: &Scope, width: usize) -> Vec<Vec<Row>> {
+        match children {
+            Children::Listed(ids) => ids
+                .iter()
+                .map(|id| self.component(id, scope, width))
+                .collect(),
+            Children::Template { component, path } => {
+                let count = scope.at(path).as_array().map_or(0, Vec::len);
+                (0..count)
+                    .map(|index| self.component(component, &scope.item(path, index), width))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Children one under another, with a blank row between each two, as the
+/// description holds its paragraphs apart.
+fn spaced(children: Vec<Vec<Row>>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for child in children.into_iter().filter(|child| !child.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(Row::default());
+        }
+        rows.extend(child);
+    }
+    rows
+}
+
+/// Children side by side, `BESIDE` columns apart, where they fit across
+/// `width` as they are drawn, and one under another where they do not.
+fn beside_or_under(children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
+    let children: Vec<Vec<Row>> = children.into_iter().filter(|child| !child.is_empty()).collect();
+    let widths: Vec<usize> = children.iter().map(|child| widest(child)).collect();
+    let across = widths.iter().sum::<usize>() + BESIDE * children.len().saturating_sub(1);
+    if across > width {
+        return children.into_iter().flatten().collect();
+    }
+    let tallest = children.iter().map(Vec::len).max().unwrap_or(0);
+    (0..tallest)
+        .map(|at| {
+            let mut row = Row::default();
+            let last = children.len() - 1;
+            for (n, (child, wide)) in children.iter().zip(&widths).enumerate() {
+                let cell = child.get(at).cloned().unwrap_or_default();
+                let cell = if n == last { cell } else { cell.padded(*wide) };
+                if n > 0 {
+                    row = row.before(vec![Span::raw(" ".repeat(BESIDE))]);
+                }
+                let shift = row.spans.len();
+                row.links
+                    .extend(cell.links.into_iter().map(|(span, to)| (span + shift, to)));
+                row.spans.extend(cell.spans);
+            }
+            row
+        })
+        .collect()
+}
+
+/// `rows` in a box `inner` columns wide inside its sides.
+fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
+    let rule = |(left, right): (&str, &str)| {
+        Row::of(vec![Span::styled(
+            format!("{left}{}{right}", ACROSS.repeat(inner + 2)),
+            palette::QUIET,
+        )])
+    };
+    let mut boxed = vec![rule(CARD_TOP)];
+    boxed.extend(rows.into_iter().map(|row| {
+        row.padded(inner)
+            .behind(vec![Span::styled(format!("{DOWN} "), palette::QUIET)])
+            .before(vec![Span::styled(format!(" {DOWN}"), palette::QUIET)])
+    }));
+    boxed.push(rule(CARD_FOOT));
+    boxed
+}
+
+/// The stand-in line for an image: its description, then its URL as a link
+/// the terminal can open.
+fn image(description: Option<String>, url: String) -> Row {
+    let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
+    if let Some(description) = description {
+        row.spans.push(Span::raw(format!("{description} ")));
+    }
+    if openable(&url, &url) {
+        row.links.push((row.spans.len(), url.clone()));
+        row.spans.push(Span::styled(url, palette::LINK));
+    } else {
+        row.spans.push(Span::raw(url));
+    }
+    row
+}
+
+/// An input's label, then its value, wrapped to `width`. The label takes a
+/// colon unless it ends in punctuation of its own, and a value nobody has
+/// given is drawn as a dash, so an empty input still reads as one.
+fn labelled(label: &str, value: &str, width: usize) -> Vec<Row> {
+    let value = if value.is_empty() { EMPTY } else { value };
+    let said = match label.chars().last() {
+        None => value.to_string(),
+        Some(last) if last.is_ascii_punctuation() => format!("{label} {value}"),
+        Some(_) => format!("{label}: {value}"),
+    };
+    wrapped(&said, width)
+}
+
+/// A box or a dot, then the text it stands beside, hanging under the text.
+fn marked(mark: &str, text: &str, width: usize) -> Vec<Row> {
+    let lead = format!("{mark} ");
+    let hang = columns(&[Span::raw(lead.clone())]);
+    wrapped(text, width.saturating_sub(hang).max(1))
+        .into_iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let front = if at == 0 { lead.clone() } else { " ".repeat(hang) };
+            row.behind(vec![Span::raw(front)])
+        })
+        .collect()
+}
+
+/// Plain text wrapped to `width`, with no markdown read in it.
+fn wrapped(text: &str, width: usize) -> Vec<Row> {
+    markdown::wrapped(text, width).into_iter().map(Row::of).collect()
+}
+
+/// `rows` in the grey that says the terminal will not press them.
+fn greyed(rows: Vec<Row>) -> Vec<Row> {
+    rows.into_iter().map(|row| row.toned(palette::QUIET)).collect()
+}
+
+/// The glyph the terminal draws for one of the basic catalog's icons. A name
+/// the catalog does not list, or an icon drawn from an SVG path, is drawn as
+/// a plain diamond rather than left out.
+fn icon(name: &str) -> &'static str {
+    match name {
+        "accountCircle" | "person" => "👤",
+        "add" => "+",
+        "arrowBack" => "←",
+        "arrowForward" => "→",
+        "attachFile" => "📎",
+        "calendarToday" | "event" => "📅",
+        "call" | "phone" => "☎",
+        "camera" | "photo" => "📷",
+        "check" => "✓",
+        "close" => "✕",
+        "delete" => "🗑",
+        "download" => "⤓",
+        "edit" => "✎",
+        "error" => "⊘",
+        "fastForward" => "⏩",
+        "favorite" => "♥",
+        "favoriteOff" => "♡",
+        "folder" => "📁",
+        "help" => "?",
+        "home" => "⌂",
+        "info" => "ⓘ",
+        "locationOn" => "📍",
+        "lock" => "🔒",
+        "lockOpen" => "🔓",
+        "mail" => "✉",
+        "menu" => "☰",
+        "moreVert" => "⋮",
+        "moreHoriz" => "⋯",
+        "notificationsOff" => "🔕",
+        "notifications" => "🔔",
+        "pause" => "⏸",
+        "payment" => "💳",
+        "play" => "▶",
+        "print" => "🖶",
+        "refresh" => "↻",
+        "rewind" => "⏪",
+        "search" => "🔍",
+        "send" => "➤",
+        "settings" => "⚙",
+        "share" => "⇪",
+        "shoppingCart" => "🛒",
+        "skipNext" => "⏭",
+        "skipPrevious" => "⏮",
+        "star" => "★",
+        "starHalf" => "⯪",
+        "starOff" => "☆",
+        "stop" => "⏹",
+        "upload" => "⤒",
+        "visibility" => "👁",
+        "visibilityOff" => "⊝",
+        "volumeDown" => "🔉",
+        "volumeMute" | "volumeOff" => "🔇",
+        "volumeUp" => "🔊",
+        "warning" => "⚠",
+        _ => "◇",
+    }
+}
