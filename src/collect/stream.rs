@@ -509,7 +509,13 @@ mod tests {
         let at = listener.local_addr().expect("the port is bound");
         thread::spawn(move || {
             let (mut connection, _) = listener.accept().expect("the run connects");
-            let _ = connection.read(&mut [0; 1024]);
+            // The whole request, since closing on a byte of it unread
+            // resets the connection under the answer.
+            let mut request = BufReader::new(&connection);
+            let mut line = String::new();
+            while request.read_line(&mut line).is_ok_and(|read| read > 0) && line != "\r\n" {
+                line.clear();
+            }
             if connection.write_all(opening).is_err() || trickle.is_empty() {
                 return;
             }

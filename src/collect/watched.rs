@@ -435,16 +435,17 @@ fn listening<'p>(
 
 impl<O: Trackers> Trackers for Through<O> {
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
-        let told = self.watcher.answer_for(&project.name);
-        let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
+        let reaches = |told: &Arc<Told>| told.reach.as_ref() == Some(&project.reach());
+        let answered = self.watcher.answer_for(&project.name).filter(reaches);
         let answered = match (answered, &self.catching_up) {
             (Some(told), Some(catching_up)) if told.seq.is_some() => {
                 match (catching_up.head)(project) {
                     Some(head) => self
                         .watcher
                         .caught_up(&project.name, head, catching_up.until),
-                    None => Some(told),
+                    None => self.watcher.answer_for(&project.name),
                 }
+                .filter(reaches)
             }
             (answered, _) => answered,
         };
@@ -2359,6 +2360,39 @@ path = "/srv/work/ferry"
             .unwrap_or_else(|_| panic!("the watcher answers"));
 
         assert!(!asked_for_the_head.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// Asking for the head takes time, and the watcher may answer again
+    /// meanwhile.
+    #[test]
+    fn a_project_whose_journal_gives_no_head_is_taken_as_the_watcher_last_answered() {
+        let at = a_watcher_catching_up(
+            "watched-no-head-newer",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                fresh_as_of_seq(Some(2)),
+            ],
+            Duration::from_millis(100),
+            vec![
+                bead("dunwich", "dun-2", true, &[]),
+                fresh_as_of_seq(Some(3)),
+            ],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+
+        let through = through(&at, &own, A_MOMENT).catching_up(
+            |_: &Project| {
+                thread::sleep(Duration::from_millis(500));
+                None
+            },
+            A_MOMENT,
+        );
+        let tracker = through
+            .of(project(&cfg, "dunwich"))
+            .unwrap_or_else(|_| panic!("the watcher answers"));
+
+        assert_eq!(ids(tracker.as_ref()), ["dun-1", "dun-2"]);
     }
 
     #[test]
