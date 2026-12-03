@@ -2896,11 +2896,13 @@ journal ends. It takes the watcher's answer for that project once its
 freshness line's `seq` has reached that head, so a read made straight after a
 write takes the write in. The watcher hears of the write on the stream and
 reads the project in a few seconds, which is sooner than the one-shot could
-read the tracker itself. A project the watcher has not caught up on within 15
-seconds of the run starting is read by the run itself. One whose bd serve
-gives no head, and an answer with no `seq`, are taken as they stand, because
-nothing says how far behind they are. The 15 seconds are the run's and not
-each project's, so several projects behind cost the run one wait.
+read the tracker itself. A project the watcher has answered and not caught
+up on within 15 seconds of the run starting is read by the run itself. One
+whose bd serve gives no head is taken as it stands, as is an answer with no
+`seq`, such as one for a project that does not claim `events_journal`,
+because nothing says how far behind it is. The 15 seconds are the run's and
+not each project's, so several projects behind cost the run one wait. The
+wait for the watcher's first answer is still the minute above.
 
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So

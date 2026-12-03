@@ -439,13 +439,9 @@ impl<O: Trackers> Trackers for Through<O> {
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
         let answered = match (answered, &self.catching_up) {
             (Some(told), Some(catching_up)) => match (catching_up.head)(project) {
-                Some(head) => match self
+                Some(head) => self
                     .watcher
-                    .caught_up(&project.name, head, catching_up.until)
-                {
-                    Some(told) => Some(told),
-                    None => return self.otherwise.of(project),
-                },
+                    .caught_up(&project.name, head, catching_up.until),
                 None => Some(told),
             },
             (answered, _) => answered,
@@ -2254,6 +2250,7 @@ path = "/srv/work/ferry"
         assert_eq!(read, Ok(Vec::new()), "read for itself");
         assert!(!own.tracker("dunwich").asked().is_empty());
         assert!(asked.elapsed() < A_MOMENT, "waited {:?}", asked.elapsed());
+        assert_eq!(through.unanswered_by_the_watcher(), named(&["dunwich"]));
     }
 
     /// The wait is the run's, not each project's, so two projects behind
