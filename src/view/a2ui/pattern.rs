@@ -27,11 +27,14 @@ pub(super) fn written(pattern: &str) -> Option<String> {
     let mut written = String::new();
     let mut in_class = false;
     let mut chars = pattern.chars().peekable();
-    // Whether the class's last character written is a hyphen no backslash
-    // escapes, which `regex-lite` would read with a second as an operator.
-    let mut bare_hyphen = false;
+    // Whether the class's last atom could start a range, and whether the
+    // next atom ends one. Every hyphen that is not a range's own is written
+    // escaped, so `regex-lite` reads none as a range or an operator.
+    let (mut after_an_atom, mut ending_a_range) = (false, false);
     while let Some(c) = chars.next() {
-        let after_a_bare_hyphen = std::mem::take(&mut bare_hyphen);
+        let was_in_class = in_class;
+        let could_start_a_range = std::mem::take(&mut after_an_atom);
+        let ends_a_range = std::mem::take(&mut ending_a_range);
         match c {
             '\\' => match chars.next()? {
                 's' if in_class => written.push_str(SPACE),
@@ -55,11 +58,15 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                 written.push('\\');
                 written.push(c);
             }
-            '-' if in_class && after_a_bare_hyphen => written.push_str(r"\-"),
-            '-' if in_class => {
+            '-' if in_class
+                && could_start_a_range
+                && chars.peek().is_some_and(|&next| next != ']') =>
+            {
                 written.push('-');
-                bare_hyphen = true;
+                ending_a_range = true;
+                continue;
             }
+            '-' if in_class => written.push_str(r"\-"),
             ']' if in_class => {
                 in_class = false;
                 written.push(']');
@@ -83,6 +90,9 @@ pub(super) fn written(pattern: &str) -> Option<String> {
             }
             '.' if !in_class => written.push_str(&format!("[^{LINE_TERMINATORS}]")),
             _ => written.push(c),
+        }
+        if was_in_class && in_class {
+            after_an_atom = !ends_a_range;
         }
     }
     Some(written)
@@ -175,6 +185,23 @@ mod tests {
             assert!(matches(r"^[\--0]$", inside), "{inside}");
         }
         assert!(!matches(r"^[\--0]$", "a"));
+    }
+
+    /// A hyphen between two characters is a range, and any other hyphen is
+    /// a character, a range's own end included.
+    #[test]
+    fn a_hyphen_is_a_range_only_between_two_characters() {
+        for inside in ["-", ".", "/", "0"] {
+            assert!(matches(r"^[--0]$", inside), "{inside}");
+        }
+        assert!(!matches(r"^[--0]$", "a"));
+        for inside in [",", "-"] {
+            assert!(matches(r"^[!--]$", inside), "{inside}");
+        }
+        assert!(matches(r"^[a-c-e]$", "-"));
+        assert!(!matches(r"^[a-c-e]$", "d"));
+        assert!(matches(r"^[a-]$", "-"));
+        assert!(matches(r"^[---]$", "-"));
     }
 
     /// An empty class is one atom, so a quantifier after it repeats the

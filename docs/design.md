@@ -4326,7 +4326,8 @@ bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
 resolves every argument of a call, including one the function does not
-need. `@index` gives an item's
+need. A number shows as JavaScript writes it, inside JSON too, so
+`1e-7` stays `1e-7`. `@index` gives an item's
 place in the list its template draws, and a surface calling it anywhere
 else is malformed. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it
@@ -4334,7 +4335,8 @@ only where one is written. TR35's offset fields, `X`, `x`, `Z` and `O`,
 write that offset, and nothing where the timestamp writes none. `regex` writes A2UI's pattern dialect for Rust's
 `regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX` and a class's `\b` are
 written as ECMAScript reads them, and a class holds its characters
-literally. A pattern
+literally. In a class, a hyphen makes a range only between two
+characters. A pattern
 holding a group other than a plain one, such as a lookahead, matches nothing.
 A validation function works out to the result that renderer gives, valid or
 not with a message saying why. Text shows that result as JSON, with its keys

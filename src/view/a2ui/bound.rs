@@ -443,19 +443,76 @@ pub(super) fn truth_of(value: &Value) -> bool {
 }
 
 /// The text a resolved value shows as, which is what JavaScript makes of it:
-/// nothing for null, a whole number without a fraction, and JSON for an
+/// nothing for null, a number as JavaScript writes it, and JSON for an
 /// array or an object.
 pub(super) fn text_of(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
-        Value::Bool(truth) => truth.to_string(),
-        Value::Number(number) => match number.as_f64() {
-            Some(value) if value.fract() == 0.0 && value.abs() < 1e21 => format!("{value:.0}"),
-            Some(value) => value.to_string(),
-            None => number.to_string(),
-        },
-        Value::Array(_) | Value::Object(_) => value.to_string(),
+        _ => json_of(value),
+    }
+}
+
+/// `value` written as JSON, as JavaScript's `JSON.stringify` writes it but
+/// with an object's keys in alphabetical order.
+fn json_of(value: &Value) -> String {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), javascript_number_text),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(json_of).collect::<Vec<_>>().join(",")
+        ),
+        Value::Object(fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(key, value)| format!("{}:{}", Value::from(key.as_str()), json_of(value)))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Null | Value::Bool(_) | Value::String(_) => value.to_string(),
+    }
+}
+
+/// A finite `number` as JavaScript writes it: the fewest digits that read
+/// back as it, in full from a millionth up to 10^21 and with an exponent
+/// outside that.
+fn javascript_number_text(number: f64) -> String {
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let scientific = format!("{:e}", number.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("Rust writes a finite number with an exponent");
+    let digits = mantissa.replace('.', "");
+    let count = digits.len() as i32;
+    let point = exponent
+        .parse::<i32>()
+        .expect("the exponent is a whole number")
+        + 1;
+    let unsigned = if count <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - count) as usize))
+    } else if 0 < point && point <= 21 {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat(-point as usize))
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        let sign = if point > 0 { '+' } else { '-' };
+        format!("{first}{rest}e{sign}{}", (point - 1).abs())
+    };
+    if number < 0.0 {
+        format!("-{unsigned}")
+    } else {
+        unsigned
     }
 }
 
@@ -501,6 +558,27 @@ mod tests {
         assert_eq!(text_of(&json!(2)), "2");
         assert_eq!(text_of(&json!(2.0)), "2");
         assert_eq!(text_of(&json!(3850.5)), "3850.5");
+        assert_eq!(text_of(&json!(-0.0)), "0");
+        assert_eq!(text_of(&json!(0.000001)), "0.000001");
+        assert_eq!(text_of(&json!(1e-7)), "1e-7");
+        assert_eq!(text_of(&json!(-1.5e-7)), "-1.5e-7");
+        assert_eq!(
+            text_of(&json!(1.2345678901234568e20)),
+            "123456789012345680000"
+        );
+        assert_eq!(text_of(&json!(1e21)), "1e+21");
+        assert_eq!(text_of(&json!(1.5e300)), "1.5e+300");
+        assert_eq!(text_of(&json!(u64::MAX)), "18446744073709552000");
+    }
+
+    /// An array or an object shows as JSON, its numbers as JavaScript
+    /// writes them.
+    #[test]
+    fn a_number_inside_json_shows_as_javascript_shows_it() {
+        assert_eq!(
+            text_of(&json!({"berths": [100.0, 1e21, 1e-7], "name": "Quay \"4\"\n", "open": null})),
+            r#"{"berths":[100,1e+21,1e-7],"name":"Quay \"4\"\n","open":null}"#
+        );
     }
 
     #[test]

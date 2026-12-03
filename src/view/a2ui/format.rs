@@ -268,7 +268,7 @@ fn minutes_east(written: &str) -> Option<i32> {
         2 => 0,
         _ => digits[digits.len() - 2..].parse().ok()?,
     };
-    Some(east * (hours * 60 + minutes))
+    (hours <= 23 && minutes <= 59).then_some(east * (hours * 60 + minutes))
 }
 
 /// `moment` written by `pattern`, a Unicode TR35 date pattern. A letter
@@ -544,6 +544,7 @@ mod tests {
         assert_eq!(at("2027-03-14T12:00:00-08:00"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00+0530"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00-03"), at("2027-03-14T12:00"));
+        assert_eq!(at("2027-03-14T12:00:00+23:59"), at("2027-03-14T12:00"));
     }
 
     /// A time written with no date keeps the offset written after it, as a
@@ -576,6 +577,9 @@ mod tests {
             "2027-03-14T12:00:00+",
             "2027-03-14T12:00:00-5",
             "2027-03-14T12:00:00+05:0",
+            "2027-03-14T12:00:00+00:90",
+            "2027-03-14T12:00:00+24:00",
+            "2027-03-14T12:00:00-0060",
             "2027-03-14 12:00-tide",
         ] {
             assert_eq!(moment(written), None, "{written}");
