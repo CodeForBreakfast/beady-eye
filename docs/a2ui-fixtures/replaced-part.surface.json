@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dh",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["pick", "recommend", "award"]},
+      {"id": "pick", "component": "ChoicePicker", "label": "Which tender?", "variant": "mutuallyExclusive", "options": [{"label": "Gull Rock Dredging, £4,200, no silt survey", "value": "gullrock"}, {"label": "Tamar Marine, £5,100, survey included", "value": "tamar"}], "value": {"@path": "/input/choice"}},
+      {"id": "recommend", "component": "Text", "text": "**Recommended:** Tamar Marine, because the berth needs the survey anyway."},
+      {"id": "award", "component": "Button", "variant": "primary", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"}
+    ],
+    "dataModel": {
+      "input": {"choice": ["tamar"]}
+    }
+  }
+}
