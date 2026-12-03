@@ -1612,3 +1612,38 @@ fn a_component_or_call_with_no_catalog_to_resolve_to_is_malformed() {
         assert_eq!(drawn_rows(&stored, 60), Err(Refusal::Malformed), "{root}");
     }
 }
+
+/// An extension's name is an identifier, as A2UI's reference renderer
+/// checks it, in a surface's metadata and in a component's.
+#[test]
+fn metadata_naming_an_extension_other_than_by_an_identifier_is_malformed() {
+    let on_the_surface = |name: &str| {
+        let mut message: Value = serde_json::from_str(&stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Divider"})],
+        ))
+        .expect("it is JSON");
+        message["createSurface"]["metadata"] = json!({"extensions": {name: 1}});
+        read(&message.to_string(), "ark-7d3").err()
+    };
+    let on_a_component = |name: &str| {
+        let component = json!({"id": "root", "component": "Divider",
+            "@metadata": {"extensions": {name: 1}}});
+        read(&stored("ark-7d3", vec![component]), "ark-7d3").err()
+    };
+    for name in ["tide", "_ebb", "a2ui_tide", "tide_2", "Ebbé"] {
+        assert_eq!(on_the_surface(name), None, "{name}");
+        assert_eq!(on_a_component(name), None, "{name}");
+    }
+    for name in [
+        "",
+        "not-an-identifier",
+        "2tide",
+        "tide ebb",
+        "tide.ebb",
+        "tide\u{a0}ebb",
+    ] {
+        assert_eq!(on_the_surface(name), Some(Refusal::Malformed), "{name:?}");
+        assert_eq!(on_a_component(name), Some(Refusal::Malformed), "{name:?}");
+    }
+}

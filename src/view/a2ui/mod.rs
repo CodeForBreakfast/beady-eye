@@ -468,13 +468,31 @@ impl Children {
 }
 
 /// Whether `value` is what A2UI allows as a surface's or a component's
-/// metadata: an object holding at most an `extensions` object.
+/// metadata: an object holding at most an `extensions` object, each of
+/// whose names is an identifier.
 fn metadata_shaped(value: &Value) -> bool {
     value.as_object().is_some_and(|metadata| {
-        metadata
-            .iter()
-            .all(|(key, value)| key == "extensions" && value.is_object())
+        metadata.iter().all(|(key, value)| {
+            key == "extensions"
+                && value
+                    .as_object()
+                    .is_some_and(|extensions| extensions.keys().all(|name| an_identifier(name)))
+        })
     })
+}
+
+/// Whether `name` is a Unicode identifier, as A2UI names an extension. Its
+/// ASCII characters are held to the rule exactly. Of the others, only
+/// whitespace is refused, because `std` carries no table of the characters
+/// an identifier may hold.
+fn an_identifier(name: &str) -> bool {
+    let fits = |c: char, first: bool| match c {
+        '_' => true,
+        c if c.is_ascii() => c.is_ascii_alphabetic() || (!first && c.is_ascii_digit()),
+        c => !c.is_whitespace(),
+    };
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| fits(c, true)) && chars.all(|c| fits(c, false))
 }
 
 /// Read `stored`, the value a bead's surface key holds, as a viewer of the

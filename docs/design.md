@@ -1872,13 +1872,17 @@ defines for it, as A2UI's reference renderer checks them, whether the call is wr
 `formatString` template, and every `${` a template does not escape opens an
 expression that reads by the grammar of A2UI's reference renderer, and
 every component and call resolves to a catalog, its own or the surface's
-default, as that renderer resolves them; its
+default, as that renderer resolves them, and every extension its metadata
+or a component's names is named by an identifier; its
 version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
-named, cut short past sixty-four characters. The window adds one reason of its own: a surface is too large for
+named, cut short past sixty-four characters. An extension's name is held
+to the identifier rule exactly in its ASCII characters, and of its other
+characters only whitespace is refused, so the window draws a few surfaces
+that renderer refuses. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
 deep, where a `formatString` template is longer than ten thousand
 characters or made of more than a thousand pieces, where it nests one
