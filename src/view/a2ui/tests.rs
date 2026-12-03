@@ -625,6 +625,25 @@ fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
     assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
 }
 
+/// Each option's value is read to look it up among the values chosen, so
+/// it is paid for as a text resolved is, and a list that repeats a choice
+/// whose values are long is too large even where its labels are short.
+#[test]
+fn a_list_of_choices_with_long_values_is_too_large() {
+    let options: Vec<Value> = (0..10)
+        .map(|n| json!({"label": "B", "value": format!("{}{n}", "x".repeat(20_000))}))
+        .collect();
+    let listed = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+            json!({"id": "berth", "component": "ChoicePicker", "options": options, "value": {"@path": "/chosen"}}),
+        ],
+        json!({"berths": vec![json!({}); 1_000], "chosen": ["x"]}),
+    );
+    assert_eq!(drawn_rows(&listed, 40), Err(Refusal::TooLarge));
+}
+
 /// A Row lays one tall child beside many short ones, and every cell beside
 /// the tall one is laid out, whether or not anything is in it. The cells
 /// are paid for, so the drawing runs out before it lays them all.

@@ -349,7 +349,7 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
                 for Choice { label, value } in options {
-                    if !self.budget.affords(rows.len()) {
+                    if !self.budget.affords(rows.len()) || !self.budget.spend_on(value) {
                         return Vec::new();
                     }
                     let mark = match (*several, chosen.contains(value.as_str())) {

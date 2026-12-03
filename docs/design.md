@@ -4319,7 +4319,7 @@ its own:
   it links.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
-  value, each line of the value on rows of its own, a box `☑` where its value is true or a check that holds and `☐`
+  value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`
   where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen, and a date as written. **Button** draws
   its child greyed, between brackets unless it is borderless.
@@ -4330,7 +4330,9 @@ bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
 resolves every argument of a call, including one the function does not
-need. A number shows as JavaScript writes it, inside JSON too, so
+need. A value holds as that renderer reads a truth: true, a check that
+holds, the text `true` in any case, or a number other than zero. A number
+is grouped unless `grouping` is given and does not hold. A number shows as JavaScript writes it, inside JSON too, so
 `1e-7` stays `1e-7`. `pluralize` rounds a count to three decimal
 places before it chooses, so `1.0001` takes the string for one. `@index` gives an item's
 place in the list its template draws, and a surface calling it anywhere

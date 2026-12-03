@@ -161,7 +161,7 @@ impl<'a> Scope<'a> {
                 .filter(|n| *n >= 0.0)
                 .map(|n| (n as usize).min(MOST_DECIMALS))
         };
-        let grouping = || arg("grouping").as_bool().unwrap_or(true);
+        let grouping = || resolved.get("grouping").is_none_or(truth_of);
         match name {
             "formatString" => Value::String(self.format_string(&arg("value"))),
             "formatNumber" => number_arg("value").map_or(Value::Null, |value| {
@@ -438,12 +438,15 @@ fn truths(args: &Map<String, Value>) -> impl Iterator<Item = bool> + '_ {
         .map(truth_of)
 }
 
-/// Whether a resolved value holds, as A2UI's logic functions read it: true,
-/// or a check's result that is valid.
+/// Whether a resolved value holds, as A2UI's reference renderer reads a
+/// truth: true, a check's result that is valid, the text `true` in any
+/// case, or a number other than zero.
 pub(super) fn truth_of(value: &Value) -> bool {
     match value {
         Value::Bool(truth) => *truth,
         Value::Object(result) => result.get("valid") == Some(&Value::Bool(true)),
+        Value::String(text) => text.to_lowercase() == "true",
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
         _ => false,
     }
 }
@@ -547,6 +550,73 @@ mod tests {
             scope.text(&json!({"@call": "@index", "args": {"offset": 1}})),
             "2"
         );
+    }
+
+    /// `@index` adds an offset given by a binding as it adds one written
+    /// out.
+    #[test]
+    fn an_index_adds_a_bound_offset() {
+        let model = json!({"start": 10, "tenders": [{}, {}]});
+        let budget = Budget::new();
+        let scope = Scope::root(&model, &budget).item("/tenders", 1);
+        let index = json!({"@call": "@index", "args": {"offset": {"@path": "/start"}}});
+        assert_eq!(scope.text(&index), "11");
+    }
+
+    /// A value holds as A2UI's reference renderer reads a truth: true, a
+    /// check's result that is valid, the text `true` in any case, or a
+    /// number other than zero.
+    #[test]
+    fn a_value_holds_as_the_reference_renderer_reads_a_truth() {
+        for holds in [
+            json!(true),
+            json!({"valid": true}),
+            json!("true"),
+            json!("TRUE"),
+            json!("True"),
+            json!(1),
+            json!(-2.5),
+        ] {
+            assert!(truth_of(&holds), "{holds}");
+        }
+        for fails in [
+            json!(false),
+            json!({"valid": false}),
+            json!({"valid": "true"}),
+            json!({}),
+            json!("false"),
+            json!("yes"),
+            json!(" true"),
+            json!(""),
+            json!(0),
+            json!(0.0),
+            json!(null),
+            json!([true]),
+        ] {
+            assert!(!truth_of(&fails), "{fails}");
+        }
+    }
+
+    /// A number is grouped unless `grouping` is given and does not hold, as
+    /// a truth reads, so a failed check or a path nothing has written turns
+    /// grouping off.
+    #[test]
+    fn grouping_given_is_read_as_a_truth() {
+        let model = json!({"on": "true"});
+        let budget = Budget::new();
+        let scope = Scope::root(&model, &budget);
+        let failed = json!({"@call": "length", "args": {"value": "Kittiwake", "max": 1}});
+        let grouped = |grouping: Option<Value>| {
+            let mut args = json!({"value": 1234});
+            if let Some(grouping) = grouping {
+                args["grouping"] = grouping;
+            }
+            scope.text(&json!({"@call": "formatNumber", "args": args}))
+        };
+        assert_eq!(grouped(None), "1,234");
+        assert_eq!(grouped(Some(json!({"@path": "/on"}))), "1,234");
+        assert_eq!(grouped(Some(failed)), "1234");
+        assert_eq!(grouped(Some(json!({"@path": "/absent"}))), "1234");
     }
 
     #[test]
