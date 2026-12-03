@@ -189,19 +189,36 @@ pub(super) fn plural_category(count: f64) -> &'static str {
     }
 }
 
+/// A date and time as a timestamp writes them, and the offset from UTC it
+/// writes after them, in minutes east, where it writes one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Moment {
+    pub(super) at: NaiveDateTime,
+    pub(super) offset: Option<i32>,
+}
+
 /// The date and time `written` names, read as written: an offset or a `Z`
-/// after the time changes neither.
-pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
-    let local = written.trim().trim_end_matches('Z').trim_end_matches('z');
-    let local = match local.get(10..).and_then(|time| time.rfind(['+', '-'])) {
-        Some(offset)
-            if (local.contains('T') || local.contains(' '))
-                && an_offset(&local[10 + offset + 1..]) =>
-        {
-            &local[..10 + offset]
-        }
-        _ => local,
+/// after the time changes neither, and is kept beside them.
+pub(super) fn moment(written: &str) -> Option<Moment> {
+    let written = written.trim();
+    let (local, offset) = match written.strip_suffix(['Z', 'z']) {
+        Some(local) => (local, Some(0)),
+        None => match written.get(10..).and_then(|time| time.rfind(['+', '-'])) {
+            Some(sign) if written.contains('T') || written.contains(' ') => {
+                let (local, offset) = written.split_at(10 + sign);
+                match minutes_east(offset) {
+                    Some(minutes) => (local, Some(minutes)),
+                    None => (written, None),
+                }
+            }
+            _ => (written, None),
+        },
     };
+    local_moment(local).map(|at| Moment { at, offset })
+}
+
+/// The date and time `local` names, with nothing after them.
+fn local_moment(local: &str) -> Option<NaiveDateTime> {
     if let Ok(date) = NaiveDate::parse_from_str(local, "%Y-%m-%d") {
         return date.and_hms_opt(0, 0, 0);
     }
@@ -223,24 +240,39 @@ pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
     None
 }
 
-/// Whether `written`, after an offset's sign, is the rest of one, as ISO
-/// 8601 writes it: hours, hours and minutes, or the two with a colon.
-fn an_offset(written: &str) -> bool {
-    let colon_at = (written.len() == 5).then_some(2);
-    matches!(written.len(), 2 | 4 | 5)
-        && written.bytes().enumerate().all(|(at, byte)| {
+/// The offset `written` names, in minutes east, where it is one as ISO 8601
+/// writes it: a sign, then hours, hours and minutes, or the two with a colon.
+fn minutes_east(written: &str) -> Option<i32> {
+    let (east, digits) = match written.split_at_checked(1)? {
+        ("+", digits) => (1, digits),
+        ("-", digits) => (-1, digits),
+        _ => return None,
+    };
+    let colon_at = (digits.len() == 5).then_some(2);
+    let an_offset = matches!(digits.len(), 2 | 4 | 5)
+        && digits.bytes().enumerate().all(|(at, byte)| {
             if Some(at) == colon_at {
                 byte == b':'
             } else {
                 byte.is_ascii_digit()
             }
-        })
+        });
+    if !an_offset {
+        return None;
+    }
+    let hours: i32 = digits[..2].parse().ok()?;
+    let minutes: i32 = match digits.len() {
+        2 => 0,
+        _ => digits[digits.len() - 2..].parse().ok()?,
+    };
+    Some(east * (hours * 60 + minutes))
 }
 
-/// `moment` written by `pattern`, a Unicode TR35 date pattern. A letter the
-/// basic catalog does not name is written as it stands, and text in single
-/// quotes is written as text, with `''` for a quote.
-pub(super) fn date(moment: NaiveDateTime, pattern: &str) -> String {
+/// `moment` written by `pattern`, a Unicode TR35 date pattern. A letter
+/// neither the basic catalog nor TR35's offset fields name is written as it
+/// stands, and text in single quotes is written as text, with `''` for a
+/// quote.
+pub(super) fn date(moment: Moment, pattern: &str) -> String {
     let mut said = String::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -277,7 +309,13 @@ pub(super) fn date(moment: NaiveDateTime, pattern: &str) -> String {
 }
 
 /// One field of a date pattern: the letter `c` written `run` times.
-fn field(moment: NaiveDateTime, c: char, run: usize) -> String {
+fn field(written: Moment, c: char, run: usize) -> String {
+    if let Some(form) = offset_form(c, run) {
+        return written
+            .offset
+            .map_or_else(String::new, |offset| offset_in(offset, form));
+    }
+    let moment = written.at;
     let padded = |value: u32, width: usize| format!("{value:0width$}");
     let hour12 = match moment.hour() % 12 {
         0 => 12,
@@ -304,6 +342,54 @@ fn field(moment: NaiveDateTime, c: char, run: usize) -> String {
         ('s', _) => padded(moment.second(), 2),
         ('a', _) => if moment.hour() < 12 { "AM" } else { "PM" }.to_string(),
         _ => c.to_string().repeat(run),
+    }
+}
+
+/// How TR35 writes an offset from UTC.
+#[derive(Debug, Clone, Copy)]
+enum OffsetForm {
+    /// Hours, and minutes only where there are some: `+05`, `+0530`.
+    Short,
+    /// Hours and minutes: `+0530`.
+    Basic,
+    /// Hours and minutes with a colon: `+05:30`.
+    Extended,
+    /// As `GMT` and hours, and minutes only where there are some: `GMT+5:30`.
+    ShortGmt,
+    /// As `GMT` and hours and minutes: `GMT+05:30`.
+    LongGmt,
+}
+
+/// The form the offset field `c` written `run` times takes, and whether it
+/// writes `Z` for no offset, where `c` is one of TR35's offset fields.
+fn offset_form(c: char, run: usize) -> Option<(OffsetForm, bool)> {
+    let form = match (c, run) {
+        ('X' | 'x', 1) => OffsetForm::Short,
+        ('X' | 'x', 2 | 4) | ('Z', 1..=3) => OffsetForm::Basic,
+        ('Z', 4) | ('O', 4..) => OffsetForm::LongGmt,
+        ('O', _) => OffsetForm::ShortGmt,
+        ('X' | 'x' | 'Z', _) => OffsetForm::Extended,
+        _ => return None,
+    };
+    Some((form, c == 'X' || (c == 'Z' && run >= 5)))
+}
+
+/// `offset`, in minutes east, written in `form`, with `Z` for none where the
+/// form says so.
+fn offset_in(offset: i32, (form, zulu): (OffsetForm, bool)) -> String {
+    if offset == 0 && zulu {
+        return "Z".to_string();
+    }
+    let sign = if offset < 0 { '-' } else { '+' };
+    let (hours, minutes) = (offset.abs() / 60, offset.abs() % 60);
+    match form {
+        OffsetForm::Short if minutes == 0 => format!("{sign}{hours:02}"),
+        OffsetForm::Short | OffsetForm::Basic => format!("{sign}{hours:02}{minutes:02}"),
+        OffsetForm::Extended => format!("{sign}{hours:02}:{minutes:02}"),
+        _ if offset == 0 => "GMT".to_string(),
+        OffsetForm::ShortGmt if minutes == 0 => format!("GMT{sign}{hours}"),
+        OffsetForm::ShortGmt => format!("GMT{sign}{hours}:{minutes:02}"),
+        OffsetForm::LongGmt => format!("GMT{sign}{hours:02}:{minutes:02}"),
     }
 }
 
@@ -402,7 +488,50 @@ mod tests {
     }
 
     fn at(written: &str) -> NaiveDateTime {
-        moment(written).expect("the moment reads")
+        moment(written).expect("the moment reads").at
+    }
+
+    /// TR35's offset fields write the offset the moment was written with,
+    /// and nothing where it was written with none.
+    #[test]
+    fn an_offset_field_writes_the_offset_the_moment_was_written_with() {
+        let written = |moment_written: &str, pattern: &str| {
+            date(moment(moment_written).expect("the moment reads"), pattern)
+        };
+        let ahead = "2026-12-03T09:30:00+05:30";
+        assert_eq!(written(ahead, "HH:mm XXX"), "09:30 +05:30");
+        for (pattern, said) in [
+            ("X", "+0530"),
+            ("XX", "+0530"),
+            ("XXXXX", "+05:30"),
+            ("x", "+0530"),
+            ("xxx", "+05:30"),
+            ("Z", "+0530"),
+            ("ZZZZ", "GMT+05:30"),
+            ("ZZZZZ", "+05:30"),
+            ("O", "GMT+5:30"),
+            ("OOOO", "GMT+05:30"),
+        ] {
+            assert_eq!(written(ahead, pattern), said, "{pattern}");
+        }
+        let behind = "2026-12-03T09:30:00-08";
+        assert_eq!(written(behind, "X"), "-08");
+        assert_eq!(written(behind, "XXX"), "-08:00");
+        assert_eq!(written(behind, "O"), "GMT-8");
+        let universal = "2026-12-03T09:30:00Z";
+        for (pattern, said) in [
+            ("X", "Z"),
+            ("XXX", "Z"),
+            ("x", "+00"),
+            ("xxx", "+00:00"),
+            ("Z", "+0000"),
+            ("ZZZZ", "GMT"),
+            ("ZZZZZ", "Z"),
+            ("O", "GMT"),
+        ] {
+            assert_eq!(written(universal, pattern), said, "{pattern}");
+        }
+        assert_eq!(written("2026-12-03T09:30:00", "HH:mm XXX O"), "09:30  ");
     }
 
     #[test]
@@ -431,7 +560,7 @@ mod tests {
 
     #[test]
     fn a_date_pattern_writes_each_field_the_basic_catalog_names() {
-        let moment = at("2027-03-14T15:05:09");
+        let moment = moment("2027-03-14T15:05:09").expect("the moment reads");
         assert_eq!(date(moment, "EEEE d MMMM yyyy"), "Sunday 14 March 2027");
         assert_eq!(date(moment, "d MMMM yyyy, HH:mm"), "14 March 2027, 15:05");
         assert_eq!(date(moment, "MMM dd, yy"), "Mar 14, 27");
@@ -440,7 +569,7 @@ mod tests {
 
     #[test]
     fn quoted_text_in_a_date_pattern_is_written_as_text() {
-        let moment = at("2027-03-14T06:30:00");
+        let moment = moment("2027-03-14T06:30:00").expect("the moment reads");
         assert_eq!(date(moment, "'at' HH:mm 'o''clock'"), "at 06:30 o'clock");
     }
 }

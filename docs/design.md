@@ -1874,7 +1874,7 @@ not `1.0`; its `surfaceId` names another bead; it names a catalog other than
 A2UI v1.0's basic catalog; it uses a component the window does not draw; or
 it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
-named. The window adds one reason of its own: a surface is too large for
+named, cut short past sixty-four characters. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
 deep, where a `formatString` template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
@@ -4319,7 +4319,8 @@ bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. `formatDate` reads a
 timestamp's date and time as they are written, and an offset after it
-only where one is written. `regex` writes A2UI's pattern dialect for Rust's
+only where one is written. TR35's offset fields, `X`, `x`, `Z` and `O`,
+write that offset, and nothing where the timestamp writes none. `regex` writes A2UI's pattern dialect for Rust's
 `regex-lite`, which reads most of it alike: `.` and `\s` are written as
 ECMAScript reads them, and a class holds its characters literally. A pattern
 holding a group other than a plain one, such as a lookahead, matches nothing.
