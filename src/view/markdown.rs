@@ -260,10 +260,7 @@ const RULE: char = '─';
 /// Nothing, once `allowance` cannot cover the lines so far, each a row at
 /// least, and the text they hold.
 fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
-    let mut rendering = Rendering {
-        width,
-        ..Rendering::default()
-    };
+    let mut rendering = Rendering::new(width, allowance);
     let mut inside_table = false;
     for (event, source) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
@@ -275,7 +272,7 @@ fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
-        if !allowance.covers(rendering.lines.len(), rendering.written + rendering.held) {
+        if !rendering.within_allowance() {
             return None;
         }
     }
@@ -304,9 +301,9 @@ struct List {
 /// The lines so far, the one being written, and where the text arriving
 /// goes: the styles it is in, innermost last, and what sits in front of it
 /// on every row, outermost first.
-#[derive(Default)]
-struct Rendering {
+struct Rendering<'a> {
     width: usize,
+    allowance: &'a Allowance<'a>,
     lines: Vec<Line>,
     current: Option<Line>,
     /// The line being written is an item's first, with nothing said on it
@@ -322,7 +319,30 @@ struct Rendering {
     written: usize,
 }
 
-impl Rendering {
+impl<'a> Rendering<'a> {
+    fn new(width: usize, allowance: &'a Allowance<'a>) -> Self {
+        Rendering {
+            width,
+            allowance,
+            lines: Vec::new(),
+            current: None,
+            fresh: false,
+            styles: Vec::new(),
+            prefixes: Vec::new(),
+            lists: Vec::new(),
+            links: Vec::new(),
+            held: 0,
+            written: 0,
+        }
+    }
+
+    /// Whether `allowance` covers the lines so far, each a row at least,
+    /// and the text they and the held destinations hold.
+    fn within_allowance(&self) -> bool {
+        self.allowance
+            .covers(self.lines.len(), self.written + self.held)
+    }
+
     fn take(&mut self, event: Event<'_>) {
         match event {
             Event::Start(Tag::Paragraph) if self.fresh => self.fresh = false,
@@ -543,13 +563,18 @@ impl Rendering {
 
     /// `said` in `style`, a line break in it a row break on the screen. A
     /// line break at the very end closes the line without opening an empty
-    /// one under it, which is how a code block's last line ends.
+    /// one under it, which is how a code block's last line ends. It stops
+    /// once `allowance` cannot cover the lines so far, since one table
+    /// arrives as all its lines at once.
     fn say_in(&mut self, said: &str, style: Style) {
-        let lines: Vec<&str> = said.split('\n').collect();
-        for (n, line) in lines.iter().enumerate() {
-            let last = n + 1 == lines.len();
+        let mut lines = said.split('\n').enumerate().peekable();
+        while let Some((n, line)) = lines.next() {
+            let last = lines.peek().is_none();
             if n > 0 && !(last && line.is_empty()) {
                 self.break_line();
+                if !self.within_allowance() {
+                    return;
+                }
             }
             if !line.is_empty() {
                 self.written += line.len();
@@ -672,6 +697,25 @@ mod tests {
         };
         assert_eq!(rows_within(&text, 80, &affords), None);
         assert!(asked.get() < 1_000, "asked {} times", asked.get());
+    }
+
+    /// A table arrives whole and is drawn a line of it a row, so the layout
+    /// stops once the rows it has kept would take more than it may, rather
+    /// than writing out every line of the table first.
+    #[test]
+    fn a_long_table_stops_the_layout_at_the_rows_it_may_take() {
+        let text = format!("| a |\n|---|\n{}", "| b |\n".repeat(100_000));
+        let most_asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            most_asked.set(most_asked.get().max(rows));
+            at_most(100, usize::MAX)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(
+            most_asked.get() <= 101,
+            "asked for {} rows",
+            most_asked.get()
+        );
     }
 
     /// A quote nested deeper than the window is wide draws its bars in
