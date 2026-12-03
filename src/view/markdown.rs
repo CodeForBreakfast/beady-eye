@@ -152,7 +152,8 @@ impl Line {
                 return None;
             };
             if columns(&word) > room(&rows) {
-                if !allowance.covers(columns(&word) / later + 1, bytes_of(&word)) {
+                let pieces = 1 + (columns(&word) - room(&rows)).div_ceil(later);
+                if !allowance.covers(pieces, bytes_of(&word)) {
                     return None;
                 }
                 let mut pieces = pieces_of(word, room(&rows), later);
@@ -697,6 +698,16 @@ mod tests {
         };
         assert_eq!(rows_within(&text, 80, &affords), None);
         assert!(asked.get() < 1_000, "asked {} times", asked.get());
+    }
+
+    /// A word broken across rows takes only the rows its pieces fill, so a
+    /// word filling exactly the rows left is laid out.
+    #[test]
+    fn a_word_filling_exactly_the_rows_left_is_laid_out() {
+        assert_eq!(
+            words(&rows_within("abcdefgh", 4, &at_most(2, usize::MAX)).unwrap_or_default()),
+            ["abcd", "efgh"]
+        );
     }
 
     /// A table arrives whole and is drawn a line of it a row, so the layout

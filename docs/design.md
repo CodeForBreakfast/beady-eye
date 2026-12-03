@@ -4355,7 +4355,8 @@ characters, and a pattern with a set such as `\d` at either end of a range
 matches nothing. A pattern
 holding a group other than a plain one, such as a lookahead, or an escape
 that ECMAScript does not allow or `regex-lite` reads otherwise, such as `\A`
-or `\p{L}`, matches nothing.
+or `\p{L}`, matches nothing, and so does one with a quantifier after a
+quantifier, such as `a++`, other than the `?` that makes one lazy.
 A validation function works out to the result that renderer gives, valid or
 not with a message saying why. Text shows that result as JSON, with its keys
 in alphabetical order where that renderer keeps the order it wrote them in.

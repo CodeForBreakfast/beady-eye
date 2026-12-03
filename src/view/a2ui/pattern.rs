@@ -8,7 +8,9 @@
 //! escapes are the characters ECMAScript names by them, and a class holds its characters literally. A group that is not a plain
 //! `(?:…)` group, such as a lookahead, and an escape that ECMAScript does
 //! not allow or `regex-lite` reads otherwise, such as `\A` or `\p{L}`, is
-//! not written at all, so the pattern matches nothing.
+//! not written at all, so the pattern matches nothing. Nor is a quantifier
+//! after a quantifier, such as `a++`, other than the `?` that makes one
+//! lazy.
 
 use std::iter::Peekable;
 use std::str::Chars;
@@ -34,11 +36,19 @@ const SETS: &str = "dDsSwW";
 /// class.
 const LINE_TERMINATORS: &str = r"\n\r\x{2028}\x{2029}";
 
+/// How the last thing written outside a class was quantified.
+#[derive(Clone, Copy)]
+enum Quantified {
+    Greedily,
+    Lazily,
+}
+
 /// `pattern` as `regex-lite` reads it to match what ECMAScript would, or
 /// nothing where it holds what `regex-lite` cannot match alike.
 pub(super) fn written(pattern: &str) -> Option<String> {
     let mut written = String::new();
     let mut in_class = false;
+    let mut quantified = None;
     let mut chars = pattern.chars().peekable();
     // Whether the class's last atom could start a range, whether it is a
     // set, and whether the next atom ends a range. Every hyphen that is not
@@ -46,6 +56,23 @@ pub(super) fn written(pattern: &str) -> Option<String> {
     // range or an operator.
     let (mut after_an_atom, mut after_a_set, mut ending_a_range) = (false, false, false);
     while let Some(c) = chars.next() {
+        let follows_a_quantifier = quantified.take();
+        if !in_class && (matches!(c, '*' | '+' | '?') || (c == '{' && a_count_follows(&chars))) {
+            // `regex-lite` reads a quantifier after a quantifier as
+            // repeating it, where ECMAScript allows only the `?` that makes
+            // one lazy.
+            quantified = match (follows_a_quantifier, c) {
+                (None, _) => Some(Quantified::Greedily),
+                (Some(Quantified::Greedily), '?') => Some(Quantified::Lazily),
+                _ => return None,
+            };
+            written.push(c);
+            if c == '{' {
+                written.extend(chars.by_ref().take_while(|&d| d != '}'));
+                written.push('}');
+            }
+            continue;
+        }
         let was_in_class = in_class;
         let could_start_a_range = std::mem::take(&mut after_an_atom);
         let follows_a_set = std::mem::take(&mut after_a_set);
@@ -132,6 +159,22 @@ pub(super) fn written(pattern: &str) -> Option<String> {
         }
     }
     Some(written)
+}
+
+/// Whether `chars`, just past a `{`, hold the rest of a counted
+/// quantifier: digits, then a comma and digits or neither, then `}`.
+fn a_count_follows(chars: &Peekable<Chars>) -> bool {
+    let mut chars = chars.clone();
+    let digits = |chars: &mut Peekable<Chars>| {
+        std::iter::from_fn(|| chars.next_if(char::is_ascii_digit)).count()
+    };
+    if digits(&mut chars) == 0 {
+        return false;
+    }
+    if chars.next_if_eq(&',').is_some() {
+        digits(&mut chars);
+    }
+    chars.next() == Some('}')
 }
 
 /// The character a surrogate pair names, where `chars`, just past a `\u`,
@@ -348,5 +391,20 @@ mod tests {
         assert_eq!(written("(?=a)"), None);
         assert_eq!(written("(?i)a"), None);
         assert_eq!(written("(?<n>a)"), None);
+    }
+
+    /// ECMAScript lets a quantifier be made lazy by one `?` after it, and
+    /// rejects any other quantifier after a quantifier.
+    #[test]
+    fn a_quantifier_cannot_follow_a_quantifier_except_as_its_laziness() {
+        for pattern in ["a++", "a*+", "a?*", "a{2}+", "a+{2}", "a+??", "a{2,3}?*"] {
+            assert_eq!(written(pattern), None, "{pattern}");
+        }
+        assert!(matches("^a+?$", "aaa"));
+        assert!(matches("^a??b$", "b"));
+        assert!(matches("^a{2,3}?$", "aaa"));
+        assert!(matches(r"^a\++$", "a++"));
+        assert!(matches("^[+]+$", "++"));
+        assert!(matches("^(?:a+)+$", "aa"));
     }
 }
