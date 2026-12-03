@@ -1880,7 +1880,9 @@ deep, where a `formatString` template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
 budget of a million. Each component drawn and each cell of a row laid
 side by side costs one. Each row drawn costs one, and one more for every
-sixteen bytes it holds. A text is laid out as Markdown, which can write
+sixteen bytes it holds. A Card pads each row inside it to its width, and
+children side by side pad each cell to its column's width, so each checks
+the budget can pay for that padding before laying it. A text is laid out as Markdown, which can write
 out more than the text holds, such as a link's destination after every
 link to it, so its layout stops once it would write more bytes than
 sixteen for each one left. A

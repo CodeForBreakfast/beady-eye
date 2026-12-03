@@ -236,7 +236,7 @@ impl<'a> Drawing<'a> {
                     return self.component(child, scope, width);
                 }
                 let inner = width - CARD_SIDES;
-                carded(self.component(child, scope, inner), inner)
+                carded(self.budget, self.component(child, scope, inner), inner)
             }
             Component::Divider => vec![Row::of(vec![Span::styled(
                 ACROSS.repeat(width),
@@ -406,7 +406,8 @@ fn spaced(children: Vec<Vec<Row>>) -> Vec<Row> {
 /// `width` as they are drawn, and one under another where they do not.
 ///
 /// Side by side, each child takes a cell on every row of the tallest, empty
-/// or not, and each cell costs one. They are paid for before they are laid.
+/// or not, and each cell costs one. They are paid for before they are laid,
+/// and the spaces padding each cell to its column's width are afforded.
 fn beside_or_under(budget: &Budget, children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
     let children: Vec<Vec<Row>> = children
         .into_iter()
@@ -419,6 +420,20 @@ fn beside_or_under(budget: &Budget, children: Vec<Vec<Row>>, width: usize) -> Ve
     }
     let tallest = children.iter().map(Vec::len).max().unwrap_or(0);
     if !budget.spend(tallest * children.len()) {
+        return Vec::new();
+    }
+    let padding: usize = (0..tallest)
+        .map(|at| {
+            let last = children.len() - 1;
+            let short: usize = children[..last]
+                .iter()
+                .zip(&widths)
+                .map(|(child, wide)| wide - child.get(at).map_or(0, Row::width))
+                .sum();
+            short + BESIDE * last
+        })
+        .sum();
+    if !affords_padding(budget, padding) {
         return Vec::new();
     }
     (0..tallest)
@@ -441,8 +456,17 @@ fn beside_or_under(budget: &Budget, children: Vec<Vec<Row>>, width: usize) -> Ve
         .collect()
 }
 
-/// `rows` in a box `inner` columns wide inside its sides.
-fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
+/// `rows` in a box `inner` columns wide inside its sides, or nothing where
+/// the drawing cannot afford the sides and the spaces padding each row.
+fn carded(budget: &Budget, rows: Vec<Row>, inner: usize) -> Vec<Row> {
+    let sides = format!("{DOWN}  {DOWN}").len();
+    let padding: usize = rows
+        .iter()
+        .map(|row| inner.saturating_sub(row.width()) + sides)
+        .sum();
+    if !affords_padding(budget, padding) {
+        return Vec::new();
+    }
     let rule = |(left, right): (&str, &str)| {
         Row::of(vec![Span::styled(
             format!("{left}{}{right}", ACROSS.repeat(inner + 2)),
@@ -457,6 +481,12 @@ fn carded(rows: Vec<Row>, inner: usize) -> Vec<Row> {
     }));
     boxed.push(rule(CARD_FOOT));
     boxed
+}
+
+/// Whether the drawing can afford `bytes` of padding laid round rows it has
+/// drawn, which it pays for with the finished rows.
+fn affords_padding(budget: &Budget, bytes: usize) -> bool {
+    budget.affords(bytes / BYTES_A_UNIT)
 }
 
 /// The stand-in line for an image: its description, then its URL as a link
@@ -667,6 +697,41 @@ mod tests {
         let budget = Budget::new();
         assert!(affords_rows(&budget, &"\n".repeat(10), 80));
         assert!(!affords_rows(&budget, &"\n".repeat(2_000_000), 80));
+    }
+
+    /// Rows of one letter, `count` of them.
+    fn letters(count: usize) -> Vec<Row> {
+        vec![Row::of(vec![Span::raw("N")]); count]
+    }
+
+    /// A budget with only `work` left.
+    fn leaving(work: usize) -> Budget {
+        let budget = Budget::new();
+        budget.spend(budget.left() - work);
+        budget
+    }
+
+    /// A Card pads each row it holds across its width, and lays none of it
+    /// where the drawing cannot pay for the padding.
+    #[test]
+    fn a_card_lays_no_padding_the_budget_cannot_pay_for() {
+        assert_eq!(carded(&leaving(1_000), letters(10), 100).len(), 12);
+        let budget = leaving(1_000);
+        assert!(carded(&budget, letters(1_000), 100).is_empty());
+        assert!(budget.spent());
+    }
+
+    /// Children side by side pad each cell to its column's width, and lay
+    /// none of it where the drawing cannot pay for the padding.
+    #[test]
+    fn children_side_by_side_lay_no_padding_the_budget_cannot_pay_for() {
+        let wide = vec![Row::of(vec![Span::raw("N".repeat(100))])];
+        let beside =
+            |budget: &Budget| beside_or_under(budget, vec![wide.clone(), letters(1_000)], 200);
+        assert_eq!(beside(&leaving(100_000)).len(), 1_000);
+        let budget = leaving(3_000);
+        assert!(beside(&budget).is_empty());
+        assert!(budget.spent());
     }
 
     /// Once the drawing has nothing left to spend, a list template stops
