@@ -7,7 +7,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, Scope};
-use super::{Children, Choice, Component, Surface};
+use super::{Children, Choice, Component, Refusal, Surface, MOST_DRAWN};
 use crate::view::fitted::{columns, openable};
 use crate::view::markdown;
 use crate::view::palette;
@@ -128,8 +128,12 @@ pub(super) struct Shown {
 
 impl Surface {
     /// The surface drawn in `width` columns.
-    pub(crate) fn drawn(&self, width: usize) -> Drawn {
-        let rows = Drawing::new(self).component(ROOT, &Scope::root(&self.model), width.max(1));
+    pub(crate) fn drawn(&self, width: usize) -> Result<Drawn, Refusal> {
+        let mut drawing = Drawing::new(self);
+        let rows = drawing.component(ROOT, &Scope::root(&self.model), width.max(1));
+        if drawing.ran_out {
+            return Err(Refusal::TooLarge);
+        }
         let mut drawn = Drawn::default();
         for (at, row) in rows.into_iter().enumerate() {
             drawn
@@ -137,7 +141,7 @@ impl Surface {
                 .extend(row.links.into_iter().map(|(span, to)| (at, span, to)));
             drawn.rows.push(row.spans);
         }
-        drawn
+        Ok(drawn)
     }
 
     /// What each Text the surface draws shows, in the order it is drawn.
@@ -152,6 +156,11 @@ impl Surface {
 /// One drawing of a surface.
 struct Drawing<'a> {
     surface: &'a Surface,
+    /// How many more components this drawing may draw.
+    left: usize,
+    /// Whether it wanted to draw one more than it may, which makes the
+    /// surface too large for the terminal.
+    ran_out: bool,
     #[cfg(test)]
     shown: Vec<Shown>,
 }
@@ -160,6 +169,8 @@ impl<'a> Drawing<'a> {
     fn new(surface: &'a Surface) -> Self {
         Drawing {
             surface,
+            left: MOST_DRAWN,
+            ran_out: false,
             #[cfg(test)]
             shown: Vec::new(),
         }
@@ -170,6 +181,11 @@ impl<'a> Drawing<'a> {
         let Some(component) = self.surface.components.get(id) else {
             return Vec::new();
         };
+        if self.left == 0 {
+            self.ran_out = true;
+            return Vec::new();
+        }
+        self.left -= 1;
         match component {
             Component::Column(children) => {
                 let drawn = self.children(children, scope, width);

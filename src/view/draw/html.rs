@@ -1105,8 +1105,11 @@ impl Drawing<'_> {
         let forest = self.forest;
         let mentioned = show::mentioned(forest, node);
         let followable = |related: &Related| show::followable(forest, related);
+        // The page draws the description whatever the bead's A2UI surface
+        // holds. Drawing a surface here is the page's own renderer's work.
         let page = show::said(
             node,
+            show::Describing::Description,
             &mentioned,
             show::fraction(forest),
             PROSE,
@@ -4542,6 +4545,7 @@ mod tests {
         let mentioned = show::mentioned(&forest, node);
         let said = show::said(
             node,
+            show::Describing::Description,
             &mentioned,
             show::fraction(&forest),
             PROSE,

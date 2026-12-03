@@ -18,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-pub(crate) use drawn::Drawn;
 
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";
@@ -78,7 +77,7 @@ const BASIC_FUNCTIONS: [&str; 15] = [
 /// Why a stored surface is not drawn, in the order the convention's section
 /// 2 gives the reasons and the order a surface is checked in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Refusal {
+pub enum Refusal {
     /// Not one whole A2UI v1.0 `createSurface` message, or not JSON at all.
     Malformed,
     /// In a version this renderer does not speak, which it names.
@@ -92,7 +91,19 @@ pub(crate) enum Refusal {
     /// Calling a function the basic catalog does not define, which A2UI would
     /// send to the agent.
     AgentFunction(String),
+    /// Nesting its components deeper than `MOST_NESTED`, or drawing more
+    /// than `MOST_DRAWN` of them. The convention sets no limit, and these
+    /// are the terminal's own: past them a surface costs the window more to
+    /// draw than any reader could read.
+    TooLarge,
 }
+
+/// The deepest components may nest, from the root down.
+const MOST_NESTED: usize = 64;
+
+/// The most components a surface draws, counting each item of a list
+/// template once for every component in it.
+const MOST_DRAWN: usize = 10_000;
 
 /// A surface that read as one the terminal can draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -227,13 +238,14 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     if !components.contains_key(drawn::ROOT) {
         return Err(Refusal::Malformed);
     }
-    let named_by_another = components
+    let every_child_is_there = components
         .values()
         .flat_map(Component::children)
         .all(|child| components.contains_key(child));
-    if !named_by_another || leads_back_to_itself(&components) {
+    if !every_child_is_there {
         return Err(Refusal::Malformed);
     }
+    nested_well(&components)?;
     Ok(Surface { components, model })
 }
 
@@ -362,26 +374,41 @@ impl Component {
     }
 }
 
-/// Whether any component reached from the root draws itself inside itself,
-/// which would draw for ever.
-fn leads_back_to_itself(components: &BTreeMap<String, Component>) -> bool {
-    fn leads_back(
+/// Whether the components reached from the root nest as a tree no deeper
+/// than `MOST_NESTED`: `Malformed` where one draws itself inside itself,
+/// which would draw for ever, and `TooLarge` where they nest deeper.
+///
+/// A component another has already been found to nest well under is not
+/// walked again, so a surface whose components share children costs one
+/// walk of each component.
+fn nested_well(components: &BTreeMap<String, Component>) -> Result<(), Refusal> {
+    fn below(
         components: &BTreeMap<String, Component>,
         id: &str,
         on_the_way: &mut Vec<String>,
-    ) -> bool {
+        depths: &mut BTreeMap<String, usize>,
+    ) -> Result<usize, Refusal> {
+        if let Some(depth) = depths.get(id) {
+            return Ok(*depth);
+        }
         if on_the_way.iter().any(|seen| seen == id) {
-            return true;
+            return Err(Refusal::Malformed);
+        }
+        if on_the_way.len() >= MOST_NESTED {
+            return Err(Refusal::TooLarge);
         }
         on_the_way.push(id.to_string());
-        let looped = components.get(id).is_some_and(|component| {
-            component
-                .children()
-                .into_iter()
-                .any(|child| leads_back(components, child, on_the_way))
-        });
+        let mut deepest = 0;
+        for child in components.get(id).map(Component::children).unwrap_or_default() {
+            deepest = deepest.max(below(components, child, on_the_way, depths)?);
+        }
         on_the_way.pop();
-        looped
+        let depth = deepest + 1;
+        if on_the_way.len() + depth > MOST_NESTED {
+            return Err(Refusal::TooLarge);
+        }
+        depths.insert(id.to_string(), depth);
+        Ok(depth)
     }
-    leads_back(components, drawn::ROOT, &mut Vec::new())
+    below(components, drawn::ROOT, &mut Vec::new(), &mut BTreeMap::new()).map(|_| ())
 }

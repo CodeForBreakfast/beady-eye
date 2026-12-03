@@ -26,6 +26,7 @@ use crate::model::watching::WatchingAgent;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
 use crate::view::row::WARNING;
+use crate::view::a2ui::Refusal;
 use crate::view::show::{Prose, Ties};
 use crate::view::{Freshness, Mark, Notice, Said, Write};
 
@@ -1285,6 +1286,43 @@ pub fn bead_window_title(id: &str, from: usize, room: usize, total: usize) -> St
     let first = from + 1;
     let last = from + room;
     format!("{id} · {first}–{last} of {total}")
+}
+
+/// The line over a bead's A2UI surface where the bead window draws it, so a
+/// reader knows the description is still there to be shown.
+pub fn surface_drawn() -> String {
+    "the bead's A2UI surface, in place of its description".to_string()
+}
+
+/// The line over a bead's description where the reader asked for it over
+/// the bead's A2UI surface.
+pub fn description_asked() -> String {
+    "the description, in place of the bead's A2UI surface".to_string()
+}
+
+/// The line over a bead's description where its A2UI surface cannot be
+/// drawn, saying why. What the surface itself names is quoted, because its
+/// writer wrote it.
+pub fn surface_refused(refusal: &Refusal) -> String {
+    let why = match refusal {
+        Refusal::Malformed => "it is not one whole A2UI v1.0 createSurface message".to_string(),
+        Refusal::Version(version) => {
+            format!("it is in A2UI version {}, which bdi does not speak", quoted(version))
+        }
+        Refusal::SurfaceId(id) => format!("it was written for {}, not this bead", quoted(id)),
+        Refusal::Catalog(catalog) => {
+            format!("it names a catalog bdi does not know, {}", quoted(catalog))
+        }
+        Refusal::Component(component) => {
+            format!("it uses {}, a component bdi does not draw", quoted(component))
+        }
+        Refusal::AgentFunction(function) => format!(
+            "it calls {}, a function the basic catalog does not define",
+            quoted(function)
+        ),
+        Refusal::TooLarge => "it is too large for the terminal to draw".to_string(),
+    };
+    format!("the A2UI surface is not drawn: {why}")
 }
 
 /// A bead an edge names that the tracker's answer does not hold, which is

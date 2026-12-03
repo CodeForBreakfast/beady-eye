@@ -7,6 +7,10 @@ use serde_json::Value;
 use super::format;
 use super::template::{self, Piece};
 
+/// The most fraction digits a number is written with, which is the most
+/// `Intl.NumberFormat` takes. A surface asking for more gets this many.
+const MOST_DECIMALS: usize = 100;
+
 /// Where a value is resolved: the surface's data model, and the item of a
 /// list template it is drawn for, where it is drawn for one.
 #[derive(Debug, Clone)]
@@ -83,7 +87,11 @@ impl<'a> Scope<'a> {
     fn call(&self, name: &str, args: &Value) -> Value {
         let arg = |key: &str| self.resolve(args.get(key).unwrap_or(&Value::Null));
         let number_arg = |key: &str| number_of(&arg(key));
-        let digits = |key: &str| number_arg(key).filter(|n| *n >= 0.0).map(|n| n as usize);
+        let digits = |key: &str| {
+            number_arg(key)
+                .filter(|n| *n >= 0.0)
+                .map(|n| (n as usize).min(MOST_DECIMALS))
+        };
         let grouping = || arg("grouping").as_bool().unwrap_or(true);
         match name {
             "formatString" => Value::String(self.format_string(&arg("value"))),

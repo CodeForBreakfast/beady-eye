@@ -33,7 +33,7 @@ pub(super) fn pieces(written: &str) -> Vec<Piece> {
             continue;
         }
         if rest.starts_with("${") {
-            if let Some((expression, after)) = Reader::new(rest).expression() {
+            if let Some((expression, after)) = Reader::new(rest, 0).expression() {
                 if !text.is_empty() {
                     pieces.push(Piece::Text(std::mem::take(&mut text)));
                 }
@@ -86,18 +86,27 @@ pub(super) fn called(value: &Value, calls: &mut BTreeSet<String>) {
     }
 }
 
+/// The deepest one expression may be nested in another. One nested deeper
+/// does not read, and is kept as text.
+const MOST_NESTED: usize = 16;
+
 /// A cursor over the text of one expression.
 struct Reader<'a> {
     rest: &'a str,
+    /// How many expressions this one is nested in.
+    depth: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(rest: &'a str) -> Self {
-        Reader { rest }
+    fn new(rest: &'a str, depth: usize) -> Self {
+        Reader { rest, depth }
     }
 
     /// `${…}` at the cursor, as JSON, with the text after it.
     fn expression(mut self) -> Option<(Value, &'a str)> {
+        if self.depth >= MOST_NESTED {
+            return None;
+        }
         self.rest = self.rest.strip_prefix("${")?;
         self.blanks();
         let name = self.word();
@@ -146,7 +155,7 @@ impl<'a> Reader<'a> {
     /// One argument's value.
     fn argument(&mut self) -> Option<Value> {
         if self.rest.starts_with("${") {
-            let (value, after) = Reader::new(self.rest).expression()?;
+            let (value, after) = Reader::new(self.rest, self.depth + 1).expression()?;
             self.rest = after;
             return Some(value);
         }
@@ -244,6 +253,15 @@ mod tests {
             pieces("a ${formatNumber(value: } b"),
             [Piece::Text("a ${formatNumber(value: } b".to_string())]
         );
+    }
+
+    #[test]
+    fn an_expression_nested_deeper_than_the_terminal_reads_is_kept_as_text() {
+        let nested = |depth: usize| format!("{}${{/x}}{}", "${f(v:".repeat(depth), ")}".repeat(depth));
+        let deepest = nested(MOST_NESTED - 1);
+        assert!(matches!(pieces(&deepest)[..], [Piece::Expression(_)]), "{deepest}");
+        let deeper = nested(MOST_NESTED);
+        assert_eq!(pieces(&deeper)[0], Piece::Text("${f(v:".to_string()));
     }
 
     #[test]

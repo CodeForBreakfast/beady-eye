@@ -70,6 +70,9 @@ pub(super) struct Drawing {
     layout: Layout,
     /// Where the tail cuts each agent's screen.
     crops: config::Tail,
+    /// The metadata key holding a bead's A2UI surface, which the bead window
+    /// draws in place of the description. None draws no surface.
+    surface_key: Option<String>,
 }
 
 impl Drawing {
@@ -80,8 +83,10 @@ impl Drawing {
             notch: cfg.tui.wheel_notch_lines,
             layout: cfg.row.clone(),
             crops: cfg.tail.clone(),
+            surface_key: cfg.a2ui.surface_key.clone(),
         }
     }
+
 }
 
 /// How long a notice settled before the first collection is said at the foot.
@@ -647,6 +652,8 @@ impl Shown {
             show::drawn_at(
                 screen,
                 node,
+                self.show
+                    .describing(show::surface_of(node, self.drawing.surface_key.as_deref())),
                 &mentioned,
                 show::fraction(&self.forest),
                 &self.show,
@@ -923,6 +930,9 @@ impl Shown {
         if action == Action::NextRelated {
             return self.step_related();
         }
+        if action == Action::SwapDescription {
+            return self.swap_description();
+        }
         if action == Action::ToggleTail {
             self.toggle_tail();
             return true;
@@ -972,6 +982,20 @@ impl Shown {
     /// Whether the selection is still on the bead the view was opened on.
     fn bead_still_shown(&self) -> bool {
         self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
+    }
+
+    /// Show the bead window's description in place of the bead's A2UI
+    /// surface, or the surface in place of the description, reporting
+    /// whether the window changed. A bead with no surface has nothing to
+    /// swap, and changes nothing.
+    fn swap_description(&mut self) -> bool {
+        let has_surface = show::selected(&self.forest)
+            .and_then(|node| show::surface_of(node, self.drawing.surface_key.as_deref()))
+            .is_some();
+        if has_surface {
+            self.show.swap_description();
+        }
+        has_surface
     }
 
     /// Put the selected bead's id on the terminal's clipboard and say so at
@@ -1279,9 +1303,10 @@ fn paint(
     match over {
         Over::Nothing => {}
         Over::Bindings => key_bindings(frame, frame.area(), &bindings()),
-        Over::Bead(show) => {
+        Over::Bead(show, surface_key) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
+                let describing = show.describing(show::surface_of(node, surface_key));
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
                 // the ids it answers for are drawn in blue, and the title
@@ -1290,6 +1315,7 @@ fn paint(
                     frame,
                     frame.area(),
                     node,
+                    describing,
                     &mentioned,
                     show::fraction(forest),
                     show,
@@ -1309,7 +1335,9 @@ fn paint(
 enum Over<'a> {
     Nothing,
     Bindings,
-    Bead(&'a mut Show),
+    /// The bead window, and the metadata key holding a bead's A2UI surface
+    /// where the config names one.
+    Bead(&'a mut Show, Option<&'a str>),
 }
 
 /// The row under the tail for whatever is up over the forest.
@@ -1319,7 +1347,7 @@ enum Over<'a> {
 /// row where it was.
 fn keys_under(over: &Over<'_>, forest: &Forest) -> Vec<String> {
     match over {
-        Over::Bead(_) => bead_key_rows(),
+        Over::Bead(..) => bead_key_rows(),
         Over::Nothing | Over::Bindings => forest_key_rows(forest.is_focused()),
     }
 }
@@ -1482,7 +1510,7 @@ impl<B: PutBack> View for Screen<B> {
         let over = match showing {
             Showing::Forest | Showing::Searching => Over::Nothing,
             Showing::Bindings => Over::Bindings,
-            Showing::Bead | Showing::Writing => Over::Bead(show),
+            Showing::Bead | Showing::Writing => Over::Bead(show, drawing.surface_key.as_deref()),
         };
         let keys = keys_under(&over, forest);
         let prompt = match (sought.as_ref(), entry.as_ref()) {
@@ -1748,6 +1776,7 @@ mod tests {
                 "  q, ^C     quit",
                 "  Esc       go back to the forest from the bead view",
                 "  Tab       move to the next bead the shown bead names; Enter follows it",
+                "  i         in the bead view, show the description or the A2UI surface",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -2064,7 +2093,8 @@ mod tests {
     /// motion of the same view.
     fn bead_view(shown: &mut Shown, width: u16, height: u16) -> Vec<String> {
         let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
-        screen_of(forest, tail, width, height, Over::Bead(show)).rows()
+        let surface_key = shown.drawing.surface_key.as_deref();
+        screen_of(forest, tail, width, height, Over::Bead(show, surface_key)).rows()
     }
 
     /// The same screen with a collection in flight, so a project line the
@@ -2357,8 +2387,12 @@ mod tests {
             notch: A_NOTCH,
             layout: Layout::default(),
             crops: config::Tail::default(),
+            surface_key: Some(SURFACE_KEY.to_string()),
         }
     }
+
+    /// The key every screen here reads a bead's A2UI surface from.
+    const SURFACE_KEY: &str = "a2ui_surface";
 
     fn shown(snapshot: Snapshot) -> Shown {
         Shown::of(
@@ -2717,6 +2751,70 @@ mod tests {
         );
     }
 
+    /// The described grove, with an A2UI surface on its root under the key
+    /// every screen here reads.
+    fn a_surfaced_grove(beads: usize) -> Snapshot {
+        let surface = r#"{"version":"1.0","createSurface":{"surfaceId":"grv-1",
+            "catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components":[{"id":"root","component":"Text","text":"Fell the old oak?"}]}}"#;
+        let mut snapshot = a_described_grove(beads);
+        for tree in &mut snapshot.collected {
+            let tree = Arc::make_mut(tree);
+            tree.beads[0]
+                .metadata
+                .insert(SURFACE_KEY.to_string(), surface.to_string());
+        }
+        snapshot.trees = snapshot.collected.clone();
+        snapshot
+    }
+
+    /// A bead with a surface shows it in the window in place of its
+    /// description, and `i` swaps the two each time it is pressed.
+    #[test]
+    fn i_swaps_a_beads_surface_and_its_description() {
+        let mut shown = shown(a_surfaced_grove(2));
+        assert!(shown.apply(Action::ShowBead));
+        let surface = |inner: &[String]| inner.contains(&"Fell the old oak?".to_string());
+        let description = |inner: &[String]| inner.contains(&"what grv-1 is about".to_string());
+
+        let inner = bead_page(&mut shown, 90, 30);
+        assert!(surface(&inner) && !description(&inner), "{inner:#?}");
+
+        assert!(press(&mut shown, KeyCode::Char('i')));
+        let inner = bead_page(&mut shown, 90, 30);
+        assert!(description(&inner) && !surface(&inner), "{inner:#?}");
+
+        assert!(press(&mut shown, KeyCode::Char('i')));
+        let inner = bead_page(&mut shown, 90, 30);
+        assert!(surface(&inner) && !description(&inner), "{inner:#?}");
+    }
+
+    /// A bead with no surface has nothing to swap, so `i` changes nothing.
+    #[test]
+    fn i_on_a_bead_with_no_surface_changes_nothing() {
+        let mut shown = shown(a_described_grove(2));
+        assert!(shown.apply(Action::ShowBead));
+
+        assert!(!press(&mut shown, KeyCode::Char('i')));
+    }
+
+    /// The configuration names the key, and with none named the window
+    /// draws the description whatever a bead holds.
+    #[test]
+    fn with_no_surface_key_configured_the_window_draws_the_description() {
+        let mut shown = shown(a_surfaced_grove(2));
+        shown.drawing.surface_key = None;
+        assert!(shown.apply(Action::ShowBead));
+
+        let inner = bead_page(&mut shown, 90, 30);
+        assert!(
+            inner.contains(&"what grv-1 is about".to_string())
+                && !inner.contains(&"Fell the old oak?".to_string()),
+            "{inner:#?}"
+        );
+        assert!(!press(&mut shown, KeyCode::Char('i')));
+    }
+
     /// A project's line is not a bead, so there is nothing to show: Enter
     /// there does nothing and says nothing, the same as before.
     #[test]
@@ -2855,7 +2953,8 @@ mod tests {
     /// window drew.
     fn window_runs(shown: &mut Shown, width: u16, height: u16) -> Vec<Run> {
         let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
-        let painted = screen_of(forest, tail, width, height, Over::Bead(show));
+        let surface_key = shown.drawing.surface_key.as_deref();
+        let painted = screen_of(forest, tail, width, height, Over::Bead(show, surface_key));
         let left = usize::from(window_of(&painted.rows()).left());
         (0..usize::from(height))
             .flat_map(|y| {

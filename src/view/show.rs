@@ -18,7 +18,8 @@ use crate::model::watching::Watching;
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
-use crate::view::fitted::{self, cover, indent, Fitted, Mark};
+use crate::view::a2ui;
+use crate::view::fitted::{self, cover, indent, Fitted, Mark, Marked};
 use crate::view::forest::Forest;
 use crate::view::lines::{Content, Waiting};
 use crate::view::markdown;
@@ -126,6 +127,10 @@ pub struct Show {
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
     on: Option<String>,
+    /// Whether the reader asked for the bead's description over its A2UI
+    /// surface. Kept for the one bead the window was opened on, as how far
+    /// down it is scrolled is.
+    description_asked: bool,
 }
 
 impl Show {
@@ -187,6 +192,23 @@ impl Show {
     /// longer names or can no longer be gone to.
     pub fn go_nowhere(&mut self) {
         self.on = None;
+    }
+
+    /// Show the description in place of the bead's A2UI surface, or the
+    /// surface again in place of the description.
+    pub fn swap_description(&mut self) {
+        self.description_asked = !self.description_asked;
+    }
+
+    /// What the window draws in the description's place for a bead whose
+    /// surface key holds `stored`, which is nothing where the bead has no
+    /// surface or the configuration names no key.
+    pub fn describing<'a>(&self, stored: Option<&'a str>) -> Describing<'a> {
+        match stored {
+            Some(_) if self.description_asked => Describing::DescriptionAsked,
+            Some(stored) => Describing::Surface(stored),
+            None => Describing::Description,
+        }
     }
 
     /// Bring `row` inside the window, where the last frame left it above or
@@ -387,6 +409,27 @@ pub struct Page {
     pub(crate) marks: HashMap<usize, Vec<Mark>>,
 }
 
+/// What `node` holds under `surface_key`, the key the config names for a
+/// bead's A2UI surface. Nothing where the config names no key, so `bdi` draws
+/// nothing from a key no configuration names.
+pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a str> {
+    node.metadata.get(surface_key?).map(String::as_str)
+}
+
+/// What the window draws under `DESCRIPTION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Describing<'a> {
+    /// The description, for a bead with no A2UI surface or a page that
+    /// draws none.
+    Description,
+    /// The bead's A2UI surface, as its surface key stores it: drawn where
+    /// it can be, and the description with a line saying why where not.
+    Surface(&'a str),
+    /// The description, which the reader asked for over the bead's A2UI
+    /// surface.
+    DescriptionAsked,
+}
+
 /// Which of a bead's two pieces of prose a run of the page's rows draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prose {
@@ -469,6 +512,7 @@ fn window_block() -> Block<'static> {
 fn lay_out(
     area: Rect,
     node: &Node,
+    describing: Describing,
     mentioned: &[Related],
     progress: Option<Progress>,
     followable: &dyn Fn(&Related) -> bool,
@@ -477,6 +521,7 @@ fn lay_out(
     let inner = window_block().inner(window);
     let page = said(
         node,
+        describing,
         mentioned,
         progress,
         inner.width as usize,
@@ -518,16 +563,19 @@ pub enum Drawn<'a> {
 /// `followable` is the page's, not this answer's: a row is drawn where it is
 /// drawn whatever colour its id takes, and the page a pointer landed on is
 /// the page the reader was looking at.
+#[allow(clippy::too_many_arguments)]
 pub fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
+    describing: Describing,
     mentioned: &'a [Related],
     progress: Option<Progress>,
     view: &Show,
     row: u16,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
-    let Laid { page, inner, .. } = lay_out(area, node, mentioned, progress, followable);
+    let Laid { page, inner, .. } =
+        lay_out(area, node, describing, mentioned, progress, followable);
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
     }
@@ -585,6 +633,7 @@ fn show_window(area: Rect) -> Rect {
 /// bead's id.
 pub fn said(
     node: &Node,
+    describing: Describing,
     mentioned: &[Related],
     progress: Option<Progress>,
     width: usize,
@@ -707,15 +756,13 @@ pub fn said(
             .collect::<Vec<_>>()
     };
 
+    let (described, mut surface_links) = described(node, describing, room, &prose);
+
     let mut related = Vec::new();
     let mut lists = Vec::new();
     let mut written = Vec::new();
     for (heading, body, holds) in [
-        (
-            DESCRIPTION,
-            prose(&node.description().unwrap_or_default()),
-            Holds::Prose(Prose::Description),
-        ),
+        (DESCRIPTION, described, Holds::Prose(Prose::Description)),
         (
             NOTES,
             prose(&node.notes().unwrap_or_default()),
@@ -751,7 +798,14 @@ pub fn said(
         rows.push(vec![Span::styled(heading, palette::SECTION)]);
         let drawn = rows.len()..rows.len() + body.len();
         match holds {
-            Holds::Prose(prose) => written.push((from..drawn.end, prose)),
+            Holds::Prose(prose) => {
+                if prose == Prose::Description {
+                    for (row, link) in surface_links.drain(..) {
+                        marks.entry(drawn.start + row).or_insert_with(Vec::new).push(link);
+                    }
+                }
+                written.push((from..drawn.end, prose));
+            }
             Holds::Beads(ties) => {
                 related.extend(drawn.clone());
                 lists.push(Tied {
@@ -774,6 +828,68 @@ pub fn said(
         prose: written,
         marks,
     }
+}
+
+/// The rows under `DESCRIPTION`, `room` columns wide inside the indent, with
+/// the links among them by the row of the section they are on.
+///
+/// A surface the window draws starts with a quiet line saying it is the
+/// surface, because nothing else on the page says the description is there.
+/// One it cannot draw starts with a line saying why, then the description,
+/// which is the bead's record. The line wraps rather than being cut, because
+/// the reason is what it is there to say.
+fn described(
+    node: &Node,
+    describing: Describing,
+    room: usize,
+    prose: &dyn Fn(&str) -> Vec<Vec<Span<'static>>>,
+) -> (Vec<Vec<Span<'static>>>, Vec<(usize, Mark)>) {
+    let description = || prose(&node.description().unwrap_or_default());
+    let quiet = |said: String| {
+        markdown::wrapped(&said, room)
+            .into_iter()
+            .map(|row| {
+                let row = row
+                    .into_iter()
+                    .map(|span| span.patch_style(palette::QUIET))
+                    .collect();
+                indented(row)
+            })
+            .collect::<Vec<_>>()
+    };
+    let with_description = |line: String| {
+        let mut rows = quiet(line);
+        rows.extend(description());
+        rows
+    };
+    let stored = match describing {
+        Describing::Description => return (description(), Vec::new()),
+        Describing::DescriptionAsked => {
+            return (with_description(phrase::description_asked()), Vec::new())
+        }
+        Describing::Surface(stored) => stored,
+    };
+    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
+        Ok(drawn) => drawn,
+        Err(refusal) => return (with_description(phrase::surface_refused(&refusal)), Vec::new()),
+    };
+    let mut rows = quiet(phrase::surface_drawn());
+    let first = rows.len();
+    let links = drawn
+        .links
+        .into_iter()
+        .map(|(row, span, to)| {
+            let mark = Mark {
+                block: fitted::Block::Identity,
+                // The indent is the row's first span.
+                at: span + 1,
+                is: Marked::Link(to),
+            };
+            (first + row, mark)
+        })
+        .collect();
+    rows.extend(drawn.rows.into_iter().map(indented));
+    (rows, links)
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,
@@ -945,10 +1061,12 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// selection is on, and brought inside the window where the last frame left
 /// it beyond what there was room for — a ring nobody can see is a ring the
 /// reader has lost.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     frame: &mut Frame,
     area: Rect,
     node: &Node,
+    describing: Describing,
     mentioned: &[Related],
     progress: Option<Progress>,
     view: &mut Show,
@@ -958,7 +1076,7 @@ pub fn show(
         page,
         window,
         inner,
-    } = lay_out(area, node, mentioned, progress, followable);
+    } = lay_out(area, node, describing, mentioned, progress, followable);
     if window.is_empty() {
         return;
     }
@@ -1142,8 +1260,20 @@ mod tests {
         height: u16,
         followable: &dyn Fn(&Related) -> bool,
     ) -> Vec<String> {
+        drawn_describing(node, Describing::Description, progress, view, width, height, followable)
+    }
+
+    fn drawn_describing(
+        node: &Node,
+        describing: Describing,
+        progress: Option<Progress>,
+        view: &mut Show,
+        width: u16,
+        height: u16,
+        followable: &dyn Fn(&Related) -> bool,
+    ) -> Vec<String> {
         Painted::drawn_by(width, height, |frame| {
-            show(frame, frame.area(), node, &[], progress, view, followable)
+            show(frame, frame.area(), node, describing, &[], progress, view, followable)
         })
         .rows()
         .into_iter()
@@ -1589,6 +1719,7 @@ mod tests {
                     drawn_at(
                         over(WIDE, height),
                         &bead,
+                        Describing::Description,
                         &[],
                         None,
                         &view,
@@ -1617,6 +1748,7 @@ mod tests {
                 drawn_at(
                     over(WIDE, TALL),
                     &bead,
+                    Describing::Description,
                     &[],
                     None,
                     &view,
@@ -1643,6 +1775,7 @@ mod tests {
             drawn_at(
                 over(WIDE, TALL),
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -1656,6 +1789,7 @@ mod tests {
             drawn_at(
                 over(WIDE, TALL),
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -1686,6 +1820,7 @@ mod tests {
             drawn_at(
                 over_a_taller_screen,
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -1717,6 +1852,7 @@ mod tests {
             drawn_at(
                 over(WIDE, short),
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -1753,6 +1889,7 @@ mod tests {
             drawn_at(
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -1766,6 +1903,7 @@ mod tests {
             drawn_at(
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
+                Describing::Description,
                 &[],
                 None,
                 &view,
@@ -2046,6 +2184,7 @@ mod tests {
                         frame,
                         frame.area(),
                         &bead,
+                        Describing::Description,
                         &[],
                         None,
                         &mut view,
@@ -2053,7 +2192,7 @@ mod tests {
                     );
                 });
                 let margins = painted.margins(
-                    lay_out(over(width, height), &bead, &[], None, &nothing_followable).window,
+                    lay_out(over(width, height), &bead, Describing::Description, &[], None, &nothing_followable).window,
                 );
                 read += margins.chars().count();
 
@@ -2098,6 +2237,7 @@ mod tests {
                 frame,
                 frame.area(),
                 node,
+                Describing::Description,
                 &[],
                 None,
                 &mut Show::default(),
@@ -2476,7 +2616,7 @@ mod tests {
     #[test]
     fn a_row_the_forest_cannot_be_gone_to_says_its_id_and_its_title_in_one_span() {
         let bead = a_bead();
-        let page = said(&bead, &[], None, 60, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 60, 60, &nothing_followable);
 
         assert_eq!(
             page.rows[page.related[0]],
@@ -2541,7 +2681,7 @@ mod tests {
     #[test]
     fn the_rows_the_page_reports_are_the_beads_it_names_in_that_order() {
         let bead = a_bead();
-        let page = said(&bead, &[], None, 60, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 60, 60, &nothing_followable);
 
         assert_eq!(
             page.related.len(),
@@ -2621,6 +2761,7 @@ mod tests {
                     frame,
                     frame.area(),
                     &bead,
+                    Describing::Description,
                     &[],
                     None,
                     view,
@@ -2638,6 +2779,7 @@ mod tests {
                         frame,
                         frame.area(),
                         &bead,
+                        Describing::Description,
                         &[],
                         None,
                         view,
@@ -2667,7 +2809,7 @@ mod tests {
     #[test]
     fn a_section_naming_beads_says_what_ties_them_and_where_they_are_drawn() {
         let bead = a_bead();
-        let page = said(&bead, &[], None, 58, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
 
         let ties: Vec<Ties> = page.tied.iter().map(|tied| tied.ties).collect();
         assert_eq!(
@@ -2690,7 +2832,7 @@ mod tests {
     #[test]
     fn a_beads_children_are_listed_under_bd_shows_heading() {
         let bead = a_bead();
-        let page = said(&bead, &[], None, 58, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
         let said: Vec<String> = page
             .rows
             .iter()
@@ -2715,7 +2857,7 @@ mod tests {
             children: Vec::new(),
             ..a_bead()
         };
-        let page = said(&bead, &[], None, 58, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
 
         assert!(
             !page.tied.iter().any(|tied| tied.ties == Ties::Children),
@@ -2737,7 +2879,7 @@ mod tests {
     fn stepping_on_to_a_bead_below_the_window_brings_it_into_view() {
         let bead = a_bead();
         let mut view = Show::default();
-        let page = said(&bead, &[], None, 58, 60, &nothing_followable);
+        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
         let last = *page.related.last().expect("a bead names beads");
 
         view.go_to("dun-7.4");
@@ -2891,6 +3033,10 @@ mod tests {
 
     /// Every symbol the window drew, escapes and all.
     fn symbols_of(node: &Node, width: u16, height: u16) -> String {
+        symbols_describing(node, Describing::Description, width, height)
+    }
+
+    fn symbols_describing(node: &Node, describing: Describing, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test backend");
         terminal
             .draw(|frame| {
@@ -2898,6 +3044,7 @@ mod tests {
                     frame,
                     frame.area(),
                     node,
+                    describing,
                     &[],
                     None,
                     &mut Show::default(),
@@ -3044,5 +3191,157 @@ mod tests {
             ),
             "the badge opens nowhere from the window: {said:?}"
         );
+    }
+
+    // ---- the bead's A2UI surface ------------------------------------------
+
+    /// A surface for `a_bead`: a Text with markdown, a CheckBox an earlier
+    /// reader ticked, and an Image, which the terminal draws as a line
+    /// holding a link.
+    const SURFACE: &str = r#"{"version":"1.0","createSurface":{
+        "surfaceId":"dun-7.1",
+        "catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components":[
+            {"id":"root","component":"Column","children":["ask","dawn","mount"]},
+            {"id":"ask","component":"Text","text":"Re-point it **tonight**?"},
+            {"id":"dawn","component":"CheckBox","label":"Wait for dawn","value":{"@path":"/dawn"}},
+            {"id":"mount","component":"Image","url":"https://dishes.example.org/mount.png","description":"The mount"}
+        ],
+        "dataModel":{"dawn":true}}}"#;
+
+    const MOUNT: &str = "https://dishes.example.org/mount.png";
+
+    /// The rows from `DESCRIPTION` down to the blank over `NOTES`, from the
+    /// window's left border to the end of what each row says.
+    fn description_section(rows: &[String]) -> Vec<String> {
+        let from = rows
+            .iter()
+            .position(|row| row.contains("DESCRIPTION"))
+            .expect("a description section");
+        let to = rows
+            .iter()
+            .position(|row| row.contains("NOTES"))
+            .expect("a notes section");
+        rows[from..to - 1]
+            .iter()
+            .map(|row| {
+                let inside = &row[row.find('│').expect("a row inside the window")..];
+                inside.trim_end().trim_end_matches('│').trim_end().to_string()
+            })
+            .collect()
+    }
+
+    fn section_describing(describing: Describing) -> Vec<String> {
+        let rows = drawn_describing(
+            &a_bead(),
+            describing,
+            None,
+            &mut Show::default(),
+            90,
+            40,
+            &nothing_followable,
+        );
+        description_section(&rows)
+    }
+
+    /// The surface takes the description's place, under a line saying it is
+    /// the surface, so a reader knows the description is still there. The
+    /// sections around it are drawn as they always are.
+    #[test]
+    fn a_beads_surface_is_drawn_in_place_of_its_description() {
+        assert_eq!(
+            section_describing(Describing::Surface(SURFACE)),
+            [
+                "│ DESCRIPTION",
+                "│   the bead's A2UI surface, in place of its description",
+                "│   Re-point it tonight?",
+                "│",
+                "│   ☑ Wait for dawn",
+                "│",
+                "│   ▣ The mount https://dishes.example.org/mount.png",
+            ]
+        );
+    }
+
+    /// A surface the terminal cannot draw falls back to the description,
+    /// with one line saying why, which names what the surface itself named.
+    #[test]
+    fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
+        let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
+        assert_eq!(
+            section_describing(Describing::Surface(&gauged)),
+            [
+                "│ DESCRIPTION",
+                "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
+                "│   draw",
+                "│   Point it at the new bird.",
+                "│",
+                "│   The old one is gone.",
+            ]
+        );
+    }
+
+    /// A surface written for another bead is not this bead's to draw.
+    #[test]
+    fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
+        let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
+        assert_eq!(
+            section_describing(Describing::Surface(&elsewhere))[1],
+            "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
+        );
+    }
+
+    /// Asked for over the surface, the description is drawn under a line
+    /// saying the surface is still there.
+    #[test]
+    fn the_description_the_reader_asked_for_says_the_surface_is_there() {
+        assert_eq!(
+            section_describing(Describing::DescriptionAsked),
+            [
+                "│ DESCRIPTION",
+                "│   the description, in place of the bead's A2UI surface",
+                "│   Point it at the new bird.",
+                "│",
+                "│   The old one is gone.",
+            ]
+        );
+    }
+
+    /// The image's URL is a link the terminal can open, as a badge's is.
+    #[test]
+    fn an_images_url_is_a_link_in_the_window() {
+        let said = symbols_describing(&a_bead(), Describing::Surface(SURFACE), 90, 40);
+        assert!(
+            said.contains(
+                &hyperlink(MOUNT, MOUNT).expect("this vocabulary holds no control character")
+            ),
+            "the image opens nowhere from the window: {said:?}"
+        );
+    }
+
+    /// The view draws the surface until the reader asks for the description,
+    /// and the surface again when they ask a second time. A bead with no
+    /// surface has nothing to swap.
+    #[test]
+    fn the_reader_swaps_between_the_surface_and_the_description() {
+        let mut view = Show::default();
+        assert_eq!(view.describing(Some(SURFACE)), Describing::Surface(SURFACE));
+        view.swap_description();
+        assert_eq!(view.describing(Some(SURFACE)), Describing::DescriptionAsked);
+        assert_eq!(view.describing(None), Describing::Description);
+        view.swap_description();
+        assert_eq!(view.describing(Some(SURFACE)), Describing::Surface(SURFACE));
+    }
+
+    /// A surface is read from the key the config names, and from no other.
+    #[test]
+    fn a_surface_is_read_only_from_the_key_the_config_names() {
+        let bead = Node {
+            metadata: [("a2ui_surface".to_string(), SURFACE.to_string())].into(),
+            ..a_bead()
+        };
+        assert_eq!(surface_of(&bead, Some("a2ui_surface")), Some(SURFACE));
+        assert_eq!(surface_of(&bead, Some("another_key")), None);
+        assert_eq!(surface_of(&bead, None), None);
     }
 }

@@ -52,6 +52,7 @@ fn because(refusal: &Refusal) -> &'static str {
         Refusal::Catalog(_) => "catalog",
         Refusal::Component(_) => "component",
         Refusal::AgentFunction(_) => "agent_function",
+        Refusal::TooLarge => "too_large",
     }
 }
 
@@ -65,7 +66,7 @@ fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reas
                 panic!("{} is not drawn: {refusal:?}", fixture.name)
             });
             assert!(
-                !surface.drawn(80).rows.is_empty(),
+                !surface.drawn(80).expect("a fixture is not too large").rows.is_empty(),
                 "{} draws no rows",
                 fixture.name
             );
@@ -111,7 +112,7 @@ fn zz_print_every_drawn_fixture() {
         let bead = fixture.expect["bead"].as_str().unwrap();
         if let Ok(surface) = read(&fixture.stored, bead) {
             println!("===== {}", fixture.name);
-            for row in surface.drawn(60).rows {
+            for row in surface.drawn(60).unwrap().rows {
                 let said: String = row.iter().map(|s| s.content.as_ref()).collect();
                 println!("|{said}|");
             }
