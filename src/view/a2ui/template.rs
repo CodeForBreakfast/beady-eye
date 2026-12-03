@@ -332,10 +332,11 @@ impl<'a> Reader<'a> {
             .ok()
             .filter(|number| number.is_finite())
             .ok_or(Refusal::Malformed)?;
+        let negative_zero = number == 0.0 && number.is_sign_negative();
         Ok(match written.parse::<i64>() {
-            Ok(whole) => Value::from(whole),
-            Err(_) if number == 0.0 => Value::from(0),
-            Err(_) => Value::Number(Number::from_f64(number).ok_or(Refusal::Malformed)?),
+            Ok(whole) if !negative_zero => Value::from(whole),
+            Err(_) if number == 0.0 && !negative_zero => Value::from(0),
+            _ => Value::Number(Number::from_f64(number).ok_or(Refusal::Malformed)?),
         })
     }
 

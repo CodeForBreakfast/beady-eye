@@ -465,22 +465,43 @@ pub(super) fn text_of(value: &Value) -> String {
 /// `value` written as JSON, as JavaScript's `JSON.stringify` writes it but
 /// with an object's keys in alphabetical order.
 fn json_of(value: &Value) -> String {
+    let mut written = String::new();
+    write_json(value, &mut written);
+    written
+}
+
+/// `value` written as `json_of` writes it, onto the end of `written`, so
+/// what a nested value holds is written once rather than at every level.
+fn write_json(value: &Value, written: &mut String) {
     match value {
-        Value::Number(number) => number
-            .as_f64()
-            .map_or_else(|| number.to_string(), javascript_number_text),
-        Value::Array(items) => format!(
-            "[{}]",
-            items.iter().map(json_of).collect::<Vec<_>>().join(",")
+        Value::Number(number) => written.push_str(
+            &number
+                .as_f64()
+                .map_or_else(|| number.to_string(), javascript_number_text),
         ),
-        Value::Object(fields) => {
-            let fields: Vec<String> = fields
-                .iter()
-                .map(|(key, value)| format!("{}:{}", Value::from(key.as_str()), json_of(value)))
-                .collect();
-            format!("{{{}}}", fields.join(","))
+        Value::Array(items) => {
+            written.push('[');
+            for (n, item) in items.iter().enumerate() {
+                if n > 0 {
+                    written.push(',');
+                }
+                write_json(item, written);
+            }
+            written.push(']');
         }
-        Value::Null | Value::Bool(_) | Value::String(_) => value.to_string(),
+        Value::Object(fields) => {
+            written.push('{');
+            for (n, (key, value)) in fields.iter().enumerate() {
+                if n > 0 {
+                    written.push(',');
+                }
+                written.push_str(&Value::from(key.as_str()).to_string());
+                written.push(':');
+                write_json(value, written);
+            }
+            written.push('}');
+        }
+        Value::Null | Value::Bool(_) | Value::String(_) => written.push_str(&value.to_string()),
     }
 }
 

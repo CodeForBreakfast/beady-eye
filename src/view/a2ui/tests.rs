@@ -1613,6 +1613,22 @@ fn a_component_or_call_with_no_catalog_to_resolve_to_is_malformed() {
     }
 }
 
+/// A negative zero written in a template keeps its sign, as JavaScript
+/// reads the literal, so formatting it writes `-0` as Intl does.
+#[test]
+fn a_negative_zero_in_a_template_keeps_its_sign() {
+    for written in ["-0", "-0.0", "-0e3"] {
+        let template = format!("${{formatNumber(value: {written})}}");
+        let components = vec![json!({"id": "root", "component": "Text",
+            "text": {"@call": "formatString", "args": {"value": template}}})];
+        assert_eq!(
+            drawn_rows(&stored_with("ark-7d3", components, json!({})), 60),
+            Ok(vec!["-0".to_string()]),
+            "{written}"
+        );
+    }
+}
+
 /// An extension's name is an identifier, as A2UI's reference renderer
 /// checks it, in a surface's metadata and in a component's.
 #[test]
