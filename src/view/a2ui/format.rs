@@ -184,7 +184,8 @@ fn grouped(whole: &str) -> String {
 /// is first rounded to three decimal places, as `Intl.PluralRules` rounds
 /// it.
 pub(super) fn plural_category(count: f64) -> &'static str {
-    if format!("{:.3}", count.abs()) == "1.000" {
+    let (whole, fraction) = rounded(count.abs(), 3);
+    if whole == "1" && fraction == "000" {
         "one"
     } else {
         "other"
@@ -486,12 +487,22 @@ mod tests {
     /// to which `Intl.PluralRules` rounds it, and `other` for every other.
     #[test]
     fn english_says_one_for_a_count_of_one_at_three_places() {
-        // Neither 0.9995 nor 1.0005 is a double, and the nearest double to
-        // each rounds to one.
-        for one in [1.0, -1.0, 1.0001, 0.9995, 1.0005, -1.0005] {
+        // `Intl` rounds the decimal a count is written as, so 0.9995 and
+        // 1.0005 are ties, which round away from zero.
+        for one in [1.0, -1.0, 1.0001, 0.9995, 1.000_499_999_999] {
             assert_eq!(plural_category(one), "one", "{one}");
         }
-        for other in [0.0, 2.0, 1.5, -2.0, 1.0006, 0.9995 - 1e-12, 1.001, f64::NAN] {
+        for other in [
+            0.0,
+            2.0,
+            1.5,
+            -2.0,
+            1.0005,
+            -1.0005,
+            0.9995 - 1e-12,
+            1.001,
+            f64::NAN,
+        ] {
             assert_eq!(plural_category(other), "other", "{other}");
         }
     }

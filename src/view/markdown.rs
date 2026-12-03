@@ -517,13 +517,19 @@ impl Rendering {
 
     /// The line being written, opened if nothing is.
     fn line(&mut self) -> &mut Line {
-        let indent = self.indent();
-        self.current.get_or_insert_with(|| Line {
-            lead: indent.clone(),
-            hang: indent,
-            spans: Vec::new(),
-            verbatim: false,
-        })
+        let line = match self.current.take() {
+            Some(line) => line,
+            None => {
+                let indent = self.indent();
+                Line {
+                    lead: indent.clone(),
+                    hang: indent,
+                    spans: Vec::new(),
+                    verbatim: false,
+                }
+            }
+        };
+        self.current.insert(line)
     }
 
     fn say(&mut self, said: &str) {
@@ -651,6 +657,18 @@ mod tests {
         let text = format!("{} {}", ">".repeat(100), "x".repeat(1_000));
         assert!(text.len() < 10_000);
         assert_eq!(rows_within(&text, 20, &at_most(10_000, 100_000)), None);
+    }
+
+    /// A line's bars are built once for the line, however many spans it
+    /// holds, so a quote nested deep and full of emphasis is refused at once
+    /// rather than after building its bars for every span.
+    #[test]
+    fn a_deep_quote_builds_its_bars_once_a_line() {
+        let text = format!("{} {}", ">".repeat(10_000), "*a* ".repeat(10_000));
+        let started = std::time::Instant::now();
+        assert_eq!(rows_within(&text, 80, &at_most(10, 1_000_000)), None);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }
 
     /// An author hard-wraps a description for `bd show`, and the window is
