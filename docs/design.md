@@ -4303,15 +4303,18 @@ surface stays in the `DESCRIPTION` section, because it is a second
 presentation of the description rather than a section of its own. Where the
 description marks a part with the convention's marker lines, the window
 leaves out that part and both marker lines, and draws the rest above the
-surface. A quiet line over the surface says it is the surface, and says it
+surface. It does so for a surface that draws no rows too, such as a list
+over an empty array, because that surface is what its author made of the
+part. A quiet line over the surface says it is the surface, and says it
 takes the place of part of the description where the description marks one.
 A description whose markers are not well-formed is drawn whole.
 
 `i` shows the description alone, under a line saying the surface is still
 there, with only its marker lines left out, and `i` again draws the surface.
 The window brings what `i` brought in into view: the section's heading, or
-the start of the surface. Either way it comes off any bead it was on. Wherever the window draws no surface, it leaves out only the marker
-lines, and so does `bdi web`.
+the start of the surface. Either way it comes off any bead it was on. Wherever the window draws the description without the surface,
+because of `i` or a fallback, it leaves out only the marker lines, and so
+does `bdi web`.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,
 and interprets none of it, as it renders the markdown an agent writes in a

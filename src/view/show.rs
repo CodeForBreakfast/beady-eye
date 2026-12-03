@@ -3465,6 +3465,32 @@ mod tests {
         );
     }
 
+    /// A surface that draws no rows, such as a list over an empty array, is
+    /// still what its author made of the marked part, so that part stays
+    /// out.
+    #[test]
+    fn a_surface_drawing_no_rows_still_takes_the_place_of_the_marked_part() {
+        let empty = r#"{"version":"1.0","createSurface":{
+            "surfaceId":"dun-7.1",
+            "catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components":[
+                {"id":"root","component":"List","children":{"path":"/asks","componentId":"ask"}},
+                {"id":"ask","component":"Text","text":{"@path":"name"}}
+            ],
+            "dataModel":{"asks":[]}}}"#;
+        assert_eq!(
+            section_of(&a_marked_bead(MARKED), Describing::Surface(empty)),
+            [
+                "│ DESCRIPTION",
+                "│   Point it at the new bird.",
+                "│",
+                "│   The old one is gone.",
+                "│",
+                "│   the bead's A2UI surface, in place of part of its description",
+            ]
+        );
+    }
+
     /// A surface the terminal cannot draw falls back to the description,
     /// with one line saying why, which names what the surface itself named.
     #[test]
