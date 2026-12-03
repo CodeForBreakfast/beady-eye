@@ -279,12 +279,15 @@ impl Journalled {
                 return;
             }
         };
+        let Some(seq) = self.seq else {
+            return;
+        };
         let mut sent = match self.said.take() {
-            Some(watcher::Journal::Read(sent)) => sent,
+            Some(watcher::Journal::Read { records, .. }) => records,
             _ => Vec::new(),
         };
         sent.extend(records);
-        self.said = Some(watcher::Journal::Read(sent));
+        self.said = Some(watcher::Journal::Read { records: sent, seq });
     }
 }
 
@@ -5656,10 +5659,19 @@ prefix = "kad"
         let after = journal_after_reading(&mut collection, &trackers);
 
         let asked = trackers.tracker("dunwich").asked();
-        assert_eq!(journal, Some(Journal::Read(Vec::new())));
+        assert_eq!(
+            journal,
+            Some(Journal::Read {
+                records: Vec::new(),
+                seq: 2
+            })
+        );
         assert_eq!(
             after,
-            Some(Journal::Read(vec![record(3, "close", "dun-7")]))
+            Some(Journal::Read {
+                records: vec![record(3, "close", "dun-7")],
+                seq: 3
+            })
         );
         let journal_reads: Vec<&Asked> = asked
             .iter()
@@ -5689,7 +5701,13 @@ prefix = "kad"
             journal,
             Some(Journal::Unreadable(TrackerFailure::Parse(_)))
         ));
-        assert_eq!(after, Some(Journal::Read(Vec::new())));
+        assert_eq!(
+            after,
+            Some(Journal::Read {
+                records: Vec::new(),
+                seq: 1
+            })
+        );
         assert!(!refusing
             .tracker("dunwich")
             .asked()
@@ -5722,15 +5740,34 @@ prefix = "kad"
 
         assert_eq!(
             journal,
-            Some(Journal::Read(vec![
-                record(2, "comment", "dun-7"),
-                record(3, "close", "dun-7.2")
-            ]))
+            Some(Journal::Read {
+                records: vec![record(2, "comment", "dun-7"), record(3, "close", "dun-7.2")],
+                seq: 3
+            })
         );
         assert!(trackers
             .tracker("dunwich")
             .asked()
             .contains(&Asked::Events(1)));
+    }
+
+    #[test]
+    fn a_journal_read_that_finds_no_new_record_says_it_still_reaches_the_last_one() {
+        let trackers = dunwich_journalling(vec![record(1, "create", "dun-7")]);
+        let mut collection = Collection::default();
+        journal_after_reading(&mut collection, &trackers);
+        trackers
+            .tracker("dunwich")
+            .writes(record(2, "close", "dun-7"));
+        journal_after_reading(&mut collection, &trackers);
+
+        assert_eq!(
+            journal_after_reading(&mut collection, &trackers),
+            Some(Journal::Read {
+                records: Vec::new(),
+                seq: 2
+            })
+        );
     }
 
     /// So every record passed on has a bead read at least as new as it.
@@ -5775,7 +5812,9 @@ prefix = "kad"
         let first = collection.answers(&snapshot);
         let again = collection.answers(&snapshot);
 
-        assert!(matches!(&first[0].journal, Some(Journal::Read(records)) if records.len() == 1));
+        assert!(
+            matches!(&first[0].journal, Some(Journal::Read { records, .. }) if records.len() == 1)
+        );
         assert_eq!(again[0].journal, None);
     }
 
@@ -5805,7 +5844,10 @@ prefix = "kad"
         ));
         assert_eq!(
             after,
-            Some(Journal::Read(vec![record(2, "close", "dun-7")]))
+            Some(Journal::Read {
+                records: vec![record(2, "close", "dun-7")],
+                seq: 2
+            })
         );
     }
 
@@ -5827,10 +5869,19 @@ prefix = "kad"
             .writes(record(4, "close", "dun-7"));
         let after = journal_after_reading(&mut collection, &trackers);
 
-        assert_eq!(first, Some(Journal::Read(Vec::new())));
+        assert_eq!(
+            first,
+            Some(Journal::Read {
+                records: Vec::new(),
+                seq: 3
+            })
+        );
         assert_eq!(
             after,
-            Some(Journal::Read(vec![record(4, "close", "dun-7")]))
+            Some(Journal::Read {
+                records: vec![record(4, "close", "dun-7")],
+                seq: 4
+            })
         );
         assert!(trackers
             .tracker("dunwich")
@@ -5865,10 +5916,10 @@ prefix = "kad"
         );
         assert_eq!(
             after,
-            Some(Journal::Read(vec![
-                record(3, "comment", "dun-7"),
-                record(4, "comment", "dun-7")
-            ]))
+            Some(Journal::Read {
+                records: vec![record(3, "comment", "dun-7"), record(4, "comment", "dun-7")],
+                seq: 4
+            })
         );
     }
 
