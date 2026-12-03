@@ -51,9 +51,16 @@ pub(super) fn written(pattern: &str) -> Option<String> {
                     let letter = chars.next().filter(char::is_ascii_alphabetic)?;
                     written.push_str(&format!(r"\x{:02X}", letter as u32 % 32));
                 }
+                'x' => written.push_str(&format!(r"\x{}", hex_digits(&mut chars, 2)?)),
                 'u' => match paired_surrogates(&mut chars) {
                     Some(paired) => written.push_str(&format!(r"\x{{{:X}}}", paired as u32)),
-                    None => written.push_str(r"\u"),
+                    None if chars.next_if_eq(&'{').is_some() => {
+                        let digits: String =
+                            std::iter::from_fn(|| chars.next_if(char::is_ascii_hexdigit)).collect();
+                        chars.next_if_eq(&'}')?;
+                        written.push_str(&format!(r"\u{{{digits}}}"));
+                    }
+                    None => written.push_str(&format!(r"\u{}", hex_digits(&mut chars, 4)?)),
                 },
                 escaped => {
                     written.push('\\');
@@ -110,11 +117,7 @@ pub(super) fn written(pattern: &str) -> Option<String> {
 /// written as a `\u` escape too. Reads past the pair only where it is one.
 fn paired_surrogates(chars: &mut Peekable<Chars>) -> Option<char> {
     let unit = |ahead: &mut Peekable<Chars>| {
-        let hex: String = ahead.by_ref().take(4).collect();
-        let all_hex = hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit());
-        all_hex
-            .then(|| u32::from_str_radix(&hex, 16).ok())
-            .flatten()
+        hex_digits(ahead, 4).and_then(|hex| u32::from_str_radix(&hex, 16).ok())
     };
     let mut ahead = chars.clone();
     let high = unit(&mut ahead).filter(|high| (0xD800..0xDC00).contains(high))?;
@@ -124,6 +127,15 @@ fn paired_surrogates(chars: &mut Peekable<Chars>) -> Option<char> {
     let low = unit(&mut ahead).filter(|low| (0xDC00..0xE000).contains(low))?;
     *chars = ahead;
     char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+}
+
+/// The `count` hex digits `chars` starts with, or nothing where it starts
+/// with fewer.
+fn hex_digits(chars: &mut Peekable<Chars>, count: usize) -> Option<String> {
+    let digits: String = std::iter::from_fn(|| chars.next_if(char::is_ascii_hexdigit))
+        .take(count)
+        .collect();
+    (digits.len() == count).then_some(digits)
 }
 
 #[cfg(test)]
@@ -241,6 +253,26 @@ mod tests {
         assert!(!matches(r"^[a-c-e]$", "d"));
         assert!(matches(r"^[a-]$", "-"));
         assert!(matches(r"^[---]$", "-"));
+    }
+
+    /// An escape that names a character by its code point is one atom, so
+    /// a range can end on it and the hyphen after that range is a character.
+    #[test]
+    fn a_range_can_end_on_a_code_point_escape() {
+        for inside in ["0", "b", "-", "e"] {
+            assert!(matches(r"^[a-\x63--e]$", inside), "{inside}");
+        }
+        assert!(!matches(r"^[a-\x63--e]$", "f"));
+        for inside in ["0", "b", "-", "e"] {
+            assert!(matches(r"^[a-\u0063--e]$", inside), "{inside}");
+        }
+        assert!(!matches(r"^[a-\u0063--e]$", "f"));
+        for inside in ["0", "b", "-", "e"] {
+            assert!(matches(r"^[a-\u{63}--e]$", inside), "{inside}");
+        }
+        assert!(!matches(r"^[a-\u{63}--e]$", "f"));
+        assert_eq!(written(r"\x6"), None);
+        assert_eq!(written(r"\u006"), None);
     }
 
     /// An empty class is one atom, so a quantifier after it repeats the
