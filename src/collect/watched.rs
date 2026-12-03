@@ -52,8 +52,9 @@ pub struct Through<O> {
     catching_up: Option<CatchingUp>,
 }
 
-/// Where a project's journal ends, where it can be told.
-type JournalHead = dyn Fn(&Project) -> Option<u64> + Send + Sync;
+/// Where a project's journal ends, where it can be told within the time
+/// given.
+type JournalHead = dyn Fn(&Project, Duration) -> Option<u64> + Send + Sync;
 
 /// A one-shot's wait for the watcher to have read as far as each project's
 /// events journal reached, so that a read made straight after a write takes
@@ -63,6 +64,13 @@ struct CatchingUp {
     /// When the run stops waiting, and reads for itself each project the
     /// watcher has not caught up on.
     until: Instant,
+}
+
+impl CatchingUp {
+    /// How long is left of the wait.
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
 }
 
 /// What the watcher has said, shared between whoever asks for a project and
@@ -296,13 +304,13 @@ impl<O: Trackers> Through<O> {
     }
 
     /// Take a project's answer only once it is as new as where `head` says
-    /// its journal ends, waiting up to `for_at_most` from now across the
-    /// whole run. A project the watcher has not caught up on by then is read
+    /// its journal ends, within what is left of the wait, waiting up to
+    /// `for_at_most` from now across the whole run. A project the watcher has not caught up on by then is read
     /// through `otherwise`. One whose journal gives no head, or whose answer
     /// says no `seq`, is taken as it stands.
     pub fn catching_up(
         mut self,
-        head: impl Fn(&Project) -> Option<u64> + Send + Sync + 'static,
+        head: impl Fn(&Project, Duration) -> Option<u64> + Send + Sync + 'static,
         for_at_most: Duration,
     ) -> Self {
         self.catching_up = Some(CatchingUp {
@@ -439,7 +447,7 @@ impl<O: Trackers> Trackers for Through<O> {
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
         let answered = match (answered, &self.catching_up) {
             (Some(told), Some(catching_up)) if told.seq.is_some() => {
-                match (catching_up.head)(project) {
+                match (catching_up.head)(project, catching_up.left()) {
                     Some(head) => self
                         .watcher
                         .caught_up(&project.name, head, catching_up.until),
@@ -2198,7 +2206,7 @@ path = "/srv/work/ferry"
         head: u64,
         for_at_most: Duration,
     ) -> Through<&'t Fakes> {
-        through(at, own, A_MOMENT).catching_up(move |_: &Project| Some(head), for_at_most)
+        through(at, own, A_MOMENT).catching_up(move |_: &Project, _| Some(head), for_at_most)
     }
 
     /// So a read straight after a write takes the write in.
@@ -2324,7 +2332,7 @@ path = "/srv/work/ferry"
         let asking = Arc::clone(&asked_for_the_head);
 
         let through = through(&at, &own, A_MOMENT).catching_up(
-            move |_: &Project| {
+            move |_: &Project, _| {
                 asking.store(true, std::sync::atomic::Ordering::SeqCst);
                 Some(3)
             },
@@ -2349,7 +2357,7 @@ path = "/srv/work/ferry"
         let own = own_trackers();
         let cfg = projects();
 
-        let through = through(&at, &own, A_MOMENT).catching_up(|_: &Project| None, A_MOMENT);
+        let through = through(&at, &own, A_MOMENT).catching_up(|_: &Project, _| None, A_MOMENT);
         let tracker = through
             .of(project(&cfg, "dunwich"))
             .unwrap_or_else(|_| panic!("the watcher answers"));

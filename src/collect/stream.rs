@@ -16,6 +16,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -146,11 +147,23 @@ fn field<'l>(line: &'l str, name: &str) -> Option<&'l str> {
     Some(value.strip_prefix(' ').unwrap_or(value))
 }
 
+/// As [`head`], or nothing where bd serve has not said it `within`,
+/// however slowly it is still answering.
+pub fn head_within(at: SocketAddr, within: Duration) -> Option<u64> {
+    let (said, saying) = mpsc::channel();
+    // A thread left reading a bd serve that never finishes its answer ends
+    // with the run that reads once.
+    thread::spawn(move || {
+        let _ = said.send(head(at, within));
+    });
+    saying.recv_timeout(within).ok().flatten()
+}
+
 /// The head of the journal the bd serve at `at` serves: the `seq` of the
 /// last record it holds, or nothing where bd serve says nothing for
 /// `silent_after`. A journal pruned past the start refuses the read with
 /// the same head in its body.
-pub fn head(at: SocketAddr, silent_after: Duration) -> Option<u64> {
+fn head(at: SocketAddr, silent_after: Duration) -> Option<u64> {
     #[derive(Deserialize)]
     struct Head {
         head: u64,
@@ -486,5 +499,48 @@ mod tests {
         serve.answers_with_head(7);
 
         assert_eq!(serve.hears(), changed(), "the first word is the full read");
+    }
+
+    /// A bd serve at a port of its own, which answers one request with
+    /// `opening` and then sends `trickle` every 20 milliseconds for as long
+    /// as anyone reads.
+    fn a_bd_serve_answering(opening: &'static [u8], trickle: &'static [u8]) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port is ours to take");
+        let at = listener.local_addr().expect("the port is bound");
+        thread::spawn(move || {
+            let (mut connection, _) = listener.accept().expect("the run connects");
+            let _ = connection.read(&mut [0; 1024]);
+            if connection.write_all(opening).is_err() || trickle.is_empty() {
+                return;
+            }
+            while connection.write_all(trickle).is_ok() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        at
+    }
+
+    #[test]
+    fn the_head_is_what_bd_serve_says_it_is() {
+        let at = a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":12,\"records\":[]}", b"");
+
+        assert_eq!(head_within(at, GIVING_UP), Some(12));
+    }
+
+    /// A one-shot waits on the head, so a bd serve that never finishes its
+    /// answer cannot hold it up for longer than it allows.
+    #[test]
+    fn the_head_is_given_up_on_once_its_time_is_up_however_slowly_bd_serve_answers() {
+        let at = a_bd_serve_answering(b"HTTP/1.0 200 OK\r\n\r\n{\"head\":", b" ");
+
+        let asked = Instant::now();
+        let head = head_within(at, Duration::from_millis(300));
+
+        assert_eq!(head, None);
+        assert!(
+            asked.elapsed() < GIVING_UP / 4,
+            "waited {:?}",
+            asked.elapsed()
+        );
     }
 }
