@@ -911,6 +911,90 @@ fn a_checkbox_valued_by_a_validation_function_shows_what_it_works_out_to() {
     assert_eq!(rows, expected);
 }
 
+/// A validation function works out to a result, valid or not and why, as
+/// A2UI's reference renderer writes it, and text shows that result as JSON,
+/// its keys in alphabetical order.
+#[test]
+fn text_shows_a_validation_functions_result() {
+    let path = |at: &str| json!({"@path": at});
+    let invalid = |message: &str| format!(r#"{{"message":"{message}","valid":false}}"#);
+    let valid = r#"{"valid":true}"#.to_string();
+    let not_an_address = r#"{"code":"INVALID_EMAIL","message":"Please enter a valid email address (e.g. user@example.com).","severity":"error","valid":false}"#.to_string();
+    let checks = [
+        (
+            json!({"@call": "required", "args": {"value": path("/vessel")}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "required", "args": {"value": path("/unnamed")}}),
+            invalid("This field is required."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/vessel"), "min": 10, "max": 3}}),
+            invalid("Minimum length is 10."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/vessel"), "max": 3}}),
+            invalid("Maximum length is 3."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/depth"), "min": 1}}),
+            invalid("Minimum length is 1."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/depth"), "max": 5}}),
+            invalid("Maximum value is 5."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/unnamed"), "min": 1}}),
+            invalid("Minimum value is 1."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/hex"), "min": 16, "max": 16}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/vessel"), "min": 1}}),
+            invalid("Value must be a valid number."),
+        ),
+        (
+            json!({"@call": "regex", "args": {"value": path("/vessel"), "pattern": "^MP-"}}),
+            invalid("Value does not match required pattern."),
+        ),
+        (
+            json!({"@call": "regex", "args": {"value": path("/log"), "pattern": "^"}}),
+            invalid("Value exceeds the maximum length for pattern matching."),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/harbour")}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/short")}}),
+            not_an_address.clone(),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/spaced")}}),
+            not_an_address,
+        ),
+    ];
+    let model = json!({
+        "vessel": "Kittiwake",
+        "unnamed": "",
+        "depth": 7,
+        "hex": " 0x10 ",
+        "log": "a".repeat(4_097),
+        "harbour": "berths@harbour.example.org",
+        "short": "berths@harbour.x",
+        "spaced": "berths@harbour example.org",
+    });
+    for (check, shown) in checks {
+        let text = json!({"id": "root", "component": "Text", "text": check});
+        let stored = stored_with("ark-7d3", vec![text], model.clone());
+        assert_eq!(drawn_rows(&stored, 200), Ok(vec![shown]), "{check}");
+    }
+}
+
 /// An image whose URL is too wide to leave its description room shows the
 /// description, and the description is the link.
 #[test]

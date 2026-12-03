@@ -3,7 +3,7 @@
 //! basic catalog defines it.
 
 use regex_lite::RegexBuilder;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::format;
 use super::pattern;
@@ -30,7 +30,11 @@ const LARGEST_COMPILED_PATTERN: usize = 4 * 1024;
 
 /// What `email` takes for an address: one `@` between a name and a domain
 /// with a dot in it, and no space anywhere.
-const ADDRESS: &str = r"^[^\s@]+@[^\s@]+\.[^\s@]+$";
+const ADDRESS: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
+
+/// The most characters a value matched against a pattern may hold, as
+/// A2UI allows.
+const LONGEST_MATCHED_VALUE: usize = 4_096;
 
 /// Where a value is resolved: the surface's data model, and the item of a
 /// list template it is drawn for, where it is drawn for one.
@@ -189,19 +193,49 @@ impl<'a> Scope<'a> {
                     chosen => chosen,
                 }
             }
-            "required" => Value::Bool(present(&arg("value"))),
+            "required" => {
+                validation((!present(&arg("value"))).then(|| "This field is required.".to_string()))
+            }
             "length" => {
-                let length = text_of(&arg("value")).encode_utf16().count();
-                Value::Bool(within(length as f64, number_arg("min"), number_arg("max")))
+                let length = match arg("value") {
+                    Value::String(text) => text.encode_utf16().count(),
+                    Value::Array(items) => items.len(),
+                    _ => 0,
+                };
+                validation(out_of_range(
+                    length as f64,
+                    number_arg("min"),
+                    number_arg("max"),
+                    "length",
+                ))
             }
-            "numeric" => Value::Bool(
-                number_arg("value")
-                    .is_some_and(|value| within(value, number_arg("min"), number_arg("max"))),
-            ),
+            "numeric" => {
+                let value = javascript_number(&arg("value"));
+                validation(if value.is_nan() {
+                    Some("Value must be a valid number.".to_string())
+                } else {
+                    out_of_range(value, number_arg("min"), number_arg("max"), "value")
+                })
+            }
             "regex" => {
-                Value::Bool(self.matches(&text_of(&arg("value")), &text_of(&arg("pattern"))))
+                let value = text_of(&arg("value"));
+                validation(if value.chars().count() > LONGEST_MATCHED_VALUE {
+                    Some("Value exceeds the maximum length for pattern matching.".to_string())
+                } else if self.matches(&value, &text_of(&arg("pattern"))) {
+                    None
+                } else {
+                    Some("Value does not match required pattern.".to_string())
+                })
             }
-            "email" => Value::Bool(self.matches(&text_of(&arg("value")), ADDRESS)),
+            "email" => match arg("value") {
+                Value::String(address) if self.matches(&address, ADDRESS) => validation(None),
+                _ => json!({
+                    "valid": false,
+                    "code": "INVALID_EMAIL",
+                    "severity": "error",
+                    "message": "Please enter a valid email address (e.g. user@example.com).",
+                }),
+            },
             "not" => Value::Bool(!truth_of(&arg("value"))),
             "and" => Value::Bool(truths(&resolved).all(|truth| truth)),
             "or" => Value::Bool(truths(&resolved).any(|truth| truth)),
@@ -313,10 +347,78 @@ fn present(value: &Value) -> bool {
     }
 }
 
-/// Whether `value` lies between `min` and `max`, either of which may be
-/// left open.
-fn within(value: f64, min: Option<f64>, max: Option<f64>) -> bool {
-    min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max)
+/// A validation function's result: valid where nothing is `wrong`, and
+/// otherwise not, with what is wrong as its message.
+fn validation(wrong: Option<String>) -> Value {
+    match wrong {
+        None => json!({"valid": true}),
+        Some(message) => json!({"valid": false, "message": message}),
+    }
+}
+
+/// What is wrong with `value`'s `what` where it lies below `min` or above
+/// `max`, either of which may be left open, with `min` checked first.
+fn out_of_range(value: f64, min: Option<f64>, max: Option<f64>, what: &str) -> Option<String> {
+    let bound = |bound: f64| text_of(&Value::from(bound));
+    match (min, max) {
+        (Some(min), _) if value < min => Some(format!("Minimum {what} is {}.", bound(min))),
+        (_, Some(max)) if value > max => Some(format!("Maximum {what} is {}.", bound(max))),
+        _ => None,
+    }
+}
+
+/// The number JavaScript's `Number` makes of a resolved value, which is
+/// NaN where it makes none. Null stands for a binding to nothing, which
+/// JavaScript reads as `undefined`.
+fn javascript_number(value: &Value) -> f64 {
+    match value {
+        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        Value::Bool(truth) => f64::from(u8::from(*truth)),
+        Value::String(text) => number_written(text),
+        _ => f64::NAN,
+    }
+}
+
+/// The number JavaScript reads `text` as: nothing but white space is zero,
+/// a `0x`, `0o` or `0b` prefix gives the base of the digits after it, and
+/// `Infinity` is written out.
+fn number_written(text: &str) -> f64 {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    if text.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let digits = text
+            .strip_prefix(prefix)
+            .or_else(|| text.strip_prefix(prefix.to_uppercase().as_str()));
+        if let Some(digits) = digits {
+            return if digits.is_empty() {
+                f64::NAN
+            } else {
+                digits
+                    .chars()
+                    .try_fold(0.0, |number, c| {
+                        Some(number * f64::from(radix) + f64::from(c.to_digit(radix)?))
+                    })
+                    .unwrap_or(f64::NAN)
+            };
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    if !unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
+    {
+        return f64::NAN;
+    }
+    text.parse().unwrap_or(f64::NAN)
 }
 
 /// Whether each of the resolved `values` a logic function is given holds.

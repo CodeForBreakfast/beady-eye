@@ -4333,8 +4333,10 @@ write that offset, and nothing where the timestamp writes none. `regex` writes A
 written as ECMAScript reads them, and a class holds its characters
 literally. A pattern
 holding a group other than a plain one, such as a lookahead, matches nothing.
-`email` takes an address as one `@` between a name and a domain with a dot
-in it, with no space anywhere. A surface using any other component falls
+A validation function works out to the result that renderer gives, valid or
+not with a message saying why. Text shows that result as JSON, with its keys
+in alphabetical order where that renderer keeps the order it wrote them in.
+A surface using any other component falls
 back, as
 *Degradation is the rule either way* says. Video and AudioPlayer join the
 list when a bead needs one.

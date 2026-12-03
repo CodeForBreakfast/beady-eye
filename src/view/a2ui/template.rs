@@ -178,8 +178,6 @@ impl<'a> Reader<'a> {
             self.blanks();
             if let Some(after) = self.rest.strip_prefix(',') {
                 self.rest = after;
-            } else if !self.rest.starts_with(')') {
-                return Err(Refusal::Malformed);
             }
         }
         Ok(json!({ "@call": name, "args": args }))
@@ -379,12 +377,30 @@ mod tests {
             "a ${formatNumber(value: } b",
             "${formatNumber(value: )}",
             "${formatNumber(value 1)}",
-            "${formatNumber(value:1 decimals:2)}",
             "${}",
             "${a{b}",
         ] {
             assert_eq!(pieces(written), Err(Refusal::Malformed), "{written}");
         }
+    }
+
+    /// A comma between arguments may be left out, and an argument named
+    /// twice holds its last value, as A2UI's reference renderer reads them.
+    #[test]
+    fn arguments_need_no_comma_between_them_and_the_last_of_a_name_holds() {
+        assert_eq!(
+            read("${formatNumber(value:1 decimals:2)}"),
+            [Piece::Expression(json!({"@call": "formatNumber", "args": {
+                "value": 1,
+                "decimals": 2,
+            }}))]
+        );
+        assert_eq!(
+            read("${formatNumber(value:1, value:2,)}"),
+            [Piece::Expression(
+                json!({"@call": "formatNumber", "args": {"value": 2}})
+            )]
+        );
     }
 
     /// An argument can be a call or a path written without `${`, and `null`,
