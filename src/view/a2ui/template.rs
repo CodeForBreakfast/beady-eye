@@ -226,7 +226,9 @@ mod tests {
     #[test]
     fn a_call_in_a_template_takes_named_arguments_of_every_kind() {
         assert_eq!(
-            pieces("${formatDate(value:${/cutoff}, format:'EEEE d MMMM', grouping:false, decimals:1)}"),
+            pieces(
+                "${formatDate(value:${/cutoff}, format:'EEEE d MMMM', grouping:false, decimals:1)}"
+            ),
             [Piece::Expression(json!({
                 "@call": "formatDate",
                 "args": {
@@ -257,9 +259,13 @@ mod tests {
 
     #[test]
     fn an_expression_nested_deeper_than_the_terminal_reads_is_kept_as_text() {
-        let nested = |depth: usize| format!("{}${{/x}}{}", "${f(v:".repeat(depth), ")}".repeat(depth));
+        let nested =
+            |depth: usize| format!("{}${{/x}}{}", "${f(v:".repeat(depth), ")}".repeat(depth));
         let deepest = nested(MOST_NESTED - 1);
-        assert!(matches!(pieces(&deepest)[..], [Piece::Expression(_)]), "{deepest}");
+        assert!(
+            matches!(pieces(&deepest)[..], [Piece::Expression(_)]),
+            "{deepest}"
+        );
         let deeper = nested(MOST_NESTED);
         assert_eq!(pieces(&deeper)[0], Piece::Text("${f(v:".to_string()));
     }

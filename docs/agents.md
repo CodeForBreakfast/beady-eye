@@ -114,8 +114,11 @@ A bead can carry an A2UI surface for the person reading it, beside the
 description, which stays the bead's record.
 [A2UI surfaces on beads](a2ui-surfaces.md) gives the format, the metadata key
 it is stored in, and how a press on one of its Buttons comes back to you as an
-answer. `bdi` draws no A2UI surface yet, so a person reading the bead in `bdi`
-sees only the description. A project whose `bdi` config names another key
+answer. `bdi`'s bead window draws the surface in place of the description,
+for the components [*The bead*](design.md#the-bead) lists, and draws the
+description with a line saying why where it cannot draw the surface. Write
+the description in full anyway, because an agent and a viewer without A2UI
+read only that. A project whose `bdi` config names another key
 under `[a2ui] surface_key` has `bdi` use that key, while a viewer that follows
 the convention reads only `a2ui_surface`.
 

@@ -592,9 +592,12 @@ metadata and a viewer draws in place of the description. This document links
 it rather than defining the format.
 
 `bdi` implements the convention as a viewer where `[a2ui] surface_key` names
-`a2ui_surface`, the convention's key. It draws no A2UI surface yet,
-which the convention allows: a viewer without A2UI support draws the
-description, and the description stays the bead's record.
+`a2ui_surface`, the convention's key. The bead window draws a bead's A2UI
+surface in place of its description, as *The bead* says, and falls back to
+the description where the convention's section 2 says a viewer does, as
+*Degradation is the rule either way* says. `bdi web` draws the description,
+and no A2UI surface. `bdi` never presses a surface's Buttons, and the
+description stays the bead's record.
 
 ## Data sources
 
@@ -1859,6 +1862,23 @@ its row would have been, named and marked with the reason it would not read,
 and the live panes still working in its project render under that project's
 own line, as they do under any project's. A root shown without its beads beats
 a root silently missing — the same principle as the default filter.
+
+**A bead's A2UI surface the window cannot draw falls back to the
+description,** under one quiet line saying why. These are the reasons in
+section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
+not one whole A2UI v1.0 `createSurface` message, or not JSON; its version is
+not `1.0`; its `surfaceId` names another bead; it names a catalog other than
+A2UI v1.0's basic catalog; it uses a component the window does not draw; or
+it calls a function the basic catalog does not define. The line quotes the
+version, the bead, the catalog, the component or the function the surface
+named. The window adds one reason of its own: a surface is too large for
+the terminal to draw where it nests its components more than sixty-four
+deep, where a `formatString` template read from its data model expands
+another more than sixteen deep, or where drawing it costs more than a fixed
+budget. Each component drawn, each value resolved and each row drawn costs
+one, and text costs one for every sixteen bytes, out of a million. The
+convention sets no limit, and these keep one bead from costing the window
+more than any reader could read.
 
 ### Bead ids are not unique across trackers
 
@@ -4236,6 +4256,48 @@ an author wraps for, so nothing reads worse than its source. Text that is
 broken markdown is drawn as written: a renderer that drops text is worse than
 none.
 
+**A bead's A2UI surface takes the description's place** where the config
+names `[a2ui] surface_key` and the bead holds a value under that key. The
+section keeps its `DESCRIPTION` heading, because the surface is a second
+presentation of the description rather than a section of its own. A quiet
+line under the heading says the surface is drawn in place of the
+description, because nothing else on the page says the description is there.
+`i` shows the description instead, under a line saying the surface is still
+there, and `i` again draws the surface. The head, the notes, the other
+sections and the forest row are drawn as they are for any bead.
+
+`bdi` turns the surface into the window's rows with a renderer of its own,
+and interprets none of it, as it renders the markdown an agent writes in a
+description. The `a2ui-tui` crate paints a fixed area of a frame, so it
+cannot scroll inside the window, and its Text draws markdown its own way. The
+window draws these components of A2UI v1.0's basic catalog, each as rows of
+its own:
+
+- **Column** draws its children one under another, with a blank row between
+  each two, as the description holds its paragraphs apart. **List** draws
+  them one under another without one, or side by side where its direction is
+  horizontal. **Row** draws them side by side, two columns apart, where they
+  fit across the window, and one under another where they do not.
+- **Card** draws its child in a box, and **Divider** draws a rule across.
+- **Text** is markdown in the window's own styling, as the description is,
+  and broken markdown is drawn as written. A caption is quiet.
+- **Icon** draws as one glyph, and an icon the catalog does not name as `◇`.
+- **Image** draws as one stand-in line: `▣`, its description, and its URL as
+  a link the terminal can open, because the terminal decodes no image.
+- **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
+  the values the surface's data model holds, greyed: a field its label and
+  value, a box `☑` or `☐`, each option of a choice `◉` or `○`, or `☑` or
+  `☐` where several may be chosen, and a date as written. **Button** draws
+  its child greyed, between brackets unless it is borderless.
+
+The window is read-only. It writes nothing into the data model and presses
+no Button, so it evaluates none of a Button's checks. It resolves the data
+bindings, `@index` and the format functions as A2UI's reference renderer
+does for the `en-US` locale, and `formatDate` reads a timestamp's date and
+time as they are written. A surface using any other component falls back, as
+*Degradation is the rule either way* says. Video and AudioPlayer join the
+list when a bead needs one.
+
 The line naming the bead wraps too: this is the one place a reader has asked
 for that bead in full, and the reason a forest row is cut — a forest is a
 column of rows that has to line up, and its selection's geometry is one row per
@@ -4278,7 +4340,9 @@ forest's: pressing Enter on the thing under the cursor is what a reader of any
 list does anyway, and `Tab related` is what puts a thing under the cursor. The
 motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
-second way out beside `Esc`, which a row of four cannot afford.
+second way out beside `Esc`, which a row of four cannot afford. `i` is off
+it because it does something only on a bead with an A2UI surface, and the
+line over the surface already says the description is there.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
@@ -4592,6 +4656,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `q`, `^C` | quit |
 | `Esc` | go back to the forest from the bead view |
 | `Tab` | move to the next bead the shown bead names; Enter follows it |
+| `i` | in the bead view, show the description or the A2UI surface |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |
@@ -4907,6 +4972,10 @@ terminal draws, in its words and its colours, and the page re-derives none of
 it. The forest's lines, a line's three blocks and the bead view's rows are
 written as HTML where the terminal writes them into a frame. A row is never
 cut, because a browser scrolls and the terminal does not.
+
+A bead's A2UI surface is the one place the page does not draw what the
+terminal draws. The bead window draws the surface in place of the
+description, and the page draws the description.
 
 **Every bead the page names is a reference to it.** One component draws the
 bead's glyph, its id second to its title, and a link that opens the bead. A

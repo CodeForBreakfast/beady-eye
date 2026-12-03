@@ -7,7 +7,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, Scope};
-use super::{Children, Choice, Component, Refusal, Surface, MOST_DRAWN};
+use super::{Budget, Children, Choice, Component, Refusal, Surface};
 use crate::view::fitted::{columns, openable};
 use crate::view::markdown;
 use crate::view::palette;
@@ -129,9 +129,10 @@ pub(super) struct Shown {
 impl Surface {
     /// The surface drawn in `width` columns.
     pub(crate) fn drawn(&self, width: usize) -> Result<Drawn, Refusal> {
-        let mut drawing = Drawing::new(self);
-        let rows = drawing.component(ROOT, &Scope::root(&self.model), width.max(1));
-        if drawing.ran_out {
+        let budget = Budget::new();
+        let mut drawing = Drawing::new(self, &budget);
+        let rows = drawing.component(ROOT, &Scope::root(&self.model, &budget), width.max(1));
+        if budget.spent() {
             return Err(Refusal::TooLarge);
         }
         let mut drawn = Drawn::default();
@@ -147,8 +148,9 @@ impl Surface {
     /// What each Text the surface draws shows, in the order it is drawn.
     #[cfg(test)]
     pub(super) fn shown(&self) -> Vec<Shown> {
-        let mut drawing = Drawing::new(self);
-        drawing.component(ROOT, &Scope::root(&self.model), 80);
+        let budget = Budget::new();
+        let mut drawing = Drawing::new(self, &budget);
+        drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
         drawing.shown
     }
 }
@@ -156,36 +158,42 @@ impl Surface {
 /// One drawing of a surface.
 struct Drawing<'a> {
     surface: &'a Surface,
-    /// How many more components this drawing may draw.
-    left: usize,
-    /// Whether it wanted to draw one more than it may, which makes the
-    /// surface too large for the terminal.
-    ran_out: bool,
+    /// What the drawing has left to spend, which every component, every row
+    /// and every text it draws spends.
+    budget: &'a Budget,
     #[cfg(test)]
     shown: Vec<Shown>,
 }
 
 impl<'a> Drawing<'a> {
-    fn new(surface: &'a Surface) -> Self {
+    fn new(surface: &'a Surface, budget: &'a Budget) -> Self {
         Drawing {
             surface,
-            left: MOST_DRAWN,
-            ran_out: false,
+            budget,
             #[cfg(test)]
             shown: Vec::new(),
         }
     }
 
-    /// The component `id` drawn in `width` columns.
+    /// The component `id` drawn in `width` columns, or nothing once the
+    /// drawing has nothing left to spend.
     fn component(&mut self, id: &str, scope: &Scope, width: usize) -> Vec<Row> {
         let Some(component) = self.surface.components.get(id) else {
             return Vec::new();
         };
-        if self.left == 0 {
-            self.ran_out = true;
+        if !self.budget.spend(1) {
             return Vec::new();
         }
-        self.left -= 1;
+        let rows = self.drawn(id, component, scope, width);
+        if !self.budget.spend(rows.len()) {
+            return Vec::new();
+        }
+        rows
+    }
+
+    /// `component`, whose id is `id`, drawn in `width` columns.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn drawn(&mut self, id: &str, component: &Component, scope: &Scope, width: usize) -> Vec<Row> {
         match component {
             Component::Column(children) => {
                 let drawn = self.children(children, scope, width);
@@ -222,6 +230,9 @@ impl<'a> Drawing<'a> {
                     item: scope.index,
                     text: said.clone(),
                 });
+                if !self.budget.spend_on(&said) {
+                    return Vec::new();
+                }
                 let rows = markdown::rows(&said, width).into_iter().map(Row::of);
                 if *caption {
                     rows.map(|row| row.toned(palette::QUIET)).collect()
@@ -330,7 +341,7 @@ impl<'a> Drawing<'a> {
                 .map(|id| self.component(id, scope, width))
                 .collect(),
             Children::Template { component, path } => {
-                let count = scope.at(path).as_array().map_or(0, Vec::len);
+                let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
                 (0..count)
                     .map(|index| self.component(component, &scope.item(path, index), width))
                     .collect()
@@ -355,7 +366,10 @@ fn spaced(children: Vec<Vec<Row>>) -> Vec<Row> {
 /// Children side by side, `BESIDE` columns apart, where they fit across
 /// `width` as they are drawn, and one under another where they do not.
 fn beside_or_under(children: Vec<Vec<Row>>, width: usize) -> Vec<Row> {
-    let children: Vec<Vec<Row>> = children.into_iter().filter(|child| !child.is_empty()).collect();
+    let children: Vec<Vec<Row>> = children
+        .into_iter()
+        .filter(|child| !child.is_empty())
+        .collect();
     let widths: Vec<usize> = children.iter().map(|child| widest(child)).collect();
     let across = widths.iter().sum::<usize>() + BESIDE * children.len().saturating_sub(1);
     if across > width {
@@ -437,7 +451,11 @@ fn marked(mark: &str, text: &str, width: usize) -> Vec<Row> {
         .into_iter()
         .enumerate()
         .map(|(at, row)| {
-            let front = if at == 0 { lead.clone() } else { " ".repeat(hang) };
+            let front = if at == 0 {
+                lead.clone()
+            } else {
+                " ".repeat(hang)
+            };
             row.behind(vec![Span::raw(front)])
         })
         .collect()
@@ -445,12 +463,17 @@ fn marked(mark: &str, text: &str, width: usize) -> Vec<Row> {
 
 /// Plain text wrapped to `width`, with no markdown read in it.
 fn wrapped(text: &str, width: usize) -> Vec<Row> {
-    markdown::wrapped(text, width).into_iter().map(Row::of).collect()
+    markdown::wrapped(text, width)
+        .into_iter()
+        .map(Row::of)
+        .collect()
 }
 
 /// `rows` in the grey that says the terminal will not press them.
 fn greyed(rows: Vec<Row>) -> Vec<Row> {
-    rows.into_iter().map(|row| row.toned(palette::QUIET)).collect()
+    rows.into_iter()
+        .map(|row| row.toned(palette::QUIET))
+        .collect()
 }
 
 /// The glyph the terminal draws for one of the basic catalog's icons. A name

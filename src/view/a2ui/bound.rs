@@ -6,16 +6,26 @@ use serde_json::Value;
 
 use super::format;
 use super::template::{self, Piece};
+use super::Budget;
 
 /// The most fraction digits a number is written with, which is the most
 /// `Intl.NumberFormat` takes. A surface asking for more gets this many.
 const MOST_DECIMALS: usize = 100;
+
+/// The deepest a `formatString` template read from the data model may expand
+/// another. A template that names itself would expand for ever, so past this
+/// the surface is too large to draw.
+pub(super) const MOST_EXPANDED: usize = 16;
 
 /// Where a value is resolved: the surface's data model, and the item of a
 /// list template it is drawn for, where it is drawn for one.
 #[derive(Debug, Clone)]
 pub(super) struct Scope<'a> {
     pub(super) model: &'a Value,
+    /// What the drawing has left to spend, which resolving a value spends.
+    pub(super) budget: &'a Budget,
+    /// How many `formatString` templates this value is expanded inside.
+    expanded: usize,
     /// The JSON Pointer a relative path starts from: the item's own, inside a
     /// list template, and the data model's root outside one.
     pub(super) base: String,
@@ -24,9 +34,11 @@ pub(super) struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn root(model: &'a Value) -> Self {
+    pub(super) fn root(model: &'a Value, budget: &'a Budget) -> Self {
         Scope {
             model,
+            budget,
+            expanded: 0,
             base: String::new(),
             index: None,
         }
@@ -35,9 +47,9 @@ impl<'a> Scope<'a> {
     /// The scope of item `index` of the array at `path`.
     pub(super) fn item(&self, path: &str, index: usize) -> Self {
         Scope {
-            model: self.model,
             base: format!("{}/{index}", self.pointer(path)),
             index: Some(index),
+            ..self.clone()
         }
     }
 
@@ -52,21 +64,22 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// What the data model holds at `path`, or null where it holds nothing.
-    pub(super) fn at(&self, path: &str) -> Value {
-        self.model
-            .pointer(&self.pointer(path))
-            .cloned()
-            .unwrap_or(Value::Null)
+    /// What the data model holds at `path`, where it holds anything.
+    pub(super) fn at(&self, path: &str) -> Option<&'a Value> {
+        self.model.pointer(&self.pointer(path))
     }
 
-    /// What `value` resolves to here.
+    /// What `value` resolves to here. Null once the drawing has nothing left
+    /// to spend.
     pub(super) fn resolve(&self, value: &Value) -> Value {
+        if !self.budget.spend(1) {
+            return Value::Null;
+        }
         let Value::Object(fields) = value else {
             return value.clone();
         };
         if let Some(path) = fields.get("@path").and_then(Value::as_str) {
-            return self.at(path);
+            return self.at(path).cloned().unwrap_or(Value::Null);
         }
         if let Some(name) = fields.get("@call").and_then(Value::as_str) {
             let args = fields.get("args").cloned().unwrap_or(Value::Null);
@@ -124,23 +137,42 @@ impl<'a> Scope<'a> {
                     chosen => chosen,
                 }
             }
-            "@index" => Value::from(self.index.unwrap_or(0) as f64 + number_arg("offset").unwrap_or(0.0)),
+            "@index" => {
+                Value::from(self.index.unwrap_or(0) as f64 + number_arg("offset").unwrap_or(0.0))
+            }
             _ => Value::Null,
         }
     }
 
     /// A `formatString` template with each expression in it resolved.
+    ///
+    /// The template can come from the data model, and an expression in it
+    /// can call `formatString` on another, so how deep templates expand one
+    /// another is counted, and the text they make is paid for.
     fn format_string(&self, template: &Value) -> String {
         let Value::String(written) = template else {
             return text_of(template);
         };
-        template::pieces(written)
-            .into_iter()
-            .map(|piece| match piece {
+        if self.expanded >= MOST_EXPANDED {
+            self.budget.exhaust();
+            return String::new();
+        }
+        let inside = Scope {
+            expanded: self.expanded + 1,
+            ..self.clone()
+        };
+        let mut said = String::new();
+        for piece in template::pieces(written) {
+            let text = match piece {
                 Piece::Text(text) => text,
-                Piece::Expression(expression) => self.text(&expression),
-            })
-            .collect()
+                Piece::Expression(expression) => inside.text(&expression),
+            };
+            if !self.budget.spend_on(&text) {
+                return String::new();
+            }
+            said.push_str(&text);
+        }
+        said
     }
 }
 
@@ -179,7 +211,8 @@ mod tests {
     #[test]
     fn a_relative_path_inside_a_list_template_reads_the_item() {
         let model = json!({"tenders": [{"name": "Gull Rock"}, {"name": "Saltmarsh"}]});
-        let scope = Scope::root(&model).item("/tenders", 1);
+        let budget = Budget::new();
+        let scope = Scope::root(&model, &budget).item("/tenders", 1);
         assert_eq!(scope.text(&json!({"@path": "name"})), "Saltmarsh");
         assert_eq!(
             scope.text(&json!({"@call": "@index", "args": {"offset": 1}})),
@@ -190,7 +223,11 @@ mod tests {
     #[test]
     fn a_path_nothing_has_written_shows_nothing() {
         let model = json!({});
-        assert_eq!(Scope::root(&model).text(&json!({"@path": "/absent"})), "");
+        let budget = Budget::new();
+        assert_eq!(
+            Scope::root(&model, &budget).text(&json!({"@path": "/absent"})),
+            ""
+        );
     }
 
     #[test]
@@ -203,7 +240,8 @@ mod tests {
     #[test]
     fn a_count_without_its_own_category_falls_back_to_other() {
         let model = json!({"n": 0});
-        let said = Scope::root(&model).text(
+        let budget = Budget::new();
+        let said = Scope::root(&model, &budget).text(
             &json!({"@call": "pluralize", "args": {"value": {"@path": "/n"}, "one": "one berth", "other": "berths"}}),
         );
         assert_eq!(said, "berths");
@@ -212,9 +250,50 @@ mod tests {
     #[test]
     fn a_date_that_does_not_read_is_shown_as_written() {
         let model = json!({});
-        let said = Scope::root(&model).text(
+        let budget = Budget::new();
+        let said = Scope::root(&model, &budget).text(
             &json!({"@call": "formatDate", "args": {"value": "next Tuesday", "format": "d MMMM"}}),
         );
         assert_eq!(said, "next Tuesday");
+    }
+
+    /// A template read from the data model can name itself, and would expand
+    /// for ever. The drawing spends what it has left instead.
+    #[test]
+    fn a_template_that_expands_itself_spends_the_drawing() {
+        let model = json!({"t": "${formatString(value:${/t})}"});
+        let budget = Budget::new();
+        Scope::root(&model, &budget)
+            .text(&json!({"@call": "formatString", "args": {"value": {"@path": "/t"}}}));
+        assert!(budget.spent());
+    }
+
+    /// Templates that double their text at every expansion are paid for by
+    /// the text they make.
+    #[test]
+    fn a_template_that_doubles_its_text_spends_the_drawing() {
+        let mut model = json!({"t0": "x".repeat(1024)});
+        for level in 1..MOST_EXPANDED {
+            let below = level - 1;
+            let once = format!("${{formatString(value:${{/t{below}}})}}");
+            model[format!("t{level}")] = json!(format!("{once}{once}"));
+        }
+        let budget = Budget::new();
+        let top = format!("/t{}", MOST_EXPANDED - 1);
+        Scope::root(&model, &budget)
+            .text(&json!({"@call": "formatString", "args": {"value": {"@path": top}}}));
+        assert!(budget.spent());
+    }
+
+    /// An ordinary template costs a sliver of the drawing.
+    #[test]
+    fn an_ordinary_template_leaves_the_drawing_most_of_its_budget() {
+        let model = json!({"count": 2});
+        let budget = Budget::new();
+        let said = Scope::root(&model, &budget).text(
+            &json!({"@call": "formatString", "args": {"value": "${/count} tenders came back"}}),
+        );
+        assert_eq!(said, "2 tenders came back");
+        assert!(!budget.spent());
     }
 }

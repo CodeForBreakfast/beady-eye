@@ -38,9 +38,15 @@ pub(super) fn number(value: f64, decimals: Option<usize>, grouping: bool) -> Str
 }
 
 /// `value` as an amount of `currency`, an ISO 4217 code.
-pub(super) fn currency(value: f64, currency: &str, decimals: Option<usize>, grouping: bool) -> String {
+pub(super) fn currency(
+    value: f64,
+    currency: &str,
+    decimals: Option<usize>,
+    grouping: bool,
+) -> String {
     let known = CURRENCIES.iter().find(|(code, _, _)| *code == currency);
-    let digits = decimals.unwrap_or(known.map_or(CURRENCY_FRACTION_DIGITS, |(_, _, digits)| *digits));
+    let digits =
+        decimals.unwrap_or(known.map_or(CURRENCY_FRACTION_DIGITS, |(_, _, digits)| *digits));
     let amount = written(value.abs(), Decimals::Exactly(digits), grouping);
     let sign = if value < 0.0 && amount.chars().any(|c| c.is_ascii_digit() && c != '0') {
         "-"
@@ -99,7 +105,11 @@ fn rounded(value: f64, digits: usize) -> (String, String) {
     let exact = format!("{value:.*}", digits + 40);
     let (whole, fraction) = exact.split_once('.').unwrap_or((&exact, ""));
     let mut kept: Vec<u8> = whole.bytes().chain(fraction.bytes().take(digits)).collect();
-    if fraction.as_bytes().get(digits).is_some_and(|next| *next >= b'5') {
+    if fraction
+        .as_bytes()
+        .get(digits)
+        .is_some_and(|next| *next >= b'5')
+    {
         let mut at = kept.len();
         loop {
             if at == 0 {
@@ -124,7 +134,7 @@ fn rounded(value: f64, digits: usize) -> (String, String) {
 fn grouped(whole: &str) -> String {
     let mut grouped = String::new();
     for (at, digit) in whole.chars().enumerate() {
-        if at > 0 && (whole.len() - at) % 3 == 0 {
+        if at > 0 && (whole.len() - at).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(digit);
@@ -145,10 +155,7 @@ pub(super) fn plural_category(count: f64) -> &'static str {
 /// The date and time `written` names, read as written: an offset or a `Z`
 /// after the time changes neither.
 pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
-    let local = written
-        .trim()
-        .trim_end_matches('Z')
-        .trim_end_matches('z');
+    let local = written.trim().trim_end_matches('Z').trim_end_matches('z');
     let local = match local.get(10..).and_then(|time| time.rfind(['+', '-'])) {
         Some(offset) if local.contains('T') || local.contains(' ') => &local[..10 + offset],
         _ => local,
@@ -156,7 +163,12 @@ pub(super) fn moment(written: &str) -> Option<NaiveDateTime> {
     if let Ok(date) = NaiveDate::parse_from_str(local, "%Y-%m-%d") {
         return date.and_hms_opt(0, 0, 0);
     }
-    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"] {
+    for format in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M",
+    ] {
         if let Ok(moment) = NaiveDateTime::parse_from_str(local, format) {
             return Some(moment);
         }

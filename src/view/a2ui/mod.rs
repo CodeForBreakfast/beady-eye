@@ -18,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";
 
@@ -91,19 +90,72 @@ pub enum Refusal {
     /// Calling a function the basic catalog does not define, which A2UI would
     /// send to the agent.
     AgentFunction(String),
-    /// Nesting its components deeper than `MOST_NESTED`, or drawing more
-    /// than `MOST_DRAWN` of them. The convention sets no limit, and these
-    /// are the terminal's own: past them a surface costs the window more to
-    /// draw than any reader could read.
+    /// Nesting its components deeper than `MOST_NESTED`, nesting templates
+    /// read from its data model deeper than `bound::MOST_EXPANDED`, or
+    /// costing more than a `Budget` holds to draw. The convention sets no
+    /// limit, and these are the terminal's own: past them a surface costs the
+    /// window more to draw than any reader could read.
     TooLarge,
 }
 
 /// The deepest components may nest, from the root down.
 const MOST_NESTED: usize = 64;
 
-/// The most components a surface draws, counting each item of a list
-/// template once for every component in it.
-const MOST_DRAWN: usize = 10_000;
+/// The most work one drawing of a surface may cost, as `Budget` counts it.
+const MOST_WORK: usize = 1_000_000;
+
+/// How many bytes of text one unit of work pays for.
+const BYTES_A_UNIT: usize = 16;
+
+/// What is left of the work one drawing of a surface may cost. Each
+/// component drawn, each value resolved and each row drawn costs one, and
+/// text costs one for every `BYTES_A_UNIT` of it.
+///
+/// Shared by the drawing and every scope it resolves values in, so a
+/// surface cannot spend it twice by spreading the cost across them.
+#[derive(Debug)]
+pub(super) struct Budget {
+    left: std::cell::Cell<usize>,
+}
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Budget {
+            left: std::cell::Cell::new(MOST_WORK),
+        }
+    }
+
+    /// Spend `work`, answering whether there was that much left. Once there
+    /// is not, nothing is left at all.
+    pub(super) fn spend(&self, work: usize) -> bool {
+        match self.left.get().checked_sub(work) {
+            Some(left) => {
+                self.left.set(left);
+                true
+            }
+            None => {
+                self.left.set(0);
+                false
+            }
+        }
+    }
+
+    /// Spend what `text` costs, answering whether there was that much left.
+    pub(super) fn spend_on(&self, text: &str) -> bool {
+        self.spend(1 + text.len() / BYTES_A_UNIT)
+    }
+
+    /// Whether the drawing has run out, so the surface is too large to draw.
+    pub(super) fn spent(&self) -> bool {
+        self.left.get() == 0
+    }
+
+    /// Spend whatever is left, for a surface found to be too large on the
+    /// way.
+    pub(super) fn exhaust(&self) {
+        self.left.set(0);
+    }
+}
 
 /// A surface that read as one the terminal can draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,17 +169,45 @@ pub(crate) struct Surface {
 enum Component {
     Column(Children),
     Row(Children),
-    List { children: Children, across: bool },
+    List {
+        children: Children,
+        across: bool,
+    },
     Card(String),
     Divider,
-    Text { text: Value, caption: bool },
+    Text {
+        text: Value,
+        caption: bool,
+    },
     Icon(Value),
-    Image { url: Value, description: Option<Value> },
-    Button { child: String, borderless: bool },
-    TextField { label: Value, value: Value, placeholder: Option<Value>, obscured: bool },
-    CheckBox { label: Value, value: Value },
-    ChoicePicker { label: Option<Value>, options: Vec<Choice>, value: Value, several: bool },
-    DateTimeInput { label: Option<Value>, value: Value },
+    Image {
+        url: Value,
+        description: Option<Value>,
+    },
+    Button {
+        child: String,
+        borderless: bool,
+    },
+    TextField {
+        label: Value,
+        value: Value,
+        placeholder: Option<Value>,
+        obscured: bool,
+    },
+    CheckBox {
+        label: Value,
+        value: Value,
+    },
+    ChoicePicker {
+        label: Option<Value>,
+        options: Vec<Choice>,
+        value: Value,
+        several: bool,
+    },
+    DateTimeInput {
+        label: Option<Value>,
+        value: Value,
+    },
 }
 
 /// One option a `ChoicePicker` offers.
@@ -264,7 +344,11 @@ fn dynamic(written: &Map<String, Value>, key: &str) -> Result<Value, Refusal> {
 }
 
 /// What one of `key`'s fixed choices is, or `default` where it is left out.
-fn choice<'a>(written: &'a Map<String, Value>, key: &str, default: &'a str) -> Result<&'a str, Refusal> {
+fn choice<'a>(
+    written: &'a Map<String, Value>,
+    key: &str,
+    default: &'a str,
+) -> Result<&'a str, Refusal> {
     match written.get(key) {
         None => Ok(default),
         Some(value) => value.as_str().ok_or(Refusal::Malformed),
@@ -399,7 +483,11 @@ fn nested_well(components: &BTreeMap<String, Component>) -> Result<(), Refusal> 
         }
         on_the_way.push(id.to_string());
         let mut deepest = 0;
-        for child in components.get(id).map(Component::children).unwrap_or_default() {
+        for child in components
+            .get(id)
+            .map(Component::children)
+            .unwrap_or_default()
+        {
             deepest = deepest.max(below(components, child, on_the_way, depths)?);
         }
         on_the_way.pop();
@@ -410,5 +498,11 @@ fn nested_well(components: &BTreeMap<String, Component>) -> Result<(), Refusal> 
         depths.insert(id.to_string(), depth);
         Ok(depth)
     }
-    below(components, drawn::ROOT, &mut Vec::new(), &mut BTreeMap::new()).map(|_| ())
+    below(
+        components,
+        drawn::ROOT,
+        &mut Vec::new(),
+        &mut BTreeMap::new(),
+    )
+    .map(|_| ())
 }

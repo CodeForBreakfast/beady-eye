@@ -15,10 +15,10 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Edge, Status};
 use crate::model::watching::Watching;
+use crate::view::a2ui;
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
-use crate::view::a2ui;
 use crate::view::fitted::{self, cover, indent, Fitted, Mark, Marked};
 use crate::view::forest::Forest;
 use crate::view::lines::{Content, Waiting};
@@ -574,8 +574,7 @@ pub fn drawn_at<'a>(
     row: u16,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
-    let Laid { page, inner, .. } =
-        lay_out(area, node, describing, mentioned, progress, followable);
+    let Laid { page, inner, .. } = lay_out(area, node, describing, mentioned, progress, followable);
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
     }
@@ -801,7 +800,10 @@ pub fn said(
             Holds::Prose(prose) => {
                 if prose == Prose::Description {
                     for (row, link) in surface_links.drain(..) {
-                        marks.entry(drawn.start + row).or_insert_with(Vec::new).push(link);
+                        marks
+                            .entry(drawn.start + row)
+                            .or_insert_with(Vec::new)
+                            .push(link);
                     }
                 }
                 written.push((from..drawn.end, prose));
@@ -871,7 +873,12 @@ fn described(
     };
     let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
         Ok(drawn) => drawn,
-        Err(refusal) => return (with_description(phrase::surface_refused(&refusal)), Vec::new()),
+        Err(refusal) => {
+            return (
+                with_description(phrase::surface_refused(&refusal)),
+                Vec::new(),
+            )
+        }
     };
     let mut rows = quiet(phrase::surface_drawn());
     let first = rows.len();
@@ -1260,7 +1267,15 @@ mod tests {
         height: u16,
         followable: &dyn Fn(&Related) -> bool,
     ) -> Vec<String> {
-        drawn_describing(node, Describing::Description, progress, view, width, height, followable)
+        drawn_describing(
+            node,
+            Describing::Description,
+            progress,
+            view,
+            width,
+            height,
+            followable,
+        )
     }
 
     fn drawn_describing(
@@ -1273,7 +1288,16 @@ mod tests {
         followable: &dyn Fn(&Related) -> bool,
     ) -> Vec<String> {
         Painted::drawn_by(width, height, |frame| {
-            show(frame, frame.area(), node, describing, &[], progress, view, followable)
+            show(
+                frame,
+                frame.area(),
+                node,
+                describing,
+                &[],
+                progress,
+                view,
+                followable,
+            )
         })
         .rows()
         .into_iter()
@@ -2192,7 +2216,15 @@ mod tests {
                     );
                 });
                 let margins = painted.margins(
-                    lay_out(over(width, height), &bead, Describing::Description, &[], None, &nothing_followable).window,
+                    lay_out(
+                        over(width, height),
+                        &bead,
+                        Describing::Description,
+                        &[],
+                        None,
+                        &nothing_followable,
+                    )
+                    .window,
                 );
                 read += margins.chars().count();
 
@@ -2616,7 +2648,15 @@ mod tests {
     #[test]
     fn a_row_the_forest_cannot_be_gone_to_says_its_id_and_its_title_in_one_span() {
         let bead = a_bead();
-        let page = said(&bead, Describing::Description, &[], None, 60, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            60,
+            60,
+            &nothing_followable,
+        );
 
         assert_eq!(
             page.rows[page.related[0]],
@@ -2681,7 +2721,15 @@ mod tests {
     #[test]
     fn the_rows_the_page_reports_are_the_beads_it_names_in_that_order() {
         let bead = a_bead();
-        let page = said(&bead, Describing::Description, &[], None, 60, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            60,
+            60,
+            &nothing_followable,
+        );
 
         assert_eq!(
             page.related.len(),
@@ -2809,7 +2857,15 @@ mod tests {
     #[test]
     fn a_section_naming_beads_says_what_ties_them_and_where_they_are_drawn() {
         let bead = a_bead();
-        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            58,
+            60,
+            &nothing_followable,
+        );
 
         let ties: Vec<Ties> = page.tied.iter().map(|tied| tied.ties).collect();
         assert_eq!(
@@ -2832,7 +2888,15 @@ mod tests {
     #[test]
     fn a_beads_children_are_listed_under_bd_shows_heading() {
         let bead = a_bead();
-        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            58,
+            60,
+            &nothing_followable,
+        );
         let said: Vec<String> = page
             .rows
             .iter()
@@ -2857,7 +2921,15 @@ mod tests {
             children: Vec::new(),
             ..a_bead()
         };
-        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            58,
+            60,
+            &nothing_followable,
+        );
 
         assert!(
             !page.tied.iter().any(|tied| tied.ties == Ties::Children),
@@ -2879,7 +2951,15 @@ mod tests {
     fn stepping_on_to_a_bead_below_the_window_brings_it_into_view() {
         let bead = a_bead();
         let mut view = Show::default();
-        let page = said(&bead, Describing::Description, &[], None, 58, 60, &nothing_followable);
+        let page = said(
+            &bead,
+            Describing::Description,
+            &[],
+            None,
+            58,
+            60,
+            &nothing_followable,
+        );
         let last = *page.related.last().expect("a bead names beads");
 
         view.go_to("dun-7.4");
@@ -3226,7 +3306,11 @@ mod tests {
             .iter()
             .map(|row| {
                 let inside = &row[row.find('│').expect("a row inside the window")..];
-                inside.trim_end().trim_end_matches('│').trim_end().to_string()
+                inside
+                    .trim_end()
+                    .trim_end_matches('│')
+                    .trim_end()
+                    .to_string()
             })
             .collect()
     }

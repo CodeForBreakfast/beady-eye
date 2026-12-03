@@ -23,10 +23,10 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
+use crate::view::a2ui::Refusal;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
 use crate::view::row::WARNING;
-use crate::view::a2ui::Refusal;
 use crate::view::show::{Prose, Ties};
 use crate::view::{Freshness, Mark, Notice, Said, Write};
 
@@ -1307,14 +1307,20 @@ pub fn surface_refused(refusal: &Refusal) -> String {
     let why = match refusal {
         Refusal::Malformed => "it is not one whole A2UI v1.0 createSurface message".to_string(),
         Refusal::Version(version) => {
-            format!("it is in A2UI version {}, which bdi does not speak", quoted(version))
+            format!(
+                "it is in A2UI version {}, which bdi does not speak",
+                quoted(version)
+            )
         }
         Refusal::SurfaceId(id) => format!("it was written for {}, not this bead", quoted(id)),
         Refusal::Catalog(catalog) => {
             format!("it names a catalog bdi does not know, {}", quoted(catalog))
         }
         Refusal::Component(component) => {
-            format!("it uses {}, a component bdi does not draw", quoted(component))
+            format!(
+                "it uses {}, a component bdi does not draw",
+                quoted(component)
+            )
         }
         Refusal::AgentFunction(function) => format!(
             "it calls {}, a function the basic catalog does not define",

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::{read, Refusal};
@@ -59,14 +59,19 @@ fn because(refusal: &Refusal) -> &'static str {
 #[test]
 fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reason() {
     for fixture in fixtures() {
-        let bead = fixture.expect["bead"].as_str().expect("a fixture names its bead");
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
         let read = read(&fixture.stored, bead);
         if fixture.expect["draws"] == Value::Bool(true) {
-            let surface = read.unwrap_or_else(|refusal| {
-                panic!("{} is not drawn: {refusal:?}", fixture.name)
-            });
+            let surface =
+                read.unwrap_or_else(|refusal| panic!("{} is not drawn: {refusal:?}", fixture.name));
             assert!(
-                !surface.drawn(80).expect("a fixture is not too large").rows.is_empty(),
+                !surface
+                    .drawn(80)
+                    .expect("a fixture is not too large")
+                    .rows
+                    .is_empty(),
                 "{} draws no rows",
                 fixture.name
             );
@@ -88,13 +93,18 @@ fn every_text_a_fixture_names_shows_what_it_says() {
         let Some(texts) = fixture.expect["texts"].as_array() else {
             continue;
         };
-        let bead = fixture.expect["bead"].as_str().expect("a fixture names its bead");
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
         let shown = read(&fixture.stored, bead)
             .expect("a fixture naming texts is drawn")
             .shown();
         for text in texts {
             let wanted = Shown {
-                component: text["component"].as_str().expect("names a Text").to_string(),
+                component: text["component"]
+                    .as_str()
+                    .expect("names a Text")
+                    .to_string(),
                 item: text["item"].as_u64().map(|item| item as usize),
                 text: text["text"].as_str().expect("says its text").to_string(),
             };
@@ -106,16 +116,184 @@ fn every_text_a_fixture_names_shows_what_it_says() {
     }
 }
 
+/// The fixture `name`, drawn in `width` columns, a row of text at a time.
+fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|fixture| fixture.name == name)
+        .unwrap_or_else(|| panic!("no fixture {name}"));
+    let bead = fixture.expect["bead"]
+        .as_str()
+        .expect("a fixture names its bead");
+    read(&fixture.stored, bead)
+        .and_then(|surface| surface.drawn(width))
+        .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"))
+        .rows
+        .into_iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// Each component draws as rows of its own: a Column holds its children a
+/// blank row apart, a Row lays them side by side, a Card boxes its child, a
+/// Divider rules across, Text is markdown, and an Image is one line holding
+/// its description and its URL. A Button is drawn between brackets.
 #[test]
-fn zz_print_every_drawn_fixture() {
-    for fixture in fixtures() {
-        let bead = fixture.expect["bead"].as_str().unwrap();
-        if let Ok(surface) = read(&fixture.stored, bead) {
-            println!("===== {}", fixture.name);
-            for row in surface.drawn(60).unwrap().rows {
-                let said: String = row.iter().map(|s| s.content.as_ref()).collect();
-                println!("|{said}|");
-            }
-        }
+fn every_layout_and_display_component_draws_as_rows_of_its_own() {
+    assert_eq!(
+        drawn_fixture("layout", 60),
+        [
+            "ⓘ  The silt survey is back.",
+            "",
+            "────────────────────────────────────────────────────────────",
+            "",
+            "North berth",
+            "",
+            "The berth has silted to 1.8 m below chart datum.",
+            "",
+            "• Dredge before the spring tides",
+            "• Leave the south berth for now",
+            "",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Survey by the harbour launch                             │",
+            "│                                                          │",
+            "│ Soundings taken at low water.                            │",
+            "└──────────────────────────────────────────────────────────┘",
+            "",
+            "▣ Depth chart of the north berth https://charts.example.org/north-berth.png",
+            "",
+            "[ Noted ]",
+        ]
+    );
+}
+
+/// A list template draws its template once for each item, and a Row whose
+/// children fit across the width lays them side by side.
+#[test]
+fn a_list_template_draws_each_item_and_a_row_that_fits_lies_across() {
+    assert_eq!(
+        drawn_fixture("list-template", 60),
+        [
+            "2 tenders came back for the north berth.",
+            "",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Gull Rock Dredging  £4,200.00  3 days on site  [ Award ] │",
+            "└──────────────────────────────────────────────────────────┘",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Saltmarsh Marine  £3,850.50  One day on site  [ Award ]  │",
+            "└──────────────────────────────────────────────────────────┘",
+        ]
+    );
+}
+
+/// A Row whose children do not fit across the width draws them one under
+/// another rather than cutting any of them.
+#[test]
+fn a_row_too_wide_for_the_window_draws_its_children_one_under_another() {
+    assert_eq!(
+        drawn_fixture("list-template", 40)[2..7],
+        [
+            "┌──────────────────────────────────────┐",
+            "│ Gull Rock Dredging                   │",
+            "│ £4,200.00                            │",
+            "│ 3 days on site                       │",
+            "│ [ Award ]                            │",
+        ]
+    );
+}
+
+/// Every input shows the value the data model holds, and a value nobody has
+/// given as a dash: a field after its label, a box ticked or not, and each
+/// option of a choice marked as chosen or not.
+#[test]
+fn every_input_shows_the_value_the_data_model_holds() {
+    assert_eq!(
+        drawn_fixture("inputs", 60),
+        [
+            "Notes for the skipper: —",
+            "",
+            "☐ Tow the barge in",
+            "",
+            "Which berths?",
+            "  ☐ North berth",
+            "  ☐ South berth",
+            "  ☐ Fuel pontoon",
+            "",
+            "Which crew?",
+            "  ◉ Day crew",
+            "  ○ Night crew",
+            "",
+            "Start: 2027-03-15T06:30:00",
+            "",
+            "[ Book it ]",
+        ]
+    );
+}
+
+/// A surface stored for `bead` from `components` and an empty data model.
+fn stored(bead: &str, components: Vec<Value>) -> String {
+    json!({"version": "1.0", "createSurface": {
+        "surfaceId": bead,
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": components,
+    }})
+    .to_string()
+}
+
+/// Each level draws the one below it ten times, so seven levels would draw
+/// ten million components. The drawing runs out long before, and says the
+/// surface is too large rather than drawing part of it.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+    let mut components = vec![json!({"id": "l7", "component": "Divider"})];
+    for level in 0..7 {
+        let id = if level == 0 {
+            "root".to_string()
+        } else {
+            format!("l{level}")
+        };
+        components.push(json!({
+            "id": id,
+            "component": "Column",
+            "children": vec![format!("l{}", level + 1); 10],
+        }));
     }
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
+/// Components nested deeper than the terminal draws are too large, and are
+/// refused as they are read.
+#[test]
+fn a_surface_nested_too_deep_is_too_large() {
+    let deepest = 100;
+    let mut components: Vec<Value> = (0..deepest)
+        .map(|level| {
+            let id = if level == 0 {
+                "root".to_string()
+            } else {
+                format!("c{level}")
+            };
+            json!({"id": id, "component": "Card", "child": format!("c{}", level + 1)})
+        })
+        .collect();
+    components.push(json!({"id": format!("c{deepest}"), "component": "Divider"}));
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// A component drawn inside itself would draw for ever, so the surface is
+/// not one whole surface.
+#[test]
+fn a_surface_whose_components_loop_is_malformed() {
+    let components = vec![
+        json!({"id": "root", "component": "Card", "child": "inner"}),
+        json!({"id": "inner", "component": "Card", "child": "root"}),
+    ];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3"),
+        Err(Refusal::Malformed)
+    );
 }

@@ -86,7 +86,6 @@ impl Drawing {
             surface_key: cfg.a2ui.surface_key.clone(),
         }
     }
-
 }
 
 /// How long a notice settled before the first collection is said at the foot.
