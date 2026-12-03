@@ -145,6 +145,9 @@ impl<'a> Scope<'a> {
                     chosen => chosen,
                 }
             }
+            "not" => Value::Bool(!truth_of(&arg("value"))),
+            "and" => Value::Bool(self.truths(args).all(|truth| truth)),
+            "or" => Value::Bool(self.truths(args).any(|truth| truth)),
             "@index" => {
                 Value::from(self.index.unwrap_or(0) as f64 + number_arg("offset").unwrap_or(0.0))
             }
@@ -157,6 +160,16 @@ impl<'a> Scope<'a> {
             }
             _ => Value::Null,
         }
+    }
+
+    /// Whether each of the `values` a logic function is given holds, resolved
+    /// one at a time, as the function needs them.
+    fn truths<'b>(&'b self, args: &'b Value) -> impl Iterator<Item = bool> + 'b {
+        args.get("values")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|value| truth_of(&self.resolve(value)))
     }
 
     /// A `formatString` template with each expression in it resolved.
@@ -192,6 +205,16 @@ impl<'a> Scope<'a> {
             said.push_str(&text);
         }
         said
+    }
+}
+
+/// Whether a resolved value holds, as A2UI's logic functions read it: true,
+/// or a check's result that is valid.
+fn truth_of(value: &Value) -> bool {
+    match value {
+        Value::Bool(truth) => *truth,
+        Value::Object(result) => result.get("valid") == Some(&Value::Bool(true)),
+        _ => false,
     }
 }
 

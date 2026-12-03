@@ -402,6 +402,17 @@ fn a_property_that_is_an_object_but_no_binding_or_call_is_malformed() {
     );
 }
 
+/// A long text the budget can pay for is drawn whole: its bytes cost one for
+/// every sixteen, not sixteen for every one.
+#[test]
+fn a_long_text_within_the_budget_is_drawn() {
+    let components =
+        vec![json!({"id": "root", "component": "Text", "text": "silt ".repeat(200_000)})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let drawn = surface.drawn(200).expect("it is drawn");
+    assert_eq!(drawn.rows.len(), 5_000);
+}
+
 /// A text that would wrap to more rows than the drawing has left is too
 /// large before a row of it is made.
 #[test]
@@ -584,6 +595,234 @@ fn a_surface_whose_options_have_the_wrong_types_is_malformed() {
             with(key, value.clone()),
             Some(Refusal::Malformed),
             "{key}: {value}"
+        );
+    }
+}
+
+/// A surface stored for `bead` from `components` and the data model `model`.
+fn stored_with(bead: &str, components: Vec<Value>, model: Value) -> String {
+    let mut message: Value = serde_json::from_str(&stored(bead, components)).expect("it is JSON");
+    message["createSurface"]["dataModel"] = model;
+    message.to_string()
+}
+
+/// The rows `stored` draws for `ark-7d3` in `width` columns, as text.
+fn drawn_rows(stored: &str, width: usize) -> Result<Vec<String>, Refusal> {
+    read(stored, "ark-7d3")
+        .and_then(|surface| surface.drawn(width))
+        .map(|drawn| {
+            drawn
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        })
+}
+
+/// A CheckBox whose value is the basic catalog's `not`, `and` or `or` shows
+/// what the call works out to.
+#[test]
+fn a_checkbox_valued_by_a_logic_function_shows_what_it_works_out_to() {
+    let checkbox = |id: &str, label: &str, value: Value| json!({"id": id, "component": "CheckBox", "label": label, "value": value});
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["clear", "both", "either", "neither"]}),
+        checkbox(
+            "clear",
+            "Clear",
+            json!({"@call": "not", "args": {"value": {"@path": "/silted"}}}),
+        ),
+        checkbox(
+            "both",
+            "Both",
+            json!({"@call": "and", "args": {"values": [true, {"@path": "/surveyed"}]}}),
+        ),
+        checkbox(
+            "either",
+            "Either",
+            json!({"@call": "or", "args": {"values": [false, {"@path": "/surveyed"}]}}),
+        ),
+        checkbox(
+            "neither",
+            "Neither",
+            json!({"@call": "or", "args": {"values": [false, {"@path": "/silted"}]}}),
+        ),
+    ];
+    let rows = drawn_rows(
+        &stored_with(
+            "ark-7d3",
+            components,
+            json!({"silted": false, "surveyed": true}),
+        ),
+        60,
+    )
+    .expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(rows, ["☑ Clear", "☑ Both", "☑ Either", "☐ Neither"]);
+}
+
+/// A component holds only the properties the basic catalog gives it, each of
+/// the type the catalog gives it, whether or not the window draws it.
+#[test]
+fn a_component_holding_a_property_the_catalog_does_not_give_it_is_malformed() {
+    let read_one = |component: Value| read(&stored("ark-7d3", vec![component]), "ark-7d3").err();
+    let text = |extra: Value| {
+        let mut text = json!({"id": "root", "component": "Text", "text": "Silted"});
+        for (key, value) in extra.as_object().expect("an object") {
+            text[key] = value.clone();
+        }
+        text
+    };
+    for allowed in [
+        json!({"weight": 1}),
+        json!({"@accessibility": {"label": "Survey", "description": {"@path": "/said"}, "live": "polite", "hidden": {"@path": "/hidden"}}}),
+        json!({"@metadata": {"extensions": {"tide": 1}}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}}),
+    ] {
+        assert_eq!(read_one(text(allowed.clone())), None, "{allowed}");
+    }
+    for refused in [
+        json!({"tide": "low"}),
+        json!({"weight": "heavy"}),
+        json!({"@accessibility": {"live": "loud"}}),
+        json!({"@accessibility": {"tide": "low"}}),
+        json!({"@metadata": {"tide": 1}}),
+        json!({"text": {"@path": "/said", "tide": 1}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "tide": 1}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "catalogId": 1}}),
+    ] {
+        assert_eq!(
+            read_one(text(refused.clone())),
+            Some(Refusal::Malformed),
+            "{refused}"
+        );
+    }
+
+    let input = json!({
+        "id": "root", "component": "DateTimeInput", "value": "2026-03-01",
+        "enableDate": true, "enableTime": false, "min": "2026-01-01", "max": {"@path": "/latest"},
+        "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/when"}}}, "message": "Say when"}],
+    });
+    assert_eq!(read_one(input.clone()), None);
+    for (key, value) in [
+        ("enableDate", json!("yes")),
+        ("min", json!(1)),
+        ("@checks", json!([{"condition": true}])),
+        (
+            "@checks",
+            json!([{"condition": {"@path": "/when"}, "tide": 1}]),
+        ),
+        ("@checks", json!({"condition": {"@path": "/when"}})),
+    ] {
+        let mut input = input.clone();
+        input[key] = value.clone();
+        assert_eq!(read_one(input), Some(Refusal::Malformed), "{key}: {value}");
+    }
+
+    let picker = |option: Value| json!({"id": "root", "component": "ChoicePicker", "options": [option], "value": [], "filterable": true, "placeholder": "x"});
+    assert_eq!(
+        read_one(picker(json!({"label": "North", "value": "north"}))),
+        Some(Refusal::Malformed),
+        "a ChoicePicker has no placeholder"
+    );
+    let picker_with_option = |option: Value| {
+        let mut picker = picker(option);
+        picker
+            .as_object_mut()
+            .expect("an object")
+            .remove("placeholder");
+        read_one(picker)
+    };
+    assert_eq!(
+        picker_with_option(json!({"label": "North", "value": "north"})),
+        None
+    );
+    assert_eq!(
+        picker_with_option(json!({"label": "North", "value": "north", "tide": 1})),
+        Some(Refusal::Malformed)
+    );
+
+    let template = |template: Value| {
+        read(
+            &stored(
+                "ark-7d3",
+                vec![
+                    json!({"id": "root", "component": "List", "children": template}),
+                    json!({"id": "berth", "component": "Divider"}),
+                ],
+            ),
+            "ark-7d3",
+        )
+        .err()
+    };
+    assert_eq!(
+        template(json!({"componentId": "berth", "path": "/berths"})),
+        None
+    );
+    assert_eq!(
+        template(json!({"componentId": "berth", "path": "/berths", "tide": 1})),
+        Some(Refusal::Malformed)
+    );
+}
+
+/// A call can name its own catalog. One that names a catalog other than the
+/// basic catalog is not the basic catalog's function, so the surface falls
+/// back for that catalog.
+#[test]
+fn a_call_naming_another_catalog_falls_back_for_that_catalog() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Text",
+        "text": {"@call": "formatNumber", "args": {"value": 3}, "catalogId": "https://charts.example.org/catalog.json"},
+    })];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3").err(),
+        Some(Refusal::Catalog(
+            "https://charts.example.org/catalog.json".to_string()
+        ))
+    );
+}
+
+/// Each row drawn pays for the bytes it holds, so a list that draws a Card
+/// round every item pays for each Card's borders across the window.
+#[test]
+fn a_list_of_cards_whose_borders_cost_more_than_the_budget_is_too_large() {
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "Card", "child": "name"}),
+        json!({"id": "name", "component": "Text", "text": "N"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 50_000]}));
+    assert_eq!(drawn_rows(&stored, 200).err(), Some(Refusal::TooLarge));
+}
+
+/// An Icon can be drawn from an SVG path, which the terminal does not draw,
+/// so it stands in as the glyph for an icon the catalog does not name. Its
+/// name is a name, a binding or an SVG path, and never a call.
+#[test]
+fn an_icon_drawn_from_an_svg_path_stands_in_as_one_glyph() {
+    let icon = |name: Value| {
+        stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Icon", "name": name})],
+        )
+    };
+    assert_eq!(
+        drawn_rows(&icon(json!({"svgPath": "M0 0 L10 10"})), 60),
+        Ok(vec!["◇".to_string()])
+    );
+    for refused in [
+        json!({"svgPath": 1}),
+        json!({"svgPath": "M0 0", "tide": 1}),
+        json!({"@call": "formatString", "args": {"value": "anchor"}}),
+    ] {
+        assert_eq!(
+            drawn_rows(&icon(refused.clone()), 60).err(),
+            Some(Refusal::Malformed),
+            "{refused}"
         );
     }
 }

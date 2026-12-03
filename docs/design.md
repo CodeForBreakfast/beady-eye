@@ -1875,8 +1875,9 @@ named. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
 deep, where a `formatString` template read from its data model expands
 another more than sixteen deep, or where drawing it costs more than a fixed
-budget of a million. Each component drawn, each row drawn and each cell
-of a row laid side by side costs one. A
+budget of a million. Each component drawn and each cell of a row laid
+side by side costs one. Each row drawn costs one, and one more for every
+sixteen bytes it holds. A
 value costs one for each value inside it, and its text costs one for every
 sixteen bytes, each time the surface resolves it. The
 convention sets no limit, and these keep one bead from costing the window
@@ -4282,7 +4283,8 @@ its own:
 - **Card** draws its child in a box, and **Divider** draws a rule across.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
-- **Icon** draws as one glyph, and an icon the catalog does not name as `◇`.
+- **Icon** draws as one glyph. An icon the catalog does not name, or one
+  drawn from an SVG path, draws as `◇`.
 - **Image** draws as one stand-in line: `▣`, its description, and its URL as
   a link the terminal can open, because the terminal decodes no image. A
   description that would push the link off the row is cut short. Only an
@@ -4296,7 +4298,8 @@ its own:
 
 The window is read-only. It writes nothing into the data model and presses
 no Button, so it evaluates none of a Button's checks. It resolves the data
-bindings, `@index` and the format functions as A2UI's reference renderer
+bindings, `@index`, the format functions and `not`, `and` and `or` as
+A2UI's reference renderer
 does for the `en-US` locale, and `formatDate` reads a timestamp's date and
 time as they are written. A surface using any other component falls back, as
 *Degradation is the rule either way* says. Video and AudioPlayer join the

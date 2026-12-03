@@ -35,22 +35,62 @@ const CREATE_SURFACE_KEYS: [&str; 6] = [
 ];
 
 /// The basic catalog's components that the terminal draws, which
-/// `docs/design.md` names. A surface using any other is not drawn.
-pub(crate) const DRAWN_COMPONENTS: [&str; 13] = [
-    "Column",
-    "Row",
-    "List",
-    "Card",
-    "Divider",
-    "Text",
-    "Icon",
-    "Image",
-    "Button",
-    "TextField",
-    "CheckBox",
-    "ChoicePicker",
-    "DateTimeInput",
+/// `docs/design.md` names, and the properties the catalog gives each besides
+/// the ones every component may hold. A surface using any other component is
+/// not drawn.
+const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
+    ("Column", &["children", "justify", "align"]),
+    ("Row", &["children", "justify", "align"]),
+    ("List", &["children", "direction", "align"]),
+    ("Card", &["child"]),
+    ("Divider", &["axis"]),
+    ("Text", &["text", "variant"]),
+    ("Icon", &["name"]),
+    ("Image", &["url", "description", "fit", "variant"]),
+    ("Button", &["child", "variant", "action", "@checks"]),
+    (
+        "TextField",
+        &["label", "value", "placeholder", "variant", "@checks"],
+    ),
+    ("CheckBox", &["label", "value", "@checks"]),
+    (
+        "ChoicePicker",
+        &[
+            "label",
+            "variant",
+            "options",
+            "value",
+            "displayStyle",
+            "filterable",
+            "@checks",
+        ],
+    ),
+    (
+        "DateTimeInput",
+        &[
+            "value",
+            "enableDate",
+            "enableTime",
+            "min",
+            "max",
+            "label",
+            "@checks",
+        ],
+    ),
 ];
+
+/// The properties every component may hold.
+const EVERY_COMPONENTS_PROPERTIES: [&str; 6] = [
+    "id",
+    "component",
+    "@catalogId",
+    "@accessibility",
+    "@metadata",
+    "weight",
+];
+
+/// How a screen reader may announce a change to a component.
+const LIVE: [&str; 3] = ["off", "polite", "assertive"];
 
 /// The basic catalog's functions, and `@index`, which A2UI gives every
 /// catalog. A call to any other is one A2UI sends to the agent, which a
@@ -105,7 +145,7 @@ const MOST_NESTED: usize = 64;
 const MOST_WORK: usize = 1_000_000;
 
 /// How many bytes of text one unit of work pays for.
-const BYTES_A_UNIT: usize = 16;
+pub(super) const BYTES_A_UNIT: usize = 16;
 
 /// What is left of the work one drawing of a surface may cost. Each
 /// component drawn and each row drawn costs one. Each value resolved costs
@@ -280,9 +320,9 @@ impl Children {
     }
 }
 
-/// Whether `value` is what A2UI allows as a surface's `metadata`: an object
-/// holding at most an `extensions` object.
-fn surface_metadata(value: &Value) -> bool {
+/// Whether `value` is what A2UI allows as a surface's or a component's
+/// metadata: an object holding at most an `extensions` object.
+fn metadata_shaped(value: &Value) -> bool {
     value.as_object().is_some_and(|metadata| {
         metadata
             .iter()
@@ -311,7 +351,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         .keys()
         .any(|key| !CREATE_SURFACE_KEYS.contains(&key.as_str()))
         || !create.get("sendDataModel").is_none_or(Value::is_boolean)
-        || !create.get("metadata").is_none_or(surface_metadata)
+        || !create.get("metadata").is_none_or(metadata_shaped)
     {
         return Err(Refusal::Malformed);
     }
@@ -344,7 +384,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         let written = written.as_object().ok_or(Refusal::Malformed)?;
         let id = text_at(written, "id")?;
         let kind = text_at(written, "component")?;
-        if !DRAWN_COMPONENTS.contains(&kind.as_str()) {
+        if !DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind) {
             return Err(Refusal::Component(kind));
         }
         if let Some(own) = written.get("@catalogId") {
@@ -352,6 +392,9 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
             if own != BASIC_CATALOG {
                 return Err(Refusal::Catalog(own.to_string()));
             }
+        }
+        if let Some(other) = written.values().find_map(another_catalog) {
+            return Err(Refusal::Catalog(other));
         }
         if kinds.insert(id, written).is_some() {
             return Err(Refusal::Malformed);
@@ -387,6 +430,22 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     Ok(Surface { components, model })
 }
 
+/// The first catalog other than the basic catalog that a call inside `value`
+/// names as its own.
+fn another_catalog(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(fields) => fields
+            .get("@call")
+            .and(fields.get("catalogId"))
+            .and_then(Value::as_str)
+            .filter(|catalog| *catalog != BASIC_CATALOG)
+            .map(str::to_string)
+            .or_else(|| fields.values().find_map(another_catalog)),
+        Value::Array(values) => values.iter().find_map(another_catalog),
+        _ => None,
+    }
+}
+
 /// The text `key` holds, where the component holds one there.
 fn text_at(written: &Map<String, Value>, key: &str) -> Result<String, Refusal> {
     written
@@ -403,6 +462,8 @@ enum Literal {
     Text,
     Truth,
     Texts,
+    /// An icon's name, or the SVG path it is drawn from.
+    Icon,
 }
 
 /// A dynamic value `key` holds, which drawing resolves.
@@ -426,8 +487,14 @@ fn optional(
 /// binding to a path, or a call.
 fn well_shaped(value: &Value, literal: Literal) -> bool {
     match (value, literal) {
-        (Value::String(_), Literal::Text) | (Value::Bool(_), Literal::Truth) => true,
+        (Value::String(_), Literal::Text | Literal::Icon) | (Value::Bool(_), Literal::Truth) => {
+            true
+        }
         (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
+        (Value::Object(fields), Literal::Icon) => match fields.get("svgPath") {
+            Some(path) => fields.len() == 1 && well_shaped(path, Literal::Text),
+            None => bound(fields),
+        },
         (Value::Object(_), _) => bound_or_called(value),
         _ => false,
     }
@@ -439,15 +506,26 @@ fn bound_or_called(value: &Value) -> bool {
     let Value::Object(fields) = value else {
         return false;
     };
-    if fields.get("@path").is_some_and(Value::is_string) {
-        return true;
-    }
+    bound(fields) || called(fields)
+}
+
+/// Whether `fields` are a binding to a path, and nothing more.
+fn bound(fields: &Map<String, Value>) -> bool {
+    fields.len() == 1 && fields.get("@path").is_some_and(Value::is_string)
+}
+
+/// Whether `fields` are a call: a function's name, perhaps the catalog it
+/// is from, and perhaps its arguments, each an argument in turn.
+fn called(fields: &Map<String, Value>) -> bool {
     fields.get("@call").is_some_and(Value::is_string)
-        && match fields.get("args") {
-            None => true,
-            Some(Value::Object(args)) => args.values().all(an_argument),
-            Some(_) => false,
-        }
+        && fields.get("catalogId").is_none_or(Value::is_string)
+        && fields.iter().all(|(key, value)| match key.as_str() {
+            "@call" | "catalogId" => true,
+            "args" => value
+                .as_object()
+                .is_some_and(|args| args.values().all(an_argument)),
+            _ => false,
+        })
 }
 
 /// Whether `value` can be passed to a function or carried in an event's
@@ -537,6 +615,56 @@ const JUSTIFIED: [&str; 7] = [
 /// How a Row, a Column or a List may lay its children across itself.
 const ALIGNED: [&str; 4] = ["start", "center", "end", "stretch"];
 
+/// Whether a `kind` of component holds only properties the basic catalog
+/// gives it, and those that drawing does not read are of the type the
+/// catalog gives them.
+fn keeps_to_the_catalog(kind: &str, written: &Map<String, Value>) -> bool {
+    let own = DRAWN_COMPONENTS
+        .iter()
+        .find(|(drawn, _)| *drawn == kind)
+        .map_or(&[][..], |(_, own)| *own);
+    written.iter().all(|(key, value)| {
+        (EVERY_COMPONENTS_PROPERTIES.contains(&key.as_str()) || own.contains(&key.as_str()))
+            && match key.as_str() {
+                "weight" => value.is_number(),
+                "@accessibility" => accessible(value),
+                "@metadata" => metadata_shaped(value),
+                "@checks" => value
+                    .as_array()
+                    .is_some_and(|checks| checks.iter().all(a_check)),
+                "placeholder" | "min" | "max" => well_shaped(value, Literal::Text),
+                "filterable" | "enableDate" | "enableTime" => value.is_boolean(),
+                _ => true,
+            }
+    })
+}
+
+/// Whether `value` is what A2UI allows as a component's accessibility
+/// attributes.
+fn accessible(value: &Value) -> bool {
+    value.as_object().is_some_and(|attributes| {
+        attributes.iter().all(|(key, value)| match key.as_str() {
+            "label" | "description" => well_shaped(value, Literal::Text),
+            "live" => value.as_str().is_some_and(|live| LIVE.contains(&live)),
+            "hidden" => well_shaped(value, Literal::Truth),
+            _ => false,
+        })
+    })
+}
+
+/// Whether `value` is one of an input's checks: a condition that is a
+/// binding or a call, and perhaps a message.
+fn a_check(value: &Value) -> bool {
+    value.as_object().is_some_and(|check| {
+        check.contains_key("condition")
+            && check.iter().all(|(key, value)| match key.as_str() {
+                "condition" => bound_or_called(value),
+                "message" => value.is_string(),
+                _ => false,
+            })
+    })
+}
+
 /// Whether every fixed choice a `kind` of component makes is one the
 /// catalog offers.
 fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
@@ -566,7 +694,7 @@ fn children(written: &Map<String, Value>) -> Result<Children, Refusal> {
             .map(|id| id.as_str().map(str::to_string).ok_or(Refusal::Malformed))
             .collect::<Result<_, _>>()
             .map(Children::Listed),
-        Some(Value::Object(template)) => Ok(Children::Template {
+        Some(Value::Object(template)) if template.len() == 2 => Ok(Children::Template {
             component: text_at(template, "componentId")?,
             path: text_at(template, "path")?,
         }),
@@ -578,7 +706,7 @@ fn children(written: &Map<String, Value>) -> Result<Children, Refusal> {
 /// basic catalog requires of it.
 fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
     let kind = text_at(written, "component")?;
-    if !offers_its_choices(&kind, written) {
+    if !keeps_to_the_catalog(&kind, written) || !offers_its_choices(&kind, written) {
         return Err(Refusal::Malformed);
     }
     Ok(match kind.as_str() {
@@ -594,7 +722,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             text: dynamic(written, "text", Literal::Text)?,
             caption: choice(written, "variant", "body") == "caption",
         },
-        "Icon" => Component::Icon(dynamic(written, "name", Literal::Text)?),
+        "Icon" => Component::Icon(dynamic(written, "name", Literal::Icon)?),
         "Image" => Component::Image {
             url: dynamic(written, "url", Literal::Text)?,
             description: optional(written, "description", Literal::Text)?,
@@ -625,7 +753,10 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 .ok_or(Refusal::Malformed)?
                 .iter()
                 .map(|option| {
-                    let option = option.as_object().ok_or(Refusal::Malformed)?;
+                    let option = option
+                        .as_object()
+                        .filter(|option| option.len() == 2)
+                        .ok_or(Refusal::Malformed)?;
                     Ok(Choice {
                         label: dynamic(option, "label", Literal::Text)?,
                         value: text_at(option, "value")?,

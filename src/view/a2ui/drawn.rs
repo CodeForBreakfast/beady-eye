@@ -9,7 +9,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, Scope};
-use super::{Budget, Children, Choice, Component, Refusal, Surface};
+use super::{Budget, Children, Choice, Component, Refusal, Surface, BYTES_A_UNIT};
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
 use crate::view::palette;
@@ -74,6 +74,16 @@ impl Row {
 
     fn width(&self) -> usize {
         columns(&self.spans)
+    }
+
+    /// What drawing the row costs: one, and its text as text is paid for.
+    fn cost(&self) -> usize {
+        1 + self
+            .spans
+            .iter()
+            .map(|span| span.content.len())
+            .sum::<usize>()
+            / BYTES_A_UNIT
     }
 
     /// The row with `spans` in front of it.
@@ -187,7 +197,7 @@ impl<'a> Drawing<'a> {
             return Vec::new();
         }
         let rows = self.drawn(id, component, scope, width);
-        if !self.budget.spend(rows.len()) {
+        if !self.budget.spend(rows.iter().map(Row::cost).sum()) {
             return Vec::new();
         }
         rows
