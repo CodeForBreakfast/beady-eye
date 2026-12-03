@@ -66,8 +66,12 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Journal {
     /// bd's event records since the source last read the journal, oldest
-    /// first, each as bd printed it.
-    Read(Vec<serde_json::Value>),
+    /// first, each as bd printed it, and the `seq` the journal had reached
+    /// when it was read, which the beads read after it are at least as new as.
+    Read {
+        records: Vec<serde_json::Value>,
+        seq: u64,
+    },
     /// The journal would not answer.
     Unreadable(TrackerFailure),
 }
@@ -148,6 +152,9 @@ pub struct Standing {
     pub reach: Reach,
     /// Whether the project's event records are sent.
     pub events: Events,
+    /// The `seq` of the project's journal that `beads` are at least as new
+    /// as, where the journal has been read.
+    pub seq: Option<u64>,
 }
 
 impl Standing {
@@ -177,6 +184,7 @@ impl Standing {
             self.unreachable.as_ref(),
             self.lapsed,
             &self.events,
+            self.seq,
             interest.watches_all(),
         ));
         Some(lines)
@@ -384,8 +392,9 @@ impl Hold {
             reached(&answer.project, standing.unreachable.as_ref());
         }
         let records = match answer.journal {
-            Some(Journal::Read(records)) => {
+            Some(Journal::Read { records, seq }) => {
                 standing.events = Events::Ok;
+                standing.seq = Some(seq);
                 records
             }
             Some(Journal::Unreadable(failure)) => {
@@ -2269,10 +2278,15 @@ mod tests {
     }
 
     /// A read of dunwich holding `ids`, with `records` read from its journal
-    /// just before.
+    /// just before, which had then reached the last of them, or 2 where
+    /// there are none.
     fn journalled(at: DateTime<Utc>, ids: &[&str], records: Vec<serde_json::Value>) -> Answer {
+        let seq = records
+            .last()
+            .and_then(|record| record["seq"].as_u64())
+            .unwrap_or(2);
         Answer {
-            journal: Some(Journal::Read(records)),
+            journal: Some(Journal::Read { records, seq }),
             ..read("dunwich", at, ids)
         }
     }
@@ -2319,11 +2333,14 @@ mod tests {
         }
 
         hold.take(Answer {
-            journal: Some(Journal::Read(vec![
-                record(3, "comment", "dun-1"),
-                record(4, "dep_add", "dun-1"),
-                record(5, "close", "dun-2"),
-            ])),
+            journal: Some(Journal::Read {
+                records: vec![
+                    record(3, "comment", "dun-1"),
+                    record(4, "dep_add", "dun-1"),
+                    record(5, "close", "dun-2"),
+                ],
+                seq: 5,
+            }),
             ..closed
         });
 
@@ -2385,6 +2402,59 @@ mod tests {
         let freshness: serde_json::Value =
             serde_json::from_str(batch.last().expect("a freshness line")).expect("JSON");
         assert_eq!(freshness["events"], "off");
+    }
+
+    /// The `seq` on each freshness line of `told`, in the order sent.
+    fn seqs(told: &Receiver<Vec<String>>) -> Vec<serde_json::Value> {
+        told.try_iter()
+            .map(|batch| {
+                let line: serde_json::Value =
+                    serde_json::from_str(batch.last().expect("a line")).expect("JSON");
+                line["seq"].clone()
+            })
+            .collect()
+    }
+
+    /// So a consumer that knows where the journal ends can tell whether the
+    /// beads it was sent take in every write journalled up to there.
+    #[test]
+    fn a_freshness_line_says_the_seq_the_beads_sent_are_at_least_as_new_as() {
+        let (mut hold, connection) = watching_a_journal(&watching_dunwich());
+
+        hold.take(journalled(
+            later(30),
+            &["dun-1", "dun-2", "dun-3"],
+            vec![record(3, "create", "dun-3")],
+        ));
+        hold.take(Answer {
+            project: "dunwich".to_string(),
+            said: Said::Unmoved { at: later(60) },
+            journal: None,
+        });
+        hold.take(Answer {
+            journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            })),
+            ..read("dunwich", later(90), &["dun-1", "dun-2", "dun-3"])
+        });
+
+        assert_eq!(
+            seqs(&connection.told),
+            [serde_json::json!(3), serde_json::json!(3), serde_json::json!(3)]
+        );
+    }
+
+    #[test]
+    fn a_project_that_claims_no_journal_says_no_seq() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(4);
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+
+        hold.take(read("dunwich", now(), &["dun-1"]));
+
+        assert_eq!(seqs(&told), [serde_json::Value::Null]);
     }
 
     #[test]
