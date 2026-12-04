@@ -128,9 +128,15 @@ pub(super) fn widths(children: &[Along], room: usize) -> Option<Vec<usize>> {
     let room = room as f64;
     let at_least = |child: &Along| start(child).max(child.least as f64);
     let growing = children.iter().map(at_least).sum::<f64>() <= room;
+    // Weights are shares of one another, so dividing each by the heaviest
+    // keeps their sum finite without changing them where they sum past one.
+    let heaviest = children
+        .iter()
+        .filter_map(|child| child.weight)
+        .fold(1.0, f64::max);
     let factor = |child: &Along| {
         if growing {
-            child.weight.unwrap_or(0.0)
+            child.weight.unwrap_or(0.0) / heaviest
         } else {
             start(child)
         }
@@ -280,6 +286,16 @@ mod tests {
     #[test]
     fn children_whose_least_does_not_fit_are_not_laid_out() {
         assert_eq!(widths(&[own(20), own(20)], 23), None);
+    }
+
+    /// Weights as heavy as a number can be still share the room by their
+    /// ratio.
+    #[test]
+    fn the_heaviest_weights_still_share_the_room() {
+        assert_eq!(
+            widths(&[weighted(f64::MAX), weighted(f64::MAX)], 80),
+            Some(vec![40, 40])
+        );
     }
 
     /// The widths add up to the room they share, however it divides.

@@ -1023,7 +1023,7 @@ fn weight(written: &Map<String, Value>) -> Option<f64> {
     written
         .get("weight")
         .and_then(Value::as_f64)
-        .filter(|weight| *weight >= 0.0)
+        .filter(|weight| weight.is_finite() && *weight >= 0.0)
 }
 
 /// The children a layout component names.
