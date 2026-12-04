@@ -1488,9 +1488,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         serde_json::json!("The lamp is dim.Re-silver it?")
     );
 
-    // A surface the renderer takes and then fails to draw is refused too.
+    // A surface the renderer takes and then fails to draw, down to a Text
+    // inside it, is refused too.
     page.evaluate(
-        "customElements.get('a2ui-surface').prototype.render = () => { throw new Error('no ink'); }",
+        "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
     );
     tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is dark")));
     page.until(

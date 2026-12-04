@@ -59,6 +59,25 @@ const created = (stored) => {
   return surface ? { surface } : { refused: ["no surface was created"] };
 };
 
+/**
+ * Settles once the surface's element and every element it draws inside
+ * itself have drawn, and rejects where one of them failed to. Each element
+ * draws the ones inside it as it draws itself, so the wait goes on until no
+ * new element turns up.
+ */
+const rendered = async (shown) => {
+  if (!shown.updateComplete) throw new Error("a2ui-surface is not defined");
+  const waited = new Set();
+  for (;;) {
+    const pending = [shown, ...shown.querySelectorAll("*")].filter(
+      (element) => element.updateComplete && !waited.has(element),
+    );
+    if (pending.length === 0) return;
+    for (const element of pending) waited.add(element);
+    await Promise.all(pending.map((element) => element.updateComplete));
+  }
+};
+
 const draw = (holder) => {
   const { bead, stored } = holder.dataset;
   drawnFrom.set(holder, stored);
@@ -79,10 +98,7 @@ const draw = (holder) => {
   holder.append(shown);
   drawnIn.set(bead, holder);
   const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
-  // An element the renderer never defined has no `updateComplete`, and one
-  // whose drawing throws rejects it.
-  const rendered = shown.updateComplete ?? Promise.reject(new Error("a2ui-surface is not defined"));
-  rendered.then(
+  rendered(shown).then(
     () => {
       if (stillShown()) holder.dataset.drawn = "";
     },
