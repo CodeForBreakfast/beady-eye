@@ -157,8 +157,8 @@ impl Browser {
                 (format!("Key{upper}"), keycode, letter.to_string())
             }
         };
-        let shift = with_shift
-            || key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
+        let shift =
+            with_shift || key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
         let modifiers = if with_ctrl { 2 } else { 0 } | if shift { 8 } else { 0 };
         let text = if with_ctrl { String::new() } else { text };
         let down = (0..=repeats).map(|repeated| ("keyDown", repeated > 0));
