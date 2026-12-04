@@ -17,6 +17,7 @@ mod template;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use serde_json::{Map, Value};
 
@@ -576,9 +577,15 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
     expanding.expand(drawn::ROOT, "")?;
     let mut what_each_writes = BTreeMap::new();
     let grows = expanding.writes.iter().any(|(write, input)| {
-        let writes = what_each_writes
+        let alone = what_each_writes
             .entry(*input)
             .or_insert_with(|| what_it_writes(&written[*input]));
+        let writes = match alone {
+            Writes::Choices(_) if written_by_another(&expanding.writes, write, input) => {
+                &Writes::AnyList
+            }
+            alone => alone,
+        };
         let lists = write.match_indices('/').map(|(at, _)| &write[..at]);
         lists.chain([write.as_str()]).any(|list| {
             expanding
@@ -703,6 +710,26 @@ fn what_it_writes(written: &Map<String, Value>) -> Writes {
             .map_or(Writes::AnyList, Writes::Choices),
         _ => Writes::AnyList,
     }
+}
+
+/// Whether an input other than `input` writes at `write`, inside what is
+/// there, or at a place that holds it. A picker's options bound the list it
+/// writes only where nothing else changes that list, since another input
+/// can take out an option the picker then puts back.
+fn written_by_another(writes: &BTreeSet<(String, &str)>, write: &str, input: &str) -> bool {
+    let from = |at: &str| writes.range((Bound::Included((at.to_string(), "")), Bound::Unbounded));
+    let at_or_inside = from(write)
+        .take_while(|(other, _)| other.starts_with(write))
+        .any(|(other, by)| {
+            (other == write && *by != input) || other[write.len()..].starts_with('/')
+        });
+    let holding = write.match_indices('/').any(|(at, _)| {
+        let holder = &write[..at];
+        from(holder)
+            .next()
+            .is_some_and(|(other, _)| other == holder)
+    });
+    at_or_inside || holding
 }
 
 /// Whether `writes`, written at `write`, could lengthen the list read at

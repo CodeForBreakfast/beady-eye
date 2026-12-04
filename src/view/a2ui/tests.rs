@@ -691,19 +691,27 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
 /// item over a list that holds one already.
 #[test]
 fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
-    let with = |mut input: Value, model: &Value| {
-        input["id"] = "input".into();
-        let components = vec![
-            json!({"id": "root", "component": "Column", "children": ["list", "input"]}),
+    let with_all = |inputs: Vec<Value>, model: &Value| {
+        let named: Vec<String> = (0..inputs.len()).map(|at| format!("input{at}")).collect();
+        let children: Vec<&str> = ["list"]
+            .into_iter()
+            .chain(named.iter().map(String::as_str))
+            .collect();
+        let mut components = vec![
+            json!({"id": "root", "component": "Column", "children": children}),
             json!({"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
-            json!({"id": "row", "component": "CheckBox", "label": "Seen", "value": {"@path": "seen"}}),
-            input,
+            json!({"id": "row", "component": "Text", "text": {"@path": "seen"}}),
         ];
+        for (mut input, id) in inputs.into_iter().zip(named) {
+            input["id"] = id.into();
+            components.push(input);
+        }
         on_the_page(
             &stored_with("ark-7d3", components, model.clone()),
             "ark-7d3",
         )
     };
+    let with = |input: Value, model: &Value| with_all(vec![input], model);
     let two = json!({"rows": [{"seen": false}, {"seen": true}]});
     let field =
         |at: &str| json!({"component": "TextField", "label": "Mark", "value": {"@path": at}});
@@ -722,6 +730,22 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     let mut read = choice("multipleSelection");
     read["options"] = json!({"@path": "/offered"});
     assert_eq!(with(read, &chosen), Err(Refusal::Grows));
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rows/0")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rows")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rowsy")], &chosen),
+        Ok(())
+    );
     let mut numbered = choice("multipleSelection");
     numbered["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": 7}]);
     assert_eq!(with(numbered, &chosen), Err(Refusal::Grows));
