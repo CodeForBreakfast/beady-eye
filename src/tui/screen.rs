@@ -640,8 +640,10 @@ impl Shown {
         }
     }
 
-    /// Go to the bead named by the reference the bead window drew on one row
-    /// of `screen`, saying what the click came to.
+    /// Press the Button of the bead's A2UI surface the bead window drew at
+    /// one point of `screen`, or go to the bead named by the reference it
+    /// drew on that row, saying what the click came to. A press is `Enter`
+    /// with the ring put on the Button, as a follow is.
     ///
     /// A click that follows is `Enter` on the ring with the ring put where
     /// the pointer is, rather than a second way to the same bead: what the
@@ -650,7 +652,7 @@ impl Shown {
     /// it was when the bead turns out not to be one the forest can reach —
     /// the reader pointed at it and arrived nowhere, and a ring left sitting
     /// on it would be a move they never asked for.
-    fn clicked_bead(&mut self, screen: Rect, row: u16) -> Landed {
+    fn clicked_bead(&mut self, screen: Rect, column: u16, row: u16) -> Landed {
         let mentioned = show::selected(&self.forest)
             .map(|node| show::mentioned(&self.forest, node))
             .unwrap_or_default();
@@ -662,11 +664,16 @@ impl Shown {
                 &mentioned,
                 show::fraction(&self.forest),
                 &self.show,
-                row,
+                (column, row),
                 &|related| show::followable(&self.forest, related),
             )
         });
         let on = match landed {
+            Some(show::Drawn::Button(button)) => {
+                self.show.press_on(button);
+                self.press();
+                return Landed::Pressed;
+            }
             Some(show::Drawn::Related(id)) => id.to_string(),
             Some(show::Drawn::Page) => return Landed::Nothing,
             // A selection on no bead has no page either, and the window is
@@ -1537,9 +1544,9 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.clicked(screen, row)
     }
 
-    fn clicked_bead(&mut self, row: u16) -> Landed {
+    fn clicked_bead(&mut self, column: u16, row: u16) -> Landed {
         let screen = self.terminal.get_frame().area();
-        self.shown.clicked_bead(screen, row)
+        self.shown.clicked_bead(screen, column, row)
     }
 
     fn draw(&mut self, showing: Showing, now: DateTime<Utc>) -> anyhow::Result<()> {
@@ -1611,6 +1618,7 @@ mod tests {
 
     use super::*;
     use crate::app::Wanted;
+    use crate::collect::bd::NEEDS_A_HUMAN;
     use crate::collect::run::{FailureKind, RunFailure};
     use crate::config::Scope;
     use crate::model::edges::Related;
@@ -1625,7 +1633,6 @@ mod tests {
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, PATIENCE};
     use crate::tui::keys::tests::key;
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
-    use crate::collect::bd::NEEDS_A_HUMAN;
     use crate::view::a2ui::fixtures::{fixture, fixtures, Fixture};
     use crate::view::a2ui::Pressable;
     use crate::view::bindings::{bindings_block, bindings_window};
@@ -3006,6 +3013,60 @@ mod tests {
         );
     }
 
+    /// A click on a Button presses it, and the column it landed in decides
+    /// which of two Buttons drawn side by side on one row that is.
+    #[test]
+    fn a_click_presses_the_button_under_it() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "Drop the question");
+        let column = |said: &str| {
+            let before = rows[usize::from(row)]
+                .find(said)
+                .expect("the Button is on the row");
+            u16::try_from(rows[usize::from(row)][..before].chars().count()).expect("a narrow row")
+        };
+        assert!(
+            rows[usize::from(row)].contains("[ Not ours to dredge ]"),
+            "the two Buttons share a row: {rows:#?}"
+        );
+
+        let landed = shown.clicked_bead(Rect::new(0, 0, 120, 40), column("Drop"), row);
+
+        assert_eq!(landed, Landed::Pressed);
+        assert_eq!(shown.show.on_button(), Some(&on("drop", None)));
+        assert_eq!(
+            writing.made(),
+            [(
+                "grove".to_string(),
+                bead("grove", "ark-7d8"),
+                Write::Dismiss,
+                String::new()
+            )]
+        );
+    }
+
+    /// A click beside a Button, on the same row, presses nothing.
+    #[test]
+    fn a_click_beside_a_button_presses_nothing() {
+        let (mut shown, writing, _) = pressing("layout", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "[ Noted ]");
+        let after = rows[usize::from(row)]
+            .find("[ Noted ]")
+            .map(|at| rows[usize::from(row)][..at].chars().count() + "[ Noted ]".len())
+            .expect("the Button is on the row");
+
+        let landed = shown.clicked_bead(
+            Rect::new(0, 0, 120, 40),
+            u16::try_from(after).expect("a narrow row"),
+            row,
+        );
+
+        assert_eq!(landed, Landed::Nothing);
+        assert_eq!(writing.made(), []);
+    }
+
     /// On a bead no `human` command answers, no Button that sends an event
     /// is one the ring stops at, so `Enter` keeps its old meaning and writes
     /// nothing.
@@ -3915,7 +3976,7 @@ mod tests {
         let rows = bead_view(&mut shown, WIDE, TALL);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "↑ ")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "↑ ")),
             Landed::Followed
         );
 
@@ -3941,7 +4002,7 @@ mod tests {
         let was = shown.show.on().map(str::to_string);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "grv-404")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "grv-404")),
             Landed::Nothing
         );
 
@@ -3957,7 +4018,7 @@ mod tests {
         let rows = bead_view(&mut shown, WIDE, TALL);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "PARENT")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "PARENT")),
             Landed::Nothing
         );
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
@@ -3974,7 +4035,7 @@ mod tests {
 
         for row in [window.y, window.bottom() - 1, window.bottom()] {
             assert_eq!(
-                shown.clicked_bead(over(WIDE, TALL), row),
+                shown.clicked_bead(over(WIDE, TALL), 0, row),
                 Landed::Away,
                 "the click at row {row} did not take the window away: {rows:#?}"
             );

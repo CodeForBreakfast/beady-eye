@@ -626,9 +626,9 @@ mod tests {
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => Some(Said::Opened(
-                "https://charts.example.org/north".to_string(),
-            )),
+            Said::NotWritten { .. } => {
+                Some(Said::Opened("https://charts.example.org/north".to_string()))
+            }
             Said::Opened(url) => Some(Said::NotOpened {
                 url: url.clone(),
                 why: "No such file or directory (os error 2)".to_string(),

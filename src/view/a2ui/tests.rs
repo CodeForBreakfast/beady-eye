@@ -11,8 +11,8 @@ use super::{
     above_surface, read, without_surface, Budget, Component, Pressable, Refusal, Surface, Takes,
     MOST_WORK,
 };
-use crate::view::palette;
 use crate::collect::bd::Write;
+use crate::view::palette;
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {
@@ -262,7 +262,10 @@ fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
     assert_eq!(
         pressable("dismiss", Takes::Answers),
         [
-            (a_press_on("not_ours", None), "[ Not ours to dredge ]".to_string()),
+            (
+                a_press_on("not_ours", None),
+                "[ Not ours to dredge ]".to_string()
+            ),
             (a_press_on("drop", None), "Drop the question".to_string()),
         ]
     );
@@ -628,7 +631,9 @@ fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
     let text = format!("Fell.\n\n{definitions}");
     let components = vec![json!({"id": "root", "component": "Text", "text": text})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    let drawn = surface.drawn(1, Takes::NoAnswer).expect("it is not too large");
+    let drawn = surface
+        .drawn(1, Takes::NoAnswer)
+        .expect("it is not too large");
     assert_eq!(drawn.rows.len(), "Fell.".len());
 }
 
@@ -651,7 +656,10 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
         }));
     }
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(60, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(60, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Every item of a list binds a large value in the data model. Each binding
@@ -669,7 +677,10 @@ fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
         "dataModel": {"items": vec![0; 1000], "silt": "x".repeat(100_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(60, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(60, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// `@index` is the item's place in the list a template draws, and there
@@ -779,7 +790,10 @@ fn a_text_that_would_wrap_past_the_budget_is_too_large() {
     let components =
         vec![json!({"id": "root", "component": "Text", "text": "silt".repeat(300_000)})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(1, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(1, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Each option of a choice fits the budget on its own, but together they
@@ -799,7 +813,10 @@ fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
         "dataModel": {"berth": "x".repeat(2_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(4, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(4, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Each option's value is read to look it up among the values chosen, so
@@ -845,7 +862,10 @@ fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
         "dataModel": {"items": vec![0; 15_000]},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(300, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(300, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// A property the catalog gives a fixed set of choices takes one of them,

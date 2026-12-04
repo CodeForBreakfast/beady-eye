@@ -19,7 +19,7 @@ use crate::view::a2ui::{self, DrawnButton, Pressable, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
-use crate::view::fitted::{self, cover, indent, Fitted, Mark, Marked};
+use crate::view::fitted::{self, columns, cover, indent, Fitted, Mark, Marked};
 use crate::view::forest::Forest;
 use crate::view::lines::{Content, Waiting};
 use crate::view::markdown;
@@ -574,15 +574,16 @@ fn lay_out(
     }
 }
 
-/// What the window drew on one row of the screen.
+/// What the window drew at one point of the screen.
 ///
-/// A row rather than a point, because a click reaches the loop as its row
-/// alone. So `Beyond` is off the page up or down the screen — the window's
-/// own border, or the foot beneath it — and the forest showing to the left
-/// of the window, on a row the window is on, is not something this can tell
-/// from the page.
+/// Everything but a Button is answered by its row alone. So `Beyond` is off
+/// the page up or down the screen — the window's own border, or the foot
+/// beneath it — and the forest showing to the left of the window, on a row
+/// the window is on, is not something this can tell from the page.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Drawn<'a> {
+    /// A Button of the bead's A2UI surface that a press reaches.
+    Button(Pressable),
     /// One of the beads this one names, by its id.
     Related(&'a str),
     /// A row of the page that names none: the bead's own facts, its prose, a
@@ -610,7 +611,7 @@ pub fn drawn_at<'a>(
     mentioned: &'a [Related],
     progress: Option<Progress>,
     view: &Show,
-    row: u16,
+    (column, row): (u16, u16),
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
     let Laid { page, inner, .. } = lay_out(area, node, describing, mentioned, progress, followable);
@@ -618,6 +619,20 @@ pub fn drawn_at<'a>(
         return Drawn::Beyond;
     }
     let at = view.from + usize::from(row - inner.y);
+    let across = usize::from(column.saturating_sub(inner.x));
+    let pressed = page.buttons.iter().find(|button| {
+        button
+            .spans
+            .iter()
+            .filter(|(drawn, _)| *drawn == at)
+            .any(|&(_, span)| {
+                let starts = columns(&page.rows[at][..span]);
+                (starts..starts + page.rows[at][span].width()).contains(&across)
+            })
+    });
+    if let Some(button) = pressed {
+        return Drawn::Button(button.pressable.clone());
+    }
     related(node, mentioned)
         .into_iter()
         .zip(page.related)
@@ -849,13 +864,15 @@ pub fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
-                    buttons.extend(surface_buttons.drain(..).map(|button| DrawnButton {
-                        spans: button
-                            .spans
-                            .into_iter()
-                            .map(|(row, span)| (drawn.start + row, span))
-                            .collect(),
-                        ..button
+                    buttons.extend(surface_buttons.drain(..).map(|button| {
+                        DrawnButton {
+                            spans: button
+                                .spans
+                                .into_iter()
+                                .map(|(row, span)| (drawn.start + row, span))
+                                .collect(),
+                            ..button
+                        }
                     }));
                 }
                 written.push((from..drawn.end, prose));
@@ -1854,7 +1871,7 @@ mod tests {
                         &[],
                         None,
                         &view,
-                        drawn_on(&rows, drawn_as),
+                        (0, drawn_on(&rows, drawn_as)),
                         &nothing_followable,
                     ),
                     Drawn::Related(id),
@@ -1883,7 +1900,7 @@ mod tests {
                     &[],
                     None,
                     &view,
-                    drawn_on(&rows, drawn_as),
+                    (0, drawn_on(&rows, drawn_as)),
                     &nothing_followable,
                 ),
                 Drawn::Page,
@@ -1910,7 +1927,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&rows, "┌dun-7.1"),
+                (0, drawn_on(&rows, "┌dun-7.1")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1924,7 +1941,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&rows, "└─"),
+                (0, drawn_on(&rows, "└─")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1955,7 +1972,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under,
+                (0, under),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1987,7 +2004,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&after, "dun-7.4  file the licence"),
+                (0, drawn_on(&after, "dun-7.4  file the licence")),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.4"),
@@ -2024,7 +2041,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under_the_blank_row,
+                (0, under_the_blank_row),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.1.1"),
@@ -2038,7 +2055,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under_the_blank_row - 1,
+                (0, under_the_blank_row - 1),
                 &nothing_followable,
             ),
             Drawn::Beyond,

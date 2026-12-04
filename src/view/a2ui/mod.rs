@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-pub use marked::{above_surface, without_surface};
 pub(crate) use drawn::{web_address, DrawnButton};
+pub use marked::{above_surface, without_surface};
 pub(crate) use press::{Answer, Pressed};
 
 /// Whether the bead a surface is drawn for takes an answer from a press: it

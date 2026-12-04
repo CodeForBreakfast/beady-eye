@@ -306,7 +306,10 @@ fn incoming(read: event::Event) -> Option<Event> {
         event::Event::Resize(..) => Some(Event::Resize),
         event::Event::Paste(text) => Some(Event::Pasted(text)),
         event::Event::Mouse(mouse) => match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => Some(Event::Clicked(mouse.row)),
+            MouseEventKind::Down(MouseButton::Left) => Some(Event::Clicked {
+                column: mouse.column,
+                row: mouse.row,
+            }),
             MouseEventKind::ScrollUp => Some(Event::Scrolled(Notch::Up)),
             MouseEventKind::ScrollDown => Some(Event::Scrolled(Notch::Down)),
             _ => None,
@@ -465,14 +468,15 @@ mod tests {
     fn moused(kind: MouseEventKind, row: u16) -> event::Event {
         event::Event::Mouse(event::MouseEvent {
             kind,
-            column: 17,
+            column: ON_COLUMN,
             row,
             modifiers: KeyModifiers::NONE,
         })
     }
 
-    /// The row every table entry below is reported on, so that what a test
-    /// asserts is the kind and not the arithmetic.
+    /// The column and the row every table entry below is reported on, so
+    /// that what a test asserts is the kind and not the arithmetic.
+    const ON_COLUMN: u16 = 17;
     const ON_ROW: u16 = 9;
 
     /// Every kind of mouse event a captured terminal reports, and what the
@@ -486,7 +490,10 @@ mod tests {
         let every = vec![
             (
                 MouseEventKind::Down(MouseButton::Left),
-                Some(Event::Clicked(ON_ROW)),
+                Some(Event::Clicked {
+                    column: ON_COLUMN,
+                    row: ON_ROW,
+                }),
             ),
             (MouseEventKind::Down(MouseButton::Right), None),
             (MouseEventKind::Down(MouseButton::Middle), None),
@@ -534,14 +541,18 @@ mod tests {
         }
     }
 
-    /// A click names a row and nothing else. Every band spans the width of
-    /// the screen, so the column the pointer was in names no other row.
+    /// A click names the column and the row it landed on. Every band spans
+    /// the width of the screen, but a row of the bead window can hold two
+    /// Buttons side by side.
     #[test]
-    fn a_click_is_read_as_the_row_it_landed_on() {
+    fn a_click_is_read_as_the_column_and_row_it_landed_on() {
         for row in [0, 9, 23, u16::MAX] {
             assert_eq!(
                 incoming(moused(MouseEventKind::Down(MouseButton::Left), row)),
-                Some(Event::Clicked(row)),
+                Some(Event::Clicked {
+                    column: ON_COLUMN,
+                    row
+                }),
                 "row {row}"
             );
         }
