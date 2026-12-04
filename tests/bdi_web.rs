@@ -2060,6 +2060,60 @@ const FACES: &str = r#"(() => {
   };
 })()"#;
 
+/// What the surface's Slider says its value is, and each of its elements
+/// that reaches past a side of the surface's container, by how far.
+#[cfg(target_os = "linux")]
+const SLIDER_PLACED: &str = r#"(() => {
+  const container = document.querySelector("aside .a2ui").getBoundingClientRect();
+  const slider = document.querySelector("aside .a2ui a2ui-slider");
+  const outside = [slider, ...slider.querySelectorAll("*")].flatMap((it) => {
+    const at = it.getBoundingClientRect();
+    const past = { left: container.left - at.left, right: at.right - container.right };
+    return Object.entries(past).filter(([, by]) => by > 0.5)
+      .map(([side, by]) => `${it.tagName.toLowerCase()}.${it.className} ${side} by ${by}px`);
+  });
+  return { value: slider.querySelector(".a2ui-slider-value").textContent.trim(), outside };
+})()"#;
+
+/// A Slider on a bead's page stays inside the surface's container, its
+/// value readable, on a wide page and on a phone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_beads_a2ui_slider_stays_inside_the_surface() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-slider",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut trimmed = a_surface_saying("Trim the wick");
+    trimmed["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "wick"]);
+    trimmed["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list")
+        .push(
+            serde_json::json!({"id": "wick", "component": "Slider", "label": "Wick",
+                                 "min": 0, "max": 100, "value": 40}),
+        );
+    let (_web, address, _tracker) = serving(&home, &surfaced("Trim the wick", &trimmed), &[]);
+
+    for width in [1400, 390] {
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            width,
+            900,
+        );
+        page.until(
+            "!!document.querySelector('aside .a2ui[data-drawn] a2ui-slider input')",
+            GIVING_UP,
+        );
+        assert_eq!(
+            page.evaluate(SLIDER_PLACED),
+            serde_json::json!({"value": "40", "outside": []}),
+            "at {width}px wide"
+        );
+    }
+}
+
 /// Every shared fixture a viewer draws, the page draws with A2UI's
 /// renderer, showing what each of its Texts says.
 #[cfg(target_os = "linux")]
