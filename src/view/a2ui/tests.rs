@@ -532,6 +532,45 @@ fn a_child_that_draws_nothing_leaves_its_row_the_room() {
     assert_eq!(drawn, ["Ebb  Flood"]);
 }
 
+/// Children that draw nothing take no room in a Row, not even the columns
+/// between children.
+#[test]
+fn children_that_draw_nothing_take_no_gap_in_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row",
+            "children": ["moorings", "ebb", "berths", "flood"]}),
+        json!({"id": "moorings", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "berths", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 12).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["Ebb  Flood"]);
+}
+
+/// A child stretched to a height it draws short of, as a centred Column
+/// does, is not drawn again at that height, however deep it nests.
+#[test]
+fn a_child_drawn_short_of_its_stretch_is_not_drawn_again() {
+    const DEEP: usize = 30;
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tall", "row_1"]}),
+        json!({"id": "tall", "component": "Text", "text": FIVE_ROWS}),
+        json!({"id": format!("row_{DEEP}"), "component": "Column", "justify": "center",
+            "children": ["ebb"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    for at in 1..DEEP {
+        components.push(json!({"id": format!("row_{at}"), "component": "Row",
+            "children": [format!("row_{}", at + 1)]}));
+    }
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    assert_eq!(drawn[2].trim_end(), "two    Ebb");
+}
+
 /// Rows stretched inside Rows each draw what they hold once, however deep
 /// they nest.
 #[test]

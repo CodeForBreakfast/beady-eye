@@ -469,7 +469,7 @@ impl<'a> Drawing<'a> {
         width: usize,
         tall: usize,
     ) -> Vec<Row> {
-        let laid: Vec<(&str, Scope)> = each(children, scope).collect();
+        let laid = self.drawing_any(children, scope);
         let gaps = BESIDE * laid.len().saturating_sub(1);
         let room = width.saturating_sub(gaps);
         let along: Vec<Along> = laid
@@ -488,6 +488,7 @@ impl<'a> Drawing<'a> {
             .map(|(id, _)| placing.align == Align::Stretch && self.stretches(id))
             .collect();
         let mut drawn: Vec<Option<Beside>> = laid.iter().map(|_| None).collect();
+        let mut stretched_to = vec![0; laid.len()];
         let mut tall = tall;
         for drawing_stretched in [false, true] {
             for (at, ((id, scope), wide)) in laid.iter().zip(&widths).enumerate() {
@@ -497,8 +498,10 @@ impl<'a> Drawing<'a> {
                 drawn[at] = Some(if self.a_rule_down(id) {
                     Beside::Divider
                 } else {
-                    let rows =
-                        self.within(id, scope, *wide, if drawing_stretched { tall } else { 0 });
+                    if drawing_stretched {
+                        stretched_to[at] = tall;
+                    }
+                    let rows = self.within(id, scope, *wide, stretched_to[at]);
                     tall = tall.max(rows.len());
                     Beside::Drawn(rows)
                 });
@@ -513,7 +516,7 @@ impl<'a> Drawing<'a> {
         }
         for (at, (child, wide)) in drawn.iter_mut().enumerate() {
             if let Beside::Drawn(rows) = child {
-                if stretched[at] && rows.len() < tall {
+                if stretched[at] && stretched_to[at] < tall && rows.len() < tall {
                     let (id, scope) = &laid[at];
                     *rows = self.within(id, scope, *wide, tall);
                 }
@@ -572,6 +575,34 @@ impl<'a> Drawing<'a> {
             }
         }
         rows
+    }
+
+    /// Each of `children` with the scope it is drawn in, but those that
+    /// draw nothing, as `each` gives them.
+    fn drawing_any<'c, 's>(
+        &self,
+        children: &'c Children,
+        scope: &'c Scope<'s>,
+    ) -> Vec<(&'c str, Scope<'s>)> {
+        each(children, scope)
+            .filter(|(id, scope)| !self.draws_nothing(id, scope))
+            .collect()
+    }
+
+    /// Whether the component `id` draws nothing at any width: a Column, a
+    /// Row or a List none of whose children draws anything.
+    fn draws_nothing(&self, id: &str, scope: &Scope) -> bool {
+        if !self.budget.spend(1) {
+            return false;
+        }
+        match self.surface.components.get(id) {
+            Some(
+                Component::Column(children, _)
+                | Component::Row(children, _)
+                | Component::List { children, .. },
+            ) => each(children, scope).all(|(id, scope)| self.draws_nothing(id, &scope)),
+            _ => false,
+        }
     }
 
     /// Whether the component `id` is a vertical divider.
@@ -640,7 +671,7 @@ impl<'a> Drawing<'a> {
                 self.own_width(child, scope, width.saturating_sub(sides).max(1)) + sides
             }
             Component::Row(children, _) | Component::List { children, .. } => {
-                let laid: Vec<(&str, Scope)> = each(children, scope).collect();
+                let laid = self.drawing_any(children, scope);
                 let gaps = BESIDE * laid.len().saturating_sub(1);
                 let room = width.saturating_sub(gaps);
                 laid.iter()
