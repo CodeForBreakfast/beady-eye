@@ -713,6 +713,10 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     assert_eq!(with(field("/rows/2/seen"), &two), Err(Refusal::Grows));
     assert_eq!(with(field("/rows//5"), &two), Err(Refusal::Grows));
     assert_eq!(with(field("/rows/2"), &json!({})), Err(Refusal::Grows));
+    assert_eq!(
+        with(field("/rows/0"), &json!({"rows": null})),
+        Err(Refusal::Grows)
+    );
     assert_eq!(with(field("/rows/1/seen"), &two), Ok(()));
     assert_eq!(with(field("/rows"), &two), Ok(()));
     assert_eq!(with(field("/rowsy/9"), &two), Ok(()));

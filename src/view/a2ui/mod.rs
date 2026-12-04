@@ -570,15 +570,18 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
         model: &model,
         left: MOST_ON_THE_PAGE,
         on_the_way: Vec::new(),
-        lists: Vec::new(),
-        writes: Vec::new(),
+        lists: BTreeMap::new(),
+        writes: BTreeSet::new(),
     };
     expanding.expand(drawn::ROOT, "")?;
-    let grows = expanding.lists.iter().any(|(list, now)| {
-        expanding
-            .writes
-            .iter()
-            .any(|(write, a_list)| lengthens(write, *a_list, list, *now))
+    let grows = expanding.writes.iter().any(|(write, a_list)| {
+        let lists = write.match_indices('/').map(|(at, _)| &write[..at]);
+        lists.chain([write.as_str()]).any(|list| {
+            expanding
+                .lists
+                .get(list)
+                .is_some_and(|now| lengthens(write, *a_list, list, *now))
+        })
     });
     if grows {
         return Err(Refusal::Grows);
@@ -595,9 +598,9 @@ struct Expanding<'a> {
     /// The components the walk is inside, outermost first.
     on_the_way: Vec<&'a str>,
     /// Each list a template draws, where it is read and what is there now.
-    lists: Vec<(String, Option<&'a Value>)>,
+    lists: BTreeMap<String, Option<&'a Value>>,
     /// Where each input writes, and whether what it writes is a list.
-    writes: Vec<(String, bool)>,
+    writes: BTreeSet<(String, bool)>,
 }
 
 impl<'a> Expanding<'a> {
@@ -623,7 +626,7 @@ impl<'a> Expanding<'a> {
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
                 let write = where_the_renderer_reads(base, path);
-                self.writes.push((write, kind == "ChoicePicker"));
+                self.writes.insert((write, kind == "ChoicePicker"));
             }
         }
         for child in drawn_inside(written)? {
@@ -632,7 +635,7 @@ impl<'a> Expanding<'a> {
                 Inside::Template { component, path } => {
                     let list = where_the_renderer_reads(base, path);
                     let now = self.model.pointer(&list);
-                    self.lists.push((list.clone(), now));
+                    self.lists.insert(list.clone(), now);
                     let items = now.and_then(Value::as_array).map_or(0, Vec::len);
                     for index in 0..items {
                         self.expand(component, &format!("{list}/{index}"))?;
@@ -676,7 +679,7 @@ fn lengthens(write: &str, a_list: bool, list: &str, now: Option<&Value>) -> bool
         return false;
     };
     match now {
-        None => true,
+        None | Some(Value::Null) => true,
         Some(Value::Array(items)) => index >= items.len(),
         Some(_) => false,
     }
