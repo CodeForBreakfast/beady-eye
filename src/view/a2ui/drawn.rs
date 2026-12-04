@@ -674,8 +674,9 @@ impl<'a> Drawing<'a> {
                 let laid = self.drawing_any(children, scope);
                 let gaps = BESIDE * laid.len().saturating_sub(1);
                 let room = width.saturating_sub(gaps);
+                // A Row gives each child a column at least, as `along` says.
                 laid.iter()
-                    .map(|(id, scope)| self.own_width(id, scope, room))
+                    .map(|(id, scope)| self.own_width(id, scope, room).max(1))
                     .sum::<usize>()
                     + gaps
             }

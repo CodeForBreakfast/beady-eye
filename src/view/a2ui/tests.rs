@@ -551,6 +551,22 @@ fn children_that_draw_nothing_take_no_gap_in_a_row() {
     assert_eq!(drawn, ["Ebb  Flood"]);
 }
 
+/// A Row inside a Row is measured with a column for each child, so one
+/// holding a rule across still lies across where there is room.
+#[test]
+fn a_row_holding_a_rule_across_lies_across_inside_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ruled", "flood"]}),
+        json!({"id": "ruled", "component": "Row", "children": ["rule", "ebb"]}),
+        json!({"id": "rule", "component": "Divider"}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["─  Ebb  Flood"]);
+}
+
 /// A child stretched to a height it draws short of, as a centred Column
 /// does, is not drawn again at that height, however deep it nests.
 #[test]
