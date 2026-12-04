@@ -278,6 +278,8 @@ fn entry_named(write: Write, class: Option<&str>) -> String {
 /// and the one inside it makes the write. A deferral offers days to pick,
 /// each a form of its own posting bd's word for it, beside a field for any
 /// other date. An entry `typed` is open, with those words in its field.
+/// An entry for a write the bead no longer `takes` makes nothing, its
+/// buttons disabled.
 fn entry(
     html: &mut String,
     write: Write,
@@ -285,6 +287,7 @@ fn entry(
     token: &str,
     opens_on: bool,
     typed: Option<&str>,
+    takes: bool,
 ) {
     let opened = match (opens_on, typed) {
         (true, _) => OPEN_AT_REST,
@@ -296,7 +299,7 @@ fn entry(
     });
     // A textarea's content loses the newline that starts it.
     let typed = escaped(typed.unwrap_or_default());
-    let typed = if typed.starts_with('\n') {
+    let typed = if typed.starts_with(['\n', '\r']) {
         format!("\n{typed}")
     } else {
         typed
@@ -308,7 +311,11 @@ fn entry(
         page_key(write),
     ));
     let label = phrase::words_for(write).unwrap_or_default();
-    let made = format!("<button>{}</button>", escaped(phrase::make(write)));
+    let disabled = if takes { "" } else { " disabled" };
+    let made = format!(
+        "<button{disabled}>{}</button>",
+        escaped(phrase::make(write))
+    );
     if write == Write::Defer {
         html.push_str(&format!(
             "<div class=\"entry\"><span class=\"label\">{}</span><span class=\"picks\">",
@@ -318,7 +325,7 @@ fn entry(
             html.push_str(&form_for(None, action, token));
             html.push_str(&format!(
                 "<input type=\"hidden\" name=\"{TEXT}\" value=\"{}\">\
-                 <button class=\"pick\">{}</button></form>",
+                 <button class=\"pick\"{disabled}>{}</button></form>",
                 escaped(word),
                 escaped(said)
             ));
@@ -1249,7 +1256,19 @@ impl<'a> Drawing<'a> {
                 "<div id=\"writes\" class=\"writes\" role=\"group\" aria-label=\"{}\">",
                 escaped(phrase::write_to_this_bead())
             ));
-            for write in offered::taken_by(node).filter(|&write| in_the_row(write)) {
+            // The write bd refused keeps its entry, though the bead has
+            // changed since the reader posted it and no longer takes it.
+            for write in offered::IN_ORDER
+                .into_iter()
+                .filter(|&write| in_the_row(write))
+            {
+                let takes = offered::takes(write, node);
+                let typed = refused
+                    .filter(|refused| refused.write == write)
+                    .map(|refused| refused.words.as_str());
+                if !takes && typed.is_none() {
+                    continue;
+                }
                 let named = segment(write);
                 entry(
                     html,
@@ -1257,9 +1276,8 @@ impl<'a> Drawing<'a> {
                     &self.asked.writing(&key, named),
                     &tokens.issue(&key, named),
                     write == Write::Respond && refused.is_none(),
-                    refused
-                        .filter(|refused| refused.write == write)
-                        .map(|refused| refused.words.as_str()),
+                    typed,
+                    takes,
                 );
             }
             html.push_str("</div>");
@@ -5011,6 +5029,47 @@ mod tests {
             "\nthe gate\n",
         );
         assert!(html.contains(">\n\nthe gate\n</textarea>"), "{html}");
+        let posted = refused_page(
+            with_the_bead_changed(|_| {}),
+            Write::Comment,
+            "\r\nthe gate",
+        );
+        assert!(posted.contains(">\n\r\nthe gate</textarea>"), "{posted}");
+    }
+
+    /// A write bd refused keeps its entry and its words on the page that
+    /// answers it, though the bead no longer takes the write, and the entry
+    /// makes nothing until the bead takes it again.
+    #[test]
+    fn a_refused_write_the_bead_no_longer_takes_keeps_its_entry() {
+        let html = refused_page(with_the_bead_changed(|_| {}), Write::Respond, "yes");
+        assert_eq!(
+            the_row(&html),
+            [
+                ("respond", true),
+                ("comment", false),
+                ("close", false),
+                ("defer", false)
+            ]
+            .map(|(write, open)| (write.to_string(), open))
+        );
+        let respond = inside(aside_of(&html), "writes");
+        let respond = &respond[respond.find("id=\"write-respond\"").expect("the response")..];
+        let respond = &respond[..respond.find("</details>").expect("its end")];
+        assert!(respond.contains(">yes</textarea>"), "{respond}");
+        assert!(respond.contains("<button disabled>"), "{respond}");
+        let deferred = refused_page(
+            with_the_bead_changed(|bead| bead.status = Status::Closed),
+            Write::Defer,
+            "tomorrow",
+        );
+        let defer = &deferred[deferred.find("id=\"write-defer\"").expect("the deferral")..];
+        let defer = &defer[..defer.find("</details>").expect("its end")];
+        assert_eq!(
+            defer.matches(" disabled>").count(),
+            phrase::DEFER_PICKS.len() + 1,
+            "every pick and the date's button: {defer}"
+        );
     }
 
     /// Each form on a writable bead's page posts what bd takes for its
