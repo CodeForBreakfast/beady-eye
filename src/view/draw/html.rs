@@ -2684,6 +2684,8 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
     [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !passedOverForTheChosen(stop));
   const endsThePage = Object.assign(document.createElement("span"), { tabIndex: 0 });
   endsThePage.style.position = "fixed";
+  let clicked = null;
+  addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? null; }, true);
   const openedFrom = new Map();
   const holdTheFocus = () => {
     for (const [modal, [trigger, opener]] of openedFrom) {
@@ -2694,7 +2696,7 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
     for (const modal of openModals()) {
       if (openedFrom.has(modal)) continue;
       const trigger = modal.closest(".a2ui-modal-wrapper")?.querySelector(":scope>.a2ui-modal-trigger");
-      const opener = trigger?.contains(document.activeElement) ? document.activeElement : null;
+      const opener = [clicked, document.activeElement].find((control) => control && trigger?.contains(control)) ?? null;
       openedFrom.set(modal, [trigger, opener]);
       stops(modal)[0]?.focus();
     }

@@ -1694,6 +1694,44 @@ fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
     assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 1);
 }
 
+/// A Modal a click opened hands the focus back to the control that was
+/// clicked, of the several its trigger holds, in a browser whose click on a
+/// button leaves the focus where it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-clicked",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["nearer", "closer"]}),
+            serde_json::json!({"id": "nearer", "component": "Button", "child": "nearer_label",
+                               "action": {"event": {"name": "wipe"}}}),
+            serde_json::json!({"id": "nearer_label", "component": "Text", "text": "Nearer"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"event": {"name": "trim"}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_SECOND_BUTTON: &str =
+        "document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger button')[1]";
+
+    page.evaluate(&format!("{THE_SECOND_BUTTON}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_SECOND_BUTTON}")),
+        true,
+        "the focus is on {}",
+        page.evaluate("document.activeElement.textContent.trim()")
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {
