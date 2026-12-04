@@ -2751,20 +2751,11 @@ mod tests {
     }
 
     /// The window draws a bead's surface and its description together, so
-    /// there is nothing for a key to swap between: `i` changes nothing.
+    /// there is nothing for a key to swap between, and `i` is bound to
+    /// nothing.
     #[test]
-    fn i_over_a_bead_with_a_surface_changes_nothing() {
-        let mut shown = shown(a_surfaced_grove(2));
-        assert!(shown.apply(Action::ShowBead));
-        let before = bead_page(&mut shown, 90, 30);
-        assert!(
-            before.contains(&"Fell the old oak?".to_string())
-                && before.contains(&"what grv-1 is about".to_string()),
-            "{before:#?}"
-        );
-
-        assert!(!press(&mut shown, KeyCode::Char('i')));
-        assert_eq!(bead_page(&mut shown, 90, 30), before);
+    fn i_is_bound_to_nothing() {
+        assert_eq!(action(key(KeyCode::Char('i'))), None);
     }
 
     /// A grove of the one bead `fixture` names, saying `description` and
@@ -2914,7 +2905,6 @@ mod tests {
                 && !inner.contains(&"Fell the old oak?".to_string()),
             "{inner:#?}"
         );
-        assert!(!press(&mut shown, KeyCode::Char('i')));
     }
 
     /// A project's line is not a bead, so there is nothing to show: Enter
