@@ -1336,6 +1336,7 @@ pub fn surface_refused(refusal: &Refusal) -> String {
             quoted_name(function)
         ),
         Refusal::TooLarge => "it is too large to draw".to_string(),
+        Refusal::Grows => "a field in it could lengthen a list it draws without limit".to_string(),
     };
     format!("the A2UI surface is not drawn: {why}")
 }

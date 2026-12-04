@@ -298,6 +298,9 @@ pub enum Refusal {
     /// limit, and these are `bdi`'s own: past them a surface costs a viewer
     /// more to draw than any reader could read.
     TooLarge,
+    /// On the page, holding an input that could lengthen a list a template
+    /// draws, so the reader could grow the surface past `MOST_ON_THE_PAGE`.
+    Grows,
 }
 
 /// The deepest components may nest, from the root down.
@@ -567,8 +570,20 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
         model: &model,
         left: MOST_ON_THE_PAGE,
         on_the_way: Vec::new(),
+        lists: Vec::new(),
+        writes: Vec::new(),
     };
-    expanding.expand(drawn::ROOT, "")
+    expanding.expand(drawn::ROOT, "")?;
+    let grows = expanding.lists.iter().any(|(list, now)| {
+        expanding
+            .writes
+            .iter()
+            .any(|(write, a_list)| lengthens(write, *a_list, list, *now))
+    });
+    if grows {
+        return Err(Refusal::Grows);
+    }
+    Ok(())
 }
 
 /// The walk that counts the components a surface expands into on the page.
@@ -579,6 +594,10 @@ struct Expanding<'a> {
     left: usize,
     /// The components the walk is inside, outermost first.
     on_the_way: Vec<&'a str>,
+    /// Each list a template draws, where it is read and what is there now.
+    lists: Vec<(String, Option<&'a Value>)>,
+    /// Where each input writes, and whether what it writes is a list.
+    writes: Vec<(String, bool)>,
 }
 
 impl<'a> Expanding<'a> {
@@ -596,16 +615,25 @@ impl<'a> Expanding<'a> {
         }
         self.left = self.left.checked_sub(1).ok_or(Refusal::TooLarge)?;
         self.on_the_way.push(id);
+        let kind = written.get("component").and_then(Value::as_str);
+        let bound = written
+            .get("value")
+            .and_then(|value| value.get("@path"))
+            .and_then(Value::as_str);
+        if let (Some(kind), Some(path)) = (kind, bound) {
+            if INPUTS.contains(&kind) {
+                let write = where_the_renderer_reads(base, path);
+                self.writes.push((write, kind == "ChoicePicker"));
+            }
+        }
         for child in drawn_inside(written)? {
             match child {
                 Inside::One(child) => self.expand(child, base)?,
                 Inside::Template { component, path } => {
                     let list = where_the_renderer_reads(base, path);
-                    let items = self
-                        .model
-                        .pointer(&list)
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
+                    let now = self.model.pointer(&list);
+                    self.lists.push((list.clone(), now));
+                    let items = now.and_then(Value::as_array).map_or(0, Vec::len);
                     for index in 0..items {
                         self.expand(component, &format!("{list}/{index}"))?;
                     }
@@ -614,6 +642,43 @@ impl<'a> Expanding<'a> {
         }
         self.on_the_way.pop();
         Ok(())
+    }
+}
+
+/// The components of the basic catalog that write what the reader enters
+/// into the surface's data model, each at the path its `value` is bound to.
+const INPUTS: [&str; 5] = [
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+];
+
+/// Whether a write at `write` could lengthen the list read at `list`, which
+/// holds `now`. A ChoicePicker writing a list in its place can, and so can
+/// any write past the list's last item, which the renderer makes the list
+/// reach.
+fn lengthens(write: &str, a_list: bool, list: &str, now: Option<&Value>) -> bool {
+    if write == list {
+        return a_list;
+    }
+    let Some(rest) = write
+        .strip_prefix(list)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let index = rest.split('/').next().unwrap_or_default();
+    let is_an_index =
+        index == "0" || (!index.starts_with('0') && index.bytes().all(|b| b.is_ascii_digit()));
+    let Some(index) = is_an_index.then(|| index.parse::<usize>().ok()).flatten() else {
+        return false;
+    };
+    match now {
+        None => true,
+        Some(Value::Array(items)) => index >= items.len(),
+        Some(_) => false,
     }
 }
 

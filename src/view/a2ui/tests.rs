@@ -55,6 +55,7 @@ fn because(refusal: &Refusal) -> &'static str {
         Refusal::Component(_) => "component",
         Refusal::AgentFunction(_) => "agent_function",
         Refusal::TooLarge => "too_large",
+        Refusal::Grows => "grows",
     }
 }
 
@@ -681,6 +682,40 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
         ],
     );
     assert_eq!(on_the_page(&dotted, "ark-7d3"), Err(Refusal::TooLarge));
+}
+
+/// An input that could lengthen a list a template draws would let the
+/// reader grow the surface past the page's cap, so the page refuses it. One
+/// writing inside an item the list already holds lengthens nothing, as a
+/// CheckBox on each row does.
+#[test]
+fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
+    let with = |mut input: Value, model: &Value| {
+        input["id"] = "input".into();
+        let components = vec![
+            json!({"id": "root", "component": "Column", "children": ["list", "input"]}),
+            json!({"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+            json!({"id": "row", "component": "CheckBox", "label": "Seen", "value": {"@path": "seen"}}),
+            input,
+        ];
+        on_the_page(
+            &stored_with("ark-7d3", components, model.clone()),
+            "ark-7d3",
+        )
+    };
+    let two = json!({"rows": [{"seen": false}, {"seen": true}]});
+    let field =
+        |at: &str| json!({"component": "TextField", "label": "Mark", "value": {"@path": at}});
+    let choice = json!({"component": "ChoicePicker",
+                        "options": [{"label": "Tide", "value": "tide"}],
+                        "value": {"@path": "/rows"}});
+    assert_eq!(with(choice, &two), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows/2/seen"), &two), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows//5"), &two), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows/2"), &json!({})), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows/1/seen"), &two), Ok(()));
+    assert_eq!(with(field("/rows"), &two), Ok(()));
+    assert_eq!(with(field("/rowsy/9"), &two), Ok(()));
 }
 
 /// A Card's, a Button's, a tab's and a Modal's child each expand where they
