@@ -1423,6 +1423,86 @@ fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
     page.until("document.querySelector('#write-comment').open", GIVING_UP);
 }
 
+/// Where the focus is on the page: on the open Modal's close button, on
+/// another element inside the Modal, named by its tag, or outside it.
+const FOCUS_IN_THE_MODAL: &str = r#"(() => {
+  const on = document.activeElement;
+  if (!on.closest(".a2ui-modal-content")) return "outside";
+  return on.matches(".a2ui-modal-close") ? "close" : on.localName;
+})()"#;
+
+/// A Modal a Button opens takes the focus as it opens, keeps Tab and
+/// Shift+Tab inside itself past its last and first controls, and hands the
+/// focus back to the Button when it is dismissed.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-modal-focus",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut peeking = a_surface_saying("The lamp is lit");
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    for component in [
+        serde_json::json!({"id": "peek", "component": "Modal",
+                           "trigger": "go", "content": "peek_note"}),
+        serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                           "value": {"@path": "/note"}}),
+    ] {
+        peeking["createSurface"]["components"]
+            .as_array_mut()
+            .expect("a list")
+            .push(component);
+    }
+    let (_web, address, _tracker) = serving(&home, &surfaced("The lamp is dim.", &peeking), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    const TRIGGER: &str = "document.querySelector('aside .a2ui-modal-trigger button')";
+    page.evaluate(&format!("{TRIGGER}.focus()"));
+    page.press("Enter", false);
+    page.until(
+        "!!document.querySelector('aside .a2ui-modal-content input')",
+        GIVING_UP,
+    );
+    page.until(
+        &format!("{FOCUS_IN_THE_MODAL} === 'close'"),
+        GIVING_UP,
+    );
+
+    page.press("Tab", false);
+    assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "input");
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "close",
+        "Tab past the Modal's last control"
+    );
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "input",
+        "Shift+Tab past the Modal's first control"
+    );
+
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    page.until(
+        &format!("document.activeElement === {TRIGGER}"),
+        GIVING_UP,
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {

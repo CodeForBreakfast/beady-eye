@@ -447,7 +447,7 @@ fn head(title: &str, version: Option<&str>) -> String {
         Some(version) => (
             format!("{VERSION}{version}\""),
             format!(
-                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
+                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{MODAL_HOLDS_THE_FOCUS}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
             ),
         ),
         None => (String::new(), String::new()),
@@ -2655,6 +2655,44 @@ addEventListener("DOMContentLoaded", drawSurfaces);
 /// the bead.
 const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
   [...entry.querySelectorAll("textarea,input:not([type=hidden])")].some((field) => field.value);
+"##;
+
+/// The part of the page's script that keeps the focus in a Modal the bead's
+/// A2UI surface has open, which the renderer's Modal leaves where it was.
+/// The Modal's first control takes the focus as the Modal opens.
+const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
+{
+  const TAKES_THE_FOCUS =
+    'a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  const stops = (within) => [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.checkVisibility());
+  const openedFrom = new Map();
+  const holdTheFocus = () => {
+    for (const modal of openModals()) {
+      if (openedFrom.has(modal)) continue;
+      const trigger = modal.closest(".a2ui-modal-wrapper")?.querySelector(":scope>.a2ui-modal-trigger");
+      const opener = trigger?.contains(document.activeElement) ? document.activeElement : null;
+      openedFrom.set(modal, [trigger, opener]);
+      stops(modal)[0]?.focus();
+    }
+    for (const [modal, [trigger, opener]] of openedFrom) {
+      if (modal.isConnected) continue;
+      openedFrom.delete(modal);
+      if (trigger?.isConnected) (opener?.isConnected ? opener : stops(trigger)[0])?.focus();
+    }
+  };
+  addEventListener("DOMContentLoaded", () =>
+    new MutationObserver(holdTheFocus).observe(document.body, { subtree: true, childList: true }));
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const modal = openModals().at(-1);
+    if (!modal) return;
+    const within = stops(modal);
+    const [leftFrom, goesTo] = event.shiftKey ? [within[0], within.at(-1)] : [within.at(-1), within[0]];
+    if (modal.contains(document.activeElement) && document.activeElement !== leftFrom) return;
+    event.preventDefault();
+    goesTo?.focus();
+  });
+}
 "##;
 
 /// The part of the page's script that closes an open bead on Escape, as

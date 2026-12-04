@@ -129,7 +129,8 @@ impl Browser {
 
     /// Press `key` as a keyboard does, down then up, to whatever has the
     /// focus, holding Ctrl where `with_ctrl`. `key` is a letter, which a
-    /// capital names with Shift held, or `Enter`, `Escape` or `Tab`.
+    /// capital names with Shift held, or `Enter`, `Escape`, `Tab` or
+    /// `Shift+Tab`.
     pub fn press(&mut self, key: &str, with_ctrl: bool) {
         self.stroke(key, with_ctrl, 0);
     }
@@ -142,6 +143,10 @@ impl Browser {
 
     /// `key` down, `repeats` times more as the keyboard repeats it, then up.
     fn stroke(&mut self, key: &str, with_ctrl: bool, repeats: usize) {
+        let (key, with_shift) = match key.strip_prefix("Shift+") {
+            Some(key) => (key, true),
+            None => (key, false),
+        };
         let (code, keycode, text) = match key {
             "Enter" => ("Enter".to_string(), 13, "\r".to_string()),
             "Escape" => ("Escape".to_string(), 27, String::new()),
@@ -152,7 +157,8 @@ impl Browser {
                 (format!("Key{upper}"), keycode, letter.to_string())
             }
         };
-        let shift = key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
+        let shift = with_shift
+            || key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
         let modifiers = if with_ctrl { 2 } else { 0 } | if shift { 8 } else { 0 };
         let text = if with_ctrl { String::new() } else { text };
         let down = (0..=repeats).map(|repeated| ("keyDown", repeated > 0));
