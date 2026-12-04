@@ -1388,8 +1388,9 @@ const SHOWN: &str = r#"(() => {
 
 /// A bead's A2UI surface is drawn on its page by A2UI's own renderer, under
 /// the description less the part the surface replaces. A change to the
-/// stored surface redraws it in the same element, and a surface the renderer
-/// refuses leaves the description whole under a line saying so.
+/// stored surface redraws it in the same element, and a malformed surface or
+/// one the renderer refuses leaves the description whole under a line saying
+/// so.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes() {
@@ -1439,6 +1440,28 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN)["surface"],
         "The lamp has been relit Re-silver it"
+    );
+
+    // A layout naming a child the surface does not hold is malformed.
+    let mut dangling = a_surface_saying("The lamp is out");
+    dangling["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "go", "gone"]);
+    tracker.holds(&surfaced(MARKED, &dangling));
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+        })
+    );
+
+    tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is lit")));
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('is lit')",
+        GIVING_UP,
     );
 
     // bdi reads only what the convention asks of a surface. A2UI's renderer

@@ -1134,11 +1134,12 @@ impl Drawing<'_> {
         let forest = self.forest;
         let mentioned = show::mentioned(forest, node);
         let followable = |related: &Related| show::followable(forest, related);
-        // The rows place the description's section as the terminal places
-        // it, so a bead with a surface and no description still has one.
-        // `described` draws what the section holds.
+        // The rows only place the description's section, and `described`
+        // draws what it holds.
         let describing = show::surface_of(node, self.surface_key)
-            .map_or(show::Describing::Description, show::Describing::Surface);
+            .map_or(show::Describing::Description, |_| {
+                show::Describing::SurfaceOnThePage
+            });
         let page = show::said(
             node,
             describing,

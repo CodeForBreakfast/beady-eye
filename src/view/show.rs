@@ -443,9 +443,12 @@ const NOT_A_STORED_SURFACE: &str = "";
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Describing<'a> {
-    /// The description, for a bead with no A2UI surface, or for the page,
-    /// which draws a surface with A2UI's own renderer.
+    /// The description, for a bead with no A2UI surface.
     Description,
+    /// The description, for the page, which draws the bead's A2UI surface
+    /// with A2UI's own renderer: the section is there even where the
+    /// description is empty.
+    SurfaceOnThePage,
     /// The bead's A2UI surface, as its surface key stores it: drawn under
     /// the description where it can be, and the description with a line
     /// saying why where not.
@@ -912,6 +915,14 @@ fn described(
     };
     let stored = match describing {
         Describing::Description => return alone(description()),
+        Describing::SurfaceOnThePage => {
+            let rows = description();
+            return alone(if rows.is_empty() {
+                vec![Vec::new()]
+            } else {
+                rows
+            });
+        }
         Describing::DescriptionAsked => return with_description(phrase::description_asked()),
         Describing::Surface(stored) => stored,
     };

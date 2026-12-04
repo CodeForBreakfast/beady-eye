@@ -18,7 +18,13 @@ import { renderMarkdown } from "@a2ui/markdown-it";
 
 setMarkdownRenderer(renderMarkdown);
 
-const processor = new MessageProcessor([basicCatalog]);
+// The renderer holds a surface's components to their graph only when given
+// a validation config. This one refuses a missing root or a child no
+// component answers to, as the convention does, and draws a surface holding
+// a component nothing names, as the bead window does.
+const processor = new MessageProcessor([basicCatalog], undefined, {
+  validationConfig: { allowOrphanComponents: true },
+});
 
 /** The stored surface each element was last drawn from. */
 const drawnFrom = new WeakMap();
