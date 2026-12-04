@@ -35,7 +35,7 @@ use crate::view::lines::Place;
 use crate::view::phrase;
 use crate::view::query::{Edited, Query};
 use crate::view::row::Layout;
-use crate::view::show::{self, Show};
+use crate::view::show::{self, Describing, Show};
 use crate::view::tail::{self, Tail};
 use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Typing, Write};
 
@@ -651,8 +651,7 @@ impl Shown {
             show::drawn_at(
                 screen,
                 node,
-                self.show
-                    .describing(show::surface_of(node, self.drawing.surface_key.as_deref())),
+                Describing::of(show::surface_of(node, self.drawing.surface_key.as_deref())),
                 &mentioned,
                 show::fraction(&self.forest),
                 &self.show,
@@ -929,9 +928,6 @@ impl Shown {
         if action == Action::NextRelated {
             return self.step_related();
         }
-        if action == Action::SwapDescription {
-            return self.swap_description();
-        }
         if action == Action::ToggleTail {
             self.toggle_tail();
             return true;
@@ -981,20 +977,6 @@ impl Shown {
     /// Whether the selection is still on the bead the view was opened on.
     fn bead_still_shown(&self) -> bool {
         self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
-    }
-
-    /// Show the bead window's description without the bead's A2UI surface,
-    /// or the surface under the description again, reporting whether the
-    /// window changed. A bead with no surface has nothing to
-    /// swap, and changes nothing.
-    fn swap_description(&mut self) -> bool {
-        let has_surface = show::selected(&self.forest)
-            .and_then(|node| show::surface_of(node, self.drawing.surface_key.as_deref()))
-            .is_some();
-        if has_surface {
-            self.show.swap_description();
-        }
-        has_surface
     }
 
     /// Put the selected bead's id on the terminal's clipboard and say so at
@@ -1305,7 +1287,7 @@ fn paint(
         Over::Bead(show, surface_key) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
-                let describing = show.describing(show::surface_of(node, surface_key));
+                let describing = Describing::of(show::surface_of(node, surface_key));
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
                 // the ids it answers for are drawn in blue, and the title
@@ -1573,6 +1555,7 @@ mod tests {
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, PATIENCE};
     use crate::tui::keys::tests::key;
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
+    use crate::view::a2ui::fixtures::{fixture, fixtures, Fixture};
     use crate::view::bindings::{bindings_block, bindings_window};
     use crate::view::forest::Spine;
     use crate::view::lines::{Content, GroupKind};
@@ -1775,7 +1758,6 @@ mod tests {
                 "  q, ^C     quit",
                 "  Esc       go back to the forest from the bead view",
                 "  Tab       move to the next bead the shown bead names; Enter follows it",
-                "  i         in the bead view, hide or show the A2UI surface",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -2768,35 +2750,145 @@ mod tests {
         snapshot
     }
 
-    /// A bead with a surface shows it in the window under its description,
-    /// and `i` takes the surface away and brings it back each time it is
-    /// pressed.
+    /// The window draws a bead's surface and its description together, so
+    /// there is nothing for a key to swap between, and `i` is bound to
+    /// nothing.
     #[test]
-    fn i_switches_between_a_beads_surface_and_its_description_alone() {
-        let mut shown = shown(a_surfaced_grove(2));
-        assert!(shown.apply(Action::ShowBead));
-        let surface = |inner: &[String]| inner.contains(&"Fell the old oak?".to_string());
-        let description = |inner: &[String]| inner.contains(&"what grv-1 is about".to_string());
-
-        let inner = bead_page(&mut shown, 90, 30);
-        assert!(surface(&inner) && description(&inner), "{inner:#?}");
-
-        assert!(press(&mut shown, KeyCode::Char('i')));
-        let inner = bead_page(&mut shown, 90, 30);
-        assert!(description(&inner) && !surface(&inner), "{inner:#?}");
-
-        assert!(press(&mut shown, KeyCode::Char('i')));
-        let inner = bead_page(&mut shown, 90, 30);
-        assert!(surface(&inner) && description(&inner), "{inner:#?}");
+    fn i_is_bound_to_nothing() {
+        assert_eq!(action(key(KeyCode::Char('i'))), None);
     }
 
-    /// A bead with no surface has nothing to swap, so `i` changes nothing.
-    #[test]
-    fn i_on_a_bead_with_no_surface_changes_nothing() {
-        let mut shown = shown(a_described_grove(2));
-        assert!(shown.apply(Action::ShowBead));
+    /// A grove of the one bead `fixture` names, saying `description` and
+    /// storing `fixture`'s surface under the key every screen here reads.
+    fn a_grove_holding(fixture: &Fixture, description: &str) -> Snapshot {
+        let mut snapshot = a_grove_of(Vec::new());
+        for tree in &mut snapshot.collected {
+            let tree = Arc::make_mut(tree);
+            tree.root = fixture.bead().to_string();
+            let bead = &mut tree.beads[0];
+            bead.id = fixture.bead().to_string();
+            bead.row = Printed::saying(description, "");
+            bead.metadata
+                .insert(SURFACE_KEY.to_string(), fixture.stored.clone());
+        }
+        snapshot.trees = snapshot.collected.clone();
+        snapshot
+    }
 
-        assert!(!press(&mut shown, KeyCode::Char('i')));
+    /// The bead window opened over the bead `fixture` names, at a width
+    /// that wraps none of the fixtures' lines.
+    fn window_over_fixture(fixture: &Fixture, description: &str) -> Vec<String> {
+        let mut shown = shown(a_grove_holding(fixture, description));
+        assert!(shown.apply(Action::ShowBead));
+        let page = bead_page(&mut shown, 120, 40);
+        assert_eq!(
+            page[0],
+            format!("◐ {}  a bead in the grove", fixture.bead()),
+            "the window is over the fixture's bead"
+        );
+        page
+    }
+
+    /// The rows of `page` from its `DESCRIPTION` heading to the last row
+    /// that says anything.
+    fn description_of(page: &[String]) -> &[String] {
+        let from = page
+            .iter()
+            .position(|row| row == "DESCRIPTION")
+            .expect("a description section");
+        let to = page
+            .iter()
+            .rposition(|row| !row.is_empty())
+            .expect("a row saying something");
+        &page[from..=to]
+    }
+
+    /// The description of the shared fixtures' bead whose surface replaces
+    /// part of it, as the window draws it where no surface is drawn: whole,
+    /// but for its marker lines.
+    const REPLACED_PART_WITHOUT_SURFACE: [&str; 10] = [
+        "The north berth needs dredging before the spring tides, and two tenders came back.",
+        "",
+        "Pick one:",
+        "",
+        "• Gull Rock Dredging, £4,200, no silt survey",
+        "• Tamar Marine, £5,100, survey included",
+        "",
+        "I recommend Tamar Marine, because the berth needs the survey anyway.",
+        "",
+        "The harbour master signs the award once it is picked.",
+    ];
+
+    /// Over the shared fixtures' bead whose surface replaces part of its
+    /// description, the window draws the rest of the description, then the
+    /// surface under it, and none of the part the surface replaces.
+    #[test]
+    fn the_window_draws_a_surface_under_the_description_without_the_part_it_replaces() {
+        let replaced = fixture("replaced-part");
+        let page = window_over_fixture(&replaced, replaced.text("description"));
+        assert_eq!(
+            description_of(&page),
+            [
+                "DESCRIPTION",
+                "The north berth needs dredging before the spring tides, and two tenders came back.",
+                "",
+                "The harbour master signs the award once it is picked.",
+                "",
+                "the bead's A2UI surface, in place of part of its description",
+                "Which tender?",
+                "○ Gull Rock Dredging, £4,200, no silt survey",
+                "◉ Tamar Marine, £5,100, survey included",
+                "",
+                "Recommended: Tamar Marine, because the berth needs the survey anyway.",
+                "",
+                "[ Award it ]",
+            ]
+        );
+        for replaced in [
+            "Pick one:",
+            "I recommend Tamar Marine, because the berth needs the survey anyway.",
+        ] {
+            assert!(
+                !page.iter().any(|row| row == replaced),
+                "{replaced:?} is drawn: {page:#?}"
+            );
+        }
+    }
+
+    /// Over a bead whose surface the window cannot draw, for each reason a
+    /// shared fixture gives, the window says why and draws the description
+    /// whole but for its marker lines.
+    #[test]
+    fn a_surface_the_window_cannot_draw_leaves_the_description_whole_under_the_reason() {
+        let description = fixture("replaced-part").text("description").to_string();
+        let refused: Vec<Fixture> = fixtures()
+            .into_iter()
+            .filter(|fixture| fixture.expect["draws"] == false)
+            .collect();
+        assert!(
+            !refused.is_empty(),
+            "the fixtures hold a surface no viewer draws"
+        );
+        for fixture in refused {
+            let page = window_over_fixture(&fixture, &description);
+            let section = description_of(&page);
+            assert_eq!(section[0], "DESCRIPTION");
+            assert!(
+                section[1].starts_with("the A2UI surface is not drawn: "),
+                "{}: {section:#?}",
+                fixture.name
+            );
+            // The reason wraps where it is long, so the description is
+            // what comes last.
+            let reason = section.len() - REPLACED_PART_WITHOUT_SURFACE.len();
+            assert!(reason > 1, "{}: {section:#?}", fixture.name);
+            assert_eq!(
+                section[reason..],
+                REPLACED_PART_WITHOUT_SURFACE,
+                "{}",
+                fixture.name
+            );
+        }
     }
 
     /// The configuration names the key, and with none named the window
@@ -2813,7 +2905,6 @@ mod tests {
                 && !inner.contains(&"Fell the old oak?".to_string()),
             "{inner:#?}"
         );
-        assert!(!press(&mut shown, KeyCode::Char('i')));
     }
 
     /// A project's line is not a bead, so there is nothing to show: Enter

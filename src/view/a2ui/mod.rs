@@ -9,6 +9,8 @@
 
 mod bound;
 mod drawn;
+#[cfg(test)]
+pub(crate) mod fixtures;
 mod format;
 mod marked;
 mod pattern;

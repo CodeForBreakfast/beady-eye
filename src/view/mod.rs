@@ -117,9 +117,6 @@ pub enum Action {
     ShowBead,
     /// Move the bead view to the next bead the bead it is showing names.
     NextRelated,
-    /// Show the bead view's description without the bead's A2UI surface,
-    /// or the surface under the description again.
-    SwapDescription,
     /// Go back to the forest from the bead view, onto the row it was opened
     /// from.
     Back,
