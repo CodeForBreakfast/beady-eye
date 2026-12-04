@@ -1550,6 +1550,52 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         GIVING_UP,
     );
 
+    // So does a part drawn already that fails to draw again as the reader
+    // types, here a Text saying what the field holds.
+    let mut echoing = a_surface_saying("The lamp is lit");
+    echoing["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "echo_note", "echo"]);
+    for component in [
+        serde_json::json!({"id": "echo_note", "component": "TextField", "label": "Note",
+                           "value": {"@path": "/note"}}),
+        serde_json::json!({"id": "echo", "component": "Text", "text": {"@path": "/note"}}),
+    ] {
+        echoing["createSurface"]["components"]
+            .as_array_mut()
+            .expect("a list")
+            .push(component);
+    }
+    echoing["createSurface"]["dataModel"] = serde_json::json!({"note": "Trim it"});
+    tracker.holds(&surfaced(MARKED, &echoing));
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Trim it') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(
+        "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
+    );
+    page.evaluate(
+        "const field = document.querySelector('aside .a2ui input'); \
+         field.value = 'Trim it twice'; \
+         field.dispatchEvent(new Event('input', { bubbles: true }))",
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+        })
+    );
+    page.evaluate("location.reload()");
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+
     // bdi reads only what the convention asks of a surface. A2UI's renderer
     // also holds a Text to its schema, which wants text, not a number.
     let mut numbered = a_surface_saying("unused");

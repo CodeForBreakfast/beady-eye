@@ -8,8 +8,8 @@
 // `deleteSurface` and then the new `createSurface`. Once the surface's
 // element has drawn, the element is marked `data-drawn`, and the page leaves
 // out the part of the description the surface replaces. Where the renderer
-// refuses the surface or fails to draw it, even in a tab or a Modal the
-// reader opens later, the element is marked `data-refused` in place of
+// refuses the surface or fails to draw it, even in a part the reader opens
+// later or as they type, the element is marked `data-refused` in place of
 // `data-drawn`, and the page shows its description whole under a line
 // saying so.
 //
@@ -36,8 +36,19 @@ const drawnFrom = new WeakMap();
 /** The element each surface the renderer holds is drawn in, by its id. */
 const drawnIn = new Map();
 
-/** What watches each element for a part of its surface failing to draw. */
-const watching = new WeakMap();
+/** What each element does when a part of its surface fails to draw. */
+const failing = new WeakMap();
+
+// Lit hands an element's failure to draw, once nothing waits on it, to the
+// window as a promise nothing handled. Each surface drawn then looks for
+// an element of its own whose drawing failed.
+addEventListener("unhandledrejection", () => {
+  for (const holder of drawnIn.values()) {
+    const failed = failing.get(holder);
+    if (!failed) continue;
+    for (const element of holder.querySelectorAll("*")) element.updateComplete?.catch(failed);
+  }
+});
 
 const forget = (bead) => {
   if (processor.getSurface(bead)) {
@@ -82,36 +93,17 @@ const rendered = async (shown) => {
   }
 };
 
-/**
- * Calls `failed` with why, where an element the renderer adds to `holder`,
- * such as a tab's content as the reader opens the tab, fails to draw.
- */
-const watchForFailures = (holder, failed) => {
-  const watcher = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const added of record.addedNodes) {
-        if (added.nodeType !== Node.ELEMENT_NODE) continue;
-        for (const element of [added, ...added.querySelectorAll("*")]) {
-          element.updateComplete?.catch(failed);
-        }
-      }
-    }
-  });
-  watcher.observe(holder, { childList: true, subtree: true });
-  watching.set(holder, watcher);
-};
-
 const draw = (holder) => {
   const { bead, stored } = holder.dataset;
   drawnFrom.set(holder, stored);
-  watching.get(holder)?.disconnect();
+  failing.delete(holder);
   forget(bead);
   holder.replaceChildren();
   delete holder.dataset.refused;
   delete holder.dataset.drawn;
   const refuse = (refused) => {
     console.warn("bdi: A2UI's renderer refused the surface of", bead, refused);
-    watching.get(holder)?.disconnect();
+    failing.delete(holder);
     holder.replaceChildren();
     delete holder.dataset.drawn;
     holder.dataset.refused = "";
@@ -124,7 +116,7 @@ const draw = (holder) => {
   holder.append(shown);
   drawnIn.set(bead, holder);
   const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
-  watchForFailures(holder, (failed) => {
+  failing.set(holder, (failed) => {
     if (stillShown()) refuse([failed]);
   });
   rendered(shown).then(
