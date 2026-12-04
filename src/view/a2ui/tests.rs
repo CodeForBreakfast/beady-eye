@@ -655,6 +655,34 @@ fn the_page_counts_a_nested_templates_items_from_the_item_it_is_drawn_for() {
     );
 }
 
+/// The page reads a template's list where A2UI's renderer reads it, where an
+/// empty segment names nothing and `.` names the item the template is drawn
+/// for, so neither spelling takes a surface past the cap.
+#[test]
+fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
+    for path in ["/rows/", "//rows"] {
+        let mut surface: Value = serde_json::from_str(&listed(
+            vec![json!(0); MOST_ON_THE_PAGE],
+            vec![json!({"id": "row", "component": "Divider"})],
+        ))
+        .expect("JSON");
+        surface["createSurface"]["components"][0]["children"]["path"] = path.into();
+        assert_eq!(
+            on_the_page(&surface.to_string(), "ark-7d3"),
+            Err(Refusal::TooLarge),
+            "{path}"
+        );
+    }
+    let dotted = listed(
+        vec![json!([0, 0, 0]); MOST_ON_THE_PAGE / 4 + 1],
+        vec![
+            json!({"id": "row", "component": "Row", "children": {"componentId": "mark", "path": "."}}),
+            json!({"id": "mark", "component": "Divider"}),
+        ],
+    );
+    assert_eq!(on_the_page(&dotted, "ark-7d3"), Err(Refusal::TooLarge));
+}
+
 /// A Card's, a Button's, a tab's and a Modal's child each expand where they
 /// are drawn, so each multiplies the surface as a layout's children do.
 #[test]

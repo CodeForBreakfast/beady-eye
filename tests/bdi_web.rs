@@ -1446,26 +1446,65 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         "The lamp has been relit Re-silver it"
     );
 
-    // A layout naming a child the surface does not hold is malformed.
+    // A layout naming a child the surface does not hold is malformed, and
+    // the page says so without asking the renderer to draw it.
     let mut dangling = a_surface_saying("The lamp is out");
     dangling["createSurface"]["components"][0]["children"] =
         serde_json::json!(["said", "go", "gone"]);
     tracker.holds(&surfaced(MARKED, &dangling));
-    page.until(
-        "!!document.querySelector('aside .a2ui[data-refused]')",
-        GIVING_UP,
-    );
+    page.until("!document.querySelector('aside .a2ui')", GIVING_UP);
     assert_eq!(
-        page.evaluate(SHOWN),
-        serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
-        })
+        page.evaluate(
+            "[...document.querySelectorAll('aside .written>:is(.quiet,.prose)')]\
+             .map((it) => it.textContent.trim())"
+        ),
+        serde_json::json!([
+            "the A2UI surface is not drawn: it is not one whole A2UI v1.0 createSurface message",
+            "The lamp is dim.Re-silver it?",
+        ])
     );
 
     tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is lit")));
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('is lit')",
         GIVING_UP,
+    );
+
+    // Escape dismisses a Modal the surface has open, and leaves the bead's
+    // page where it is.
+    let mut peeking = a_surface_saying("The lamp is lit");
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    for component in [
+        serde_json::json!({"id": "peek", "component": "Modal",
+                           "trigger": "peek_label", "content": "peek_said"}),
+        serde_json::json!({"id": "peek_label", "component": "Text", "text": "Look closer"}),
+        serde_json::json!({"id": "peek_said", "component": "Text", "text": "The wick is short"}),
+    ] {
+        peeking["createSurface"]["components"]
+            .as_array_mut()
+            .expect("a list")
+            .push(component);
+    }
+    tracker.holds(&surfaced(MARKED, &peeking));
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Look closer')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-trigger').click()");
+    page.until(
+        "!!document.querySelector('aside .a2ui-modal-close')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-close').focus()");
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside>a.close')"),
+        serde_json::json!(true),
+        "the bead's page is still open"
     );
 
     // bdi reads only what the convention asks of a surface. A2UI's renderer

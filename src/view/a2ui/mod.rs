@@ -600,7 +600,7 @@ impl<'a> Expanding<'a> {
             match child {
                 Inside::One(child) => self.expand(child, base)?,
                 Inside::Template { component, path } => {
-                    let list = bound::pointer(base, path);
+                    let list = where_the_renderer_reads(base, path);
                     let items = self
                         .model
                         .pointer(&list)
@@ -615,6 +615,18 @@ impl<'a> Expanding<'a> {
         self.on_the_way.pop();
         Ok(())
     }
+}
+
+/// The JSON Pointer A2UI's renderer reads a template's list at, for the item
+/// at `base`: `.` names the item itself, and an empty segment names nothing,
+/// so `/rows/` is `/rows`.
+fn where_the_renderer_reads(base: &str, path: &str) -> String {
+    let path = if path == "." { "" } else { path };
+    bound::pointer(base, path)
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
 }
 
 /// A child a component draws inside itself.
