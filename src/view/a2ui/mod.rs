@@ -9,6 +9,7 @@
 
 mod bound;
 mod drawn;
+mod flex;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod format;
@@ -21,6 +22,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
+
+use flex::{Align, Justify, Placing};
 
 pub use marked::{above_surface, without_surface};
 
@@ -398,14 +401,16 @@ impl Budget {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Surface {
     components: BTreeMap<String, Component>,
+    /// Each component's weight, where it gives one a flexbox reads.
+    weights: BTreeMap<String, f64>,
     model: Value,
 }
 
 /// One component of a surface, with what drawing it reads.
 #[derive(Debug, Clone, PartialEq)]
 enum Component {
-    Column(Children),
-    Row(Children),
+    Column(Children, Placing),
+    Row(Children, Placing),
     List {
         children: Children,
         across: bool,
@@ -595,6 +600,10 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     }
     templates?;
 
+    let weights = kinds
+        .iter()
+        .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
+        .collect();
     let components = kinds
         .into_iter()
         .map(|(id, written)| Ok((id, component(written)?)))
@@ -610,7 +619,11 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         return Err(Refusal::Malformed);
     }
     nested_well(&components)?;
-    Ok(Surface { components, model })
+    Ok(Surface {
+        components,
+        weights,
+        model,
+    })
 }
 
 /// The values of a component that can hold a binding or a call: every
@@ -996,6 +1009,23 @@ fn choice<'a>(written: &'a Map<String, Value>, key: &str, default: &'a str) -> &
     written.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
+/// How a Row or a Column places its children, as it writes it.
+fn placing(written: &Map<String, Value>) -> Placing {
+    Placing {
+        justify: Justify::named(choice(written, "justify", "start")),
+        align: Align::named(choice(written, "align", "stretch")),
+    }
+}
+
+/// The weight a component gives, where a flexbox reads it. The page sets
+/// it as the component's `flex`, which takes no negative number.
+fn weight(written: &Map<String, Value>) -> Option<f64> {
+    written
+        .get("weight")
+        .and_then(Value::as_f64)
+        .filter(|weight| *weight >= 0.0)
+}
+
 /// The children a layout component names.
 fn children(written: &Map<String, Value>) -> Result<Children, Refusal> {
     match written.get("children") {
@@ -1020,8 +1050,8 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         return Err(Refusal::Malformed);
     }
     Ok(match kind.as_str() {
-        "Column" => Component::Column(children(written)?),
-        "Row" => Component::Row(children(written)?),
+        "Column" => Component::Column(children(written)?, placing(written)),
+        "Row" => Component::Row(children(written)?, placing(written)),
         "List" => Component::List {
             children: children(written)?,
             across: choice(written, "direction", "vertical") == "horizontal",
@@ -1090,8 +1120,8 @@ impl Component {
     /// The ids of the components this one draws inside itself.
     fn children(&self) -> Vec<&str> {
         match self {
-            Component::Column(children)
-            | Component::Row(children)
+            Component::Column(children, _)
+            | Component::Row(children, _)
             | Component::List { children, .. } => children.ids(),
             Component::Card(child) | Component::Button { child, .. } => vec![child.as_str()],
             Component::Divider { .. }

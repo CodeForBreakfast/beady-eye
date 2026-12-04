@@ -256,12 +256,14 @@ fn a_vertical_divider_stands_between_children_side_by_side() {
             json!({"id": "slack", "component": "Text", "text": "Slack"}),
         ]
     };
+    // A Column takes the whole width the Row gives it, as on the page, and
+    // gives up what the others need.
     assert_eq!(
         drawn_rows(&stored("ark-7d3", components("Row")), 40),
         Ok(vec![
-            "Ebb    │  Slack".to_string(),
-            "       │  ".to_string(),
-            "Flood  │  ".to_string(),
+            format!("{:30}  │  Slack", "Ebb"),
+            format!("{:30}  │  ", ""),
+            format!("{:30}  │  ", "Flood"),
         ])
     );
     let under = ["Ebb", "", "Flood", "Slack"].map(String::from).to_vec();
@@ -273,6 +275,139 @@ fn a_vertical_divider_stands_between_children_side_by_side() {
         drawn_rows(&stored("ark-7d3", components("Column")), 40),
         Ok(["Ebb", "", "Flood", "", "Slack"].map(String::from).to_vec())
     );
+}
+
+/// Two Cards in a Row lie side by side, each as wide as what it holds, with
+/// the vertical Divider between them, as the page draws them.
+#[test]
+fn cards_in_a_row_lie_side_by_side() {
+    assert_eq!(
+        drawn_fixture("row-cards", 60),
+        [
+            "┌─────────────────┐  │  ┌────────────────┐",
+            "│ North berth     │  │  │ South berth    │",
+            "│                 │  │  │                │",
+            "│ Silted to 1.8 m │  │  │ Clear to 3.2 m │",
+            "└─────────────────┘  │  └────────────────┘",
+        ]
+    );
+}
+
+/// Cards that cannot each have the least room a child beside others takes
+/// are drawn one under another, the whole width, with no Divider between.
+#[test]
+fn cards_in_a_row_too_narrow_for_them_lie_one_under_another() {
+    let drawn = drawn_fixture("row-cards", 24);
+    assert_eq!(drawn.len(), 10);
+    assert_eq!(drawn[0], format!("┌{}┐", "─".repeat(22)));
+    assert_eq!(drawn[6], format!("│ {:20} │", "South berth"));
+}
+
+/// Children weighted 1 and 3 share a Row's width a quarter and three
+/// quarters, each wrapping inside its own share.
+#[test]
+fn weighted_children_share_a_row_by_their_weights() {
+    let drawn = drawn_fixture("row-weights", 62);
+    let (left, right): (Vec<&str>, Vec<&str>) = drawn
+        .iter()
+        .map(|row| {
+            let at = row.char_indices().nth(17).map_or(row.len(), |(at, _)| at);
+            (row[..at].trim_end(), &row[at.min(row.len())..])
+        })
+        .unzip();
+    assert_eq!(
+        left.into_iter()
+            .filter(|said| !said.is_empty())
+            .collect::<Vec<_>>(),
+        [
+            "High water at",
+            "06:12 and",
+            "18:40, low",
+            "water at 00:05",
+            "and 12:27.",
+        ]
+    );
+    assert!(right.iter().all(|said| said.chars().count() <= 45));
+    assert!(right[0].starts_with("A westerly wind backs south-westerly through"));
+}
+
+/// A Row justified spaceBetween draws its children at its two ends, and one
+/// justified end draws them at its right.
+#[test]
+fn a_justified_row_lays_its_spare_room_where_the_page_does() {
+    assert_eq!(
+        drawn_fixture("row-justify", 40),
+        [
+            format!("Ebb{}Flood", " ".repeat(32)),
+            String::new(),
+            format!("{}Slack  water", " ".repeat(28)),
+        ]
+    );
+}
+
+/// A Column aligned center draws each child at its own width, in the
+/// middle of the Column.
+#[test]
+fn a_column_aligned_center_draws_its_children_in_the_middle() {
+    let note = "Moorings are due on the first of the month.";
+    assert_eq!(
+        drawn_fixture("column-align", 60),
+        [
+            format!("{}Harbour office", " ".repeat(23)),
+            String::new(),
+            format!("{}Open from dawn to dusk", " ".repeat(19)),
+            String::new(),
+            format!("      ┌{}┐", "─".repeat(45)),
+            format!("      │ {note} │"),
+            format!("      └{}┘", "─".repeat(45)),
+        ]
+    );
+}
+
+/// The paragraphs a Text beside other children draws, five rows of them.
+const FIVE_ROWS: &str = "one\n\ntwo\n\nthree";
+
+/// A Column stretched down by a taller child beside it in a Row spreads
+/// its children down as it justifies them.
+#[test]
+fn a_column_stretched_by_a_taller_sibling_spreads_its_children() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tides", "count"]}),
+        json!({"id": "tides", "component": "Column", "justify": "spaceBetween", "children": ["ebb", "flood"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+        json!({"id": "count", "component": "Text", "weight": 1, "text": FIVE_ROWS}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    let left: Vec<&str> = drawn
+        .iter()
+        .map(|row| row.split("  ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(left, ["Ebb", "", "", "", "Flood"]);
+}
+
+/// A Row aligned center or end places a shorter child down beside a taller
+/// one, in the middle or at the bottom.
+#[test]
+fn a_row_aligned_center_or_end_places_a_shorter_child_down() {
+    let row = |align: &str| {
+        let components = vec![
+            json!({"id": "root", "component": "Row", "align": align, "children": ["ebb", "count"]}),
+            json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+            json!({"id": "count", "component": "Text", "text": FIVE_ROWS}),
+        ];
+        drawn_rows(&stored("ark-7d3", components), 40)
+            .expect("it draws")
+            .iter()
+            .map(|row| row.trim_end().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        row("center"),
+        ["     one", "", "Ebb  two", "", "     three"]
+    );
+    assert_eq!(row("end"), ["     one", "", "     two", "", "Ebb  three"]);
+    assert_eq!(row("start"), ["Ebb  one", "", "     two", "", "     three"]);
 }
 
 /// Every `${` a template does not escape opens an expression, as A2UI reads
