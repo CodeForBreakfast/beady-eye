@@ -1438,12 +1438,13 @@ const THE_MODALS_BUTTON: &str = "document.querySelector('aside .a2ui-modal-trigg
 
 /// A bead's page, under a home named `named`, whose surface holds a Modal
 /// over `inside`, a list of components the first of which is the Modal's
-/// content. The Modal is opened by pressing Enter on the Button that is its
-/// trigger, and has taken the focus. The web and its tracker come back with
-/// the page, which needs them kept.
+/// content. The Modal's trigger is `trigger`, which is `said` for the
+/// surface's Text or `go` for its Button, and the Modal is not yet open. The
+/// web and its tracker come back with the page, which needs them kept.
 #[cfg(target_os = "linux")]
-fn a_modal_opened_from_the_keyboard(
+fn a_page_holding_a_modal(
     named: &str,
+    trigger: &str,
     inside: &[serde_json::Value],
 ) -> (browser::Browser, Web, ShimmedTracker) {
     let home = a_home_naming_one_project_settled(
@@ -1451,12 +1452,17 @@ fn a_modal_opened_from_the_keyboard(
         "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
     );
     let mut peeking = a_surface_saying("The lamp is lit");
-    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    let beside: Vec<&str> = ["said", "go"]
+        .into_iter()
+        .filter(|beside| *beside != trigger)
+        .chain(["peek"])
+        .collect();
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(beside);
     let components = peeking["createSurface"]["components"]
         .as_array_mut()
         .expect("a list");
     components.push(serde_json::json!({"id": "peek", "component": "Modal",
-                                       "trigger": "go", "content": inside[0]["id"]}));
+                                       "trigger": trigger, "content": inside[0]["id"]}));
     components.extend_from_slice(inside);
     let (web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &peeking), &[]);
     let mut page = browser::Browser::open(
@@ -1469,6 +1475,18 @@ fn a_modal_opened_from_the_keyboard(
         "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
     );
+    (page, web, tracker)
+}
+
+/// The page of `a_page_holding_a_modal` whose Modal's trigger is the Button.
+/// The Modal is opened by pressing Enter on the Button, and has taken the
+/// focus.
+#[cfg(target_os = "linux")]
+fn a_modal_opened_from_the_keyboard(
+    named: &str,
+    inside: &[serde_json::Value],
+) -> (browser::Browser, Web, ShimmedTracker) {
+    let (mut page, web, tracker) = a_page_holding_a_modal(named, "go", inside);
     page.evaluate(&format!("{THE_MODALS_BUTTON}.focus()"));
     page.press("Enter", false);
     page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
@@ -1760,6 +1778,64 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
         "the focus is on {}",
         page.evaluate("document.activeElement.textContent.trim()")
     );
+}
+
+/// A Modal whose trigger is a Text, which holds no control, opens from the
+/// keyboard alone. Tab reaches the trigger, Enter on it opens the Modal, and
+/// the focus returns to the trigger as the Modal closes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-text-trigger",
+        "said",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const ON_THE_TRIGGER: &str = "document.activeElement.matches('aside .a2ui-modal-trigger')";
+
+    let mut tabs = 0;
+    while page.evaluate(ON_THE_TRIGGER) != true {
+        page.press("Tab", false);
+        tabs += 1;
+        assert!(tabs < 100, "Tab never reached the Modal's trigger");
+    }
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+
+    page.press("Escape", false);
+    page.until(ON_THE_TRIGGER, GIVING_UP);
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui-modal-content')"),
+        false,
+        "the Modal is still open"
+    );
+}
+
+/// Space opens such a Modal too, as it presses a button, and the press is
+/// not also the page's to scroll by.
+#[cfg(target_os = "linux")]
+#[test]
+fn space_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-space",
+        "said",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    page.evaluate(
+        "addEventListener('keydown', (event) => { window.leftToThePage = !event.defaultPrevented; }); \
+         document.querySelector('aside .a2ui-modal-trigger').focus()",
+    );
+
+    page.press(" ", false);
+
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    assert_eq!(page.evaluate("window.leftToThePage"), false);
 }
 
 /// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text

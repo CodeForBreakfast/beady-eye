@@ -5086,10 +5086,12 @@ that calls a local function, such as `openUrl`, runs it, as the convention
 says.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
-it its keys. An open Modal takes the focus as it opens and keeps Tab and
-Shift+Tab inside itself. Escape dismisses it before it closes the bead, and
-the focus returns to the control that opened it. The page's write keys act
-on nothing while a Modal is open.
+it its keys. A trigger that holds no control a key presses, such as a Text,
+is a stop for Tab, and Enter or Space on it opens the Modal. An open Modal
+takes the focus as it opens and keeps Tab and Shift+Tab inside itself.
+Escape dismisses it before it closes the bead, and the focus returns to the
+control that opened it. The page's write keys act on nothing while a Modal
+is open.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The

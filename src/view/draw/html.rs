@@ -416,7 +416,7 @@ fn head(title: &str, version: Option<&str>) -> String {
         Some(version) => (
             format!("{VERSION}{version}\""),
             format!(
-                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{MODAL_HOLDS_THE_FOCUS}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
+                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{MODAL_HOLDS_THE_FOCUS}{MODAL_OPENS_BY_KEY}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
             ),
         ),
         None => (String::new(), String::new()),
@@ -2712,6 +2712,38 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
   addEventListener("focusin", (event) => {
     const modal = openModals().at(-1);
     if (modal && !modal.contains(event.target)) tabInto(modal);
+  });
+}
+"##;
+
+/// The part of the page's script that opens a Modal of the bead's A2UI
+/// surface from the keyboard, which the renderer's Modal opens only on a
+/// click in its trigger. A trigger holding a control a key presses, such as
+/// a Button, opens by that control. Any other, such as a Text or an Image,
+/// is made a stop for Tab that says it is a button, and Enter or Space on
+/// it opens the Modal as a click does. The focus returns to it when the
+/// Modal closes.
+const MODAL_OPENS_BY_KEY: &str = r##"{
+  const A_KEY_PRESSES = "a[href],button,input:is([type=checkbox],[type=radio])";
+  const giveTriggersTheirKeys = () => {
+    for (const trigger of document.querySelectorAll(".a2ui .a2ui-modal-trigger")) {
+      if (trigger.querySelector(A_KEY_PRESSES)) {
+        trigger.removeAttribute("tabindex");
+        trigger.removeAttribute("role");
+      } else {
+        trigger.tabIndex = 0;
+        trigger.setAttribute("role", "button");
+      }
+    }
+  };
+  addEventListener("DOMContentLoaded", () =>
+    new MutationObserver(giveTriggersTheirKeys).observe(document.body, { subtree: true, childList: true }));
+  addEventListener("keydown", (event) => {
+    if (!["Enter", " "].includes(event.key) || event.defaultPrevented || event.repeat || event.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!event.target.matches?.(".a2ui .a2ui-modal-trigger[role=button]")) return;
+    event.preventDefault();
+    event.target.click();
   });
 }
 "##;
