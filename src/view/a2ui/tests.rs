@@ -1018,6 +1018,26 @@ fn a_surface_whose_components_loop_is_malformed() {
     );
 }
 
+/// A Button calling a function other than `openUrl` does nothing a reader
+/// can see, so no press reaches it, even on a bead that takes an answer.
+#[test]
+fn a_button_calling_any_other_function_is_greyed() {
+    let components = vec![
+        json!({"id": "root", "component": "Button", "child": "said",
+               "action": {"functionCall": {"@call": "formatString", "args": {"value": "north"}}}}),
+        json!({"id": "said", "component": "Text", "text": "Chart"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(40, Takes::Answers))
+        .expect("it is drawn");
+    assert!(drawn.buttons.is_empty(), "no press reaches the Button");
+    let tones: Vec<_> = drawn.rows[0].iter().map(|span| span.style).collect();
+    assert!(
+        tones.iter().all(|tone| *tone == palette::QUIET),
+        "{tones:?}"
+    );
+}
+
 /// A bordered Button whose label wraps keeps its brackets: the first row
 /// opens them and the last closes them.
 #[test]
