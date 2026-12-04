@@ -131,8 +131,8 @@ impl<'a> Scope<'a> {
     }
 
     /// The function `name` called with `args`, as the basic catalog defines
-    /// it. Nothing for `openUrl`, which is a press's own, and the terminal
-    /// presses nothing.
+    /// it. Nothing for `openUrl`, which a press on a Button makes itself, and
+    /// no value resolves.
     ///
     /// Every argument is resolved before the call, each of the values `and`
     /// and `or` are given included, as A2UI's reference renderer resolves

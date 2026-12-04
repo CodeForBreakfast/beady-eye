@@ -904,7 +904,10 @@ print what `--beads` prints.
 `surface_key` is the metadata key that holds a bead's
 [A2UI](https://a2ui.org) surface. It has no default, because A2UI is not
 bd's. The bead window draws the surface this key holds under the
-description. `bdi bd <project> update` sets it with `--set-metadata` and
+description, and a reader presses its Buttons with `Tab` and `Enter` or a
+click. A press answers an open bead labelled `human` through
+`bd human respond` or `bd human dismiss`, and a Button calling `openUrl`
+opens its link with the system's opener. `bdi bd <project> update` sets it with `--set-metadata` and
 clears it with `--unset-metadata`, and refuses every other metadata key.
 Unset, `bdi` reads a surface from no key, and `bdi bd` refuses every
 metadata write and says why.

@@ -888,8 +888,7 @@ fn a_property_given_a_literal_of_the_wrong_type_is_malformed() {
     }
 }
 
-/// A Button's action is an event with a name, or a call, and nothing else,
-/// although the window never presses it.
+/// A Button's action is an event with a name, or a call, and nothing else.
 #[test]
 fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
     let label = json!({"id": "said", "component": "Text", "text": "Noted"});

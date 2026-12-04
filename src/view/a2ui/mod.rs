@@ -875,9 +875,7 @@ fn an_argument(value: &Value) -> bool {
 }
 
 /// Whether `value` is a Button's action: an event, which has a name and may
-/// have a message and a context, or a call to a function. The window
-/// presses no Button, but a surface whose Button could not be pressed is
-/// not one the catalog allows.
+/// have a message and a context, or a call to a function.
 fn an_action(value: &Value) -> bool {
     let Value::Object(action) = value else {
         return false;

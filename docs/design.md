@@ -173,7 +173,7 @@ light-touch write is one bd command:
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
 | respond to a human-needed bead | `bd human respond --response` | `R` | yes |
-| dismiss a human-needed bead | `bd human dismiss` | `X` | yes |
+| dismiss a human-needed bead | `bd human dismiss`, with the reason after the bead where a Button's press gives one | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
@@ -596,8 +596,9 @@ it rather than defining the format.
 surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
 *Degradation is the rule either way* says. `bdi web` draws the description,
-and no A2UI surface. `bdi` never presses a surface's Buttons, and the
-description stays the bead's record.
+and no A2UI surface. The bead window presses a surface's Buttons, as *The
+bead* says. A press answers the bead only through bd's `human` commands, by
+the convention's section 3, and the description stays the bead's record.
 
 ## Data sources
 
@@ -4354,10 +4355,25 @@ its own:
   value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`
   where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen, and a date as written. **Button** draws
-  its child greyed, between brackets unless it is borderless.
+  its child between brackets unless it is borderless, greyed where no press
+  reaches it.
 
-The window is read-only. It writes nothing into the data model and presses
-no Button, so it evaluates none of a Button's checks. It resolves the data
+A press reaches a Button whose checks all hold and whose action either calls
+`openUrl` or sends an event the bead takes. A bead takes an event where it is
+open and labelled `human`, because bd's `human` commands answer no other.
+`Tab` stands on each Button a press reaches, in the order the surface draws
+them and before the beads the bead names, and draws it reversed. `Enter` or a
+click presses it. A press sending the event `beads.dismiss` makes the dismiss
+write, with the event's resolved `userMessage` as the reason. A press sending
+any other event makes the respond write, with the convention's two-line
+answer. Both go through the write path every other write from the window
+takes. A press calling `openUrl` hands the link to the system's opener,
+`xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
+open a link. It opens only an `http:` or `https:` address with a host, the
+ones an Image links, and over ssh it opens where `bdi` runs.
+
+The window edits no input, so a press sends the data model as the surface
+stores it. It resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
