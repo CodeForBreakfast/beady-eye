@@ -6,7 +6,11 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::fixtures::fixtures;
-use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
+use super::press::{Answer, Pressed};
+use super::{
+    above_surface, read, without_surface, Budget, Component, Refusal, Surface, MOST_WORK,
+};
+use crate::collect::bd::Write;
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {
@@ -105,6 +109,102 @@ fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_sur
         }
     }
     assert!(described > 0, "no fixture gives a description");
+}
+
+/// `surface` with the input `component` set to `value`, as a reader setting
+/// it writes it into the data model at the path its value is bound to, which
+/// the writing makes where the data model holds nothing there yet.
+fn set(surface: &mut Surface, component: &str, value: Value) {
+    let bound = match &surface.components[component] {
+        Component::TextField { value, .. }
+        | Component::CheckBox { value, .. }
+        | Component::ChoicePicker { value, .. }
+        | Component::DateTimeInput { value, .. } => value,
+        other => panic!("{component} is no input: {other:?}"),
+    };
+    let path = bound["@path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{component} is bound to a path"));
+    let mut at = &mut surface.model;
+    for key in path.split('/').skip(1) {
+        at = at
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("{path} runs through objects"))
+            .entry(key)
+            .or_insert_with(|| json!({}));
+    }
+    *at = value;
+}
+
+/// The answer `wanted` gives and `found` as the same: every line before the
+/// last as text, and the last line's action message as JSON, by value.
+fn assert_same_answer(found: &str, wanted: &str, name: &str) {
+    let split = |answer: &str| {
+        let (said, typed) = answer
+            .rsplit_once('\n')
+            .unwrap_or_else(|| panic!("{name}'s answer {answer:?} has two lines"));
+        let message = typed
+            .strip_prefix("a2ui-action: ")
+            .unwrap_or_else(|| panic!("{name}'s answer ends with its action: {typed:?}"));
+        let message: Value = serde_json::from_str(message).expect("the action message is JSON");
+        (said.to_string(), message)
+    };
+    assert_eq!(split(found), split(wanted), "{name}'s answer");
+}
+
+/// Each press a fixture names, made on the surface as stored with the inputs
+/// it sets, does what the fixture says: answers the bead with the respond or
+/// the dismiss write, opens a link, or is disabled by the checks that fail.
+#[test]
+fn every_press_a_fixture_names_does_what_it_says() {
+    let mut pressed = 0;
+    for fixture in fixtures() {
+        let Some(presses) = fixture.expect["presses"].as_array() else {
+            continue;
+        };
+        for press in presses {
+            pressed += 1;
+            let mut surface = read(&fixture.stored, fixture.bead()).expect("a fixture is drawn");
+            for setting in press["set"].as_array().into_iter().flatten() {
+                let component = setting["component"].as_str().expect("names an input");
+                set(&mut surface, component, setting["value"].clone());
+            }
+            let button = press["press"].as_str().expect("names a Button");
+            let item = press["item"].as_u64().map(|item| item as usize);
+            let at = press["at"].as_str().expect("gives its time");
+            let name = format!("{} pressing {button} at {at}", fixture.name);
+            match surface.press(button, item, at) {
+                Pressed::Answers(Answer {
+                    write: Write::Respond,
+                    given,
+                }) => assert_same_answer(
+                    &given,
+                    press["respond"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name} responds, against {press}")),
+                    &name,
+                ),
+                Pressed::Answers(Answer {
+                    write: Write::Dismiss,
+                    given,
+                }) => assert_eq!(
+                    Some(given.as_str()).filter(|given| !given.is_empty()),
+                    press["dismiss"]
+                        .as_object()
+                        .unwrap_or_else(|| panic!("{name} dismisses, against {press}"))
+                        .get("reason")
+                        .map(|reason| reason.as_str().expect("a reason is text")),
+                    "{name}'s reason"
+                ),
+                Pressed::Opens(url) => assert_eq!(url, press["opens"], "{name}"),
+                Pressed::Disabled(failing) => {
+                    assert_eq!(json!(failing), press["disabled"], "{name}");
+                }
+                other => panic!("{name} gave {other:?}, against {press}"),
+            }
+        }
+    }
+    assert!(pressed > 0, "no fixture names a press");
 }
 
 /// The fixture `name`, drawn in `width` columns, a row of text at a time.

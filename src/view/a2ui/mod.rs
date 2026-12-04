@@ -14,6 +14,7 @@ pub(crate) mod fixtures;
 mod format;
 mod marked;
 mod pattern;
+mod press;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -397,6 +398,8 @@ impl Budget {
 /// A surface that read as one the terminal can draw.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Surface {
+    /// The surface's id, which is the bead's.
+    id: String,
     components: BTreeMap<String, Component>,
     model: Value,
 }
@@ -428,6 +431,9 @@ enum Component {
     Button {
         child: String,
         borderless: bool,
+        /// What a press does, as the catalog writes an action.
+        action: Value,
+        checks: Vec<Check>,
     },
     TextField {
         label: Value,
@@ -448,6 +454,14 @@ enum Component {
         label: Option<Value>,
         value: Value,
     },
+}
+
+/// One of a component's checks: a condition that must hold, and what to
+/// say where it does not.
+#[derive(Debug, Clone, PartialEq)]
+struct Check {
+    condition: Value,
+    message: Option<String>,
 }
 
 /// One option a `ChoicePicker` offers.
@@ -610,7 +624,11 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         return Err(Refusal::Malformed);
     }
     nested_well(&components)?;
-    Ok(Surface { components, model })
+    Ok(Surface {
+        id: surface_id.to_string(),
+        components,
+        model,
+    })
 }
 
 /// The values of a component that can hold a binding or a call: every
@@ -975,6 +993,24 @@ fn a_check(value: &Value) -> bool {
     })
 }
 
+/// The checks a component holds, which `keeps_to_the_catalog` has already
+/// checked are each one.
+fn checks(written: &Map<String, Value>) -> Vec<Check> {
+    written
+        .get("@checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|check| Check {
+            condition: check["condition"].clone(),
+            message: check
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
 /// Whether every fixed choice a `kind` of component makes is one the
 /// catalog offers.
 fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
@@ -1040,12 +1076,15 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             description: optional(written, "description", Literal::Text)?,
         },
         "Button" => {
-            if !written.get("action").is_some_and(an_action) {
-                return Err(Refusal::Malformed);
-            }
+            let action = written
+                .get("action")
+                .filter(|action| an_action(action))
+                .ok_or(Refusal::Malformed)?;
             Component::Button {
                 child: text_at(written, "child")?,
                 borderless: choice(written, "variant", "default") == "borderless",
+                action: action.clone(),
+                checks: checks(written),
             }
         }
         "TextField" => Component::TextField {

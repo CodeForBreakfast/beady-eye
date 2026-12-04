@@ -284,7 +284,9 @@ impl<'a> Drawing<'a> {
                     .filter(|description| !description.is_empty());
                 vec![image(description, &url, width)]
             }
-            Component::Button { child, borderless } => {
+            Component::Button {
+                child, borderless, ..
+            } => {
                 let (open, close) = BUTTON;
                 let label = if *borderless {
                     self.component(child, scope, width)
