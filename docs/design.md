@@ -190,7 +190,9 @@ tells the watcher the project changed, as *Telling `bdi` a project changed*
 says. Releasing a
 claim rests on the anomaly for a claim with no live agent, so only the
 terminal offers it, because `bdi web` reads no agents. It names the holder,
-so bd refuses it if the bead's assignee has changed since.
+so bd refuses it if the bead's assignee has changed since. Which writes a
+bead takes is one rule, in `view/offered.rs`, which both viewers read, so
+neither offers a write the other would refuse.
 
 The surface-key write is the one metadata write, as Graeme ruled. It sets or
 clears only the key the configuration names under `[a2ui] surface_key`, and
@@ -4433,6 +4435,15 @@ list does anyway, and `Tab related` is what puts a thing under the cursor. The
 motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
 second way out beside `Esc`, which a row of four cannot afford.
+
+**The writes the bead takes follow the four, each with its key,** as
+`R respond   X dismiss   m comment …` on a bead that needs a human. The
+window offers what a writable page offers, by the same rule, in the same
+order, with a release added where bdi flags a claim with no live agent. A
+key for a write the bead does not take does nothing, and the bead is judged
+as it stands at the press. Nothing else in the window says which writes it
+takes, while the four can be learned once, so the writes go first when the
+row narrows.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the

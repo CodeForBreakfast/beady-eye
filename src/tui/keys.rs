@@ -7,7 +7,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::view::{Action, Edit, Motion, Typing, Write};
+use crate::view::{phrase, Action, Edit, Motion, Typing, Write};
 
 /// One key a reader can press, and the word for it they can read.
 ///
@@ -546,10 +546,23 @@ const IN_BEAD: &[(Action, &str)] = &[
 /// to go. The forest's row hands the foot one form and still goes whole or
 /// not at all, which is where that rule was written and is still right there
 /// — a reader in the forest is held nowhere and can look.
-pub(super) fn bead_key_rows() -> Vec<String> {
-    let named: Vec<String> = IN_BEAD
+///
+/// The writes the bead takes follow, each with its key, in `taken`'s order.
+/// The window gives the reader no other sign of them, and the row gives
+/// them up before any way of moving.
+pub(super) fn bead_key_rows(taken: &[Write]) -> Vec<String> {
+    let moves = IN_BEAD
         .iter()
-        .filter_map(|(action, word)| Some(format!("{} {word}", first_key_for(*action)?)))
+        .map(|(action, word)| (*action, (*word).to_string()));
+    let writes = taken.iter().map(|&write| {
+        (
+            Action::Write(write),
+            phrase::write_named(write).to_lowercase(),
+        )
+    });
+    let named: Vec<String> = moves
+        .chain(writes)
+        .filter_map(|(action, word)| Some(format!("{} {word}", first_key_for(action)?)))
         .collect();
 
     (1..=named.len())
@@ -736,10 +749,27 @@ pub(super) mod tests {
         }
     }
 
-    /// The bead window's row in full, which is the first form the foot is
-    /// handed.
+    /// The bead window's ways of moving in full, which is the row the foot is
+    /// handed once the writes the bead takes have been given up.
     fn whole_row() -> String {
-        bead_key_rows().remove(0)
+        bead_key_rows(&[]).remove(0)
+    }
+
+    /// Each write the bead takes follows the ways of moving, named with the
+    /// key the mapping makes it with, and the row gives the writes up first.
+    #[test]
+    fn the_bead_windows_row_names_each_write_taken_with_its_key() {
+        let forms = bead_key_rows(&crate::view::offered::IN_ORDER);
+
+        assert_eq!(
+            forms.first().expect("the row in full"),
+            &format!(
+                "{}   R respond   X dismiss   m comment   o reopen   x close   \
+                 z defer   p priority   u release",
+                whole_row()
+            )
+        );
+        assert!(forms.contains(&whole_row()), "{forms:?}");
     }
 
     /// Forty columns is what the narrowest supported terminal holds, and a
@@ -815,7 +845,7 @@ pub(super) mod tests {
     /// what is left at the end is the way out.
     #[test]
     fn the_bead_windows_row_gives_up_its_keys_from_the_end() {
-        let forms = bead_key_rows();
+        let forms = bead_key_rows(&[]);
 
         assert_eq!(forms.len(), IN_BEAD.len(), "{forms:?}");
         for (shorter, fuller) in forms.iter().skip(1).zip(&forms) {
@@ -833,7 +863,7 @@ pub(super) mod tests {
     /// two keys says it rather than one of the two things this window does.
     #[test]
     fn the_bead_windows_row_keeps_the_way_to_the_rest_past_what_the_window_does() {
-        let forms = bead_key_rows();
+        let forms = bead_key_rows(&[]);
 
         assert_eq!(
             forms.iter().rev().nth(1).expect("a form naming two keys"),
