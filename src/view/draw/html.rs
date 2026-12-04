@@ -2664,11 +2664,12 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// last. A group of radio buttons is one control, which is the chosen
 /// button where one is chosen. An audio or video player's own controls are
 /// the browser's to walk, so Tab is left to the browser on a player, and
-/// the focus is brought back from wherever it lands outside the Modal.
-/// When the Modal closes, the focus
-/// returns to the control in its trigger that opened it, or to the
-/// trigger's first control. Of one Modal open inside another, the inner
-/// holds the focus.
+/// the focus is brought back from wherever it lands outside the Modal. An
+/// empty stop ends the page while a Modal is open, so that Tab from a
+/// player lands on the page and not in the browser's own controls. When the
+/// Modal closes, the focus returns to the control in its trigger that
+/// opened it, or to the trigger's first control. Of one Modal open inside
+/// another, the inner holds the focus.
 const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
   const WALKS_ITS_OWN_CONTROLS = "audio[controls],video[controls]";
@@ -2678,7 +2679,9 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
     stop.matches("input[type=radio][name]:not(:checked)") &&
     [...document.querySelectorAll("input[type=radio]:checked")].some((chosen) => chosen.name === stop.name && chosen.form === stop.form);
   const stops = (within) =>
-    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.checkVisibility() && !passedOverForTheChosen(stop));
+    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !passedOverForTheChosen(stop));
+  const endsThePage = Object.assign(document.createElement("span"), { tabIndex: 0 });
+  endsThePage.style.position = "fixed";
   const openedFrom = new Map();
   const holdTheFocus = () => {
     for (const [modal, [trigger, opener]] of openedFrom) {
@@ -2693,6 +2696,8 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
       openedFrom.set(modal, [trigger, opener]);
       stops(modal)[0]?.focus();
     }
+    if (openedFrom.size) document.documentElement.append(endsThePage);
+    else endsThePage.remove();
   };
   addEventListener("DOMContentLoaded", () =>
     new MutationObserver(holdTheFocus).observe(document.body, { subtree: true, childList: true }));

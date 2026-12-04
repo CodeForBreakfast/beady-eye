@@ -1513,6 +1513,11 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
         &format!("document.activeElement === {THE_MODALS_BUTTON}"),
         GIVING_UP,
     );
+    assert_eq!(
+        page.evaluate("document.documentElement.lastElementChild === document.body"),
+        true,
+        "the page ends where it did before the Modal opened"
+    );
 }
 
 /// Tab stays inside a Modal that ends in a group of choices, which Tab
@@ -1551,9 +1556,31 @@ fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
 const A_SILENT_CLIP: &str =
     "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
 
+/// Keeps on the page, for each element outside the open Modal that takes the
+/// focus, whether it comes after the Modal on the page.
+const NOTES_THE_FOCUS_OUTSIDE: &str = r#"window.tookTheFocusAfterTheModal = [];
+addEventListener("focusin", (event) => {
+  const modal = document.querySelector(".a2ui-modal-content");
+  if (modal.contains(event.target)) return;
+  const after = modal.compareDocumentPosition(event.target) & Node.DOCUMENT_POSITION_FOLLOWING;
+  window.tookTheFocusAfterTheModal.push(!!after);
+}, true);"#;
+
+/// Leaves nothing the page drew after the open Modal able to take the focus
+/// from Tab, as on the page of a bead that has nothing after its surface.
+const ENDS_THE_PAGE_AT_THE_MODAL: &str = r#"(() => {
+  const modal = document.querySelector(".a2ui-modal-content");
+  for (const stop of document.body.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")) {
+    const after = modal.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (after && !modal.contains(stop)) stop.tabIndex = -1;
+  }
+})()"#;
+
 /// Tab reaches an audio player in a Modal and walks the player's own
 /// controls, which the browser draws inside it, before it comes round to the
-/// Modal's first control without having left the Modal.
+/// Modal's first control. The player is the last thing on the page to take
+/// the focus, and Tab still comes round by the page and not by the browser's
+/// own controls.
 #[cfg(target_os = "linux")]
 #[test]
 fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
@@ -1564,6 +1591,8 @@ fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
                                "url": A_SILENT_CLIP}),
         ],
     );
+    page.evaluate(ENDS_THE_PAGE_AT_THE_MODAL);
+    page.evaluate(NOTES_THE_FOCUS_OUTSIDE);
 
     let mut on_the_player = 0;
     loop {
@@ -1578,6 +1607,11 @@ fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
     assert!(
         on_the_player > 1,
         "Tab stopped on the player {on_the_player} times, so not on its own controls"
+    );
+    assert_eq!(
+        page.evaluate("window.tookTheFocusAfterTheModal.join()"),
+        "true",
+        "what took the focus between the player and the Modal's first control"
     );
 }
 
