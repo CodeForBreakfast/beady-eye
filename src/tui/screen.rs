@@ -1073,14 +1073,14 @@ impl Shown {
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let (bead, answerable) = (node.key(), node.awaits_a_human());
-        match surface.press(&button.id, button.item, &at) {
+        match surface.press(&button.id, &button.items, &at) {
             Pressed::Answers(a2ui::Answer { write, given }) if answerable => {
                 self.make(bead, write, given);
             }
             Pressed::Opens(url) => {
                 self.said = Some(match a2ui::web_address(&url) {
                     Some(url) => match self.opener.open(url) {
-                        Ok(()) => Said::Opened(url.to_string()),
+                        Ok(()) => Said::Opening(url.to_string()),
                         Err(why) => Said::NotOpened {
                             url: url.to_string(),
                             why: why.to_string(),
@@ -2915,7 +2915,7 @@ mod tests {
     fn on(id: &str, item: Option<usize>) -> Pressable {
         Pressable {
             id: id.to_string(),
-            item,
+            items: item.into_iter().collect(),
         }
     }
 
@@ -3110,7 +3110,7 @@ mod tests {
 
         let url = "https://charts.example.org/berths/north";
         assert_eq!(opening.opened(), [url]);
-        assert_eq!(shown.said, Some(Said::Opened(url.to_string())));
+        assert_eq!(shown.said, Some(Said::Opening(url.to_string())));
         assert_eq!(writing.made(), []);
     }
 
@@ -3445,6 +3445,46 @@ mod tests {
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
         assert!(shown.apply(Action::ShowBead));
         shown
+    }
+
+    /// The window brings what the ring moved to into view, and then leaves
+    /// the reader to scroll away from it: `title` is the first row of the
+    /// page, which only a window scrolled to the top draws.
+    fn scrolls_away_from_the_ring(shown: &mut Shown, title: &str) {
+        let reached = bead_page(shown, 120, 8);
+        assert_ne!(reached[0], title, "the ring was brought into view");
+
+        assert!(shown.scroll(Motion::FirstRow));
+        let scrolled = bead_page(shown, 120, 8);
+
+        assert_eq!(
+            scrolled[0], title,
+            "the window stayed where it was scrolled"
+        );
+    }
+
+    /// A reader on a bead the window names can scroll the window off it.
+    #[test]
+    fn the_window_scrolls_away_from_a_named_bead_the_ring_is_on() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        bead_page(&mut shown, 120, 8);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+
+        scrolls_away_from_the_ring(&mut shown, "◐ grv-1.1  a bead in the grove");
+    }
+
+    /// A reader on a Button can scroll the window off it.
+    #[test]
+    fn the_window_scrolls_away_from_a_button_the_ring_is_on() {
+        let (mut shown, ..) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+
+        scrolls_away_from_the_ring(
+            &mut shown,
+            &format!("◐ {}  a bead in the grove", fixture("dismiss").bead()),
+        );
     }
 
     /// The ring stands on the surface's Buttons before the beads this one

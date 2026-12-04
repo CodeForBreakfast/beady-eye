@@ -48,8 +48,9 @@ pub(super) struct Scope<'a> {
     /// The JSON Pointer a relative path starts from: the item's own, inside a
     /// list template, and the data model's root outside one.
     pub(super) base: String,
-    /// Which item of the nearest list template this is, counted from 0.
-    pub(super) index: Option<usize>,
+    /// Which item of each list template around this one it is, outermost
+    /// first, each counted from 0.
+    pub(super) items: Vec<usize>,
 }
 
 impl<'a> Scope<'a> {
@@ -59,16 +60,23 @@ impl<'a> Scope<'a> {
             budget,
             expanded: 0,
             base: String::new(),
-            index: None,
+            items: Vec::new(),
         }
+    }
+
+    /// Which item of the nearest list template this is, counted from 0.
+    pub(super) fn index(&self) -> Option<usize> {
+        self.items.last().copied()
     }
 
     /// The scope of item `index` of the array at `path`.
     pub(super) fn item(&self, path: &str, index: usize) -> Self {
         self.budget.spend(self.cost_of_following(path));
+        let mut items = self.items.clone();
+        items.push(index);
         Scope {
             base: format!("{}/{index}", self.pointer(path)),
-            index: Some(index),
+            items,
             ..self.clone()
         }
     }
@@ -243,7 +251,7 @@ impl<'a> Scope<'a> {
             "not" => Value::Bool(!truth_of(&arg("value"))),
             "and" => Value::Bool(truths(&resolved).all(|truth| truth)),
             "or" => Value::Bool(truths(&resolved).any(|truth| truth)),
-            "@index" => match self.index {
+            "@index" => match self.index() {
                 Some(index) => Value::from(index as f64 + number_arg("offset").unwrap_or(0.0)),
                 None => {
                     self.budget.refuse(Refusal::Malformed);

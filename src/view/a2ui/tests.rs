@@ -172,10 +172,14 @@ fn every_press_a_fixture_names_does_what_it_says() {
                 set(&mut surface, component, setting["value"].clone());
             }
             let button = press["press"].as_str().expect("names a Button");
-            let item = press["item"].as_u64().map(|item| item as usize);
+            let items: Vec<usize> = press["item"]
+                .as_u64()
+                .map(|item| item as usize)
+                .into_iter()
+                .collect();
             let at = press["at"].as_str().expect("gives its time");
             let name = format!("{} pressing {button} at {at}", fixture.name);
-            match surface.press(button, item, at) {
+            match surface.press(button, &items, at) {
                 Pressed::Answers(Answer {
                     write: Write::Respond,
                     given,
@@ -209,6 +213,95 @@ fn every_press_a_fixture_names_does_what_it_says() {
     assert!(pressed > 0, "no fixture names a press");
 }
 
+/// A Button inside a list template inside another is pressed as the
+/// instance the frame drew, with the context of its own item, though the
+/// same place in the inner list draws it in each outer item.
+#[test]
+fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "harbour", "path": "/harbours"}}),
+            json!({"id": "harbour", "component": "Column", "children": {"componentId": "berth", "path": "berths"}}),
+            json!({"id": "berth", "component": "Button", "child": "named",
+                   "action": {"event": {"name": "moor", "context": {"berth": {"@path": "name"}}}}}),
+            json!({"id": "named", "component": "Text", "text": {"@path": "name"}}),
+        ],
+        json!({"harbours": [{"berths": [{"name": "North"}]}, {"berths": [{"name": "South"}]}]}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
+
+    let moored: Vec<String> = drawn
+        .buttons
+        .iter()
+        .map(|button| {
+            let pressable = &button.pressable;
+            match surface.press(&pressable.id, &pressable.items, "2026-03-02T09:00:00.000Z") {
+                Pressed::Answers(Answer { given, .. }) => given,
+                other => panic!("{pressable:?} gave {other:?}"),
+            }
+        })
+        .collect();
+
+    assert_eq!(moored.len(), 2, "each harbour draws its berth's Button");
+    assert!(moored[0].contains(r#""berth":"North""#), "{}", moored[0]);
+    assert!(moored[1].contains(r#""berth":"South""#), "{}", moored[1]);
+}
+
+/// What a Button's action sends is resolved as everything else drawn is, so
+/// a value in it that does not resolve leaves the surface malformed, and a
+/// press on it sends nothing.
+#[test]
+fn a_button_whose_action_does_not_resolve_is_malformed_and_sends_nothing() {
+    let sending = |event: Value| {
+        stored(
+            "ark-7d3",
+            vec![
+                json!({"id": "root", "component": "Button", "child": "said", "action": {"event": event}}),
+                json!({"id": "said", "component": "Text", "text": "Moor"}),
+            ],
+        )
+    };
+    let unplaced = json!({"@call": "@index"});
+    for event in [
+        json!({"name": "moor", "context": {"berth": unplaced}}),
+        json!({"name": "moor", "userMessage": unplaced}),
+    ] {
+        let stored = sending(event.clone());
+        assert_eq!(
+            read(&stored, "ark-7d3")
+                .and_then(|surface| surface.drawn(40, Takes::Answers))
+                .err(),
+            Some(Refusal::Malformed),
+            "{event}"
+        );
+        let surface = read(&stored, "ark-7d3").expect("it is read");
+        assert_eq!(
+            surface.press("root", &[], "2026-03-02T09:00:00.000Z"),
+            Pressed::Nothing,
+            "{event}"
+        );
+    }
+}
+
+/// A Button whose child draws nothing has nowhere for the reader to see it,
+/// so no press reaches it.
+#[test]
+fn a_button_that_draws_nothing_is_not_pressable() {
+    for variant in ["borderless", "default"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "rule", "variant": variant,
+                   "action": {"event": {"name": "moor"}}}),
+            json!({"id": "rule", "component": "Divider", "axis": "vertical"}),
+        ];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(40, Takes::Answers))
+            .expect("it is drawn");
+        assert!(drawn.buttons.is_empty(), "a {variant} Button");
+    }
+}
+
 /// Each Button a press reaches on the fixture `name`, drawn for a bead that
 /// `takes` answers or not, with the text of the spans it is drawn as. Each
 /// span is drawn in its own colours, where the terminal greys a Button no
@@ -236,10 +329,12 @@ fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
         .collect()
 }
 
+/// The Button `id`, as item `item` of the one list template around it
+/// where it is in one.
 fn a_press_on(id: &str, item: Option<usize>) -> Pressable {
     Pressable {
         id: id.to_string(),
-        item,
+        items: item.into_iter().collect(),
     }
 }
 

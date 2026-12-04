@@ -35,12 +35,12 @@ pub(crate) enum Takes {
     NoAnswer,
 }
 
-/// One Button a press reaches: its id, and which instance of it the nearest
-/// list template draws, counted from 0.
+/// One Button a press reaches: its id, and which instance of it the list
+/// templates around it draw, as its item in each, outermost first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pressable {
     pub id: String,
-    pub item: Option<usize>,
+    pub items: Vec<usize>,
 }
 
 /// The A2UI version this renderer speaks.

@@ -1052,7 +1052,7 @@ pub fn said(said: &Said) -> String {
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
         }
-        Said::Opened(url) => format!("opened {url}"),
+        Said::Opening(url) => format!("opening {url}"),
         Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
     }
 }

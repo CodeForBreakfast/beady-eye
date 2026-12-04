@@ -10,7 +10,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, truth_of, Scope};
-use super::press::{acts, failing, Acts};
+use super::press::{acts, failing, sends, Acts};
 use super::{
     Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
     BYTES_A_UNIT,
@@ -317,7 +317,7 @@ impl<'a> Drawing<'a> {
                 #[cfg(test)]
                 self.shown.push(Shown {
                     component: id.to_string(),
-                    item: scope.index,
+                    item: scope.index(),
                     text: said.clone(),
                 });
                 if !self.budget.spend_on(&said) {
@@ -386,13 +386,19 @@ impl<'a> Drawing<'a> {
                 } else {
                     label
                 };
+                // Resolved as everything drawn is, so a value a press could
+                // not send leaves the surface malformed.
+                sends(action, scope);
+                if label.iter().all(|row| row.width() == 0) {
+                    return label;
+                }
                 if !self.reaches(scope, action, checks) {
                     return greyed(label);
                 }
                 let button = self.pressable.len();
                 self.pressable.push(Pressable {
                     id: id.to_string(),
-                    item: scope.index,
+                    items: scope.items.clone(),
                 });
                 label
                     .into_iter()

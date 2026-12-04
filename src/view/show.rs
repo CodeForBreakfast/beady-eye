@@ -133,6 +133,9 @@ pub struct Show {
     /// Each Button of the bead's A2UI surface a press reached on the last
     /// frame, in the order the surface draws them.
     buttons: Vec<Pressable>,
+    /// Whether the ring has moved since the last frame, which brings what it
+    /// is on into view. Only a move does, so the reader can scroll away.
+    moved: bool,
 }
 
 /// What the window's ring is on.
@@ -214,11 +217,13 @@ impl Show {
     /// Put the window on one of the beads this one names.
     pub fn go_to(&mut self, on: &str) {
         self.on = Some(On::Bead(on.to_string()));
+        self.moved = true;
     }
 
     /// Put the window on a Button of the bead's A2UI surface.
     pub fn press_on(&mut self, button: Pressable) {
         self.on = Some(On::Button(button));
+        self.moved = true;
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -1166,9 +1171,9 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// page's tone.
 ///
 /// The bead the window is on is drawn as the forest draws the row the
-/// selection is on, and brought inside the window where the last frame left
-/// it beyond what there was room for — a ring nobody can see is a ring the
-/// reader has lost.
+/// selection is on, and brought inside the window on the frame after the
+/// ring moves to it — a ring nobody can see is a ring the reader has lost.
+/// After that the window stays where the reader scrolls it.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     frame: &mut Frame,
@@ -1201,7 +1206,8 @@ pub fn show(
         .on()
         .and_then(|id| at(node, mentioned, id))
         .and_then(|at| page.related.get(at).copied());
-    if let Some(row) = on {
+    let moved = std::mem::take(&mut view.moved);
+    if let Some(row) = on.filter(|_| moved) {
         view.reveal(row);
     }
     let mut rows = page.rows;
@@ -1212,7 +1218,7 @@ pub fn show(
                     let span = &mut rows[row][span];
                     span.style = span.style.patch(palette::SELECTED);
                 }
-                if let Some(&(first, _)) = drawn.spans.first() {
+                if let Some(&(first, _)) = drawn.spans.first().filter(|_| moved) {
                     view.reveal(first);
                 }
             }

@@ -89,6 +89,39 @@ pub(super) fn acts(action: &Value) -> Acts {
     }
 }
 
+/// What a press on a Button sends, resolved in the scope it is drawn in.
+pub(super) enum Sends {
+    /// An event, with its `userMessage` where it gives one and its context.
+    Event {
+        said: Option<String>,
+        context: Map<String, Value>,
+    },
+    /// A link to open.
+    Link(String),
+    Nothing,
+}
+
+/// What the Button action `action` sends when pressed in `scope`, spending
+/// what resolving it costs.
+pub(super) fn sends(action: &Value, scope: &Scope) -> Sends {
+    match acts(action) {
+        Acts::Answers => {
+            let event = &action["event"];
+            Sends::Event {
+                said: event.get("userMessage").map(|said| scope.text(said)),
+                context: event["context"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key.clone(), scope.resolve(value)))
+                    .collect(),
+            }
+        }
+        Acts::Opens => Sends::Link(scope.text(&action["functionCall"]["args"]["url"])),
+        Acts::Nothing => Sends::Nothing,
+    }
+}
+
 /// The message of each of `checks` that fails in `scope`, in their order. A
 /// check that says nothing fails with an empty message.
 pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
@@ -101,14 +134,14 @@ pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
 
 impl Surface {
     /// What pressing the Button `button` does, at the time `at`, given as an
-    /// ISO 8601 timestamp. `item` picks which of its instances inside the
-    /// nearest list template, counted from 0.
-    pub(crate) fn press(&self, button: &str, item: Option<usize>, at: &str) -> Pressed {
+    /// ISO 8601 timestamp. `items` picks which of its instances, as its item
+    /// in each list template around it, outermost first.
+    pub(crate) fn press(&self, button: &str, items: &[usize], at: &str) -> Pressed {
         let budget = Budget::new();
         let root = Scope::root(&self.model, &budget);
         let (Some(Component::Button { action, checks, .. }), Some(scope)) = (
             self.components.get(button),
-            self.scope_of(ROOT, &root, button, item),
+            self.scope_of(ROOT, &root, button, items),
         ) else {
             return Pressed::Nothing;
         };
@@ -116,43 +149,37 @@ impl Surface {
         if !failing.is_empty() {
             return Pressed::Disabled(failing);
         }
-        match acts(action) {
-            Acts::Opens => {
-                return Pressed::Opens(scope.text(&action["functionCall"]["args"]["url"]));
-            }
-            Acts::Nothing => return Pressed::Nothing,
-            Acts::Answers => {}
+        let sends = sends(action, &scope);
+        if budget.refusal().is_some() {
+            return Pressed::Nothing;
         }
-        let event = &action["event"];
+        let (said, context) = match sends {
+            Sends::Link(url) => return Pressed::Opens(url),
+            Sends::Nothing => return Pressed::Nothing,
+            Sends::Event { said, context } => (said, context),
+        };
         let mut sent = Map::new();
-        sent.insert("name".into(), event["name"].clone());
+        sent.insert("name".into(), action["event"]["name"].clone());
         sent.insert("surfaceId".into(), json!(self.id));
         sent.insert("sourceComponentId".into(), json!(button));
         sent.insert("timestamp".into(), json!(at));
-        if let Some(said) = event.get("userMessage") {
-            sent.insert("userMessage".into(), json!(scope.text(said)));
+        if let Some(said) = said {
+            sent.insert("userMessage".into(), json!(said));
         }
-        let context: Map<String, Value> = event["context"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(key, value)| (key.clone(), scope.resolve(value)))
-            .collect();
         sent.insert("context".into(), Value::Object(context));
         Pressed::Answers(answer(&json!({ "version": VERSION, "action": sent })))
     }
 
-    /// The scope the component `button` is drawn in as instance `item` of
-    /// the nearest list template, found by walking down from `id` drawn in
-    /// `scope`.
+    /// The scope the component `button` is drawn in as the instance `items`
+    /// names, found by walking down from `id` drawn in `scope`.
     fn scope_of<'a>(
         &'a self,
         id: &str,
         scope: &Scope<'a>,
         button: &str,
-        item: Option<usize>,
+        items: &[usize],
     ) -> Option<Scope<'a>> {
-        if id == button && scope.index == item {
+        if id == button && scope.items == items {
             return Some(scope.clone());
         }
         let children = match self.components.get(id)? {
@@ -160,18 +187,18 @@ impl Surface {
             | Component::Row(children)
             | Component::List { children, .. } => children,
             Component::Card(child) | Component::Button { child, .. } => {
-                return self.scope_of(child, scope, button, item);
+                return self.scope_of(child, scope, button, items);
             }
             _ => return None,
         };
         match children {
             Children::Listed(ids) => ids
                 .iter()
-                .find_map(|child| self.scope_of(child, scope, button, item)),
+                .find_map(|child| self.scope_of(child, scope, button, items)),
             Children::Template { component, path } => {
                 let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
                 (0..count).find_map(|index| {
-                    self.scope_of(component, &scope.item(path, index), button, item)
+                    self.scope_of(component, &scope.item(path, index), button, items)
                 })
             }
         }
