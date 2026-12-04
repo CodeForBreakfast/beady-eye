@@ -5344,7 +5344,7 @@ forms.** Where the page offers the response, a press whose event is
 `beads.dismiss` posts the dismissal, with the action's resolved
 `userMessage` as the reason or with none. Any other press posts the
 response the convention's section 3 gives: the `userMessage`, or the event's
-name where there is none, then `a2ui-action: ` and A2UI v1.0's action
+name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
 message on one line. Each goes through a form of its own with the panel's
 token, and leaves the panel's own forms as the reader had them. Like any
 write, the press lands the reader on a page drawn afresh, so words typed into

@@ -160,7 +160,7 @@ const answer = (action) => {
   if (!form) return;
   const words = dismissing
     ? (action.userMessage ?? "")
-    : `${action.userMessage ?? action.name}\na2ui-action: ${JSON.stringify({ version: "1.0", action })}`;
+    : `${action.userMessage?.trim() ? action.userMessage : action.name}\na2ui-action: ${JSON.stringify({ version: "1.0", action })}`;
   holder.dataset.answering = "";
   settle(holder);
   // A form of its own, which leaves the panel's form as the reader had it.

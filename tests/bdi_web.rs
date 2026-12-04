@@ -2197,7 +2197,9 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                 let asked = asked
                     .strip_prefix("respond --response=")
                     .unwrap_or_else(|| panic!("{fixture}: {button} asked for {asked}"));
-                let (said, action) = asked.rsplit_once('\n').expect("two lines");
+                let (said, action) = asked
+                    .rsplit_once('\n')
+                    .unwrap_or_else(|| panic!("{fixture}: {button} answered on one line: {asked}"));
                 let (wanted_said, wanted_action) = respond.rsplit_once('\n').expect("two lines");
                 assert_eq!(said, wanted_said, "{fixture}: {button}");
                 let typed = |line: &str| -> serde_json::Value {
