@@ -292,7 +292,7 @@ const PAGE_A2UI: &str = "\
 --a2ui-color-primary:var(--accent);--a2ui-color-on-primary:var(--on-accent);\
 --a2ui-color-secondary:var(--sunk);--a2ui-color-on-secondary:var(--fg);\
 --a2ui-color-border:var(--line);--a2ui-color-input:var(--surface);--a2ui-color-on-input:var(--fg);\
---a2ui-text-caption-color:var(--muted);--a2ui-text-a-color:var(--accent);\
+--a2ui-text-color:var(--fg);--a2ui-text-caption-color:var(--muted);--a2ui-text-a-color:var(--accent);\
 --a2ui-textfield-color-error:var(--status-blocked);--a2ui-checkbox-color-error:var(--status-blocked);\
 --a2ui-slider-color-error:var(--status-blocked)";
 
@@ -536,6 +536,26 @@ mod tests {
         assert!(
             page_colours().contains(&format!(":root{{{PAGE_LIGHT};{PAGE_SIXTEEN};{PAGE_A2UI}}}"))
         );
+    }
+
+    /// A colour A2UI's renderer reads with a fixed fallback and never sets
+    /// itself would draw in that fallback whatever the page's theme, so the
+    /// page names each one.
+    #[test]
+    fn no_colour_of_a2uis_renderer_is_left_to_its_fixed_fallback() {
+        let script = crate::view::draw::html::SURFACE_SCRIPT;
+        let fixed = script.split("var(--a2ui-").skip(1).filter_map(|after| {
+            let (name, fallback) = after.split_once(',')?;
+            let fixed = fallback.trim_start().starts_with('#');
+            let set_by_the_renderer = script.contains(&format!("--a2ui-{name}: "));
+            (fixed && !set_by_the_renderer).then(|| format!("--a2ui-{name}"))
+        });
+        for name in fixed {
+            assert!(
+                PAGE_A2UI.contains(&format!("{name}:")),
+                "{name} is left to A2UI's fixed fallback"
+            );
+        }
     }
 
     /// The contrast between two of a page theme's colours, as WCAG measures it.
