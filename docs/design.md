@@ -5325,7 +5325,18 @@ opens, so a letter typed elsewhere on the page opens nothing. Each write is made
 names, passed to bd as `--actor`, and a run started with `--writes` and
 no actor refuses to start. A write that lands sends the reader back to the
 bead's page with `303 See Other`, and asks for the project to be read again
-without waiting for that read.
+without waiting for that read. So the page the reader lands on can still show
+the bead as it stood, and an open page redraws it once the read answers. The
+address it sends them to names the write under `wrote`, with a receipt signed
+by the run's key, and the top of the bead's panel says in the terminal's words
+for the write that it was made, such as `arkham · ark-7 · commented on`. A
+page says it only where the receipt is one the run serving it gave, so an
+address made by hand, or opened on another run or a read-only one, says
+nothing.
+No link on the page carries `wrote` on, so the words go once the reader moves
+on. A
+refused one says what bdi made of bd's failure, as a read's failure is said,
+and never shows bd's own stderr, which can name the tracker's credentials.
 
 **A press on a Button in the bead's A2UI surface answers through the same
 forms.** Where the page offers the response, a press whose event is
@@ -5337,10 +5348,7 @@ message on one line. Each goes through a form of its own with the panel's
 token, so words the reader typed into the panel's own forms stay where they
 are. Once a press has posted, the surface takes no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
-the terminal's words have it. So the page the reader lands on can still show
-the bead as it stood, and an open page redraws it once the read answers. A
-refused one says what bdi made of bd's failure, as a read's failure is said,
-and never shows bd's own stderr, which can name the tracker's credentials.
+the terminal's words have it.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's

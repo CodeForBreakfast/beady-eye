@@ -7,3 +7,5 @@ Minor release, **0.49.0 → 0.50.0**.
 **A bead's page in `bdi web` shows the A2UI layout an agent stored on the bead.** Where `[a2ui] surface_key` in your config names the key, the page draws that layout in its own colours under the description, and leaves out the part of the description the layout replaces. On a writable page, a button in the layout answers a bead that needs a human, as a response or as a dismissal, and elsewhere the layout's inputs and answering buttons are greyed. A browser that runs no script shows the whole description instead.
 
 **A bead's window in the terminal names the writes the bead takes.** The foot lists each one with its key, such as `R respond` and `X dismiss` on a bead waiting on your answer. A key for a write the bead cannot take, such as `o` on an open bead, does nothing.
+
+**A bead's page in `bdi web` says when a write from it lands.** After a comment, a close or any other write the page offers, the top of the bead's panel says what was made, in the words the terminal's foot uses, such as `arkham · ark-7 · commented on`.
