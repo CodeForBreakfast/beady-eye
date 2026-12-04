@@ -134,10 +134,10 @@ impl Line {
             afforded
         };
 
-        let words = if self.verbatim {
-            vec![self.spans.clone()]
+        let words: Box<dyn Iterator<Item = Vec<Span<'static>>>> = if self.verbatim {
+            Box::new(std::iter::once(self.spans.clone()))
         } else {
-            words(&self.spans)
+            Box::new(words(&self.spans))
         };
         for word in words {
             let mut word = if row.is_empty() {
@@ -172,28 +172,31 @@ impl Line {
 
 /// The words of a line, each in the runs of style it was written in. A word
 /// is what sits between spaces, whatever style changes happen inside it.
-fn words(spans: &[Span<'static>]) -> Vec<Vec<Span<'static>>> {
-    let mut words: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut open = false;
-    for span in spans {
-        for (n, piece) in span.content.split(char::is_whitespace).enumerate() {
-            if n > 0 {
-                open = false;
+/// Each word is made only as the layout reaches it, so a layout that stops
+/// at its allowance makes none of the words after.
+fn words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = Vec<Span<'static>>> + 'a {
+    let mut pieces = spans
+        .iter()
+        .flat_map(|span| {
+            span.content
+                .split(char::is_whitespace)
+                .enumerate()
+                .map(move |(n, piece)| (n > 0, piece, span.style))
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let mut word: Vec<Span<'static>> = Vec::new();
+        while let Some(&(after_a_space, piece, style)) = pieces.peek() {
+            if after_a_space && !word.is_empty() {
+                break;
             }
-            if piece.is_empty() {
-                continue;
+            pieces.next();
+            if !piece.is_empty() {
+                word.push(Span::styled(piece.to_string(), style));
             }
-            if !open {
-                words.push(Vec::new());
-                open = true;
-            }
-            words
-                .last_mut()
-                .expect("a word was just opened")
-                .push(Span::styled(piece.to_string(), span.style));
         }
-    }
-    words
+        (!word.is_empty()).then_some(word)
+    })
 }
 
 /// What a run of spans takes up on screen, in columns.

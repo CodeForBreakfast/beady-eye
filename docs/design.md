@@ -4333,8 +4333,9 @@ its own:
   horizontal. **Row** draws them side by side, two columns apart, where they
   fit across the window, and one under another where they do not.
 - **Card** draws its child in a box. **Divider** draws a rule across, or,
-  where its axis is vertical, a rule down between children side by side, as
-  tall as the tallest of them, and nothing where nothing lies beside it.
+  where its axis is vertical, a rule down among children side by side, as
+  tall as the tallest of them, at an edge as between two, and nothing where
+  nothing lies beside it.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
