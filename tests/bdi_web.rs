@@ -1472,13 +1472,18 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
 
     // Escape dismisses a Modal the surface has open, and leaves the bead's
     // page where it is.
+    // Escape in a field inside the Modal dismisses it too.
     let mut peeking = a_surface_saying("The lamp is lit");
     peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
     for component in [
         serde_json::json!({"id": "peek", "component": "Modal",
-                           "trigger": "peek_label", "content": "peek_said"}),
+                           "trigger": "peek_label", "content": "peek_inside"}),
         serde_json::json!({"id": "peek_label", "component": "Text", "text": "Look closer"}),
+        serde_json::json!({"id": "peek_inside", "component": "Column",
+                           "children": ["peek_said", "peek_note"]}),
         serde_json::json!({"id": "peek_said", "component": "Text", "text": "The wick is short"}),
+        serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                           "value": {"@path": "/note"}}),
     ] {
         peeking["createSurface"]["components"]
             .as_array_mut()
@@ -1505,6 +1510,44 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         page.evaluate("!!document.querySelector('aside>a.close')"),
         serde_json::json!(true),
         "the bead's page is still open"
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-trigger').click()");
+    page.until(
+        "!!document.querySelector('aside .a2ui-modal-content input')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-content input').focus()");
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside>a.close')"),
+        serde_json::json!(true),
+        "the bead's page is still open"
+    );
+
+    // A part of the surface that fails to draw only once the reader opens
+    // it, here the Modal's Text, refuses the surface then.
+    page.evaluate(
+        "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-trigger').click()");
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+        })
+    );
+    page.evaluate("location.reload()");
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
     );
 
     // bdi reads only what the convention asks of a surface. A2UI's renderer

@@ -2639,26 +2639,27 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 "##;
 
 /// The part of the page's script that closes an open bead on Escape, as
-/// its close link does. Escape is left to a field being typed in, but for
-/// an empty one in a write's entry, which it closes. It dismisses a Modal
-/// the bead's A2UI surface has open, the innermost first, as the Modal's
-/// own close button does, and then closes an open menu
+/// its close link does. It first dismisses a Modal the bead's A2UI surface
+/// has open, the innermost first, as the Modal's own close button does,
+/// whatever in it holds the focus. Escape is otherwise left to a field
+/// being typed in, but for an empty one in a write's entry, which it
+/// closes. It then closes an open menu
 /// or entry before the bead, the one the focus is in first, and never the
 /// entry the page opened on unless the focus is in it. It never closes a bead while a write's field holds
 /// words, so no words typed are lost, and an Escape held down acts once.
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing) return;
+  const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
+  if (modal) {
+    modal.click();
+    return;
+  }
   if (event.target.matches?.("input,textarea,select")) {
     const entry = event.target.closest("details");
     if (!entry || event.target.value) return;
     entry.open = false;
     entry.querySelector("summary").focus();
-    return;
-  }
-  const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
-  if (modal) {
-    modal.click();
     return;
   }
   const menu = event.target.closest?.("details[open]") ?? document.querySelector("details[open]:not([data-open-at-rest])");
