@@ -2123,6 +2123,99 @@ fn typing_in_an_a2ui_surface_never_costs_the_reader_the_surface() {
     );
 }
 
+/// A change to the stored surface while the reader is filling it in keeps
+/// what they typed wherever the new surface binds the same path, and says
+/// on the page that the rest was dropped. The focus stays in the field the
+/// reader was typing in where the new surface still holds it, and goes to
+/// the bead's panel where it does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_surface_changing_under_the_reader_keeps_their_focus_and_their_words() {
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow many wicks?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-changing",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let (_web, address, tracker) =
+        serving(&home, &surfaced(MARKED, &a_surface_counting_wicks()), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    let field = |label: &str| {
+        format!(
+            "[...document.querySelectorAll('aside .a2ui a2ui-basic-textfield')] \
+             .find((it) => it.querySelector('label')?.textContent === '{label}')?.querySelector('input')"
+        )
+    };
+    page.evaluate(&format!("{}.focus()", field("Wicks")));
+    page.evaluate(&format!("{}.select()", field("Wicks")));
+    page.type_text("5");
+    page.evaluate(&format!("{}.focus()", field("Note")));
+    page.type_text("Trim them");
+    page.until(
+        &format!("{}.value === 'Trim them'", field("Note")),
+        GIVING_UP,
+    );
+
+    // The new surface still asks for the note, under the same id, and no
+    // longer asks how many wicks.
+    let mut trimming = a_surface_counting_wicks();
+    trimming["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["note", "even"]},
+        {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+        {"id": "even", "component": "Text", "text": "Trim them to an even length"}
+    ]);
+    trimming["createSurface"]["dataModel"] = serde_json::json!({"note": ""});
+    tracker.holds(&surfaced(MARKED, &trimming));
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('even length') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    let left = format!(
+        "({{ note: {note}?.value ?? null, typing: document.activeElement === {note}, \
+            dropped: (() => {{ const it = document.querySelector('aside .dropped'); \
+              return !!it && getComputedStyle(it).display !== 'none' && it.textContent.trim() !== ''; }})() }})",
+        note = field("Note"),
+    );
+    assert_eq!(
+        page.evaluate(&left),
+        serde_json::json!({"note": "Trim them", "typing": true, "dropped": true}),
+        "the change cost the reader their note or their place, or dropped the count without a word"
+    );
+
+    // A surface binding the same path under another id still takes the
+    // words, and the panel takes the focus the gone field held.
+    let mut remarking = trimming.clone();
+    remarking["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["remark"]},
+        {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "/note"}}
+    ]);
+    tracker.holds(&surfaced(MARKED, &remarking));
+    page.until(
+        &format!(
+            "!!{} && !!document.querySelector('aside .a2ui[data-drawn]')",
+            field("Remark")
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(&format!(
+            "[{}.value, document.activeElement === document.querySelector('aside')]",
+            field("Remark")
+        )),
+        serde_json::json!(["Trim them", true]),
+        "the words or the focus went with the field that held them"
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {
