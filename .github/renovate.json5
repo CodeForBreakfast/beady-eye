@@ -59,6 +59,15 @@
       addLabels: ["renovate/needs-review"],
     },
     {
+      // web/ bundles A2UI's renderer into the script bdi web serves, which
+      // the crate carries. A bump there lands only with the rebuilt script
+      // and the moved webModules hash in flake.nix in the same pull request,
+      // which CI refuses until both arrive, so none merges unattended.
+      matchFileNames: ["web/**"],
+      automerge: false,
+      addLabels: ["renovate/needs-review", "renovate/web"],
+    },
+    {
       // Lock-file maintenance deletes the lock and lets cargo and nix rebuild
       // it, so the versions come from their own resolvers and the age gate
       // above never sees them. It stays on because it is the only route by

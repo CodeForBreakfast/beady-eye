@@ -1,6 +1,6 @@
 ---
 name: renovate
-description: Use when asked to triage, review, evaluate, drain or process beady-eye's Renovate pull requests — the minor, major and lock-file-maintenance bumps Renovate opens and holds rather than merging. Also use for a held bump of beads, the flake input that pins bd, at any update type, patch included. Not for cutting a release, and not for the other patch and digest updates Renovate lands on its own.
+description: Use when asked to triage, review, evaluate, drain or process beady-eye's Renovate pull requests — the minor, major and lock-file-maintenance bumps Renovate opens and holds rather than merging. Also use for a held bump of beads, the flake input that pins bd, or of a package under web/, at any update type, patch included. Not for cutting a release, and not for the other patch and digest updates Renovate lands on its own.
 ---
 
 # Evaluate held Renovate pull requests
@@ -8,7 +8,8 @@ description: Use when asked to triage, review, evaluate, drain or process beady-
 `.github/renovate.json5` sets `automerge: true`, so patch and digest updates
 land unattended once CI is green, behind a seven-day `minimumReleaseAge`. Three
 kinds are held instead, labelled `renovate/needs-review`: **minor**, **major**,
-and **lock-file maintenance**. Renovate opens them and stops.
+and **lock-file maintenance**. Renovate opens them and stops. A bump under
+`web/` is held at every update type, as *web* below says.
 
 Lock-file maintenance is held for a reason the other two do not share: it
 deletes the lock and lets cargo and nix re-resolve, so the versions come from
@@ -135,6 +136,33 @@ past the bd it serves, and raising the floor is its own user-facing change.
 
 **Fix a break in the bump's own pull request,** on the same branch. File each
 opportunity as its own bead, as step 5 says.
+
+### web
+
+`web/` bundles A2UI's Lit renderer into `src/view/draw/html/surface.js`, the
+script `bdi web` serves, and the crate carries that script. Every bump there is
+labelled `renovate/web` and held whatever its update type, because CI refuses
+it until two things land on its branch: the `webModules` hash in `flake.nix`
+and the rebuilt script.
+
+```bash
+gh pr checkout <number>
+# set webModules' outputHash to pkgs.lib.fakeHash, then copy the hash it reports
+nix build .#checks.x86_64-linux.surface-script
+bun install --cwd web --frozen-lockfile --ignore-scripts
+bun run --cwd web build
+git commit -am 'chore(deps): rebuild the surface script for <package> <version>' && git push
+```
+
+**Read the renderer's changelog for what the page relies on.** `web/src/surface.js`
+says what it asks of the renderer. A change to `MessageProcessor`, the
+`<a2ui-surface>` element, `setMarkdownRenderer` or the `--a2ui-*` variables
+that `PAGE_A2UI` in `src/view/palette.rs` sets is a change to bdi's page. A
+new A2UI protocol version is adopted only once every viewer of the convention
+speaks it.
+
+**The browser tests are the evidence.** `tests/bdi_web.rs` draws every shared
+fixture with the bundled renderer in Chromium.
 
 ## 4. Gate
 

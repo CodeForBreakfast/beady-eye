@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::fixtures::fixtures;
-use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
+use super::{
+    above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
+};
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {
@@ -18,6 +20,7 @@ fn because(refusal: &Refusal) -> &'static str {
         Refusal::Component(_) => "component",
         Refusal::AgentFunction(_) => "agent_function",
         Refusal::TooLarge => "too_large",
+        Refusal::Grows => "grows",
     }
 }
 
@@ -50,6 +53,66 @@ fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reas
             );
         }
     }
+}
+
+#[test]
+fn every_fixture_a_viewer_draws_the_page_draws_and_every_other_it_falls_back_on_for_its_reason() {
+    for fixture in fixtures() {
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
+        let checked = on_the_page(&fixture.stored, bead);
+        if fixture.expect["draws"] == Value::Bool(true) {
+            assert_eq!(checked, Ok(()), "{} is not drawn on the page", fixture.name);
+        } else {
+            let refusal = checked.expect_err(&fixture.name);
+            assert_eq!(
+                because(&refusal),
+                fixture.expect["because"],
+                "{} falls back on the page for the wrong reason",
+                fixture.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_page_draws_the_basic_components_the_terminal_does_not() {
+    for (component, written) in [
+        ("Video", json!({"url": "https://example.com/tide.mp4"})),
+        (
+            "AudioPlayer",
+            json!({"url": "https://example.com/tide.mp3"}),
+        ),
+        ("Slider", json!({"value": 3, "min": 0, "max": 10})),
+        (
+            "Tabs",
+            json!({"tabs": [{"title": "Tide", "child": "gauge"}]}),
+        ),
+        ("Modal", json!({"trigger": "gauge", "content": "gauge"})),
+    ] {
+        let mut root = json!({"id": "root", "component": component});
+        root.as_object_mut()
+            .expect("an object")
+            .extend(written.as_object().expect("an object").clone());
+        let gauge = json!({"id": "gauge", "component": "Text", "text": "High water"});
+        let surface = stored("ark-7d2", vec![root, gauge]);
+        assert_eq!(
+            read(&surface, "ark-7d2").err(),
+            Some(Refusal::Component(component.to_string())),
+            "the terminal draws {component}"
+        );
+        assert_eq!(on_the_page(&surface, "ark-7d2"), Ok(()), "{component}");
+    }
+}
+
+#[test]
+fn a_surface_with_no_root_is_malformed_on_the_page() {
+    let surface = stored(
+        "ark-7d2",
+        vec![json!({"id": "gauge", "component": "Text", "text": "High water"})],
+    );
+    assert_eq!(on_the_page(&surface, "ark-7d2"), Err(Refusal::Malformed));
 }
 
 #[test]
@@ -458,11 +521,9 @@ fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
     assert_eq!(drawn.rows.len(), "Fell.".len());
 }
 
-/// Each level draws the one below it ten times, so seven levels would draw
-/// ten million components. The drawing runs out long before, and says the
-/// surface is too large rather than drawing part of it.
-#[test]
-fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+/// Seven Columns, each naming the one below it ten times over a Divider, so
+/// a surface of eight components expands into ten million.
+fn multiplied_tenfold_seven_deep() -> Vec<Value> {
     let mut components = vec![json!({"id": "l7", "component": "Divider"})];
     for level in 0..7 {
         let id = if level == 0 {
@@ -476,8 +537,255 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
             "children": vec![format!("l{}", level + 1); 10],
         }));
     }
-    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    components
+}
+
+/// Each level draws the one below it ten times, so seven levels would draw
+/// ten million components. The drawing runs out long before, and says the
+/// surface is too large rather than drawing part of it.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+    let surface = read(
+        &stored("ark-7d3", multiplied_tenfold_seven_deep()),
+        "ark-7d3",
+    )
+    .expect("it reads");
     assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
+/// The page refuses the same surface before the reader's browser tries to
+/// draw ten million elements.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_pages_cap_is_too_large_on_the_page() {
+    let surface = stored("ark-7d3", multiplied_tenfold_seven_deep());
+    assert_eq!(on_the_page(&surface, "ark-7d3"), Err(Refusal::TooLarge));
+}
+
+/// A surface of a List over `rows`, whose template is the component `row`,
+/// and which also holds `components`.
+fn listed(rows: Vec<Value>, components: Vec<Value>) -> String {
+    let mut all = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+    ];
+    all.extend(components);
+    json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": all,
+        "dataModel": {"rows": rows},
+    }})
+    .to_string()
+}
+
+/// A surface expanding into exactly as many components as the page draws is
+/// drawn, and one more is too large. A template's component counts once for
+/// each item of the list it reads.
+#[test]
+fn the_page_draws_as_many_components_as_its_cap_and_no_more() {
+    let divided = |items: usize| {
+        listed(
+            vec![json!(0); items],
+            vec![json!({"id": "row", "component": "Divider"})],
+        )
+    };
+    // The List, then a Divider for each item.
+    assert_eq!(
+        on_the_page(&divided(MOST_ON_THE_PAGE - 1), "ark-7d3"),
+        Ok(())
+    );
+    assert_eq!(
+        on_the_page(&divided(MOST_ON_THE_PAGE), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// A template inside a template reads its list from the item it is drawn
+/// for, and each of that list's items counts too.
+#[test]
+fn the_page_counts_a_nested_templates_items_from_the_item_it_is_drawn_for() {
+    let marked = |items: usize| {
+        listed(
+            vec![json!({"marks": [0, 0, 0]}); items],
+            vec![
+                json!({"id": "row", "component": "Row", "children": {"componentId": "mark", "path": "marks"}}),
+                json!({"id": "mark", "component": "Divider"}),
+            ],
+        )
+    };
+    // The List, then a Row and its three marks for each item.
+    let most = (MOST_ON_THE_PAGE - 1) / 4;
+    assert_eq!(on_the_page(&marked(most), "ark-7d3"), Ok(()));
+    assert_eq!(
+        on_the_page(&marked(most + 1), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// The page reads a template's list where A2UI's renderer reads it, where an
+/// empty segment names nothing and `.` names the item the template is drawn
+/// for, so neither spelling takes a surface past the cap.
+#[test]
+fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
+    for path in ["/rows/", "//rows"] {
+        let mut surface: Value = serde_json::from_str(&listed(
+            vec![json!(0); MOST_ON_THE_PAGE],
+            vec![json!({"id": "row", "component": "Divider"})],
+        ))
+        .expect("JSON");
+        surface["createSurface"]["components"][0]["children"]["path"] = path.into();
+        assert_eq!(
+            on_the_page(&surface.to_string(), "ark-7d3"),
+            Err(Refusal::TooLarge),
+            "{path}"
+        );
+    }
+    let dotted = listed(
+        vec![json!([0, 0, 0]); MOST_ON_THE_PAGE / 4 + 1],
+        vec![
+            json!({"id": "row", "component": "Row", "children": {"componentId": "mark", "path": "."}}),
+            json!({"id": "mark", "component": "Divider"}),
+        ],
+    );
+    assert_eq!(on_the_page(&dotted, "ark-7d3"), Err(Refusal::TooLarge));
+}
+
+/// An input that could lengthen a list a template draws would let the
+/// reader grow the surface past the page's cap, so the page refuses it. One
+/// writing inside an item the list already holds lengthens nothing, as a
+/// CheckBox on each row does, and nor does a single choice writing its one
+/// item over a list that holds one already.
+#[test]
+fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
+    let with_all = |inputs: Vec<Value>, model: &Value| {
+        let named: Vec<String> = (0..inputs.len()).map(|at| format!("input{at}")).collect();
+        let children: Vec<&str> = ["list"]
+            .into_iter()
+            .chain(named.iter().map(String::as_str))
+            .collect();
+        let mut components = vec![
+            json!({"id": "root", "component": "Column", "children": children}),
+            json!({"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+            json!({"id": "row", "component": "Text", "text": {"@path": "seen"}}),
+        ];
+        for (mut input, id) in inputs.into_iter().zip(named) {
+            input["id"] = id.into();
+            components.push(input);
+        }
+        on_the_page(
+            &stored_with("ark-7d3", components, model.clone()),
+            "ark-7d3",
+        )
+    };
+    let with = |input: Value, model: &Value| with_all(vec![input], model);
+    let two = json!({"rows": [{"seen": false}, {"seen": true}]});
+    let field =
+        |at: &str| json!({"component": "TextField", "label": "Mark", "value": {"@path": at}});
+    let choice = |variant: &str| {
+        json!({"component": "ChoicePicker", "variant": variant,
+               "options": [{"label": "Tide", "value": "tide"}],
+               "value": {"@path": "/rows"}})
+    };
+    assert_eq!(with(choice("multipleSelection"), &two), Err(Refusal::Grows));
+    assert_eq!(with(choice("several"), &two), Err(Refusal::Grows));
+    let chosen = json!({"rows": ["tide"]});
+    assert_eq!(with(choice("multipleSelection"), &chosen), Ok(()));
+    let mut more = choice("multipleSelection");
+    more["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": "ebb"}]);
+    assert_eq!(with(more, &chosen), Err(Refusal::Grows));
+    let mut read = choice("multipleSelection");
+    read["options"] = json!({"@path": "/offered"});
+    assert_eq!(with(read, &chosen), Err(Refusal::Grows));
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rows/0")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rows")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/")], &chosen),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with_all(vec![choice("multipleSelection"), field("/rowsy")], &chosen),
+        Ok(())
+    );
+    let mut numbered = choice("multipleSelection");
+    numbered["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": 7}]);
+    assert_eq!(with(numbered, &chosen), Err(Refusal::Grows));
+    assert_eq!(with(choice("mutuallyExclusive"), &two), Ok(()));
+    assert_eq!(
+        with(choice("mutuallyExclusive"), &json!({"rows": []})),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with(choice("mutuallyExclusive"), &json!({"rows": "tide"})),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(with(field("/rows/2/seen"), &two), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows//5"), &two), Err(Refusal::Grows));
+    assert_eq!(with(field("/rows/2"), &json!({})), Err(Refusal::Grows));
+    assert_eq!(
+        with(field("/rows/0"), &json!({"rows": null})),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(with(field("/rows/1/seen"), &two), Ok(()));
+    assert_eq!(with(field("/rows"), &two), Ok(()));
+    assert_eq!(with(field("/rowsy/9"), &two), Ok(()));
+}
+
+/// A Card's, a Button's, a tab's and a Modal's child each expand where they
+/// are drawn, so each multiplies the surface as a layout's children do.
+#[test]
+fn every_child_the_basic_catalog_names_counts_on_the_page() {
+    for (component, written) in [
+        ("Card", json!({"child": "l0"})),
+        (
+            "Button",
+            json!({"child": "l0", "action": {"event": {"name": "go"}}}),
+        ),
+        ("Tabs", json!({"tabs": [{"title": "Tide", "child": "l0"}]})),
+        ("Modal", json!({"trigger": "l0", "content": "l7"})),
+        ("Modal", json!({"trigger": "l7", "content": "l0"})),
+    ] {
+        let mut components = multiplied_tenfold_seven_deep();
+        let chain = components
+            .iter_mut()
+            .find(|c| c["id"] == "root")
+            .expect("a root");
+        chain["id"] = "l0".into();
+        let mut root = json!({"id": "root", "component": component});
+        root.as_object_mut()
+            .expect("an object")
+            .extend(written.as_object().expect("an object").clone());
+        components.push(root);
+        assert_eq!(
+            on_the_page(&stored("ark-7d3", components), "ark-7d3"),
+            Err(Refusal::TooLarge),
+            "{component}"
+        );
+    }
+}
+
+/// A component drawn inside itself would be drawn for ever, and a child no
+/// component answers to cannot be drawn at all, so either is malformed on
+/// the page, as in the terminal.
+#[test]
+fn a_surface_drawing_a_component_inside_itself_or_naming_a_missing_child_is_malformed_on_the_page()
+{
+    for components in [
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["inner"]}),
+            json!({"id": "inner", "component": "Card", "child": "root"}),
+        ],
+        vec![json!({"id": "root", "component": "Column", "children": ["gone"]})],
+    ] {
+        assert_eq!(
+            on_the_page(&stored("ark-7d3", components), "ark-7d3"),
+            Err(Refusal::Malformed)
+        );
+    }
 }
 
 /// Every item of a list binds a large value in the data model. Each binding

@@ -595,9 +595,10 @@ it rather than defining the format.
 `a2ui_surface`, the convention's key. The bead window draws a bead's A2UI
 surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
-*Degradation is the rule either way* says. `bdi web` draws the description,
-and no A2UI surface. `bdi` never presses a surface's Buttons, and the
-description stays the bead's record.
+*Degradation is the rule either way* says. `bdi web` draws the surface
+under the description with A2UI's own renderer, as *The web page* says. `bdi`
+never presses a surface's Buttons, and the description stays the bead's
+record.
 
 ## Data sources
 
@@ -5061,9 +5062,52 @@ it. The forest's lines, a line's three blocks and the bead view's rows are
 written as HTML where the terminal writes them into a frame. A row is never
 cut, because a browser scrolls and the terminal does not.
 
-A bead's A2UI surface is the one place the page does not draw what the
-terminal draws. The bead window draws the surface under the description,
-and the page draws the description alone, leaving out only its marker lines.
+**A bead's A2UI surface departs from "the terminal is the design".** The
+page draws it with A2UI's own Lit renderer, `@a2ui/lit` on `@a2ui/web_core`,
+which draws the whole basic catalog, where the terminal draws the components
+`view/a2ui/` knows as rows. Graeme chose this on assistant:ass-35kofc over
+drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
+The surface sits under the description in a container the page's line
+patching leaves alone. When a redraw brings another stored surface, the
+page's script hands the renderer a `deleteSurface` and then the new
+`createSurface`. A Button whose action is an event sends it nowhere, and one
+that calls a local function, such as `openUrl`, runs it, as the convention
+says.
+
+The renderer runs in the reader's browser, so the page draws the description
+whole, less its marker lines, until the renderer has drawn the surface. The
+page's style then leaves out the part the surface replaces and says the
+surface is drawn, as the bead window does. A browser running no script keeps
+the whole description under a line saying the surface needs the page's
+script, and one that cannot load the renderer says that instead. `bdi`
+checks a surface for the convention's reasons to fall back before it draws
+the page, and the page draws those as the bead window does. The page adds
+two reasons of its own. A surface is too large to draw where it expands into
+more than ten thousand components, counting a template's component once for
+each item it is drawn for. The reader's browser draws each as an element of
+its own, and a few components that name each other many times over can
+expand into millions. A surface is also refused where one of its inputs
+could lengthen a list a template draws, because the reader could then grow
+it past that cap. Where the
+renderer refuses a surface `bdi` let through, fails to draw it, or reports
+a part it could not work out, such as a function's words, the page keeps
+the whole description under a line saying so. That holds for a part
+the reader opens later too, such as a tab or a Modal. An Image, a Video or an
+AudioPlayer is fetched by the reader's browser from wherever the surface's
+writer points it.
+
+The renderer's colours are the page's own. `PAGE_A2UI` in `view/palette.rs`
+sets each `--a2ui-*` colour the renderer reads to one of the page's, so a
+light page and a dark one each draw the surface in their own colours.
+
+`web/` bundles the renderer from a pinned bun lock into
+`src/view/draw/html/surface.js`, which the crate carries, so installing `bdi`
+from crates.io needs no JavaScript toolchain. `nix flake check` builds the
+script from the lock and fails where the committed one differs. `bdi web`
+serves it at an address named by its hash, which a browser keeps for good.
+Renovate proposes `web/`'s updates as their own held stream, and the rebuilt
+script and the moved modules hash land in the same pull request. A new A2UI
+version is adopted only once every viewer of the convention speaks it.
 
 **Every bead the page names is a reference to it.** One component draws the
 bead's glyph, its id second to its title, and a link that opens the bead. A
