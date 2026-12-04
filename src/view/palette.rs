@@ -230,6 +230,15 @@ pub(crate) fn absolute(colour: Color) -> Style {
     Style::new().fg(colour)
 }
 
+/// The colour of a placeholder cell for the terminal's picture `id`.
+///
+/// It is not a colour anyone sees: kitty reads a placeholder cell's 24-bit
+/// foreground as the id of the picture the cell draws a piece of.
+pub(crate) fn picture(id: u32) -> Style {
+    let [_, red, green, blue] = id.to_be_bytes();
+    Style::new().fg(Color::Rgb(red, green, blue))
+}
+
 /// A colour as a config wrote it, in any form `Color` names one by: one of the
 /// sixteen by name, `#rrggbb`, or an index into the terminal's palette.
 ///

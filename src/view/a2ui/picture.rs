@@ -13,7 +13,6 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use ratatui::style::{Color, Style};
 
 /// A picture the terminal holds: the id it was sent under, and its size in
 /// pixels.
@@ -394,13 +393,6 @@ pub(crate) fn draws(text: &str) -> bool {
     text.starts_with(PLACEHOLDER)
 }
 
-/// The style of a placeholder cell for the picture `id`: its colour is the
-/// id, which is how the terminal knows whose cell it is.
-pub(crate) fn of_picture(id: u32) -> Style {
-    let [_, red, green, blue] = id.to_be_bytes();
-    Style::new().fg(Color::Rgb(red, green, blue))
-}
-
 /// What places the picture `id` as the virtual placement its placeholder
 /// cells draw, `columns` wide and `rows` tall, replacing any it had.
 pub(crate) fn placed(id: u32, columns: usize, rows: usize) -> String {
@@ -434,6 +426,8 @@ pub(crate) fn transmitted(id: u32, png: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::palette;
+    use ratatui::style::Color;
     use ratatui::text::Span;
 
     const CHART: Picture = Picture {
@@ -477,7 +471,10 @@ mod tests {
 
     #[test]
     fn a_placeholders_colour_is_its_pictures_id() {
-        assert_eq!(of_picture(CHART.id).fg, Some(Color::Rgb(0x00, 0xBD, 0x01)));
+        assert_eq!(
+            palette::picture(CHART.id).fg,
+            Some(Color::Rgb(0x00, 0xBD, 0x01))
+        );
     }
 
     #[test]

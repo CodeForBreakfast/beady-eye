@@ -10,6 +10,7 @@ use super::picture::{self, Cell, Picture, Pictures};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
 };
+use crate::view::palette;
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {
@@ -481,7 +482,7 @@ fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not
     assert!(held.rows[..rows]
         .iter()
         .flatten()
-        .all(|span| span.style == picture::of_picture(chart.id)));
+        .all(|span| span.style == palette::picture(chart.id)));
     assert_eq!(
         held.placed,
         [(0, 0, picture::placed(chart.id, columns, rows))]

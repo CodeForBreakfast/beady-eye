@@ -230,7 +230,7 @@ impl<'a> Drawing<'a> {
             return Vec::new();
         };
         let (columns, rows) = picture::sized(*held, width, self.pictures.cell);
-        let style = picture::of_picture(held.id);
+        let style = palette::picture(held.id);
         let mut drawn: Vec<Row> = picture::placeholders(columns, rows)
             .into_iter()
             .map(|cells| Row::of(vec![Span::styled(cells, style)]))
