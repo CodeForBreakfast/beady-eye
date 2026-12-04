@@ -4327,14 +4327,31 @@ window draws these components of A2UI v1.0's basic catalog, each as rows of
 its own:
 
 - **Column** draws its children one under another, with a blank row between
-  each two, as the description holds its paragraphs apart. **List** draws
-  them one under another without one, or side by side where its direction is
-  horizontal. **Row** draws them side by side, two columns apart, where they
-  fit across the window, and one under another where they do not.
+  each two, as the description holds its paragraphs apart. It stretches each
+  child across its whole width. Where its align is start, center or end, it
+  draws each child at the child's own width, at that side or in the middle.
+  Where a Row stretches it down beside a taller child, it spreads its
+  children down that height as its justify says. **List** draws them one
+  under another without a blank row, or side by side as a Row does where its
+  direction is horizontal.
+- **Row** draws its children side by side, two columns apart, and sizes them
+  as `bdi web`'s flexbox does. A child takes its own width, and children too
+  wide for the window give up columns in proportion to their widths. A
+  weighted child shares what the unweighted ones leave by its weight. A
+  Column and a horizontal Divider take the whole width they are given, and a
+  Card takes the width of what it holds. Justify places the columns the
+  children leave at the end, in the middle, or between and around them.
+  Align places a shorter child down the Row at the top, in the middle or at
+  the bottom. By default it stretches a Column or a Row beside a taller child
+  down to that child's height. A Card's box is not stretched, because the
+  page does not stretch it. The window lays the children one under another
+  only where it cannot give each of them twelve columns, or its own width
+  where that is fewer. The page squeezes a child down to its longest word,
+  but a narrower column in a terminal breaks most of the words it holds.
 - **Card** draws its child in a box. **Divider** draws a rule across, or,
-  where its axis is vertical, a rule down among children side by side, as
-  tall as the tallest of them, at an edge as between two, and nothing where
-  nothing lies beside it.
+  where its axis is vertical, a rule down among children side by side, down
+  every row they reach, at an edge as between two, and nothing where nothing
+  lies beside it.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
