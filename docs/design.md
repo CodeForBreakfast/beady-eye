@@ -190,7 +190,9 @@ tells the watcher the project changed, as *Telling `bdi` a project changed*
 says. Releasing a
 claim rests on the anomaly for a claim with no live agent, so only the
 terminal offers it, because `bdi web` reads no agents. It names the holder,
-so bd refuses it if the bead's assignee has changed since.
+so bd refuses it if the bead's assignee has changed since. Which writes a
+bead takes is one rule, in `view/offered.rs`, which both viewers read, so
+neither offers a write the other would refuse.
 
 The surface-key write is the one metadata write, as Graeme ruled. It sets or
 clears only the key the configuration names under `[a2ui] surface_key`, and
@@ -595,10 +597,11 @@ it rather than defining the format.
 `a2ui_surface`, the convention's key. The bead window draws a bead's A2UI
 surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
-*Degradation is the rule either way* says. `bdi web` draws the description,
-and no A2UI surface. The bead window presses a surface's Buttons, as *The
-bead* says. A press answers the bead only through bd's `human` commands, by
-the convention's section 3, and the description stays the bead's record.
+*Degradation is the rule either way* says. `bdi web` draws the surface
+under the description with A2UI's own renderer, as *The web page* says.
+The bead window presses a surface's Buttons, as *The bead* says. A press
+answers the bead only through bd's `human` commands, by the convention's
+section 3, and the description stays the bead's record.
 
 ## Data sources
 
@@ -4450,6 +4453,15 @@ motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
 second way out beside `Esc`, which a row of four cannot afford.
 
+**The writes the bead takes follow the four, each with its key,** as
+`R respond   X dismiss   m comment …` on a bead that needs a human. The
+window offers what a writable page offers, by the same rule, in the same
+order, with a release added where bdi flags a claim with no live agent. A
+key for a write the bead does not take does nothing, and the bead is judged
+as it stands at the press. Nothing else in the window says which writes it
+takes, while the four can be learned once, so the writes go first when the
+row narrows.
+
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
 end, is what the foot already does with a notice's own words.
@@ -5078,9 +5090,58 @@ it. The forest's lines, a line's three blocks and the bead view's rows are
 written as HTML where the terminal writes them into a frame. A row is never
 cut, because a browser scrolls and the terminal does not.
 
-A bead's A2UI surface is the one place the page does not draw what the
-terminal draws. The bead window draws the surface under the description,
-and the page draws the description alone, leaving out only its marker lines.
+**A bead's A2UI surface departs from "the terminal is the design".** The
+page draws it with A2UI's own Lit renderer, `@a2ui/lit` on `@a2ui/web_core`,
+which draws the whole basic catalog, where the terminal draws the components
+`view/a2ui/` knows as rows. Graeme chose this on assistant:ass-35kofc over
+drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
+The surface sits under the description in a container the page's line
+patching leaves alone. When a redraw brings another stored surface, the
+page's script hands the renderer a `deleteSurface` and then the new
+`createSurface`. A Button whose action is an event sends it nowhere, and one
+that calls a local function, such as `openUrl`, runs it, as the convention
+says.
+
+The renderer runs in the reader's browser, so the page draws the description
+whole, less its marker lines, until the renderer has drawn the surface. The
+page's style then leaves out the part the surface replaces and says the
+surface is drawn, as the bead window does. A browser running no script keeps
+the whole description under a line saying the surface needs the page's
+script, and one that cannot load the renderer says that instead. `bdi`
+checks a surface for the convention's reasons to fall back before it draws
+the page, and the page draws those as the bead window does. The page adds
+two reasons of its own. A surface is too large to draw where it expands into
+more than ten thousand components, counting a template's component once for
+each item it is drawn for. The reader's browser draws each as an element of
+its own, and a few components that name each other many times over can
+expand into millions. A surface is also refused where one of its inputs
+could lengthen a list a template draws, because the reader could then grow
+it past that cap. Where the
+renderer refuses a surface `bdi` let through, fails to draw it, or reports
+a part it could not work out, such as a function's words, the page keeps
+the whole description under a line saying so. That holds for a part
+the reader opens later too, such as a tab or a Modal. Once the reader has
+changed something in the surface, such a failure no longer costs them the
+surface or what they changed. The page keeps both, and shows the whole
+description over the surface under a line saying part of it is not drawn.
+A value the reader's own change brings that a function cannot work out,
+such as a number field cleared on the way to another number, is left to
+the renderer, which draws that part empty until the value works. An Image, a Video or an
+AudioPlayer is fetched by the reader's browser from wherever the surface's
+writer points it.
+
+The renderer's colours are the page's own. `PAGE_A2UI` in `view/palette.rs`
+sets each `--a2ui-*` colour the renderer reads to one of the page's, so a
+light page and a dark one each draw the surface in their own colours.
+
+`web/` bundles the renderer from a pinned bun lock into
+`src/view/draw/html/surface.js`, which the crate carries, so installing `bdi`
+from crates.io needs no JavaScript toolchain. `nix flake check` builds the
+script from the lock and fails where the committed one differs. `bdi web`
+serves it at an address named by its hash, which a browser keeps for good.
+Renovate proposes `web/`'s updates as their own held stream, and the rebuilt
+script and the moved modules hash land in the same pull request. A new A2UI
+version is adopted only once every viewer of the convention speaks it.
 
 **Every bead the page names is a reference to it.** One component draws the
 bead's glyph, its id second to its title, and a link that opens the bead. A
@@ -5276,7 +5337,15 @@ names, passed to bd as `--actor`, and a run started with `--writes` and
 no actor refuses to start. A write that lands sends the reader back to the
 bead's page with `303 See Other`, and asks for the project to be read again
 without waiting for that read. So the page the reader lands on can still show
-the bead as it stood, and an open page redraws it once the read answers. A
+the bead as it stood, and an open page redraws it once the read answers. The
+address it sends them to names the write under `wrote`, with a receipt signed
+by the run's key, and the top of the bead's panel says in the terminal's words
+for the write that it was made, such as `arkham · ark-7 · commented on`. A
+page says it only where the receipt is one the run serving it gave, so an
+address made by hand, or opened on another run or a read-only one, says
+nothing.
+No link on the page carries `wrote` on, so the words go once the reader moves
+on. A
 refused one says what bdi made of bd's failure, as a read's failure is said,
 and never shows bd's own stderr, which can name the tracker's credentials.
 

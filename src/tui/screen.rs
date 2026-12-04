@@ -24,7 +24,6 @@ use crate::app::Awaited;
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::writes::{Writes, Wrote};
 use crate::config::{self, Background, Config, Crop, Project};
-use crate::model::anomaly::Anomaly;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
 use crate::model::types::PaneKey;
@@ -33,6 +32,7 @@ use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
 use crate::view::lines::Place;
+use crate::view::offered;
 use crate::view::phrase;
 use crate::view::query::{Edited, Query};
 use crate::view::row::Layout;
@@ -792,29 +792,24 @@ impl Shown {
 
     /// Start a write to the bead the window is on, reporting whether the
     /// screen has changed: a write given words opens the entry for them, and
-    /// any other is made at once.
+    /// any other is made at once. A write the bead does not take, as the
+    /// bead stands at the press, is not started.
     ///
-    /// A release is the one write a bead can refuse here. It lets go of a
-    /// claim whose agent is gone, so it is offered only where bdi has flagged
-    /// the claim as having no live agent, and it names the holder so that bd
-    /// refuses it should the claim have changed hands since.
+    /// A release names the holder of the claim, so that bd refuses it should
+    /// the claim have changed hands since.
     fn begin(&mut self, write: Write) -> bool {
         let Some(node) = show::selected(&self.forest) else {
             return false;
         };
+        if !offered::takes(write, node) {
+            return false;
+        }
         let bead = BeadKey {
             project: node.project.clone(),
             id: node.id.clone(),
         };
-        if write == Write::Release {
-            let orphaned = node
-                .anomalies
-                .iter()
-                .any(|anomaly| matches!(anomaly, Anomaly::OrphanClaim { .. }));
-            let Some(holder) = node.assignee.clone().filter(|_| orphaned) else {
-                return false;
-            };
-            return self.make(bead, write, holder);
+        if let Some(holder) = offered::released_from(node).filter(|_| write == Write::Release) {
+            return self.make(bead, write, holder.to_string());
         }
         if write.is_typed() {
             self.entry = Some(Entry {
@@ -1413,7 +1408,12 @@ enum Over<'a> {
 /// row where it was.
 fn keys_under(over: &Over<'_>, forest: &Forest) -> Vec<String> {
     match over {
-        Over::Bead(..) => bead_key_rows(),
+        Over::Bead(..) => {
+            let taken: Vec<Write> = show::selected(forest)
+                .map(|node| offered::taken_by(node).collect())
+                .unwrap_or_default();
+            bead_key_rows(&taken)
+        }
         Over::Nothing | Over::Bindings => forest_key_rows(forest.is_focused()),
     }
 }

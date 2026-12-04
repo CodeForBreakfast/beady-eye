@@ -459,7 +459,7 @@ and a watcher on the same machine. Add this repository as a marketplace pinned
 to a plugin release, and install the plugin from it:
 
 ```console
-$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.4.4
+$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.5.0
 $ claude plugin install beady-eye@beady-eye
 ```
 
@@ -479,7 +479,9 @@ beady-eye writes to a tracker in two ways.
 Each works in a tracker the config names, with that project's own `bd`.
 
 Each light-touch write is one `bd` command. In the terminal, open a bead and
-press its key. On a `bdi web` started with `--writes`, each bead's page offers
+press its key. The foot of a bead's window names each write the bead takes,
+with its key, by the rules In a browser, above, gives, and a release where
+the eye flags a claim with no live agent. On a `bdi web` started with `--writes`, each bead's page offers
 each write that applies to the bead, as In a browser, above, says. Anywhere
 else, `bdi bd <project>` passes the `bd` command on:
 

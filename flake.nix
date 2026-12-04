@@ -4449,6 +4449,51 @@ and a second line"
           cp "$work/dist/server.js" "$plugin/dist/server.js"
         '';
 
+        # `web/`, the workspace that bundles A2UI's Lit renderer into the
+        # script `bdi web` serves to draw a bead's A2UI surface. Its modules
+        # are fixed-output for the reasons the plugin's are, and named by the
+        # lock for the same reason. Scripts stay off, so installing runs none
+        # of the packages' code.
+        webModules = pkgs.stdenvNoCC.mkDerivation {
+          name = "beady-eye-web-modules-${builtins.hashFile "sha256" ./web/bun.lock}";
+          src = sourceOf [ ./web/package.json ./web/bun.lock ];
+          nativeBuildInputs = [ pkgs.bun ];
+          buildPhase = ''
+            export HOME=$TMPDIR
+            cd web
+            bun install --frozen-lockfile --no-progress --omit=optional --ignore-scripts
+          '';
+          installPhase = "mkdir $out && cp -r node_modules $out";
+          dontFixup = true;
+          outputHashMode = "recursive";
+          outputHashAlgo = "sha256";
+          outputHash = "sha256-0YN309fSjohfMxTeQQ3dYZ0THqoCYoppGxYhhwO+4Ic=";
+        };
+
+        # Writes src/view/draw/html/surface.js, the script `bdi web` serves,
+        # as `bun run build` in web/ does, into the tree whose root it is
+        # given. The crate carries the script, so installing bdi needs no
+        # JavaScript toolchain.
+        buildSurfaceScript = pkgs.writeShellScriptBin "build-surface-script" ''
+          set -eu
+
+          tree="$(cd "$1" && pwd)"
+          cmp -s "$tree/web/bun.lock" ${./web/bun.lock} || {
+            echo "web/bun.lock is not the lock this flake installs, so its script would carry other dependencies." >&2
+            exit 1
+          }
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          mkdir -p "$work/web" "$work/src/view/draw/html"
+          cp -r "$tree/web/package.json" "$tree/web/bun.lock" "$tree/web/build.js" "$tree/web/src" "$work/web/"
+          cp -r ${webModules}/node_modules "$work/web/node_modules"
+          chmod -R u+w "$work"
+
+          (cd "$work/web" && HOME="$work" PATH="${pkgs.bun}/bin:$PATH" bun run build) >&2
+          cp "$work/src/view/draw/html/surface.js" "$tree/src/view/draw/html/surface.js"
+        '';
+
         # commy type-checks with Effect's build of tsc, which adds the Effect
         # language service's diagnostics to the compiler's own. Its npm
         # package ships one per platform, so each system fetches its own.
@@ -4683,6 +4728,20 @@ and a second line"
             cmp -s plugin/dist/server.js ${pluginSource}/plugin/dist/server.js || {
               echo "plugin/dist/server.js is not what the plugin's source and lock build."
               echo "Run 'bun run build' in plugin/ and commit the bundle it writes."
+              exit 1
+            }
+            touch $out
+          '';
+          # The script `bdi web` serves is committed, so a crate installed
+          # from crates.io carries it, and has to be what web/'s source and
+          # lock build.
+          surface-script = pkgs.runCommand "beady-eye-surface-script" { } ''
+            cp -r ${sourceOf [ ./web ./src/view/draw/html/surface.js ]} tree
+            chmod -R u+w tree
+            ${buildSurfaceScript}/bin/build-surface-script tree
+            cmp -s tree/src/view/draw/html/surface.js ${./src/view/draw/html/surface.js} || {
+              echo "src/view/draw/html/surface.js is not what web/'s source and lock build."
+              echo "Run 'bun install --frozen-lockfile --ignore-scripts' and 'bun run build' in web/, and commit the script it writes."
               exit 1
             }
             touch $out

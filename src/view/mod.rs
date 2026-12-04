@@ -17,6 +17,7 @@ pub mod fitted;
 pub mod forest;
 pub mod lines;
 pub mod markdown;
+pub mod offered;
 pub mod palette;
 pub mod phrase;
 pub mod query;

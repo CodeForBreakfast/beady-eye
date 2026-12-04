@@ -252,7 +252,10 @@ fn esc_at_the_foot_writes_nothing() {
 /// A write given no words is handed on at the press.
 #[test]
 fn a_reopen_is_written_at_the_press() {
-    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+    let run = Run::over(&the_tree_changed(|tree| {
+        tree["status"] = "closed".into();
+    }))
+    .naming_its_project();
 
     run.after([walked(), pressed([KeyCode::Enter]), typed("o")]);
 
@@ -276,6 +279,113 @@ fn a_release_on_a_bead_with_no_orphaned_claim_writes_nothing() {
     run.after([walked(), pressed([KeyCode::Enter]), typed("u")]);
 
     assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+}
+
+/// A claim no pane holds is released at the press, naming its holder.
+#[test]
+fn a_claim_with_no_live_agent_is_released_naming_its_holder() {
+    let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
+
+    run.after([walked(), pressed([KeyCode::Enter]), typed("u")]);
+
+    assert_eq!(
+        run.writing.made(),
+        [(
+            "arkham".to_string(),
+            the_tree(),
+            Write::Release,
+            "carter".to_string()
+        )]
+    );
+}
+
+/// The claim is judged at the press, not when the window was drawn, so an
+/// agent that came back since keeps its claim. bd's own check on the holder
+/// cannot catch this, because the holder is the same.
+#[test]
+fn a_claim_whose_agent_came_back_is_not_released() {
+    let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
+    let seated = collected(
+        &claimed_by_carter(&format!(r#"{{"agent_pane":"{THE_PANE}"}}"#)),
+        &[THE_PANE],
+    );
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![Event::Collected(Box::new(seated))],
+        typed("u"),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+}
+
+/// A bead bd says needs a human offers its response and its dismissal at the
+/// foot, each with its key, ahead of the other writes. A bead without the
+/// label offers neither.
+#[test]
+fn a_bead_needing_a_human_offers_its_response_and_dismissal_at_the_foot() {
+    let needing = Run::over(&the_tree_changed(|tree| {
+        tree["labels"] = serde_json::json!(["human"]);
+    }))
+    .naming_its_project();
+    let (shown, _) = needing.after([walked(), pressed([KeyCode::Enter])]);
+    assert_eq!(window_over(&shown).as_deref(), Some(THE_TREE));
+    assert!(
+        shown
+            .last()
+            .is_some_and(|foot| foot.contains("R respond   X dismiss   m comment")),
+        "{shown:#?}"
+    );
+
+    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+    let (shown, _) = run.after([walked(), pressed([KeyCode::Enter])]);
+    let foot = shown.last().expect("a foot");
+    assert!(foot.contains("m comment"), "{shown:#?}");
+    assert!(
+        !foot.contains("respond") && !foot.contains("dismiss"),
+        "{shown:#?}"
+    );
+}
+
+/// A key for a write the bead does not take is not handed on: an open bead
+/// takes no reopen, and a bead without bd's `human` label takes no response
+/// or dismissal.
+#[test]
+fn a_write_the_bead_does_not_take_never_reaches_bd() {
+    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+
+    let (left, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("oXRyes"),
+        pressed([KeyCode::Enter]),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+    assert!(
+        !says(&left, phrase::asks(Write::Respond)),
+        "a response was asked for: {left:#?}"
+    );
+}
+
+/// The tree as bd prints it, with `change` made to its row.
+fn the_tree_changed(change: impl Fn(&mut serde_json::Value)) -> String {
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_str(THE_DESCRIBED_SUBTREE).expect("a capture of bd list --json");
+    for row in rows.iter_mut().filter(|row| row["id"] == THE_TREE) {
+        change(row);
+    }
+    serde_json::to_string(&rows).expect("the rows serialise")
+}
+
+/// The tree claimed by carter, with `metadata` on it as bd prints it.
+fn claimed_by_carter(metadata: &str) -> String {
+    the_tree_changed(|tree| {
+        tree["status"] = "in_progress".into();
+        tree["assignee"] = "carter".into();
+        tree["metadata"] = metadata.into();
+    })
 }
 
 /// What bd answered is said at the foot, its own words and all, and the
@@ -367,12 +477,17 @@ fn a_close_given_no_reason_is_made() {
 fn a_write_with_no_project_to_go_to_says_so() {
     let run = Run::over(THE_DESCRIBED_SUBTREE);
 
-    let (said, _) = run.after([walked(), pressed([KeyCode::Enter]), typed("o")]);
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("x"),
+        pressed([KeyCode::Enter]),
+    ]);
 
     assert!(run.writing.made().is_empty());
     assert!(
         said.last()
-            .is_some_and(|foot| foot.contains("not reopened: the config names no project arkham")),
+            .is_some_and(|foot| foot.contains("not closed: the config names no project arkham")),
         "{said:#?}"
     );
 }

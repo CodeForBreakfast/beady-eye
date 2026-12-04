@@ -286,10 +286,25 @@ const PAGE_SIXTEEN: &str = "\
 --c9:var(--status-blocked);--c10:var(--ok);--c11:var(--warn);--c12:var(--accent);\
 --c13:var(--status-deferred);--c14:var(--accent);--c15:var(--fg)";
 
+/// The colours A2UI's renderer draws a bead's A2UI surface in on the page,
+/// each one of the page's own: the surface's ground is the page's and its
+/// cards are lifted off it, a primary Button is `--accent`, and an input
+/// that fails its checks says so in the blocked status's red.
+const PAGE_A2UI: &str = "\
+--a2ui-color-background:var(--surface);--a2ui-color-on-background:var(--fg);\
+--a2ui-color-surface:var(--raised);--a2ui-color-on-surface:var(--fg);\
+--a2ui-color-primary:var(--accent);--a2ui-color-on-primary:var(--on-accent);\
+--a2ui-color-secondary:var(--sunk);--a2ui-color-on-secondary:var(--fg);\
+--a2ui-color-border:var(--line);--a2ui-color-input:var(--surface);--a2ui-color-on-input:var(--fg);\
+--a2ui-text-color:var(--fg);--a2ui-text-caption-color:var(--muted);--a2ui-text-a-color:var(--accent);\
+--a2ui-textfield-color-error:var(--status-blocked);--a2ui-checkbox-color-error:var(--status-blocked);\
+--a2ui-slider-color-error:var(--status-blocked)";
+
 /// The page's colours as a stylesheet, light unless the reader prefers dark.
+/// A2UI's colours name the page's, so they follow whichever theme is drawn.
 pub(crate) fn page_colours() -> String {
     format!(
-        ":root{{{PAGE_LIGHT};{PAGE_SIXTEEN}}}\
+        ":root{{{PAGE_LIGHT};{PAGE_SIXTEEN};{PAGE_A2UI}}}\
          @media (prefers-color-scheme:dark){{:root{{{PAGE_DARK}}}}}"
     )
 }
@@ -482,6 +497,69 @@ mod tests {
         assert!(names(PAGE_LIGHT).contains(&"--surface".to_string()));
         assert_eq!(names(PAGE_LIGHT), names(PAGE_DARK));
         assert!(page_colours().contains("prefers-color-scheme:dark"));
+    }
+
+    /// A2UI's renderer takes every colour it draws a surface in from the
+    /// page's palette, so a light page and a dark one each draw the surface
+    /// in their own colours. Each A2UI colour names a page colour that both
+    /// themes set.
+    #[test]
+    fn a2uis_renderer_draws_in_the_pages_colours() {
+        let page_colour = |name: &str| PAGE_LIGHT.contains(&format!("{name}:"));
+        let mut named = Vec::new();
+        for declaration in PAGE_A2UI.split(';') {
+            let (a2ui, page) = declaration.split_once(':').expect("a declaration");
+            let page = page
+                .strip_prefix("var(")
+                .and_then(|page| page.strip_suffix(')'))
+                .unwrap_or_else(|| panic!("{a2ui} is a page colour, not {page}"));
+            assert!(
+                page_colour(page),
+                "{a2ui} names {page}, which the page does not set"
+            );
+            named.push(a2ui);
+        }
+        for wanted in [
+            "--a2ui-color-background",
+            "--a2ui-color-on-background",
+            "--a2ui-color-surface",
+            "--a2ui-color-on-surface",
+            "--a2ui-color-primary",
+            "--a2ui-color-on-primary",
+            "--a2ui-color-secondary",
+            "--a2ui-color-on-secondary",
+            "--a2ui-color-border",
+            "--a2ui-color-input",
+            "--a2ui-color-on-input",
+        ] {
+            assert!(
+                named.contains(&wanted),
+                "{wanted} is left to A2UI's default"
+            );
+        }
+        assert!(
+            page_colours().contains(&format!(":root{{{PAGE_LIGHT};{PAGE_SIXTEEN};{PAGE_A2UI}}}"))
+        );
+    }
+
+    /// A colour A2UI's renderer reads with a fixed fallback and never sets
+    /// itself would draw in that fallback whatever the page's theme, so the
+    /// page names each one.
+    #[test]
+    fn no_colour_of_a2uis_renderer_is_left_to_its_fixed_fallback() {
+        let script = crate::view::draw::html::SURFACE_SCRIPT;
+        let fixed = script.split("var(--a2ui-").skip(1).filter_map(|after| {
+            let (name, fallback) = after.split_once(',')?;
+            let fixed = fallback.trim_start().starts_with('#');
+            let set_by_the_renderer = script.contains(&format!("--a2ui-{name}: "));
+            (fixed && !set_by_the_renderer).then(|| format!("--a2ui-{name}"))
+        });
+        for name in fixed {
+            assert!(
+                PAGE_A2UI.contains(&format!("{name}:")),
+                "{name} is left to A2UI's fixed fallback"
+            );
+        }
     }
 
     /// The contrast between two of a page theme's colours, as WCAG measures it.

@@ -9,10 +9,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::LazyLock;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use ratatui::style::Style;
 use ratatui::text::Span;
+use sha2::{Digest, Sha256};
 
 use crate::app::Awaited;
 use crate::config::Colour;
@@ -22,14 +24,14 @@ use crate::model::snapshot::{Node, ProviderState, Snapshot};
 use crate::model::types::{Edge, Status};
 use crate::model::watching::Watching;
 use crate::view::address::{
-    line_name, Asked, Root, Tokens, FIND, LONGEST_COMMENT, OFFERED, SHOWN, TEXT, TOKEN,
+    line_name, segment, Asked, Root, Tokens, FIND, LONGEST_COMMENT, SHOWN, TEXT, TOKEN,
 };
 use crate::view::fitted::{indent, Block, Mark, Marked, Shorter};
 use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{self, Content, Level, Line, Note, ProjectLine, Waiting};
 use crate::view::row::{agent_doing, Cell, Layout, Progress, WARNING};
 use crate::view::show::{Page, Prose, Tied, Ties};
-use crate::view::{palette, phrase, show, Freshness, Said, Write};
+use crate::view::{a2ui, offered, palette, phrase, show, Freshness, Said, Write};
 
 use super::bead::{elided_run, referenced_line};
 use super::foot::notices;
@@ -62,6 +64,9 @@ pub struct Drawn {
     /// The tokens each write's form carries, where the page offers writes,
     /// which only a `bdi web` started with them turned on takes.
     pub writes: Option<Tokens>,
+    /// The metadata key the config names for a bead's A2UI surface, where
+    /// it names one.
+    pub surface_key: Option<String>,
 }
 
 /// The opening of the panel a bead's page shows the bead in. It can hold
@@ -72,6 +77,26 @@ const OPENS_THE_PANEL: &str = "<aside tabindex=\"-1\">";
 /// The attribute of a kept-current page's root element that names its
 /// version, which its script asks for the changes since.
 const VERSION: &str = " data-version=\"";
+
+/// The script that draws a bead's A2UI surface on the page, which is A2UI's
+/// own Lit renderer. `web/`'s build bundles it from the packages its lock
+/// pins, and `web/src/surface.js` says how it reads the page.
+pub const SURFACE_SCRIPT: &str = include_str!("html/surface.js");
+
+/// The address the page fetches `SURFACE_SCRIPT` from. It is named by what
+/// the script holds, so a browser may keep the script for as long as `bdi
+/// web` serves that one.
+pub fn surface_script_address() -> &'static str {
+    static NAMED: LazyLock<String> = LazyLock::new(|| {
+        let named: String = Sha256::digest(SURFACE_SCRIPT)
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("/a2ui-{named}.js")
+    });
+    &NAMED
+}
 
 /// The page `asked` names, drawn from `snapshot` under `layout`.
 ///
@@ -85,6 +110,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
     let node = show::selected(forest).filter(|_| shown.bead == Some(true));
     let asked = &shown.asked;
     let matched = matches!(shown.landed, Some(Landed::On { .. }));
+    let surface_key = drawn.surface_key.clone();
     let drawing = Drawing {
         forest,
         linked: forest,
@@ -92,6 +118,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
         asked,
         selected: (node.is_some() || matched).then(|| forest.selected_line()),
         writes: drawn.writes,
+        surface_key: surface_key.as_deref(),
     };
 
     let unhidden = shown.unhidden.as_ref().map(|unhidden| {
@@ -102,6 +129,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
             asked,
             selected: None,
             writes: drawing.writes,
+            surface_key: drawing.surface_key,
         };
         (drawing, &unhidden.asked)
     });
@@ -166,17 +194,12 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
     }
 }
 
-/// The writes the row at the end of a writable bead's page can hold, in the
-/// order it draws them: the response a bead needing a human waits on first,
-/// then what any bead takes.
-const ROW: [Write; 6] = [
-    Write::Respond,
-    Write::Dismiss,
-    Write::Comment,
-    Write::Reopen,
-    Write::Close,
-    Write::Defer,
-];
+/// Whether the row at the end of a writable bead's page can hold `write`.
+/// The priority is set from its cell instead, and a page offers no release,
+/// because it reads no agents and so flags no claim as having none.
+fn in_the_row(write: Write) -> bool {
+    !matches!(write, Write::Priority | Write::Release)
+}
 
 /// What marks the entry a page opens on: open as it is drawn, which the
 /// page's script leaves to the reader from then on, and passed over by an
@@ -195,29 +218,6 @@ pub const PAGE_KEYS: [(Write, char); 7] = [
     (Write::Defer, 'z'),
     (Write::Priority, 'p'),
 ];
-
-/// Whether a bead's page offers `write` to `node`, read from the bead's
-/// status and labels alone, never from where it sits in a tree. A response
-/// and its dismissal are for a bead bd says needs a human.
-fn applies(write: Write, node: &Node) -> bool {
-    let closed = node.status == Status::Closed;
-    match write {
-        Write::Comment | Write::Priority => true,
-        Write::Close | Write::Defer => !closed,
-        Write::Reopen => closed,
-        Write::Respond | Write::Dismiss => node.awaits_a_human(),
-        Write::Release => false,
-    }
-}
-
-/// The last segment of the address `write`'s form posts to.
-fn segment(write: Write) -> &'static str {
-    OFFERED
-        .iter()
-        .find(|(offered, _)| *offered == write)
-        .map(|(_, named)| *named)
-        .expect("a page offers each write it draws")
-}
 
 /// The key that opens `write`'s entry.
 fn page_key(write: Write) -> char {
@@ -416,7 +416,7 @@ fn head(title: &str, version: Option<&str>) -> String {
         Some(version) => (
             format!("{VERSION}{version}\""),
             format!(
-                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{KEPT_CURRENT}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
+                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
             ),
         ),
         None => (String::new(), String::new()),
@@ -443,6 +443,7 @@ struct Drawing<'a> {
     asked: &'a Asked,
     selected: Option<usize>,
     writes: Option<Tokens>,
+    surface_key: Option<&'a str>,
 }
 
 impl Drawing<'_> {
@@ -1102,11 +1103,15 @@ impl Drawing<'_> {
         let forest = self.forest;
         let mentioned = show::mentioned(forest, node);
         let followable = |related: &Related| show::followable(forest, related);
-        // The page draws the description whatever the bead's A2UI surface
-        // holds. Drawing a surface here is the page's own renderer's work.
+        // The rows only place the description's section, and `described`
+        // draws what it holds.
+        let describing = show::surface_of(node, self.surface_key)
+            .map_or(show::Describing::Description, |_| {
+                show::Describing::SurfaceOnThePage
+            });
         let page = show::said(
             node,
-            show::Describing::Description,
+            describing,
             &mentioned,
             show::fraction(forest),
             PROSE,
@@ -1121,6 +1126,12 @@ impl Drawing<'_> {
             .collect();
 
         html.push_str("<div class=\"page\"><div class=\"head\">");
+        if let Some((bead, write)) = self.writes.and_then(|tokens| self.asked.written(&tokens)) {
+            html.push_str(&format!(
+                "<p class=\"landed\" role=\"status\">{}</p>",
+                escaped(&phrase::said(&Said::Written { bead, write }))
+            ));
+        }
         if let Some(every_tree) = shown_among_every_tree {
             html.push_str(&format!(
                 "<p class=\"hidden\">{} <a class=\"all\" href=\"{}\">{}</a></p>",
@@ -1176,7 +1187,7 @@ impl Drawing<'_> {
                 "<div id=\"writes\" class=\"writes\" role=\"group\" aria-label=\"{}\">",
                 escaped(phrase::write_to_this_bead())
             ));
-            for write in ROW.into_iter().filter(|&write| applies(write, node)) {
+            for write in offered::taken_by(node).filter(|&write| in_the_row(write)) {
                 let named = segment(write);
                 entry(
                     html,
@@ -1224,23 +1235,75 @@ impl Drawing<'_> {
     /// notes, as written prose under its name. A bead the prose names is
     /// drawn as the reference that opens it.
     fn prose(&self, html: &mut String, node: &Node, which: Prose) {
-        let text = match which {
-            Prose::Description => {
-                crate::view::a2ui::without_surface(&node.description().unwrap_or_default())
-            }
-            Prose::Notes => node.notes().unwrap_or_default(),
-        };
         let named = |id: &str| {
             let related = show::named_in(self.forest, node, id)?;
             let mut reference = String::new();
             self.related(&mut reference, &related).then_some(reference)
         };
+        let written = |html: &mut String, class: &str, text: &str| {
+            html.push_str(&format!("<div class=\"{class}\">"));
+            html.push_str(&prose::written(text, &named));
+            html.push_str("</div>");
+        };
         html.push_str(&format!(
-            "<section class=\"written\"><h3>{}</h3><div class=\"prose\">",
+            "<section class=\"written\"><h3>{}</h3>",
             escaped(phrase::prose(which))
         ));
-        html.push_str(&prose::written(&text, &named));
-        html.push_str("</div></section>");
+        match which {
+            Prose::Description => self.described(html, node, written),
+            Prose::Notes => written(html, "prose", &node.notes().unwrap_or_default()),
+        }
+        html.push_str("</section>");
+    }
+
+    /// The bead's description, drawn by `written` in a class, with its A2UI
+    /// surface under it where the config names a surface key and the bead
+    /// holds a surface the page can draw.
+    ///
+    /// A2UI's renderer draws the surface in the reader's browser, so until
+    /// it has, the page shows the description whole, less only its marker
+    /// lines, as a browser running no script keeps showing it. Once it has,
+    /// the page's style shows the description less the part the surface
+    /// replaces, where it marks one. Where the renderer refuses the surface,
+    /// the style shows the line saying so over the whole description, and
+    /// where it could not draw a part once the reader had changed something,
+    /// the line saying that over the whole description and the surface.
+    fn described(&self, html: &mut String, node: &Node, written: impl Fn(&mut String, &str, &str)) {
+        let said = node.description().unwrap_or_default();
+        let whole = a2ui::without_surface(&said);
+        let Some(stored) = show::surface_of(node, self.surface_key) else {
+            return written(html, "prose", &whole);
+        };
+        if let Err(refusal) = a2ui::on_the_page(stored, &node.id) {
+            html.push_str(&format!(
+                "<p class=\"quiet\">{}</p>",
+                escaped(&phrase::surface_refused(&refusal))
+            ));
+            return written(html, "prose", &whole);
+        }
+        html.push_str(&format!(
+            "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}</p>\
+             <p class=\"quiet unloaded\">{}</p><p class=\"quiet faulted\">{}</p>",
+            escaped(phrase::surface_needs_script()),
+            escaped(phrase::surface_refused_by_the_renderer()),
+            escaped(phrase::surface_renderer_not_loaded()),
+            escaped(phrase::surface_drawn_in_part())
+        ));
+        let above = a2ui::above_surface(&said);
+        if above == whole {
+            written(html, "prose", &whole);
+        } else {
+            written(html, "prose whole", &whole);
+            written(html, "prose above", &above);
+        }
+        html.push_str(&format!(
+            "<p class=\"quiet drawn\">{}</p>\
+             <div class=\"a2ui\" id=\"a2ui\" data-bead=\"{}\" data-script=\"{}\" data-stored=\"{}\"></div>",
+            escaped(&phrase::surface_drawn(above != said)),
+            escaped(&node.id),
+            surface_script_address(),
+            escaped(stored).replace('\n', "&#10;").replace('\r', "&#13;")
+        ));
     }
 
     /// The bead's own fields as a grid of named cells, each a place an edit
@@ -1270,7 +1333,7 @@ impl Drawing<'_> {
         };
         html.push_str("<dl class=\"fields\">");
         match &self.writes {
-            Some(tokens) if applies(Write::Priority, node) => {
+            Some(tokens) if offered::takes(Write::Priority, node) => {
                 let (key, named) = (node.key(), segment(Write::Priority));
                 html.push_str(&format!(
                     "<div><dt>{}</dt><dd>{}</dd></div>",
@@ -1850,6 +1913,10 @@ fn escaped(text: &str) -> String {
 /// `--size-label` for a small capitals label. A phone sets a row at
 /// `--size-row-phone`. A search field is set at `--size-field` because iOS
 /// zooms the page into any field set smaller than 16 pixels.
+///
+/// A2UI's renderer draws a Slider, and the range input in it, as wide as
+/// its parent, and the margins on their sides carry them past its right
+/// edge. The page gives each a margin above and below only.
 const STYLE: &str = "\
 :root{--size-title:22px;--size-heading:15px;--size-row:14px;--size-detail:12.5px;--size-label:11.5px;\
 --size-row-phone:15.5px;--size-field:16px;\
@@ -1984,6 +2051,17 @@ main.open:has(.page)>.forest{display:none}\
 aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){background:var(--surface)}}\
 .page{white-space:pre-wrap}\
 .prose{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
+.written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
+.written .above,.written .drawn,.written .refused,.written .unloaded,.written .faulted{display:none}\
+.written:has(.a2ui[data-drawn]) .whole{display:none}\
+.written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}\
+.written:has(.a2ui[data-refused]) .refused{display:block}\
+.written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
+.written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}\
+.written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
+.written .a2ui[data-faulted]{margin-top:12px}\
+.written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
+.a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\
 .prose>*{margin:0 0 10px}.prose>:last-child{margin-bottom:0}\
 .prose :is(ul,ol){padding-left:22px}.prose li+li{margin-top:4px}\
 .prose h4{font:600 var(--size-heading) var(--display);line-height:1.4}\
@@ -2125,6 +2203,7 @@ border-bottom:1px solid var(--line);font-size:var(--size-row)}\
 .rooted{flex-wrap:nowrap;white-space:nowrap;background:var(--accent-soft)}\
 .missing{background:var(--warn-soft);color:var(--warn)}\
 .page .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}\
+.page .landed{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-soft)}\
 aside>p.missing{margin:18px 24px;padding:10px 12px;border-radius:10px}\
 .rooted .said{color:var(--muted)}.rooted .title{font-weight:600}.rooted .bead .id{display:none}\
 .rooted .bead{min-width:0;overflow:hidden;text-overflow:ellipsis}\
@@ -2453,6 +2532,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     return at && same(at, want) ? at : null;
   };
   const reconcile = (now, next) => {
+    if (now.matches?.(".a2ui")) return void Object.assign(now.dataset, { stored: next.dataset.stored, script: next.dataset.script });
     if (now.isEqualNode(next)) return;
     if (now.nodeType !== Node.ELEMENT_NODE) return void (now.nodeValue = next.nodeValue);
     const leftToTheReader = (name) => name === "open" && now.matches("details");
@@ -2498,6 +2578,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     document.title = drawn.title;
     reconcile(document.body, drawn.body);
     shorten();
+    drawSurfaces();
     if (!hadWrites) focusThePanel();
     const again = kept && (kept[0].isConnected ? kept[0] : document.getElementById(kept[1]));
     if (again) scrollBy(0, again.getBoundingClientRect().top - kept[2]);
@@ -2513,6 +2594,39 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     }
   };
 });"##;
+
+/// The part of the page's script that fetches A2UI's renderer where the
+/// page holds a bead's A2UI surface, as it opens and each time it is kept
+/// current. The renderer draws every surface on the page, and a surface a
+/// redraw brings in, so it is fetched only until one is drawing. The page's
+/// script leaves the surface's element to it but for the surface it holds
+/// and where the renderer is fetched from, which a `bdi web` serving another
+/// renderer moves. Where the renderer cannot be loaded, the element is
+/// marked so the page says so, and the page fetches it again after a wait
+/// that doubles up to a minute, or sooner on a redraw, until it loads. A
+/// fetch that fails once another renderer is drawing is not reported. A
+/// browser keeps a script it failed to load as failed, so each later fetch
+/// asks for the renderer under a query it has not tried, which the server
+/// ignores.
+const DRAWS_SURFACES: &str = r##"const failedLoads = new Map();
+const drawSurfaces = () => {
+  if (customElements.get("a2ui-surface")) return;
+  for (const surface of document.querySelectorAll(".a2ui[data-script]")) {
+    const script = surface.dataset.script;
+    const tries = failedLoads.get(script) ?? 0;
+    import(tries ? `${script}?try=${tries}` : script).then(
+      () => delete surface.dataset.unloaded,
+      () => {
+        if (customElements.get("a2ui-surface")) return;
+        failedLoads.set(script, tries + 1);
+        surface.dataset.unloaded = "";
+        setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);
+      },
+    );
+  }
+};
+addEventListener("DOMContentLoaded", drawSurfaces);
+"##;
 
 /// The part of the page's script that says whether a write's entry holds
 /// words the reader typed, which nothing the page does may lose. A redraw
@@ -2531,14 +2645,22 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 "##;
 
 /// The part of the page's script that closes an open bead on Escape, as
-/// its close link does. Escape is left to a field being typed in, but for
-/// an empty one in a write's entry, which it closes. It closes an open menu
+/// its close link does. It first dismisses a Modal the bead's A2UI surface
+/// has open, the innermost first, as the Modal's own close button does,
+/// whatever in it holds the focus. Escape is otherwise left to a field
+/// being typed in, but for an empty one in a write's entry, which it
+/// closes. It then closes an open menu
 /// or entry before the bead, the one the focus is in first, and never the
 /// entry the page opened on unless the focus is in it. It never closes a bead while a write's field holds
 /// words, so no words typed are lost, and an Escape held down acts once.
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing) return;
+  const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
+  if (modal) {
+    modal.click();
+    return;
+  }
   if (event.target.matches?.("input,textarea,select")) {
     const entry = event.target.closest("details");
     if (!entry || event.target.value) return;
@@ -2564,6 +2686,7 @@ const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
 /// in view. A key opens an entry only while the focus is in the bead's
 /// panel, which takes the focus as a page offering writes opens, so a
 /// letter typed elsewhere on the page, or by speech input, opens nothing.
+/// No key acts while the bead's A2UI surface has a Modal open over the page.
 /// The panel takes it again once the page has loaded, because the browser's
 /// move to the address's fragment drops the focus, and when a redraw first
 /// brings it writes, as it does for a page opened before the first read.
@@ -2589,6 +2712,7 @@ const WRITES_BY_KEY: &str = r##"const focusThePanel = () =>
   addEventListener("keydown", (event) => {
     const { target, key } = event;
     if (event.defaultPrevented || event.isComposing) return;
+    if (document.querySelector(".a2ui .a2ui-modal-content")) return;
     if (event.repeat && event.code === opening) return event.preventDefault();
     const typingLines = target.matches?.("textarea") && !(event.ctrlKey || event.metaKey);
     if (event.repeat && key === "Enter" && target.closest?.("aside details[data-key]") && !typingLines) {
@@ -2762,6 +2886,7 @@ mod tests {
             collecting: Vec::new(),
             lapsed: Vec::new(),
             writes: None,
+            surface_key: None,
         }
     }
 
@@ -4789,11 +4914,7 @@ mod tests {
             );
         }
         let entry = |write: Write| {
-            let named = OFFERED
-                .iter()
-                .find(|(offered, _)| *offered == write)
-                .map(|(_, named)| *named)
-                .expect("the page offers the write");
+            let named = segment(write);
             let entry = bead
                 .split_once(&format!("id=\"write-{named}\""))
                 .map(|(_, entry)| &entry[..entry.find("</details>").expect("the entry ends")])
@@ -5899,7 +6020,7 @@ mod tests {
             assert!(SHORTENS.contains(said), "{SHORTENS}");
         }
         assert!(KEPT_CURRENT.contains("reconcile(document.body, drawn.body);\n    shorten();"));
-        assert!(html.contains(&format!("{SHORTENS}{KEPT_CURRENT}")));
+        assert!(html.contains(&format!("{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}")));
     }
 
     /// The ground beside a second project, whose one tree is a bead ready
@@ -6887,8 +7008,8 @@ mod tests {
         );
     }
 
-    /// The page draws no A2UI surface, so a description's marker lines are
-    /// left out and the part they mark is drawn.
+    /// A bead with no A2UI surface has its description's marker lines left
+    /// out and the part they mark drawn.
     #[test]
     fn a_description_reaches_the_page_without_its_a2ui_marker_lines() {
         let prose = prose_of(
@@ -6899,6 +7020,370 @@ mod tests {
             panic!("one element of prose: {prose:#?}");
         };
         assert_eq!(text_of(description), "The lamp is dim.Re-silver it?");
+    }
+
+    /// The key the surface tests name for a bead's A2UI surface.
+    const SURFACE_KEY: &str = "layout";
+
+    /// A surface the page draws for `smt-4kd3p.6`: one Text, written over
+    /// two lines.
+    const DRAWABLE: &str = "{\"version\": \"1.0\", \"createSurface\": {\"surfaceId\": \"smt-4kd3p.6\",\n\
+        \"catalogId\": \"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\",\n\
+        \"components\": [{\"id\": \"root\", \"component\": \"Text\", \"text\": \"Re-silver <it> & \\\"test\\\"\"}]}}";
+
+    /// A description whose second paragraph the surface replaces.
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nRe-silver it?\n<!-- /a2ui -->";
+
+    /// The page of `smt-4kd3p.6` described as `description`, holding
+    /// `surface` under `SURFACE_KEY`, drawn under a config naming `named`
+    /// as the surface key.
+    fn surfaced_page(description: &str, surface: &str, named: Option<&str>) -> String {
+        let snapshot = with_the_bead_changed(|bead| {
+            bead.row = crate::model::types::Printed::saying(description, "");
+            bead.metadata
+                .insert(SURFACE_KEY.to_string(), surface.to_string());
+        });
+        let asked = Asked::of(&address(&key("smt-4kd3p.6"))).expect("a page is at the address");
+        let drawn = Drawn {
+            surface_key: named.map(str::to_string),
+            ..drawing()
+        };
+        page(snapshot, &Layout::default(), &asked, drawn).html
+    }
+
+    /// The elements of the description's section, each as its class and
+    /// the text it shows.
+    fn described(html: &str) -> Vec<(String, String)> {
+        let open = html
+            .find("<section class=\"written\">")
+            .expect("the description's section is drawn");
+        let section = &html[open..element_end(html, open)];
+        let content = section.find("</h3>").expect("the section is named") + "</h3>".len();
+        let mut found = Vec::new();
+        let mut at = content;
+        while let Some(start) = section[at..].find('<').map(|tag| at + tag) {
+            if section[start..].starts_with("</section") {
+                break;
+            }
+            let end = element_end(section, start);
+            let element = &section[start..end];
+            let tag = &element[..element.find('>').expect("the tag ends")];
+            let class = tag
+                .split_once("class=\"")
+                .map_or(tag.trim_start_matches('<'), |(_, class)| {
+                    class.split_once('"').expect("the class ends").0
+                });
+            found.push((class.to_string(), text_of(element)));
+            at = end;
+        }
+        found
+    }
+
+    /// The page draws the surface under the description, and until A2UI's
+    /// renderer has drawn it, shows the description whole. Once it has, the
+    /// page's style shows the description less the part the surface
+    /// replaces, and the line saying the surface is drawn.
+    #[test]
+    fn a_surface_the_page_draws_sits_under_the_description_less_the_part_it_replaces() {
+        let html = surfaced_page(MARKED, DRAWABLE, Some(SURFACE_KEY));
+        let described = described(&html);
+        let classes: Vec<&str> = described.iter().map(|(class, _)| class.as_str()).collect();
+        assert_eq!(
+            classes,
+            [
+                "noscript",
+                "quiet refused",
+                "quiet unloaded",
+                "quiet faulted",
+                "prose whole",
+                "prose above",
+                "quiet drawn",
+                "a2ui"
+            ],
+            "{html}"
+        );
+        let says = |class: &str| {
+            described
+                .iter()
+                .find(|(named, _)| named == class)
+                .map(|(_, said)| said.clone())
+                .expect("the element is drawn")
+        };
+        assert_eq!(says("prose whole"), "The lamp is dim.Re-silver it?");
+        assert_eq!(says("prose above"), "The lamp is dim.");
+        assert_eq!(says("quiet drawn"), phrase::surface_drawn(true));
+        assert_eq!(
+            says("quiet refused"),
+            phrase::surface_refused_by_the_renderer()
+        );
+        assert_eq!(says("noscript"), phrase::surface_needs_script());
+        assert_eq!(
+            says("quiet unloaded"),
+            phrase::surface_renderer_not_loaded()
+        );
+        assert_eq!(says("quiet faulted"), phrase::surface_drawn_in_part());
+        assert!(
+            STYLE.contains(".written:has(.a2ui[data-drawn]) .whole{display:none}"),
+            "{STYLE}"
+        );
+        assert!(
+            STYLE.contains(".written:has(.a2ui[data-unloaded]) .unloaded{display:block}"),
+            "{STYLE}"
+        );
+        assert!(
+            STYLE.contains(".written:has(.a2ui[data-refused]) .refused{display:block}"),
+            "{STYLE}"
+        );
+    }
+
+    /// Where the renderer could not draw a part once the reader had changed
+    /// something, the page's style shows the line saying so and the whole
+    /// description over the surface, which it keeps.
+    #[test]
+    fn a_surface_drawn_in_part_sits_under_the_whole_description() {
+        for rule in [
+            ".written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}",
+            ".written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}",
+        ] {
+            assert!(STYLE.contains(rule), "{rule}");
+        }
+        let after_drawn = |rule: &str| {
+            STYLE.find(rule).expect("the rule is there")
+                > STYLE
+                    .find(".written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}")
+                    .expect("the drawn rule is there")
+        };
+        assert!(after_drawn(
+            ".written:has(.a2ui[data-faulted]) :is(.faulted,.whole)"
+        ));
+    }
+
+    /// The surface is handed to the page's script as it is stored, in an
+    /// attribute on one line, so a change to it is one line of a patch.
+    /// A page kept current across a `bdi web` that serves another renderer
+    /// takes the renderer's new place from the redraw. It loads from there
+    /// where no renderer is drawing yet, such as where the older one could
+    /// not be loaded, and then stops saying it could not.
+    #[test]
+    fn a_redraw_naming_another_renderer_is_where_the_page_loads_it_from() {
+        assert!(
+            KEPT_CURRENT.contains(
+                "if (now.matches?.(\".a2ui\")) return void Object.assign(now.dataset, \
+                 { stored: next.dataset.stored, script: next.dataset.script });"
+            ),
+            "{KEPT_CURRENT}"
+        );
+        assert!(
+            DRAWS_SURFACES.contains("if (customElements.get(\"a2ui-surface\")) return;"),
+            "{DRAWS_SURFACES}"
+        );
+    }
+
+    /// A redraw naming another renderer fetches it while the older fetch
+    /// may still be under way, and whichever fails once the other has drawn
+    /// leaves the surface drawn and the page saying nothing of a failure.
+    #[test]
+    fn a_renderer_that_fails_to_load_once_another_drew_is_not_reported() {
+        assert!(
+            DRAWS_SURFACES.contains(
+                "() => {\n        \
+                 if (customElements.get(\"a2ui-surface\")) return;\n        \
+                 failedLoads.set("
+            ),
+            "{DRAWS_SURFACES}"
+        );
+    }
+
+    /// A browser keeps a script it failed to load as failed, so the page
+    /// asks for the renderer under a name it has not tried, and the server
+    /// serves it whatever the query.
+    #[test]
+    fn a_renderer_the_page_failed_to_load_is_asked_for_afresh() {
+        assert!(
+            DRAWS_SURFACES.contains(
+                "const tries = failedLoads.get(script) ?? 0;\n    \
+                 import(tries ? `${script}?try=${tries}` : script).then(\n      \
+                 () => delete surface.dataset.unloaded,\n      \
+                 () => {\n        \
+                 if (customElements.get(\"a2ui-surface\")) return;\n        \
+                 failedLoads.set(script, tries + 1);\n        \
+                 surface.dataset.unloaded = \"\";\n        \
+                 setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);\n      \
+                 },\n    );"
+            ),
+            "{DRAWS_SURFACES}"
+        );
+    }
+
+    #[test]
+    fn the_stored_surface_reaches_the_page_as_stored_on_one_line() {
+        let html = surfaced_page(MARKED, DRAWABLE, Some(SURFACE_KEY));
+        let open = html.find("class=\"a2ui\"").expect("the surface is drawn");
+        let tag = &html[html[..open].rfind('<').expect("a tag")..];
+        let tag = &tag[..tag.find('>').expect("the tag ends")];
+        assert!(!tag.contains('\n'), "{tag}");
+        assert!(tag.contains(" id=\"a2ui\""), "{tag}");
+        assert!(tag.contains(" data-bead=\"smt-4kd3p.6\""), "{tag}");
+        let stored = tag
+            .split_once(" data-stored=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("the surface is stored")
+            .0;
+        let unescaped = stored
+            .replace("&#10;", "\n")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&");
+        assert_eq!(unescaped, DRAWABLE);
+    }
+
+    /// A description with no marked part is drawn once, above the surface.
+    #[test]
+    fn a_description_marking_no_part_is_drawn_once_over_the_surface() {
+        let html = surfaced_page("The lamp is dim.", DRAWABLE, Some(SURFACE_KEY));
+        assert_eq!(
+            described(&html),
+            [
+                (
+                    "noscript".to_string(),
+                    phrase::surface_needs_script().to_string()
+                ),
+                (
+                    "quiet refused".to_string(),
+                    phrase::surface_refused_by_the_renderer().to_string()
+                ),
+                (
+                    "quiet unloaded".to_string(),
+                    phrase::surface_renderer_not_loaded().to_string()
+                ),
+                (
+                    "quiet faulted".to_string(),
+                    phrase::surface_drawn_in_part().to_string()
+                ),
+                ("prose".to_string(), "The lamp is dim.".to_string()),
+                ("quiet drawn".to_string(), phrase::surface_drawn(false)),
+                ("a2ui".to_string(), String::new()),
+            ]
+        );
+    }
+
+    /// Where the page cannot draw the surface, it draws the description
+    /// whole, less only its marker lines, under a line saying why.
+    #[test]
+    fn a_surface_the_page_cannot_draw_falls_back_on_the_whole_description_under_a_line_saying_why()
+    {
+        let elsewhere = DRAWABLE.replace("smt-4kd3p.6", "smt-other");
+        let html = surfaced_page(MARKED, &elsewhere, Some(SURFACE_KEY));
+        assert_eq!(
+            described(&html),
+            [
+                (
+                    "quiet".to_string(),
+                    phrase::surface_refused(&crate::view::a2ui::Refusal::SurfaceId(
+                        "smt-other".to_string()
+                    ))
+                ),
+                (
+                    "prose".to_string(),
+                    "The lamp is dim.Re-silver it?".to_string()
+                ),
+            ]
+        );
+        assert!(!html.contains("class=\"a2ui\""), "{html}");
+    }
+
+    /// A bead with an empty description still has its surface drawn, or the
+    /// line saying why not.
+    #[test]
+    fn a_surface_on_a_bead_with_no_description_is_drawn() {
+        let html = surfaced_page("", DRAWABLE, Some(SURFACE_KEY));
+        let classes: Vec<String> = described(&html)
+            .into_iter()
+            .map(|(class, _)| class)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                "noscript",
+                "quiet refused",
+                "quiet unloaded",
+                "quiet faulted",
+                "prose",
+                "quiet drawn",
+                "a2ui"
+            ],
+            "{html}"
+        );
+        let elsewhere = DRAWABLE.replace("smt-4kd3p.6", "smt-other");
+        let html = surfaced_page("", &elsewhere, Some(SURFACE_KEY));
+        assert_eq!(
+            described(&html)[0],
+            (
+                "quiet".to_string(),
+                phrase::surface_refused(&crate::view::a2ui::Refusal::SurfaceId(
+                    "smt-other".to_string()
+                ))
+            )
+        );
+    }
+
+    /// A surface under a key no config names is not drawn and says nothing.
+    #[test]
+    fn a_surface_under_a_key_no_config_names_is_not_drawn() {
+        let html = surfaced_page(MARKED, DRAWABLE, None);
+        assert_eq!(
+            described(&html),
+            [(
+                "prose".to_string(),
+                "The lamp is dim.Re-silver it?".to_string()
+            )]
+        );
+    }
+
+    /// The renderer's script is fetched from an address named by what it
+    /// holds, so a browser keeps it until bdi serves another, and only a
+    /// page drawing a surface fetches it.
+    #[test]
+    fn the_renderers_script_is_named_by_what_it_holds() {
+        let named = surface_script_address();
+        let hex = named
+            .strip_prefix("/a2ui-")
+            .and_then(|named| named.strip_suffix(".js"))
+            .expect("the address names the script");
+        assert_eq!(hex.len(), 16, "{named}");
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{named}");
+        let html = surfaced_page(MARKED, DRAWABLE, Some(SURFACE_KEY));
+        assert!(
+            html.contains(&format!(" data-script=\"{named}\"")),
+            "{html}"
+        );
+        assert!(!page_at(&address(&key("smt-4kd3p.6"))).html.contains(named));
+    }
+
+    /// The renderer's script goes to browsers and into the crate without the
+    /// packages it bundles, so it opens with their licences.
+    #[test]
+    fn the_renderers_script_opens_with_the_licence_of_each_package_it_bundles() {
+        let (notices, _) = SURFACE_SCRIPT
+            .strip_prefix("/*! The packages this script bundles, and their licences.")
+            .and_then(|rest| rest.split_once("*/"))
+            .expect("the script opens with its packages' licences");
+        for bundled in ["lit-html ", "markdown-it "] {
+            assert!(notices.contains(&format!("\n{bundled}")), "{bundled}");
+        }
+        assert!(
+            notices
+                .lines()
+                .any(|line| line.starts_with("@a2ui/lit ") && line.ends_with(" (Apache-2.0)")),
+            "{notices}"
+        );
+        assert!(notices.contains("Apache License"), "{notices}");
+        assert!(
+            notices.contains("Permission is hereby granted"),
+            "{notices}"
+        );
     }
 
     /// A code span in the bead view's prose is marked as code, so a phone can
