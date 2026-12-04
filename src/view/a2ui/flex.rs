@@ -150,6 +150,7 @@ pub(super) fn widths(children: &[Along], room: usize) -> Option<Vec<usize>> {
             fixed.then(|| at_least(child))
         })
         .collect();
+    let mut left_at_first = None;
     loop {
         let taken: f64 = children
             .iter()
@@ -157,6 +158,7 @@ pub(super) fn widths(children: &[Along], room: usize) -> Option<Vec<usize>> {
             .map(|(child, held)| held.unwrap_or_else(|| start(child)))
             .sum();
         let left = room - taken;
+        let left_at_first = *left_at_first.get_or_insert(left);
         let free = || {
             children
                 .iter()
@@ -165,11 +167,16 @@ pub(super) fn widths(children: &[Along], room: usize) -> Option<Vec<usize>> {
         };
         let factors: f64 = free().map(|(child, _)| factor(child)).sum();
         // A flexbox hands out only part of the room where the weights sum
-        // to less than one, and all of it otherwise.
-        let over = if growing { factors.max(1.0) } else { factors };
+        // to less than one: that part of the room left before any child
+        // was held, or all that is left now where that is less.
+        let shared = if growing && factors < 1.0 {
+            (left_at_first * factors).min(left)
+        } else {
+            left
+        };
         let target = |child: &Along| {
             if factors > 0.0 {
-                start(child) + left * factor(child) / over
+                start(child) + shared * factor(child) / factors
             } else {
                 start(child)
             }
@@ -262,6 +269,17 @@ mod tests {
     #[test]
     fn weights_under_one_hand_out_only_their_part() {
         assert_eq!(widths(&[weighted(0.5)], 80), Some(vec![40]));
+    }
+
+    /// Weights under one hand out their part of the room the children
+    /// started with, so where one is held at its least the other takes
+    /// what is left of the room, not its part of what is left.
+    #[test]
+    fn weights_under_one_hand_out_their_part_of_the_room_they_started_with() {
+        assert_eq!(
+            widths(&[weighted(0.2), weighted(0.8)], 40),
+            Some(vec![12, 28])
+        );
     }
 
     /// Children too wide give up columns in proportion to their widths, so

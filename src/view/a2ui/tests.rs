@@ -473,6 +473,61 @@ fn a_row_aligned_center_or_end_places_a_shorter_child_down() {
     assert_eq!(row("start"), ["Ebb  one", "", "     two", "", "     three"]);
 }
 
+/// A Text is as wide as it is written, not as wide as it wraps to, so two
+/// Texts that each take more columns than a Row leaves them stack.
+#[test]
+fn texts_that_would_wrap_beside_each_other_lie_one_under_another() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["west", "east"]}),
+        json!({"id": "west", "component": "Text", "text": "Breakwater lighthouse"}),
+        json!({"id": "east", "component": "Text", "text": "Harbourage boathouses"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 22).expect("it draws");
+    assert_eq!(drawn, ["Breakwater lighthouse", "Harbourage boathouses"]);
+}
+
+/// A Card in a Row keeps its box however little it holds.
+#[test]
+fn a_card_holding_only_a_rule_across_keeps_its_box_in_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ruled", "ebb"]}),
+        json!({"id": "ruled", "component": "Card", "child": "rule"}),
+        json!({"id": "rule", "component": "Divider"}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    assert!(drawn[0].starts_with('┌'), "{drawn:#?}");
+}
+
+/// Asking whether a Row beside a taller child draws differently stretched
+/// is paid for, so a surface that names the same Row many times over, deep
+/// down, is too large to draw rather than asked about without end.
+#[test]
+fn asking_whether_a_row_stretches_is_paid_for() {
+    const PAIRS: usize = 28;
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tall", "short"]}),
+        json!({"id": "tall", "component": "Text", "text": FIVE_ROWS}),
+        json!({"id": "short", "component": "Row", "children": ["ebb", "named_0"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    for at in 0..PAIRS {
+        let next = if at + 1 < PAIRS {
+            format!("named_{}", at + 1)
+        } else {
+            "ebb".to_string()
+        };
+        components.push(json!({"id": format!("named_{at}"), "component": "Row",
+            "children": [format!("each_{at}"), format!("each_{at}")]}));
+        components.push(json!({"id": format!("each_{at}"), "component": "Row",
+            "children": {"componentId": next, "path": "/none"}}));
+    }
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components), 40).err(),
+        Some(Refusal::TooLarge)
+    );
+}
+
 /// Every `${` a template does not escape opens an expression, as A2UI reads
 /// a template, so one that does not read is malformed, whether the surface
 /// writes the template or its data model holds it.

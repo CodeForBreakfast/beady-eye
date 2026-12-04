@@ -593,7 +593,7 @@ impl<'a> Drawing<'a> {
             Component::Divider { down: false } => 0,
             Component::Divider { down: true } => columns_of(DOWN),
             Component::Card(child) if width > CARD_SIDES => {
-                self.own_width(child, scope, width - CARD_SIDES) + CARD_SIDES
+                self.own_width(child, scope, width - CARD_SIDES).max(1) + CARD_SIDES
             }
             Component::Card(child)
             | Component::Button {
@@ -614,7 +614,14 @@ impl<'a> Drawing<'a> {
                     .sum::<usize>()
                     + gaps
             }
-            _ => widest(&Drawing::new(self.surface, self.budget).component(id, scope, width)),
+            // Drawn in twice the columns, a component whose own width is more
+            // than `width` either fits on a row wider than `width` or wraps
+            // to rows of which one is at least `width` wide.
+            _ => widest(&Drawing::new(self.surface, self.budget).component(
+                id,
+                scope,
+                width.saturating_mul(2),
+            )),
         };
         own.min(width)
     }
@@ -622,6 +629,9 @@ impl<'a> Drawing<'a> {
     /// Whether the component `id` draws differently once a Row stretches it
     /// down past where it reaches.
     fn stretches(&self, id: &str) -> bool {
+        if !self.budget.spend(1) {
+            return false;
+        }
         match self.surface.components.get(id) {
             Some(Component::Column(_, placing)) => placing.justify != Justify::Start,
             Some(Component::Row(children, placing)) => match placing.align {
