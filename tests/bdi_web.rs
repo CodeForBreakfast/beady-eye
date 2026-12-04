@@ -1423,6 +1423,131 @@ fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
     page.until("document.querySelector('#write-comment').open", GIVING_UP);
 }
 
+/// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text
+/// saying the number as `formatNumber` writes it, and a note.
+fn a_surface_counting_wicks() -> serde_json::Value {
+    serde_json::json!({"version": "1.0", "createSurface": {
+        "surfaceId": A_BEAD_BENEATH.0,
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "Column", "children": ["wicks", "counted", "note"]},
+            {"id": "wicks", "component": "TextField", "label": "Wicks", "variant": "number",
+             "value": {"@path": "/wicks"}},
+            {"id": "counted", "component": "Text",
+             "text": {"@call": "formatNumber", "args": {"value": {"@path": "/wicks"}}}},
+            {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}}
+        ],
+        "dataModel": {"wicks": 3, "note": ""}
+    }})
+}
+
+/// What the reader has typed into the wick count's surface, which field has
+/// the focus, and what the count's Text says.
+const TYPED: &str = r#"(() => {
+  const field = (label) => [...document.querySelectorAll("aside .a2ui a2ui-basic-textfield")]
+    .find((it) => it.querySelector("label")?.textContent === label)?.querySelector("input");
+  return {
+    wicks: field("Wicks")?.value ?? null, note: field("Note")?.value ?? null,
+    focused: [field("Wicks"), field("Note")].indexOf(document.activeElement),
+    counted: document.querySelector("aside .a2ui a2ui-basic-text")?.textContent.trim() ?? null,
+  };
+})()"#;
+
+/// A value a function cannot work out on the way to another, such as a
+/// number field cleared before it is typed again, costs the reader neither
+/// the surface nor what they typed. A part that fails for another reason
+/// refuses the surface before the reader has typed anything, and once they
+/// have, keeps the surface and shows the description whole over it.
+#[cfg(target_os = "linux")]
+#[test]
+fn typing_in_an_a2ui_surface_never_costs_the_reader_the_surface() {
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow many wicks?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-typing",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let (_web, address, _tracker) =
+        serving(&home, &surfaced(MARKED, &a_surface_counting_wicks()), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let drawn = "!!document.querySelector('aside .a2ui[data-drawn]')";
+    page.until(drawn, GIVING_UP);
+    let field = |label: &str| {
+        format!(
+            "[...document.querySelectorAll('aside .a2ui a2ui-basic-textfield')] \
+             .find((it) => it.querySelector('label')?.textContent === '{label}').querySelector('input')"
+        )
+    };
+
+    page.evaluate(&format!("{}.focus()", field("Note")));
+    page.type_text("Trim them");
+    page.evaluate(&format!(
+        "const wicks = {}; wicks.focus(); wicks.value = ''; \
+         wicks.dispatchEvent(new Event('input', {{ bubbles: true }}))",
+        field("Wicks")
+    ));
+    assert_eq!(
+        page.evaluate(TYPED),
+        serde_json::json!({"wicks": "", "note": "Trim them", "focused": 0, "counted": ""})
+    );
+    page.type_text("5");
+    page.until(&format!("{}.value === '5'", field("Wicks")), GIVING_UP);
+    assert_eq!(page.evaluate(TYPED)["note"], serde_json::json!("Trim them"));
+    assert_eq!(page.evaluate(TYPED)["focused"], serde_json::json!(0));
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": false, "above": true, "drawn": true, "refused": false, "faulted": false,
+            "surface": "Wicks Note",
+        })
+    );
+
+    // A part failing for a reason of its own once the reader has typed keeps
+    // what they typed, and shows the description whole over the surface.
+    page.evaluate(
+        "document.querySelector('aside .a2ui a2ui-surface').surface \
+           .dispatchError({ code: 'EXPRESSION_ERROR', message: 'no ink' })",
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-faulted]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": false, "faulted": true,
+            "surface": "Wicks Note",
+        })
+    );
+    assert_eq!(
+        page.evaluate(TYPED),
+        serde_json::json!({"wicks": "5", "note": "Trim them", "focused": 0, "counted": ""})
+    );
+
+    // Before the reader has typed anything, it refuses the surface.
+    page.evaluate("location.reload()");
+    page.until(drawn, GIVING_UP);
+    page.evaluate(
+        "document.querySelector('aside .a2ui a2ui-surface').surface \
+           .dispatchError({ code: 'EXPRESSION_ERROR', message: 'no ink' })",
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false,
+            "surface": null,
+        })
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {
@@ -1444,7 +1569,7 @@ const SHOWN: &str = r#"(() => {
   const shown = (at) => { const it = document.querySelector(at); return !!it && getComputedStyle(it).display !== "none"; };
   return {
     whole: shown("aside .whole"), above: shown("aside .above"), drawn: shown("aside .drawn"),
-    refused: shown("aside .refused"),
+    refused: shown("aside .refused"), faulted: shown("aside .faulted"),
     surface: document.querySelector("aside .a2ui a2ui-surface")?.textContent.replace(/\s+/g, " ").trim() ?? null,
   };
 })()"#;
@@ -1481,7 +1606,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": false, "above": true, "drawn": true, "refused": false,
+            "whole": false, "above": true, "drawn": true, "refused": false, "faulted": false,
             "surface": "The reflector has tarnished Re-silver it",
         })
     );
@@ -1604,7 +1729,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+            "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
     page.evaluate("location.reload()");
@@ -1613,8 +1738,9 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         GIVING_UP,
     );
 
-    // So does a part drawn already that fails to draw again as the reader
-    // types, here a Text saying what the field holds.
+    // A part drawn already that fails to draw again once the reader has
+    // typed, here a Text saying what the field holds, keeps the surface and
+    // what was typed, and shows the description whole over it.
     let mut echoing = a_surface_saying("The lamp is lit");
     echoing["createSurface"]["components"][0]["children"] =
         serde_json::json!(["said", "echo_note", "echo"]);
@@ -1644,18 +1770,25 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
          field.dispatchEvent(new Event('input', { bubbles: true }))",
     );
     page.until(
-        "!!document.querySelector('aside .a2ui[data-refused]')",
+        "!!document.querySelector('aside .a2ui[data-faulted]')",
         GIVING_UP,
     );
     assert_eq!(
-        page.evaluate(SHOWN),
+        page.evaluate("document.querySelector('aside .a2ui input').value"),
+        serde_json::json!("Trim it twice")
+    );
+    let mut shown = page.evaluate(SHOWN);
+    shown["surface"] = serde_json::Value::Null;
+    assert_eq!(
+        shown,
         serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+            "whole": true, "above": false, "drawn": false, "refused": false, "faulted": true,
+            "surface": null,
         })
     );
     page.evaluate("location.reload()");
     page.until(
-        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        "!!document.querySelector('aside .a2ui[data-drawn]:not([data-faulted])')",
         GIVING_UP,
     );
 
@@ -1687,7 +1820,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": false, "above": true, "drawn": true, "refused": false,
+            "whole": false, "above": true, "drawn": true, "refused": false, "faulted": false,
             "surface": "The lamp is lit Re-silver it",
         })
     );
@@ -1750,7 +1883,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+            "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
 
@@ -1766,7 +1899,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+            "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
     assert_eq!(
@@ -1788,7 +1921,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate(SHOWN),
         serde_json::json!({
-            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+            "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
 }
