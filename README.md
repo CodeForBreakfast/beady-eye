@@ -280,7 +280,9 @@ the bead's panel, which takes the focus as the page opens.
 A Button in the bead's A2UI surface answers the bead where its page takes a
 response. A press whose event is `beads.dismiss` dismisses it, and any other
 press responds with the Button's message and the A2UI action it sent.
-Everywhere else the surface's Buttons and inputs are greyed and take nothing.
+Everywhere else the surface's inputs, and its Buttons that would answer, are
+greyed and take nothing, while a Button that opens a link, a Tab and a Modal
+still work.
 
 Anyone who can reach the address can make the writes. Every write is made as
 the one actor [`[web] actor`](docs/configuration.md#web) names, and a writable

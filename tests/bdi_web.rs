@@ -2223,11 +2223,12 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
     }
 }
 
-/// Where a press cannot answer the bead, the surface's Buttons and inputs
-/// are greyed and take nothing from the mouse or the keyboard: on a page
-/// that takes no writes, and on a writable page for a bead that takes no
-/// response. On a writable page for a bead that takes one, they take both,
-/// and once a press has answered, the surface takes no second press.
+/// Where a press cannot answer the bead, the surface's inputs and the
+/// Buttons that answer are greyed and take nothing from the mouse or the
+/// keyboard: on a page that takes no writes, and on a writable page for a
+/// bead that takes no response. On a writable page for a bead that takes
+/// one, they take both, and once a press has answered, the surface takes no
+/// second press.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
@@ -2324,6 +2325,118 @@ fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
                 "typed": typed, "focused": false, "pressed": answered, "sent": answered,
             }),
             "{named}: pressed twice"
+        );
+        assert_eq!(answers_asked(&tracker), Vec::<String>::new(), "{named}");
+    }
+}
+
+/// Where a press cannot answer the bead, a Button that opens a link stays
+/// live, and a Modal still opens from the keyboard, even where its trigger
+/// is a Button greyed for sending an answer. A Button that only answers
+/// stays out of the keyboard's reach.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
+    let mut asking = a_surface_saying("The lamp is dim");
+    asking["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "go", "manual", "peek"]);
+    let components = asking["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.extend([
+        serde_json::json!({"id": "manual", "component": "Button", "child": "manual_label",
+                           "action": {"functionCall": {"@call": "openUrl",
+                                      "args": {"url": "https://lamp.invalid/wick"}}}}),
+        serde_json::json!({"id": "manual_label", "component": "Text", "text": "Read the manual"}),
+        serde_json::json!({"id": "peek", "component": "Modal", "trigger": "look",
+                           "content": "inside"}),
+        serde_json::json!({"id": "look", "component": "Button", "child": "look_label",
+                           "action": {"event": {"name": "look"}}}),
+        serde_json::json!({"id": "look_label", "component": "Text", "text": "Look inside"}),
+        serde_json::json!({"id": "inside", "component": "Text", "text": "The wick is trimmed"}),
+    ]);
+    let button = |component: &str| format!("{}.querySelector('button')", drawing(component, 0));
+    let reached = |component: &str| {
+        format!(
+            "(() => {{ const button = {}; button.focus(); \
+             return [document.activeElement === button, \
+                     getComputedStyle(button.closest('a2ui-basic-button')).opacity]; }})()",
+            button(component)
+        )
+    };
+    for (named, beads, args) in [
+        (
+            "web-a2ui-read-only-opens",
+            surfaced_needing_a_human("Described.", &asking),
+            &[][..],
+        ),
+        (
+            "web-a2ui-no-response-opens",
+            surfaced("Described.", &asking),
+            &["--writes"][..],
+        ),
+    ] {
+        let home = a_home_naming_one_project_settled(
+            named,
+            &format!(
+                "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+            ),
+        );
+        let (_web, address, tracker) = serving(&home, &beads, args);
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            1200,
+            800,
+        );
+        page.until(
+            "document.readyState === 'complete' \
+             && !!document.querySelector('aside .a2ui[data-drawn][data-read-only]')",
+            GIVING_UP,
+        );
+        // Each link opened and each answer the page posts is counted, and
+        // the answer kept on the page, so the page stays to be read.
+        page.evaluate(
+            "window.opened = []; window.sent = 0; \
+             window.open = (url) => { window.opened.push(url); return null; }; \
+             document.addEventListener('submit', (event) => { \
+               event.preventDefault(); window.sent += 1; }, true)",
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("go")),
+            serde_json::json!([false, "0.5"]),
+            "{named}: a Button that answers"
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("manual")),
+            serde_json::json!([true, "1"]),
+            "{named}: a Button that opens a link"
+        );
+        page.press("Enter", false);
+        page.until("window.opened.length === 1", GIVING_UP);
+        assert_eq!(
+            page.evaluate("window.opened"),
+            serde_json::json!(["https://lamp.invalid/wick"]),
+            "{named}"
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("look")),
+            serde_json::json!([true, "0.5"]),
+            "{named}: a Modal's trigger that answers"
+        );
+        page.press("Enter", false);
+        page.until(
+            "document.querySelector('aside .a2ui-modal-content')?.textContent.includes('The wick is trimmed')",
+            GIVING_UP,
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            page.evaluate("window.sent"),
+            serde_json::json!(0),
+            "{named}"
         );
         assert_eq!(answers_asked(&tracker), Vec::<String>::new(), "{named}");
     }

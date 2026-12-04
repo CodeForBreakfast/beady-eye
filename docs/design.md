@@ -5081,13 +5081,15 @@ drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
 The surface sits under the description in a container the page's line
 patching leaves alone. When a redraw brings another stored surface, the
 page's script hands the renderer a `deleteSurface` and then the new
-`createSurface`. A surface's Buttons and inputs take the reader's press and
-words only where the bead's panel offers its response, which a writable page
-does for an open bead labelled `human`. There a Button whose action is an
-event answers the bead, and one that calls a local function, such as
-`openUrl`, runs it, as the convention says. Everywhere else the page greys
-the Buttons and inputs, and they take nothing from the mouse or the
-keyboard, while a Tab or a Modal still opens.
+`createSurface`. A surface's inputs, and its Buttons whose action is an
+event, take the reader's press and words only where the bead's panel offers
+its response, which a writable page does for an open bead labelled `human`.
+There such a Button answers the bead. Everywhere else the page greys them,
+and they take nothing from the mouse or the keyboard. A Button that calls a
+local function, such as `openUrl`, writes nothing, so it stays live
+everywhere, as the convention says. A Tab or a Modal still opens by mouse or
+keyboard, and a greyed Button that is a Modal's trigger still takes a press,
+which opens the Modal and answers nothing.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The

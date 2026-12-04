@@ -22,9 +22,11 @@
 // which it does under `--writes` on an open bead labelled `human`. A press
 // then posts the convention's answer through the panel's own form for the
 // response, or for the dismissal where the event is `beads.dismiss`, and the
-// surface takes no second press. A Button that calls a local function, such
-// as `openUrl`, runs it there. Everywhere else the surface's Buttons and
-// inputs are greyed and take nothing, while a Tab or a Modal opens as ever.
+// surface takes no second press. Everywhere else the surface's inputs, and
+// its Buttons whose action is an event, are greyed and take nothing. A
+// Button that calls a local function, such as `openUrl`, stays live, and a
+// Tab or a Modal opens as ever, by mouse or keyboard, even where the Modal's
+// trigger is a greyed Button.
 
 import "@a2ui/lit";
 import { MessageProcessor } from "@a2ui/web_core";
@@ -67,9 +69,17 @@ const DISMISS = "beads.dismiss";
 /** The field a write's form posts its words in, as bdi's server reads it. */
 const WORDS = "text";
 
-/** The elements that draw a Button or an input. */
-const CONTROLS =
-  "a2ui-basic-button,a2ui-basic-textfield,a2ui-checkbox,a2ui-slider,a2ui-datetimeinput,a2ui-choicepicker";
+/** The element that draws a Button. */
+const BUTTON = "a2ui-basic-button";
+
+/** The elements that draw an input. */
+const INPUTS = "a2ui-basic-textfield,a2ui-checkbox,a2ui-slider,a2ui-datetimeinput,a2ui-choicepicker";
+
+/** Whether a press on `button` answers the bead, rather than run a local function. */
+const sendsAnAnswer = (button) => "event" in (button.node?.context.componentModel.properties.action ?? {});
+
+/** Whether `control` is all or part of what a reader presses to open a Modal. */
+const opensAModal = (control) => !!control.closest(".a2ui-modal-trigger");
 
 /**
  * The form in the bead's panel that makes `write`, where the panel offers it
@@ -83,16 +93,21 @@ const offered = (holder, write) =>
 const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder, "respond");
 
 /**
- * Greys the Buttons and inputs of the surface in `holder` and has them take
- * nothing, unless a press answers its bead. The renderer sets `inert` on
- * its own elements as it draws them, so the mark goes on what each draws.
+ * Greys the inputs of the surface in `holder`, and the Buttons that answer,
+ * and has them take nothing, unless a press answers its bead. A greyed
+ * Button that opens a Modal still takes a press, which opens the Modal and
+ * answers nothing. The renderer sets `inert` on its own elements as it
+ * draws them, so `inert` goes on what each draws instead.
  */
 const settle = (holder) => {
   const live = answers(holder);
   holder.toggleAttribute("data-read-only", !live);
-  for (const control of holder.querySelectorAll(CONTROLS)) {
+  for (const control of holder.querySelectorAll(`${BUTTON},${INPUTS}`)) {
+    const greyed = !live && (control.localName !== BUTTON || sendsAnAnswer(control));
+    control.toggleAttribute("data-greyed", greyed);
+    const takes = !greyed || (control.localName === BUTTON && opensAModal(control));
     for (const part of control.children) {
-      if (part.inert === live) part.inert = !live;
+      if (part.inert === takes) part.inert = !takes;
     }
   }
 };
