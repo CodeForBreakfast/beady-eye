@@ -17,7 +17,6 @@ use ratatui::text::Span;
 use sha2::{Digest, Sha256};
 
 use crate::app::Awaited;
-use crate::collect::bd::NEEDS_A_HUMAN;
 use crate::config::Colour;
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
@@ -32,7 +31,7 @@ use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{self, Content, Level, Line, Note, ProjectLine, Waiting};
 use crate::view::row::{agent_doing, Cell, Layout, Progress, WARNING};
 use crate::view::show::{Page, Prose, Tied, Ties};
-use crate::view::{a2ui, palette, phrase, show, Freshness, Said, Write};
+use crate::view::{a2ui, offered, palette, phrase, show, Freshness, Said, Write};
 
 use super::bead::{elided_run, referenced_line};
 use super::foot::notices;
@@ -195,17 +194,12 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
     }
 }
 
-/// The writes the row at the end of a writable bead's page can hold, in the
-/// order it draws them: the response a bead needing a human waits on first,
-/// then what any bead takes.
-const ROW: [Write; 6] = [
-    Write::Respond,
-    Write::Dismiss,
-    Write::Comment,
-    Write::Reopen,
-    Write::Close,
-    Write::Defer,
-];
+/// Whether the row at the end of a writable bead's page can hold `write`.
+/// The priority is set from its cell instead, and a page offers no release,
+/// because it reads no agents and so flags no claim as having none.
+fn in_the_row(write: Write) -> bool {
+    !matches!(write, Write::Priority | Write::Release)
+}
 
 /// What marks the entry a page opens on: open as it is drawn, which the
 /// page's script leaves to the reader from then on, and passed over by an
@@ -224,22 +218,6 @@ pub const PAGE_KEYS: [(Write, char); 7] = [
     (Write::Defer, 'z'),
     (Write::Priority, 'p'),
 ];
-
-/// Whether a bead's page offers `write` to `node`, read from the bead's
-/// status and labels alone, never from where it sits in a tree. A response
-/// and its dismissal are for a bead bd says needs a human.
-fn applies(write: Write, node: &Node) -> bool {
-    let closed = node.status == Status::Closed;
-    match write {
-        Write::Comment | Write::Priority => true,
-        Write::Close | Write::Defer => !closed,
-        Write::Reopen => closed,
-        Write::Respond | Write::Dismiss => {
-            !closed && node.labels.iter().any(|label| label == NEEDS_A_HUMAN)
-        }
-        Write::Release => false,
-    }
-}
 
 /// The key that opens `write`'s entry.
 fn page_key(write: Write) -> char {
@@ -1209,7 +1187,7 @@ impl Drawing<'_> {
                 "<div id=\"writes\" class=\"writes\" role=\"group\" aria-label=\"{}\">",
                 escaped(phrase::write_to_this_bead())
             ));
-            for write in ROW.into_iter().filter(|&write| applies(write, node)) {
+            for write in offered::taken_by(node).filter(|&write| in_the_row(write)) {
                 let named = segment(write);
                 entry(
                     html,
@@ -1355,7 +1333,7 @@ impl Drawing<'_> {
         };
         html.push_str("<dl class=\"fields\">");
         match &self.writes {
-            Some(tokens) if applies(Write::Priority, node) => {
+            Some(tokens) if offered::takes(Write::Priority, node) => {
                 let (key, named) = (node.key(), segment(Write::Priority));
                 html.push_str(&format!(
                     "<div><dt>{}</dt><dd>{}</dd></div>",
@@ -2786,6 +2764,7 @@ const COPIES: &str = r##"addEventListener("click", (event) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::bd::NEEDS_A_HUMAN;
     use pretty_assertions::assert_eq;
 
     use crate::model::anomaly::Anomaly;
