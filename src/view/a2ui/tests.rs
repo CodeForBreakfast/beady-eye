@@ -1,0 +1,1706 @@
+//! The shared fixtures under `docs/a2ui-fixtures/`, read and drawn as the
+//! bead window reads and draws a bead's surface.
+
+use std::fs;
+use std::path::PathBuf;
+
+use pretty_assertions::assert_eq;
+use serde_json::{json, Value};
+
+use super::drawn::Shown;
+use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
+
+struct Fixture {
+    name: String,
+    stored: String,
+    expect: Value,
+}
+
+fn fixtures() -> Vec<Fixture> {
+    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let mut names: Vec<String> = fs::read_dir(&at)
+        .expect("the fixtures are there")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            Some(name.strip_suffix(".expect.json")?.to_string())
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no fixtures under {}", at.display());
+    names
+        .into_iter()
+        .map(|name| {
+            let read = |suffix: &str| {
+                fs::read_to_string(at.join(format!("{name}.{suffix}.json")))
+                    .unwrap_or_else(|e| panic!("{name}.{suffix}.json reads: {e}"))
+            };
+            Fixture {
+                stored: read("surface"),
+                expect: serde_json::from_str(&read("expect")).expect("an expectation is JSON"),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// The word the fixtures' `because` uses for a refusal.
+fn because(refusal: &Refusal) -> &'static str {
+    match refusal {
+        Refusal::Malformed => "malformed",
+        Refusal::Version(_) => "version",
+        Refusal::SurfaceId(_) => "surface_id",
+        Refusal::Catalog(_) => "catalog",
+        Refusal::Component(_) => "component",
+        Refusal::AgentFunction(_) => "agent_function",
+        Refusal::TooLarge => "too_large",
+    }
+}
+
+#[test]
+fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reason() {
+    for fixture in fixtures() {
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
+        let read = read(&fixture.stored, bead);
+        if fixture.expect["draws"] == Value::Bool(true) {
+            let surface =
+                read.unwrap_or_else(|refusal| panic!("{} is not drawn: {refusal:?}", fixture.name));
+            assert!(
+                !surface
+                    .drawn(80)
+                    .expect("a fixture is not too large")
+                    .rows
+                    .is_empty(),
+                "{} draws no rows",
+                fixture.name
+            );
+        } else {
+            let refusal = read.expect_err(&fixture.name);
+            assert_eq!(
+                because(&refusal),
+                fixture.expect["because"],
+                "{} falls back for the wrong reason",
+                fixture.name
+            );
+        }
+    }
+}
+
+#[test]
+fn every_text_a_fixture_names_shows_what_it_says() {
+    for fixture in fixtures() {
+        let Some(texts) = fixture.expect["texts"].as_array() else {
+            continue;
+        };
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
+        let shown = read(&fixture.stored, bead)
+            .expect("a fixture naming texts is drawn")
+            .shown();
+        for text in texts {
+            let wanted = Shown {
+                component: text["component"]
+                    .as_str()
+                    .expect("names a Text")
+                    .to_string(),
+                item: text["item"].as_u64().map(|item| item as usize),
+                text: text["text"].as_str().expect("says its text").to_string(),
+            };
+            let found = shown
+                .iter()
+                .find(|shown| shown.component == wanted.component && shown.item == wanted.item);
+            assert_eq!(found, Some(&wanted), "in {}", fixture.name);
+        }
+    }
+}
+
+#[test]
+fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_surface() {
+    let mut described = 0;
+    for fixture in fixtures() {
+        let Some(description) = fixture.expect["description"].as_str() else {
+            continue;
+        };
+        described += 1;
+        assert_eq!(
+            without_surface(description),
+            fixture.expect["without_surface"],
+            "{} without its surface",
+            fixture.name
+        );
+        if fixture.expect["draws"] == Value::Bool(true) {
+            assert_eq!(
+                above_surface(description),
+                fixture.expect["above_surface"],
+                "{} above its surface",
+                fixture.name
+            );
+        }
+    }
+    assert!(described > 0, "no fixture gives a description");
+}
+
+/// The fixture `name`, drawn in `width` columns, a row of text at a time.
+fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|fixture| fixture.name == name)
+        .unwrap_or_else(|| panic!("no fixture {name}"));
+    let bead = fixture.expect["bead"]
+        .as_str()
+        .expect("a fixture names its bead");
+    read(&fixture.stored, bead)
+        .and_then(|surface| surface.drawn(width))
+        .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"))
+        .rows
+        .into_iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// Each component draws as rows of its own: a Column holds its children a
+/// blank row apart, a Row lays them side by side, a Card boxes its child, a
+/// Divider rules across, Text is markdown, and an Image is one line holding
+/// its description and its URL. A Button is drawn between brackets.
+#[test]
+fn every_layout_and_display_component_draws_as_rows_of_its_own() {
+    assert_eq!(
+        drawn_fixture("layout", 60),
+        [
+            "ⓘ  The silt survey is back.",
+            "",
+            "────────────────────────────────────────────────────────────",
+            "",
+            "North berth",
+            "",
+            "The berth has silted to 1.8 m below chart datum.",
+            "",
+            "• Dredge before the spring tides",
+            "• Leave the south berth for now",
+            "",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Survey by the harbour launch                             │",
+            "│                                                          │",
+            "│ Soundings taken at low water.                            │",
+            "└──────────────────────────────────────────────────────────┘",
+            "",
+            "▣ Depth chart of… https://charts.example.org/north-berth.png",
+            "",
+            "[ Noted ]",
+        ]
+    );
+}
+
+/// A list template draws its template once for each item, and a Row whose
+/// children fit across the width lays them side by side.
+#[test]
+fn a_list_template_draws_each_item_and_a_row_that_fits_lies_across() {
+    assert_eq!(
+        drawn_fixture("list-template", 60),
+        [
+            "2 tenders came back for the north berth.",
+            "",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Gull Rock Dredging  £4,200.00  3 days on site  [ Award ] │",
+            "└──────────────────────────────────────────────────────────┘",
+            "┌──────────────────────────────────────────────────────────┐",
+            "│ Saltmarsh Marine  £3,850.50  One day on site  [ Award ]  │",
+            "└──────────────────────────────────────────────────────────┘",
+        ]
+    );
+}
+
+/// A Row whose children do not fit across the width draws them one under
+/// another rather than cutting any of them.
+#[test]
+fn a_row_too_wide_for_the_window_draws_its_children_one_under_another() {
+    assert_eq!(
+        drawn_fixture("list-template", 40)[2..7],
+        [
+            "┌──────────────────────────────────────┐",
+            "│ Gull Rock Dredging                   │",
+            "│ £4,200.00                            │",
+            "│ 3 days on site                       │",
+            "│ [ Award ]                            │",
+        ]
+    );
+}
+
+/// Every input shows the value the data model holds, and a value nobody has
+/// given as a dash: a field after its label, a box ticked or not, and each
+/// option of a choice marked as chosen or not.
+#[test]
+fn every_input_shows_the_value_the_data_model_holds() {
+    assert_eq!(
+        drawn_fixture("inputs", 60),
+        [
+            "Notes for the skipper: —",
+            "",
+            "☐ Tow the barge in",
+            "",
+            "Which berths?",
+            "  ☐ North berth",
+            "  ☐ South berth",
+            "  ☐ Fuel pontoon",
+            "",
+            "Which crew?",
+            "  ◉ Day crew",
+            "  ○ Night crew",
+            "",
+            "Start: 2027-03-15T06:30:00",
+            "",
+            "[ Book it ]",
+        ]
+    );
+}
+
+/// A field's value keeps the lines it was written in, blank ones and all.
+#[test]
+fn a_field_keeps_the_lines_its_value_was_written_in() {
+    let field = json!({"id": "root", "component": "TextField", "label": "Address", "variant": "longText", "value": {"@path": "/address"}});
+    let stored = stored_with(
+        "ark-7d3",
+        vec![field],
+        json!({"address": "4 Quay Road\n\nSaltmarsh"}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 40),
+        Ok(vec![
+            "Address: 4 Quay Road".to_string(),
+            String::new(),
+            "Saltmarsh".to_string()
+        ])
+    );
+}
+
+/// A vertical divider stands between children side by side, as tall as
+/// the tallest of them. Laid one under another, as in a Column or a Row
+/// too wide for the window, it has nothing beside it to stand between and
+/// draws nothing.
+#[test]
+fn a_vertical_divider_stands_between_children_side_by_side() {
+    let components = |row: &str| {
+        vec![
+            json!({"id": "root", "component": row, "children": ["tides", "line", "slack"]}),
+            json!({"id": "tides", "component": "Column", "children": ["ebb", "flood"]}),
+            json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+            json!({"id": "flood", "component": "Text", "text": "Flood"}),
+            json!({"id": "line", "component": "Divider", "axis": "vertical"}),
+            json!({"id": "slack", "component": "Text", "text": "Slack"}),
+        ]
+    };
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Row")), 40),
+        Ok(vec![
+            "Ebb    │  Slack".to_string(),
+            "       │  ".to_string(),
+            "Flood  │  ".to_string(),
+        ])
+    );
+    let under = ["Ebb", "", "Flood", "Slack"].map(String::from).to_vec();
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Row")), 12),
+        Ok(under.clone())
+    );
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components("Column")), 40),
+        Ok(["Ebb", "", "Flood", "", "Slack"].map(String::from).to_vec())
+    );
+}
+
+/// Every `${` a template does not escape opens an expression, as A2UI reads
+/// a template, so one that does not read is malformed, whether the surface
+/// writes the template or its data model holds it.
+#[test]
+fn a_template_holding_an_expression_that_does_not_read_is_malformed() {
+    let text = |template: Value| {
+        vec![
+            json!({"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": template}}}),
+        ]
+    };
+    for template in ["${formatNumber(value: )}", "Due ${/cutoff", "${/cut off}"] {
+        assert_eq!(
+            read(&stored("ark-7d3", text(json!(template))), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{template}"
+        );
+        let held = stored_with(
+            "ark-7d3",
+            text(json!({"@path": "/note"})),
+            json!({"note": template}),
+        );
+        assert_eq!(drawn_rows(&held, 40), Err(Refusal::Malformed), "{template}");
+    }
+    let deep = format!("{}${{/x}}{}", "${not(value:".repeat(20), ")}".repeat(20));
+    assert_eq!(
+        read(&stored("ark-7d3", text(json!(deep))), "ark-7d3").err(),
+        Some(Refusal::TooLarge)
+    );
+}
+
+/// A template's expression can be a literal, whether the surface writes the
+/// template or its data model holds it.
+#[test]
+fn a_template_draws_a_literal_it_holds() {
+    let text = |template: Value| {
+        vec![
+            json!({"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": template}}}),
+        ]
+    };
+    let template = "Status: ${'ready'}, ${42} berths${''}";
+    let shown = Ok(vec!["Status: ready, 42 berths".to_string()]);
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", text(json!(template))), 40),
+        shown
+    );
+    let held = stored_with(
+        "ark-7d3",
+        text(json!({"@path": "/note"})),
+        json!({"note": template}),
+    );
+    assert_eq!(drawn_rows(&held, 40), shown);
+}
+
+/// An image's description too long for the row is cut short, so the row
+/// still reaches the URL the terminal opens the image at.
+#[test]
+fn an_image_whose_description_fills_the_row_still_shows_its_link() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Image",
+        "url": "https://charts.example.org/n.png",
+        "description": "Depth chart of the north berth at low water springs",
+    })];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(50))
+        .expect("it is drawn");
+    let row: String = drawn.rows[0]
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+
+    assert_eq!(row, "▣ Depth chart of… https://charts.example.org/n.png");
+    assert_eq!(
+        drawn.links,
+        [(0, 2, "https://charts.example.org/n.png".to_string())]
+    );
+}
+
+/// An image links only to a web address with a host. A local file, a
+/// script, an address with no host and a relative path leave the line
+/// holding its description alone.
+#[test]
+fn an_image_links_only_to_a_web_address_with_a_host() {
+    let drawn = |url: &str| {
+        let components = vec![json!({
+            "id": "root",
+            "component": "Image",
+            "url": url,
+            "description": "North berth",
+        })];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(60))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        (row, drawn.links.len())
+    };
+    assert_eq!(
+        drawn(" HTTPS://charts.example.org/n.png\n"),
+        (
+            "▣ North berth HTTPS://charts.example.org/n.png".to_string(),
+            1
+        )
+    );
+    for url in [
+        "https://charts.example.org:8443/n.png",
+        "https://charts.example.org:/n.png",
+        "https://skipper@charts.example.org/n.png",
+        "https://10.0.0.7/n.png",
+        "http://127.1:8080/n.png",
+        "https://10.0.0.0x7/n.png",
+        "https://0x7F.1/n.png",
+        "https://017.0.0.1/n.png",
+        "https://4294967295/n.png",
+        "https://10.0.0.7./n.png",
+        "https://10.0.0x/n.png",
+        "https://[2001:db8::1]:8443/n.png",
+        "https://kai.example.org./n.png",
+        "https://charts.0xample/n.png",
+        "https://ch%61rts.example.org/n.png",
+    ] {
+        assert_eq!(drawn(url).1, 1, "{url}");
+    }
+    for url in [
+        "file:///home/skipper/chart.png",
+        "javascript:alert(1)",
+        "https:charts.example.org/n.png",
+        "https:///n.png",
+        "https://:443/n.png",
+        "https://skipper@/n.png",
+        "https://skipper@:443/n.png",
+        "https://charts.example.org:notaport/n.png",
+        "https://charts.example.org:65536/n.png",
+        "https://charts.example.org:-1/n.png",
+        "https://charts example.org/n.png",
+        "https://charts|example.org/n.png",
+        "https://charts.example.org%/n.png",
+        "https://charts%2Fexample.org/n.png",
+        "https://charts%25.example.org/n.png",
+        "https://charts.%FF.example.org/n.png",
+        "https://999.1.1.%31/n.png",
+        "https://999.1.1.1/n.png",
+        "https://4294967296/n.png",
+        "https://1.2.3.4.5/n.png",
+        "https://08.1.1.1/n.png",
+        "https://10..7/n.png",
+        "https://10.0x100.0.1/n.png",
+        "https://charts.0x/n.png",
+        "https://[2001:db8::1/n.png",
+        "https://[charts.example.org]/n.png",
+        "https://[2001:db8::1]8443/n.png",
+        "//charts.example.org/n.png",
+        "charts/n.png",
+        "data:image/png;base64,iVBORw0KGgo=",
+    ] {
+        assert_eq!(drawn(url), ("▣ North berth".to_string(), 0), "{url}");
+    }
+}
+
+/// A surface stored for `bead` from `components` and an empty data model.
+fn stored(bead: &str, components: Vec<Value>) -> String {
+    json!({"version": "1.0", "createSurface": {
+        "surfaceId": bead,
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": components,
+    }})
+    .to_string()
+}
+
+/// A Text's link reference definitions draw no rows, so a Text holding many
+/// of them is not too large for the rows its source would take written out.
+#[test]
+fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
+    let definitions: String = (0..120_000).map(|n| format!("[r{n}]: /x\n")).collect();
+    let text = format!("Fell.\n\n{definitions}");
+    let components = vec![json!({"id": "root", "component": "Text", "text": text})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let drawn = surface.drawn(1).expect("it is not too large");
+    assert_eq!(drawn.rows.len(), "Fell.".len());
+}
+
+/// Each level draws the one below it ten times, so seven levels would draw
+/// ten million components. The drawing runs out long before, and says the
+/// surface is too large rather than drawing part of it.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+    let mut components = vec![json!({"id": "l7", "component": "Divider"})];
+    for level in 0..7 {
+        let id = if level == 0 {
+            "root".to_string()
+        } else {
+            format!("l{level}")
+        };
+        components.push(json!({
+            "id": id,
+            "component": "Column",
+            "children": vec![format!("l{}", level + 1); 10],
+        }));
+    }
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
+/// Every item of a list binds a large value in the data model. Each binding
+/// pays for what it copies, so the drawing runs out rather than copying the
+/// value once for every item.
+#[test]
+fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "List", "children": {"componentId": "tick", "path": "/items"}},
+            {"id": "tick", "component": "CheckBox", "label": "Seen", "value": {"@path": "/silt"}},
+        ],
+        "dataModel": {"items": vec![0; 1000], "silt": "x".repeat(100_000)},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
+/// `@index` is the item's place in the list a template draws, and there
+/// is no place for it to give outside one, so the surface is malformed.
+#[test]
+fn an_index_is_the_items_place_in_its_list_and_malformed_outside_one() {
+    let numbered =
+        json!({"@call": "formatString", "args": {"value": "${@index(offset:1)}. ${name}"}});
+    let listed = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+            json!({"id": "berth", "component": "Text", "text": numbered}),
+        ],
+        json!({"berths": [{"name": "North"}, {"name": "South"}]}),
+    );
+    assert_eq!(
+        drawn_rows(&listed, 40),
+        Ok(vec!["1. North".to_string(), "2. South".to_string()])
+    );
+    let in_template = json!({"@call": "formatString", "args": {"value": "${@index()}"}});
+    // Every argument of a call is evaluated, as A2UI's reference renderer
+    // evaluates them, whether or not the call needs it.
+    for index in [
+        json!({"@call": "@index"}),
+        in_template.clone(),
+        json!({"@call": "or", "args": {"values": [true, {"@call": "@index"}]}}),
+        json!({"@call": "and", "args": {"values": [false, {"@call": "@index"}]}}),
+        json!({"@call": "pluralize", "args": {"value": 1, "one": "berth", "few": in_template, "other": "berths"}}),
+    ] {
+        let alone = stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Text", "text": index})],
+        );
+        assert_eq!(drawn_rows(&alone, 40), Err(Refusal::Malformed), "{index}");
+    }
+}
+
+/// Components nested deeper than the terminal draws are too large, and are
+/// refused as they are read.
+#[test]
+fn a_surface_nested_too_deep_is_too_large() {
+    let deepest = 100;
+    let mut components: Vec<Value> = (0..deepest)
+        .map(|level| {
+            let id = if level == 0 {
+                "root".to_string()
+            } else {
+                format!("c{level}")
+            };
+            json!({"id": id, "component": "Card", "child": format!("c{}", level + 1)})
+        })
+        .collect();
+    components.push(json!({"id": format!("c{deepest}"), "component": "Divider"}));
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// A `formatString` template read from the data model can call a function
+/// that reading the surface could not see. The catalog does not document
+/// it, so the surface falls back as it would for one written in place.
+#[test]
+fn a_template_from_the_data_model_calling_an_undocumented_function_falls_back() {
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "Text", "text": {"@call": "formatString", "args": {"value": {"@path": "/said"}}}},
+        ],
+        "dataModel": {"said": "Tide at ${tideAt(berth: 'north')}"},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(
+        surface.drawn(60).err(),
+        Some(Refusal::AgentFunction("tideAt".to_string()))
+    );
+}
+
+/// A property the catalog types as a string, a binding or a call cannot be
+/// an object that is none of them.
+#[test]
+fn a_property_that_is_an_object_but_no_binding_or_call_is_malformed() {
+    let components = vec![json!({"id": "root", "component": "Text", "text": {"said": "Ebb"}})];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3").err(),
+        Some(Refusal::Malformed)
+    );
+}
+
+/// A long text the budget can pay for is drawn whole: its bytes cost one for
+/// every sixteen, not sixteen for every one.
+#[test]
+fn a_long_text_within_the_budget_is_drawn() {
+    let components =
+        vec![json!({"id": "root", "component": "Text", "text": "silt ".repeat(200_000)})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let drawn = surface.drawn(200).expect("it is drawn");
+    assert_eq!(drawn.rows.len(), 5_000);
+}
+
+/// A text that would wrap to more rows than the drawing has left is too
+/// large before a row of it is made.
+#[test]
+fn a_text_that_would_wrap_past_the_budget_is_too_large() {
+    let components =
+        vec![json!({"id": "root", "component": "Text", "text": "silt".repeat(300_000)})];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(1).err(), Some(Refusal::TooLarge));
+}
+
+/// Each option of a choice fits the budget on its own, but together they
+/// would wrap to more rows than the drawing has left, so the choice is too
+/// large before every option is wrapped.
+#[test]
+fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
+    let options: Vec<Value> = (0..2_000)
+        .map(|n| json!({"label": {"@path": "/berth"}, "value": n.to_string()}))
+        .collect();
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "ChoicePicker", "options": options, "value": []},
+        ],
+        "dataModel": {"berth": "x".repeat(2_000)},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
+}
+
+/// Each option's value is read to look it up among the values chosen, so
+/// it is paid for as a text resolved is, and a list that repeats a choice
+/// whose values are long is too large even where its labels are short.
+#[test]
+fn a_list_of_choices_with_long_values_is_too_large() {
+    let options: Vec<Value> = (0..10)
+        .map(|n| json!({"label": "B", "value": format!("{}{n}", "x".repeat(20_000))}))
+        .collect();
+    let listed = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+            json!({"id": "berth", "component": "ChoicePicker", "options": options, "value": {"@path": "/chosen"}}),
+        ],
+        json!({"berths": vec![json!({}); 1_000], "chosen": ["x"]}),
+    );
+    assert_eq!(drawn_rows(&listed, 40), Err(Refusal::TooLarge));
+}
+
+/// A Row lays one tall child beside many short ones, and every cell beside
+/// the tall one is laid out, whether or not anything is in it. The cells
+/// are paid for, so the drawing runs out before it lays them all.
+#[test]
+fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
+    let short: Vec<String> = (0..90).map(|n| format!("s{n}")).collect();
+    let children = [vec!["tall".to_string()], short.clone()].concat();
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": children}),
+        json!({"id": "tall", "component": "List", "children": {"componentId": "tick", "path": "/items"}}),
+        json!({"id": "tick", "component": "Text", "text": "a"}),
+    ];
+    components.extend(
+        short
+            .iter()
+            .map(|id| json!({"id": id, "component": "Text", "text": "a"})),
+    );
+    let message = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": components,
+        "dataModel": {"items": vec![0; 15_000]},
+    }});
+    let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
+    assert_eq!(surface.drawn(300).err(), Some(Refusal::TooLarge));
+}
+
+/// A property the catalog gives a fixed set of choices takes one of them,
+/// and a surface naming any other is malformed rather than drawn as the
+/// default.
+#[test]
+fn a_property_naming_a_choice_the_catalog_does_not_offer_is_malformed() {
+    let wrong = [
+        json!({"id": "root", "component": "List", "children": [], "direction": "diagonal"}),
+        json!({"id": "root", "component": "Text", "text": "Ebb", "variant": "h1"}),
+        json!({"id": "root", "component": "Divider", "axis": "sideways"}),
+        json!({"id": "root", "component": "Image", "url": "https://charts.example.org/n.png", "fit": 3}),
+    ];
+    for component in wrong {
+        assert_eq!(
+            read(&stored("ark-7d3", vec![component.clone()]), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{component}"
+        );
+    }
+}
+
+/// Each property takes the literal the basic catalog types it as, or a
+/// binding or a call, and a surface giving it anything else is malformed.
+#[test]
+fn a_property_given_a_literal_of_the_wrong_type_is_malformed() {
+    let wrong = [
+        json!({"id": "root", "component": "Text", "text": null}),
+        json!({"id": "root", "component": "Text", "text": 4}),
+        json!({"id": "root", "component": "CheckBox", "label": "Moored", "value": "yes"}),
+        json!({"id": "root", "component": "ChoicePicker", "options": [], "value": [1]}),
+        json!({"id": "root", "component": "Image", "url": "https://charts.example.org/n.png", "description": false}),
+    ];
+    for component in wrong {
+        assert_eq!(
+            read(&stored("ark-7d3", vec![component.clone()]), "ark-7d3").err(),
+            Some(Refusal::Malformed),
+            "{component}"
+        );
+    }
+}
+
+/// A Button's action is an event with a name, or a call, and nothing else,
+/// although the window never presses it.
+#[test]
+fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
+    let label = json!({"id": "said", "component": "Text", "text": "Noted"});
+    let button = |action: Value| json!({"id": "root", "component": "Button", "child": "said", "action": action});
+    for action in [
+        Value::Null,
+        json!({}),
+        json!({"event": {"context": {}}}),
+        json!({"event": {"name": "noted", "context": [1]}}),
+        json!({"event": {"name": "noted", "usermessage": "Noted"}}),
+        json!({"event": {"name": "noted"}, "tide": 1}),
+        json!({"functionCall": {"@call": "openUrl", "args": {"url": "https://charts.example.org"}}, "tide": 1}),
+        json!({"event": {"name": "noted", "userMessage": 4}}),
+        json!({"functionCall": {"@path": "/url"}}),
+        json!({"event": {"name": "noted"}, "functionCall": {"@call": "openUrl"}}),
+    ] {
+        assert_eq!(
+            read(
+                &stored("ark-7d3", vec![button(action.clone()), label.clone()]),
+                "ark-7d3"
+            )
+            .err(),
+            Some(Refusal::Malformed),
+            "{action}"
+        );
+    }
+}
+
+/// An image's stand-in is one line, so its description is drawn on one,
+/// and stays a link the terminal can open where it is the link.
+#[test]
+fn an_image_description_of_several_lines_is_drawn_on_one() {
+    let drawn = |url: &str, width: usize| {
+        let components = vec![json!({
+            "id": "root",
+            "component": "Image",
+            "url": url,
+            "description": "North\n\tberth\u{7}",
+        })];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(width))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let openable = drawn.links.iter().all(|(row, span, to)| {
+            crate::view::fitted::openable(&drawn.rows[*row][*span].content, to)
+        });
+        (row, drawn.links.len(), openable)
+    };
+    assert_eq!(
+        drawn("https://charts.example.org/n.png", 60),
+        (
+            "▣ North berth https://charts.example.org/n.png".to_string(),
+            1,
+            true
+        )
+    );
+    assert_eq!(
+        drawn("https://charts.example.org/n.png", 20),
+        ("▣ North berth".to_string(), 1, true)
+    );
+}
+
+/// `openUrl` takes an address as A2UI's reference renderer checks one: text
+/// that holds no space once trimmed, relative or not, or a binding or a
+/// call.
+#[test]
+fn a_call_to_open_an_address_that_holds_a_space_is_malformed() {
+    let label = json!({"id": "said", "component": "Text", "text": "Chart"});
+    let opening = |url: Value| {
+        let action = json!({"functionCall": {"@call": "openUrl", "args": {"url": url}}});
+        let button =
+            json!({"id": "root", "component": "Button", "child": "said", "action": action});
+        read(&stored("ark-7d3", vec![button, label.clone()]), "ark-7d3").err()
+    };
+    for url in [
+        json!("https://charts.example.org/n.png"),
+        json!(" charts/n.png\n"),
+        json!({"@path": "/chart"}),
+    ] {
+        assert_eq!(opening(url.clone()), None, "{url}");
+    }
+    for url in [
+        json!(""),
+        json!(" \u{FEFF}"),
+        json!("charts/north berth.png"),
+        json!("a\u{3000}b"),
+    ] {
+        assert_eq!(opening(url.clone()), Some(Refusal::Malformed), "{url}");
+    }
+    assert_eq!(opening(json!("charts/\u{85}n.png")), None);
+}
+
+/// A component drawn inside itself would draw for ever, so the surface is
+/// not one whole surface.
+#[test]
+fn a_surface_whose_components_loop_is_malformed() {
+    let components = vec![
+        json!({"id": "root", "component": "Card", "child": "inner"}),
+        json!({"id": "inner", "component": "Card", "child": "root"}),
+    ];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3"),
+        Err(Refusal::Malformed)
+    );
+}
+
+/// A bordered Button whose label wraps keeps its brackets: the first row
+/// opens them and the last closes them.
+#[test]
+fn a_button_whose_label_wraps_keeps_its_brackets() {
+    let components = vec![
+        json!({"id": "root", "component": "Button", "child": "said", "action": {"event": {"name": "dredge"}}}),
+        json!({"id": "said", "component": "Text", "text": "Dredge the north berth"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(14))
+        .expect("it is drawn");
+    let rows: Vec<String> = drawn
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect();
+    assert_eq!(rows, ["[ Dredge the", "  north", "  berth ]"]);
+}
+
+/// The options a `createSurface` message may carry must have the types A2UI
+/// gives them, though the window uses none of them.
+#[test]
+fn a_surface_whose_options_have_the_wrong_types_is_malformed() {
+    let with = |key: &str, value: Value| {
+        let mut message: Value = serde_json::from_str(&stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Divider"})],
+        ))
+        .expect("it is JSON");
+        message["createSurface"][key] = value;
+        read(&message.to_string(), "ark-7d3").err()
+    };
+    assert_eq!(with("sendDataModel", json!(true)), None);
+    assert_eq!(with("metadata", json!({"extensions": {"tide": 1}})), None);
+    for (key, value) in [
+        ("sendDataModel", json!("yes")),
+        ("metadata", json!("berth")),
+        ("metadata", json!({"tide": 1})),
+        ("metadata", json!({"extensions": [1]})),
+    ] {
+        assert_eq!(
+            with(key, value.clone()),
+            Some(Refusal::Malformed),
+            "{key}: {value}"
+        );
+    }
+}
+
+/// A surface stored for `bead` from `components` and the data model `model`.
+fn stored_with(bead: &str, components: Vec<Value>, model: Value) -> String {
+    let mut message: Value = serde_json::from_str(&stored(bead, components)).expect("it is JSON");
+    message["createSurface"]["dataModel"] = model;
+    message.to_string()
+}
+
+/// The rows `stored` draws for `ark-7d3` in `width` columns, as text.
+fn drawn_rows(stored: &str, width: usize) -> Result<Vec<String>, Refusal> {
+    read(stored, "ark-7d3")
+        .and_then(|surface| surface.drawn(width))
+        .map(|drawn| {
+            drawn
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        })
+}
+
+/// A CheckBox whose value is the basic catalog's `not`, `and` or `or` shows
+/// what the call works out to.
+#[test]
+fn a_checkbox_valued_by_a_logic_function_shows_what_it_works_out_to() {
+    let checkbox = |id: &str, label: &str, value: Value| json!({"id": id, "component": "CheckBox", "label": label, "value": value});
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["clear", "both", "either", "neither"]}),
+        checkbox(
+            "clear",
+            "Clear",
+            json!({"@call": "not", "args": {"value": {"@path": "/silted"}}}),
+        ),
+        checkbox(
+            "both",
+            "Both",
+            json!({"@call": "and", "args": {"values": [true, {"@path": "/surveyed"}]}}),
+        ),
+        checkbox(
+            "either",
+            "Either",
+            json!({"@call": "or", "args": {"values": [false, {"@path": "/surveyed"}]}}),
+        ),
+        checkbox(
+            "neither",
+            "Neither",
+            json!({"@call": "or", "args": {"values": [false, {"@path": "/silted"}]}}),
+        ),
+    ];
+    let rows = drawn_rows(
+        &stored_with(
+            "ark-7d3",
+            components,
+            json!({"silted": false, "surveyed": true}),
+        ),
+        60,
+    )
+    .expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(rows, ["☑ Clear", "☑ Both", "☑ Either", "☐ Neither"]);
+}
+
+/// A CheckBox whose value is one of the basic catalog's validation
+/// functions shows what the check works out to, as a logic function's
+/// argument too. A pattern that compiles larger than the terminal allows
+/// matches nothing, though it would match any value.
+#[test]
+fn a_checkbox_valued_by_a_validation_function_shows_what_it_works_out_to() {
+    let checks = [
+        (
+            "Named",
+            json!({"@call": "required", "args": {"value": {"@path": "/vessel"}}}),
+            true,
+        ),
+        (
+            "Unnamed",
+            json!({"@call": "required", "args": {"value": {"@path": "/unnamed"}}}),
+            false,
+        ),
+        (
+            "Unlisted",
+            json!({"@call": "required", "args": {"value": {"@path": "/nowhere"}}}),
+            false,
+        ),
+        (
+            "Blank",
+            json!({"@call": "not", "args": {"value": {"@call": "required", "args": {"value": {"@path": "/unnamed"}}}}}),
+            true,
+        ),
+        (
+            "Long enough",
+            json!({"@call": "length", "args": {"value": {"@path": "/vessel"}, "min": 3, "max": 20}}),
+            true,
+        ),
+        (
+            "Short",
+            json!({"@call": "length", "args": {"value": {"@path": "/vessel"}, "max": 3}}),
+            false,
+        ),
+        (
+            "Deep",
+            json!({"@call": "numeric", "args": {"value": {"@path": "/depth"}, "min": 5}}),
+            true,
+        ),
+        (
+            "Shallow",
+            json!({"@call": "numeric", "args": {"value": {"@path": "/depth"}, "max": 5}}),
+            false,
+        ),
+        (
+            "Permitted",
+            json!({"@call": "regex", "args": {"value": {"@path": "/permit"}, "pattern": "^MP-\\d{4}$"}}),
+            true,
+        ),
+        (
+            "Unpermitted",
+            json!({"@call": "regex", "args": {"value": {"@path": "/vessel"}, "pattern": "^MP-"}}),
+            false,
+        ),
+        (
+            "Sprawling",
+            json!({"@call": "regex", "args": {"value": {"@path": "/vessel"}, "pattern": "(?:a{100}){100}|^"}}),
+            false,
+        ),
+        (
+            "Reachable",
+            json!({"@call": "email", "args": {"value": {"@path": "/harbour"}}}),
+            true,
+        ),
+        (
+            "Unreachable",
+            json!({"@call": "email", "args": {"value": {"@path": "/vessel"}}}),
+            false,
+        ),
+    ];
+    let mut components = vec![json!({
+        "id": "root",
+        "component": "Column",
+        "children": checks.iter().map(|(label, _, _)| *label).collect::<Vec<_>>(),
+    })];
+    components.extend(checks.iter().map(|(label, value, _)| {
+        json!({"id": label, "component": "CheckBox", "label": label, "value": value})
+    }));
+    let model = json!({
+        "vessel": "Kittiwake",
+        "unnamed": "",
+        "depth": 7,
+        "permit": "MP-0042",
+        "harbour": "berths@harbour.example.org",
+    });
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60).expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    let expected: Vec<String> = checks
+        .iter()
+        .map(|(label, _, holds)| format!("{} {label}", if *holds { "☑" } else { "☐" }))
+        .collect();
+    assert_eq!(rows, expected);
+}
+
+/// A validation function works out to a result, valid or not and why, as
+/// A2UI's reference renderer writes it, and text shows that result as JSON,
+/// its keys in alphabetical order.
+#[test]
+fn text_shows_a_validation_functions_result() {
+    let path = |at: &str| json!({"@path": at});
+    let invalid = |message: &str| format!(r#"{{"message":"{message}","valid":false}}"#);
+    let valid = r#"{"valid":true}"#.to_string();
+    let not_an_address = r#"{"code":"INVALID_EMAIL","message":"Please enter a valid email address (e.g. user@example.com).","severity":"error","valid":false}"#.to_string();
+    let checks = [
+        (
+            json!({"@call": "required", "args": {"value": path("/vessel")}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "required", "args": {"value": path("/unnamed")}}),
+            invalid("This field is required."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/vessel"), "min": 10, "max": 3}}),
+            invalid("Minimum length is 10."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/vessel"), "max": 3}}),
+            invalid("Maximum length is 3."),
+        ),
+        (
+            json!({"@call": "length", "args": {"value": path("/depth"), "min": 1}}),
+            invalid("Minimum length is 1."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/depth"), "max": 5}}),
+            invalid("Maximum value is 5."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/unnamed"), "min": 1}}),
+            invalid("Minimum value is 1."),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/hex"), "min": 16, "max": 16}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "numeric", "args": {"value": path("/vessel"), "min": 1}}),
+            invalid("Value must be a valid number."),
+        ),
+        (
+            json!({"@call": "regex", "args": {"value": path("/vessel"), "pattern": "^MP-"}}),
+            invalid("Value does not match required pattern."),
+        ),
+        (
+            json!({"@call": "regex", "args": {"value": path("/log"), "pattern": "^"}}),
+            invalid("Value exceeds the maximum length for pattern matching."),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/harbour")}}),
+            valid.clone(),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/short")}}),
+            not_an_address.clone(),
+        ),
+        (
+            json!({"@call": "email", "args": {"value": path("/spaced")}}),
+            not_an_address,
+        ),
+    ];
+    let model = json!({
+        "vessel": "Kittiwake",
+        "unnamed": "",
+        "depth": 7,
+        "hex": " 0x10 ",
+        "log": "a".repeat(4_097),
+        "harbour": "berths@harbour.example.org",
+        "short": "berths@harbour.x",
+        "spaced": "berths@harbour example.org",
+    });
+    for (check, shown) in checks {
+        let text = json!({"id": "root", "component": "Text", "text": check});
+        let stored = stored_with("ark-7d3", vec![text], model.clone());
+        assert_eq!(drawn_rows(&stored, 200), Ok(vec![shown]), "{check}");
+    }
+}
+
+/// An image whose URL is too wide to leave its description room shows the
+/// description, and the description is the link.
+#[test]
+fn an_image_whose_url_fills_the_row_links_from_its_description() {
+    let url = "https://charts.example.org/depths/north-berth/low-water-springs.png";
+    let drawn = |description: Option<&str>| {
+        let mut image = json!({"id": "root", "component": "Image", "url": url});
+        if let Some(description) = description {
+            image["description"] = json!(description);
+        }
+        let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
+            .and_then(|surface| surface.drawn(30))
+            .expect("it is drawn");
+        let row: String = drawn.rows[0]
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        (row, drawn.links)
+    };
+    let linked = |span| vec![(0, span, url.to_string())];
+
+    assert_eq!(
+        drawn(Some("North berth")),
+        ("▣ North berth".to_string(), linked(1))
+    );
+    assert_eq!(
+        drawn(Some("Depth chart of the north berth at low water springs")),
+        ("▣ Depth chart of the north be…".to_string(), linked(1))
+    );
+    assert_eq!(
+        drawn(None),
+        ("▣ https://charts.example.org/…".to_string(), linked(1))
+    );
+}
+
+/// A component holds only the properties the basic catalog gives it, each of
+/// the type the catalog gives it, whether or not the window draws it.
+#[test]
+fn a_component_holding_a_property_the_catalog_does_not_give_it_is_malformed() {
+    let read_one = |component: Value| read(&stored("ark-7d3", vec![component]), "ark-7d3").err();
+    let text = |extra: Value| {
+        let mut text = json!({"id": "root", "component": "Text", "text": "Silted"});
+        for (key, value) in extra.as_object().expect("an object") {
+            text[key] = value.clone();
+        }
+        text
+    };
+    for allowed in [
+        json!({"weight": 1}),
+        json!({"@accessibility": {"label": "Survey", "description": {"@path": "/said"}, "live": "polite", "hidden": {"@path": "/hidden"}}}),
+        json!({"@metadata": {"extensions": {"tide": 1}}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}}),
+    ] {
+        assert_eq!(read_one(text(allowed.clone())), None, "{allowed}");
+    }
+    for refused in [
+        json!({"tide": "low"}),
+        json!({"weight": "heavy"}),
+        json!({"@accessibility": {"live": "loud"}}),
+        json!({"@accessibility": {"tide": "low"}}),
+        json!({"@metadata": {"tide": 1}}),
+        json!({"text": {"@path": "/said", "tide": 1}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "tide": 1}}),
+        json!({"text": {"@call": "formatString", "args": {"value": "Silted"}, "catalogId": 1}}),
+    ] {
+        assert_eq!(
+            read_one(text(refused.clone())),
+            Some(Refusal::Malformed),
+            "{refused}"
+        );
+    }
+
+    let input = json!({
+        "id": "root", "component": "DateTimeInput", "value": "2026-03-01",
+        "enableDate": true, "enableTime": false, "min": "2026-01-01", "max": {"@path": "/latest"},
+        "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/when"}}}, "message": "Say when"}],
+    });
+    assert_eq!(read_one(input.clone()), None);
+    for (key, value) in [
+        ("enableDate", json!("yes")),
+        ("min", json!(1)),
+        ("@checks", json!([{"condition": true}])),
+        (
+            "@checks",
+            json!([{"condition": {"@path": "/when"}, "tide": 1}]),
+        ),
+        ("@checks", json!({"condition": {"@path": "/when"}})),
+    ] {
+        let mut input = input.clone();
+        input[key] = value.clone();
+        assert_eq!(read_one(input), Some(Refusal::Malformed), "{key}: {value}");
+    }
+
+    let picker = |option: Value| json!({"id": "root", "component": "ChoicePicker", "options": [option], "value": [], "filterable": true, "placeholder": "x"});
+    assert_eq!(
+        read_one(picker(json!({"label": "North", "value": "north"}))),
+        Some(Refusal::Malformed),
+        "a ChoicePicker has no placeholder"
+    );
+    let picker_with_option = |option: Value| {
+        let mut picker = picker(option);
+        picker
+            .as_object_mut()
+            .expect("an object")
+            .remove("placeholder");
+        read_one(picker)
+    };
+    assert_eq!(
+        picker_with_option(json!({"label": "North", "value": "north"})),
+        None
+    );
+    assert_eq!(
+        picker_with_option(json!({"label": "North", "value": "north", "tide": 1})),
+        Some(Refusal::Malformed)
+    );
+
+    let template = |template: Value| {
+        read(
+            &stored(
+                "ark-7d3",
+                vec![
+                    json!({"id": "root", "component": "List", "children": template}),
+                    json!({"id": "berth", "component": "Divider"}),
+                ],
+            ),
+            "ark-7d3",
+        )
+        .err()
+    };
+    assert_eq!(
+        template(json!({"componentId": "berth", "path": "/berths"})),
+        None
+    );
+    assert_eq!(
+        template(json!({"componentId": "berth", "path": "/berths", "tide": 1})),
+        Some(Refusal::Malformed)
+    );
+}
+
+/// A call can name its own catalog. One that names a catalog other than the
+/// basic catalog is not the basic catalog's function, so the surface falls
+/// back for that catalog.
+#[test]
+fn a_call_naming_another_catalog_falls_back_for_that_catalog() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Text",
+        "text": {"@call": "formatNumber", "args": {"value": 3}, "catalogId": "https://charts.example.org/catalog.json"},
+    })];
+    assert_eq!(
+        read(&stored("ark-7d3", components), "ark-7d3").err(),
+        Some(Refusal::Catalog(
+            "https://charts.example.org/catalog.json".to_string()
+        ))
+    );
+}
+
+/// A component's metadata is opaque to the window: what its extensions hold
+/// is neither called nor read for a catalog.
+#[test]
+fn what_a_components_metadata_holds_is_not_read_for_calls() {
+    let components = vec![json!({
+        "id": "root",
+        "component": "Text",
+        "text": "Silted",
+        "@metadata": {"extensions": {"tide": {"@call": "tideAt", "catalogId": "https://charts.example.org/catalog.json"}}},
+    })];
+    assert_eq!(read(&stored("ark-7d3", components), "ark-7d3").err(), None);
+}
+
+/// An event's context names its values with keys of the agent's choosing,
+/// so a context with keys a call would have is not read as a call. Its
+/// values are, and a value calling another catalog falls back for it.
+#[test]
+fn an_events_context_is_read_for_its_values_not_its_keys() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "dredge", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Dredge"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(
+        button(json!({"@call": "tideAt", "catalogId": "https://charts.example.org/catalog.json"})),
+        None
+    );
+    assert_eq!(
+        button(
+            json!({"depth": {"@call": "tideAt", "args": {}, "catalogId": "https://charts.example.org/catalog.json"}})
+        ),
+        Some(Refusal::Catalog(
+            "https://charts.example.org/catalog.json".to_string()
+        ))
+    );
+    assert_eq!(
+        button(json!({"depth": {"@call": "tideAt", "args": {}}})),
+        Some(Refusal::AgentFunction("tideAt".to_string()))
+    );
+}
+
+/// An event's context may carry a literal object. What it holds is data,
+/// however it is written deeper down, so long as none of its own keys is
+/// written as a binding's or a call's would be.
+#[test]
+fn an_events_context_carries_literal_objects() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "award", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Award"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(button(json!({"selection": {"id": "gullrock"}})), None);
+    assert_eq!(
+        button(json!({"selection": {"@@id": "gullrock", "tender": {"@call": "tideAt"}}})),
+        None
+    );
+    assert_eq!(
+        button(json!({"selection": {"@id": "gullrock"}})),
+        Some(Refusal::Malformed)
+    );
+}
+
+/// A value passed to a function or carried in an event's context is never a
+/// literal null, which no dynamic value is, though a literal array or object
+/// may hold one.
+#[test]
+fn a_literal_null_passed_as_a_value_is_malformed() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "dredge", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Dredge"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    let text = |call: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": call})];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(button(json!({"depth": null})), Some(Refusal::Malformed));
+    assert_eq!(
+        text(json!({"@call": "formatString", "args": {"value": null}})),
+        Some(Refusal::Malformed)
+    );
+    assert_eq!(button(json!({"depths": [null, 4]})), None);
+    assert_eq!(button(json!({"selection": {"depth": null}})), None);
+    assert_eq!(
+        text(json!({"@call": "formatString", "args": {"value": "${/depth}"}})),
+        None
+    );
+}
+
+/// A call to one of the basic catalog's functions gives the arguments the
+/// catalog defines for it, or the surface is malformed.
+#[test]
+fn a_call_missing_or_mistyping_its_arguments_is_malformed() {
+    let text = |call: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": call})];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    let depth = json!({"@path": "/depth"});
+    for call in [
+        json!({"@call": "formatNumber", "args": {"value": depth}}),
+        json!({"@call": "formatNumber", "args": {"value": 4.5, "decimals": 1, "grouping": false}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "min": 3}}),
+        json!({"@call": "and", "args": {"values": [true, depth]}}),
+        json!({"@call": "@index"}),
+    ] {
+        assert_eq!(text(call.clone()), None, "{call}");
+    }
+    for call in [
+        json!({"@call": "formatNumber"}),
+        json!({"@call": "formatNumber", "args": {}}),
+        json!({"@call": "formatNumber", "args": {"value": "4.5"}}),
+        json!({"@call": "formatNumber", "args": {"value": depth, "places": 1}}),
+        json!({"@call": "formatCurrency", "args": {"value": depth}}),
+        json!({"@call": "regex", "args": {"value": "MP-0042", "pattern": depth}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake"}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "min": 1.5}}),
+        json!({"@call": "length", "args": {"value": "Kittiwake", "max": -1}}),
+        json!({"@call": "numeric", "args": {"value": depth, "min": "5"}}),
+        json!({"@call": "and", "args": {"values": [true]}}),
+        json!({"@call": "or", "args": {"values": [true, "yes"]}}),
+        json!({"@call": "not", "args": {"value": 1}}),
+        json!({"@call": "pluralize", "args": {"value": 2, "one": "berth"}}),
+    ] {
+        assert_eq!(text(call.clone()), Some(Refusal::Malformed), "{call}");
+    }
+}
+
+/// A call nested in calls as deep as JSON is read is checked once for each
+/// call, so a chain of them reads at once.
+#[test]
+fn a_chain_of_calls_each_given_the_next_reads_at_once() {
+    let mut chain = json!({"@path": "/moored"});
+    for _ in 0..50 {
+        chain = json!({"@call": "not", "args": {"value": chain}});
+    }
+    let components =
+        vec![json!({"id": "root", "component": "CheckBox", "label": "Moored", "value": chain})];
+    let rows = drawn_rows(
+        &stored_with("ark-7d3", components, json!({"moored": true})),
+        60,
+    )
+    .expect("it is drawn");
+    assert_eq!(rows, ["☑ Moored"]);
+}
+
+/// A call inside a `formatString` template gives the arguments the catalog
+/// defines for it, as one written as JSON does, wherever the template is
+/// read from.
+#[test]
+fn a_template_calling_a_function_without_its_arguments_is_malformed() {
+    let format = |template: Value| json!({"@call": "formatString", "args": {"value": template}});
+    let text = |template: Value, model: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": format(template)})];
+        drawn_rows(&stored_with("ark-7d3", components, model), 60)
+    };
+    let model = json!({"depth": 4.5, "said": "Depth ${formatNumber()}"});
+    assert_eq!(
+        text(
+            json!("Depth ${formatNumber(value: ${/depth}, decimals: 1)}"),
+            model.clone()
+        ),
+        Ok(vec!["Depth 4.5".to_string()])
+    );
+    assert_eq!(
+        text(json!("Depth ${formatNumber()}"), model.clone()),
+        Err(Refusal::Malformed)
+    );
+    assert_eq!(
+        text(
+            json!("Depth ${formatNumber(value: ${/depth}, places: 1)}"),
+            model.clone()
+        ),
+        Err(Refusal::Malformed)
+    );
+    assert_eq!(
+        text(json!({"@path": "/said"}), model),
+        Err(Refusal::Malformed)
+    );
+}
+
+/// A CheckBox bound to a check's result shows whether the check holds, as
+/// the catalog reads a truth.
+#[test]
+fn a_checkbox_bound_to_a_checks_result_shows_whether_it_holds() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["held", "failed"]}),
+        json!({"id": "held", "component": "CheckBox", "label": "Held", "value": {"@path": "/held"}}),
+        json!({"id": "failed", "component": "CheckBox", "label": "Failed", "value": {"@path": "/failed"}}),
+    ];
+    let model =
+        json!({"held": {"valid": true}, "failed": {"valid": false, "message": "Too shallow"}});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60).expect("it is drawn");
+    let rows: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(rows, ["☑ Held", "☐ Failed"]);
+}
+
+/// Each item of a list looks up a long path. Each lookup pays for the path
+/// it follows, found or not, so the drawing runs out rather than following
+/// it once for every item.
+#[test]
+fn a_list_that_looks_up_a_long_path_for_every_item_is_too_large() {
+    let path = format!("/{}", "x".repeat(10_000));
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "Text", "text": {"@path": path}}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 10_000]}));
+    assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
+}
+
+/// Each item of a list matches a pattern against a value. Each match pays
+/// for the most the pattern may compile to times every byte of the value,
+/// so the drawing runs out rather than matching it for every item.
+#[test]
+fn a_list_that_matches_a_pattern_for_every_item_is_too_large() {
+    let matched =
+        json!({"@call": "regex", "args": {"value": {"@path": "/log"}, "pattern": "silt"}});
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "CheckBox", "label": "Silted", "value": matched}),
+    ];
+    let model = json!({"log": "x".repeat(100), "berths": vec![0; 100]});
+    let stored = stored_with("ark-7d3", components, model);
+    assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
+}
+
+/// Each row drawn pays for the bytes it holds, so a list that draws a Card
+/// round every item pays for each Card's borders across the window.
+#[test]
+fn a_list_of_cards_whose_borders_cost_more_than_the_budget_is_too_large() {
+    let components = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
+        json!({"id": "berth", "component": "Card", "child": "name"}),
+        json!({"id": "name", "component": "Text", "text": "N"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 50_000]}));
+    assert_eq!(drawn_rows(&stored, 200).err(), Some(Refusal::TooLarge));
+}
+
+/// An Icon can be drawn from an SVG path, which the terminal does not draw,
+/// so it stands in as the glyph for an icon the catalog does not name. Its
+/// name is a name, a binding or an SVG path, and never a call.
+#[test]
+fn an_icon_drawn_from_an_svg_path_stands_in_as_one_glyph() {
+    let icon = |name: Value| {
+        stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Icon", "name": name})],
+        )
+    };
+    assert_eq!(
+        drawn_rows(&icon(json!({"svgPath": "M0 0 L10 10"})), 60),
+        Ok(vec!["◇".to_string()])
+    );
+    for refused in [
+        json!({"svgPath": 1}),
+        json!({"svgPath": "M0 0", "tide": 1}),
+        json!({"@call": "formatString", "args": {"value": "anchor"}}),
+    ] {
+        assert_eq!(
+            drawn_rows(&icon(refused.clone()), 60).err(),
+            Some(Refusal::Malformed),
+            "{refused}"
+        );
+    }
+}
+
+/// `stored`, its surface naming no default catalog.
+fn with_no_default_catalog(stored: &str) -> String {
+    let mut message: Value = serde_json::from_str(stored).expect("it is JSON");
+    message["createSurface"]
+        .as_object_mut()
+        .expect("a createSurface")
+        .remove("catalogId");
+    message.to_string()
+}
+
+/// A surface may leave out its default catalog where each component and
+/// each call it holds names the basic catalog itself. A call inside a
+/// template takes the catalog of the `formatString` holding it, and
+/// `@index` is no catalog's.
+#[test]
+fn a_surface_whose_components_and_calls_name_their_catalog_needs_no_default() {
+    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+    let said = json!({"@call": "formatString", "catalogId": basic, "args": {
+        "value": "${@index(offset: 1)}. ${formatNumber(value: 1200)}"
+    }});
+    let stored = with_no_default_catalog(&stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "@catalogId": basic,
+                   "children": {"componentId": "said", "path": "/items"}}),
+            json!({"id": "said", "component": "Text", "@catalogId": basic, "text": said}),
+        ],
+        json!({"items": [0]}),
+    ));
+    assert_eq!(drawn_rows(&stored, 60), Ok(vec!["1. 1,200".to_string()]));
+}
+
+/// Where a surface names no default catalog, a component or a call that
+/// names none of its own resolves to no catalog, so the surface is not
+/// drawn.
+#[test]
+fn a_component_or_call_with_no_catalog_to_resolve_to_is_malformed() {
+    let basic = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+    for root in [
+        json!({"id": "root", "component": "Text", "text": "Silted"}),
+        json!({"id": "root", "component": "Text", "@catalogId": basic,
+               "text": {"@call": "formatNumber", "args": {"value": 3}}}),
+    ] {
+        let stored = with_no_default_catalog(&stored("ark-7d3", vec![root.clone()]));
+        assert_eq!(drawn_rows(&stored, 60), Err(Refusal::Malformed), "{root}");
+    }
+}
+
+/// A negative zero written in a template keeps its sign, as JavaScript
+/// reads the literal, so formatting it writes `-0` as Intl does.
+#[test]
+fn a_negative_zero_in_a_template_keeps_its_sign() {
+    for written in ["-0", "-0.0", "-0e3"] {
+        let template = format!("${{formatNumber(value: {written})}}");
+        let components = vec![json!({"id": "root", "component": "Text",
+            "text": {"@call": "formatString", "args": {"value": template}}})];
+        assert_eq!(
+            drawn_rows(&stored_with("ark-7d3", components, json!({})), 60),
+            Ok(vec!["-0".to_string()]),
+            "{written}"
+        );
+    }
+}
+
+/// An extension's name is an identifier, as A2UI's reference renderer
+/// checks it, in a surface's metadata and in a component's.
+#[test]
+fn metadata_naming_an_extension_other_than_by_an_identifier_is_malformed() {
+    let on_the_surface = |name: &str| {
+        let mut message: Value = serde_json::from_str(&stored(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Divider"})],
+        ))
+        .expect("it is JSON");
+        message["createSurface"]["metadata"] = json!({"extensions": {name: 1}});
+        read(&message.to_string(), "ark-7d3").err()
+    };
+    let on_a_component = |name: &str| {
+        let component = json!({"id": "root", "component": "Divider",
+            "@metadata": {"extensions": {name: 1}}});
+        read(&stored("ark-7d3", vec![component]), "ark-7d3").err()
+    };
+    for name in ["tide", "_ebb", "a2ui_tide", "tide_2", "Ebbé"] {
+        assert_eq!(on_the_surface(name), None, "{name}");
+        assert_eq!(on_a_component(name), None, "{name}");
+    }
+    for name in [
+        "",
+        "not-an-identifier",
+        "2tide",
+        "tide ebb",
+        "tide.ebb",
+        "tide\u{a0}ebb",
+    ] {
+        assert_eq!(on_the_surface(name), Some(Refusal::Malformed), "{name:?}");
+        assert_eq!(on_a_component(name), Some(Refusal::Malformed), "{name:?}");
+    }
+}
+
+/// A drawing that spends exactly the budget has not run out, and one that
+/// asks for more than is left has.
+#[test]
+fn a_drawing_spending_exactly_the_budget_is_not_too_large() {
+    let budget = Budget::new();
+    assert!(budget.spend(MOST_WORK));
+    assert_eq!(budget.refusal(), None);
+    assert!(!budget.spend(1));
+    assert_eq!(budget.refusal(), Some(Refusal::TooLarge));
+}

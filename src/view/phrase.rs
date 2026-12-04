@@ -23,6 +23,8 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
+use crate::view::a2ui::Refusal;
+use crate::view::fitted::CUT;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
 use crate::view::row::WARNING;
@@ -1287,6 +1289,57 @@ pub fn bead_window_title(id: &str, from: usize, room: usize, total: usize) -> St
     format!("{id} · {first}–{last} of {total}")
 }
 
+/// The line over a bead's A2UI surface where the bead window draws it under
+/// the description, saying so where the surface `replaces_a_part` of the
+/// description, which the window then leaves out.
+pub fn surface_drawn(replaces_a_part: bool) -> String {
+    if replaces_a_part {
+        "the bead's A2UI surface, in place of part of its description".to_string()
+    } else {
+        "the bead's A2UI surface".to_string()
+    }
+}
+
+/// The line over a bead's description where the reader asked for it
+/// without the bead's A2UI surface.
+pub fn description_asked() -> String {
+    "the description, without the bead's A2UI surface".to_string()
+}
+
+/// The line over a bead's description where its A2UI surface cannot be
+/// drawn, saying why. What the surface itself names is quoted, because its
+/// writer wrote it.
+pub fn surface_refused(refusal: &Refusal) -> String {
+    let why = match refusal {
+        Refusal::Malformed => "it is not one whole A2UI v1.0 createSurface message".to_string(),
+        Refusal::Version(version) => {
+            format!(
+                "it is in A2UI version {}, which bdi does not speak",
+                quoted_name(version)
+            )
+        }
+        Refusal::SurfaceId(id) => format!("it was written for {}, not this bead", quoted_name(id)),
+        Refusal::Catalog(catalog) => {
+            format!(
+                "it names a catalog bdi does not know, {}",
+                quoted_name(catalog)
+            )
+        }
+        Refusal::Component(component) => {
+            format!(
+                "it uses {}, a component bdi does not draw",
+                quoted_name(component)
+            )
+        }
+        Refusal::AgentFunction(function) => format!(
+            "it calls {}, a function the basic catalog does not define",
+            quoted_name(function)
+        ),
+        Refusal::TooLarge => "it is too large for the terminal to draw".to_string(),
+    };
+    format!("the A2UI surface is not drawn: {why}")
+}
+
 /// A bead an edge names that the tracker's answer does not hold, which is
 /// all the answer can say of it.
 pub fn not_in_the_answer() -> &'static str {
@@ -1579,6 +1632,20 @@ fn quoted(word: &str) -> String {
     format!("“{word}”")
 }
 
+/// The longest a name a surface wrote is quoted, in glyphs.
+const LONGEST_QUOTED_NAME: usize = 64;
+
+/// A name a surface wrote, quoted, and cut short where it is long: a
+/// surface can write a name of any length, and the line quoting it says why
+/// the surface is not drawn rather than repeating what it said.
+fn quoted_name(name: &str) -> String {
+    if name.chars().count() <= LONGEST_QUOTED_NAME {
+        return quoted(name);
+    }
+    let head: String = name.chars().take(LONGEST_QUOTED_NAME - 1).collect();
+    quoted(&format!("{head}{CUT}"))
+}
+
 /// What a pane says of itself, set into a sentence `bdi` is saying about it.
 ///
 /// It sits directly after the pane it belongs to, ahead of anything else the
@@ -1592,6 +1659,26 @@ fn saying(caption: &str) -> String {
 mod tests {
     use super::*;
     use crate::collect::run::RunFailure;
+
+    /// A name the surface wrote is quoted whole where it is short, and cut
+    /// short where it is long, so the line saying why stays a line or two
+    /// above the description however much the surface wrote.
+    #[test]
+    fn a_long_name_a_surface_wrote_is_cut_short_in_the_line_saying_why() {
+        assert_eq!(
+            surface_refused(&Refusal::Component("Chart".to_string())),
+            "the A2UI surface is not drawn: it uses “Chart”, a component bdi does not draw"
+        );
+        let said = surface_refused(&Refusal::Component("Chart".repeat(10_000)));
+        let quoted = said
+            .split_once('“')
+            .and_then(|(_, rest)| rest.split_once('”'))
+            .map(|(inside, _)| inside)
+            .expect("the name is quoted");
+        assert_eq!(quoted.chars().count(), LONGEST_QUOTED_NAME);
+        assert!(quoted.ends_with(CUT), "{quoted}");
+        assert!(said.ends_with("”, a component bdi does not draw"), "{said}");
+    }
     use crate::model::types::testing::{
         an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,
     };

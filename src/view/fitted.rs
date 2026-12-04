@@ -619,7 +619,7 @@ fn cut_to(spans: Vec<Span<'static>>, limit: usize) -> (Vec<Span<'static>>, usize
 }
 
 /// As much of `text` as fits in `limit` columns, never splitting a glyph.
-fn head_of(text: &str, limit: usize) -> String {
+pub(crate) fn head_of(text: &str, limit: usize) -> String {
     let mut head = String::new();
     let mut used = 0;
     for glyph in text.chars() {

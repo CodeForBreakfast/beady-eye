@@ -181,6 +181,7 @@ pub fn build_tree(
                 due_at: bead.due_at,
                 lease_expires_at: bead.lease_expires_at,
                 metadata: bead.metadata.clone(),
+                metadata_not_strings: bead.metadata_not_strings.clone(),
                 parent: tied.parent,
                 depends_on: tied.depends_on,
                 children: tied.children,

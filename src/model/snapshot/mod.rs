@@ -435,6 +435,10 @@ pub struct Node {
     pub lease_expires_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub metadata: BTreeMap<String, String>,
+    /// The keys of `metadata` whose values were written as JSON other than a
+    /// string.
+    #[serde(skip)]
+    pub metadata_not_strings: BTreeSet<String>,
     #[serde(skip)]
     pub parent: Option<Related>,
     #[serde(skip)]
