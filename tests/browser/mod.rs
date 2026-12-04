@@ -207,6 +207,14 @@ impl Browser {
         }
     }
 
+    /// Reload the page, and wait until what is evaluated is the new page,
+    /// failing once `giving_up` passes. The old page answers until the new
+    /// one arrives, which can be long after the reload on a loaded machine.
+    pub fn reload(&mut self, giving_up: Duration) {
+        self.evaluate("window.reloading = true; location.reload()");
+        self.until("!window.reloading", giving_up);
+    }
+
     fn on_page(&mut self, method: &str, params: Value) -> Value {
         let page = self.page.clone();
         self.sent(json!({ "method": method, "params": params, "sessionId": page }))
