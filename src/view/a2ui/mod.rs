@@ -574,13 +574,13 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
         writes: BTreeSet::new(),
     };
     expanding.expand(drawn::ROOT, "")?;
-    let grows = expanding.writes.iter().any(|(write, most)| {
+    let grows = expanding.writes.iter().any(|(write, writes)| {
         let lists = write.match_indices('/').map(|(at, _)| &write[..at]);
         lists.chain([write.as_str()]).any(|list| {
             expanding
                 .lists
                 .get(list)
-                .is_some_and(|now| lengthens(write, *most, list, *now))
+                .is_some_and(|now| lengthens(write, writes, list, *now))
         })
     });
     if grows {
@@ -599,9 +599,8 @@ struct Expanding<'a> {
     on_the_way: Vec<&'a str>,
     /// Each list a template draws, where it is read and what is there now.
     lists: BTreeMap<String, Option<&'a Value>>,
-    /// Where each input writes, and the most items a list it writes there
-    /// can hold.
-    writes: BTreeSet<(String, usize)>,
+    /// Where each input writes, and what it writes there.
+    writes: BTreeSet<(String, Writes)>,
 }
 
 impl<'a> Expanding<'a> {
@@ -627,7 +626,7 @@ impl<'a> Expanding<'a> {
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
                 let write = where_the_renderer_reads(base, path);
-                self.writes.insert((write, most_written(kind, written)));
+                self.writes.insert((write, what_it_writes(kind, written)));
             }
         }
         for child in drawn_inside(written)? {
@@ -659,29 +658,64 @@ const INPUTS: [&str; 5] = [
     "DateTimeInput",
 ];
 
-/// The most items a list the input `kind`, written as `written`, writes at
-/// its path can hold: a ChoicePicker writes the options chosen, of which a
-/// single choice holds one, and every other input writes a value that is
-/// not a list. The page never checks a variant against the catalog, so any
-/// variant but a single choice counts as taking several.
-fn most_written(kind: &str, written: &Map<String, Value>) -> usize {
-    let single = written
-        .get("variant")
-        .is_none_or(|variant| variant == "mutuallyExclusive");
-    match kind {
-        "ChoicePicker" if single => 1,
-        "ChoicePicker" => usize::MAX,
-        _ => 0,
+/// What an input writes at the path its `value` is bound to, as far as the
+/// length of a list there goes.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Writes {
+    /// A value that is not a list.
+    NotAList,
+    /// A list of the one option chosen.
+    OneChoice,
+    /// The options chosen so far, to which a press adds an option not yet
+    /// chosen, or from which it takes one that is.
+    Choices(BTreeSet<String>),
+    /// A list of any length.
+    AnyList,
+}
+
+/// What the input `kind`, written as `written`, writes. A ChoicePicker
+/// writes the options chosen from those it lists. The page never checks a
+/// picker against the catalog, so a variant other than the two the catalog
+/// names, or options other than a list of values, writes a list of any
+/// length.
+fn what_it_writes(kind: &str, written: &Map<String, Value>) -> Writes {
+    if kind != "ChoicePicker" {
+        return Writes::NotAList;
+    }
+    let variant = written.get("variant");
+    if variant.is_none_or(|variant| variant == "mutuallyExclusive") {
+        return Writes::OneChoice;
+    }
+    match variant.and_then(Value::as_str) {
+        Some("multipleSelection") => written
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options
+                    .iter()
+                    .map(|option| option.get("value")?.as_str().map(str::to_string))
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .map_or(Writes::AnyList, Writes::Choices),
+        _ => Writes::AnyList,
     }
 }
 
-/// Whether a write at `write`, of a list of at most `most` items, could
-/// lengthen the list read at `list`, which holds `now`. A write in the list's
-/// place can where it holds more items than the list does, and so can any
-/// write past the list's last item, which the renderer makes the list reach.
-fn lengthens(write: &str, most: usize, list: &str, now: Option<&Value>) -> bool {
+/// Whether `writes`, written at `write`, could lengthen the list read at
+/// `list`, which holds `now`. A write in the list's place can where it can
+/// hold more items than the list does, and so can any write past the list's
+/// last item, which the renderer makes the list reach.
+fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> bool {
     if write == list {
-        return most > now.and_then(Value::as_array).map_or(0, Vec::len);
+        let items = now.and_then(Value::as_array);
+        return match writes {
+            Writes::NotAList => false,
+            Writes::OneChoice => items.is_none_or(Vec::is_empty),
+            Writes::Choices(options) => options.iter().any(|option| {
+                items.is_none_or(|items| !items.contains(&Value::String(option.clone())))
+            }),
+            Writes::AnyList => true,
+        };
     }
     let Some(rest) = write
         .strip_prefix(list)

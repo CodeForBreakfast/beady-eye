@@ -714,6 +714,17 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     };
     assert_eq!(with(choice("multipleSelection"), &two), Err(Refusal::Grows));
     assert_eq!(with(choice("several"), &two), Err(Refusal::Grows));
+    let chosen = json!({"rows": ["tide"]});
+    assert_eq!(with(choice("multipleSelection"), &chosen), Ok(()));
+    let mut more = choice("multipleSelection");
+    more["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": "ebb"}]);
+    assert_eq!(with(more, &chosen), Err(Refusal::Grows));
+    let mut read = choice("multipleSelection");
+    read["options"] = json!({"@path": "/offered"});
+    assert_eq!(with(read, &chosen), Err(Refusal::Grows));
+    let mut numbered = choice("multipleSelection");
+    numbered["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": 7}]);
+    assert_eq!(with(numbered, &chosen), Err(Refusal::Grows));
     assert_eq!(with(choice("mutuallyExclusive"), &two), Ok(()));
     assert_eq!(
         with(choice("mutuallyExclusive"), &json!({"rows": []})),
