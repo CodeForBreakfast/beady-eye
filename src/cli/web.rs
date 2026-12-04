@@ -864,7 +864,12 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
                 status: "303 See Other",
                 kind: TEXT,
                 body: String::new(),
-                sent_to: Some(address::written_back(&bead, &head.target)),
+                sent_to: Some(address::made_back(
+                    &bead,
+                    &head.target,
+                    write,
+                    &writer.tokens,
+                )),
                 kept_for_good: false,
             }
         }
@@ -984,6 +989,7 @@ mod tests {
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::model::join::BeadKey;
     use crate::view::address::COMMENT;
+    use crate::view::Said;
 
     /// What a request for `target` with `method` is answered, with `latest`
     /// held.
@@ -1889,7 +1895,11 @@ mod tests {
         );
         assert_eq!(
             headers(&written, true),
-            "Location: /arkham/ark-1#shown\r\nCache-Control: no-cache\r\n"
+            format!(
+                "Location: /arkham/ark-1?wrote=comment&receipt={}#shown\r\n\
+                 Cache-Control: no-cache\r\n",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            )
         );
     }
 
@@ -2084,10 +2094,64 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(reply.status, "303 See Other", "{}", reply.body);
-        assert_eq!(reply.sent_to.as_deref(), Some("/arkham/ark-1#shown"));
+        assert_eq!(
+            reply.sent_to,
+            Some(format!(
+                "/arkham/ark-1?wrote=comment&receipt={}#shown",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            ))
+        );
         assert_eq!(
             runner.call(COMMENTED).cwd.as_deref(),
             Some(Path::new("/nowhere/arkham"))
+        );
+    }
+
+    /// The page a write sends the reader back to says the write was made, at
+    /// the top of the bead's panel, in the words the terminal's foot says it
+    /// in. No link on it carries the saying on to the next page, and the same
+    /// address read by a run that takes no writes says nothing.
+    #[test]
+    fn the_page_a_write_lands_on_says_it_was_made_as_the_terminal_says_it() {
+        let latest = arkham_held();
+        let runner = FakeRunner::default().with(COMMENTED, "");
+        let reply = replied(
+            &posted("/arkham/ark-1/comment", "text=the+gate+is+shut%2C+again"),
+            &latest,
+            Some(&runner),
+        );
+        let sent_to = reply.sent_to.expect("the write sends the reader on");
+        let (landed_on, _) = sent_to.split_once('#').unwrap_or((&sent_to, ""));
+        let page = replied(
+            &format!("GET {landed_on} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n"),
+            &latest,
+            Some(&runner),
+        );
+        let said = phrase::said(&Said::Written {
+            bead: arkham_gate(),
+            write: Write::Comment,
+        });
+        assert_eq!(said, "arkham · ark-1 · commented on");
+        let written = format!(
+            "<div class=\"page\"><div class=\"head\">\
+             <p class=\"written\" role=\"status\">{said}</p>"
+        );
+        assert!(page.body.contains(&written), "{}", page.body);
+        assert!(
+            !page.body.contains("wrote="),
+            "a link on the page carries the saying on: {}",
+            page.body
+        );
+        let read_only = replied(
+            &format!("GET {landed_on} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n"),
+            &latest,
+            None,
+        );
+        assert!(read_only.body.contains("<div class=\"page\">"));
+        assert!(
+            !read_only.body.contains("class=\"written\""),
+            "a run that takes no writes says one was made: {}",
+            read_only.body
         );
     }
 
@@ -2122,7 +2186,13 @@ mod tests {
                 Some(&runner),
             );
             assert_eq!(reply.status, "303 See Other", "{named}: {}", reply.body);
-            assert_eq!(reply.sent_to.as_deref(), Some("/arkham/ark-1#shown"));
+            assert_eq!(
+                reply.sent_to,
+                Some(format!(
+                    "/arkham/ark-1?wrote={named}&receipt={}#shown",
+                    tokens().receipt(&arkham_gate(), write)
+                ))
+            );
             runner.call(&made);
         }
     }
@@ -2198,8 +2268,11 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(
-            reply.sent_to.as_deref(),
-            Some("/arkham/ark-1?shut=gate#shown")
+            reply.sent_to,
+            Some(format!(
+                "/arkham/ark-1?shut=gate&wrote=comment&receipt={}#shown",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            ))
         );
     }
 
