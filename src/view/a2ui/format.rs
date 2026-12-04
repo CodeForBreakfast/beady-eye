@@ -231,6 +231,8 @@ fn local_moment(local: &str) -> Option<NaiveDateTime> {
     for format in [
         "%Y-%m-%dT%H:%M:%S%.f",
         "%Y-%m-%dT%H:%M",
+        "%Y-%m-%dt%H:%M:%S%.f",
+        "%Y-%m-%dt%H:%M",
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M",
     ] {
@@ -562,6 +564,26 @@ mod tests {
         assert_eq!(at("2027-03-14T12:00:00+0530"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00-03"), at("2027-03-14T12:00"));
         assert_eq!(at("2027-03-14T12:00:00+23:59"), at("2027-03-14T12:00"));
+    }
+
+    /// A timestamp may write its `T` and `Z` in lower case, as RFC 3339
+    /// allows.
+    #[test]
+    fn a_moment_reads_with_its_separator_in_lower_case() {
+        assert_eq!(
+            moment("2027-03-14t12:00:00z"),
+            Some(Moment {
+                at: at("2027-03-14T12:00:00"),
+                offset: Some(0)
+            })
+        );
+        assert_eq!(
+            moment("2027-03-14t12:00+05:30"),
+            Some(Moment {
+                at: at("2027-03-14T12:00"),
+                offset: Some(330)
+            })
+        );
     }
 
     /// A time written with no date keeps the offset written after it, as a
