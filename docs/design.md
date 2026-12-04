@@ -5092,7 +5092,13 @@ it past that cap. Where the
 renderer refuses a surface `bdi` let through, fails to draw it, or reports
 a part it could not work out, such as a function's words, the page keeps
 the whole description under a line saying so. That holds for a part
-the reader opens later too, such as a tab or a Modal. An Image, a Video or an
+the reader opens later too, such as a tab or a Modal. Once the reader has
+changed something in the surface, such a failure no longer costs them the
+surface or what they changed. The page keeps both, and shows the whole
+description over the surface under a line saying part of it is not drawn.
+A value the reader's own change brings that a function cannot work out,
+such as a number field cleared on the way to another number, is left to
+the renderer, which draws that part empty until the value works. An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.
 
