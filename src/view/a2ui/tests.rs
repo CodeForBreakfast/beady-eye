@@ -687,7 +687,8 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
 /// An input that could lengthen a list a template draws would let the
 /// reader grow the surface past the page's cap, so the page refuses it. One
 /// writing inside an item the list already holds lengthens nothing, as a
-/// CheckBox on each row does.
+/// CheckBox on each row does, and nor does a single choice writing its one
+/// item over a list that holds one already.
 #[test]
 fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
     let with = |mut input: Value, model: &Value| {
@@ -706,10 +707,21 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     let two = json!({"rows": [{"seen": false}, {"seen": true}]});
     let field =
         |at: &str| json!({"component": "TextField", "label": "Mark", "value": {"@path": at}});
-    let choice = json!({"component": "ChoicePicker",
-                        "options": [{"label": "Tide", "value": "tide"}],
-                        "value": {"@path": "/rows"}});
-    assert_eq!(with(choice, &two), Err(Refusal::Grows));
+    let choice = |variant: &str| {
+        json!({"component": "ChoicePicker", "variant": variant,
+               "options": [{"label": "Tide", "value": "tide"}],
+               "value": {"@path": "/rows"}})
+    };
+    assert_eq!(with(choice("multipleSelection"), &two), Err(Refusal::Grows));
+    assert_eq!(with(choice("mutuallyExclusive"), &two), Ok(()));
+    assert_eq!(
+        with(choice("mutuallyExclusive"), &json!({"rows": []})),
+        Err(Refusal::Grows)
+    );
+    assert_eq!(
+        with(choice("mutuallyExclusive"), &json!({"rows": "tide"})),
+        Err(Refusal::Grows)
+    );
     assert_eq!(with(field("/rows/2/seen"), &two), Err(Refusal::Grows));
     assert_eq!(with(field("/rows//5"), &two), Err(Refusal::Grows));
     assert_eq!(with(field("/rows/2"), &json!({})), Err(Refusal::Grows));
