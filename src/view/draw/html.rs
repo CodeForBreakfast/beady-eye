@@ -2661,17 +2661,24 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// A2UI surface has open, which the renderer's Modal leaves where it was.
 /// The Modal's first control takes the focus as the Modal opens. Tab from
 /// its last control goes to its first, and Shift+Tab from its first to its
-/// last. The focus is brought back from wherever else it lands outside the
-/// Modal, as it does on Tab from a group of radio buttons, which is one
-/// stop whichever of them holds it. When the Modal closes, the focus
+/// last. A group of radio buttons is one control, which is the chosen
+/// button where one is chosen. An audio or video player's own controls are
+/// the browser's to walk, so Tab is left to the browser on a player, and
+/// the focus is brought back from wherever it lands outside the Modal.
+/// When the Modal closes, the focus
 /// returns to the control in its trigger that opened it, or to the
 /// trigger's first control. Of one Modal open inside another, the inner
 /// holds the focus.
 const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
+  const WALKS_ITS_OWN_CONTROLS = "audio[controls],video[controls]";
   const TAKES_THE_FOCUS =
-    'a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-  const stops = (within) => [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.checkVisibility());
+    `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),${WALKS_ITS_OWN_CONTROLS},[tabindex]:not([tabindex="-1"])`;
+  const passedOverForTheChosen = (stop) =>
+    stop.matches("input[type=radio][name]:not(:checked)") &&
+    [...document.querySelectorAll("input[type=radio]:checked")].some((chosen) => chosen.name === stop.name && chosen.form === stop.form);
+  const stops = (within) =>
+    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.checkVisibility() && !passedOverForTheChosen(stop));
   const openedFrom = new Map();
   const holdTheFocus = () => {
     for (const [modal, [trigger, opener]] of openedFrom) {
@@ -2698,7 +2705,8 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
     const modal = openModals().at(-1);
     if (!modal) return;
     const on = document.activeElement;
-    if (modal.contains(on) && on !== stops(modal).at(tabbedBack ? 0 : -1)) return;
+    const atTheEnd = on === stops(modal).at(tabbedBack ? 0 : -1) && !on.matches(WALKS_ITS_OWN_CONTROLS);
+    if (modal.contains(on) && !atTheEnd) return;
     event.preventDefault();
     tabInto(modal);
   });

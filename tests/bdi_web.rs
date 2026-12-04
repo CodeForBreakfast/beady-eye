@@ -1516,7 +1516,8 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
 }
 
 /// Tab stays inside a Modal that ends in a group of choices, which Tab
-/// leaves from whichever of them is chosen and not from the last.
+/// leaves from whichever of them is chosen and not from the last. Shift+Tab
+/// past the Modal's first control enters the group at the chosen one too.
 #[cfg(target_os = "linux")]
 #[test]
 fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
@@ -1538,6 +1539,46 @@ fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
     );
     page.press("Tab", false);
     page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Shift+Tab reaches the chosen one of the group"
+    );
+}
+
+/// An audio clip of no length, as a URL that asks nothing of a network.
+const A_SILENT_CLIP: &str =
+    "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+
+/// Tab reaches an audio player in a Modal and walks the player's own
+/// controls, which the browser draws inside it, before it comes round to the
+/// Modal's first control without having left the Modal.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-audio",
+        &[
+            serde_json::json!({"id": "peek_bell", "component": "AudioPlayer",
+                               "url": A_SILENT_CLIP}),
+        ],
+    );
+
+    let mut on_the_player = 0;
+    loop {
+        page.press("Tab", false);
+        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
+            Some("audio") => on_the_player += 1,
+            Some("close") => break,
+            on => panic!("Tab left the Modal's player for {on:?}"),
+        }
+        assert!(on_the_player < 20, "Tab never left the Modal's player");
+    }
+    assert!(
+        on_the_player > 1,
+        "Tab stopped on the player {on_the_player} times, so not on its own controls"
+    );
 }
 
 /// How many open Modals the focus is inside, one within another.
