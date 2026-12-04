@@ -136,6 +136,9 @@ pub struct Show {
     /// Whether the ring has moved since the last frame, which brings what it
     /// is on into view. Only a move does, so the reader can scroll away.
     moved: bool,
+    /// The first and last row of the page the last frame drew what the ring
+    /// is on across.
+    ring_rows: Option<(usize, usize)>,
 }
 
 /// What the window's ring is on.
@@ -224,6 +227,17 @@ impl Show {
     pub fn press_on(&mut self, button: Pressable) {
         self.on = Some(On::Button(button));
         self.moved = true;
+    }
+
+    /// Bring what the ring is on back into view where the reader has
+    /// scrolled the window off it, reporting whether they had. `Enter` asks
+    /// this first, so it never presses or follows what the reader cannot see.
+    pub fn bring_back_the_ring(&mut self) -> bool {
+        let out_of_view = self
+            .ring_rows
+            .is_some_and(|(first, last)| last < self.from || first >= self.from + self.room);
+        self.moved |= out_of_view;
+        out_of_view
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -1173,7 +1187,8 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// The bead the window is on is drawn as the forest draws the row the
 /// selection is on, and brought inside the window on the frame after the
 /// ring moves to it — a ring nobody can see is a ring the reader has lost.
-/// After that the window stays where the reader scrolls it.
+/// After that the window stays where the reader scrolls it, until `Enter`
+/// brings it back.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     frame: &mut Frame,
@@ -1210,6 +1225,7 @@ pub fn show(
     if let Some(row) = on.filter(|_| moved) {
         view.reveal(row);
     }
+    view.ring_rows = on.map(|row| (row, row));
     let mut rows = page.rows;
     if let Some(button) = view.on_button().cloned() {
         match page.buttons.iter().find(|drawn| drawn.pressable == button) {
@@ -1221,6 +1237,11 @@ pub fn show(
                 if let Some(&(first, _)) = drawn.spans.first().filter(|_| moved) {
                     view.reveal(first);
                 }
+                view.ring_rows = drawn
+                    .spans
+                    .first()
+                    .zip(drawn.spans.last())
+                    .map(|(&(first, _), &(last, _))| (first, last));
             }
             // A press no longer reaches it, so the ring is an offer of
             // nothing, and goes.

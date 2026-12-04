@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::bound::{truth_of, Scope};
 use super::drawn::ROOT;
-use super::{Budget, Check, Children, Component, Surface, VERSION};
+use super::{Budget, Check, Children, Component, Pressable, Surface, VERSION};
 use crate::collect::bd::Write;
 
 /// The event name the convention reserves for dismissing the bead.
@@ -134,14 +134,13 @@ pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
 
 impl Surface {
     /// What pressing the Button `button` does, at the time `at`, given as an
-    /// ISO 8601 timestamp. `items` picks which of its instances, as its item
-    /// in each list template around it, outermost first.
-    pub(crate) fn press(&self, button: &str, items: &[usize], at: &str) -> Pressed {
+    /// ISO 8601 timestamp.
+    pub(crate) fn press(&self, button: &Pressable, at: &str) -> Pressed {
         let budget = Budget::new();
         let root = Scope::root(&self.model, &budget);
         let (Some(Component::Button { action, checks, .. }), Some(scope)) = (
-            self.components.get(button),
-            self.scope_of(ROOT, &root, button, items),
+            self.components.get(&button.id),
+            self.scope_of(ROOT, root, &button.id, &button.at),
         ) else {
             return Pressed::Nothing;
         };
@@ -161,7 +160,7 @@ impl Surface {
         let mut sent = Map::new();
         sent.insert("name".into(), action["event"]["name"].clone());
         sent.insert("surfaceId".into(), json!(self.id));
-        sent.insert("sourceComponentId".into(), json!(button));
+        sent.insert("sourceComponentId".into(), json!(button.id));
         sent.insert("timestamp".into(), json!(at));
         if let Some(said) = said {
             sent.insert("userMessage".into(), json!(said));
@@ -170,37 +169,39 @@ impl Surface {
         Pressed::Answers(answer(&json!({ "version": VERSION, "action": sent })))
     }
 
-    /// The scope the component `button` is drawn in as the instance `items`
-    /// names, found by walking down from `id` drawn in `scope`.
+    /// The scope the component `button` is drawn in at the place `at`, found
+    /// by following it down from `id` drawn in `scope`.
     fn scope_of<'a>(
         &'a self,
         id: &str,
-        scope: &Scope<'a>,
+        scope: Scope<'a>,
         button: &str,
-        items: &[usize],
+        at: &[usize],
     ) -> Option<Scope<'a>> {
-        if id == button && scope.items == items {
-            return Some(scope.clone());
+        let component = self.components.get(id)?;
+        if at.is_empty() && id == button {
+            return Some(scope);
         }
-        let children = match self.components.get(id)? {
+        match component {
+            Component::Card(child) | Component::Button { child, .. } => {
+                self.scope_of(child, scope, button, at)
+            }
             Component::Column(children)
             | Component::Row(children)
-            | Component::List { children, .. } => children,
-            Component::Card(child) | Component::Button { child, .. } => {
-                return self.scope_of(child, scope, button, items);
+            | Component::List { children, .. } => {
+                let (&child, rest) = at.split_first()?;
+                match children {
+                    Children::Listed(ids) => self.scope_of(ids.get(child)?, scope, button, rest),
+                    Children::Template { component, path } => {
+                        let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
+                        if child >= count {
+                            return None;
+                        }
+                        self.scope_of(component, scope.item(path, child), button, rest)
+                    }
+                }
             }
-            _ => return None,
-        };
-        match children {
-            Children::Listed(ids) => ids
-                .iter()
-                .find_map(|child| self.scope_of(child, scope, button, items)),
-            Children::Template { component, path } => {
-                let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
-                (0..count).find_map(|index| {
-                    self.scope_of(component, &scope.item(path, index), button, items)
-                })
-            }
+            _ => None,
         }
     }
 }

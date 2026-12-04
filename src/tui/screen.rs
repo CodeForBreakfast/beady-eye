@@ -1051,6 +1051,14 @@ impl Shown {
         true
     }
 
+    /// What `Enter` does in the bead window, reporting whether it did
+    /// anything: press the Button the ring is on, or follow the bead it is
+    /// on. Where the reader has scrolled the ring out of view, `Enter` only
+    /// brings it back, for the next `Enter` to act on.
+    fn enter(&mut self) -> bool {
+        self.show.bring_back_the_ring() || self.press() || self.follow_related()
+    }
+
     /// Press the Button of the bead's A2UI surface the window's ring is on,
     /// reporting whether it is on one.
     ///
@@ -1073,7 +1081,7 @@ impl Shown {
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let (bead, answerable) = (node.key(), node.awaits_a_human());
-        match surface.press(&button.id, &button.items, &at) {
+        match surface.press(&button, &at) {
             Pressed::Answers(a2ui::Answer { write, given }) if answerable => {
                 self.make(bead, write, given);
             }
@@ -1532,7 +1540,7 @@ impl<B: PutBack> View for Screen<B> {
     }
 
     fn follow(&mut self) -> bool {
-        self.shown.press() || self.shown.follow_related()
+        self.shown.enter()
     }
 
     fn retrace(&mut self) -> bool {
@@ -2912,10 +2920,10 @@ mod tests {
 
     const AWAITING_A_HUMAN: &[&str] = &[NEEDS_A_HUMAN];
 
-    fn on(id: &str, item: Option<usize>) -> Pressable {
+    fn on(id: &str, at: &[usize]) -> Pressable {
         Pressable {
             id: id.to_string(),
-            items: item.into_iter().collect(),
+            at: at.to_vec(),
         }
     }
 
@@ -2934,9 +2942,9 @@ mod tests {
         assert_eq!(
             stops,
             [
-                Some(on("award", Some(0))),
-                Some(on("award", Some(1))),
-                Some(on("award", Some(0))),
+                Some(on("award", &[1, 0, 3])),
+                Some(on("award", &[1, 1, 3])),
+                Some(on("award", &[1, 0, 3])),
             ]
         );
     }
@@ -3003,7 +3011,7 @@ mod tests {
         let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
         assert!(shown.apply(Action::NextRelated));
         assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("drop", None)));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
 
         assert!(shown.press());
 
@@ -3025,7 +3033,7 @@ mod tests {
         let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
         assert!(shown.apply(Action::NextRelated));
         assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("drop", None)));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
 
         shown.collected(labelled_grove("dismiss", &[]));
 
@@ -3054,7 +3062,7 @@ mod tests {
         let landed = shown.clicked_bead(Rect::new(0, 0, 120, 40), column("Drop"), row);
 
         assert_eq!(landed, Landed::Pressed);
-        assert_eq!(shown.show.on_button(), Some(&on("drop", None)));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
         assert_eq!(
             writing.made(),
             [(
@@ -3487,6 +3495,47 @@ mod tests {
         );
     }
 
+    /// `Enter` on a Button the reader has scrolled out of view presses
+    /// nothing and brings the Button back, and the next `Enter` presses it.
+    #[test]
+    fn enter_on_a_button_scrolled_out_of_view_brings_it_back_before_pressing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        let title = format!("◐ {}  a bead in the grove", fixture("dismiss").bead());
+        scrolls_away_from_the_ring(&mut shown, &title);
+
+        assert!(shown.enter());
+        assert_eq!(writing.made(), [], "nothing is pressed out of view");
+        assert_ne!(
+            bead_page(&mut shown, 120, 8)[0],
+            title,
+            "the Button is back"
+        );
+
+        assert!(shown.enter());
+        assert_eq!(writing.made().len(), 1, "the Button in view is pressed");
+    }
+
+    /// `Enter` on a named bead the reader has scrolled out of view follows
+    /// nothing and brings the bead back, and the next `Enter` follows it.
+    #[test]
+    fn enter_on_a_named_bead_scrolled_out_of_view_brings_it_back_before_following() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        bead_page(&mut shown, 120, 8);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        let title = "◐ grv-1.1  a bead in the grove";
+        scrolls_away_from_the_ring(&mut shown, title);
+
+        assert!(shown.enter());
+        assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
+        assert_ne!(bead_page(&mut shown, 120, 8)[0], title, "the bead is back");
+
+        assert!(shown.enter());
+        assert_ne!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
+    }
+
     /// The ring stands on the surface's Buttons before the beads this one
     /// names, as the page draws the description above the sections naming
     /// them, and `Tab` from the last Button goes on to the first bead.
@@ -3514,7 +3563,7 @@ mod tests {
         bead_view(&mut shown, 120, 40);
 
         assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("root", None)));
+        assert_eq!(shown.show.on_button(), Some(&on("root", &[])));
         assert!(shown.apply(Action::NextRelated));
         assert_eq!(
             (shown.show.on_button(), shown.show.on()),

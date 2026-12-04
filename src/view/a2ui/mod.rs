@@ -35,12 +35,15 @@ pub(crate) enum Takes {
     NoAnswer,
 }
 
-/// One Button a press reaches: its id, and which instance of it the list
-/// templates around it draw, as its item in each, outermost first.
+/// One Button a press reaches: its id, and the place it is drawn at, which
+/// tells apart every instance of it the surface draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pressable {
     pub id: String,
-    pub items: Vec<usize>,
+    /// Which child each component on the way down from the surface's root
+    /// draws it in, counting a list template's items as its children. A Card
+    /// or a Button has one child, which is counted as no step.
+    pub at: Vec<usize>,
 }
 
 /// The A2UI version this renderer speaks.

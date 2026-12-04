@@ -220,6 +220,16 @@ impl Surface {
         drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
         drawing.shown
     }
+
+    /// Each Button the surface draws, whether a press reaches it or not, in
+    /// the order it is drawn.
+    #[cfg(test)]
+    pub(super) fn buttons(&self) -> Vec<Pressable> {
+        let budget = Budget::new();
+        let mut drawing = Drawing::new(self, &budget, Takes::NoAnswer);
+        drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
+        drawing.buttons
+    }
 }
 
 /// One drawing of a surface.
@@ -232,8 +242,12 @@ struct Drawing<'a> {
     takes: Takes,
     /// Each Button a press reaches, in the order it is drawn.
     pressable: Vec<Pressable>,
+    /// The place of the component being drawn, as `Pressable::at` gives it.
+    at: Vec<usize>,
     #[cfg(test)]
     shown: Vec<Shown>,
+    #[cfg(test)]
+    buttons: Vec<Pressable>,
 }
 
 impl<'a> Drawing<'a> {
@@ -243,8 +257,11 @@ impl<'a> Drawing<'a> {
             budget,
             takes,
             pressable: Vec::new(),
+            at: Vec::new(),
             #[cfg(test)]
             shown: Vec::new(),
+            #[cfg(test)]
+            buttons: Vec::new(),
         }
     }
 
@@ -353,6 +370,8 @@ impl<'a> Drawing<'a> {
                 action,
                 checks,
             } => {
+                #[cfg(test)]
+                self.buttons.push(self.placed(id));
                 let (open, close) = BUTTON;
                 let label = if *variant == ButtonVariant::Borderless {
                     self.component(child, scope, width)
@@ -396,10 +415,7 @@ impl<'a> Drawing<'a> {
                     return greyed(label);
                 }
                 let button = self.pressable.len();
-                self.pressable.push(Pressable {
-                    id: id.to_string(),
-                    items: scope.items.clone(),
-                });
+                self.pressable.push(self.placed(id));
                 label
                     .into_iter()
                     .map(|row| row.pressed_as(button))
@@ -495,16 +511,34 @@ impl<'a> Drawing<'a> {
         match children {
             Children::Listed(ids) => ids
                 .iter()
+                .enumerate()
                 .take_while(|_| !self.budget.spent())
-                .map(|id| self.component(id, scope, width))
+                .map(|(child, id)| self.child(child, id, scope, width))
                 .collect(),
             Children::Template { component, path } => {
                 let count = scope.at(path).and_then(Value::as_array).map_or(0, Vec::len);
                 (0..count)
                     .take_while(|_| !self.budget.spent())
-                    .map(|index| self.component(component, &scope.item(path, index), width))
+                    .map(|index| self.child(index, component, &scope.item(path, index), width))
                     .collect()
             }
+        }
+    }
+
+    /// The component `id`, drawn as the child `child` of the one being
+    /// drawn.
+    fn child(&mut self, child: usize, id: &str, scope: &Scope, width: usize) -> Vec<Row> {
+        self.at.push(child);
+        let rows = self.component(id, scope, width);
+        self.at.pop();
+        rows
+    }
+
+    /// The Button `id` as a press names it where it is being drawn.
+    fn placed(&self, id: &str) -> Pressable {
+        Pressable {
+            id: id.to_string(),
+            at: self.at.clone(),
         }
     }
 }

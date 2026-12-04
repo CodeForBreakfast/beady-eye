@@ -172,14 +172,9 @@ fn every_press_a_fixture_names_does_what_it_says() {
                 set(&mut surface, component, setting["value"].clone());
             }
             let button = press["press"].as_str().expect("names a Button");
-            let items: Vec<usize> = press["item"]
-                .as_u64()
-                .map(|item| item as usize)
-                .into_iter()
-                .collect();
             let at = press["at"].as_str().expect("gives its time");
             let name = format!("{} pressing {button} at {at}", fixture.name);
-            match surface.press(button, &items, at) {
+            match surface.press(&instance(&surface, button, &press["item"]), at) {
                 Pressed::Answers(Answer {
                     write: Write::Respond,
                     given,
@@ -213,6 +208,20 @@ fn every_press_a_fixture_names_does_what_it_says() {
     assert!(pressed > 0, "no fixture names a press");
 }
 
+/// The instance of the Button `button` a fixture's press names by `item`,
+/// its item in the list template around it, or its only instance where it
+/// names none. A fixture draws a Button in one list template at most, so its
+/// item counts its instances in the order they are drawn.
+fn instance(surface: &Surface, button: &str, item: &Value) -> Pressable {
+    let nth = item.as_u64().map_or(0, |item| item as usize);
+    surface
+        .buttons()
+        .into_iter()
+        .filter(|drawn| drawn.id == button)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{button} is drawn {} times", nth + 1))
+}
+
 /// A Button inside a list template inside another is pressed as the
 /// instance the frame drew, with the context of its own item, though the
 /// same place in the inner list draws it in each outer item.
@@ -237,7 +246,7 @@ fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
         .iter()
         .map(|button| {
             let pressable = &button.pressable;
-            match surface.press(&pressable.id, &pressable.items, "2026-03-02T09:00:00.000Z") {
+            match surface.press(pressable, "2026-03-02T09:00:00.000Z") {
                 Pressed::Answers(Answer { given, .. }) => given,
                 other => panic!("{pressable:?} gave {other:?}"),
             }
@@ -247,6 +256,46 @@ fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
     assert_eq!(moored.len(), 2, "each harbour draws its berth's Button");
     assert!(moored[0].contains(r#""berth":"North""#), "{}", moored[0]);
     assert!(moored[1].contains(r#""berth":"South""#), "{}", moored[1]);
+}
+
+/// Two lists can draw one Button component over different data, and a
+/// press on each sends its own list's item, because each place it is drawn
+/// at is an instance of its own.
+#[test]
+fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["north", "south"]}),
+            json!({"id": "north", "component": "List", "children": {"componentId": "berth", "path": "/north"}}),
+            json!({"id": "south", "component": "List", "children": {"componentId": "berth", "path": "/south"}}),
+            json!({"id": "berth", "component": "Button", "child": "named",
+                   "action": {"event": {"name": "moor", "context": {"berth": {"@path": "name"}}}}}),
+            json!({"id": "named", "component": "Text", "text": {"@path": "name"}}),
+        ],
+        json!({"north": [{"name": "Gull Rock"}], "south": [{"name": "Saltpan"}]}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
+
+    let moored: Vec<String> = drawn
+        .buttons
+        .iter()
+        .map(
+            |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z") {
+                Pressed::Answers(Answer { given, .. }) => given,
+                other => panic!("{:?} gave {other:?}", button.pressable),
+            },
+        )
+        .collect();
+
+    assert_eq!(moored.len(), 2, "each list draws its berth's Button");
+    assert!(
+        moored[0].contains(r#""berth":"Gull Rock""#),
+        "{}",
+        moored[0]
+    );
+    assert!(moored[1].contains(r#""berth":"Saltpan""#), "{}", moored[1]);
 }
 
 /// What a Button's action sends is resolved as everything else drawn is, so
@@ -278,7 +327,7 @@ fn a_button_whose_action_does_not_resolve_is_malformed_and_sends_nothing() {
         );
         let surface = read(&stored, "ark-7d3").expect("it is read");
         assert_eq!(
-            surface.press("root", &[], "2026-03-02T09:00:00.000Z"),
+            surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
             Pressed::Nothing,
             "{event}"
         );
@@ -329,12 +378,11 @@ fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
         .collect()
 }
 
-/// The Button `id`, as item `item` of the one list template around it
-/// where it is in one.
-fn a_press_on(id: &str, item: Option<usize>) -> Pressable {
+/// The Button `id` drawn at the place `at`.
+fn a_press_on(id: &str, at: &[usize]) -> Pressable {
     Pressable {
         id: id.to_string(),
-        items: item.into_iter().collect(),
+        at: at.to_vec(),
     }
 }
 
@@ -345,23 +393,23 @@ fn a_press_on(id: &str, item: Option<usize>) -> Pressable {
 fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
     assert_eq!(
         pressable("layout", Takes::Answers),
-        [(a_press_on("noted", None), "[ Noted ]".to_string())]
+        [(a_press_on("noted", &[5]), "[ Noted ]".to_string())]
     );
     assert_eq!(
         pressable("list-template", Takes::Answers),
         [
-            (a_press_on("award", Some(0)), "[ Award ]".to_string()),
-            (a_press_on("award", Some(1)), "[ Award ]".to_string()),
+            (a_press_on("award", &[1, 0, 3]), "[ Award ]".to_string()),
+            (a_press_on("award", &[1, 1, 3]), "[ Award ]".to_string()),
         ]
     );
     assert_eq!(
         pressable("dismiss", Takes::Answers),
         [
             (
-                a_press_on("not_ours", None),
+                a_press_on("not_ours", &[2, 0]),
                 "[ Not ours to dredge ]".to_string()
             ),
-            (a_press_on("drop", None), "Drop the question".to_string()),
+            (a_press_on("drop", &[2, 1]), "Drop the question".to_string()),
         ]
     );
     assert_eq!(pressable("checks", Takes::Answers), []);
@@ -375,7 +423,7 @@ fn on_a_bead_taking_no_answer_only_a_button_opening_a_link_is_pressable() {
     assert_eq!(pressable("dismiss", Takes::NoAnswer), []);
     assert_eq!(
         pressable("open-url", Takes::NoAnswer),
-        [(a_press_on("chart_link", None), "Open the chart".to_string())]
+        [(a_press_on("chart_link", &[1]), "Open the chart".to_string())]
     );
 }
 
