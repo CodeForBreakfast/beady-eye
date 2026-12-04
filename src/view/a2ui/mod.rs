@@ -20,6 +20,7 @@ mod template;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use serde_json::{Map, Value};
 
@@ -86,6 +87,29 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
             "@checks",
         ],
     ),
+];
+
+/// Every component of A2UI v1.0's basic catalog, all of which `bdi web`
+/// draws.
+const BASIC_COMPONENTS: [&str; 18] = [
+    "Text",
+    "Image",
+    "Icon",
+    "Video",
+    "AudioPlayer",
+    "Row",
+    "Column",
+    "List",
+    "Card",
+    "Tabs",
+    "Modal",
+    "Divider",
+    "Button",
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
 ];
 
 /// The properties every component may hold.
@@ -275,14 +299,24 @@ pub enum Refusal {
     AgentFunction(String),
     /// Nesting its components deeper than `MOST_NESTED`, nesting templates
     /// read from its data model deeper than `bound::MOST_EXPANDED`, or
-    /// costing more than a `Budget` holds to draw. The convention sets no
-    /// limit, and these are the terminal's own: past them a surface costs the
-    /// window more to draw than any reader could read.
+    /// costing more than a `Budget` holds to draw. On the page, expanding
+    /// into more than `MOST_ON_THE_PAGE` components. The convention sets no
+    /// limit, and these are `bdi`'s own: past them a surface costs a viewer
+    /// more to draw than any reader could read.
     TooLarge,
+    /// On the page, holding an input that could lengthen a list a template
+    /// draws, so the reader could grow the surface past `MOST_ON_THE_PAGE`.
+    Grows,
 }
 
 /// The deepest components may nest, from the root down.
 const MOST_NESTED: usize = 64;
+
+/// The most components a surface may expand into on the page, counting a
+/// template's component once for each item it is drawn for. The reader's
+/// browser draws each as an element of its own, and a few components that
+/// name each other many times over can expand into millions.
+const MOST_ON_THE_PAGE: usize = 10_000;
 
 /// The most work one drawing of a surface may cost, as `Budget` counts it.
 const MOST_WORK: usize = 1_000_000;
@@ -511,6 +545,308 @@ fn an_identifier(name: &str) -> bool {
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
+    let terminal_draws = |kind: &str| DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind);
+    let Checked { written, model } = checked(stored, bead, terminal_draws)?;
+    let weights = written
+        .iter()
+        .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
+        .collect();
+    let components = written
+        .into_iter()
+        .map(|(id, written)| Ok((id, component(&written)?)))
+        .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
+    if !components.contains_key(drawn::ROOT) {
+        return Err(Refusal::Malformed);
+    }
+    let every_child_is_there = components
+        .values()
+        .flat_map(Component::children)
+        .all(|child| components.contains_key(child));
+    if !every_child_is_there {
+        return Err(Refusal::Malformed);
+    }
+    nested_well(&components)?;
+    Ok(Surface {
+        components,
+        weights,
+        model,
+    })
+}
+
+/// Whether `bdi web` can draw `stored`, the value a bead's surface key holds,
+/// for the bead `bead`, or the first reason the convention gives for drawing
+/// the description instead. The page draws with A2UI's own renderer, which
+/// draws the whole basic catalog, and refuses anything else it finds wrong
+/// as the page runs.
+pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
+    let Checked { written, model } =
+        checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
+    let mut expanding = Expanding {
+        written: &written,
+        model: &model,
+        left: MOST_ON_THE_PAGE,
+        on_the_way: Vec::new(),
+        lists: BTreeMap::new(),
+        writes: BTreeSet::new(),
+    };
+    expanding.expand(drawn::ROOT, "")?;
+    let mut what_each_writes = BTreeMap::new();
+    let grows = expanding.writes.iter().any(|(write, input)| {
+        let alone = what_each_writes
+            .entry(*input)
+            .or_insert_with(|| what_it_writes(&written[*input]));
+        let writes = match alone {
+            Writes::Choices(_) if written_by_another(&expanding.writes, write, input) => {
+                &Writes::AnyList
+            }
+            alone => alone,
+        };
+        let lists = write.match_indices('/').map(|(at, _)| &write[..at]);
+        lists.chain([write.as_str()]).any(|list| {
+            expanding
+                .lists
+                .get(list)
+                .is_some_and(|now| lengthens(write, writes, list, *now))
+        })
+    });
+    if grows {
+        return Err(Refusal::Grows);
+    }
+    Ok(())
+}
+
+/// The walk that counts the components a surface expands into on the page.
+struct Expanding<'a> {
+    written: &'a BTreeMap<String, Map<String, Value>>,
+    model: &'a Value,
+    /// How many more components the page may draw.
+    left: usize,
+    /// The components the walk is inside, outermost first.
+    on_the_way: Vec<&'a str>,
+    /// Each list a template draws, where it is read and what is there now.
+    lists: BTreeMap<String, Option<&'a Value>>,
+    /// Where each input writes, and the input.
+    writes: BTreeSet<(String, &'a str)>,
+}
+
+impl<'a> Expanding<'a> {
+    /// Count the component `id` and every component drawn inside it, where
+    /// relative paths start from `base`. `Malformed` where `id` is missing
+    /// or drawn inside itself, and `TooLarge` past `MOST_NESTED` deep or
+    /// past `MOST_ON_THE_PAGE` in all.
+    fn expand(&mut self, id: &'a str, base: &str) -> Result<(), Refusal> {
+        let written = self.written.get(id).ok_or(Refusal::Malformed)?;
+        if self.on_the_way.contains(&id) {
+            return Err(Refusal::Malformed);
+        }
+        if self.on_the_way.len() >= MOST_NESTED {
+            return Err(Refusal::TooLarge);
+        }
+        self.left = self.left.checked_sub(1).ok_or(Refusal::TooLarge)?;
+        self.on_the_way.push(id);
+        let kind = written.get("component").and_then(Value::as_str);
+        let bound = written
+            .get("value")
+            .and_then(|value| value.get("@path"))
+            .and_then(Value::as_str);
+        if let (Some(kind), Some(path)) = (kind, bound) {
+            if INPUTS.contains(&kind) {
+                let write = where_the_renderer_reads(base, path);
+                self.writes.insert((write, id));
+            }
+        }
+        for child in drawn_inside(written)? {
+            match child {
+                Inside::One(child) => self.expand(child, base)?,
+                Inside::Template { component, path } => {
+                    let list = where_the_renderer_reads(base, path);
+                    let now = self.model.pointer(&list);
+                    self.lists.insert(list.clone(), now);
+                    let items = now.and_then(Value::as_array).map_or(0, Vec::len);
+                    for index in 0..items {
+                        self.expand(component, &format!("{list}/{index}"))?;
+                    }
+                }
+            }
+        }
+        self.on_the_way.pop();
+        Ok(())
+    }
+}
+
+/// The components of the basic catalog that write what the reader enters
+/// into the surface's data model, each at the path its `value` is bound to.
+const INPUTS: [&str; 5] = [
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+];
+
+/// What an input writes at the path its `value` is bound to, as far as the
+/// length of a list there goes.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Writes {
+    /// A value that is not a list.
+    NotAList,
+    /// A list of the one option chosen.
+    OneChoice,
+    /// The options chosen so far, to which a press adds an option not yet
+    /// chosen, or from which it takes one that is.
+    Choices(BTreeSet<String>),
+    /// A list of any length.
+    AnyList,
+}
+
+/// What the input written as `written` writes. A ChoicePicker writes the
+/// options chosen from those it lists. The page never checks a
+/// picker against the catalog, so a variant other than the two the catalog
+/// names, or options other than a list of values, writes a list of any
+/// length.
+fn what_it_writes(written: &Map<String, Value>) -> Writes {
+    if written.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
+        return Writes::NotAList;
+    }
+    let variant = written.get("variant");
+    if variant.is_none_or(|variant| variant == "mutuallyExclusive") {
+        return Writes::OneChoice;
+    }
+    match variant.and_then(Value::as_str) {
+        Some("multipleSelection") => written
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options
+                    .iter()
+                    .map(|option| option.get("value")?.as_str().map(str::to_string))
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .map_or(Writes::AnyList, Writes::Choices),
+        _ => Writes::AnyList,
+    }
+}
+
+/// Whether an input other than `input` writes at `write`, inside what is
+/// there, or at a place that holds it. A picker's options bound the list it
+/// writes only where nothing else changes that list, since another input
+/// can take out an option the picker then puts back.
+fn written_by_another(writes: &BTreeSet<(String, &str)>, write: &str, input: &str) -> bool {
+    let from = |at: &str| writes.range((Bound::Included((at.to_string(), "")), Bound::Unbounded));
+    let at_or_inside = from(write)
+        .take_while(|(other, _)| other.starts_with(write))
+        .any(|(other, by)| {
+            (other == write && *by != input) || other[write.len()..].starts_with('/')
+        });
+    let holding = write.match_indices('/').any(|(at, _)| {
+        let holder = &write[..at];
+        from(holder)
+            .next()
+            .is_some_and(|(other, _)| other == holder)
+    });
+    at_or_inside || holding
+}
+
+/// Whether `writes`, written at `write`, could lengthen the list read at
+/// `list`, which holds `now`. A write in the list's place can where it can
+/// hold more items than the list does, and so can any write past the list's
+/// last item, which the renderer makes the list reach.
+fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> bool {
+    if write == list {
+        let items = now.and_then(Value::as_array);
+        return match writes {
+            Writes::NotAList => false,
+            Writes::OneChoice => items.is_none_or(Vec::is_empty),
+            Writes::Choices(options) => options.iter().any(|option| {
+                items.is_none_or(|items| !items.contains(&Value::String(option.clone())))
+            }),
+            Writes::AnyList => true,
+        };
+    }
+    let Some(rest) = write
+        .strip_prefix(list)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let index = rest.split('/').next().unwrap_or_default();
+    let is_an_index =
+        index == "0" || (!index.starts_with('0') && index.bytes().all(|b| b.is_ascii_digit()));
+    let Some(index) = is_an_index.then(|| index.parse::<usize>().ok()).flatten() else {
+        return false;
+    };
+    match now {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(items)) => index >= items.len(),
+        Some(_) => false,
+    }
+}
+
+/// The JSON Pointer A2UI's renderer reads a template's list at, for the item
+/// at `base`: `.` names the item itself, and an empty segment names nothing,
+/// so `/rows/` is `/rows`.
+fn where_the_renderer_reads(base: &str, path: &str) -> String {
+    let path = if path == "." { "" } else { path };
+    bound::pointer(base, path)
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
+}
+
+/// A child a component draws inside itself.
+enum Inside<'a> {
+    One(&'a str),
+    /// The component drawn once for each item of the list at `path`.
+    Template {
+        component: &'a str,
+        path: &'a str,
+    },
+}
+
+/// The children `written` draws inside itself, as the basic catalog names
+/// them: a layout's `children`, a Card's and a Button's `child`, each tab's
+/// `child`, and a Modal's `trigger` and `content`.
+fn drawn_inside<'a>(written: &'a Map<String, Value>) -> Result<Vec<Inside<'a>>, Refusal> {
+    let one = |value: &'a Value| value.as_str().map(Inside::One).ok_or(Refusal::Malformed);
+    let mut inside = Vec::new();
+    for (key, value) in written {
+        match (key.as_str(), value) {
+            ("children", Value::Array(ids)) => {
+                for id in ids {
+                    inside.push(one(id)?);
+                }
+            }
+            ("children", Value::Object(template)) => {
+                let text = |key| template.get(key).and_then(Value::as_str);
+                let (Some(component), Some(path)) = (text("componentId"), text("path")) else {
+                    return Err(Refusal::Malformed);
+                };
+                inside.push(Inside::Template { component, path });
+            }
+            ("child" | "trigger" | "content", value) => inside.push(one(value)?),
+            ("tabs", Value::Array(tabs)) => {
+                for tab in tabs {
+                    inside.push(one(tab.get("child").ok_or(Refusal::Malformed)?)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(inside)
+}
+
+/// A stored surface that passes the convention's checks.
+struct Checked {
+    /// Each component as its writer wrote it, by its id.
+    written: BTreeMap<String, Map<String, Value>>,
+    model: Value,
+}
+
+/// `stored`, where it passes the convention's checks for a viewer that draws
+/// the components `draws` says it draws. Otherwise the first reason the
+/// convention gives for drawing the description instead.
+fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Checked, Refusal> {
     let message: Value = serde_json::from_str(stored).map_err(|_| Refusal::Malformed)?;
     let envelope = message.as_object().ok_or(Refusal::Malformed)?;
     let version = envelope.get("version").and_then(Value::as_str);
@@ -560,7 +896,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         let written = written.as_object().ok_or(Refusal::Malformed)?;
         let id = text_at(written, "id")?;
         let kind = text_at(written, "component")?;
-        if !DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind) {
+        if !draws(&kind) {
             return Err(Refusal::Component(kind));
         }
         match written.get("@catalogId") {
@@ -599,31 +935,11 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         return Err(Refusal::AgentFunction(call));
     }
     templates?;
-
-    let weights = kinds
-        .iter()
-        .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
-        .collect();
-    let components = kinds
+    let written = kinds
         .into_iter()
-        .map(|(id, written)| Ok((id, component(written)?)))
-        .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
-    if !components.contains_key(drawn::ROOT) {
-        return Err(Refusal::Malformed);
-    }
-    let every_child_is_there = components
-        .values()
-        .flat_map(Component::children)
-        .all(|child| components.contains_key(child));
-    if !every_child_is_there {
-        return Err(Refusal::Malformed);
-    }
-    nested_well(&components)?;
-    Ok(Surface {
-        components,
-        weights,
-        model,
-    })
+        .map(|(id, written)| (id, written.clone()))
+        .collect();
+    Ok(Checked { written, model })
 }
 
 /// The values of a component that can hold a binding or a call: every
