@@ -282,7 +282,7 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|description| one_line(&scope.text(description)))
                     .filter(|description| !description.is_empty());
-                vec![image(description, &url, width)]
+                image(self.budget, description, &url, width)
             }
             Component::Button { child, borderless } => {
                 let (open, close) = BUTTON;
@@ -573,37 +573,39 @@ fn affords_padding(budget: &Budget, bytes: usize) -> bool {
     budget.affords(bytes / BYTES_A_UNIT)
 }
 
-/// The stand-in line for an image: its description, then its URL as a link
-/// the terminal can open. A description too long for `width` is cut short
-/// so that the link stays on the row. Where the URL is too wide to leave the
-/// description room, the description alone is the link, and an image with
-/// no description shows its URL cut short. A URL that is no web address has
-/// nothing for the terminal to open, and is left off the line.
-fn image(description: Option<String>, url: &str, width: usize) -> Row {
-    let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
-    let room = width.saturating_sub(columns(&row.spans));
-    let link = web_address(url);
-    let beside = |link: &str| columns_of(link) + 1;
-    match (description, link) {
-        (Some(description), Some(link)) if beside(link) + 1 >= room => {
-            row.linked(link, cut_to(description, room));
+/// The stand-in for an image: its description whole, hanging under itself,
+/// then its URL as a link the terminal can open. The link follows the
+/// description on its last row where it fits there, and takes a row of its
+/// own where it does not, cut short where it is wider than the row. A URL
+/// that is no web address has nothing for the terminal to open, and is
+/// left off.
+fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) -> Vec<Row> {
+    let mut rows = match description {
+        Some(description) => marked(budget, IMAGE, &description, width),
+        None => vec![Row::of(vec![Span::raw(format!("{IMAGE} "))])],
+    };
+    let Some(last) = rows.len().checked_sub(1) else {
+        return rows;
+    };
+    rows[0].spans[0].style = palette::QUIET;
+    let Some(link) = web_address(url) else {
+        return rows;
+    };
+    let hang = columns_of(&format!("{IMAGE} "));
+    let room = width.saturating_sub(hang);
+    let row = &mut rows[last];
+    let alone = row.width() == hang;
+    if alone || row.width() + 1 + columns_of(link) <= width {
+        if !alone {
+            row.spans.push(Span::raw(" "));
         }
-        (description, Some(link)) => {
-            if let Some(said) =
-                description.and_then(|description| cut_to(description, room - beside(link)))
-            {
-                row.spans.push(Span::raw(format!("{said} ")));
-            }
-            row.linked(link, cut_to(link.to_string(), room));
-        }
-        (Some(description), None) => {
-            if let Some(said) = cut_to(description, room) {
-                row.spans.push(Span::raw(said));
-            }
-        }
-        (None, None) => {}
+        row.linked(link, cut_to(link.to_string(), room));
+    } else {
+        let mut own = Row::of(vec![Span::raw(" ".repeat(hang))]);
+        own.linked(link, cut_to(link.to_string(), room));
+        rows.push(own);
     }
-    row
+    rows
 }
 
 /// `text` on one line: each run of white space and control characters in it

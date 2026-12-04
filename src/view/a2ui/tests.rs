@@ -190,8 +190,8 @@ fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
 
 /// Each component draws as rows of its own: a Column holds its children a
 /// blank row apart, a Row lays them side by side, a Card boxes its child, a
-/// Divider rules across, Text is markdown, and an Image is one line holding
-/// its description and its URL. A Button is drawn between brackets.
+/// Divider rules across, Text is markdown, and an Image is its description
+/// and its URL. A Button is drawn between brackets.
 #[test]
 fn every_layout_and_display_component_draws_as_rows_of_its_own() {
     assert_eq!(
@@ -214,7 +214,8 @@ fn every_layout_and_display_component_draws_as_rows_of_its_own() {
             "│ Soundings taken at low water.                            │",
             "└──────────────────────────────────────────────────────────┘",
             "",
-            "▣ Depth chart of… https://charts.example.org/north-berth.png",
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/north-berth.png",
             "",
             "[ Noted ]",
         ]
@@ -391,28 +392,42 @@ fn a_template_draws_a_literal_it_holds() {
     assert_eq!(drawn_rows(&held, 40), shown);
 }
 
-/// An image's description too long for the row is cut short, so the row
-/// still reaches the URL the terminal opens the image at.
+/// An image's description wider than the window is drawn whole, hanging
+/// under itself, and the URL the terminal opens the image at follows it on
+/// a row of its own.
 #[test]
-fn an_image_whose_description_fills_the_row_still_shows_its_link() {
+fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
+    let description = "Depth chart of the north berth at low water springs";
     let components = vec![json!({
         "id": "root",
         "component": "Image",
         "url": "https://charts.example.org/n.png",
-        "description": "Depth chart of the north berth at low water springs",
+        "description": description,
     })];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(50))
+        .and_then(|surface| surface.drawn(40))
         .expect("it is drawn");
-    let row: String = drawn.rows[0]
+    let rows: Vec<String> = drawn
+        .rows
         .iter()
-        .map(|span| span.content.as_ref())
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
         .collect();
 
-    assert_eq!(row, "▣ Depth chart of… https://charts.example.org/n.png");
+    assert_eq!(
+        rows,
+        [
+            "▣ Depth chart of the north berth at low",
+            "  water springs",
+            "  https://charts.example.org/n.png",
+        ]
+    );
+    let said: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+    for word in description.split_whitespace() {
+        assert!(said.contains(&word), "{word}");
+    }
     assert_eq!(
         drawn.links,
-        [(0, 2, "https://charts.example.org/n.png".to_string())]
+        [(2, 1, "https://charts.example.org/n.png".to_string())]
     );
 }
 
@@ -1052,10 +1067,11 @@ fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
     }
 }
 
-/// An image's stand-in is one line, so its description is drawn on one,
-/// and stays a link the terminal can open where it is the link.
+/// An image's description is drawn as one paragraph, each run of white
+/// space and control characters in it a single space, so nothing in it
+/// reaches the terminal as a command.
 #[test]
-fn an_image_description_of_several_lines_is_drawn_on_one() {
+fn an_image_description_of_several_lines_is_drawn_as_one_paragraph() {
     let drawn = |url: &str, width: usize| {
         let components = vec![json!({
             "id": "root",
@@ -1431,10 +1447,10 @@ fn text_shows_a_validation_functions_result() {
     }
 }
 
-/// An image whose URL is too wide to leave its description room shows the
-/// description, and the description is the link.
+/// An image whose URL is too wide for the window shows the URL cut short,
+/// and the cut URL is still a link to the whole of it.
 #[test]
-fn an_image_whose_url_fills_the_row_links_from_its_description() {
+fn an_image_whose_url_is_wider_than_the_window_links_from_it_cut_short() {
     let url = "https://charts.example.org/depths/north-berth/low-water-springs.png";
     let drawn = |description: Option<&str>| {
         let mut image = json!({"id": "root", "component": "Image", "url": url});
@@ -1444,25 +1460,42 @@ fn an_image_whose_url_fills_the_row_links_from_its_description() {
         let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
             .and_then(|surface| surface.drawn(30))
             .expect("it is drawn");
-        let row: String = drawn.rows[0]
+        let rows: Vec<String> = drawn
+            .rows
             .iter()
-            .map(|span| span.content.as_ref())
+            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
             .collect();
-        (row, drawn.links)
+        (rows, drawn.links)
     };
-    let linked = |span| vec![(0, span, url.to_string())];
+    let linked = |row| vec![(row, 1, url.to_string())];
 
     assert_eq!(
         drawn(Some("North berth")),
-        ("▣ North berth".to_string(), linked(1))
+        (
+            vec![
+                "▣ North berth".to_string(),
+                "  https://charts.example.org/…".to_string()
+            ],
+            linked(1)
+        )
     );
     assert_eq!(
         drawn(Some("Depth chart of the north berth at low water springs")),
-        ("▣ Depth chart of the north be…".to_string(), linked(1))
+        (
+            vec![
+                "▣ Depth chart of the north".to_string(),
+                "  berth at low water springs".to_string(),
+                "  https://charts.example.org/…".to_string()
+            ],
+            linked(2)
+        )
     );
     assert_eq!(
         drawn(None),
-        ("▣ https://charts.example.org/…".to_string(), linked(1))
+        (
+            vec!["▣ https://charts.example.org/…".to_string()],
+            linked(0)
+        )
     );
 }
 

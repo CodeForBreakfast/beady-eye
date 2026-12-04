@@ -4341,15 +4341,15 @@ its own:
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
   drawn from an SVG path, draws as `◇`.
-- **Image** draws as one stand-in line: `▣`, its description, and its URL as
-  a link the terminal can open, because the terminal decodes no image. The
-  description is drawn on one line. A description that would push the link off the row is cut short. Where the
-  URL is too wide to leave the description room, the description is the
-  link. Only an `http:` or `https:` URL is linked, and only where its host
+- **Image** draws as a stand-in: `▣`, its description whole as one
+  paragraph hanging under itself, and its URL as a link the terminal can
+  open. The link follows the description on its last row where it fits
+  there, and takes a row of its own where it does not, cut short where it
+  is wider than the row. Only an `http:` or `https:` URL is linked, and only where its host
   is a name holding nothing a host cannot once its percent escapes are
   decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
   bracketed IPv6 address, and any port it gives is a number that fits in
-  sixteen bits. Any other URL is left off the line. The window does not
+  sixteen bits. Any other URL is left off. The window does not
   check a name against IDNA's rules, so a browser may still refuse a name
   it links.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
