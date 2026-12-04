@@ -1111,18 +1111,21 @@ mod tests {
 
     /// The renderer's script is served at the address the page names, as
     /// JavaScript a browser may keep, whether or not the run takes writes,
-    /// and before the first read answers.
+    /// before the first read answers, and under any query the page asks
+    /// again with.
     #[test]
     fn the_renderers_script_is_served_to_be_kept() {
-        let sent = format!(
-            "GET {} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n",
-            html::surface_script_address()
-        );
-        for latest in [read(), Latest::new(Config::naming(Vec::new()))] {
+        for (sent, latest) in ["", "?try=2"].into_iter().flat_map(|query| {
+            let sent = format!(
+                "GET {}{query} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n",
+                html::surface_script_address()
+            );
+            [read(), Latest::new(Config::naming(Vec::new()))].map(|latest| (sent.clone(), latest))
+        }) {
             let runner = FakeRunner::default();
             for writes in [None, Some(&runner as &dyn Runner)] {
                 let reply = replied(&sent, &latest, writes);
-                assert_eq!(reply.status, "200 OK");
+                assert_eq!(reply.status, "200 OK", "{sent}");
                 assert_eq!(reply.kind, JAVASCRIPT);
                 assert_eq!(reply.body, html::SURFACE_SCRIPT);
                 assert_eq!(

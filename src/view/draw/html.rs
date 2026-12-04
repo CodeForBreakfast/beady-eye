@@ -2615,13 +2615,21 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// script leaves the surface's element to it but for the surface it holds
 /// and where the renderer is fetched from, which a `bdi web` serving another
 /// renderer moves. Where the renderer cannot be loaded, the element is
-/// marked so the page says so, until a later fetch loads it.
-const DRAWS_SURFACES: &str = r##"const drawSurfaces = () => {
+/// marked so the page says so, until a later fetch loads it. A browser keeps
+/// a script it failed to load as failed, so each later fetch asks for the
+/// renderer under a query it has not tried, which the server ignores.
+const DRAWS_SURFACES: &str = r##"const failedLoads = new Map();
+const drawSurfaces = () => {
   if (customElements.get("a2ui-surface")) return;
   for (const surface of document.querySelectorAll(".a2ui[data-script]")) {
-    import(surface.dataset.script).then(
+    const script = surface.dataset.script;
+    const tries = failedLoads.get(script) ?? 0;
+    import(tries ? `${script}?try=${tries}` : script).then(
       () => delete surface.dataset.unloaded,
-      () => (surface.dataset.unloaded = ""),
+      () => {
+        failedLoads.set(script, tries + 1);
+        surface.dataset.unloaded = "";
+      },
     );
   }
 };
@@ -7156,11 +7164,22 @@ mod tests {
             DRAWS_SURFACES.contains("if (customElements.get(\"a2ui-surface\")) return;"),
             "{DRAWS_SURFACES}"
         );
+    }
+
+    /// A browser keeps a script it failed to load as failed, so the page
+    /// asks for the renderer under a name it has not tried, and the server
+    /// serves it whatever the query.
+    #[test]
+    fn a_renderer_the_page_failed_to_load_is_asked_for_afresh() {
         assert!(
             DRAWS_SURFACES.contains(
-                "import(surface.dataset.script).then(\n      \
+                "const tries = failedLoads.get(script) ?? 0;\n    \
+                 import(tries ? `${script}?try=${tries}` : script).then(\n      \
                  () => delete surface.dataset.unloaded,\n      \
-                 () => (surface.dataset.unloaded = \"\"),\n    );"
+                 () => {\n        \
+                 failedLoads.set(script, tries + 1);\n        \
+                 surface.dataset.unloaded = \"\";\n      \
+                 },\n    );"
             ),
             "{DRAWS_SURFACES}"
         );
