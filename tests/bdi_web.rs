@@ -849,7 +849,7 @@ fn a_page_opening_on_its_response_leaves_it_to_the_reader() {
         "the redraw leaves the response shut"
     );
 
-    page.evaluate("location.reload()");
+    page.reload(GIVING_UP);
     page.until(
         "document.readyState === 'complete' && document.querySelector('#write-respond')?.open",
         GIVING_UP,
@@ -1529,7 +1529,7 @@ fn typing_in_an_a2ui_surface_never_costs_the_reader_the_surface() {
     );
 
     // Before the reader has typed anything, it refuses the surface.
-    page.evaluate("location.reload()");
+    page.reload(GIVING_UP);
     page.until(drawn, GIVING_UP);
     page.evaluate(
         "document.querySelector('aside .a2ui a2ui-surface').surface \
@@ -1732,7 +1732,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
-    page.evaluate("location.reload()");
+    page.reload(GIVING_UP);
     page.until(
         "!!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
@@ -1786,7 +1786,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             "surface": null,
         })
     );
-    page.evaluate("location.reload()");
+    page.reload(GIVING_UP);
     page.until(
         "!!document.querySelector('aside .a2ui[data-drawn]:not([data-faulted])')",
         GIVING_UP,
@@ -1862,7 +1862,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         "!!document.querySelector('aside .a2ui[data-refused]')",
         GIVING_UP,
     );
-    page.evaluate("location.reload()");
+    page.reload(GIVING_UP);
     page.until(
         "!!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
