@@ -298,6 +298,8 @@ pub(super) const BYTES_A_UNIT: usize = 16;
 #[derive(Debug)]
 pub(super) struct Budget {
     left: std::cell::Cell<usize>,
+    /// Whether the drawing asked for more than was left.
+    ran_out: std::cell::Cell<bool>,
     refused: std::cell::RefCell<Option<Refusal>>,
     /// Each pattern compiled so far by its text, and nothing for one that
     /// would not compile.
@@ -308,6 +310,7 @@ impl Budget {
     pub(super) fn new() -> Self {
         Budget {
             left: std::cell::Cell::new(MOST_WORK),
+            ran_out: std::cell::Cell::new(false),
             refused: std::cell::RefCell::new(None),
             patterns: std::cell::RefCell::new(BTreeMap::new()),
         }
@@ -322,7 +325,7 @@ impl Budget {
                 true
             }
             None => {
-                self.left.set(0);
+                self.exhaust();
                 false
             }
         }
@@ -363,8 +366,9 @@ impl Budget {
     }
 
     /// Whether the drawing has run out, so the surface is too large to draw.
+    /// A drawing that spends exactly what there was has not.
     pub(super) fn spent(&self) -> bool {
-        self.left.get() == 0
+        self.ran_out.get()
     }
 
     /// Stop the drawing, because a value resolved on the way showed the
@@ -384,6 +388,7 @@ impl Budget {
     /// way.
     pub(super) fn exhaust(&self) {
         self.left.set(0);
+        self.ran_out.set(true);
     }
 }
 

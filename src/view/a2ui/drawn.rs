@@ -791,38 +791,16 @@ fn marked(budget: &Budget, mark: &str, text: &str, width: usize) -> Vec<Row> {
         .collect()
 }
 
-/// Whether the drawing has left the rows `text` would take at the least,
-/// wrapped to `width`: one for each line, and one more for each `width`
-/// columns of its words with one space between each two. The rows are paid
-/// for once they are drawn, and this keeps a text too long for the budget
-/// from being wrapped at all.
-fn affords_rows(budget: &Budget, text: &str, width: usize) -> bool {
-    let rows = text
-        .split('\n')
-        .map(|line| {
-            let columns = line
-                .split_whitespace()
-                .map(|word| columns_of(word) + 1)
-                .sum::<usize>()
-                .saturating_sub(1);
-            1 + columns / width.max(1)
-        })
-        .sum();
-    budget.affords(rows)
-}
-
 /// Plain text wrapped to `width`, each line it was written in on rows of
-/// its own, with no markdown read in it, or nothing
-/// where the drawing cannot afford the rows it would take.
+/// its own, with no markdown read in it, or nothing where the drawing
+/// cannot afford the rows it would take. The rows are paid for once they
+/// are drawn, and the wrapping stops at the first row the drawing could
+/// not pay for.
 fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
-    if !affords_rows(budget, text, width) {
-        return Vec::new();
-    }
-    text.split('\n')
-        .flat_map(|line| match markdown::wrapped(line, width) {
-            rows if rows.is_empty() => vec![Vec::new()],
-            rows => rows,
-        })
+    let affords = |rows: usize, bytes: usize| budget.affords(rows + bytes / BYTES_A_UNIT);
+    markdown::plain_rows_within(text, width, &affords)
+        .unwrap_or_default()
+        .into_iter()
         .map(Row::of)
         .collect()
 }
@@ -902,25 +880,38 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::view::a2ui::MOST_WORK;
 
     /// A text of many short lines takes a row for each line however few
     /// columns it holds, so it is not wrapped where the budget cannot pay
     /// for them.
     #[test]
     fn a_text_of_more_lines_than_the_budget_is_not_wrapped() {
-        let budget = Budget::new();
-        assert!(affords_rows(&budget, &"\n".repeat(10), 80));
-        assert!(!affords_rows(&budget, &"\n".repeat(2_000_000), 80));
+        assert_eq!(wrapped(&Budget::new(), &"\n".repeat(10), 80).len(), 11);
+        assert!(wrapped(&Budget::new(), &"\n".repeat(2_000_000), 80).is_empty());
     }
 
     /// A run of spaces wraps to one space between words, so the rows a text
     /// takes are counted from its words rather than from every space.
     #[test]
     fn a_text_is_counted_from_its_words_not_its_spaces() {
-        let budget = Budget::new();
         let spaced = format!("ebb{}flood", " ".repeat(2_000_000));
-        assert!(affords_rows(&budget, &spaced, 1));
-        assert_eq!(wrapped(&budget, &spaced, 9).len(), 1);
+        assert_eq!(wrapped(&Budget::new(), &spaced, 9).len(), 1);
+        assert_eq!(wrapped(&Budget::new(), &spaced, 1).len(), 8);
+    }
+
+    /// Words a little over half a row wide take a row each, so a text is
+    /// held to the rows it wraps to rather than to its width over the
+    /// window's.
+    #[test]
+    fn a_text_is_held_to_the_rows_it_wraps_to() {
+        let words = vec!["a".repeat(40); 100].join(" ");
+        let budget = Budget::new();
+        assert!(budget.spend(MOST_WORK - 200));
+        assert!(wrapped(&budget, &words, 79).is_empty());
+        let budget = Budget::new();
+        assert!(budget.spend(MOST_WORK - 400));
+        assert_eq!(wrapped(&budget, &words, 79).len(), 100);
     }
 
     /// Rows of one letter, `count` of them.

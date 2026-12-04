@@ -81,12 +81,28 @@ fn bytes_of(spans: &[Span<'static>]) -> usize {
 /// and a title that came back bold with its asterisks eaten would be a name
 /// `bdi` had rewritten.
 pub(crate) fn wrapped(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    Line {
-        spans: vec![Span::raw(text.to_string())],
-        ..Line::default()
+    plain_rows_within(text, width, &|_, _| true).unwrap_or_default()
+}
+
+/// Plain text wrapped into `width` columns as `wrapped` wraps a line, each
+/// line it was written in on rows of its own, or nothing once `affords`
+/// says the wrapping may not take the rows it is writing and the bytes of
+/// text they hold.
+pub(crate) fn plain_rows_within(
+    text: &str,
+    width: usize,
+    affords: &dyn Fn(usize, usize) -> bool,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    let allowance = Allowance::of(affords);
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let line = Line {
+            spans: vec![Span::raw(line.to_string())],
+            ..Line::default()
+        };
+        rows.extend(line.wrap(width, &allowance)?);
     }
-    .wrap(width, &Allowance::of(&|_, _| true))
-    .unwrap_or_default()
+    Some(rows)
 }
 
 /// One line of the rendered text before it is wrapped: what it says, in

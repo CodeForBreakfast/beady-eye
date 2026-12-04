@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
-use super::{above_surface, read, without_surface, Refusal};
+use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
 
 struct Fixture {
     name: String,
@@ -1692,4 +1692,15 @@ fn metadata_naming_an_extension_other_than_by_an_identifier_is_malformed() {
         assert_eq!(on_the_surface(name), Some(Refusal::Malformed), "{name:?}");
         assert_eq!(on_a_component(name), Some(Refusal::Malformed), "{name:?}");
     }
+}
+
+/// A drawing that spends exactly the budget has not run out, and one that
+/// asks for more than is left has.
+#[test]
+fn a_drawing_spending_exactly_the_budget_is_not_too_large() {
+    let budget = Budget::new();
+    assert!(budget.spend(MOST_WORK));
+    assert_eq!(budget.refusal(), None);
+    assert!(!budget.spend(1));
+    assert_eq!(budget.refusal(), Some(Refusal::TooLarge));
 }
