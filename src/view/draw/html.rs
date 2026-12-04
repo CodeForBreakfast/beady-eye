@@ -2721,8 +2721,10 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
 /// click in its trigger. A trigger holding a control a key presses, such as
 /// a Button, opens by that control. Any other, such as a Text or an Image,
 /// is made a stop for Tab that says it is a button, and Enter or Space on
-/// it opens the Modal as a click does. The focus returns to it when the
-/// Modal closes.
+/// it opens the Modal as a click does. Each opens it when it presses a
+/// button, which is Enter as it goes down and Space as it is let go, so a
+/// key let go never lands on the Modal it opened. The focus returns to the
+/// trigger when the Modal closes.
 const MODAL_OPENS_BY_KEY: &str = r##"{
   const A_KEY_PRESSES = "a[href],button,input:is([type=checkbox],[type=radio])";
   const giveTriggersTheirKeys = () => {
@@ -2738,10 +2740,17 @@ const MODAL_OPENS_BY_KEY: &str = r##"{
   };
   addEventListener("DOMContentLoaded", () =>
     new MutationObserver(giveTriggersTheirKeys).observe(document.body, { subtree: true, childList: true }));
+  const pressesATrigger = (event) =>
+    ["Enter", " "].includes(event.key) && !event.defaultPrevented && !event.isComposing &&
+    !(event.ctrlKey || event.metaKey || event.altKey) &&
+    !!event.target.matches?.(".a2ui .a2ui-modal-trigger[role=button]");
   addEventListener("keydown", (event) => {
-    if (!["Enter", " "].includes(event.key) || event.defaultPrevented || event.repeat || event.isComposing) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (!event.target.matches?.(".a2ui .a2ui-modal-trigger[role=button]")) return;
+    if (!pressesATrigger(event)) return;
+    event.preventDefault();
+    if (event.key === "Enter" && !event.repeat) event.target.click();
+  });
+  addEventListener("keyup", (event) => {
+    if (event.key !== " " || !pressesATrigger(event)) return;
     event.preventDefault();
     event.target.click();
   });

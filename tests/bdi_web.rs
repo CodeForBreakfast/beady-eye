@@ -1814,8 +1814,9 @@ fn the_keyboard_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
     );
 }
 
-/// Space opens such a Modal too, as it presses a button, and the press is
-/// not also the page's to scroll by.
+/// Space opens such a Modal too, and as it is let go, as it presses a
+/// button, so letting it go never lands on the Modal it opened. The press
+/// is not also the page's to scroll by.
 #[cfg(target_os = "linux")]
 #[test]
 fn space_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
@@ -1828,14 +1829,21 @@ fn space_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
         ],
     );
     page.evaluate(
-        "addEventListener('keydown', (event) => { window.leftToThePage = !event.defaultPrevented; }); \
+        "window.clicks = 0; \
+         addEventListener('click', () => { window.clicks++; }, true); \
+         addEventListener('keydown', (event) => { \
+           window.asSpaceWentDown = { leftToThePage: !event.defaultPrevented, clicks: window.clicks }; \
+         }); \
          document.querySelector('aside .a2ui-modal-trigger').focus()",
     );
 
     page.press(" ", false);
 
     page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
-    assert_eq!(page.evaluate("window.leftToThePage"), false);
+    assert_eq!(
+        page.evaluate("window.asSpaceWentDown"),
+        serde_json::json!({"leftToThePage": false, "clicks": 0})
+    );
 }
 
 /// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text
