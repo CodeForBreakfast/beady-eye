@@ -53,6 +53,7 @@ fn seated_in_another_session(panes: &Keyed) -> Shown {
         drawing(),
         nothing_said(),
         an_instant(),
+        Box::new(crate::tui::pictured::testing::Unfetched),
     )
 }
 

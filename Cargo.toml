@@ -87,6 +87,11 @@ sha2 = "0.11.0"
 # this code may `use`, and would go the day crossterm changed its mind.
 signal-hook = "0.4.4"
 toml = "1.1.5"
+# The bead window fetches an A2UI Image's picture over HTTP or HTTPS, and
+# nothing in `std` speaks either. Built on rustls, which is Rust throughout,
+# with Mozilla's roots compiled in and without gzip, which a PNG gains nothing
+# from.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [features]
 # What `tests/` reaches that bdi does not. Cargo builds dev-dependencies only

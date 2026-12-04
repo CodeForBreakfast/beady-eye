@@ -10,6 +10,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, truth_of, Scope};
+use super::picture::{self, Pictures};
 use super::{Budget, Children, Choice, Component, Refusal, Surface, BYTES_A_UNIT};
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -21,7 +22,8 @@ pub(super) const ROOT: &str = "root";
 /// The columns between two children drawn side by side.
 const BESIDE: usize = 2;
 
-/// What stands in for an image, which the terminal does not decode.
+/// What marks an image's description, and stands in for the picture where
+/// the terminal holds none.
 const IMAGE: &str = "▣";
 
 /// A ticked and an unticked box, for a `CheckBox` and a choice of several.
@@ -50,26 +52,35 @@ const CARD_SIDES: usize = 4;
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
 
-/// The rows a surface draws, with the URL each linked span goes to.
+/// The rows a surface draws, with the URL each linked span goes to and
+/// what places each picture it draws.
 #[derive(Debug, Default)]
 pub(crate) struct Drawn {
     pub(crate) rows: Vec<Vec<Span<'static>>>,
     /// Which span of which row is a link, and where it goes.
     pub(crate) links: Vec<(usize, usize, String)>,
+    /// Which span of which row starts a picture, and what tells the terminal
+    /// to place it there.
+    pub(crate) placed: Vec<(usize, usize, String)>,
+    /// The web address of each Image drawn as its link because the terminal
+    /// holds no picture for it.
+    pub(crate) wanted: Vec<String>,
 }
 
-/// One row while it is being laid out: its spans and the links among them.
+/// One row while it is being laid out: its spans, the links among them,
+/// and the span that starts a picture, with what places it.
 #[derive(Debug, Clone, Default)]
 struct Row {
     spans: Vec<Span<'static>>,
     links: Vec<(usize, String)>,
+    placed: Vec<(usize, String)>,
 }
 
 impl Row {
     fn of(spans: Vec<Span<'static>>) -> Self {
         Row {
             spans,
-            links: Vec::new(),
+            ..Row::default()
         }
     }
 
@@ -98,7 +109,7 @@ impl Row {
     /// The row with `spans` in front of it.
     fn behind(mut self, spans: Vec<Span<'static>>) -> Self {
         let shift = spans.len();
-        for (at, _) in &mut self.links {
+        for (at, _) in self.links.iter_mut().chain(&mut self.placed) {
             *at += shift;
         }
         let mut row = spans;
@@ -123,10 +134,13 @@ impl Row {
         }
     }
 
-    /// The row with `tone` laid over every span.
+    /// The row with `tone` laid over every span but a picture's, whose
+    /// colour says which picture it is.
     fn toned(mut self, tone: Style) -> Self {
         for span in &mut self.spans {
-            span.style = span.style.patch(tone);
+            if !picture::draws(&span.content) {
+                span.style = span.style.patch(tone);
+            }
         }
         self
     }
@@ -148,19 +162,32 @@ pub(super) struct Shown {
 }
 
 impl Surface {
-    /// The surface drawn in `width` columns.
+    /// The surface drawn in `width` columns, with no pictures.
+    #[cfg(test)]
     pub(crate) fn drawn(&self, width: usize) -> Result<Drawn, Refusal> {
+        self.drawn_with(width, Pictures::NONE)
+    }
+
+    /// The surface drawn in `width` columns, each Image whose picture is
+    /// among `pictures` drawn with it.
+    pub(crate) fn drawn_with(&self, width: usize, pictures: &Pictures) -> Result<Drawn, Refusal> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, pictures);
         let rows = drawing.component(ROOT, &Scope::root(&self.model, &budget), width.max(1));
         if let Some(refusal) = budget.refusal() {
             return Err(refusal);
         }
-        let mut drawn = Drawn::default();
+        let mut drawn = Drawn {
+            wanted: drawing.wanted.into_iter().collect(),
+            ..Drawn::default()
+        };
         for (at, row) in rows.into_iter().enumerate() {
             drawn
                 .links
                 .extend(row.links.into_iter().map(|(span, to)| (at, span, to)));
+            drawn
+                .placed
+                .extend(row.placed.into_iter().map(|(span, how)| (at, span, how)));
             drawn.rows.push(row.spans);
         }
         Ok(drawn)
@@ -170,7 +197,7 @@ impl Surface {
     #[cfg(test)]
     pub(super) fn shown(&self) -> Vec<Shown> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, Pictures::NONE);
         drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
         drawing.shown
     }
@@ -182,15 +209,46 @@ struct Drawing<'a> {
     /// What the drawing has left to spend, which every component, every row
     /// and every text it draws spends.
     budget: &'a Budget,
+    /// The pictures the terminal holds, which the Images naming them draw.
+    pictures: &'a Pictures,
+    /// The web address of each Image drawn without its picture.
+    wanted: BTreeSet<String>,
     #[cfg(test)]
     shown: Vec<Shown>,
 }
 
 impl<'a> Drawing<'a> {
-    fn new(surface: &'a Surface, budget: &'a Budget) -> Self {
+    /// The picture at `url`, as rows of `width` columns at most, where the
+    /// terminal holds it. Where it does not, the URL is noted as wanted and
+    /// nothing is drawn for it.
+    fn pictured(&mut self, url: &str, width: usize) -> Vec<Row> {
+        let Some(address) = web_address(url) else {
+            return Vec::new();
+        };
+        let Some(held) = self.pictures.held.get(address) else {
+            self.wanted.insert(address.to_string());
+            return Vec::new();
+        };
+        let (columns, rows) = picture::sized(*held, width, self.pictures.cell);
+        let style = picture::of_picture(held.id);
+        let mut drawn: Vec<Row> = picture::placeholders(columns, rows)
+            .into_iter()
+            .map(|cells| Row::of(vec![Span::styled(cells, style)]))
+            .collect();
+        if let Some(first) = drawn.first_mut() {
+            first
+                .placed
+                .push((0, picture::placed(held.id, columns, rows)));
+        }
+        drawn
+    }
+
+    fn new(surface: &'a Surface, budget: &'a Budget, pictures: &'a Pictures) -> Self {
         Drawing {
             surface,
             budget,
+            pictures,
+            wanted: BTreeSet::new(),
             #[cfg(test)]
             shown: Vec::new(),
         }
@@ -282,7 +340,9 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|description| one_line(&scope.text(description)))
                     .filter(|description| !description.is_empty());
-                image(self.budget, description, &url, width)
+                let mut rows = self.pictured(&url, width);
+                rows.extend(image(self.budget, description, &url, width));
+                rows
             }
             Component::Button { child, borderless } => {
                 let (open, close) = BUTTON;
@@ -998,13 +1058,13 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         assert_eq!(
-            Drawing::new(&surface, &budget)
+            Drawing::new(&surface, &budget, Pictures::NONE)
                 .children(children, &scope, 60)
                 .len(),
             3
         );
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Pictures::NONE)
             .children(children, &scope, 60)
             .is_empty());
     }
@@ -1029,7 +1089,7 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Pictures::NONE)
             .children(children, &scope, 60)
             .is_empty());
     }

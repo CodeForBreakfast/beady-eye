@@ -11,7 +11,8 @@
 //! pull request does means to those gates, one for the gates waiting on an
 //! issue or a release, one for GitHub's webhook deliveries about pull
 //! requests, one for answering HTTP requests, which both those deliveries and
-//! the web view arrive by, and one for the writes the terminal makes.
+//! the web view arrive by, one for the writes the terminal makes, and one for
+//! the pictures the bead window fetches.
 
 pub mod agents;
 pub mod bd;
@@ -24,6 +25,7 @@ pub mod hc;
 pub mod herdr;
 pub mod http;
 pub mod panes;
+pub mod picture;
 pub mod pr_events;
 pub mod run;
 pub mod stream;

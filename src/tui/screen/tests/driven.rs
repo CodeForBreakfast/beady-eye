@@ -25,6 +25,10 @@ use std::time::Instant;
 
 impl PutBack for TestBackend {
     fn put_back(&mut self) {}
+
+    fn send(&mut self, _said: &str) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 const ROWS: u16 = 40;
@@ -128,6 +132,7 @@ impl Run {
                 Drawing::to(&self.cfg),
                 nothing_said(),
                 an_instant(),
+                Box::new(crate::tui::pictured::testing::Unfetched),
             ),
         };
         (screen, panes)
