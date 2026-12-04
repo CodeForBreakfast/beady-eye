@@ -1128,7 +1128,7 @@ impl Drawing<'_> {
         html.push_str("<div class=\"page\"><div class=\"head\">");
         if let Some((bead, write)) = self.writes.and_then(|tokens| self.asked.written(&tokens)) {
             html.push_str(&format!(
-                "<p class=\"written\" role=\"status\">{}</p>",
+                "<p class=\"landed\" role=\"status\">{}</p>",
                 escaped(&phrase::said(&Said::Written { bead, write }))
             ));
         }
@@ -2198,7 +2198,7 @@ border-bottom:1px solid var(--line);font-size:var(--size-row)}\
 .rooted{flex-wrap:nowrap;white-space:nowrap;background:var(--accent-soft)}\
 .missing{background:var(--warn-soft);color:var(--warn)}\
 .page .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}\
-.page .written{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-soft)}\
+.page .landed{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-soft)}\
 aside>p.missing{margin:18px 24px;padding:10px 12px;border-radius:10px}\
 .rooted .said{color:var(--muted)}.rooted .title{font-weight:600}.rooted .bead .id{display:none}\
 .rooted .bead{min-width:0;overflow:hidden;text-overflow:ellipsis}\

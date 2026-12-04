@@ -2280,10 +2280,15 @@ fn the_page_a_comment_lands_on_says_it_was_made() {
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(
         page.contains(
-            "<div class=\"head\"><p class=\"written\" role=\"status\">\
+            "<div class=\"head\"><p class=\"landed\" role=\"status\">\
              arkham · dun-0tp · commented on</p>"
         ),
         "{page}"
+    );
+    assert_eq!(
+        page.matches("class=\"landed\"").count(),
+        1,
+        "the words name a class the page gives something else: {page}"
     );
 }
 

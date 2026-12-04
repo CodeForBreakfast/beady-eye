@@ -2134,7 +2134,7 @@ mod tests {
         assert_eq!(said, "arkham · ark-1 · commented on");
         let written = format!(
             "<div class=\"page\"><div class=\"head\">\
-             <p class=\"written\" role=\"status\">{said}</p>"
+             <p class=\"landed\" role=\"status\">{said}</p>"
         );
         assert!(page.body.contains(&written), "{}", page.body);
         assert!(
@@ -2149,7 +2149,7 @@ mod tests {
         );
         assert!(read_only.body.contains("<div class=\"page\">"));
         assert!(
-            !read_only.body.contains("class=\"written\""),
+            !read_only.body.contains("class=\"landed\""),
             "a run that takes no writes says one was made: {}",
             read_only.body
         );
