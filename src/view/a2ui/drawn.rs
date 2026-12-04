@@ -458,8 +458,9 @@ impl<'a> Drawing<'a> {
     /// sized by `flex::widths`, spaced along the row as `placing` justifies
     /// them and placed down it as it aligns them, the row reaching `tall`
     /// rows at least. Where `width` cannot give each child the least it
-    /// takes, they are drawn one under another instead, and a vertical
-    /// divider has nothing to stand between.
+    /// takes, or a child draws wider than the columns it is given, they are
+    /// drawn one under another instead, and a vertical divider has nothing
+    /// to stand between.
     fn row(
         &mut self,
         children: &Children,
@@ -477,41 +478,52 @@ impl<'a> Drawing<'a> {
             .collect();
         let widths = (gaps < width).then(|| flex::widths(&along, room)).flatten();
         let Some(widths) = widths else {
-            let mut rows = Vec::new();
-            for (id, scope) in &laid {
-                if !self.a_rule_down(id) {
-                    rows.extend(self.component(id, scope, width));
-                }
-            }
-            return rows;
+            return self.under(&laid, width);
         };
-        let mut drawn = Vec::new();
-        for ((id, scope), wide) in laid.iter().zip(widths) {
-            let child = if self.a_rule_down(id) {
-                Beside::Divider
-            } else {
-                Beside::Drawn(self.component(id, scope, wide))
-            };
-            drawn.push((child, wide, *id, scope));
-        }
-        let tallest = drawn
+        // A child that draws differently stretched is drawn after the rest,
+        // as tall as they reach, so it is drawn again only where a child
+        // drawn after it reaches further.
+        let stretched: Vec<bool> = laid
             .iter()
-            .filter_map(|(child, ..)| child.rows())
-            .map(Vec::len)
-            .max()
-            .unwrap_or(0);
-        drawn.retain(|(child, ..)| child.rows().map_or(tallest > 0, |rows| !rows.is_empty()));
-        let tall = tallest.max(tall);
-        if placing.align == Align::Stretch {
-            for (child, wide, id, scope) in &mut drawn {
-                if let Beside::Drawn(rows) = child {
-                    if rows.len() < tall && self.stretches(id) {
-                        *rows = self.within(id, scope, *wide, tall);
-                    }
+            .map(|(id, _)| placing.align == Align::Stretch && self.stretches(id))
+            .collect();
+        let mut drawn: Vec<Option<Beside>> = laid.iter().map(|_| None).collect();
+        let mut tall = tall;
+        for drawing_stretched in [false, true] {
+            for (at, ((id, scope), wide)) in laid.iter().zip(&widths).enumerate() {
+                if stretched[at] != drawing_stretched {
+                    continue;
+                }
+                drawn[at] = Some(if self.a_rule_down(id) {
+                    Beside::Divider
+                } else {
+                    let rows =
+                        self.within(id, scope, *wide, if drawing_stretched { tall } else { 0 });
+                    tall = tall.max(rows.len());
+                    Beside::Drawn(rows)
+                });
+            }
+        }
+        let mut drawn: Vec<(Beside, usize)> = drawn.into_iter().flatten().zip(widths).collect();
+        if drawn
+            .iter()
+            .any(|(child, wide)| child.rows().is_some_and(|rows| widest(rows) > *wide))
+        {
+            return self.under(&laid, width);
+        }
+        for (at, (child, wide)) in drawn.iter_mut().enumerate() {
+            if let Beside::Drawn(rows) = child {
+                if stretched[at] && rows.len() < tall {
+                    let (id, scope) = &laid[at];
+                    *rows = self.within(id, scope, *wide, tall);
                 }
             }
         }
-        let used = drawn.iter().map(|(_, wide, ..)| wide).sum::<usize>()
+        let draws_any = drawn
+            .iter()
+            .any(|(child, _)| child.rows().is_some_and(|rows| !rows.is_empty()));
+        drawn.retain(|(child, _)| child.rows().map_or(draws_any, |rows| !rows.is_empty()));
+        let used = drawn.iter().map(|(_, wide)| wide).sum::<usize>()
             + BESIDE * drawn.len().saturating_sub(1);
         let leads = placing
             .justify
@@ -520,7 +532,7 @@ impl<'a> Drawing<'a> {
             .into_iter()
             .zip(leads)
             .enumerate()
-            .map(|(at, ((child, wide, ..), lead))| Placed {
+            .map(|(at, ((child, wide), lead))| Placed {
                 lead: lead + if at > 0 { BESIDE } else { 0 },
                 wide,
                 top: child.rows().map_or(0, |rows| {
@@ -542,12 +554,24 @@ impl<'a> Drawing<'a> {
                 weight: None,
             };
         }
-        let own = self.unstretched(id, scope, room);
+        let content = self.own_width(id, scope, room);
         Along {
-            own,
-            least: own.min(LEAST_BESIDE),
+            own: if self.set_across(id) { room } else { content },
+            least: content.clamp(1, LEAST_BESIDE),
             weight: self.surface.weights.get(id).copied(),
         }
+    }
+
+    /// `laid` one under another in `width` columns, with no vertical
+    /// divider, since nothing stands beside it.
+    fn under(&mut self, laid: &[(&str, Scope)], width: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (id, scope) in laid {
+            if !self.a_rule_down(id) {
+                rows.extend(self.component(id, scope, width));
+            }
+        }
+        rows
     }
 
     /// Whether the component `id` is a vertical divider.
@@ -562,10 +586,20 @@ impl<'a> Drawing<'a> {
     /// nothing stretches it across. The page sets a Column and a rule across
     /// to the whole width, and any other component takes its own.
     fn unstretched(&mut self, id: &str, scope: &Scope, width: usize) -> usize {
-        match self.surface.components.get(id) {
-            Some(Component::Column(..) | Component::Divider { down: false }) => width,
-            _ => self.own_width(id, scope, width),
+        if self.set_across(id) {
+            width
+        } else {
+            self.own_width(id, scope, width)
         }
+    }
+
+    /// Whether the page sets the component `id` across the whole width it
+    /// is laid in, as it sets a Column and a rule across.
+    fn set_across(&self, id: &str) -> bool {
+        matches!(
+            self.surface.components.get(id),
+            Some(Component::Column(..) | Component::Divider { down: false })
+        )
     }
 
     /// The columns the component `id` takes at its own width, never more

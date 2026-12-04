@@ -499,6 +499,70 @@ fn a_card_holding_only_a_rule_across_keeps_its_box_in_a_row() {
     assert!(drawn[0].starts_with('┌'), "{drawn:#?}");
 }
 
+/// A child that draws wider than the columns its Row gives it sends the
+/// Row's children one under another, so nothing is drawn past the width.
+#[test]
+fn a_child_drawn_wider_than_its_share_stacks_the_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["quoted", "dock"]}),
+        json!({"id": "quoted", "component": "Text", "text": "> > > > > > > > a"}),
+        json!({"id": "dock", "component": "Text", "text": "Dock"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 20).expect("it draws");
+    assert!(
+        drawn.iter().all(|row| row.chars().count() <= 20),
+        "{drawn:#?}"
+    );
+    assert!(drawn.iter().any(|row| row.trim() == "Dock"), "{drawn:#?}");
+}
+
+/// A child that draws nothing takes no more than a column of a Row, so
+/// the children that do draw still fit beside one another.
+#[test]
+fn a_child_that_draws_nothing_leaves_its_row_the_room() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["moorings", "ebb", "flood"]}),
+        json!({"id": "moorings", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 20).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["Ebb  Flood"]);
+}
+
+/// Rows stretched inside Rows each draw what they hold once, however deep
+/// they nest.
+#[test]
+fn rows_stretched_inside_rows_draw_their_children_once() {
+    const DEEP: usize = 24;
+    let mut components = vec![
+        json!({"id": format!("row_{DEEP}"), "component": "Column", "justify": "spaceBetween",
+            "children": ["ebb", "flood"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    for at in 0..DEEP {
+        let name = if at == 0 {
+            "root".to_string()
+        } else {
+            format!("row_{at}")
+        };
+        components.push(json!({"id": name, "component": "Row",
+            "children": [format!("tide_{at}"), format!("row_{}", at + 1)]}));
+        components.push(json!({"id": format!("tide_{at}"), "component": "Text",
+            "text": vec!["x"; DEEP + 2 - at].join("\n\n")}));
+    }
+    let drawn = drawn_rows(&stored("ark-7d3", components), 200).expect("it draws");
+    assert!(
+        drawn
+            .last()
+            .is_some_and(|row| row.trim_end().ends_with("Flood")),
+        "{drawn:#?}"
+    );
+}
+
 /// Asking whether a Row beside a taller child draws differently stretched
 /// is paid for, so a surface that names the same Row many times over, deep
 /// down, is too large to draw rather than asked about without end.

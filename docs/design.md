@@ -4345,8 +4345,9 @@ its own:
   the bottom. By default it stretches a Column or a Row beside a taller child
   down to that child's height. A Card's box is not stretched, because the
   page does not stretch it. The window lays the children one under another
-  only where it cannot give each of them twelve columns, or its own width
-  where that is fewer. The page squeezes a child down to its longest word,
+  only where it cannot give each of them twelve columns, or the width of
+  what it holds where that is fewer, or where a child draws wider than the
+  columns it is given. The page squeezes a child down to its longest word,
   but a narrower column in a terminal breaks most of the words it holds.
 - **Card** draws its child in a box. **Divider** draws a rule across, or,
   where its axis is vertical, a rule down among children side by side, down
