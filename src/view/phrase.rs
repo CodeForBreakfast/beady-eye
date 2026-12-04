@@ -1300,12 +1300,6 @@ pub fn surface_drawn(replaces_a_part: bool) -> String {
     }
 }
 
-/// The line over a bead's description where the reader asked for it
-/// without the bead's A2UI surface.
-pub fn description_asked() -> String {
-    "the description, without the bead's A2UI surface".to_string()
-}
-
 /// The line over a bead's description where its A2UI surface cannot be
 /// drawn, saying why. What the surface itself names is quoted, because its
 /// writer wrote it.

@@ -127,13 +127,6 @@ pub struct Show {
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
     on: Option<String>,
-    /// Whether the reader asked for the bead's description over its A2UI
-    /// surface. Kept for the one bead the window was opened on, as how far
-    /// down it is scrolled is.
-    description_asked: bool,
-    /// Whether the next frame brings the description's section into view,
-    /// because the reader has just swapped what it holds.
-    description_swapped: bool,
 }
 
 impl Show {
@@ -195,29 +188,6 @@ impl Show {
     /// longer names or can no longer be gone to.
     pub fn go_nowhere(&mut self) {
         self.on = None;
-    }
-
-    /// Show the description without the bead's A2UI surface, or the surface
-    /// under the description again.
-    ///
-    /// What the swap brings in is what the reader asked to see, so the next
-    /// frame brings it into view, and the window comes off any bead it was
-    /// on, which would otherwise pull the view back to that bead's row.
-    pub fn swap_description(&mut self) {
-        self.description_asked = !self.description_asked;
-        self.description_swapped = true;
-        self.on = None;
-    }
-
-    /// What the window draws under `DESCRIPTION` for a bead whose
-    /// surface key holds `stored`, which is nothing where the bead has no
-    /// surface or the configuration names no key.
-    pub fn describing<'a>(&self, stored: Option<&'a str>) -> Describing<'a> {
-        match stored {
-            Some(_) if self.description_asked => Describing::DescriptionAsked,
-            Some(stored) => Describing::Surface(stored),
-            None => Describing::Description,
-        }
     }
 
     /// Bring `row` inside the window, where the last frame left it above or
@@ -413,8 +383,6 @@ pub struct Page {
     /// The rows the description's and the notes' sections each take, from
     /// the blank over the heading, with which of the two each is.
     pub prose: Vec<(Range<usize>, Prose)>,
-    /// The row the bead's A2UI surface starts on, where it is drawn.
-    pub surface: Option<usize>,
     /// Which spans of which rows are marked, and as what, for
     /// the rows that hold a mark at all.
     pub(crate) marks: HashMap<usize, Vec<Mark>>,
@@ -450,9 +418,15 @@ pub enum Describing<'a> {
     /// the description where it can be, and the description with a line
     /// saying why where not.
     Surface(&'a str),
-    /// The description, which the reader asked for without the bead's A2UI
-    /// surface.
-    DescriptionAsked,
+}
+
+impl<'a> Describing<'a> {
+    /// What the window draws under `DESCRIPTION` for a bead whose surface
+    /// key holds `stored`, which is nothing where the bead has no surface or
+    /// the configuration names no key.
+    pub fn of(stored: Option<&'a str>) -> Self {
+        stored.map_or(Describing::Description, Describing::Surface)
+    }
 }
 
 /// Which of a bead's two pieces of prose a run of the page's rows draws.
@@ -783,9 +757,7 @@ pub fn said(
     let Described {
         rows: described,
         links: mut surface_links,
-        surface,
     } = described(node, describing, room, &prose);
-    let mut surface_at = None;
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -829,7 +801,6 @@ pub fn said(
         match holds {
             Holds::Prose(prose) => {
                 if prose == Prose::Description {
-                    surface_at = surface.map(|row| drawn.start + row);
                     for (row, link) in surface_links.drain(..) {
                         marks
                             .entry(drawn.start + row)
@@ -859,18 +830,15 @@ pub fn said(
         related,
         tied: lists,
         prose: written,
-        surface: surface_at,
         marks,
     }
 }
 
-/// The rows under `DESCRIPTION`, with the links among the surface's rows
-/// and the row the surface starts on, where it is drawn, by the row of the
-/// section they are on.
+/// The rows under `DESCRIPTION`, with the links among the surface's rows by
+/// the row of the section they are on.
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
-    surface: Option<usize>,
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -903,28 +871,24 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
-        surface: None,
-    };
-    let with_description = |line: String| {
-        let mut rows = quiet(line);
-        rows.extend(description());
-        alone(rows)
     };
     let stored = match describing {
         Describing::Description => return alone(description()),
-        Describing::DescriptionAsked => return with_description(phrase::description_asked()),
         Describing::Surface(stored) => stored,
     };
     let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
         Ok(drawn) => drawn,
-        Err(refusal) => return with_description(phrase::surface_refused(&refusal)),
+        Err(refusal) => {
+            let mut rows = quiet(phrase::surface_refused(&refusal));
+            rows.extend(description());
+            return alone(rows);
+        }
     };
     let above = a2ui::above_surface(&said);
     let mut rows = prose(&above);
     if !rows.is_empty() {
         rows.push(Vec::new());
     }
-    let surface = rows.len();
     rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
     let links = drawn
@@ -941,11 +905,7 @@ fn described(
         })
         .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    Described {
-        rows,
-        links,
-        surface: Some(surface),
-    }
+    Described { rows, links }
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,
@@ -1146,17 +1106,6 @@ pub fn show(
         .and_then(|at| page.related.get(at).copied());
     if let Some(row) = on {
         view.reveal(row);
-    }
-    if std::mem::take(&mut view.description_swapped) {
-        if let Some((rows, _)) = page
-            .prose
-            .iter()
-            .find(|(_, prose)| *prose == Prose::Description)
-        {
-            view.reveal(rows.end - 1);
-            // The section's first row is the blank one above its heading.
-            view.reveal(page.surface.unwrap_or(rows.start + 1));
-        }
     }
     let block = block.title(Span::styled(
         phrase::bead_window_title(&node.id, view.from, view.room, view.total),
@@ -3524,11 +3473,7 @@ mod tests {
     #[test]
     fn a_description_drawn_without_its_surface_leaves_out_only_its_marker_lines() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
-        for describing in [
-            Describing::Description,
-            Describing::DescriptionAsked,
-            Describing::Surface(&elsewhere),
-        ] {
+        for describing in [Describing::Description, Describing::Surface(&elsewhere)] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
                 section[section.len() - 5..],
@@ -3544,22 +3489,6 @@ mod tests {
         }
     }
 
-    /// Asked for over the surface, the description is drawn alone under a
-    /// line saying the surface is still there.
-    #[test]
-    fn the_description_the_reader_asked_for_says_the_surface_is_there() {
-        assert_eq!(
-            section_describing(Describing::DescriptionAsked),
-            [
-                "│ DESCRIPTION",
-                "│   the description, without the bead's A2UI surface",
-                "│   Point it at the new bird.",
-                "│",
-                "│   The old one is gone.",
-            ]
-        );
-    }
-
     /// The image's URL is a link the terminal can open, as a badge's is.
     #[test]
     fn an_images_url_is_a_link_in_the_window() {
@@ -3570,97 +3499,6 @@ mod tests {
             ),
             "the image opens nowhere from the window: {said:?}"
         );
-    }
-
-    /// The view draws the surface until the reader asks for the description,
-    /// and the surface again when they ask a second time. A bead with no
-    /// surface has nothing to swap.
-    #[test]
-    fn the_reader_swaps_between_the_surface_and_the_description() {
-        let mut view = Show::default();
-        assert_eq!(view.describing(Some(SURFACE)), Describing::Surface(SURFACE));
-        view.swap_description();
-        assert_eq!(view.describing(Some(SURFACE)), Describing::DescriptionAsked);
-        assert_eq!(view.describing(None), Describing::Description);
-        view.swap_description();
-        assert_eq!(view.describing(Some(SURFACE)), Describing::Surface(SURFACE));
-    }
-
-    /// What the swap brings in is brought into view, even where the reader
-    /// had scrolled below it onto a bead the page names further down.
-    #[test]
-    fn what_the_swap_brings_in_is_brought_into_view() {
-        let bead = a_bead();
-        let last = super::related(&bead, &[])
-            .last()
-            .map(|related| related.id.clone())
-            .expect("the bead names others");
-        let mut view = Show::default();
-        view.go_to(&last);
-        let window = |view: &mut Show| {
-            let describing = view.describing(Some(SURFACE));
-            drawn_describing(&bead, describing, None, view, 60, 14, &nothing_followable).join("\n")
-        };
-        let surface = window(&mut view);
-        assert!(surface.contains(&last), "{surface}");
-        assert!(!surface.contains("Re-point it"), "{surface}");
-
-        view.swap_description();
-        let description = window(&mut view);
-        assert!(
-            description.contains(&phrase::description_asked()),
-            "{description}"
-        );
-    }
-
-    /// What the swap brings in is brought into view in a window too short to
-    /// show the bead's head and its description together: the section's
-    /// heading and what follows it, not the blank row above the heading.
-    #[test]
-    fn what_the_swap_brings_in_is_brought_into_a_short_window() {
-        let bead = a_bead();
-        let mut view = Show::default();
-        view.swap_description();
-        let description = drawn_describing(
-            &bead,
-            view.describing(Some(SURFACE)),
-            None,
-            &mut view,
-            60,
-            6,
-            &nothing_followable,
-        )
-        .join("\n");
-        assert!(description.contains(DESCRIPTION), "{description}");
-        assert!(
-            description.contains(&phrase::description_asked()),
-            "{description}"
-        );
-    }
-
-    /// Brought back under a description taller than the window, the surface
-    /// is what the swap brings into view, not the description above it.
-    #[test]
-    fn the_surface_brought_back_under_a_long_description_is_brought_into_view() {
-        let long: String = (1..=30)
-            .map(|n| format!("Line {n} of the log.\n\n"))
-            .collect();
-        let bead = a_marked_bead(&long);
-        let mut view = Show::default();
-        view.swap_description();
-        view.swap_description();
-        let window = drawn_describing(
-            &bead,
-            view.describing(Some(SURFACE)),
-            None,
-            &mut view,
-            60,
-            12,
-            &nothing_followable,
-        )
-        .join("\n");
-        assert!(window.contains(&phrase::surface_drawn(false)), "{window}");
-        assert!(window.contains("Re-point it tonight?"), "{window}");
     }
 
     /// A surface is read from the key the config names, and from no other.
