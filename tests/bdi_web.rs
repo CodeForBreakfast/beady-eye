@@ -1566,6 +1566,38 @@ addEventListener("focusin", (event) => {
   window.tookTheFocusAfterTheModal.push(!!after);
 }, true);"#;
 
+/// Tab from a group of choices that ends a Modal, none of them chosen, goes
+/// straight to the Modal's first control. The focus lands nowhere outside
+/// the Modal on its way.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_goes_straight_round_an_a2ui_modal_ending_in_choices_none_chosen() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-unchosen",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": []}),
+        ],
+    );
+    page.evaluate(NOTES_THE_FOCUS_OUTSIDE);
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Tab enters the group at its first"
+    );
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    assert_eq!(
+        page.evaluate("window.tookTheFocusAfterTheModal.length"),
+        0,
+        "how often the focus landed outside the Modal"
+    );
+}
+
 /// Leaves nothing the page drew after the open Modal able to take the focus
 /// from Tab, as on the page of a bead that has nothing after its surface.
 const ENDS_THE_PAGE_AT_THE_MODAL: &str = r#"(() => {

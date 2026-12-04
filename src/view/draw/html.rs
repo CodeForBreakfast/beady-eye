@@ -2675,9 +2675,11 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
   const WALKS_ITS_OWN_CONTROLS = "audio[controls],video[controls]";
   const TAKES_THE_FOCUS =
     `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),${WALKS_ITS_OWN_CONTROLS},[tabindex]:not([tabindex="-1"])`;
+  const GROUPED = "input[type=radio][name]";
+  const oneStop = (stop, other) =>
+    stop === other || (stop.matches(GROUPED) && !!other?.matches(GROUPED) && stop.name === other.name && stop.form === other.form);
   const passedOverForTheChosen = (stop) =>
-    stop.matches("input[type=radio][name]:not(:checked)") &&
-    [...document.querySelectorAll("input[type=radio]:checked")].some((chosen) => chosen.name === stop.name && chosen.form === stop.form);
+    !stop.checked && [...document.querySelectorAll(`${GROUPED}:checked`)].some((chosen) => oneStop(stop, chosen));
   const stops = (within) =>
     [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !passedOverForTheChosen(stop));
   const endsThePage = Object.assign(document.createElement("span"), { tabIndex: 0 });
@@ -2710,7 +2712,7 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
     const modal = openModals().at(-1);
     if (!modal) return;
     const on = document.activeElement;
-    const atTheEnd = on === stops(modal).at(tabbedBack ? 0 : -1) && !on.matches(WALKS_ITS_OWN_CONTROLS);
+    const atTheEnd = oneStop(on, stops(modal).at(tabbedBack ? 0 : -1)) && !on.matches(WALKS_ITS_OWN_CONTROLS);
     if (modal.contains(on) && !atTheEnd) return;
     event.preventDefault();
     tabInto(modal);
@@ -2734,9 +2736,9 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing) return;
-  const modal = openModals().at(-1);
+  const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
   if (modal) {
-    modal.querySelector(":scope>.a2ui-modal-close").click();
+    modal.click();
     return;
   }
   if (event.target.matches?.("input,textarea,select")) {
