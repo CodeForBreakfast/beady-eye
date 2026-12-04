@@ -7308,6 +7308,24 @@ mod tests {
         assert!(!page_at(&address(&key("smt-4kd3p.6"))).html.contains(named));
     }
 
+    /// The renderer's script goes to browsers and into the crate without the
+    /// packages it bundles, so it opens with their licences.
+    #[test]
+    fn the_renderers_script_opens_with_the_licence_of_each_package_it_bundles() {
+        let (notices, _) = SURFACE_SCRIPT
+            .strip_prefix("/*! The packages this script bundles, and their licences.")
+            .and_then(|rest| rest.split_once("*/"))
+            .expect("the script opens with its packages' licences");
+        for bundled in ["@a2ui/lit 0.16.0 (Apache-2.0)", "lit-html ", "markdown-it "] {
+            assert!(notices.contains(&format!("\n{bundled}")), "{bundled}");
+        }
+        assert!(notices.contains("Apache License"), "{notices}");
+        assert!(
+            notices.contains("Permission is hereby granted"),
+            "{notices}"
+        );
+    }
+
     /// A code span in the bead view's prose is marked as code, so a phone can
     /// set it in the terminal's face while the words round it are not.
     #[test]

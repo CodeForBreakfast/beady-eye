@@ -4486,7 +4486,7 @@ and a second line"
           trap 'rm -rf "$work"' EXIT
 
           mkdir -p "$work/web" "$work/src/view/draw/html"
-          cp -r "$tree/web/package.json" "$tree/web/bun.lock" "$tree/web/src" "$work/web/"
+          cp -r "$tree/web/package.json" "$tree/web/bun.lock" "$tree/web/build.js" "$tree/web/src" "$work/web/"
           cp -r ${webModules}/node_modules "$work/web/node_modules"
           chmod -R u+w "$work"
 
