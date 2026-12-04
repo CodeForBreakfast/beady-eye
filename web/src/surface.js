@@ -9,9 +9,14 @@
 // element has drawn, the element is marked `data-drawn`, and the page leaves
 // out the part of the description the surface replaces. Where the renderer
 // refuses the surface or fails to draw it, even in a part the reader opens
-// later or as they type, the element is marked `data-refused` in place of
-// `data-drawn`, and the page shows its description whole under a line
-// saying so.
+// later, before the reader has changed anything in it, the element is
+// marked `data-refused` in place of `data-drawn`, and the page shows its
+// description whole under a line saying so. A part that fails once the
+// reader has changed something keeps the surface and what they changed,
+// and marks the element `data-faulted` as well, so the page shows the
+// description whole over it. What the reader's own change cannot work out,
+// such as a number field cleared on the way to another number, the renderer
+// draws empty until the value works, and the page leaves it to the renderer.
 //
 // A Button's event goes nowhere: the processor is given no handler for one.
 
@@ -101,11 +106,13 @@ const draw = (holder) => {
   holder.replaceChildren();
   delete holder.dataset.refused;
   delete holder.dataset.drawn;
+  delete holder.dataset.faulted;
   const refuse = (refused) => {
     console.warn("bdi: A2UI's renderer refused the surface of", bead, refused);
     failing.delete(holder);
     holder.replaceChildren();
     delete holder.dataset.drawn;
+    delete holder.dataset.faulted;
     holder.dataset.refused = "";
     forget(bead);
   };
@@ -113,8 +120,26 @@ const draw = (holder) => {
   if (refused) return refuse(refused);
   const shown = document.createElement("a2ui-surface");
   const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
+  // Every input writes the reader's change into the data model, which works
+  // out at once whatever reads what changed.
+  let changing = false;
+  let changed = false;
+  const write = surface.dataModel.set;
+  surface.dataModel.set = function (...written) {
+    if (!("drawn" in holder.dataset)) return write.apply(this, written);
+    changing = true;
+    try {
+      return write.apply(this, written);
+    } finally {
+      changing = false;
+      changed = true;
+    }
+  };
   const failed = (failure) => {
-    if (stillShown()) refuse([failure]);
+    if (!stillShown()) return;
+    if (!changed) return refuse([failure]);
+    console.warn("bdi: A2UI's renderer could not draw part of the surface of", bead, failure);
+    holder.dataset.faulted = "";
   };
   // The renderer reports here what it could not work out as it draws, such
   // as a function's words, and draws nothing in their place. It works out a
@@ -139,7 +164,7 @@ const draw = (holder) => {
     { capture: true },
   );
   surface.onError.subscribe((error) => {
-    if (error.code !== "INVALID_ACTION" && !pressing) failed(error);
+    if (error.code !== "INVALID_ACTION" && !pressing && !changing) failed(error);
   });
   shown.surface = surface;
   holder.append(shown);

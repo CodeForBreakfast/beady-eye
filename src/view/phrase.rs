@@ -1347,6 +1347,13 @@ pub fn surface_renderer_not_loaded() -> &'static str {
     "the A2UI surface is not drawn: the page could not load A2UI's renderer"
 }
 
+/// The line over a bead's description on the page where A2UI's renderer
+/// could not work out a part of the surface once the reader had changed
+/// something in it, which keeps the surface under the whole description.
+pub fn surface_drawn_in_part() -> &'static str {
+    "part of the A2UI surface below is not drawn: A2UI's renderer could not work it out"
+}
+
 /// The line over a bead's description on the page where the reader's
 /// browser runs no script, which A2UI's renderer is.
 pub fn surface_needs_script() -> &'static str {
