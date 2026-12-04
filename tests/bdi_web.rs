@@ -1926,6 +1926,60 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     );
 }
 
+/// What the surface's Slider says its value is, and each of its elements
+/// that reaches past a side of the surface's container, by how far.
+#[cfg(target_os = "linux")]
+const SLIDER_PLACED: &str = r#"(() => {
+  const container = document.querySelector("aside .a2ui").getBoundingClientRect();
+  const slider = document.querySelector("aside .a2ui a2ui-slider");
+  const outside = [slider, ...slider.querySelectorAll("*")].flatMap((it) => {
+    const at = it.getBoundingClientRect();
+    const past = { left: container.left - at.left, right: at.right - container.right };
+    return Object.entries(past).filter(([, by]) => by > 0.5)
+      .map(([side, by]) => `${it.tagName.toLowerCase()}.${it.className} ${side} by ${by}px`);
+  });
+  return { value: slider.querySelector(".a2ui-slider-value").textContent.trim(), outside };
+})()"#;
+
+/// A Slider on a bead's page stays inside the surface's container, its
+/// value readable, on a wide page and on a phone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_beads_a2ui_slider_stays_inside_the_surface() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-slider",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut trimmed = a_surface_saying("Trim the wick");
+    trimmed["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "wick"]);
+    trimmed["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list")
+        .push(
+            serde_json::json!({"id": "wick", "component": "Slider", "label": "Wick",
+                                 "min": 0, "max": 100, "value": 40}),
+        );
+    let (_web, address, _tracker) = serving(&home, &surfaced("Trim the wick", &trimmed), &[]);
+
+    for width in [1400, 390] {
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            width,
+            900,
+        );
+        page.until(
+            "!!document.querySelector('aside .a2ui[data-drawn] a2ui-slider input')",
+            GIVING_UP,
+        );
+        assert_eq!(
+            page.evaluate(SLIDER_PLACED),
+            serde_json::json!({"value": "40", "outside": []}),
+            "at {width}px wide"
+        );
+    }
+}
+
 /// Every shared fixture a viewer draws, the page draws with A2UI's
 /// renderer, showing what each of its Texts says.
 #[cfg(target_os = "linux")]
@@ -2260,6 +2314,38 @@ fn a_write_lands_under_the_actor_the_config_names() {
     assert_eq!(commented, [format!("carter {COMMENTED}")]);
 }
 
+/// The bead's page a comment sends the reader back to says the comment was
+/// made, at the top of the bead's panel, in the words the terminal's foot
+/// says it in.
+#[test]
+fn the_page_a_comment_lands_on_says_it_was_made() {
+    let home = a_home_naming_one_project_settled("web-write-said", WRITES_AS_CARTER);
+    let tracker = a_tracker_taking_the_comment(&home);
+    let (_web, address) = bdi_web(&home, &tracker, &["--writes"], Some(&home), &[]);
+    until_it_has_read(&address);
+
+    let answer = answered_from_the_beads_page(&address, "comment", "text=the+gate+is+shut");
+    let sent_to = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("Location: "))
+        .unwrap_or_else(|| panic!("the comment sends the reader on: {answer}"));
+    let (landed_on, _) = sent_to.split_once('#').unwrap_or((sent_to, ""));
+    let (status, page) = get(&address, landed_on);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(
+        page.contains(
+            "<div class=\"head\"><p class=\"landed\" role=\"status\">\
+             arkham · dun-0tp · commented on</p>"
+        ),
+        "{page}"
+    );
+    assert_eq!(
+        page.matches("class=\"landed\"").count(),
+        1,
+        "the words name a class the page gives something else: {page}"
+    );
+}
+
 /// A write lands in the tracker, and the page then shows the bead as it
 /// now stands, read again for the write though the project does not poll
 /// and no producer speaks for it.
@@ -2379,9 +2465,19 @@ fn the_comment_posted_to(address: &str) -> String {
 }
 
 /// The status line the `bdi web` at `address` answers with when the form on
-/// dun-0tp's page that makes `write` posts `fields`, as a browser posts it:
-/// from the page bdi web drew it on, with the token that form carries.
+/// dun-0tp's page that makes `write` posts `fields`, as a browser posts it.
 fn posted_from_the_beads_page(address: &str, write: &str, fields: &str) -> String {
+    answered_from_the_beads_page(address, write, fields)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// What the `bdi web` at `address` answers when the form on dun-0tp's page
+/// that makes `write` posts `fields`, as a browser posts it: from the page
+/// bdi web drew it on, with the token that form carries.
+fn answered_from_the_beads_page(address: &str, write: &str, fields: &str) -> String {
     let (_, page) = get(address, "/arkham/dun-0tp");
     let action = format!("action=\"/arkham/dun-0tp/{write}");
     let token = page
@@ -2406,5 +2502,5 @@ fn posted_from_the_beads_page(address: &str, write: &str, fields: &str) -> Strin
     stream
         .read_to_string(&mut answer)
         .expect("bdi web answers and closes");
-    answer.lines().next().unwrap_or_default().to_string()
+    answer
 }
