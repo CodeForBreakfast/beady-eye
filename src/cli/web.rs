@@ -882,7 +882,9 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer, start: &Start) 
                 let refused = html::Refused {
                     bead: bead.clone(),
                     write,
-                    words: given,
+                    words: form
+                        .and_then(|form| address::field(form, TEXT_FIELD))
+                        .unwrap_or(given),
                     why: why.clone(),
                     back: back.clone(),
                 };
@@ -2335,7 +2337,7 @@ mod tests {
         let reply = replied(
             &posted(
                 "/arkham/ark-1/comment?shut=gate",
-                "text=the+gate+is+shut%2C+again",
+                "text=the+gate+is+shut%2C+again%0A",
             ),
             &latest,
             Some(&runner),
@@ -2360,7 +2362,7 @@ mod tests {
             reply.body
         );
         assert!(
-            reply.body.contains(">the gate is shut, again</textarea>"),
+            reply.body.contains(">the gate is shut, again\n</textarea>"),
             "{}",
             reply.body
         );

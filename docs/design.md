@@ -5333,9 +5333,9 @@ top of the bead's panel what bdi made of bd's failure, as a read's failure is
 said, and never shows bd's own stderr, which can name the tracker's
 credentials. The write's entry is open with the words the reader typed, and
 the page's script puts the bead's own address in place of the write's. The
-reason and the words stay through every change the page is sent, until the
-reader shuts the entry or leaves the bead, as the terminal's foot keeps a
-refusal until the next key.
+reason and the write's entry, words and all, stay through every change the
+page is sent, until the reader shuts the entry or leaves the bead, as the
+terminal's foot keeps a refusal until the next key.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's

@@ -973,6 +973,58 @@ fn a_write_bd_refuses_keeps_the_reader_on_the_bead_with_why_and_their_words() {
     page.until("!document.getElementById('unwritten')", GIVING_UP);
 }
 
+/// The entry of a write bd refused stays with the reason, though it holds
+/// no words and the bead has changed so the page no longer offers that
+/// write, so the reader can still shut it and let the reason go.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_entry_stays_once_its_write_no_longer_applies() {
+    let home = a_home_naming_one_project_settled(
+        "web-refused-entry-stays",
+        &format!("[tui]\nrefresh_seconds = 1\n{WRITES_AS_CARTER}"),
+    );
+    let named = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a home has a name")
+        .to_string();
+    let (_web, address, tracker) = serving(&home, THE_DESCRIBED_SUBTREE, &["--writes"]);
+    tracker.refuses_for(&named, CLOSED, "Error: connection refused");
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", THE_ROOT.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && document.querySelector('#write-close')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('#write-close>summary').click()");
+    page.evaluate("document.querySelector('#write-close .foot button').click()");
+    page.until(
+        "document.readyState === 'complete' && !!document.getElementById('unwritten')",
+        GIVING_UP,
+    );
+
+    tracker.holds(&with_the_root_changed(THE_DESCRIBED_SUBTREE, |root| {
+        root["status"] = "closed".into();
+    }));
+    page.until("!!document.querySelector('#write-reopen')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(
+            "[!!document.getElementById('unwritten'), \
+              document.querySelector('#write-close')?.open, \
+              document.querySelector('#write-close .foot button')?.disabled]"
+        ),
+        serde_json::json!([true, true, true]),
+        "the refused close goes, or can still be made"
+    );
+
+    page.evaluate("document.querySelector('#write-close>summary').click()");
+    page.until("!document.getElementById('unwritten')", GIVING_UP);
+}
+
 /// A write's entry holding words stays as the page is kept current, though
 /// the bead has changed so the page no longer offers that write, and it
 /// makes no write until the bead takes it again. An entry holding no words
@@ -2278,6 +2330,9 @@ fn each_view_picked_from_the_menu_lists_only_what_it_selects() {
 
 /// A comment, as the shim records the call past the `-C` naming the tracker.
 const COMMENTED: &str = "comments add -- dun-0tp the gate is shut";
+
+/// A close with no reason, as the shim records the call.
+const CLOSED: &str = "close -- dun-0tp";
 
 /// The config's table naming the one actor a writable `bdi web` writes as.
 const WRITES_AS_CARTER: &str = "[web]\nactor = \"carter\"\n";

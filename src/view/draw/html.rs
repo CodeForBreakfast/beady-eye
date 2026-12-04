@@ -294,7 +294,13 @@ fn entry(
     let value = typed.map_or_else(String::new, |typed| {
         format!(" value=\"{}\"", escaped(typed))
     });
+    // A textarea's content loses the newline that starts it.
     let typed = escaped(typed.unwrap_or_default());
+    let typed = if typed.starts_with('\n') {
+        format!("\n{typed}")
+    } else {
+        typed
+    };
     html.push_str(&format!(
         "{}{opened}><summary>{}<kbd>{}</kbd></summary>",
         entry_named(write, None),
@@ -353,8 +359,9 @@ fn entry(
 
 /// The priority cell of a writable bead's page: the bead's priority, which
 /// opens a choice of every priority bd takes, posting to `action` with
-/// `token`. The bead's own is shown and cannot be picked.
-fn priority_set(current: u8, action: &str, token: &str) -> String {
+/// `token`. The bead's own is shown and cannot be picked. The choice is
+/// open where `refused`.
+fn priority_set(current: u8, action: &str, token: &str, refused: bool) -> String {
     let said = phrase::priority(current);
     let picks: String = (0..=4)
         .map(|priority| {
@@ -367,8 +374,9 @@ fn priority_set(current: u8, action: &str, token: &str) -> String {
         })
         .collect();
     format!(
-        "{}><summary aria-label=\"{}\">{}</summary>{}{picks}</form></details>",
+        "{}{}><summary aria-label=\"{}\">{}</summary>{}{picks}</form></details>",
         entry_named(Write::Priority, Some("set")),
+        if refused { " open" } else { "" },
         escaped(&phrase::change_priority(&said)),
         escaped(&said),
         form_for(None, action, token),
@@ -481,7 +489,13 @@ struct Drawing<'a> {
     refused: Option<&'a Refused>,
 }
 
-impl Drawing<'_> {
+impl<'a> Drawing<'a> {
+    /// The write bd has just refused to make to `node`, where the page
+    /// answers one.
+    fn refused_to(&self, node: &Node) -> Option<&'a Refused> {
+        self.refused.filter(|refused| refused.bead == node.key())
+    }
+
     /// The name of the list the page draws, which heads it on a phone, and
     /// beside it when the oldest read of the projects it draws was, the one
     /// claim true of every row.
@@ -1163,7 +1177,7 @@ impl Drawing<'_> {
         // The page script matches the head by its id, so the head stays the
         // same element whichever paragraph comes first in it.
         html.push_str("<div class=\"page\"><div class=\"head\" id=\"head\">");
-        let refused = self.refused.filter(|refused| refused.bead == node.key());
+        let refused = self.refused_to(node);
         if let Some(refused) = refused {
             html.push_str(&format!(
                 "<p id=\"unwritten\" class=\"alert\" role=\"alert\" data-address=\"{}\" \
@@ -1242,7 +1256,7 @@ impl Drawing<'_> {
                     write,
                     &self.asked.writing(&key, named),
                     &tokens.issue(&key, named),
-                    write == Write::Respond,
+                    write == Write::Respond && refused.is_none(),
                     refused
                         .filter(|refused| refused.write == write)
                         .map(|refused| refused.words.as_str()),
@@ -1392,7 +1406,9 @@ impl Drawing<'_> {
                     priority_set(
                         node.priority,
                         &self.asked.writing(&key, named),
-                        &tokens.issue(&key, named)
+                        &tokens.issue(&key, named),
+                        self.refused_to(node)
+                            .is_some_and(|refused| refused.write == Write::Priority)
                     )
                 ));
             }
@@ -2487,9 +2503,9 @@ addEventListener("DOMContentLoaded", () => new ResizeObserver(shorten).observe(d
 ///
 /// A page answering a write bd refused puts the bead's own address in place
 /// of the write's before it asks for changes, so a reload asks for the
-/// bead's page rather than posting again. It keeps the reason and the
-/// words typed for the write through every change, until the reader shuts
-/// the write's entry or leaves.
+/// bead's page rather than posting again. It keeps the reason, and the
+/// write's entry with the words typed for it, through every change, until
+/// the reader shuts the entry or leaves.
 const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   const unwritten = document.getElementById("unwritten");
   if (unwritten) {
@@ -2498,6 +2514,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     for (const field of entry?.querySelectorAll("textarea,input:not([type=hidden])") ?? []) field.value = field.value;
     entry?.addEventListener("toggle", () => entry.open || unwritten.remove());
   }
+  const refusedTo = (entry) => unwritten?.isConnected && entry.id === "write-" + unwritten.dataset.write;
   if (!window.EventSource) return;
   const drawn = document.documentElement.dataset.version;
   let since, changes, page;
@@ -2566,7 +2583,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   const drop = (gone) => {
     const next = gone.nextSibling;
     if (gone === unwritten) return next;
-    const kept = entriesIn(gone).filter(holdsWords);
+    const kept = entriesIn(gone).filter((entry) => holdsWords(entry) || refusedTo(entry));
     for (const entry of kept) {
       for (const button of entry.querySelectorAll("button")) button.disabled = true;
       if (entry !== gone) gone.before(entry);
@@ -4667,7 +4684,9 @@ mod tests {
     fn a_beads_head_sits_directly_above_its_grid() {
         let html = page_of(with_the_bead_changed(|_| {}), &address(&key("smt-4kd3p.6")));
         let view = &html[html.find("<div class=\"page\">").expect("the bead view")..];
-        let head = view.find("<div class=\"head\" id=\"head\">").expect("the head");
+        let head = view
+            .find("<div class=\"head\" id=\"head\">")
+            .expect("the head");
         let grid = view.find("<dl class=\"fields\">").expect("the grid");
         assert_eq!(&view[element_end(view, head)..grid], "", "{view}");
     }
@@ -4707,7 +4726,9 @@ mod tests {
         };
         let html = page_of(described(), &address(&key("smt-4kd3p.6")));
         let view = &html[html.find("<div class=\"page\">").expect("the bead view")..];
-        let head = view.find("<div class=\"head\" id=\"head\">").expect("the head");
+        let head = view
+            .find("<div class=\"head\" id=\"head\">")
+            .expect("the head");
         let grid = view.find("<dl class=\"fields\">").expect("the grid");
         let lists = view
             .find("<section class=\"tied\">")
@@ -4929,6 +4950,67 @@ mod tests {
             );
             assert!(!html.contains("/release"), "{html}");
         }
+    }
+
+    /// smt-4kd3p.6's page as it answers `write` bd refused to make to it
+    /// from `snapshot`, with `words` typed for it.
+    fn refused_page(snapshot: Snapshot, write: Write, words: &str) -> String {
+        let back = format!("{}?shut=gate#shown", address(&key("smt-4kd3p.6")));
+        let asked = Asked::of(&back[..back.find('#').expect("an anchor")]).expect("a bead's page");
+        let refused = Drawn {
+            writes: Some(Tokens::keyed([7; 32])),
+            refused: Some(Refused {
+                bead: key("smt-4kd3p.6"),
+                write,
+                words: words.to_string(),
+                why: "bd did not make the write".to_string(),
+                back,
+            }),
+            ..drawing()
+        };
+        page(snapshot, &Layout::default(), &asked, refused).html
+    }
+
+    /// The page answering a write bd refused opens that write's entry and
+    /// no other, the response a bead needing a human opens on included,
+    /// and the choice of priorities where the write was a priority.
+    #[test]
+    fn a_refused_write_opens_its_own_entry_and_no_other() {
+        let needing_a_human =
+            || with_the_bead_changed(|bead| bead.labels = vec![NEEDS_A_HUMAN.to_string()]);
+        let row = |refused: &str| -> Vec<(String, bool)> {
+            ["respond", "dismiss", "comment", "close", "defer"]
+                .iter()
+                .map(|write| (write.to_string(), *write == refused))
+                .collect()
+        };
+        let closed = refused_page(needing_a_human(), Write::Close, "done");
+        assert_eq!(the_row(&closed), row("close"));
+        assert!(closed.contains(" value=\"done\">"), "{closed}");
+        let responded = refused_page(needing_a_human(), Write::Respond, "yes");
+        assert_eq!(the_row(&responded), row("respond"));
+        let prioritised = refused_page(needing_a_human(), Write::Priority, "0");
+        assert_eq!(the_row(&prioritised), row(""));
+        let fields = inside(aside_of(&prioritised), "fields");
+        assert!(
+            fields.contains(
+                "<details id=\"write-priority\" class=\"set\" name=\"write\" data-key=\"p\" open>"
+            ),
+            "{fields}"
+        );
+    }
+
+    /// The words typed for a write bd refused come back as they were typed,
+    /// a blank line leading them included, which a textarea's first newline
+    /// would otherwise swallow.
+    #[test]
+    fn a_refused_comment_comes_back_as_it_was_typed() {
+        let html = refused_page(
+            with_the_bead_changed(|_| {}),
+            Write::Comment,
+            "\nthe gate\n",
+        );
+        assert!(html.contains(">\n\nthe gate\n</textarea>"), "{html}");
     }
 
     /// Each form on a writable bead's page posts what bd takes for its
