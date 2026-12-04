@@ -25,9 +25,9 @@ mod fixtures;
 mod clipboard;
 mod drive;
 mod graphics;
-mod pictured;
 mod keys;
 mod leaving;
+mod pictured;
 mod screen;
 mod wire;
 

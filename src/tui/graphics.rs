@@ -6,7 +6,9 @@
 //! terminal's input, where crossterm reads it as keys, so the keys thread
 //! hears it among the reader's keystrokes, drops it, and tells the loop.
 //! A terminal that never answers costs nothing, and every key typed ahead
-//! of the answer still reaches the loop.
+//! of the answer still reaches the loop. Any other reply the terminal makes
+//! to the protocol, such as an error about a picture, is dropped there too,
+//! so none reaches the loop as keys.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -14,16 +16,20 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// drawn under, since `a=q` only asks.
 pub(super) const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
-/// What the terminal's answer says between the escapes around it, up to
-/// where it says whether it draws.
+/// What every reply to the protocol says first, between the escapes
+/// around it.
+const REPLY: char = 'G';
+
+/// What the answer to the query says, up to where it says whether the
+/// terminal draws.
 const ANSWERED: &str = "Gi=31;";
 
 /// What the answer says where the terminal draws pictures.
 const DRAWS: &str = "Gi=31;OK";
 
-/// The longest answer heard. A real one is a few dozen characters, and a
+/// The longest reply heard. A real one is a few dozen characters, and a
 /// longer run of keys is the reader typing.
-const LONGEST_ANSWER: usize = 128;
+const LONGEST_REPLY: usize = 128;
 
 /// What the keys thread makes of one key.
 #[derive(Debug, PartialEq)]
@@ -34,7 +40,8 @@ pub(super) enum Heard {
     Answered(bool),
 }
 
-/// The keys heard so far that may be the start of the terminal's answer.
+/// The keys heard so far that may be the start of a reply to the
+/// protocol.
 #[derive(Debug, Default)]
 pub(super) struct Answer {
     held: Vec<KeyEvent>,
@@ -42,7 +49,7 @@ pub(super) struct Answer {
 }
 
 impl Answer {
-    /// Whether keys are held back as the start of an answer.
+    /// Whether keys are held back as the start of a reply.
     pub(super) fn holding(&self) -> bool {
         !self.held.is_empty()
     }
@@ -56,16 +63,16 @@ impl Answer {
             }
             return Some(Heard::Keys(vec![key]));
         }
-        if key == alt('\\') && self.said.starts_with(ANSWERED) {
-            let draws = self.said == DRAWS;
+        if key == alt('\\') && self.said.starts_with(REPLY) {
+            let said = std::mem::take(&mut self.said);
             self.held.clear();
-            self.said.clear();
-            return Some(Heard::Answered(draws));
+            return said
+                .starts_with(ANSWERED)
+                .then(|| Heard::Answered(said == DRAWS));
         }
         if let Some(said) = typed(key) {
             self.said.push(said);
-            let begun = ANSWERED.starts_with(&self.said) || self.said.starts_with(ANSWERED);
-            if begun && self.said.len() <= LONGEST_ANSWER {
+            if self.said.starts_with(REPLY) && self.said.len() <= LONGEST_REPLY {
                 self.held.push(key);
                 return None;
             }
@@ -75,7 +82,7 @@ impl Answer {
         Some(Heard::Keys(keys))
     }
 
-    /// The keys held back, given up on as an answer because nothing came
+    /// The keys held back, given up on as a reply because nothing came
     /// after them.
     pub(super) fn waited(&mut self) -> Vec<KeyEvent> {
         self.said.clear();
@@ -149,11 +156,19 @@ mod tests {
         assert_eq!(heard(keys), (Vec::new(), vec![false]));
     }
 
-    /// Keys that only start the way an answer starts are the reader's, and
+    /// The terminal's reply to anything else the protocol was sent, such
+    /// as an error about a picture, reaches the loop as nothing at all.
+    #[test]
+    fn a_reply_about_a_picture_is_dropped() {
+        let keys = read_as_keys("j\x1b_Gi=12386305;ENOENT:No such image\x1b\\k");
+        assert_eq!(heard(keys), (read_as_keys("jk"), Vec::new()));
+    }
+
+    /// Keys that only start the way a reply starts are the reader's, and
     /// reach the loop in the order they were pressed.
     #[test]
-    fn keys_that_only_begin_like_an_answer_are_the_readers() {
-        for typed in ["\x1b_j", "\x1b_Gj", "\x1b_Gi=3x", "\x1b_\x1b_"] {
+    fn keys_that_only_begin_like_a_reply_are_the_readers() {
+        for typed in ["\x1b_j", "\x1b_Gi=3x\x1bj", "\x1b_\x1b_"] {
             let keys = read_as_keys(typed);
             assert_eq!(heard(keys.clone()), (keys, Vec::new()), "{typed:?}");
         }

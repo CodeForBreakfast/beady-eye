@@ -6,7 +6,7 @@
 //! that comes back is sent to the terminal before the next frame, and drawn
 //! in that frame. One that does not leaves its Image drawing its link.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use crate::collect::picture::{Fetched, Fetches, Png};
 use crate::view::a2ui::picture::{self, Cell, Picture, Pictures};
@@ -16,9 +16,11 @@ use crate::view::a2ui::picture::{self, Cell, Picture, Pictures};
 /// small numbers another program counts up from.
 const FIRST_ID: u32 = 0xBD_0001;
 
-/// The most pictures one run sends, which keeps every id inside the colour
-/// a placeholder cell carries it in.
-const MOST_PICTURES: u32 = 0xFF_FFFF - FIRST_ID;
+/// The most pictures one run asks for, however many its surfaces name.
+const MOST_ASKED: usize = 256;
+
+/// The most pictures being fetched at once. The rest wait their turn.
+const MOST_AT_ONCE: usize = 4;
 
 pub(super) struct Pictured {
     /// Whether the terminal has said it draws pictures.
@@ -27,6 +29,10 @@ pub(super) struct Pictured {
     fetches: Box<dyn Fetches>,
     /// Each URL asked for, fetched or not.
     asked: BTreeSet<String>,
+    /// The URLs asked for and waiting their turn to be fetched.
+    queued: VecDeque<String>,
+    /// How many fetches are under way.
+    fetching: usize,
     /// The pictures the terminal holds, or will once `unsent` is sent.
     held: Pictures,
     /// Each picture fetched and not yet sent, with the id it is sent under.
@@ -39,6 +45,8 @@ impl Pictured {
             draws: false,
             fetches,
             asked: BTreeSet::new(),
+            queued: VecDeque::new(),
+            fetching: 0,
             held: Pictures::NONE.clone(),
             unsent: Vec::new(),
         }
@@ -57,32 +65,45 @@ impl Pictured {
         &self.held
     }
 
-    /// Ask for each of `urls` not asked for before, where the terminal draws
-    /// pictures.
-    pub(super) fn want(&mut self, urls: Vec<String>) {
+    /// Ask for each URL `wanted` names, given the pictures held, that was
+    /// not asked for before, where the terminal draws pictures and the run
+    /// has not asked for as many as it may. Where the terminal does not,
+    /// `wanted` is not asked.
+    pub(super) fn want(&mut self, wanted: impl FnOnce(&Pictures) -> Vec<String>) {
         if !self.draws {
             return;
         }
-        for url in urls {
-            if self.asked.insert(url.clone()) {
-                self.fetches.fetch(&url);
+        for url in wanted(&self.held) {
+            if self.asked.len() < MOST_ASKED && self.asked.insert(url.clone()) {
+                self.queued.push_back(url);
             }
+        }
+        self.start();
+    }
+
+    /// Start fetching what is queued, as many at once as may be.
+    fn start(&mut self) {
+        while self.fetching < MOST_AT_ONCE {
+            let Some(url) = self.queued.pop_front() else {
+                return;
+            };
+            self.fetching += 1;
+            self.fetches.fetch(&url);
         }
     }
 
     /// Take what came of fetching a picture, reporting whether the screen
     /// has changed.
     pub(super) fn fetched(&mut self, fetched: Fetched) -> bool {
+        self.fetching = self.fetching.saturating_sub(1);
+        self.start();
         let Some(png) = fetched.png else {
             return false;
         };
-        let Some(id) = u32::try_from(self.held.held.len())
-            .ok()
-            .filter(|count| *count < MOST_PICTURES)
-            .map(|count| FIRST_ID + count)
-        else {
+        let Ok(count) = u32::try_from(self.held.held.len()) else {
             return false;
         };
+        let id = FIRST_ID + count;
         self.held.held.insert(
             fetched.url,
             Picture {
@@ -111,6 +132,9 @@ impl Pictured {
 
 #[cfg(test)]
 pub(super) mod testing {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use crate::collect::picture::Fetches;
 
     /// Asks for nothing anywhere: what a screen in a test fetches with.
@@ -119,25 +143,26 @@ pub(super) mod testing {
     impl Fetches for Unfetched {
         fn fetch(&self, _url: &str) {}
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::collect::picture::testing::png_of;
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    const CHART: &str = "https://charts.example.org/north-berth.png";
-
-    /// Records what it is asked to fetch.
-    struct Asked(Rc<RefCell<Vec<String>>>);
+    /// Records each URL it is asked to fetch, and fetches nothing.
+    pub(crate) struct Asked(pub(crate) Rc<RefCell<Vec<String>>>);
 
     impl Fetches for Asked {
         fn fetch(&self, url: &str) {
             self.0.borrow_mut().push(url.to_string());
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Asked;
+    use super::*;
+    use crate::collect::picture::testing::png_of;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const CHART: &str = "https://charts.example.org/north-berth.png";
 
     fn asking() -> (Pictured, Rc<RefCell<Vec<String>>>) {
         let asked = Rc::new(RefCell::new(Vec::new()));
@@ -147,19 +172,52 @@ mod tests {
     #[test]
     fn nothing_is_fetched_before_the_terminal_says_it_draws_pictures() {
         let (mut pictured, asked) = asking();
-        pictured.want(vec![CHART.to_string()]);
+        pictured.want(|_| vec![CHART.to_string()]);
         assert!(asked.borrow().is_empty());
         assert!(pictured.draws(true));
-        pictured.want(vec![CHART.to_string()]);
+        pictured.want(|_| vec![CHART.to_string()]);
         assert_eq!(*asked.borrow(), [CHART]);
+    }
+
+    #[test]
+    fn no_more_than_a_few_pictures_are_fetched_at_once() {
+        let (mut pictured, asked) = asking();
+        pictured.draws(true);
+        let urls: Vec<String> = (0..10)
+            .map(|n| format!("https://charts.example.org/berth-{n}.png"))
+            .collect();
+        pictured.want(|_| urls.clone());
+        assert_eq!(*asked.borrow(), urls[..MOST_AT_ONCE]);
+        pictured.fetched(Fetched {
+            url: urls[0].clone(),
+            png: None,
+        });
+        assert_eq!(*asked.borrow(), urls[..=MOST_AT_ONCE]);
+    }
+
+    #[test]
+    fn a_run_asks_for_no_more_than_so_many_pictures() {
+        let (mut pictured, asked) = asking();
+        pictured.draws(true);
+        let urls: Vec<String> = (0..MOST_ASKED + 10)
+            .map(|n| format!("https://charts.example.org/berth-{n}.png"))
+            .collect();
+        pictured.want(|_| urls.clone());
+        for url in &urls {
+            pictured.fetched(Fetched {
+                url: url.clone(),
+                png: None,
+            });
+        }
+        assert_eq!(*asked.borrow(), urls[..MOST_ASKED]);
     }
 
     #[test]
     fn a_picture_is_asked_for_once() {
         let (mut pictured, asked) = asking();
         pictured.draws(true);
-        pictured.want(vec![CHART.to_string()]);
-        pictured.want(vec![CHART.to_string()]);
+        pictured.want(|_| vec![CHART.to_string()]);
+        pictured.want(|_| vec![CHART.to_string()]);
         assert_eq!(*asked.borrow(), [CHART]);
     }
 

@@ -370,7 +370,7 @@ pub(crate) const MOST_CELLS: usize = DIACRITICS.len();
 /// rows as keep its shape.
 pub(crate) fn sized(picture: Picture, width: usize, cell: Cell) -> (usize, usize) {
     let own = (picture.width as usize).div_ceil(cell.width.max(1) as usize);
-    let columns = own.min(width).min(MOST_CELLS).max(1);
+    let columns = own.min(width).clamp(1, MOST_CELLS);
     let tall = picture.height as u64 * columns as u64 * u64::from(cell.width.max(1));
     let across = picture.width as u64 * u64::from(cell.height.max(1));
     let rows = usize::try_from(tall.div_ceil(across.max(1))).unwrap_or(MOST_CELLS);
@@ -425,7 +425,7 @@ pub(crate) fn transmitted(id: u32, png: &[u8]) -> String {
                 "\x1b_Ga=t,f=100,i={id},q=2,m={more};{chunk}\x1b\\"
             ));
         } else {
-            said.push_str(&format!("\x1b_Gm={more};{chunk}\x1b\\"));
+            said.push_str(&format!("\x1b_Gq=2,m={more};{chunk}\x1b\\"));
         }
     }
     said
@@ -486,6 +486,6 @@ mod tests {
         let escapes: Vec<&str> = said.split("\x1b\\").filter(|e| !e.is_empty()).collect();
         assert_eq!(escapes.len(), 2, "{escapes:?}");
         assert!(escapes[0].starts_with("\x1b_Ga=t,f=100,i=7,q=2,m=1;"));
-        assert!(escapes[1].starts_with("\x1b_Gm=0;"));
+        assert!(escapes[1].starts_with("\x1b_Gq=2,m=0;"));
     }
 }

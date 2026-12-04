@@ -4341,7 +4341,9 @@ its own:
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
   drawn from an SVG path, draws as `◇`.
-- **Image** draws as a stand-in: `▣`, its description whole as one
+- **Image** draws its picture where the terminal draws pictures, as the
+  next paragraph says. Under the picture, or in its place where there is
+  none, it draws `▣`, its description whole as one
   paragraph hanging under itself, and its URL as a link the terminal can
   open. The link follows the description on its last row where it fits
   there, and takes a row of its own where it does not, cut short where it
@@ -4352,6 +4354,20 @@ its own:
   sixteen bits. Any other URL is left off. The window does not
   check a name against IDNA's rules, so a browser may still refuse a name
   it links.
+
+  The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
+  terminal whether it speaks the protocol, and waits for nothing: an answer
+  arrives among the reader's keys, where the keys thread takes it out, and a
+  terminal that never answers keeps every Image's link. Once the terminal has
+  said it draws pictures, opening the window on a bead fetches the picture
+  each linked Image names, the way a browser fetches it for the page. The
+  fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
+  names, and gives up after ten seconds. It draws only a PNG of at most
+  8 MiB and 4096 pixels across and down, and anything else keeps the link.
+  At most four pictures are fetched at once, and at most 256 in a run. The
+  terminal is sent each picture once, and the window draws it in kitty's
+  Unicode placeholder cells, as wide as its pixels fill and no wider than the
+  window, so it scrolls and is covered as text is.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`

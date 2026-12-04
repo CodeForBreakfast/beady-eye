@@ -16,6 +16,10 @@ use ureq::{Agent, Proxy};
 /// The most a picture may be, in bytes, before the window gives up on it.
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The most pixels a picture may be across and down. A small PNG can say
+/// it is enormous, and the terminal would decode all of it.
+const MOST_PIXELS: u32 = 4096;
+
 /// How long a fetch may take, from asking to the last byte.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -80,7 +84,11 @@ fn agent(proxy: Option<Proxy>, patience: Duration) -> Agent {
 /// The PNG at `url`, where it is an HTTP or HTTPS URL, `agent` fetches it,
 /// and what comes back is a PNG of no more than `most` bytes.
 fn fetched(agent: &Agent, url: &str, most: u64) -> Option<Png> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    let web = ["http://", "https://"].into_iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|written| written.eq_ignore_ascii_case(scheme))
+    });
+    if !web {
         return None;
     }
     let mut response = agent.get(url).call().ok()?;
@@ -94,14 +102,15 @@ fn fetched(agent: &Agent, url: &str, most: u64) -> Option<Png> {
 }
 
 /// `bytes` as a PNG, with the size its header gives, where they are one of
-/// some size.
+/// some size and no more than `MOST_PIXELS` across or down.
 fn png(bytes: Vec<u8>) -> Option<Png> {
     if bytes.get(..8)? != SIGNATURE || bytes.get(12..16)? != b"IHDR" {
         return None;
     }
     let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
-    (width > 0 && height > 0).then_some(Png {
+    let drawable = |pixels: u32| (1..=MOST_PIXELS).contains(&pixels);
+    (drawable(width) && drawable(height)).then_some(Png {
         bytes,
         width,
         height,
@@ -175,6 +184,7 @@ mod tests {
         for body in [
             b"<html>Moorings</html>".to_vec(),
             png_of(0, 480),
+            png_of(640, MOST_PIXELS + 1),
             Vec::new(),
         ] {
             let url = serving("200 OK", body.clone());

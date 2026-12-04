@@ -431,7 +431,7 @@ const NOT_A_STORED_SURFACE: &str = "";
 
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Describing<'a> {
+pub(crate) enum Describing<'a> {
     /// The description, for a bead with no A2UI surface.
     Description,
     /// The description, for the page, which draws the bead's A2UI surface
@@ -590,7 +590,7 @@ pub enum Drawn<'a> {
 /// drawn whatever colour its id takes, and the page a pointer landed on is
 /// the page the reader was looking at.
 #[allow(clippy::too_many_arguments)]
-pub fn drawn_at<'a>(
+pub(crate) fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
     describing: Describing,
@@ -656,7 +656,7 @@ fn show_window(area: Rect) -> Rect {
 /// `followable` is whether the forest can take the reader to a bead this one
 /// names, which only the forest can say and which decides the colour of that
 /// bead's id.
-pub fn said(
+pub(crate) fn said(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
@@ -1121,7 +1121,7 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// it beyond what there was room for — a ring nobody can see is a ring the
 /// reader has lost.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub(crate) fn show(
     frame: &mut Frame,
     area: Rect,
     node: &Node,

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::fixtures::fixtures;
+use super::picture::{self, Cell, Picture, Pictures};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
 };
@@ -429,6 +430,70 @@ fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
         drawn.links,
         [(2, 1, "https://charts.example.org/n.png".to_string())]
     );
+}
+
+/// Where the terminal holds an Image's picture, the Image draws it above
+/// its description, in cells whose colour is the picture's id, and places
+/// it from its first row. Where the terminal holds none, the Image draws
+/// its link, and asks for the picture.
+#[test]
+fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not() {
+    const CHART: &str = "https://charts.example.org/n.png";
+    let components = vec![json!({
+        "id": "root",
+        "component": "Image",
+        "url": CHART,
+        "description": "Depth chart of the north berth",
+    })];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let text = |rows: &[Vec<ratatui::text::Span>]| -> Vec<String> {
+        rows.iter()
+            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+            .collect()
+    };
+
+    let unheld = surface.drawn_with(40, Pictures::NONE).expect("it is drawn");
+    assert_eq!(
+        text(&unheld.rows),
+        [
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/n.png"
+        ]
+    );
+    assert_eq!(unheld.links, [(1, 1, CHART.to_string())]);
+    assert!(unheld.placed.is_empty());
+    assert_eq!(unheld.wanted, [CHART]);
+
+    let chart = Picture {
+        id: 0xBD_0001,
+        width: 160,
+        height: 80,
+    };
+    let pictures = Pictures {
+        held: [(CHART.to_string(), chart)].into(),
+        cell: Cell::UNSAID,
+    };
+    let held = surface.drawn_with(40, &pictures).expect("it is drawn");
+    let (columns, rows) = picture::sized(chart, 40, Cell::UNSAID);
+    assert_eq!((columns, rows), (20, 5));
+    let cells = picture::placeholders(columns, rows);
+    assert_eq!(text(&held.rows[..rows]), cells);
+    assert!(held.rows[..rows]
+        .iter()
+        .flatten()
+        .all(|span| span.style == picture::of_picture(chart.id)));
+    assert_eq!(
+        held.placed,
+        [(0, 0, picture::placed(chart.id, columns, rows))]
+    );
+    assert_eq!(
+        text(&held.rows[rows..]),
+        [
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/n.png"
+        ]
+    );
+    assert!(held.wanted.is_empty());
 }
 
 /// An image links only to a web address with a host. A local file, a
