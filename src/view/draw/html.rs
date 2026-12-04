@@ -1268,7 +1268,9 @@ impl Drawing<'_> {
     /// lines, as a browser running no script keeps showing it. Once it has,
     /// the page's style shows the description less the part the surface
     /// replaces, where it marks one. Where the renderer refuses the surface,
-    /// the style shows the line saying so over the whole description.
+    /// the style shows the line saying so over the whole description, and
+    /// where it could not draw a part once the reader had changed something,
+    /// the line saying that over the whole description and the surface.
     fn described(&self, html: &mut String, node: &Node, written: impl Fn(&mut String, &str, &str)) {
         let said = node.description().unwrap_or_default();
         let whole = a2ui::without_surface(&said);
@@ -1284,10 +1286,11 @@ impl Drawing<'_> {
         }
         html.push_str(&format!(
             "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}</p>\
-             <p class=\"quiet unloaded\">{}</p>",
+             <p class=\"quiet unloaded\">{}</p><p class=\"quiet faulted\">{}</p>",
             escaped(phrase::surface_needs_script()),
             escaped(phrase::surface_refused_by_the_renderer()),
-            escaped(phrase::surface_renderer_not_loaded())
+            escaped(phrase::surface_renderer_not_loaded()),
+            escaped(phrase::surface_drawn_in_part())
         ));
         let above = a2ui::above_surface(&said);
         if above == whole {
@@ -2048,11 +2051,14 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .page{white-space:pre-wrap}\
 .prose{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
 .written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
-.written .above,.written .drawn,.written .refused,.written .unloaded{display:none}\
+.written .above,.written .drawn,.written .refused,.written .unloaded,.written .faulted{display:none}\
 .written:has(.a2ui[data-drawn]) .whole{display:none}\
 .written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}\
 .written:has(.a2ui[data-refused]) .refused{display:block}\
 .written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
+.written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}\
+.written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
+.written .a2ui[data-faulted]{margin-top:12px}\
 .written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
 .prose>*{margin:0 0 10px}.prose>:last-child{margin-bottom:0}\
 .prose :is(ul,ol){padding-left:22px}.prose li+li{margin-top:4px}\
@@ -7089,6 +7095,7 @@ mod tests {
                 "noscript",
                 "quiet refused",
                 "quiet unloaded",
+                "quiet faulted",
                 "prose whole",
                 "prose above",
                 "quiet drawn",
@@ -7115,6 +7122,7 @@ mod tests {
             says("quiet unloaded"),
             phrase::surface_renderer_not_loaded()
         );
+        assert_eq!(says("quiet faulted"), phrase::surface_drawn_in_part());
         assert!(
             STYLE.contains(".written:has(.a2ui[data-drawn]) .whole{display:none}"),
             "{STYLE}"
@@ -7127,6 +7135,28 @@ mod tests {
             STYLE.contains(".written:has(.a2ui[data-refused]) .refused{display:block}"),
             "{STYLE}"
         );
+    }
+
+    /// Where the renderer could not draw a part once the reader had changed
+    /// something, the page's style shows the line saying so and the whole
+    /// description over the surface, which it keeps.
+    #[test]
+    fn a_surface_drawn_in_part_sits_under_the_whole_description() {
+        for rule in [
+            ".written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}",
+            ".written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}",
+        ] {
+            assert!(STYLE.contains(rule), "{rule}");
+        }
+        let after_drawn = |rule: &str| {
+            STYLE.find(rule).expect("the rule is there")
+                > STYLE
+                    .find(".written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}")
+                    .expect("the drawn rule is there")
+        };
+        assert!(after_drawn(
+            ".written:has(.a2ui[data-faulted]) :is(.faulted,.whole)"
+        ));
     }
 
     /// The surface is handed to the page's script as it is stored, in an
@@ -7229,6 +7259,10 @@ mod tests {
                     "quiet unloaded".to_string(),
                     phrase::surface_renderer_not_loaded().to_string()
                 ),
+                (
+                    "quiet faulted".to_string(),
+                    phrase::surface_drawn_in_part().to_string()
+                ),
                 ("prose".to_string(), "The lamp is dim.".to_string()),
                 ("quiet drawn".to_string(), phrase::surface_drawn(false)),
                 ("a2ui".to_string(), String::new()),
@@ -7276,6 +7310,7 @@ mod tests {
                 "noscript",
                 "quiet refused",
                 "quiet unloaded",
+                "quiet faulted",
                 "prose",
                 "quiet drawn",
                 "a2ui"
