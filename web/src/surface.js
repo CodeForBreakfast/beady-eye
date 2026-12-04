@@ -112,21 +112,23 @@ const draw = (holder) => {
   const { surface, refused } = created(stored);
   if (refused) return refuse(refused);
   const shown = document.createElement("a2ui-surface");
+  const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
+  const failed = (failure) => {
+    if (stillShown()) refuse([failure]);
+  };
+  // The renderer reports here what it could not work out as it draws, such
+  // as a function's words, and draws nothing in their place. An action's
+  // failure belongs to the press, not to the drawing.
+  surface.onError.subscribe((error) => {
+    if (error.code !== "INVALID_ACTION") failed(error);
+  });
   shown.surface = surface;
   holder.append(shown);
   drawnIn.set(bead, holder);
-  const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
-  failing.set(holder, (failed) => {
-    if (stillShown()) refuse([failed]);
-  });
-  rendered(shown).then(
-    () => {
-      if (stillShown()) holder.dataset.drawn = "";
-    },
-    (failed) => {
-      if (stillShown()) refuse([failed]);
-    },
-  );
+  failing.set(holder, failed);
+  rendered(shown).then(() => {
+    if (stillShown()) holder.dataset.drawn = "";
+  }, failed);
 };
 
 const sweep = () => {

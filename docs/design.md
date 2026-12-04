@@ -5094,8 +5094,9 @@ its own, and a few components that name each other many times over can
 expand into millions. A surface is also refused where one of its inputs
 could lengthen a list a template draws, because the reader could then grow
 it past that cap. Where the
-renderer refuses a surface `bdi` let through, or fails to draw it, the page
-keeps the whole description under a line saying so. That holds for a part
+renderer refuses a surface `bdi` let through, fails to draw it, or reports
+a part it could not work out, such as a function's words, the page keeps
+the whole description under a line saying so. That holds for a part
 the reader opens later too, such as a tab or a Modal. An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.

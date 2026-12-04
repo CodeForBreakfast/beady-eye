@@ -1596,6 +1596,25 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         GIVING_UP,
     );
 
+    // So does a part whose words the renderer cannot work out, here a
+    // number asked for to more places than a browser formats.
+    let mut counting = a_surface_saying("unused");
+    counting["createSurface"]["components"][1]["text"] = serde_json::json!(
+        {"@call": "formatNumber", "args": {"value": 3, "decimals": {"@path": "/places"}}}
+    );
+    counting["createSurface"]["dataModel"] = serde_json::json!({"places": 500});
+    tracker.holds(&surfaced(MARKED, &counting));
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+        })
+    );
+
     // bdi reads only what the convention asks of a surface. A2UI's renderer
     // also holds a Text to its schema, which wants text, not a number.
     let mut numbered = a_surface_saying("unused");
