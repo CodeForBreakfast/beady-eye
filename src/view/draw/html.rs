@@ -1917,7 +1917,9 @@ fn escaped(text: &str) -> String {
 /// A bead's A2UI surface reads in its description's type. A2UI's renderer
 /// works out its own sizes from `--a2ui-font-size` on the root, so the page
 /// sets that to a row's size there. A Text's markdown takes the
-/// description's rules, and the surface's controls take its face.
+/// description's rules, and the surface's controls take its face. The
+/// renderer clears the margins of every block nested in a Text, where the
+/// description keeps the browser's, so the page gives those back.
 const STYLE: &str = "\
 :root{--size-title:22px;--size-heading:15px;--size-row:14px;--size-detail:12.5px;--size-label:11.5px;\
 --size-row-phone:15.5px;--size-field:16px;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display);\
@@ -2063,6 +2065,7 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written .a2ui[data-faulted]{margin-top:12px}\
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
 .prose>*,.a2ui .a2ui-text-body>*{margin:0 0 10px}.prose>:last-child,.a2ui .a2ui-text-body>:last-child{margin-bottom:0}\
+.a2ui .a2ui-text-body>* :is(p,h1,h2,h3,h4,h5,h6,ol,ul,li,blockquote,pre){margin:revert}\
 .prose :is(ul,ol),.a2ui .a2ui-text-body :is(ul,ol){padding-left:22px}.prose li+li,.a2ui .a2ui-text-body li+li{margin-top:4px}\
 .prose h4,.a2ui .a2ui-text-body :is(h1,h2,h3,h4,h5,h6){font:600 var(--size-heading) var(--display);line-height:1.4}\
 .prose blockquote,.a2ui .a2ui-text-body blockquote{margin-inline:0;padding-left:12px;border-left:3px solid var(--rail);color:var(--muted)}\

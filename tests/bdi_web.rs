@@ -1927,11 +1927,11 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
 }
 
 /// Markdown drawing a paragraph, a code span, a heading, a code block, a
-/// table and a quote.
+/// table and a quote of two paragraphs.
 #[cfg(target_os = "linux")]
 const KEEPERS_NOTES: &str = "The lamp needs **oil** and a `wick`.\n\n# Trimming\n\n\
     ```\ntrim --wick 3mm\n```\n\n| lamp | burns |\n|---|---|\n| brass | bright |\n\n\
-    > Mind the flame.";
+    > Mind the flame.\n>\n> Keep it low.";
 
 /// How the page draws each kind of block in the first piece of markdown
 /// under each of `description` and `surface`, by the computed styles that
@@ -1952,6 +1952,7 @@ const MARKDOWN_STYLED: &str = r#"((description, surface) => {
       "borderBottomWidth", "borderBottomStyle", "borderBottomColor"]],
     quote: ["blockquote", [...block, "marginLeft", "paddingLeft",
       "borderLeftWidth", "borderLeftStyle", "borderLeftColor"]],
+    "quoted paragraph": ["blockquote p", block],
   };
   const styled = (under) => Object.fromEntries(Object.entries(kinds).map(([kind, [at, properties]]) => {
     const it = document.querySelector(`${under} ${at}`);
