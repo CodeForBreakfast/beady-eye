@@ -124,6 +124,7 @@ impl Run {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(self.writing.clone()),
+                Box::new(Opening::default()),
                 self.cfg.projects.clone(),
                 Drawing::to(&self.cfg),
                 nothing_said(),

@@ -4744,7 +4744,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `N`, `^T` | go to the one before it |
 | `q`, `^C` | quit |
 | `Esc` | go back to the forest from the bead view |
-| `Tab` | move to the next bead the shown bead names; Enter follows it |
+| `Tab` | move to a Button or named bead; Enter presses or follows it |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |

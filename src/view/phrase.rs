@@ -1052,6 +1052,8 @@ pub fn said(said: &Said) -> String {
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
         }
+        Said::Opened(url) => format!("opened {url}"),
+        Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
     }
 }
 
@@ -1092,6 +1094,10 @@ pub fn not_configured(project: &str) -> String {
 /// Why a write that is made only with words was not made: the entry was left
 /// with none in it.
 pub const NOTHING_TYPED: &str = "nothing was typed";
+
+/// Why a link a press on a Button gave was not opened: it is not an `http:`
+/// or `https:` address with a host, which is the only kind `bdi` opens.
+pub const NOT_A_WEB_ADDRESS: &str = "not a web address";
 
 /// What the search prompt is drawn with before what the reader has typed.
 ///

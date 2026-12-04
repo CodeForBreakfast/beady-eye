@@ -15,7 +15,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui::{self, DrawnButton, Takes};
+use crate::view::a2ui::{self, DrawnButton, Pressable, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -126,7 +126,22 @@ pub struct Show {
     /// stand for a different bead, so the ring moves without moving and
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
-    on: Option<String>,
+    ///
+    /// Or the Button of the bead's A2UI surface the window is on, by its id
+    /// and instance, for the same reason.
+    on: Option<On>,
+    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    buttons: Vec<Pressable>,
+}
+
+/// What the window's ring is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum On {
+    /// One of the beads this one names, by its id.
+    Bead(String),
+    /// A Button of the bead's A2UI surface that a press reaches.
+    Button(Pressable),
 }
 
 impl Show {
@@ -176,12 +191,34 @@ impl Show {
 
     /// The bead this one names that the window is on.
     pub fn on(&self) -> Option<&str> {
-        self.on.as_deref()
+        match &self.on {
+            Some(On::Bead(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The Button of the bead's A2UI surface the window is on.
+    pub fn on_button(&self) -> Option<&Pressable> {
+        match &self.on {
+            Some(On::Button(button)) => Some(button),
+            _ => None,
+        }
+    }
+
+    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    pub fn buttons(&self) -> &[Pressable] {
+        &self.buttons
     }
 
     /// Put the window on one of the beads this one names.
     pub fn go_to(&mut self, on: &str) {
-        self.on = Some(on.to_string());
+        self.on = Some(On::Bead(on.to_string()));
+    }
+
+    /// Put the window on a Button of the bead's A2UI surface.
+    pub fn press_on(&mut self, button: Pressable) {
+        self.on = Some(On::Button(button));
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -1138,12 +1175,34 @@ pub fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
+    view.buttons = page
+        .buttons
+        .iter()
+        .map(|button| button.pressable.clone())
+        .collect();
     let on = view
         .on()
         .and_then(|id| at(node, mentioned, id))
         .and_then(|at| page.related.get(at).copied());
     if let Some(row) = on {
         view.reveal(row);
+    }
+    let mut rows = page.rows;
+    if let Some(button) = view.on_button().cloned() {
+        match page.buttons.iter().find(|drawn| drawn.pressable == button) {
+            Some(drawn) => {
+                for &(row, span) in &drawn.spans {
+                    let span = &mut rows[row][span];
+                    span.style = span.style.patch(palette::SELECTED);
+                }
+                if let Some(&(first, _)) = drawn.spans.first() {
+                    view.reveal(first);
+                }
+            }
+            // A press no longer reaches it, so the ring is an offer of
+            // nothing, and goes.
+            None => view.go_nowhere(),
+        }
     }
     let block = block.title(Span::styled(
         phrase::bead_window_title(&node.id, view.from, view.room, view.total),
@@ -1152,8 +1211,7 @@ pub fn show(
     cover(frame, window);
     frame.render_widget(block, window);
 
-    for (n, row) in page
-        .rows
+    for (n, row) in rows
         .into_iter()
         .skip(view.from)
         .take(inner.height as usize)

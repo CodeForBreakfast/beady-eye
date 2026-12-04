@@ -26,6 +26,7 @@ mod clipboard;
 mod drive;
 mod keys;
 mod leaving;
+mod opener;
 mod screen;
 mod wire;
 

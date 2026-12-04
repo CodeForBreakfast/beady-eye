@@ -317,9 +317,10 @@ pub(super) trait View {
     /// trees the screen draws.
     fn focused_on(&self) -> BTreeSet<BeadKey>;
 
-    /// Go to the bead the bead view's ring is on, reporting whether it went.
+    /// Press the Button the bead view's ring is on, or go to the bead it is
+    /// on, reporting whether it did either.
     ///
-    /// Nothing where the ring is on no bead, or on one the forest draws
+    /// Nothing where the ring is on neither, or on a bead the forest draws
     /// nowhere — the loop leaves the key to mean what it meant before, which
     /// is to focus the pane.
     fn follow(&mut self) -> bool;

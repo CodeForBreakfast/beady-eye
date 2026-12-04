@@ -711,7 +711,7 @@ fn cut_to(text: String, room: usize) -> Option<String> {
 /// script or read a local file, and this is the part of that check a
 /// terminal needs. The guide also lets through a `data:` URL and a relative
 /// path, but neither is anything a terminal can open.
-fn web_address(url: &str) -> Option<&str> {
+pub(crate) fn web_address(url: &str) -> Option<&str> {
     let url = url.trim_matches(|c: char| c.is_whitespace() || c.is_control());
     let scheme = ["https://", "http://"].into_iter().find(|scheme| {
         url.get(..scheme.len())

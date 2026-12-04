@@ -226,6 +226,10 @@ pub enum Said {
         write: Write,
         why: String,
     },
+    /// The link a press on a Button of a bead's A2UI surface opened.
+    Opened(String),
+    /// A link a press did not open, and why.
+    NotOpened { url: String, why: String },
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -622,7 +626,14 @@ mod tests {
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => None,
+            Said::NotWritten { .. } => Some(Said::Opened(
+                "https://charts.example.org/north".to_string(),
+            )),
+            Said::Opened(url) => Some(Said::NotOpened {
+                url: url.clone(),
+                why: "No such file or directory (os error 2)".to_string(),
+            }),
+            Said::NotOpened { .. } => None,
         })
     }
 
