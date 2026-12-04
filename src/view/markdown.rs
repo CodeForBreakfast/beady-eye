@@ -156,7 +156,7 @@ impl Line {
                 if !allowance.covers(pieces, bytes_of(&word)) {
                     return None;
                 }
-                let mut pieces = pieces_of(word, room(&rows), later);
+                let mut pieces = pieces_of(word, room(&rows), later, allowance)?;
                 word = pieces.pop().unwrap_or_default();
                 for piece in pieces {
                     if !flush(&mut rows, piece) {
@@ -210,9 +210,15 @@ pub fn columns_of(text: &str) -> usize {
 }
 
 /// `word` broken between glyphs, never inside one, into pieces of at most
-/// `first` columns and then at most `later` columns each. Every piece holds
-/// at least one glyph, so a glyph wider than its piece is still drawn.
-fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Span<'static>>> {
+/// `first` columns and then at most `later` columns each, or nothing once
+/// `allowance` cannot cover a row for each piece. Every piece holds at least
+/// one glyph, so a glyph wider than its piece is still drawn.
+fn pieces_of(
+    word: Vec<Span<'static>>,
+    first: usize,
+    later: usize,
+    allowance: &Allowance,
+) -> Option<Vec<Vec<Span<'static>>>> {
     let mut pieces: Vec<Vec<Span<'static>>> = vec![Vec::new()];
     let mut limit = first;
     let mut used = 0;
@@ -226,6 +232,9 @@ fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Sp
                 let piece = pieces.last_mut().expect("there is always a piece");
                 if !kept.is_empty() {
                     piece.push(Span::styled(std::mem::take(&mut kept), span.style));
+                }
+                if !allowance.covers(pieces.len() + 1, 0) {
+                    return None;
                 }
                 pieces.push(Vec::new());
                 limit = later;
@@ -242,7 +251,7 @@ fn pieces_of(word: Vec<Span<'static>>, first: usize, later: usize) -> Vec<Vec<Sp
                 .push(Span::styled(kept, span.style));
         }
     }
-    pieces
+    Some(pieces)
 }
 
 /// `bd show`'s own bullet.

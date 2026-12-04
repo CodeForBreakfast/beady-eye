@@ -793,12 +793,20 @@ fn marked(budget: &Budget, mark: &str, text: &str, width: usize) -> Vec<Row> {
 
 /// Whether the drawing has left the rows `text` would take at the least,
 /// wrapped to `width`: one for each line, and one more for each `width`
-/// columns of it. The rows are paid for once they are drawn, and this keeps
-/// a text too long for the budget from being wrapped at all.
+/// columns of its words with one space between each two. The rows are paid
+/// for once they are drawn, and this keeps a text too long for the budget
+/// from being wrapped at all.
 fn affords_rows(budget: &Budget, text: &str, width: usize) -> bool {
     let rows = text
         .split('\n')
-        .map(|line| 1 + columns_of(line) / width.max(1))
+        .map(|line| {
+            let columns = line
+                .split_whitespace()
+                .map(|word| columns_of(word) + 1)
+                .sum::<usize>()
+                .saturating_sub(1);
+            1 + columns / width.max(1)
+        })
         .sum();
     budget.affords(rows)
 }
@@ -903,6 +911,16 @@ mod tests {
         let budget = Budget::new();
         assert!(affords_rows(&budget, &"\n".repeat(10), 80));
         assert!(!affords_rows(&budget, &"\n".repeat(2_000_000), 80));
+    }
+
+    /// A run of spaces wraps to one space between words, so the rows a text
+    /// takes are counted from its words rather than from every space.
+    #[test]
+    fn a_text_is_counted_from_its_words_not_its_spaces() {
+        let budget = Budget::new();
+        let spaced = format!("ebb{}flood", " ".repeat(2_000_000));
+        assert!(affords_rows(&budget, &spaced, 1));
+        assert_eq!(wrapped(&budget, &spaced, 9).len(), 1);
     }
 
     /// Rows of one letter, `count` of them.
