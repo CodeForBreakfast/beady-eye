@@ -1,0 +1,68 @@
+//! The shared fixtures under `docs/a2ui-fixtures/`, as tests anywhere in the
+//! crate read them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// One fixture: a stored surface and what a viewer does with it.
+pub(crate) struct Fixture {
+    pub name: String,
+    /// The value the bead's surface key holds.
+    pub stored: String,
+    /// What a viewer does with `stored`, as the fixtures' README says.
+    pub expect: Value,
+}
+
+impl Fixture {
+    /// The id of the bead that stores the surface.
+    pub fn bead(&self) -> &str {
+        self.expect["bead"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} names its bead", self.name))
+    }
+
+    /// The text the expectation gives under `key`.
+    pub fn text(&self, key: &str) -> &str {
+        self.expect[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} gives its {key}", self.name))
+    }
+}
+
+fn at() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures")
+}
+
+/// Every fixture, by name.
+pub(crate) fn fixtures() -> Vec<Fixture> {
+    let at = at();
+    let mut names: Vec<String> = fs::read_dir(&at)
+        .expect("the fixtures are there")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            Some(name.strip_suffix(".expect.json")?.to_string())
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no fixtures under {}", at.display());
+    names.into_iter().map(|name| read(&at, name)).collect()
+}
+
+/// The fixture called `name`.
+pub(crate) fn fixture(name: &str) -> Fixture {
+    read(&at(), name.to_string())
+}
+
+fn read(at: &Path, name: String) -> Fixture {
+    let read = |suffix: &str| {
+        fs::read_to_string(at.join(format!("{name}.{suffix}.json")))
+            .unwrap_or_else(|e| panic!("{name}.{suffix}.json reads: {e}"))
+    };
+    Fixture {
+        stored: read("surface"),
+        expect: serde_json::from_str(&read("expect")).expect("an expectation is JSON"),
+        name,
+    }
+}

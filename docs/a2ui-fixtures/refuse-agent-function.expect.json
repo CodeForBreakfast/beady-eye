@@ -1,0 +1,6 @@
+{
+  "about": "A call to a function that the basic catalog does not define, which A2UI would send to the agent with callAgentFunction",
+  "bead": "ark-7dg",
+  "draws": false,
+  "because": "agent_function"
+}

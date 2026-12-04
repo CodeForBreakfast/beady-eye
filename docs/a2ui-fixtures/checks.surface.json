@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d7",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["vessel", "permit", "engine", "towed", "after_dark", "file"]},
+      {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/input/vessel"}, "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/vessel"}}}, "message": "Name the vessel"}]},
+      {"id": "permit", "component": "TextField", "label": "Permit", "placeholder": "MP-0000", "value": {"@path": "/input/permit"}},
+      {"id": "engine", "component": "TextField", "label": "Engine", "value": {"@path": "/input/engine"}},
+      {"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/input/towed"}},
+      {"id": "after_dark", "component": "CheckBox", "label": "Arrives after dark", "value": {"@path": "/input/after_dark"}},
+      {"id": "file", "component": "Button", "child": "file_label",
+       "@checks": [
+         {"condition": {"@call": "required", "args": {"value": {"@path": "/input/vessel"}}}, "message": "Name the vessel"},
+         {"condition": {"@call": "length", "args": {"value": {"@path": "/input/vessel"}, "min": 3, "max": 20}}, "message": "A vessel's name runs from 3 to 20 characters"},
+         {"condition": {"@call": "regex", "args": {"value": {"@path": "/input/permit"}, "pattern": "^MP-\\d{4}$"}}, "message": "A permit reads MP- and four digits"},
+         {"condition": {"@call": "or", "args": {"values": [{"@path": "/input/towed"}, {"@call": "required", "args": {"value": {"@path": "/input/engine"}}}]}}, "message": "Give the engine, or say she is towed in"},
+         {"condition": {"@call": "and", "args": {"values": [{"@call": "not", "args": {"value": {"@path": "/input/after_dark"}}}, {"@call": "required", "args": {"value": {"@path": "/input/permit"}}}]}}, "message": "The harbour takes no permitted movement after dark"}
+       ],
+       "action": {"event": {"name": "file_movement", "userMessage": {"@call": "formatString", "args": {"value": "File ${/input/vessel} under ${/input/permit}"}}, "context": {"vessel": {"@path": "/input/vessel"}, "permit": {"@path": "/input/permit"}, "towed": {"@path": "/input/towed"}}}}},
+      {"id": "file_label", "component": "Text", "text": "File the movement"}
+    ],
+    "dataModel": {
+      "input": {"vessel": "", "permit": "", "engine": "", "towed": false, "after_dark": false}
+    }
+  }
+}

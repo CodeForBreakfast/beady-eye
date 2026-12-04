@@ -2301,8 +2301,56 @@ fn unread_once_the_watcher_is_blocked_writing(connection: &UnixStream, watcher: 
     }
 }
 
+/// How many consumers come and go while a watcher's threads are asked what
+/// call each is in. Each starts two threads in the watcher and ends them, so
+/// some are always exiting as they are asked.
+#[cfg(target_os = "linux")]
+const CONSUMERS_COMING_AND_GOING: usize = 1200;
+
+/// How many of those consumers are connected at once: enough that a helper
+/// failing on a thread exiting as it is asked fails this test.
+#[cfg(target_os = "linux")]
+const CONSUMERS_AT_ONCE: usize = 4;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_watcher_says_whether_it_writes_to_a_socket_while_its_threads_come_and_go() {
+    let (home, _tracker, watcher) = a_watcher("watch-threads-going");
+    let at = watching_at(&home);
+    let coming_and_going: Vec<_> = (0..CONSUMERS_AT_ONCE)
+        .map(|_| {
+            let at = at.clone();
+            std::thread::spawn(move || {
+                for _ in 0..CONSUMERS_COMING_AND_GOING / CONSUMERS_AT_ONCE {
+                    Consumer::connected_to(&at)
+                        .sends("watch arkham")
+                        .hears_an_answer();
+                }
+            })
+        })
+        .collect();
+
+    while !coming_and_going
+        .iter()
+        .all(|consumers| consumers.is_finished())
+    {
+        writing_to_a_socket(watcher.pid());
+    }
+
+    for consumers in coming_and_going {
+        consumers.join().expect("every consumer is answered");
+    }
+}
+
 /// Whether a thread of `pid` is in a write to a socket, as its `syscall`
 /// file under `/proc` gives the call it is in and the descriptor it is on.
+///
+/// A thread on its way out can refuse the read as well as vanish from it.
+/// Linux 6.11 owns an exiting thread's `syscall` file by root once the
+/// thread has let go of its memory, and Linux 7.3 refuses to trace a thread
+/// reaped after its file was opened. So only a refusal from `pid`'s first
+/// thread, which lasts as long as the run does, says the test has no leave to
+/// trace it.
 #[cfg(target_os = "linux")]
 fn writing_to_a_socket(pid: u32) -> bool {
     const WRITES: [libc::c_long; 4] = [
@@ -2319,15 +2367,19 @@ fn writing_to_a_socket(pid: u32) -> bool {
     };
     std::fs::read_dir(format!("/proc/{pid}/task"))
         .expect("the run is ours to read")
-        .filter_map(
-            |task| match std::fs::read_to_string(task.ok()?.path().join("syscall")) {
+        .filter_map(|task| {
+            let task = task.ok()?.path();
+            match std::fs::read_to_string(task.join("syscall")) {
                 Ok(syscall) => Some(syscall),
-                Err(why) if why.kind() == ErrorKind::PermissionDenied => panic!(
-                    "reading the call a thread of {pid} is in needs leave to trace it ({why})"
-                ),
+                Err(why)
+                    if why.kind() == ErrorKind::PermissionDenied
+                        && task.ends_with(pid.to_string()) =>
+                {
+                    panic!("reading the call {pid} is in needs leave to trace it ({why})")
+                }
                 Err(_) => None,
-            },
-        )
+            }
+        })
         .any(|syscall| {
             let mut call = syscall.split_whitespace();
             call.next()

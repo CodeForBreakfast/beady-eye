@@ -1,6 +1,8 @@
 //! The description and the notes, rendered as markdown into the rows the
 //! window scrolls.
 
+use std::cell::Cell;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -10,10 +12,68 @@ use crate::view::palette;
 /// `text` laid out in `width` columns: one row per screen row, styled where
 /// the markdown says so.
 pub(crate) fn rows(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    lines(text, width)
-        .into_iter()
-        .flat_map(|line| line.wrap(width))
-        .collect()
+    rows_within(text, width, &|_, _| true).unwrap_or_default()
+}
+
+/// `text` laid out as `rows` lays it out, or nothing once `affords` says
+/// the layout may not take the rows it is writing and the bytes of text
+/// they hold, their indents and bars included. A text can say far more than
+/// it holds, such as a link's destination written out after every link to
+/// it, so the layout stops as soon as it would take more than it may rather
+/// than once it is done.
+pub(crate) fn rows_within(
+    text: &str,
+    width: usize,
+    affords: &dyn Fn(usize, usize) -> bool,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    let allowance = Allowance::of(affords);
+    let mut rows = Vec::new();
+    for line in lines(text, width, &allowance)? {
+        rows.extend(line.wrap(width, &allowance)?);
+    }
+    Some(rows)
+}
+
+/// What a layout has written so far, and whether it may write more.
+struct Allowance<'a> {
+    /// Whether the layout may take that many rows holding that many bytes
+    /// of text.
+    affords: &'a dyn Fn(usize, usize) -> bool,
+    rows: Cell<usize>,
+    bytes: Cell<usize>,
+}
+
+impl<'a> Allowance<'a> {
+    fn of(affords: &'a dyn Fn(usize, usize) -> bool) -> Self {
+        Allowance {
+            affords,
+            rows: Cell::new(0),
+            bytes: Cell::new(0),
+        }
+    }
+
+    /// Whether `rows` more rows holding `bytes` more bytes of text are left,
+    /// without taking them.
+    fn covers(&self, rows: usize, bytes: usize) -> bool {
+        (self.affords)(
+            self.rows.get().saturating_add(rows),
+            self.bytes.get().saturating_add(bytes),
+        )
+    }
+
+    /// Take `row`, answering whether it was left.
+    fn take(&self, row: &[Span<'static>]) -> bool {
+        let bytes = bytes_of(row);
+        let afforded = self.covers(1, bytes);
+        self.rows.set(self.rows.get().saturating_add(1));
+        self.bytes.set(self.bytes.get().saturating_add(bytes));
+        afforded
+    }
+}
+
+/// The bytes of text `spans` hold.
+fn bytes_of(spans: &[Span<'static>]) -> usize {
+    spans.iter().map(|span| span.content.len()).sum()
 }
 
 /// One line of plain text wrapped into `width` columns, with no markdown
@@ -21,11 +81,28 @@ pub(crate) fn rows(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
 /// and a title that came back bold with its asterisks eaten would be a name
 /// `bdi` had rewritten.
 pub(crate) fn wrapped(text: &str, width: usize) -> Vec<Vec<Span<'static>>> {
-    Line {
-        spans: vec![Span::raw(text.to_string())],
-        ..Line::default()
+    plain_rows_within(text, width, &|_, _| true).unwrap_or_default()
+}
+
+/// Plain text wrapped into `width` columns as `wrapped` wraps a line, each
+/// line it was written in on rows of its own, or nothing once `affords`
+/// says the wrapping may not take the rows it is writing and the bytes of
+/// text they hold.
+pub(crate) fn plain_rows_within(
+    text: &str,
+    width: usize,
+    affords: &dyn Fn(usize, usize) -> bool,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    let allowance = Allowance::of(affords);
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let line = Line {
+            spans: vec![Span::raw(line.to_string())],
+            ..Line::default()
+        };
+        rows.extend(line.wrap(width, &allowance)?);
     }
-    .wrap(width)
+    Some(rows)
 }
 
 /// One line of the rendered text before it is wrapped: what it says, in
@@ -45,9 +122,10 @@ struct Line {
 }
 
 impl Line {
-    /// The line in rows of `width` columns, wrapped at the spaces. A word too
-    /// wide for a row is broken between glyphs rather than lost.
-    fn wrap(self, width: usize) -> Vec<Vec<Span<'static>>> {
+    /// The line in rows of `width` columns, wrapped at the spaces, or nothing
+    /// once `allowance` cannot cover the rows. A word too wide for a
+    /// row is broken between glyphs rather than lost.
+    fn wrap(self, width: usize, allowance: &Allowance) -> Option<Vec<Vec<Span<'static>>>> {
         let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
         let mut row: Vec<Span<'static>> = Vec::new();
         let room = |rows: &Vec<Vec<Span<'static>>>| {
@@ -58,6 +136,7 @@ impl Line {
             };
             width.saturating_sub(columns_of(prefix)).max(1)
         };
+        let later = width.saturating_sub(columns_of(&self.hang)).max(1);
         let flush = |rows: &mut Vec<Vec<Span<'static>>>, row: Vec<Span<'static>>| {
             let prefix = if rows.is_empty() {
                 &self.lead
@@ -66,13 +145,15 @@ impl Line {
             };
             let mut prefixed = vec![Span::raw(prefix.clone())];
             prefixed.extend(row);
+            let afforded = allowance.take(&prefixed);
             rows.push(prefixed);
+            afforded
         };
 
-        let words = if self.verbatim {
-            vec![self.spans.clone()]
+        let words: Box<dyn Iterator<Item = Vec<Span<'static>>>> = if self.verbatim {
+            Box::new(std::iter::once(self.spans.clone()))
         } else {
-            words(&self.spans)
+            Box::new(words(&self.spans))
         };
         for word in words {
             let mut word = if row.is_empty() {
@@ -81,46 +162,57 @@ impl Line {
                 row.push(Span::raw(" "));
                 row.extend(word);
                 continue;
-            } else {
-                flush(&mut rows, std::mem::take(&mut row));
+            } else if flush(&mut rows, std::mem::take(&mut row)) {
                 word
+            } else {
+                return None;
             };
-            while columns(&word) > room(&rows) {
-                let (head, rest) = split_at_columns(word, room(&rows));
-                flush(&mut rows, head);
-                word = rest;
+            if columns(&word) > room(&rows) {
+                let pieces = 1 + (columns(&word) - room(&rows)).div_ceil(later);
+                if !allowance.covers(pieces, bytes_of(&word)) {
+                    return None;
+                }
+                let mut pieces = pieces_of(word, room(&rows), later, allowance)?;
+                word = pieces.pop().unwrap_or_default();
+                for piece in pieces {
+                    if !flush(&mut rows, piece) {
+                        return None;
+                    }
+                }
             }
             row = word;
         }
-        flush(&mut rows, row);
-        rows
+        flush(&mut rows, row).then_some(rows)
     }
 }
 
 /// The words of a line, each in the runs of style it was written in. A word
 /// is what sits between spaces, whatever style changes happen inside it.
-fn words(spans: &[Span<'static>]) -> Vec<Vec<Span<'static>>> {
-    let mut words: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut open = false;
-    for span in spans {
-        for (n, piece) in span.content.split(char::is_whitespace).enumerate() {
-            if n > 0 {
-                open = false;
+/// Each word is made only as the layout reaches it, so a layout that stops
+/// at its allowance makes none of the words after.
+fn words<'a>(spans: &'a [Span<'static>]) -> impl Iterator<Item = Vec<Span<'static>>> + 'a {
+    let mut pieces = spans
+        .iter()
+        .flat_map(|span| {
+            span.content
+                .split(char::is_whitespace)
+                .enumerate()
+                .map(move |(n, piece)| (n > 0, piece, span.style))
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let mut word: Vec<Span<'static>> = Vec::new();
+        while let Some(&(after_a_space, piece, style)) = pieces.peek() {
+            if after_a_space && !word.is_empty() {
+                break;
             }
-            if piece.is_empty() {
-                continue;
+            pieces.next();
+            if !piece.is_empty() {
+                word.push(Span::styled(piece.to_string(), style));
             }
-            if !open {
-                words.push(Vec::new());
-                open = true;
-            }
-            words
-                .last_mut()
-                .expect("a word was just opened")
-                .push(Span::styled(piece.to_string(), span.style));
         }
-    }
-    words
+        (!word.is_empty()).then_some(word)
+    })
 }
 
 /// What a run of spans takes up on screen, in columns.
@@ -133,38 +225,49 @@ pub fn columns_of(text: &str) -> usize {
     Span::raw(text).width()
 }
 
-/// `word` split after as many glyphs as fit in `limit` columns, never
-/// inside one. At least one glyph goes in the head, so a glyph wider than
-/// the limit is still drawn rather than looped over for ever.
-fn split_at_columns(
+/// `word` broken between glyphs, never inside one, into pieces of at most
+/// `first` columns and then at most `later` columns each, or nothing once
+/// `allowance` cannot cover a row for each piece. Every piece holds at least
+/// one glyph, so a glyph wider than its piece is still drawn.
+fn pieces_of(
     word: Vec<Span<'static>>,
-    limit: usize,
-) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
-    let mut head: Vec<Span<'static>> = Vec::new();
-    let mut rest: Vec<Span<'static>> = Vec::new();
+    first: usize,
+    later: usize,
+    allowance: &Allowance,
+) -> Option<Vec<Vec<Span<'static>>>> {
+    let mut pieces: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut limit = first;
     let mut used = 0;
+    let mut holds_a_glyph = false;
     for span in word {
-        if !rest.is_empty() {
-            rest.push(span);
-            continue;
-        }
         let mut kept = String::new();
-        let mut glyphs = span.content.chars();
-        for glyph in glyphs.by_ref() {
-            let width = columns_of(&glyph.to_string());
-            if (!head.is_empty() || !kept.is_empty()) && used + width > limit {
-                let left: String = std::iter::once(glyph).chain(glyphs).collect();
-                rest.push(Span::styled(left, span.style));
-                break;
+        for glyph in span.styled_graphemes(Style::default()) {
+            let glyph = glyph.symbol;
+            let width = columns_of(glyph);
+            if holds_a_glyph && used + width > limit {
+                let piece = pieces.last_mut().expect("there is always a piece");
+                if !kept.is_empty() {
+                    piece.push(Span::styled(std::mem::take(&mut kept), span.style));
+                }
+                if !allowance.covers(pieces.len() + 1, 0) {
+                    return None;
+                }
+                pieces.push(Vec::new());
+                limit = later;
+                used = 0;
             }
             used += width;
-            kept.push(glyph);
+            kept.push_str(glyph);
+            holds_a_glyph = true;
         }
         if !kept.is_empty() {
-            head.push(Span::styled(kept, span.style));
+            pieces
+                .last_mut()
+                .expect("there is always a piece")
+                .push(Span::styled(kept, span.style));
         }
     }
-    (head, rest)
+    Some(pieces)
 }
 
 /// `bd show`'s own bullet.
@@ -182,11 +285,11 @@ const RULE: char = '─';
 /// Tables are parsed so that a table can be drawn as the rows its author
 /// wrote, spaces and all: nothing here reads a table's cells, and with the
 /// option off its rows arrive as prose and reflow into one.
-fn lines(text: &str, width: usize) -> Vec<Line> {
-    let mut rendering = Rendering {
-        width,
-        ..Rendering::default()
-    };
+///
+/// Nothing, once `allowance` cannot cover the lines so far, each a row at
+/// least, and the text they hold.
+fn lines(text: &str, width: usize, allowance: &Allowance) -> Option<Vec<Line>> {
+    let mut rendering = Rendering::new(width, allowance);
     let mut inside_table = false;
     for (event, source) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
@@ -198,9 +301,12 @@ fn lines(text: &str, width: usize) -> Vec<Line> {
             _ if inside_table => {}
             event => rendering.take(event),
         }
+        if !rendering.within_allowance() {
+            return None;
+        }
     }
     rendering.close();
-    rendering.lines
+    Some(rendering.lines)
 }
 
 /// A table's source with what it sits inside taken off the front of each
@@ -224,9 +330,9 @@ struct List {
 /// The lines so far, the one being written, and where the text arriving
 /// goes: the styles it is in, innermost last, and what sits in front of it
 /// on every row, outermost first.
-#[derive(Default)]
-struct Rendering {
+struct Rendering<'a> {
     width: usize,
+    allowance: &'a Allowance<'a>,
     lines: Vec<Line>,
     current: Option<Line>,
     /// The line being written is an item's first, with nothing said on it
@@ -236,9 +342,36 @@ struct Rendering {
     prefixes: Vec<String>,
     lists: Vec<List>,
     links: Vec<String>,
+    /// The bytes of the destinations `links` holds until their links close.
+    held: usize,
+    /// The bytes of text the lines hold, with what goes in front of them.
+    written: usize,
 }
 
-impl Rendering {
+impl<'a> Rendering<'a> {
+    fn new(width: usize, allowance: &'a Allowance<'a>) -> Self {
+        Rendering {
+            width,
+            allowance,
+            lines: Vec::new(),
+            current: None,
+            fresh: false,
+            styles: Vec::new(),
+            prefixes: Vec::new(),
+            lists: Vec::new(),
+            links: Vec::new(),
+            held: 0,
+            written: 0,
+        }
+    }
+
+    /// Whether `allowance` covers the lines so far, each a row at least,
+    /// and the text they and the held destinations hold.
+    fn within_allowance(&self) -> bool {
+        self.allowance
+            .covers(self.lines.len(), self.written + self.held)
+    }
+
     fn take(&mut self, event: Event<'_>) {
         match event {
             Event::Start(Tag::Paragraph) if self.fresh => self.fresh = false,
@@ -293,11 +426,13 @@ impl Rendering {
             }
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 self.push_style(palette::LINK);
+                self.held += dest_url.len();
                 self.links.push(dest_url.to_string());
             }
             Event::End(TagEnd::Link | TagEnd::Image) => {
                 self.styles.pop();
                 let destination = self.links.pop().unwrap_or_default();
+                self.held -= destination.len();
                 self.say(&format!(" ({destination})"));
             }
             Event::Code(said) => {
@@ -372,7 +507,7 @@ impl Rendering {
         self.close();
         if !self.lines.is_empty() {
             let indent = self.indent();
-            self.lines.push(Line {
+            self.keep(Line {
                 lead: indent.trim_end().to_string(),
                 hang: indent,
                 spans: Vec::new(),
@@ -406,9 +541,15 @@ impl Rendering {
     /// End the line being written, where there is one.
     fn close(&mut self) {
         if let Some(line) = self.current.take() {
-            self.lines.push(line);
+            self.keep(line);
         }
         self.fresh = false;
+    }
+
+    /// Add `line` to the lines so far.
+    fn keep(&mut self, line: Line) {
+        self.written += line.lead.len() + line.hang.len();
+        self.lines.push(line);
     }
 
     /// End the line being written and carry on under it, laid out the same
@@ -429,13 +570,19 @@ impl Rendering {
 
     /// The line being written, opened if nothing is.
     fn line(&mut self) -> &mut Line {
-        let indent = self.indent();
-        self.current.get_or_insert_with(|| Line {
-            lead: indent.clone(),
-            hang: indent,
-            spans: Vec::new(),
-            verbatim: false,
-        })
+        let line = match self.current.take() {
+            Some(line) => line,
+            None => {
+                let indent = self.indent();
+                Line {
+                    lead: indent.clone(),
+                    hang: indent,
+                    spans: Vec::new(),
+                    verbatim: false,
+                }
+            }
+        };
+        self.current.insert(line)
     }
 
     fn say(&mut self, said: &str) {
@@ -445,15 +592,21 @@ impl Rendering {
 
     /// `said` in `style`, a line break in it a row break on the screen. A
     /// line break at the very end closes the line without opening an empty
-    /// one under it, which is how a code block's last line ends.
+    /// one under it, which is how a code block's last line ends. It stops
+    /// once `allowance` cannot cover the lines so far, since one table
+    /// arrives as all its lines at once.
     fn say_in(&mut self, said: &str, style: Style) {
-        let lines: Vec<&str> = said.split('\n').collect();
-        for (n, line) in lines.iter().enumerate() {
-            let last = n + 1 == lines.len();
+        let mut lines = said.split('\n').enumerate().peekable();
+        while let Some((n, line)) = lines.next() {
+            let last = lines.peek().is_none();
             if n > 0 && !(last && line.is_empty()) {
                 self.break_line();
+                if !self.within_allowance() {
+                    return;
+                }
             }
             if !line.is_empty() {
+                self.written += line.len();
                 self.line()
                     .spans
                     .push(Span::styled(line.to_string(), style));
@@ -484,6 +637,146 @@ mod tests {
             words(&rows("one two three\nfour\n\nfive", 9)),
             ["one two", "three", "four", "", "five"]
         );
+    }
+
+    /// What a layout may take: `most` bytes of text, in no more than `rows`
+    /// rows.
+    fn at_most(rows: usize, most: usize) -> impl Fn(usize, usize) -> bool {
+        move |taken, bytes| taken <= rows && bytes <= most
+    }
+
+    /// A text laid out within what it may take is laid out as it always is.
+    #[test]
+    fn a_text_within_what_it_may_take_is_laid_out_whole() {
+        let text = "Ebb at *noon*, [chart](https://example.com/tide)\n\n---\n\n> Slack";
+        assert_eq!(
+            rows_within(text, 30, &at_most(100, 10_000)),
+            Some(rows(text, 30))
+        );
+    }
+
+    /// Links written out at a narrow width take many rows of few bytes each,
+    /// so the layout stops at the rows it may take as well as the bytes.
+    #[test]
+    fn links_that_wrap_to_more_rows_than_it_may_take_stop_the_layout() {
+        let text = format!(
+            "{}\n\n[r]: https://example.com/{}",
+            "[a][r] ".repeat(1_000),
+            "x".repeat(30)
+        );
+        assert_eq!(rows_within(&text, 10, &at_most(1_000, 1_000_000)), None);
+    }
+
+    /// A word too wide for a row is split into a row for every piece, and
+    /// the layout stops where it may not take that many rows.
+    #[test]
+    fn a_word_split_into_more_rows_than_it_may_take_stops_the_layout() {
+        assert_eq!(
+            rows_within(&"x".repeat(10_000), 1, &at_most(100, 1_000_000)),
+            None
+        );
+    }
+
+    /// Many short links to one long destination write the destination out
+    /// for every link, so the layout stops once it would take more than it
+    /// may, however little the text it is laid out from holds.
+    #[test]
+    fn links_that_write_a_long_destination_out_many_times_stop_the_layout() {
+        let text = format!(
+            "{}\n\n[r]: https://example.com/{}",
+            "[a][r] ".repeat(1_000),
+            "x".repeat(1_000)
+        );
+        assert!(text.len() < 10_000);
+        assert_eq!(rows_within(&text, 80, &at_most(10_000, 100_000)), None);
+    }
+
+    /// Images nested in one another each hold their destination until they
+    /// close, so the layout stops once the destinations it holds would take
+    /// more than it may, before any of them is written out.
+    #[test]
+    fn nested_images_stop_the_layout_at_the_destinations_they_hold() {
+        let deep = 3_000;
+        let text = format!(
+            "{}x{}\n\n[r]: https://example.com/{}",
+            "![".repeat(deep),
+            "][r]".repeat(deep),
+            "x".repeat(10)
+        );
+        let asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            asked.set(asked.get() + 1);
+            at_most(10_000, 10_000)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(asked.get() < 1_000, "asked {} times", asked.get());
+    }
+
+    /// Short paragraphs are each a row and a blank row under it, so many of
+    /// them lay out to more rows than they hold bytes. The layout stops
+    /// once the rows it has kept would take more than it may, rather than
+    /// laying the whole text out first.
+    #[test]
+    fn many_short_paragraphs_stop_the_layout_at_the_rows_it_may_take() {
+        let text = "a\n\n".repeat(100_000);
+        let asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            asked.set(asked.get() + 1);
+            at_most(100, usize::MAX)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(asked.get() < 1_000, "asked {} times", asked.get());
+    }
+
+    /// A word broken across rows takes only the rows its pieces fill, so a
+    /// word filling exactly the rows left is laid out.
+    #[test]
+    fn a_word_filling_exactly_the_rows_left_is_laid_out() {
+        assert_eq!(
+            words(&rows_within("abcdefgh", 4, &at_most(2, usize::MAX)).unwrap_or_default()),
+            ["abcd", "efgh"]
+        );
+    }
+
+    /// A table arrives whole and is drawn a line of it a row, so the layout
+    /// stops once the rows it has kept would take more than it may, rather
+    /// than writing out every line of the table first.
+    #[test]
+    fn a_long_table_stops_the_layout_at_the_rows_it_may_take() {
+        let text = format!("| a |\n|---|\n{}", "| b |\n".repeat(100_000));
+        let most_asked = Cell::new(0);
+        let affords = |rows, bytes| {
+            most_asked.set(most_asked.get().max(rows));
+            at_most(100, usize::MAX)(rows, bytes)
+        };
+        assert_eq!(rows_within(&text, 80, &affords), None);
+        assert!(
+            most_asked.get() <= 101,
+            "asked for {} rows",
+            most_asked.get()
+        );
+    }
+
+    /// A quote nested deeper than the window is wide draws its bars in
+    /// front of every glyph, so the wrapping stops once it would take more
+    /// than it may.
+    #[test]
+    fn a_quote_nested_past_the_width_stops_the_wrapping() {
+        let text = format!("{} {}", ">".repeat(100), "x".repeat(1_000));
+        assert!(text.len() < 10_000);
+        assert_eq!(rows_within(&text, 20, &at_most(10_000, 100_000)), None);
+    }
+
+    /// A line's bars are built once for the line, however many spans it
+    /// holds, so a quote nested deep and full of emphasis is refused at once
+    /// rather than after building its bars for every span.
+    #[test]
+    fn a_deep_quote_builds_its_bars_once_a_line() {
+        let text = format!("{} {}", ">".repeat(10_000), "*a* ".repeat(10_000));
+        let started = std::time::Instant::now();
+        assert_eq!(rows_within(&text, 80, &at_most(10, 1_000_000)), None);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
     }
 
     /// An author hard-wraps a description for `bd show`, and the window is
@@ -582,6 +875,41 @@ mod tests {
     #[test]
     fn a_word_wider_than_the_window_is_broken_rather_than_lost() {
         assert_eq!(words(&rows("abcdefghij", 4)), ["abcd", "efgh", "ij"]);
+    }
+
+    /// A glyph made of several characters, such as an emoji joined from
+    /// others or a letter with a combining accent, is never split across
+    /// rows.
+    #[test]
+    fn a_word_is_never_broken_inside_a_glyph() {
+        let coder = "\u{1F469}\u{200D}\u{1F4BB}";
+        assert_eq!(words(&rows(&format!("ab{coder}"), 2)), ["ab", coder]);
+        assert_eq!(words(&rows("abe\u{301}cd", 3)), ["abe\u{301}", "cd"]);
+    }
+
+    /// A word far wider than the window is broken in one pass along it, so
+    /// the window is drawn as soon for a long word as for long prose.
+    #[test]
+    fn a_word_many_rows_long_is_broken_into_full_rows() {
+        let word = "ab".repeat(200_000);
+        let rows = rows(&word, 60);
+
+        assert_eq!(rows.len(), 400_000 / 60 + 1);
+        assert!(words(&rows)[..rows.len() - 1]
+            .iter()
+            .all(|row| row.len() == 60));
+        assert_eq!(words(&rows).concat(), word);
+    }
+
+    /// A word broken in a list item hangs under the item's text, so the
+    /// first piece of it has the room after the marker and every later
+    /// piece the room after the hang.
+    #[test]
+    fn a_word_broken_in_a_list_item_hangs_under_the_item() {
+        assert_eq!(
+            words(&rows("- abcdefghij", 6)),
+            ["• abcd", "  efgh", "  ij"]
+        );
     }
 
     /// A word whose style changes part way through is still one word: it

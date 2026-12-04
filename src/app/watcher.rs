@@ -66,8 +66,12 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Journal {
     /// bd's event records since the source last read the journal, oldest
-    /// first, each as bd printed it.
-    Read(Vec<serde_json::Value>),
+    /// first, each as bd printed it, and the `seq` the journal had reached
+    /// when it was read, which the beads read after it are at least as new as.
+    Read {
+        records: Vec<serde_json::Value>,
+        seq: u64,
+    },
     /// The journal would not answer.
     Unreadable(TrackerFailure),
 }
@@ -98,6 +102,18 @@ pub enum Said {
     /// covered_for_seconds`, and nothing polls it. The beads held already
     /// stand as the last known until a read or a vouch comes.
     Lapsed,
+}
+
+impl Said {
+    /// Print each finished bead read without its free text, so that it is
+    /// sent briefly without a parse.
+    fn print_finished_briefly(&self) {
+        if let Said::Read { beads, .. } = self {
+            for held in beads.values().filter(|held| held.bead.status.is_finished()) {
+                held.bead.row.brief();
+            }
+        }
+    }
 }
 
 /// Where the watcher's answers come from.
@@ -136,6 +152,9 @@ pub struct Standing {
     pub reach: Reach,
     /// Whether the project's event records are sent.
     pub events: Events,
+    /// The `seq` of the project's journal that `beads` are at least as new
+    /// as, where the journal has been read.
+    pub seq: Option<u64>,
 }
 
 impl Standing {
@@ -165,6 +184,7 @@ impl Standing {
             self.unreachable.as_ref(),
             self.lapsed,
             &self.events,
+            self.seq,
             interest.watches_all(),
         ));
         Some(lines)
@@ -372,8 +392,9 @@ impl Hold {
             reached(&answer.project, standing.unreachable.as_ref());
         }
         let records = match answer.journal {
-            Some(Journal::Read(records)) => {
+            Some(Journal::Read { records, seq }) => {
                 standing.events = Events::Ok;
+                standing.seq = Some(seq);
                 records
             }
             Some(Journal::Unreadable(failure)) => {
@@ -619,11 +640,51 @@ impl Hold {
         behind
     }
 
+    /// Whether a connected line watches `project` asking for its finished
+    /// beads briefly.
+    fn watches_briefly(&self, project: &str) -> bool {
+        self.consumers.values().any(|consumer| {
+            consumer
+                .interests
+                .get(project)
+                .is_some_and(Interest::sends_finished_briefly)
+        })
+    }
+
+    /// The finished beads held of `project`.
+    fn finished(&self, project: &str) -> Vec<Arc<Bead>> {
+        self.projects
+            .get(project)
+            .and_then(|standing| standing.beads.as_ref())
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .filter(|held| held.bead.status.is_finished())
+            .map(|held| Arc::clone(&held.bead))
+            .collect()
+    }
+
     /// What the watcher holds of `project`, where a source has said anything
     /// of it.
     #[cfg(test)]
     pub fn of(&self, project: &str) -> Option<&Standing> {
         self.projects.get(project)
+    }
+}
+
+/// Print without their free text the finished beads `watch` will be sent
+/// briefly, before the hold is locked to send them, so that no other watch
+/// waits on it.
+fn print_before_watching(hold: &Mutex<Hold>, watch: &Watch) {
+    if let Watch::Project {
+        project,
+        brief: true,
+        ..
+    } = watch
+    {
+        let finished = locked(hold).finished(project);
+        for bead in finished {
+            bead.row.brief();
+        }
     }
 }
 
@@ -641,6 +702,10 @@ pub fn hold(
     reached: &mut dyn FnMut(&str, Option<&TrackerFailure>),
 ) {
     source.tell(&mut |answer| {
+        // Printed before the hold is locked, so that no watch waits on it.
+        if locked(into).watches_briefly(&answer.project) {
+            answer.said.print_finished_briefly();
+        }
         locked(into).taking(answer, reached);
         give_back_freed_memory();
     });
@@ -789,7 +854,10 @@ fn serve_until_it_stops_reading(
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|asked| match asked {
-                    Asked::Watch(watch) => locked(hold).watch(consumer, &watch, Utc::now()),
+                    Asked::Watch(watch) => {
+                        print_before_watching(hold, &watch);
+                        locked(hold).watch(consumer, &watch, Utc::now())
+                    }
                     Asked::Unwatch { project, id } => locked(hold).unwatch(consumer, &project, &id),
                 })
                 .err()
@@ -1131,10 +1199,134 @@ mod tests {
     /// that one that is not is a failure rather than a hang.
     const GIVING_UP: Duration = Duration::from_secs(5);
 
+    /// A read of dunwich at `at` holding dun-1, closed, and dun-2, open.
+    fn read_with_one_finished(at: DateTime<Utc>) -> Answer {
+        let beads = crate::collect::bd::parse_shared_beads(
+            r#"[{"id":"dun-1","title":"retire the old mast","status":"closed",
+                 "description":"the whole story"},
+                {"id":"dun-2","title":"step the new mast","status":"open",
+                 "description":"the rest of it"}]"#,
+        )
+        .expect("the rows read");
+        let held = |bead: &Arc<Bead>| Held {
+            bead: Arc::clone(bead),
+            ready: false,
+            blocked_by: Vec::new(),
+            bd: BeadReadiness {
+                ready: false,
+                blocked_by: Vec::new(),
+            },
+        };
+        said(
+            "dunwich",
+            Said::Read {
+                at,
+                beads: beads
+                    .iter()
+                    .map(|bead| (bead.id.clone(), held(bead)))
+                    .collect(),
+            },
+        )
+    }
+
+    /// Which of dunwich's beads `hold` holds printed without their free text.
+    fn printed_briefly(hold: &Mutex<Hold>) -> Vec<String> {
+        let hold = locked(hold);
+        let standing = hold.of("dunwich").expect("dunwich was read");
+        standing
+            .beads
+            .iter()
+            .flatten()
+            .filter(|(_, held)| held.bead.row.is_printed_brief())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn watching_dunwich_briefly() -> Watch {
+        Watch::Project {
+            project: "dunwich".to_string(),
+            closed_too: true,
+            brief: true,
+        }
+    }
+
+    #[test]
+    fn a_read_arriving_while_a_line_watches_its_project_briefly_has_its_finished_beads_printed_briefly(
+    ) {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich_briefly(), now())
+            .expect("dunwich is read");
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), ["dun-1"]);
+    }
+
+    #[test]
+    fn a_read_arriving_once_every_line_watching_briefly_has_gone_has_no_bead_printed_briefly() {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich_briefly(), now())
+            .expect("dunwich is read");
+        held.hang_up(vec![consumer]);
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_line_watching_briefly_has_the_finished_beads_it_will_be_sent_printed_briefly_first() {
+        let mut held = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        held.take(read_with_one_finished(now()));
+        let into = Mutex::new(held);
+
+        print_before_watching(&into, &watching_dunwich_briefly());
+
+        assert_eq!(printed_briefly(&into), ["dun-1"]);
+    }
+
+    #[test]
+    fn a_line_watching_whole_has_no_bead_printed_briefly_first() {
+        let mut held = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        held.take(read_with_one_finished(now()));
+        let into = Mutex::new(held);
+
+        print_before_watching(&into, &watching_dunwich());
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_no_line_watches_briefly_has_no_bead_printed_briefly() {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
     fn watching_dunwich() -> Watch {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: false,
+            brief: false,
         }
     }
 
@@ -1571,6 +1763,7 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: true,
+            brief: false,
         }
     }
 
@@ -2085,10 +2278,15 @@ mod tests {
     }
 
     /// A read of dunwich holding `ids`, with `records` read from its journal
-    /// just before.
+    /// just before, which had then reached the last of them, or 2 where
+    /// there are none.
     fn journalled(at: DateTime<Utc>, ids: &[&str], records: Vec<serde_json::Value>) -> Answer {
+        let seq = records
+            .last()
+            .and_then(|record| record["seq"].as_u64())
+            .unwrap_or(2);
         Answer {
-            journal: Some(Journal::Read(records)),
+            journal: Some(Journal::Read { records, seq }),
             ..read("dunwich", at, ids)
         }
     }
@@ -2135,11 +2333,14 @@ mod tests {
         }
 
         hold.take(Answer {
-            journal: Some(Journal::Read(vec![
-                record(3, "comment", "dun-1"),
-                record(4, "dep_add", "dun-1"),
-                record(5, "close", "dun-2"),
-            ])),
+            journal: Some(Journal::Read {
+                records: vec![
+                    record(3, "comment", "dun-1"),
+                    record(4, "dep_add", "dun-1"),
+                    record(5, "close", "dun-2"),
+                ],
+                seq: 5,
+            }),
             ..closed
         });
 
@@ -2201,6 +2402,63 @@ mod tests {
         let freshness: serde_json::Value =
             serde_json::from_str(batch.last().expect("a freshness line")).expect("JSON");
         assert_eq!(freshness["events"], "off");
+    }
+
+    /// The `seq` on each freshness line of `told`, in the order sent.
+    fn seqs(told: &Receiver<Vec<String>>) -> Vec<serde_json::Value> {
+        told.try_iter()
+            .map(|batch| {
+                let line: serde_json::Value =
+                    serde_json::from_str(batch.last().expect("a line")).expect("JSON");
+                line["seq"].clone()
+            })
+            .collect()
+    }
+
+    /// So a consumer that knows where the journal ends can tell whether the
+    /// beads it was sent take in every write journalled up to there.
+    #[test]
+    fn a_freshness_line_says_the_seq_the_beads_sent_are_at_least_as_new_as() {
+        let (mut hold, connection) = watching_a_journal(&watching_dunwich());
+
+        hold.take(journalled(
+            later(30),
+            &["dun-1", "dun-2", "dun-3"],
+            vec![record(3, "create", "dun-3")],
+        ));
+        hold.take(Answer {
+            project: "dunwich".to_string(),
+            said: Said::Unmoved { at: later(60) },
+            journal: None,
+        });
+        hold.take(Answer {
+            journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            })),
+            ..read("dunwich", later(90), &["dun-1", "dun-2", "dun-3"])
+        });
+
+        assert_eq!(
+            seqs(&connection.told),
+            [
+                serde_json::json!(3),
+                serde_json::json!(3),
+                serde_json::json!(3)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_that_claims_no_journal_says_no_seq() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(4);
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+
+        hold.take(read("dunwich", now(), &["dun-1"]));
+
+        assert_eq!(seqs(&told), [serde_json::Value::Null]);
     }
 
     #[test]

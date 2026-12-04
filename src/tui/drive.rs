@@ -780,7 +780,7 @@ fn answered(
                 view.apply(Action::Search)
             }
             // The ring is over a window that is not up, so there is nothing
-            // here for these to step. Answered where the key is read rather
+            // here for it to step. Answered where the key is read rather
             // than passed down for the forest to decline, so what a key means
             // in each view is settled in the one place that knows which view
             // is up.

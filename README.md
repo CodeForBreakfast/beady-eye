@@ -112,7 +112,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.48.0";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.49.0";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -493,8 +493,11 @@ else, `bdi bd <project>` passes the `bd` command on:
 | defer until a date, or with none until it is undeferred | `defer <bead> [--until <date>]` | `z`, with a date |
 | release the claim of an agent that is gone | `unclaim <bead> --if-assignee <holder>` | `u` |
 | set the priority | `update <bead> --priority <p>` | `p` |
+| set or clear a bead's A2UI surface | `update <bead> --set-metadata <key>=<surface>` or `update <bead> --unset-metadata <key>` | none |
 
 No other `bd` command is passed, and no flag but the one each write takes.
+The surface's `<key>` is the one `[a2ui] surface_key` names in the config,
+and no other metadata key is passed.
 A flag's value that starts with a dash is joined to it, as
 `--reason='-1, a duplicate'`, and a comment or response that starts with one
 goes after `--`. `u` is offered only on a bead the eye flags as a claim with

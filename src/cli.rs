@@ -14,7 +14,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::app::{
     allocate_from_one_arena, armed_unread, hold, raise_the_open_files_limit, serve, Armed, Arming,
-    Hold, Outstanding, Parses, ReadingTrackers, Reads, Reload, CHECKED_EVERY,
+    Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
 use crate::collect::agents::{Agents, Unasked};
@@ -28,7 +28,7 @@ use crate::collect::run::{self, RealRunner, Runner};
 use crate::collect::stream;
 use crate::collect::tracker::Trackers;
 use crate::collect::watched::Through;
-use crate::config::{Config, Delivery, Poll};
+use crate::config::{Config, Delivery, Poll, Project};
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{DependencyListing, Filter, Listing, Only, ReadyListing, Snapshot};
 use crate::tui::Hearing;
@@ -673,14 +673,15 @@ fn read_for_each_bead(
     crate::app::run(
         cfg,
         &*agents_for(cfg, runner),
-        &through_the_watcher(
-            cfg,
+        &Through::briefly_at(
             watcher_at,
+            cfg.read().map(|project| project.name.as_str()),
             &bd::Cli::new(runner)
                 .waiting_at_most(cfg.bd.deadline())
                 .for_unfinished_work()
                 .caching_environments(cache),
-        ),
+        )
+        .catching_up(the_journals_head, CATCHING_UP_FOR),
         Filter::All,
         now,
     )
@@ -753,6 +754,22 @@ fn through_the_watcher<O: Trackers>(cfg: &Config, watcher_at: Option<&Path>, own
         cfg.read().map(|project| project.name.as_str()),
         own,
     )
+    .catching_up(the_journals_head, CATCHING_UP_FOR)
+}
+
+/// How long a run that reads once waits for the watcher to have read each
+/// project as far as its journal reached, before reading the project
+/// itself. A watcher following the project's stream has usually caught up
+/// within a few seconds of a write.
+const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
+
+/// How long the project's bd serve has to say where its journal ends.
+const SAYING_THE_HEAD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Where `project`'s journal ends, as its bd serve says, where its config
+/// names one.
+fn the_journals_head(project: &Project) -> Option<u64> {
+    stream::head_within(project.serve?, SAYING_THE_HEAD_WITHIN)
 }
 
 /// Where `bdi` run on this machine looks for `bdi watch`.
@@ -871,16 +888,12 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
     );
 
     let reading = crate::app::Reading::of(armed, reported).unread(armed_unread(&arms, &cfg));
-    let outstanding = Outstanding::for_a_run(cfg.tui.unanswered_after());
-    let mut collection = crate::app::Collection::default();
     let trackers = bd::Cli::new(&RealRunner)
         .waiting_at_most(cfg.bd.deadline())
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
-    let reads: Reads = Box::new(move |wanted, now, told| {
-        collection.watched(&cfg, &Unasked, &trackers, wanted, now, told)
-    });
-    let mut source = ReadingTrackers::new(reads, heard, outstanding, reading);
+    let watching = Watching::new(cfg, Box::new(Unasked), Arc::new(trackers));
+    let mut source = ReadingTrackers::for_a_run(watching, heard, reading);
     std::thread::spawn(move || {
         let log = watcher_log();
         hold(&mut source, &held, &mut |project, failure| {
@@ -1022,6 +1035,7 @@ fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Resul
         &RealRunner,
         project,
         asked,
+        cfg.a2ui.surface_key.as_deref(),
         None,
         where_this_machine_watches(&cfg).as_deref(),
         |argv, env| Ok(run::handed_over("bd", argv, Some(&project.path), env)?),
@@ -2508,6 +2522,38 @@ kadath = ["kad-11"]
         read_for_each_bead(&cfg, None, &kadath(), None, noon());
 
         assert_eq!(watcher.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    /// A listing shows no finished bead's free text, so it asks the watcher
+    /// to leave it out, as it asks bd when it reads for itself.
+    #[test]
+    fn a_listing_read_through_a_watcher_asks_for_finished_beads_briefly() {
+        let dir = crate::collect::changes::testing::socket_temp_dir()
+            .join(format!("bdi-cli-brief-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("watcher.sock");
+        let _ = std::fs::remove_file(&socket);
+        let watcher = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (asking, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (connection, _) = watcher.accept().unwrap();
+            let mut answering = connection.try_clone().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(connection), &mut line)
+                .unwrap();
+            let line = line.trim_end().to_string();
+            let refused = serde_json::json!({ "line": "refused", "asked": line, "reason": "unknown-project" });
+            writeln!(answering, "{refused}").unwrap();
+            let _ = asking.send(line);
+        });
+        let cfg = Config::from_toml(KADATH).unwrap();
+
+        read_for_each_bead(&cfg, Some(&socket), &kadath(), None, noon());
+
+        assert_eq!(
+            asked.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok("watch-all kadath brief".to_string())
+        );
     }
 
     /// What `bdi --beads` writes of celephais's beads with `asked` on its

@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use chrono::{DateTime, Utc};
 use serde::Deserializer;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::collect::environment;
@@ -71,8 +72,18 @@ pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
 /// One row as a bead, its typed fields moved out of the map it was read into,
 /// and holding the row as its text.
 pub(crate) fn bead_of(written: Fields) -> serde_json::Result<Bead> {
-    let values = values_of(&written);
     let printed = Printed::of(&written)?;
+    bead_printed(written, printed)
+}
+
+/// One row as a bead, from the text a watcher sent it as, which is held as
+/// sent rather than printed again.
+pub(crate) fn bead_printed_as(text: &RawValue) -> serde_json::Result<Bead> {
+    bead_printed(serde_json::from_str(text.get())?, Printed::as_sent(text))
+}
+
+fn bead_printed(written: Fields, printed: Printed) -> serde_json::Result<Bead> {
+    let values = values_of(&written);
     Ok(Row::deserialize(serde_json::Value::Object(written))?.into_bead(values, printed))
 }
 
@@ -168,8 +179,8 @@ struct Row {
     parent: Option<String>,
     #[serde(default, deserialize_with = "none_is_empty")]
     dependencies: Vec<RowDependency>,
-    #[serde(default, deserialize_with = "text_of_each_value")]
-    metadata: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "metadata_written")]
+    metadata: Metadata,
     /// The row's `created_by`. The row's `owner` is an address and is not
     /// read: nothing draws it.
     #[serde(default)]
@@ -240,7 +251,8 @@ impl Row {
                     }
                 })
                 .collect(),
-            metadata: row.metadata,
+            metadata: row.metadata.text,
+            metadata_not_strings: row.metadata.not_strings,
             created_by: row.created_by,
             assignee: row.assignee,
             labels: row.labels,
@@ -285,6 +297,14 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
     Ok(Option::<Status>::deserialize(d)?.unwrap_or_else(|| Status::Other(String::new())))
 }
 
+/// A bead's metadata as `bdi` holds it: each value as the text it prints as,
+/// and which of them were written as JSON other than a string.
+#[derive(Default)]
+struct Metadata {
+    text: BTreeMap<String, String>,
+    not_strings: BTreeSet<String>,
+}
+
 /// A bead's metadata is whatever JSON was written into it, and bdi draws it
 /// as text. So each value is read as the text it prints as, and a value that
 /// is not a string costs nothing.
@@ -296,9 +316,7 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
 ///
 /// A tracker is read whole, so the alternative is not a bead without its
 /// badge — it is every bead in that project, gone.
-fn text_of_each_value<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
+fn metadata_written<'de, D: Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
     Ok(Option::<serde_json::Value>::deserialize(d)?
         .as_ref()
         .and_then(object_written_either_way)
@@ -322,14 +340,19 @@ fn object_written_either_way(
     }
 }
 
-fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> BTreeMap<String, String> {
-    fields
-        .into_iter()
-        .map(|(key, value)| match value {
-            serde_json::Value::String(text) => (key, text),
-            written => (key, written.to_string()),
-        })
-        .collect()
+fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> Metadata {
+    let mut metadata = Metadata::default();
+    for (key, value) in fields {
+        let text = match value {
+            serde_json::Value::String(text) => text,
+            written => {
+                metadata.not_strings.insert(key.clone());
+                written.to_string()
+            }
+        };
+        metadata.text.insert(key, text);
+    }
+    metadata
 }
 
 /// One row of `bd blocked --json`, which carries a blocker set no dep-tree
@@ -1461,7 +1484,7 @@ fn rows(out: &str, read: &str) -> Result<Vec<Bead>, RunFailure> {
 struct Passed {
     command: &'static [&'static str],
     /// Each takes the word after it as its value, whatever the word looks
-    /// like.
+    /// like. A value of one of `METADATA_FLAGS` names only the surface key.
     flags: &'static [&'static str],
     /// Whether the command is refused unless one of its flags is given.
     flag_required: bool,
@@ -1509,10 +1532,50 @@ const PASSED_THROUGH: [Passed; 8] = [
     },
     Passed {
         command: &["update"],
-        flags: &["-p", "--priority"],
+        flags: &["-p", "--priority", SET_METADATA, UNSET_METADATA],
         flag_required: true,
     },
 ];
+
+/// bd's flag setting one metadata key, given as `<key>=<value>`.
+const SET_METADATA: &str = "--set-metadata";
+
+/// bd's flag clearing one metadata key, given as the key.
+const UNSET_METADATA: &str = "--unset-metadata";
+
+/// The metadata key a write of `value` to `flag` names, where `flag` writes
+/// metadata.
+fn metadata_key_named<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
+    match flag {
+        SET_METADATA => Some(value.split_once('=').map_or(value, |(key, _)| key)),
+        UNSET_METADATA => Some(value),
+        _ => None,
+    }
+}
+
+/// Refuse a metadata write naming any key but `surface_key`, the one the
+/// config names under `[a2ui]`, and every metadata write where it names none.
+fn only_the_surface_key(flag: &str, value: &str, surface_key: Option<&str>) -> anyhow::Result<()> {
+    let Some(named) = metadata_key_named(flag, value) else {
+        return Ok(());
+    };
+    match surface_key {
+        Some(surface_key) if named == surface_key => {
+            if flag == SET_METADATA && !value.contains('=') {
+                anyhow::bail!("{flag} takes `{surface_key}=<value>`, so it refuses `{value}`");
+            }
+            Ok(())
+        }
+        Some(surface_key) => anyhow::bail!(
+            "bdi bd sets or clears only `{surface_key}`, the metadata key [a2ui] surface_key \
+             names, so it refuses {flag} for `{named}`"
+        ),
+        None => anyhow::bail!(
+            "bdi bd sets or clears a metadata key only where the config names it under \
+             [a2ui] surface_key, and it names none, so it refuses {flag} for `{named}`"
+        ),
+    }
+}
 
 /// Every command `bdi bd` passes through, as a refusal names them.
 fn every_command_passed() -> String {
@@ -1526,16 +1589,14 @@ fn every_command_passed() -> String {
     }
 }
 
-/// Whether `word` is `flag` with its value joined on, as `--until=x` or
-/// `-rx`.
-fn joined(word: &str, flag: &str) -> bool {
-    word.strip_prefix(flag).is_some_and(|value| {
-        if flag.starts_with("--") {
-            value.starts_with('=')
-        } else {
-            !value.is_empty()
-        }
-    })
+/// The value joined onto `flag` in `word`, as `x` in `--until=x` or `-rx`.
+fn joined<'a>(word: &'a str, flag: &str) -> Option<&'a str> {
+    let rest = word.strip_prefix(flag)?;
+    if flag.starts_with("--") {
+        rest.strip_prefix('=')
+    } else {
+        (!rest.is_empty()).then_some(rest)
+    }
 }
 
 /// bd's argv for `asked`, run against the tracker in `path` and no other.
@@ -1546,7 +1607,14 @@ fn joined(word: &str, flag: &str) -> bool {
 /// `--global` anywhere there would outrank the `-C` this puts first. Every
 /// flag but the command's own is refused, so one bd adds later is refused
 /// too.
-pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<String>> {
+///
+/// `surface_key` is the one metadata key the write may set or clear, where
+/// the caller allows one.
+pub fn passed_through(
+    path: &Path,
+    asked: &[String],
+    surface_key: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let Some(passed) = PASSED_THROUGH.iter().find(|passed| {
         asked
             .iter()
@@ -1562,18 +1630,26 @@ pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<Strin
     };
     let mut flag_given = false;
     let mut bead_named = false;
-    let mut words = asked[passed.command.len()..].iter();
+    let mut words = asked[passed.command.len()..].iter().map(String::as_str);
     while let Some(word) = words.next() {
-        match word.as_str() {
+        let given = passed.flags.iter().find_map(|&flag| {
+            if word == flag {
+                Some((flag, None))
+            } else {
+                joined(word, flag).map(|value| (flag, Some(value)))
+            }
+        });
+        if let Some((flag, value)) = given {
+            flag_given = true;
+            let value = value.or_else(|| words.next()).unwrap_or_default();
+            only_the_surface_key(flag, value, surface_key)?;
+            continue;
+        }
+        match word {
             "--" => {
                 bead_named |= words.any(|word| !word.is_empty());
                 break;
             }
-            flag if passed.flags.contains(&flag) => {
-                flag_given = true;
-                words.next();
-            }
-            given if passed.flags.iter().any(|flag| joined(given, flag)) => flag_given = true,
             flag if flag.starts_with('-') && flag != "-" => anyhow::bail!(
                 "bdi bd passes `{}` {}, so it refuses {flag}; a word that starts with a dash \
                  goes after --",
@@ -1621,16 +1697,21 @@ pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<Strin
 /// ahead of any actor the environment names, and the environment is whatever
 /// entering the project gives. Where none is given, bd records the actor the
 /// environment names.
+///
+/// `surface_key` is the one metadata key the write may set or clear. Only
+/// `bdi bd` names one.
+#[allow(clippy::too_many_arguments)]
 pub fn make<T>(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
+    surface_key: Option<&str>,
     actor: Option<&str>,
     watcher: Option<&Path>,
     run: impl FnOnce(&[&str], &Env) -> anyhow::Result<T>,
     took: impl FnOnce(&T) -> bool,
 ) -> anyhow::Result<T> {
-    let (argv, env) = writing(runner, project, asked, actor)?;
+    let (argv, env) = writing(runner, project, asked, surface_key, actor)?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let made = run(&argv, &env)?;
     if took(&made) {
@@ -1645,12 +1726,13 @@ fn writing(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
+    surface_key: Option<&str>,
     actor: Option<&str>,
 ) -> anyhow::Result<(Vec<String>, Env)> {
     let argv = actor
         .map(|actor| format!("--actor={actor}"))
         .into_iter()
-        .chain(passed_through(&project.path, asked)?)
+        .chain(passed_through(&project.path, asked, surface_key)?)
         .collect();
     let env = environment::tracker_env(
         runner,
@@ -2240,6 +2322,11 @@ mod tests {
             beads[1].metadata.get("working_topic"),
             Some(&"x".to_string()),
             "a string keeps its own text, without the quotes JSON writes it in"
+        );
+        assert_eq!(
+            beads[1].metadata_not_strings,
+            BTreeSet::from(["attempts".to_string()]),
+            "the bead says which values were not strings"
         );
     }
 
@@ -4114,7 +4201,13 @@ mod tests {
     }
 
     fn passed(line: &str) -> anyhow::Result<String> {
-        passed_through(&project_dir(), &words(line)).map(|argv| argv.join(" "))
+        passed_naming(line, None)
+    }
+
+    /// `line` passed through where the config names `surface_key` under
+    /// `[a2ui]`.
+    fn passed_naming(line: &str, surface_key: Option<&str>) -> anyhow::Result<String> {
+        passed_through(&project_dir(), &words(line), surface_key).map(|argv| argv.join(" "))
     }
 
     /// The tracker is named outright and first, and nothing refuses the
@@ -4302,7 +4395,7 @@ mod tests {
             &["comments", "add", "--", ""],
         ] {
             let asked: Vec<String> = asked.iter().copied().map(String::from).collect();
-            let refused = passed_through(&project_dir(), &asked).expect_err(&asked.join(" "));
+            let refused = passed_through(&project_dir(), &asked, None).expect_err(&asked.join(" "));
 
             assert!(
                 refused.to_string().contains("naming a bead"),
@@ -4460,6 +4553,96 @@ mod tests {
         }
     }
 
+    // ---- the surface-key write ------------------------------------------------
+
+    const SURFACE_KEY: Option<&str> = Some("layout");
+
+    #[test]
+    fn the_surface_key_the_config_names_is_set_and_cleared_as_written() {
+        for line in [
+            r#"update dun-7 --set-metadata layout={"version":"1.0"}"#,
+            "update dun-7 --set-metadata=layout=-1",
+            "update dun-7 --set-metadata layout=",
+            "update dun-7 --unset-metadata layout",
+            "update --unset-metadata=layout -- dun-7",
+            "update dun-7 -p 1 --set-metadata layout=x",
+        ] {
+            assert_eq!(
+                passed_naming(line, SURFACE_KEY).expect(line),
+                format!("-C {} {line}", project_dir().display())
+            );
+        }
+    }
+
+    #[test]
+    fn a_metadata_write_to_any_other_key_is_refused_and_names_the_surface_key() {
+        for (line, key) in [
+            ("update dun-7 --set-metadata agent_pane=w:p1", "agent_pane"),
+            ("update dun-7 --set-metadata=layouts=x", "layouts"),
+            ("update dun-7 --set-metadata lay=out=x", "`lay`"),
+            ("update dun-7 --set-metadata =layout", "``"),
+            (
+                "update dun-7 --unset-metadata agent_session",
+                "agent_session",
+            ),
+            ("update dun-7 --unset-metadata=layout=x", "layout=x"),
+            (
+                "update dun-7 --set-metadata layout=x --unset-metadata stage",
+                "stage",
+            ),
+            ("update --unset-metadata -- dun-7", "`--`"),
+        ] {
+            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+
+            assert!(
+                refused.to_string().contains(key) && refused.to_string().contains("`layout`"),
+                "{line:?} got: {refused}"
+            );
+        }
+    }
+
+    /// bd sets a key only from `key=value`, so a set with no `=` never
+    /// reaches it, while `layout=` sets an empty value and does.
+    #[test]
+    fn a_set_of_the_surface_key_with_no_value_is_refused_as_bd_would() {
+        for line in [
+            "update dun-7 --set-metadata layout",
+            "update dun-7 --set-metadata=layout",
+        ] {
+            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+
+            assert!(
+                refused.to_string().contains("`layout=<value>`"),
+                "{line:?} got: {refused}"
+            );
+        }
+        assert!(passed_naming("update dun-7 --set-metadata layout=", SURFACE_KEY).is_ok());
+    }
+
+    #[test]
+    fn with_no_surface_key_configured_every_metadata_write_is_refused_saying_why() {
+        for line in [
+            "update dun-7 --set-metadata layout=x",
+            "update dun-7 --unset-metadata layout",
+        ] {
+            let refused = passed(line).expect_err(line);
+
+            assert!(
+                refused.to_string().contains("[a2ui] surface_key"),
+                "{line:?} got: {refused}"
+            );
+        }
+    }
+
+    /// bd's `--metadata` replaces every key at once.
+    #[test]
+    fn metadata_written_whole_is_refused_whatever_key_is_configured() {
+        let refused = passed_naming(r#"update dun-7 --metadata {"layout":"x"}"#, SURFACE_KEY)
+            .expect_err("--metadata is refused");
+
+        assert!(refused.to_string().contains("--metadata"), "got: {refused}");
+    }
+
     // ---- the writes the terminal spells --------------------------------------
 
     const EVERY_WRITE: [Write; 8] = [
@@ -4481,7 +4664,7 @@ mod tests {
             let asked = write.asked("dun-7", "nyarlathotep");
 
             assert!(
-                passed_through(&project_dir(), &asked).is_ok(),
+                passed_through(&project_dir(), &asked, None).is_ok(),
                 "{write:?} spelled {asked:?}"
             );
         }
@@ -4501,7 +4684,7 @@ mod tests {
         );
         for write in EVERY_WRITE {
             let asked = write.asked("dun-7", "--global");
-            let passed = passed_through(&project_dir(), &asked).expect("passed through");
+            let passed = passed_through(&project_dir(), &asked, None).expect("passed through");
             let flags = passed.split(|word| word == "--").next().unwrap_or_default();
 
             assert!(!flags.contains(&"--global".to_string()), "{passed:?}");
@@ -4558,6 +4741,7 @@ mod tests {
             &arkham(),
             &commenting(),
             None,
+            None,
             Some(&watcher),
             |argv, _| Ok(argv.join(" ")),
             |_| true,
@@ -4582,6 +4766,7 @@ mod tests {
             &arkham(),
             &commenting(),
             None,
+            None,
             Some(&watcher),
             |_, _| Ok(1),
             |exited| *exited == 0,
@@ -4590,6 +4775,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
+            None,
             None,
             Some(&watcher),
             |_, _| -> anyhow::Result<()> { anyhow::bail!("bd is not on the path") },
@@ -4612,6 +4798,7 @@ mod tests {
                 &arkham(),
                 &commenting(),
                 None,
+                None,
                 watcher,
                 |_, _| Ok("✓"),
                 |_| true,
@@ -4633,6 +4820,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
+            None,
             None,
             Some(&wedged),
             |_, _| Ok("✓"),
