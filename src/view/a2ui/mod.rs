@@ -293,14 +293,21 @@ pub enum Refusal {
     AgentFunction(String),
     /// Nesting its components deeper than `MOST_NESTED`, nesting templates
     /// read from its data model deeper than `bound::MOST_EXPANDED`, or
-    /// costing more than a `Budget` holds to draw. The convention sets no
-    /// limit, and these are the terminal's own: past them a surface costs the
-    /// window more to draw than any reader could read.
+    /// costing more than a `Budget` holds to draw. On the page, expanding
+    /// into more than `MOST_ON_THE_PAGE` components. The convention sets no
+    /// limit, and these are `bdi`'s own: past them a surface costs a viewer
+    /// more to draw than any reader could read.
     TooLarge,
 }
 
 /// The deepest components may nest, from the root down.
 const MOST_NESTED: usize = 64;
+
+/// The most components a surface may expand into on the page, counting a
+/// template's component once for each item it is drawn for. The reader's
+/// browser draws each as an element of its own, and a few components that
+/// name each other many times over can expand into millions.
+const MOST_ON_THE_PAGE: usize = 10_000;
 
 /// The most work one drawing of a surface may cost, as `Budget` counts it.
 const MOST_WORK: usize = 1_000_000;
@@ -553,11 +560,103 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
 /// draws the whole basic catalog, and refuses anything else it finds wrong
 /// as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let checked = checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
-    if !checked.written.contains_key(drawn::ROOT) {
-        return Err(Refusal::Malformed);
+    let Checked { written, model } =
+        checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
+    let mut expanding = Expanding {
+        written: &written,
+        model: &model,
+        left: MOST_ON_THE_PAGE,
+        on_the_way: Vec::new(),
+    };
+    expanding.expand(drawn::ROOT, "")
+}
+
+/// The walk that counts the components a surface expands into on the page.
+struct Expanding<'a> {
+    written: &'a BTreeMap<String, Map<String, Value>>,
+    model: &'a Value,
+    /// How many more components the page may draw.
+    left: usize,
+    /// The components the walk is inside, outermost first.
+    on_the_way: Vec<&'a str>,
+}
+
+impl<'a> Expanding<'a> {
+    /// Count the component `id` and every component drawn inside it, where
+    /// relative paths start from `base`. `Malformed` where `id` is missing
+    /// or drawn inside itself, and `TooLarge` past `MOST_NESTED` deep or
+    /// past `MOST_ON_THE_PAGE` in all.
+    fn expand(&mut self, id: &'a str, base: &str) -> Result<(), Refusal> {
+        let written = self.written.get(id).ok_or(Refusal::Malformed)?;
+        if self.on_the_way.contains(&id) {
+            return Err(Refusal::Malformed);
+        }
+        if self.on_the_way.len() >= MOST_NESTED {
+            return Err(Refusal::TooLarge);
+        }
+        self.left = self.left.checked_sub(1).ok_or(Refusal::TooLarge)?;
+        self.on_the_way.push(id);
+        for child in drawn_inside(written)? {
+            match child {
+                Inside::One(child) => self.expand(child, base)?,
+                Inside::Template { component, path } => {
+                    let list = bound::pointer(base, path);
+                    let items = self
+                        .model
+                        .pointer(&list)
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    for index in 0..items {
+                        self.expand(component, &format!("{list}/{index}"))?;
+                    }
+                }
+            }
+        }
+        self.on_the_way.pop();
+        Ok(())
     }
-    Ok(())
+}
+
+/// A child a component draws inside itself.
+enum Inside<'a> {
+    One(&'a str),
+    /// The component drawn once for each item of the list at `path`.
+    Template {
+        component: &'a str,
+        path: &'a str,
+    },
+}
+
+/// The children `written` draws inside itself, as the basic catalog names
+/// them: a layout's `children`, a Card's and a Button's `child`, each tab's
+/// `child`, and a Modal's `trigger` and `content`.
+fn drawn_inside<'a>(written: &'a Map<String, Value>) -> Result<Vec<Inside<'a>>, Refusal> {
+    let one = |value: &'a Value| value.as_str().map(Inside::One).ok_or(Refusal::Malformed);
+    let mut inside = Vec::new();
+    for (key, value) in written {
+        match (key.as_str(), value) {
+            ("children", Value::Array(ids)) => {
+                for id in ids {
+                    inside.push(one(id)?);
+                }
+            }
+            ("children", Value::Object(template)) => {
+                let text = |key| template.get(key).and_then(Value::as_str);
+                let (Some(component), Some(path)) = (text("componentId"), text("path")) else {
+                    return Err(Refusal::Malformed);
+                };
+                inside.push(Inside::Template { component, path });
+            }
+            ("child" | "trigger" | "content", value) => inside.push(one(value)?),
+            ("tabs", Value::Array(tabs)) => {
+                for tab in tabs {
+                    inside.push(one(tab.get("child").ok_or(Refusal::Malformed)?)?);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(inside)
 }
 
 /// A stored surface that passes the convention's checks.

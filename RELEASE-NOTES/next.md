@@ -4,7 +4,7 @@ Minor release, **0.48.0 → 0.49.0**.
 
 ## Highlights
 
-**A bead's page in `bdi web` shows the A2UI layout an agent stored on the bead.** Where `[a2ui] surface_key` in your config names the key, the page draws that layout in its own colours under the description, and leaves out the part of the description the layout replaces. Its buttons do nothing yet. A browser that runs no script shows the whole description instead.
+**A bead's page in `bdi web` shows the A2UI layout an agent stored on the bead.** Where `[a2ui] surface_key` in your config names the key, the page draws that layout in its own colours under the description, and leaves out the part of the description the layout replaces. Its buttons send no answer yet, though one that opens a link opens it. A browser that runs no script shows the whole description instead.
 
 **`bdi watch` can carry all of a Claude Code session's watches on one connection.** The beady-eye plugin's next release uses this, so the watcher holds one connection for each session rather than one for each bead a session watches.
 

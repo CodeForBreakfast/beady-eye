@@ -8,7 +8,9 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
-use super::{above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_WORK};
+use super::{
+    above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
+};
 
 struct Fixture {
     name: String,
@@ -553,11 +555,9 @@ fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
     assert_eq!(drawn.rows.len(), "Fell.".len());
 }
 
-/// Each level draws the one below it ten times, so seven levels would draw
-/// ten million components. The drawing runs out long before, and says the
-/// surface is too large rather than drawing part of it.
-#[test]
-fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+/// Seven Columns, each naming the one below it ten times over a Divider, so
+/// a surface of eight components expands into ten million.
+fn multiplied_tenfold_seven_deep() -> Vec<Value> {
     let mut components = vec![json!({"id": "l7", "component": "Divider"})];
     for level in 0..7 {
         let id = if level == 0 {
@@ -571,8 +571,141 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
             "children": vec![format!("l{}", level + 1); 10],
         }));
     }
-    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    components
+}
+
+/// Each level draws the one below it ten times, so seven levels would draw
+/// ten million components. The drawing runs out long before, and says the
+/// surface is too large rather than drawing part of it.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
+    let surface = read(
+        &stored("ark-7d3", multiplied_tenfold_seven_deep()),
+        "ark-7d3",
+    )
+    .expect("it reads");
     assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+}
+
+/// The page refuses the same surface before the reader's browser tries to
+/// draw ten million elements.
+#[test]
+fn a_surface_that_multiplies_its_components_past_the_pages_cap_is_too_large_on_the_page() {
+    let surface = stored("ark-7d3", multiplied_tenfold_seven_deep());
+    assert_eq!(on_the_page(&surface, "ark-7d3"), Err(Refusal::TooLarge));
+}
+
+/// A surface of a List over `rows`, whose template is the component `row`,
+/// and which also holds `components`.
+fn listed(rows: Vec<Value>, components: Vec<Value>) -> String {
+    let mut all = vec![
+        json!({"id": "root", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+    ];
+    all.extend(components);
+    json!({"version": "1.0", "createSurface": {
+        "surfaceId": "ark-7d3",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": all,
+        "dataModel": {"rows": rows},
+    }})
+    .to_string()
+}
+
+/// A surface expanding into exactly as many components as the page draws is
+/// drawn, and one more is too large. A template's component counts once for
+/// each item of the list it reads.
+#[test]
+fn the_page_draws_as_many_components_as_its_cap_and_no_more() {
+    let divided = |items: usize| {
+        listed(
+            vec![json!(0); items],
+            vec![json!({"id": "row", "component": "Divider"})],
+        )
+    };
+    // The List, then a Divider for each item.
+    assert_eq!(
+        on_the_page(&divided(MOST_ON_THE_PAGE - 1), "ark-7d3"),
+        Ok(())
+    );
+    assert_eq!(
+        on_the_page(&divided(MOST_ON_THE_PAGE), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// A template inside a template reads its list from the item it is drawn
+/// for, and each of that list's items counts too.
+#[test]
+fn the_page_counts_a_nested_templates_items_from_the_item_it_is_drawn_for() {
+    let marked = |items: usize| {
+        listed(
+            vec![json!({"marks": [0, 0, 0]}); items],
+            vec![
+                json!({"id": "row", "component": "Row", "children": {"componentId": "mark", "path": "marks"}}),
+                json!({"id": "mark", "component": "Divider"}),
+            ],
+        )
+    };
+    // The List, then a Row and its three marks for each item.
+    let most = (MOST_ON_THE_PAGE - 1) / 4;
+    assert_eq!(on_the_page(&marked(most), "ark-7d3"), Ok(()));
+    assert_eq!(
+        on_the_page(&marked(most + 1), "ark-7d3"),
+        Err(Refusal::TooLarge)
+    );
+}
+
+/// A Card's, a Button's, a tab's and a Modal's child each expand where they
+/// are drawn, so each multiplies the surface as a layout's children do.
+#[test]
+fn every_child_the_basic_catalog_names_counts_on_the_page() {
+    for (component, written) in [
+        ("Card", json!({"child": "l0"})),
+        (
+            "Button",
+            json!({"child": "l0", "action": {"event": {"name": "go"}}}),
+        ),
+        ("Tabs", json!({"tabs": [{"title": "Tide", "child": "l0"}]})),
+        ("Modal", json!({"trigger": "l0", "content": "l7"})),
+        ("Modal", json!({"trigger": "l7", "content": "l0"})),
+    ] {
+        let mut components = multiplied_tenfold_seven_deep();
+        let chain = components
+            .iter_mut()
+            .find(|c| c["id"] == "root")
+            .expect("a root");
+        chain["id"] = "l0".into();
+        let mut root = json!({"id": "root", "component": component});
+        root.as_object_mut()
+            .expect("an object")
+            .extend(written.as_object().expect("an object").clone());
+        components.push(root);
+        assert_eq!(
+            on_the_page(&stored("ark-7d3", components), "ark-7d3"),
+            Err(Refusal::TooLarge),
+            "{component}"
+        );
+    }
+}
+
+/// A component drawn inside itself would be drawn for ever, and a child no
+/// component answers to cannot be drawn at all, so either is malformed on
+/// the page, as in the terminal.
+#[test]
+fn a_surface_drawing_a_component_inside_itself_or_naming_a_missing_child_is_malformed_on_the_page()
+{
+    for components in [
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["inner"]}),
+            json!({"id": "inner", "component": "Card", "child": "root"}),
+        ],
+        vec![json!({"id": "root", "component": "Column", "children": ["gone"]})],
+    ] {
+        assert_eq!(
+            on_the_page(&stored("ark-7d3", components), "ark-7d3"),
+            Err(Refusal::Malformed)
+        );
+    }
 }
 
 /// Every item of a list binds a large value in the data model. Each binding

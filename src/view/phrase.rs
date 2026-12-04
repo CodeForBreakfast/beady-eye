@@ -1335,7 +1335,7 @@ pub fn surface_refused(refusal: &Refusal) -> String {
             "it calls {}, a function the basic catalog does not define",
             quoted_name(function)
         ),
-        Refusal::TooLarge => "it is too large for the terminal to draw".to_string(),
+        Refusal::TooLarge => "it is too large to draw".to_string(),
     };
     format!("the A2UI surface is not drawn: {why}")
 }

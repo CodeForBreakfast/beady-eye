@@ -5075,7 +5075,9 @@ drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
 The surface sits under the description in a container the page's line
 patching leaves alone. When a redraw brings another stored surface, the
 page's script hands the renderer a `deleteSurface` and then the new
-`createSurface`. The page draws a surface's Buttons and presses nothing.
+`createSurface`. A Button whose action is an event sends it nowhere, and one
+that calls a local function, such as `openUrl`, runs it, as the convention
+says.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
@@ -5084,7 +5086,12 @@ surface is drawn, as the bead window does. A browser running no script keeps
 the whole description under a line saying the surface needs the page's
 script, and one that cannot load the renderer says that instead. `bdi`
 checks a surface for the convention's reasons to fall back before it draws
-the page, and the page draws those as the bead window does. Where the
+the page, and the page draws those as the bead window does. The page adds
+one reason of its own: a surface is too large to draw where it expands into
+more than ten thousand components, counting a template's component once for
+each item it is drawn for. The reader's browser draws each as an element of
+its own, and a few components that name each other many times over can
+expand into millions. Where the
 renderer refuses a surface `bdi` let through, or fails to draw it, the page
 keeps the whole description under a line saying so. An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
