@@ -5082,7 +5082,7 @@ whole, less its marker lines, until the renderer has drawn the surface. The
 page's style then leaves out the part the surface replaces and says the
 surface is drawn, as the bead window does. A browser running no script keeps
 the whole description under a line saying the surface needs the page's
-script. `bdi` checks a surface for the convention's reasons to fall back
+script, and one that cannot load the renderer says that instead. `bdi` checks a surface for the convention's reasons to fall back
 before it draws the page, and the page draws those as the bead window does.
 Where the renderer refuses a surface `bdi` let through, the page keeps the
 whole description under a line saying so. An Image, a Video or an

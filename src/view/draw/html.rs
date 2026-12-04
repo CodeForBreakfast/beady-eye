@@ -1134,12 +1134,14 @@ impl Drawing<'_> {
         let forest = self.forest;
         let mentioned = show::mentioned(forest, node);
         let followable = |related: &Related| show::followable(forest, related);
-        // The rows stand for the description, which `described` draws with
-        // the bead's A2UI surface, so the terminal's surface rows are not
-        // asked for.
+        // The rows place the description's section as the terminal places
+        // it, so a bead with a surface and no description still has one.
+        // `described` draws what the section holds.
+        let describing = show::surface_of(node, self.surface_key)
+            .map_or(show::Describing::Description, show::Describing::Surface);
         let page = show::said(
             node,
-            show::Describing::Description,
+            describing,
             &mentioned,
             show::fraction(forest),
             PROSE,
@@ -1302,9 +1304,11 @@ impl Drawing<'_> {
             return written(html, "prose", &whole);
         }
         html.push_str(&format!(
-            "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}</p>",
+            "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}</p>\
+             <p class=\"quiet unloaded\">{}</p>",
             escaped(phrase::surface_needs_script()),
-            escaped(phrase::surface_refused_by_the_renderer())
+            escaped(phrase::surface_refused_by_the_renderer()),
+            escaped(phrase::surface_renderer_not_loaded())
         ));
         let above = a2ui::above_surface(&said);
         if above == whole {
@@ -2065,10 +2069,11 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .page{white-space:pre-wrap}\
 .prose{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
 .written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
-.written .above,.written .drawn,.written .refused{display:none}\
+.written .above,.written .drawn,.written .refused,.written .unloaded{display:none}\
 .written:has(.a2ui>a2ui-surface) .whole{display:none}\
 .written:has(.a2ui>a2ui-surface) :is(.above,.drawn){display:block}\
 .written:has(.a2ui[data-refused]) .refused{display:block}\
+.written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
 .written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
 .prose>*{margin:0 0 10px}.prose>:last-child{margin-bottom:0}\
 .prose :is(ul,ol){padding-left:22px}.prose li+li{margin-top:4px}\
@@ -2606,9 +2611,12 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// page holds a bead's A2UI surface, as it opens and each time it is kept
 /// current. The renderer draws every surface on the page, and a surface a
 /// redraw brings in, so it is fetched once. The page's script leaves the
-/// surface's element to it but for the surface it holds.
+/// surface's element to it but for the surface it holds. Where the renderer
+/// cannot be loaded, the element is marked so the page says so.
 const DRAWS_SURFACES: &str = r##"const drawSurfaces = () => {
-  for (const surface of document.querySelectorAll(".a2ui[data-script]")) import(surface.dataset.script);
+  for (const surface of document.querySelectorAll(".a2ui[data-script]")) {
+    import(surface.dataset.script).catch(() => (surface.dataset.unloaded = ""));
+  }
 };
 addEventListener("DOMContentLoaded", drawSurfaces);
 "##;
@@ -7071,6 +7079,7 @@ mod tests {
             [
                 "noscript",
                 "quiet refused",
+                "quiet unloaded",
                 "prose whole",
                 "prose above",
                 "quiet drawn",
@@ -7093,9 +7102,23 @@ mod tests {
             phrase::surface_refused_by_the_renderer()
         );
         assert_eq!(says("noscript"), phrase::surface_needs_script());
+        assert_eq!(
+            says("quiet unloaded"),
+            phrase::surface_renderer_not_loaded()
+        );
         assert!(
             STYLE.contains(".written:has(.a2ui>a2ui-surface) .whole{display:none}"),
             "{STYLE}"
+        );
+        assert!(
+            STYLE.contains(".written:has(.a2ui[data-unloaded]) .unloaded{display:block}"),
+            "{STYLE}"
+        );
+        assert!(
+            DRAWS_SURFACES.contains(
+                "import(surface.dataset.script).catch(() => (surface.dataset.unloaded = \"\"))"
+            ),
+            "{DRAWS_SURFACES}"
         );
         assert!(
             STYLE.contains(".written:has(.a2ui[data-refused]) .refused{display:block}"),
@@ -7144,6 +7167,10 @@ mod tests {
                     "quiet refused".to_string(),
                     phrase::surface_refused_by_the_renderer().to_string()
                 ),
+                (
+                    "quiet unloaded".to_string(),
+                    phrase::surface_renderer_not_loaded().to_string()
+                ),
                 ("prose".to_string(), "The lamp is dim.".to_string()),
                 ("quiet drawn".to_string(), phrase::surface_drawn(false)),
                 ("a2ui".to_string(), String::new()),
@@ -7174,6 +7201,40 @@ mod tests {
             ]
         );
         assert!(!html.contains("class=\"a2ui\""), "{html}");
+    }
+
+    /// A bead with an empty description still has its surface drawn, or the
+    /// line saying why not.
+    #[test]
+    fn a_surface_on_a_bead_with_no_description_is_drawn() {
+        let html = surfaced_page("", DRAWABLE, Some(SURFACE_KEY));
+        let classes: Vec<String> = described(&html)
+            .into_iter()
+            .map(|(class, _)| class)
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                "noscript",
+                "quiet refused",
+                "quiet unloaded",
+                "prose",
+                "quiet drawn",
+                "a2ui"
+            ],
+            "{html}"
+        );
+        let elsewhere = DRAWABLE.replace("smt-4kd3p.6", "smt-other");
+        let html = surfaced_page("", &elsewhere, Some(SURFACE_KEY));
+        assert_eq!(
+            described(&html)[0],
+            (
+                "quiet".to_string(),
+                phrase::surface_refused(&crate::view::a2ui::Refusal::SurfaceId(
+                    "smt-other".to_string()
+                ))
+            )
+        );
     }
 
     /// A surface under a key no config names is not drawn and says nothing.

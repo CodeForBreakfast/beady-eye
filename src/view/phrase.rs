@@ -1347,6 +1347,12 @@ pub fn surface_refused_by_the_renderer() -> &'static str {
 }
 
 /// The line over a bead's description on the page where the reader's
+/// browser cannot load A2UI's renderer.
+pub fn surface_renderer_not_loaded() -> &'static str {
+    "the A2UI surface is not drawn: the page could not load A2UI's renderer"
+}
+
+/// The line over a bead's description on the page where the reader's
 /// browser runs no script, which A2UI's renderer is.
 pub fn surface_needs_script() -> &'static str {
     "the A2UI surface is not drawn: it needs the page's script"

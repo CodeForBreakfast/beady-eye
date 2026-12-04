@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "bun build src/surface.js --target browser --minify --outfile ../src/view/draw/html/surface.js"
+    "build": "bun build src/surface.js --target browser --production --outfile ../src/view/draw/html/surface.js"
   },
   "dependencies": {
     "@a2ui/lit": "0.16.0",
