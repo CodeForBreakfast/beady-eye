@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::bound::{truth_of, Scope};
 use super::drawn::ROOT;
-use super::{Budget, Children, Component, Surface, VERSION};
+use super::{Budget, Check, Children, Component, Surface, VERSION};
 use crate::collect::bd::Write;
 
 /// The event name the convention reserves for dismissing the bead.
@@ -69,6 +69,36 @@ pub(crate) fn answer(message: &Value) -> Answer {
     }
 }
 
+/// What a Button's action does when pressed, by its kind alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Acts {
+    /// Sends an event, which answers the bead.
+    Answers,
+    /// Calls `openUrl`, which opens a link and writes nothing.
+    Opens,
+    /// Calls any other function, which does nothing a reader can see.
+    Nothing,
+}
+
+/// What the Button action `action` does when pressed.
+pub(super) fn acts(action: &Value) -> Acts {
+    match action.get("functionCall") {
+        None => Acts::Answers,
+        Some(call) if call["@call"] == OPEN_URL => Acts::Opens,
+        Some(_) => Acts::Nothing,
+    }
+}
+
+/// The message of each of `checks` that fails in `scope`, in their order. A
+/// check that says nothing fails with an empty message.
+pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
+    checks
+        .iter()
+        .filter(|check| !truth_of(&scope.resolve(&check.condition)))
+        .map(|check| check.message.clone().unwrap_or_default())
+        .collect()
+}
+
 impl Surface {
     /// What pressing the Button `button` does, at the time `at`, given as an
     /// ISO 8601 timestamp. `item` picks which of its instances inside the
@@ -82,19 +112,16 @@ impl Surface {
         ) else {
             return Pressed::Nothing;
         };
-        let failing: Vec<String> = checks
-            .iter()
-            .filter(|check| !truth_of(&scope.resolve(&check.condition)))
-            .map(|check| check.message.clone().unwrap_or_default())
-            .collect();
+        let failing = failing(checks, &scope);
         if !failing.is_empty() {
             return Pressed::Disabled(failing);
         }
-        if let Some(call) = action.get("functionCall") {
-            return match call["@call"].as_str() {
-                Some(OPEN_URL) => Pressed::Opens(scope.text(&call["args"]["url"])),
-                _ => Pressed::Nothing,
-            };
+        match acts(action) {
+            Acts::Opens => {
+                return Pressed::Opens(scope.text(&action["functionCall"]["args"]["url"]));
+            }
+            Acts::Nothing => return Pressed::Nothing,
+            Acts::Answers => {}
         }
         let event = &action["event"];
         let mut sent = Map::new();

@@ -1,6 +1,6 @@
 //! A surface drawn as rows of the bead window: each component as rows of its
-//! own, laid out by the layout components around it, and every input greyed
-//! because the terminal presses nothing.
+//! own, laid out by the layout components around it. Every input is greyed,
+//! because the terminal edits none, and so is every Button no press reaches.
 
 use std::collections::BTreeSet;
 use std::net::Ipv6Addr;
@@ -10,7 +10,10 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, truth_of, Scope};
-use super::{Budget, Children, Choice, Component, Refusal, Surface, BYTES_A_UNIT};
+use super::press::{acts, failing, Acts};
+use super::{
+    Budget, Children, Choice, Component, Pressable, Refusal, Surface, Takes, BYTES_A_UNIT,
+};
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
 use crate::view::palette;
@@ -50,26 +53,46 @@ const CARD_SIDES: usize = 4;
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
 
-/// The rows a surface draws, with the URL each linked span goes to.
+/// The rows a surface draws, with the URL each linked span goes to and the
+/// spans each Button a press reaches is drawn as.
 #[derive(Debug, Default)]
 pub(crate) struct Drawn {
     pub(crate) rows: Vec<Vec<Span<'static>>>,
     /// Which span of which row is a link, and where it goes.
     pub(crate) links: Vec<(usize, usize, String)>,
+    /// Each Button a press reaches, in the order the surface draws them.
+    pub(crate) buttons: Vec<DrawnButton>,
 }
 
-/// One row while it is being laid out: its spans and the links among them.
+/// A Button a press reaches, and which span of which row it is drawn as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DrawnButton {
+    pub(crate) pressable: Pressable,
+    pub(crate) spans: Vec<(usize, usize)>,
+}
+
+/// What a span of a row being laid out is part of.
+#[derive(Debug, Clone)]
+enum Tag {
+    /// A link, to where it goes.
+    Link(String),
+    /// The Button a press reaches, by its place in `Drawing::pressable`.
+    Button(usize),
+}
+
+/// One row while it is being laid out: its spans, and which of them are part
+/// of a link or a Button.
 #[derive(Debug, Clone, Default)]
 struct Row {
     spans: Vec<Span<'static>>,
-    links: Vec<(usize, String)>,
+    tags: Vec<(usize, Tag)>,
 }
 
 impl Row {
     fn of(spans: Vec<Span<'static>>) -> Self {
         Row {
             spans,
-            links: Vec::new(),
+            tags: Vec::new(),
         }
     }
 
@@ -90,15 +113,23 @@ impl Row {
     /// `label` added to the end of the row as a link to `to`.
     fn linked(&mut self, to: &str, label: Option<String>) {
         if let Some(label) = label {
-            self.links.push((self.spans.len(), to.to_string()));
+            self.tags
+                .push((self.spans.len(), Tag::Link(to.to_string())));
             self.spans.push(Span::styled(label, palette::LINK));
         }
+    }
+
+    /// The row with every span tagged as part of the Button `button`.
+    fn pressed_as(mut self, button: usize) -> Self {
+        self.tags
+            .extend((0..self.spans.len()).map(|span| (span, Tag::Button(button))));
+        self
     }
 
     /// The row with `spans` in front of it.
     fn behind(mut self, spans: Vec<Span<'static>>) -> Self {
         let shift = spans.len();
-        for (at, _) in &mut self.links {
+        for (at, _) in &mut self.tags {
             *at += shift;
         }
         let mut row = spans;
@@ -148,19 +179,33 @@ pub(super) struct Shown {
 }
 
 impl Surface {
-    /// The surface drawn in `width` columns.
-    pub(crate) fn drawn(&self, width: usize) -> Result<Drawn, Refusal> {
+    /// The surface drawn in `width` columns, for a bead that `takes` an
+    /// answer from a press or not.
+    pub(crate) fn drawn(&self, width: usize, takes: Takes) -> Result<Drawn, Refusal> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, takes);
         let rows = drawing.component(ROOT, &Scope::root(&self.model, &budget), width.max(1));
         if let Some(refusal) = budget.refusal() {
             return Err(refusal);
         }
-        let mut drawn = Drawn::default();
+        let mut drawn = Drawn {
+            buttons: drawing
+                .pressable
+                .into_iter()
+                .map(|pressable| DrawnButton {
+                    pressable,
+                    spans: Vec::new(),
+                })
+                .collect(),
+            ..Drawn::default()
+        };
         for (at, row) in rows.into_iter().enumerate() {
-            drawn
-                .links
-                .extend(row.links.into_iter().map(|(span, to)| (at, span, to)));
+            for (span, tag) in row.tags {
+                match tag {
+                    Tag::Link(to) => drawn.links.push((at, span, to)),
+                    Tag::Button(button) => drawn.buttons[button].spans.push((at, span)),
+                }
+            }
             drawn.rows.push(row.spans);
         }
         Ok(drawn)
@@ -170,7 +215,7 @@ impl Surface {
     #[cfg(test)]
     pub(super) fn shown(&self) -> Vec<Shown> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, Takes::NoAnswer);
         drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
         drawing.shown
     }
@@ -182,18 +227,35 @@ struct Drawing<'a> {
     /// What the drawing has left to spend, which every component, every row
     /// and every text it draws spends.
     budget: &'a Budget,
+    /// Whether the bead takes an answer from a press.
+    takes: Takes,
+    /// Each Button a press reaches, in the order it is drawn.
+    pressable: Vec<Pressable>,
     #[cfg(test)]
     shown: Vec<Shown>,
 }
 
 impl<'a> Drawing<'a> {
-    fn new(surface: &'a Surface, budget: &'a Budget) -> Self {
+    fn new(surface: &'a Surface, budget: &'a Budget, takes: Takes) -> Self {
         Drawing {
             surface,
             budget,
+            takes,
+            pressable: Vec::new(),
             #[cfg(test)]
             shown: Vec::new(),
         }
+    }
+
+    /// Whether a press reaches the Button `id` drawn in `scope`: its checks
+    /// hold, and it opens a link or sends an event the bead takes.
+    fn reaches(&self, scope: &Scope, action: &Value, checks: &[super::Check]) -> bool {
+        let does = match acts(action) {
+            Acts::Answers => self.takes == Takes::Answers,
+            Acts::Opens => true,
+            Acts::Nothing => false,
+        };
+        does && failing(checks, scope).is_empty()
     }
 
     /// The component `id` drawn in `width` columns, or nothing once the
@@ -285,7 +347,10 @@ impl<'a> Drawing<'a> {
                 vec![image(description, &url, width)]
             }
             Component::Button {
-                child, borderless, ..
+                child,
+                borderless,
+                action,
+                checks,
             } => {
                 let (open, close) = BUTTON;
                 let label = if *borderless {
@@ -312,7 +377,18 @@ impl<'a> Drawing<'a> {
                         })
                         .collect()
                 };
-                greyed(label)
+                if !self.reaches(scope, action, checks) {
+                    return greyed(label);
+                }
+                let button = self.pressable.len();
+                self.pressable.push(Pressable {
+                    id: id.to_string(),
+                    item: scope.index,
+                });
+                label
+                    .into_iter()
+                    .map(|row| row.pressed_as(button))
+                    .collect()
             }
             // A placeholder is not drawn: in a window that is never typed
             // into, it would read as a value somebody gave.
@@ -533,8 +609,8 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
                     row = row.before(vec![Span::raw(" ".repeat(BESIDE))]);
                 }
                 let shift = row.spans.len();
-                row.links
-                    .extend(cell.links.into_iter().map(|(span, to)| (span + shift, to)));
+                row.tags
+                    .extend(cell.tags.into_iter().map(|(span, tag)| (span + shift, tag)));
                 row.spans.extend(cell.spans);
             }
             row
@@ -998,13 +1074,13 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         assert_eq!(
-            Drawing::new(&surface, &budget)
+            Drawing::new(&surface, &budget, Takes::NoAnswer)
                 .children(children, &scope, 60)
                 .len(),
             3
         );
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Takes::NoAnswer)
             .children(children, &scope, 60)
             .is_empty());
     }
@@ -1029,7 +1105,7 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Takes::NoAnswer)
             .children(children, &scope, 60)
             .is_empty());
     }

@@ -8,8 +8,10 @@ use super::drawn::Shown;
 use super::fixtures::fixtures;
 use super::press::{Answer, Pressed};
 use super::{
-    above_surface, read, without_surface, Budget, Component, Refusal, Surface, MOST_WORK,
+    above_surface, read, without_surface, Budget, Component, Pressable, Refusal, Surface, Takes,
+    MOST_WORK,
 };
+use crate::view::palette;
 use crate::collect::bd::Write;
 
 /// The word the fixtures' `because` uses for a refusal.
@@ -37,7 +39,7 @@ fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reas
                 read.unwrap_or_else(|refusal| panic!("{} is not drawn: {refusal:?}", fixture.name));
             assert!(
                 !surface
-                    .drawn(80)
+                    .drawn(80, Takes::NoAnswer)
                     .expect("a fixture is not too large")
                     .rows
                     .is_empty(),
@@ -207,6 +209,78 @@ fn every_press_a_fixture_names_does_what_it_says() {
     assert!(pressed > 0, "no fixture names a press");
 }
 
+/// Each Button a press reaches on the fixture `name`, drawn for a bead that
+/// `takes` answers or not, with the text of the spans it is drawn as. Each
+/// span is drawn in its own colours, where the terminal greys a Button no
+/// press reaches.
+fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
+    let fixture = super::fixtures::fixture(name);
+    let drawn = read(&fixture.stored, fixture.bead())
+        .and_then(|surface| surface.drawn(60, takes))
+        .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"));
+    drawn
+        .buttons
+        .into_iter()
+        .map(|button| {
+            let text = button
+                .spans
+                .iter()
+                .map(|&(row, span)| {
+                    let span = &drawn.rows[row][span];
+                    assert_ne!(span.style, span.style.patch(palette::QUIET), "{name}");
+                    span.content.to_string()
+                })
+                .collect();
+            (button.pressable, text)
+        })
+        .collect()
+}
+
+fn a_press_on(id: &str, item: Option<usize>) -> Pressable {
+    Pressable {
+        id: id.to_string(),
+        item,
+    }
+}
+
+/// On a bead that takes an answer, every Button whose checks hold is one a
+/// press reaches, in the order the surface draws them, and each instance a
+/// list template draws is one of its own.
+#[test]
+fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
+    assert_eq!(
+        pressable("layout", Takes::Answers),
+        [(a_press_on("noted", None), "[ Noted ]".to_string())]
+    );
+    assert_eq!(
+        pressable("list-template", Takes::Answers),
+        [
+            (a_press_on("award", Some(0)), "[ Award ]".to_string()),
+            (a_press_on("award", Some(1)), "[ Award ]".to_string()),
+        ]
+    );
+    assert_eq!(
+        pressable("dismiss", Takes::Answers),
+        [
+            (a_press_on("not_ours", None), "[ Not ours to dredge ]".to_string()),
+            (a_press_on("drop", None), "Drop the question".to_string()),
+        ]
+    );
+    assert_eq!(pressable("checks", Takes::Answers), []);
+}
+
+/// A Button that opens a link writes nothing, so a press reaches it on a
+/// bead that takes no answer, where every other Button is greyed.
+#[test]
+fn on_a_bead_taking_no_answer_only_a_button_opening_a_link_is_pressable() {
+    assert_eq!(pressable("layout", Takes::NoAnswer), []);
+    assert_eq!(pressable("dismiss", Takes::NoAnswer), []);
+    assert_eq!(
+        pressable("open-url", Takes::NoAnswer),
+        [(a_press_on("chart_link", None), "Open the chart".to_string())]
+    );
+}
+
 /// The fixture `name`, drawn in `width` columns, a row of text at a time.
 fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
     let fixture = fixtures()
@@ -217,7 +291,7 @@ fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
         .as_str()
         .expect("a fixture names its bead");
     read(&fixture.stored, bead)
-        .and_then(|surface| surface.drawn(width))
+        .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
         .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"))
         .rows
         .into_iter()
@@ -439,7 +513,7 @@ fn an_image_whose_description_fills_the_row_still_shows_its_link() {
         "description": "Depth chart of the north berth at low water springs",
     })];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(50))
+        .and_then(|surface| surface.drawn(50, Takes::NoAnswer))
         .expect("it is drawn");
     let row: String = drawn.rows[0]
         .iter()
@@ -466,7 +540,7 @@ fn an_image_links_only_to_a_web_address_with_a_host() {
             "description": "North berth",
         })];
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-            .and_then(|surface| surface.drawn(60))
+            .and_then(|surface| surface.drawn(60, Takes::NoAnswer))
             .expect("it is drawn");
         let row: String = drawn.rows[0]
             .iter()
@@ -554,7 +628,7 @@ fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
     let text = format!("Fell.\n\n{definitions}");
     let components = vec![json!({"id": "root", "component": "Text", "text": text})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    let drawn = surface.drawn(1).expect("it is not too large");
+    let drawn = surface.drawn(1, Takes::NoAnswer).expect("it is not too large");
     assert_eq!(drawn.rows.len(), "Fell.".len());
 }
 
@@ -577,7 +651,7 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
         }));
     }
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+    assert_eq!(surface.drawn(60, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
 }
 
 /// Every item of a list binds a large value in the data model. Each binding
@@ -595,7 +669,7 @@ fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
         "dataModel": {"items": vec![0; 1000], "silt": "x".repeat(100_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+    assert_eq!(surface.drawn(60, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
 }
 
 /// `@index` is the item's place in the list a template draws, and there
@@ -671,7 +745,7 @@ fn a_template_from_the_data_model_calling_an_undocumented_function_falls_back() 
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
     assert_eq!(
-        surface.drawn(60).err(),
+        surface.drawn(60, Takes::NoAnswer).err(),
         Some(Refusal::AgentFunction("tideAt".to_string()))
     );
 }
@@ -694,7 +768,7 @@ fn a_long_text_within_the_budget_is_drawn() {
     let components =
         vec![json!({"id": "root", "component": "Text", "text": "silt ".repeat(200_000)})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    let drawn = surface.drawn(200).expect("it is drawn");
+    let drawn = surface.drawn(200, Takes::NoAnswer).expect("it is drawn");
     assert_eq!(drawn.rows.len(), 5_000);
 }
 
@@ -705,7 +779,7 @@ fn a_text_that_would_wrap_past_the_budget_is_too_large() {
     let components =
         vec![json!({"id": "root", "component": "Text", "text": "silt".repeat(300_000)})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(1).err(), Some(Refusal::TooLarge));
+    assert_eq!(surface.drawn(1, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
 }
 
 /// Each option of a choice fits the budget on its own, but together they
@@ -725,7 +799,7 @@ fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
         "dataModel": {"berth": "x".repeat(2_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
+    assert_eq!(surface.drawn(4, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
 }
 
 /// Each option's value is read to look it up among the values chosen, so
@@ -771,7 +845,7 @@ fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
         "dataModel": {"items": vec![0; 15_000]},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(300).err(), Some(Refusal::TooLarge));
+    assert_eq!(surface.drawn(300, Takes::NoAnswer).err(), Some(Refusal::TooLarge));
 }
 
 /// A property the catalog gives a fixed set of choices takes one of them,
@@ -856,7 +930,7 @@ fn an_image_description_of_several_lines_is_drawn_on_one() {
             "description": "North\n\tberth\u{7}",
         })];
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-            .and_then(|surface| surface.drawn(width))
+            .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
             .expect("it is drawn");
         let row: String = drawn.rows[0]
             .iter()
@@ -934,7 +1008,7 @@ fn a_button_whose_label_wraps_keeps_its_brackets() {
         json!({"id": "said", "component": "Text", "text": "Dredge the north berth"}),
     ];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(14))
+        .and_then(|surface| surface.drawn(14, Takes::NoAnswer))
         .expect("it is drawn");
     let rows: Vec<String> = drawn
         .rows
@@ -983,7 +1057,7 @@ fn stored_with(bead: &str, components: Vec<Value>, model: Value) -> String {
 /// The rows `stored` draws for `ark-7d3` in `width` columns, as text.
 fn drawn_rows(stored: &str, width: usize) -> Result<Vec<String>, Refusal> {
     read(stored, "ark-7d3")
-        .and_then(|surface| surface.drawn(width))
+        .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
         .map(|drawn| {
             drawn
                 .rows
@@ -1234,7 +1308,7 @@ fn an_image_whose_url_fills_the_row_links_from_its_description() {
             image["description"] = json!(description);
         }
         let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
-            .and_then(|surface| surface.drawn(30))
+            .and_then(|surface| surface.drawn(30, Takes::NoAnswer))
             .expect("it is drawn");
         let row: String = drawn.rows[0]
             .iter()

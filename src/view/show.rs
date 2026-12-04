@@ -15,7 +15,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui;
+use crate::view::a2ui::{self, DrawnButton, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -378,6 +378,9 @@ pub struct Page {
     pub sections: usize,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
+    /// Each Button of the bead's A2UI surface a press reaches, in the order
+    /// the surface draws them, with the spans of the page it is drawn as.
+    pub(crate) buttons: Vec<DrawnButton>,
     /// The sections that name beads, in the order they are drawn.
     pub tied: Vec<Tied>,
     /// The rows the description's and the notes' sections each take, from
@@ -757,7 +760,9 @@ pub fn said(
     let Described {
         rows: described,
         links: mut surface_links,
+        buttons: mut surface_buttons,
     } = described(node, describing, room, &prose);
+    let mut buttons = Vec::new();
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -807,6 +812,14 @@ pub fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
+                    buttons.extend(surface_buttons.drain(..).map(|button| DrawnButton {
+                        spans: button
+                            .spans
+                            .into_iter()
+                            .map(|(row, span)| (drawn.start + row, span))
+                            .collect(),
+                        ..button
+                    }));
                 }
                 written.push((from..drawn.end, prose));
             }
@@ -828,17 +841,20 @@ pub fn said(
         badges: badged,
         sections,
         related,
+        buttons,
         tied: lists,
         prose: written,
         marks,
     }
 }
 
-/// The rows under `DESCRIPTION`, with the links among the surface's rows by
-/// the row of the section they are on.
+/// The rows under `DESCRIPTION`, with the links among the surface's rows and
+/// the spans of each Button a press reaches, by the row of the section they
+/// are on.
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
+    buttons: Vec<DrawnButton>,
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -871,12 +887,18 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
+        buttons: Vec::new(),
     };
     let stored = match describing {
         Describing::Description => return alone(description()),
         Describing::Surface(stored) => stored,
     };
-    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
+    let takes = if node.awaits_a_human() {
+        Takes::Answers
+    } else {
+        Takes::NoAnswer
+    };
+    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room, takes)) {
         Ok(drawn) => drawn,
         Err(refusal) => {
             let mut rows = quiet(phrase::surface_refused(&refusal));
@@ -904,8 +926,24 @@ fn described(
             (first + row, mark)
         })
         .collect();
+    let buttons = drawn
+        .buttons
+        .into_iter()
+        .map(|button| DrawnButton {
+            spans: button
+                .spans
+                .into_iter()
+                .map(|(row, span)| (first + row, span + 1))
+                .collect(),
+            ..button
+        })
+        .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    Described { rows, links }
+    Described {
+        rows,
+        links,
+        buttons,
+    }
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,

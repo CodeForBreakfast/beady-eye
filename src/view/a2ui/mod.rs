@@ -24,6 +24,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 pub use marked::{above_surface, without_surface};
+pub(crate) use drawn::DrawnButton;
+pub(crate) use press::{answer, Answer, Pressed};
+
+/// Whether the bead a surface is drawn for takes an answer from a press: it
+/// is open and labelled `human`, and the viewer can write to its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Answers,
+    NoAnswer,
+}
+
+/// One Button a press reaches: its id, and which instance of it the nearest
+/// list template draws, counted from 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pressable {
+    pub id: String,
+    pub item: Option<usize>,
+}
 
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";

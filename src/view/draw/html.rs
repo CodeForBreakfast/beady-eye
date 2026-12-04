@@ -15,7 +15,6 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 
 use crate::app::Awaited;
-use crate::collect::bd::NEEDS_A_HUMAN;
 use crate::config::Colour;
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
@@ -206,9 +205,7 @@ fn applies(write: Write, node: &Node) -> bool {
         Write::Comment | Write::Priority => true,
         Write::Close | Write::Defer => !closed,
         Write::Reopen => closed,
-        Write::Respond | Write::Dismiss => {
-            !closed && node.labels.iter().any(|label| label == NEEDS_A_HUMAN)
-        }
+        Write::Respond | Write::Dismiss => node.awaits_a_human(),
         Write::Release => false,
     }
 }
@@ -2648,6 +2645,7 @@ const COPIES: &str = r##"addEventListener("click", (event) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::bd::NEEDS_A_HUMAN;
     use pretty_assertions::assert_eq;
 
     use crate::model::anomaly::Anomaly;
