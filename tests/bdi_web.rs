@@ -1659,6 +1659,39 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         GIVING_UP,
     );
 
+    // A Button whose action the renderer cannot work out fails only the
+    // press, here a link to an address a browser is not let open, and the
+    // surface stays drawn.
+    let mut linking = a_surface_saying("The lamp is lit");
+    linking["createSurface"]["components"][2]["action"] = serde_json::json!(
+        {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}
+    );
+    tracker.holds(&surfaced(MARKED, &linking));
+    page.until(
+        "document.querySelector('aside .a2ui').dataset.stored.includes('openUrl') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(
+        "window.reported = []; \
+         document.querySelector('aside .a2ui a2ui-surface').surface.onError \
+           .subscribe((error) => reported.push(error.code))",
+    );
+    page.evaluate("document.querySelector('aside .a2ui button').focus()");
+    page.press("Enter", false);
+    page.until(
+        "reported.includes('EXPRESSION_ERROR') \
+         || !!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": false, "above": true, "drawn": true, "refused": false,
+            "surface": "The lamp is lit Re-silver it",
+        })
+    );
+
     // So does a part whose words the renderer cannot work out, here a
     // number asked for to more places than a browser formats.
     let mut counting = a_surface_saying("unused");

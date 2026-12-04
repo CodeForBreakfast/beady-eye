@@ -117,10 +117,21 @@ const draw = (holder) => {
     if (stillShown()) refuse([failure]);
   };
   // The renderer reports here what it could not work out as it draws, such
-  // as a function's words, and draws nothing in their place. An action's
-  // failure belongs to the press, not to the drawing.
+  // as a function's words, and draws nothing in their place. It works out a
+  // Button's action as the Button is pressed and reports a failure there
+  // the same way, but that failure belongs to the press, not to the drawing.
+  let pressing = false;
+  shown.addEventListener(
+    "click",
+    (event) => {
+      if (!event.composedPath().some((on) => on.localName === "a2ui-basic-button")) return;
+      pressing = true;
+      setTimeout(() => (pressing = false));
+    },
+    { capture: true },
+  );
   surface.onError.subscribe((error) => {
-    if (error.code !== "INVALID_ACTION") failed(error);
+    if (error.code !== "INVALID_ACTION" && !pressing) failed(error);
   });
   shown.surface = surface;
   holder.append(shown);
