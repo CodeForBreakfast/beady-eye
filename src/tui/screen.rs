@@ -2880,12 +2880,7 @@ mod tests {
     /// finds its tracker. The bead awaits a human where `labels` says so.
     /// What the screen writes and opens is kept beside it.
     fn pressing(name: &str, labels: &[&str]) -> (Shown, Writing, Opening) {
-        let fixture = fixture(name);
-        let mut snapshot = a_grove_holding(&fixture, "");
-        for tree in &mut snapshot.collected {
-            Arc::make_mut(tree).beads[0].labels = labels.iter().map(|l| l.to_string()).collect();
-        }
-        snapshot.trees = snapshot.collected.clone();
+        let snapshot = labelled_grove(name, labels);
         let grove: Project =
             toml::from_str("name = \"grove\"\npath = \"/srv/work/grove\"").expect("a project");
         let (writing, opening) = (Writing::default(), Opening::default());
@@ -2903,6 +2898,16 @@ mod tests {
         assert!(shown.apply(Action::ShowBead));
         bead_view(&mut shown, 120, 40);
         (shown, writing, opening)
+    }
+
+    /// The grove holding the fixture `name`'s bead, labelled `labels`.
+    fn labelled_grove(name: &str, labels: &[&str]) -> Snapshot {
+        let mut snapshot = a_grove_holding(&fixture(name), "");
+        for tree in &mut snapshot.collected {
+            Arc::make_mut(tree).beads[0].labels = labels.iter().map(|l| l.to_string()).collect();
+        }
+        snapshot.trees = snapshot.collected.clone();
+        snapshot
     }
 
     const AWAITING_A_HUMAN: &[&str] = &[NEEDS_A_HUMAN];
@@ -3011,6 +3016,21 @@ mod tests {
                 String::new()
             )]
         );
+    }
+
+    /// A collection that lands between the frame and the press can leave the
+    /// bead awaiting no human, and then the press writes nothing.
+    #[test]
+    fn a_press_on_a_bead_that_has_stopped_awaiting_a_human_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", None)));
+
+        shown.collected(labelled_grove("dismiss", &[]));
+
+        assert!(shown.press());
+        assert_eq!(writing.made(), []);
     }
 
     /// A click on a Button presses it, and the column it landed in decides

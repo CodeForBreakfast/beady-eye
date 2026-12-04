@@ -1885,6 +1885,32 @@ pub(super) mod tests {
         );
     }
 
+    /// A click while the entry is up leaves it with the write unmade, as Esc
+    /// does, and lands on nothing.
+    #[test]
+    fn a_click_leaves_the_entry_for_the_bead_window() {
+        let mut view = Recorder::default();
+        driven(
+            &mut view,
+            waiting(vec![
+                Event::Key(key(KeyCode::Enter)),
+                Event::Key(key(KeyCode::Char('x'))),
+                Event::Clicked { column: 0, row: 3 },
+                Event::Key(key(KeyCode::Char('j'))),
+                Event::Key(key(KeyCode::Char('q'))),
+                Event::Key(key(KeyCode::Char('q'))),
+            ]),
+        );
+
+        assert_eq!(view.typed, [Typing::Abandoned]);
+        assert!(view.clicked.is_empty(), "the click landed on nothing");
+        assert_eq!(
+            view.scrolled,
+            [Motion::NextRow],
+            "j after the click scrolled the bead, so the window was back"
+        );
+    }
+
     /// A write given no words has nothing to wait for, so it is made at the
     /// press and the window stays as it was.
     #[test]
