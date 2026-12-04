@@ -486,6 +486,27 @@ fn texts_that_would_wrap_beside_each_other_lie_one_under_another() {
     assert_eq!(drawn, ["Breakwater lighthouse", "Harbourage boathouses"]);
 }
 
+/// A Row whose gaps alone fill the window draws its children one under
+/// another without measuring them first, so it draws whatever the same
+/// children draw in a Column. A Column leaves a blank row between them and
+/// the Row does not.
+#[test]
+fn a_row_whose_gaps_fill_the_window_draws_whatever_a_column_of_its_children_draws() {
+    const CHILDREN: usize = 21;
+    let surface = |stacking: &str| {
+        vec![
+            json!({"id": "root", "component": stacking, "children": vec!["tide"; CHILDREN]}),
+            json!({"id": "tide", "component": "Text", "text": "ebb ".repeat(40_000)}),
+        ]
+    };
+    let column = drawn_rows(&stored("ark-7d3", surface("Column")), 40).expect("it draws");
+    let row = drawn_rows(&stored("ark-7d3", surface("Row")), 40).expect("it draws");
+    let written = |rows: &[String]| -> Vec<String> {
+        rows.iter().filter(|row| !row.is_empty()).cloned().collect()
+    };
+    assert!(written(&row) == written(&column));
+}
+
 /// A Card in a Row keeps its box however little it holds.
 #[test]
 fn a_card_holding_only_a_rule_across_keeps_its_box_in_a_row() {

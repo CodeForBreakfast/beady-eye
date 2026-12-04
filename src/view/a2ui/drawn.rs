@@ -471,13 +471,15 @@ impl<'a> Drawing<'a> {
     ) -> Vec<Row> {
         let laid = self.drawing_any(children, scope);
         let gaps = BESIDE * laid.len().saturating_sub(1);
-        let room = width.saturating_sub(gaps);
+        if gaps >= width {
+            return self.under(&laid, width);
+        }
+        let room = width - gaps;
         let along: Vec<Along> = laid
             .iter()
             .map(|(id, scope)| self.along(id, scope, room))
             .collect();
-        let widths = (gaps < width).then(|| flex::widths(&along, room)).flatten();
-        let Some(widths) = widths else {
+        let Some(widths) = flex::widths(&along, room) else {
             return self.under(&laid, width);
         };
         // A child that draws differently stretched is drawn after the rest,
