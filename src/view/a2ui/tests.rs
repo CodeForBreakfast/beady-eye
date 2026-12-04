@@ -1,47 +1,12 @@
 //! The shared fixtures under `docs/a2ui-fixtures/`, read and drawn as the
 //! bead window reads and draws a bead's surface.
 
-use std::fs;
-use std::path::PathBuf;
-
 use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
+use super::fixtures::fixtures;
 use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
-
-struct Fixture {
-    name: String,
-    stored: String,
-    expect: Value,
-}
-
-fn fixtures() -> Vec<Fixture> {
-    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
-    let mut names: Vec<String> = fs::read_dir(&at)
-        .expect("the fixtures are there")
-        .filter_map(|entry| {
-            let name = entry.ok()?.file_name().into_string().ok()?;
-            Some(name.strip_suffix(".expect.json")?.to_string())
-        })
-        .collect();
-    names.sort();
-    assert!(!names.is_empty(), "no fixtures under {}", at.display());
-    names
-        .into_iter()
-        .map(|name| {
-            let read = |suffix: &str| {
-                fs::read_to_string(at.join(format!("{name}.{suffix}.json")))
-                    .unwrap_or_else(|e| panic!("{name}.{suffix}.json reads: {e}"))
-            };
-            Fixture {
-                stored: read("surface"),
-                expect: serde_json::from_str(&read("expect")).expect("an expectation is JSON"),
-                name,
-            }
-        })
-        .collect()
-}
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {

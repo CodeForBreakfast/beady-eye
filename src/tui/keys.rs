@@ -167,12 +167,6 @@ pub(super) const BINDINGS: &[Binding] = &[
         hint: None,
     },
     Binding {
-        keys: &[alone(KeyCode::Char('i'), "i")],
-        action: Action::SwapDescription,
-        does: "in the bead view, hide or show the A2UI surface",
-        hint: None,
-    },
-    Binding {
         keys: &[alone(KeyCode::Char('m'), "m")],
         action: Action::Write(Write::Comment),
         does: "in the bead view, comment on the bead",
@@ -617,7 +611,6 @@ pub(super) mod tests {
             Action::FocusForest,
             Action::ShowBead,
             Action::NextRelated,
-            Action::SwapDescription,
             Action::Back,
             Action::CopyId,
             Action::ShowBindings,
@@ -665,7 +658,6 @@ pub(super) mod tests {
                 | Action::FocusForest
                 | Action::ShowBead
                 | Action::NextRelated
-                | Action::SwapDescription
                 | Action::Back
                 | Action::CopyId
                 | Action::ShowBindings
