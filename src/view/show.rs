@@ -3137,6 +3137,26 @@ mod tests {
         view
     }
 
+    /// The ring is brought back only where none of the rows it was drawn
+    /// across is inside the window, and bringing it back reveals it on the
+    /// next frame.
+    #[test]
+    fn the_ring_is_brought_back_only_from_out_of_view() {
+        let brought_back = |rows: (usize, usize)| {
+            let mut view = looking(10, 8, 40);
+            view.ring_rows = Some(rows);
+            let back = view.bring_back_the_ring();
+            assert_eq!(view.moved, back, "{rows:?}");
+            back
+        };
+
+        assert!(!brought_back((10, 10)), "on the window's top row");
+        assert!(!brought_back((17, 17)), "on the window's bottom row");
+        assert!(!brought_back((8, 10)), "running on into the window");
+        assert!(brought_back((9, 9)), "just above the window");
+        assert!(brought_back((18, 18)), "just below the window");
+    }
+
     /// Scrolling up to a row above the window puts that row at the top and
     /// goes no further: a jump that overshot would move the reader past the
     /// thing they asked to see.
