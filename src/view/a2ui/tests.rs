@@ -298,6 +298,43 @@ fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
     assert!(moored[1].contains(r#""berth":"Saltpan""#), "{}", moored[1]);
 }
 
+/// A press names a Button by the place it was drawn at, so a press whose
+/// place no longer draws that Button, as after the surface changed under the
+/// frame, presses nothing.
+#[test]
+fn a_press_on_a_place_that_draws_another_button_presses_nothing() {
+    let surface = stored(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["moor", "cast_off"]}),
+            json!({"id": "moor", "component": "Button", "child": "moor_said",
+                   "action": {"event": {"name": "moor"}}}),
+            json!({"id": "moor_said", "component": "Text", "text": "Moor"}),
+            json!({"id": "cast_off", "component": "Button", "child": "cast_off_said",
+                   "action": {"event": {"name": "cast_off"}}}),
+            json!({"id": "cast_off_said", "component": "Text", "text": "Cast off"}),
+        ],
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let pressing =
+        |at: &[usize]| surface.press(&a_press_on("moor", at), "2026-03-02T09:00:00.000Z");
+
+    assert!(
+        matches!(pressing(&[0]), Pressed::Answers(_)),
+        "the place it is drawn at"
+    );
+    assert_eq!(
+        pressing(&[1]),
+        Pressed::Nothing,
+        "where another Button is drawn"
+    );
+    assert_eq!(
+        pressing(&[0, 0]),
+        Pressed::Nothing,
+        "below where it is drawn"
+    );
+}
+
 /// What a Button's action sends is resolved as everything else drawn is, so
 /// a value in it that does not resolve leaves the surface malformed, and a
 /// press on it sends nothing.
