@@ -2545,7 +2545,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     return at && same(at, want) ? at : null;
   };
   const reconcile = (now, next) => {
-    if (now.matches?.(".a2ui")) return void (now.dataset.stored = next.dataset.stored);
+    if (now.matches?.(".a2ui")) return void Object.assign(now.dataset, { stored: next.dataset.stored, script: next.dataset.script });
     if (now.isEqualNode(next)) return;
     if (now.nodeType !== Node.ELEMENT_NODE) return void (now.nodeValue = next.nodeValue);
     const leftToTheReader = (name) => name === "open" && now.matches("details");
@@ -2611,12 +2611,18 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// The part of the page's script that fetches A2UI's renderer where the
 /// page holds a bead's A2UI surface, as it opens and each time it is kept
 /// current. The renderer draws every surface on the page, and a surface a
-/// redraw brings in, so it is fetched once. The page's script leaves the
-/// surface's element to it but for the surface it holds. Where the renderer
-/// cannot be loaded, the element is marked so the page says so.
+/// redraw brings in, so it is fetched only until one is drawing. The page's
+/// script leaves the surface's element to it but for the surface it holds
+/// and where the renderer is fetched from, which a `bdi web` serving another
+/// renderer moves. Where the renderer cannot be loaded, the element is
+/// marked so the page says so, until a later fetch loads it.
 const DRAWS_SURFACES: &str = r##"const drawSurfaces = () => {
+  if (customElements.get("a2ui-surface")) return;
   for (const surface of document.querySelectorAll(".a2ui[data-script]")) {
-    import(surface.dataset.script).catch(() => (surface.dataset.unloaded = ""));
+    import(surface.dataset.script).then(
+      () => delete surface.dataset.unloaded,
+      () => (surface.dataset.unloaded = ""),
+    );
   }
 };
 addEventListener("DOMContentLoaded", drawSurfaces);
@@ -7126,12 +7132,6 @@ mod tests {
             "{STYLE}"
         );
         assert!(
-            DRAWS_SURFACES.contains(
-                "import(surface.dataset.script).catch(() => (surface.dataset.unloaded = \"\"))"
-            ),
-            "{DRAWS_SURFACES}"
-        );
-        assert!(
             STYLE.contains(".written:has(.a2ui[data-refused]) .refused{display:block}"),
             "{STYLE}"
         );
@@ -7139,6 +7139,33 @@ mod tests {
 
     /// The surface is handed to the page's script as it is stored, in an
     /// attribute on one line, so a change to it is one line of a patch.
+    /// A page kept current across a `bdi web` that serves another renderer
+    /// takes the renderer's new place from the redraw. It loads from there
+    /// where no renderer is drawing yet, such as where the older one could
+    /// not be loaded, and then stops saying it could not.
+    #[test]
+    fn a_redraw_naming_another_renderer_is_where_the_page_loads_it_from() {
+        assert!(
+            KEPT_CURRENT.contains(
+                "if (now.matches?.(\".a2ui\")) return void Object.assign(now.dataset, \
+                 { stored: next.dataset.stored, script: next.dataset.script });"
+            ),
+            "{KEPT_CURRENT}"
+        );
+        assert!(
+            DRAWS_SURFACES.contains("if (customElements.get(\"a2ui-surface\")) return;"),
+            "{DRAWS_SURFACES}"
+        );
+        assert!(
+            DRAWS_SURFACES.contains(
+                "import(surface.dataset.script).then(\n      \
+                 () => delete surface.dataset.unloaded,\n      \
+                 () => (surface.dataset.unloaded = \"\"),\n    );"
+            ),
+            "{DRAWS_SURFACES}"
+        );
+    }
+
     #[test]
     fn the_stored_surface_reaches_the_page_as_stored_on_one_line() {
         let html = surfaced_page(MARKED, DRAWABLE, Some(SURFACE_KEY));
