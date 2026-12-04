@@ -30714,7 +30714,7 @@ class Server extends Protocol {
   }
 }
 // package.json
-var version2 = "0.4.4";
+var version2 = "0.5.0";
 
 // src/server.ts
 var aBead = {
