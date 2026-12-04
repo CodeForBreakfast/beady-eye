@@ -9,3 +9,5 @@ Minor release, **0.49.0 → 0.50.0**.
 **A bead's window in the terminal names the writes the bead takes.** The foot lists each one with its key, such as `R respond` and `X dismiss` on a bead waiting on your answer. A key for a write the bead cannot take, such as `o` on an open bead, does nothing.
 
 **A bead's page in `bdi web` says when a write from it lands.** After a comment, a close or any other write the page offers, the top of the bead's panel says what was made, in the words the terminal's foot uses, such as `arkham · ark-7 · commented on`.
+
+**A write bd refuses from a bead's page in `bdi web` leaves you on that page.** The top of the bead's panel says why, and the write's entry stays open with the words you typed, until you shut it.

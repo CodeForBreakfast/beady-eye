@@ -904,6 +904,75 @@ fn escape_never_takes_the_reader_away_from_words_typed() {
     );
 }
 
+/// A write bd refuses leaves the reader on the bead's page, at the bead's
+/// own address, with the reason at the top of the bead's panel and the
+/// words they typed in the write's open entry. A change arriving from
+/// elsewhere leaves both, and shutting the entry lets the reason go.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_bd_refuses_keeps_the_reader_on_the_bead_with_why_and_their_words() {
+    let home = a_home_naming_one_project_settled(
+        "web-write-refused",
+        &format!("[tui]\nrefresh_seconds = 1\n{WRITES_AS_CARTER}"),
+    );
+    let named = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a home has a name")
+        .to_string();
+    let (_web, address, tracker) = serving(&home, THE_DESCRIBED_SUBTREE, &["--writes"]);
+    tracker.refuses_for(&named, COMMENTED, "Error: connection refused");
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", THE_ROOT.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && document.querySelector('#write-comment')",
+        GIVING_UP,
+    );
+    page.press("m", false);
+    page.until(
+        "document.activeElement === document.querySelector('#write-comment textarea')",
+        GIVING_UP,
+    );
+    page.type_text("the gate is shut");
+    page.press("Enter", true);
+    page.until(
+        "document.readyState === 'complete' && !!document.getElementById('unwritten')",
+        GIVING_UP,
+    );
+    let left_as_refused = "[location.pathname, \
+          document.querySelector('.page>.head>#unwritten[role=alert]')?.textContent\
+            .startsWith('bd did not make the write'), \
+          document.querySelector('#write-comment').open, \
+          document.querySelector('#write-comment textarea').value]";
+    let refused = serde_json::json!([
+        format!("/arkham/{}", THE_ROOT.0),
+        true,
+        true,
+        "the gate is shut"
+    ]);
+    assert_eq!(page.evaluate(left_as_refused), refused);
+
+    tracker.holds(&with_the_root_changed(THE_DESCRIBED_SUBTREE, |root| {
+        root["priority"] = 0.into();
+    }));
+    page.until(
+        "document.querySelector('#write-priority>summary').textContent === 'P0'",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(left_as_refused),
+        refused,
+        "a change from elsewhere takes the reason or the words"
+    );
+
+    page.evaluate("document.querySelector('#write-comment>summary').click()");
+    page.until("!document.getElementById('unwritten')", GIVING_UP);
+}
+
 /// A write's entry holding words stays as the page is kept current, though
 /// the bead has changed so the page no longer offers that write, and it
 /// makes no write until the bead takes it again. An entry holding no words
@@ -2280,7 +2349,7 @@ fn the_page_a_comment_lands_on_says_it_was_made() {
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(
         page.contains(
-            "<div class=\"head\"><p class=\"landed\" role=\"status\">\
+            "<div class=\"head\" id=\"head\"><p class=\"landed\" role=\"status\">\
              arkham · dun-0tp · commented on</p>"
         ),
         "{page}"

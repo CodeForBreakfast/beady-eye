@@ -173,6 +173,7 @@ fn send_changes(
                 asked,
                 &held,
                 answering.writes.as_ref().map(|writer| writer.tokens),
+                None,
             )
             .1;
             let version = html::version(&drawn).unwrap_or_default().to_string();

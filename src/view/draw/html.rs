@@ -67,6 +67,22 @@ pub struct Drawn {
     /// The metadata key the config names for a bead's A2UI surface, where
     /// it names one.
     pub surface_key: Option<String>,
+    /// The write bd has just refused to make from the bead's page, where
+    /// the page answers one.
+    pub refused: Option<Refused>,
+}
+
+/// A write bd refused to make to `bead`, the words the reader typed for
+/// it, and why, as the bead's page says it in answer to the post. `back` is
+/// the bead's own address, which the page's script puts in place of the
+/// write's.
+#[derive(Debug, Clone)]
+pub struct Refused {
+    pub bead: BeadKey,
+    pub write: Write,
+    pub words: String,
+    pub why: String,
+    pub back: String,
 }
 
 /// The opening of the panel a bead's page shows the bead in. It can hold
@@ -111,6 +127,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
     let asked = &shown.asked;
     let matched = matches!(shown.landed, Some(Landed::On { .. }));
     let surface_key = drawn.surface_key.clone();
+    let refused = drawn.refused.clone();
     let drawing = Drawing {
         forest,
         linked: forest,
@@ -119,6 +136,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
         selected: (node.is_some() || matched).then(|| forest.selected_line()),
         writes: drawn.writes,
         surface_key: surface_key.as_deref(),
+        refused: refused.as_ref(),
     };
 
     let unhidden = shown.unhidden.as_ref().map(|unhidden| {
@@ -130,6 +148,7 @@ pub fn page(snapshot: Snapshot, layout: &Layout, asked: &Asked, drawn: Drawn) ->
             selected: None,
             writes: drawing.writes,
             surface_key: drawing.surface_key,
+            refused: drawing.refused,
         };
         (drawing, &unhidden.asked)
     });
@@ -258,12 +277,27 @@ fn entry_named(write: Write, class: Option<&str>) -> String {
 /// unless it is the one the page opens on. The button only opens the form,
 /// and the one inside it makes the write. A deferral offers days to pick,
 /// each a form of its own posting bd's word for it, beside a field for any
-/// other date.
-fn entry(html: &mut String, write: Write, action: &str, token: &str, opens_on: bool) {
+/// other date. An entry `typed` is open, with those words in its field.
+fn entry(
+    html: &mut String,
+    write: Write,
+    action: &str,
+    token: &str,
+    opens_on: bool,
+    typed: Option<&str>,
+) {
+    let opened = match (opens_on, typed) {
+        (true, _) => OPEN_AT_REST,
+        (false, Some(_)) => " open",
+        (false, None) => "",
+    };
+    let value = typed.map_or_else(String::new, |typed| {
+        format!(" value=\"{}\"", escaped(typed))
+    });
+    let typed = escaped(typed.unwrap_or_default());
     html.push_str(&format!(
-        "{}{}><summary>{}<kbd>{}</kbd></summary>",
+        "{}{opened}><summary>{}<kbd>{}</kbd></summary>",
         entry_named(write, None),
-        if opens_on { OPEN_AT_REST } else { "" },
         escaped(phrase::write_named(write)),
         page_key(write),
     ));
@@ -287,7 +321,7 @@ fn entry(html: &mut String, write: Write, action: &str, token: &str, opens_on: b
         html.push_str(&form_for(Some("foot along"), action, token));
         html.push_str(&format!(
             "<input name=\"{TEXT}\" maxlength=\"{LONGEST_COMMENT}\" autocomplete=\"off\" required \
-             placeholder=\"{}\" aria-label=\"{}\">{made}</form></div></details>",
+             placeholder=\"{}\" aria-label=\"{}\"{value}>{made}</form></div></details>",
             escaped(phrase::defer_placeholder()),
             escaped(label)
         ));
@@ -297,10 +331,10 @@ fn entry(html: &mut String, write: Write, action: &str, token: &str, opens_on: b
     let required = if write.needs_words() { " required" } else { "" };
     let field = match write {
         Write::Comment | Write::Respond => Some(format!(
-            "<textarea name=\"{TEXT}\" maxlength=\"{LONGEST_COMMENT}\"{required}></textarea>"
+            "<textarea name=\"{TEXT}\" maxlength=\"{LONGEST_COMMENT}\"{required}>{typed}</textarea>"
         )),
         Write::Close => Some(format!(
-            "<input name=\"{TEXT}\" maxlength=\"{LONGEST_COMMENT}\" autocomplete=\"off\"{required}>"
+            "<input name=\"{TEXT}\" maxlength=\"{LONGEST_COMMENT}\" autocomplete=\"off\"{required}{value}>"
         )),
         _ => None,
     };
@@ -444,6 +478,7 @@ struct Drawing<'a> {
     selected: Option<usize>,
     writes: Option<Tokens>,
     surface_key: Option<&'a str>,
+    refused: Option<&'a Refused>,
 }
 
 impl Drawing<'_> {
@@ -1125,8 +1160,21 @@ impl Drawing<'_> {
             .zip(show::related(node, &mentioned))
             .collect();
 
-        html.push_str("<div class=\"page\"><div class=\"head\">");
-        if let Some((bead, write)) = self.writes.and_then(|tokens| self.asked.written(&tokens)) {
+        // The page script matches the head by its id, so the head stays the
+        // same element whichever paragraph comes first in it.
+        html.push_str("<div class=\"page\"><div class=\"head\" id=\"head\">");
+        let refused = self.refused.filter(|refused| refused.bead == node.key());
+        if let Some(refused) = refused {
+            html.push_str(&format!(
+                "<p id=\"unwritten\" class=\"alert\" role=\"alert\" data-address=\"{}\" \
+                 data-write=\"{}\">{}</p>",
+                escaped(&refused.back),
+                segment(refused.write),
+                escaped(&refused.why)
+            ));
+        } else if let Some((bead, write)) =
+            self.writes.and_then(|tokens| self.asked.written(&tokens))
+        {
             html.push_str(&format!(
                 "<p class=\"landed\" role=\"status\">{}</p>",
                 escaped(&phrase::said(&Said::Written { bead, write }))
@@ -1195,6 +1243,9 @@ impl Drawing<'_> {
                     &self.asked.writing(&key, named),
                     &tokens.issue(&key, named),
                     write == Write::Respond,
+                    refused
+                        .filter(|refused| refused.write == write)
+                        .map(|refused| refused.words.as_str()),
                 );
             }
             html.push_str("</div>");
@@ -2433,7 +2484,20 @@ addEventListener("DOMContentLoaded", () => new ResizeObserver(shorten).observe(d
 /// the server is too busy to keep current asks again after as long as a
 /// quiet connection waits for a comment. Without it the page is the same
 /// page, drawn once.
+///
+/// A page answering a write bd refused puts the bead's own address in place
+/// of the write's before it asks for changes, so a reload asks for the
+/// bead's page rather than posting again. It keeps the reason and the
+/// words typed for the write through every change, until the reader shuts
+/// the write's entry or leaves.
 const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
+  const unwritten = document.getElementById("unwritten");
+  if (unwritten) {
+    history.replaceState(null, "", unwritten.dataset.address);
+    const entry = document.getElementById("write-" + unwritten.dataset.write);
+    for (const field of entry?.querySelectorAll("textarea,input:not([type=hidden])") ?? []) field.value = field.value;
+    entry?.addEventListener("toggle", () => entry.open || unwritten.remove());
+  }
   if (!window.EventSource) return;
   const drawn = document.documentElement.dataset.version;
   let since, changes, page;
@@ -2501,6 +2565,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     node.matches?.("details[data-key]") ? [node] : [...(node.querySelectorAll?.("details[data-key]") ?? [])];
   const drop = (gone) => {
     const next = gone.nextSibling;
+    if (gone === unwritten) return next;
     const kept = entriesIn(gone).filter(holdsWords);
     for (const entry of kept) {
       for (const button of entry.querySelectorAll("button")) button.disabled = true;
@@ -2882,6 +2947,7 @@ mod tests {
             lapsed: Vec::new(),
             writes: None,
             surface_key: None,
+            refused: None,
         }
     }
 
@@ -4601,7 +4667,7 @@ mod tests {
     fn a_beads_head_sits_directly_above_its_grid() {
         let html = page_of(with_the_bead_changed(|_| {}), &address(&key("smt-4kd3p.6")));
         let view = &html[html.find("<div class=\"page\">").expect("the bead view")..];
-        let head = view.find("<div class=\"head\">").expect("the head");
+        let head = view.find("<div class=\"head\" id=\"head\">").expect("the head");
         let grid = view.find("<dl class=\"fields\">").expect("the grid");
         assert_eq!(&view[element_end(view, head)..grid], "", "{view}");
     }
@@ -4641,7 +4707,7 @@ mod tests {
         };
         let html = page_of(described(), &address(&key("smt-4kd3p.6")));
         let view = &html[html.find("<div class=\"page\">").expect("the bead view")..];
-        let head = view.find("<div class=\"head\">").expect("the head");
+        let head = view.find("<div class=\"head\" id=\"head\">").expect("the head");
         let grid = view.find("<dl class=\"fields\">").expect("the grid");
         let lists = view
             .find("<section class=\"tied\">")
@@ -8001,7 +8067,7 @@ mod tests {
             assert!(text_of(aside).contains(title.as_str()), "{target}: {aside}");
             // The band heads the bead's view rather than taking a row of the
             // panel's own, which a phone lays out around its bar of actions.
-            let head = "<div class=\"page\"><div class=\"head\">";
+            let head = "<div class=\"page\"><div class=\"head\" id=\"head\">";
             let at = aside.find(&format!("{head}<p class=\"hidden\">"));
             let band = &aside[at.expect("a band heads the view") + head.len()..];
             assert!(
