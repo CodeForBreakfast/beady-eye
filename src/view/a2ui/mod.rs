@@ -528,8 +528,8 @@ fn an_identifier(name: &str) -> bool {
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     let terminal_draws = |kind: &str| DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind);
-    let (kinds, model) = checked(stored, bead, terminal_draws)?;
-    let components = kinds
+    let Checked { written, model } = checked(stored, bead, terminal_draws)?;
+    let components = written
         .into_iter()
         .map(|(id, written)| Ok((id, component(&written)?)))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
@@ -553,22 +553,24 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
 /// draws the whole basic catalog, and refuses anything else it finds wrong
 /// as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let (kinds, _) = checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
-    if !kinds.contains_key(drawn::ROOT) {
+    let checked = checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
+    if !checked.written.contains_key(drawn::ROOT) {
         return Err(Refusal::Malformed);
     }
     Ok(())
 }
 
-/// The components of `stored`, by id, and its data model, where it passes
-/// the convention's checks for a viewer that draws the components `draws`
-/// says it draws. Otherwise the first reason the convention gives for
-/// drawing the description instead.
-fn checked(
-    stored: &str,
-    bead: &str,
-    draws: impl Fn(&str) -> bool,
-) -> Result<(BTreeMap<String, Map<String, Value>>, Value), Refusal> {
+/// A stored surface that passes the convention's checks.
+struct Checked {
+    /// Each component as its writer wrote it, by its id.
+    written: BTreeMap<String, Map<String, Value>>,
+    model: Value,
+}
+
+/// `stored`, where it passes the convention's checks for a viewer that draws
+/// the components `draws` says it draws. Otherwise the first reason the
+/// convention gives for drawing the description instead.
+fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Checked, Refusal> {
     let message: Value = serde_json::from_str(stored).map_err(|_| Refusal::Malformed)?;
     let envelope = message.as_object().ok_or(Refusal::Malformed)?;
     let version = envelope.get("version").and_then(Value::as_str);
@@ -657,11 +659,11 @@ fn checked(
         return Err(Refusal::AgentFunction(call));
     }
     templates?;
-    let kinds = kinds
+    let written = kinds
         .into_iter()
         .map(|(id, written)| (id, written.clone()))
         .collect();
-    Ok((kinds, model))
+    Ok(Checked { written, model })
 }
 
 /// The values of a component that can hold a binding or a call: every
