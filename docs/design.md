@@ -4358,12 +4358,13 @@ its own:
   The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
   terminal whether it speaks the protocol, and waits for nothing: an answer
   arrives among the reader's keys, where the keys thread takes it out, and a
-  terminal that never answers keeps every Image's link. Once the terminal has
+  terminal that never answers is drawn no picture. Once the terminal has
   said it draws pictures, opening the window on a bead fetches the picture
   each linked Image names, the way a browser fetches it for the page. The
   fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
   names, and gives up after ten seconds. It draws only a PNG of at most
-  8 MiB and 4096 pixels across and down, and anything else keeps the link.
+  8 MiB and 4096 pixels across and down, and draws no picture for anything
+  else.
   At most four pictures are fetched at once, and at most 256 in a run. The
   terminal is sent each picture once, and the window draws it in kitty's
   Unicode placeholder cells, as wide as its pixels fill and no wider than the
