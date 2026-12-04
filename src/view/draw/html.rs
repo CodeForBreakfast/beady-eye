@@ -2645,8 +2645,9 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// its last control goes to its first, and Shift+Tab from its first to its
 /// last. A group of radio buttons is one control, which is the chosen
 /// button where one is chosen. An audio or video player's own controls are
-/// the browser's to walk, so Tab is left to the browser on a player, and
-/// the focus is brought back from wherever it lands outside the Modal. An
+/// the browser's to walk, and so are the parts of a date or time field, so
+/// Tab is left to the browser on either, and the focus is brought back from
+/// wherever it lands outside the Modal. An
 /// empty stop ends the page while a Modal is open, so that Tab from a
 /// player lands on the page and not in the browser's own controls. When the
 /// Modal closes, the focus returns to the control in its trigger that
@@ -2654,9 +2655,11 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// another, the inner holds the focus.
 const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
-  const WALKS_ITS_OWN_CONTROLS = "audio[controls],video[controls]";
+  const PLAYER = "audio[controls],video[controls]";
+  const WALKS_ITS_OWN_CONTROLS =
+    `${PLAYER},input:is([type=date],[type=time],[type=datetime-local],[type=month],[type=week])`;
   const TAKES_THE_FOCUS =
-    `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),${WALKS_ITS_OWN_CONTROLS},[tabindex]:not([tabindex="-1"])`;
+    `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),${PLAYER},[tabindex]:not([tabindex="-1"])`;
   const GROUPED = "input[type=radio][name]";
   const oneStop = (stop, other) =>
     stop === other || (stop.matches(GROUPED) && !!other?.matches(GROUPED) && stop.name === other.name && stop.form === other.form);

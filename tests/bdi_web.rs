@@ -1647,6 +1647,36 @@ fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
     );
 }
 
+/// Tab walks the parts of a date field that ends a Modal, such as its month
+/// and its day, which the browser draws inside the one field, before it
+/// comes round to the Modal's first control.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_walks_the_parts_of_a_date_field_in_an_a2ui_modal_and_stays_inside() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-date",
+        &[
+            serde_json::json!({"id": "peek_lit", "component": "DateTimeInput",
+                               "label": "Lit on", "value": "", "enableDate": true}),
+        ],
+    );
+
+    let mut on_the_date = 0;
+    loop {
+        page.press("Tab", false);
+        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
+            Some("date") => on_the_date += 1,
+            Some("close") => break,
+            on => panic!("Tab left the Modal's date field for {on:?}"),
+        }
+        assert!(on_the_date < 20, "Tab never left the Modal's date field");
+    }
+    assert!(
+        on_the_date > 1,
+        "Tab stopped on the date field {on_the_date} times, so not on its own parts"
+    );
+}
+
 /// How many open Modals the focus is inside, one within another.
 const MODALS_AROUND_THE_FOCUS: &str = r#"(() => {
   let around = 0;
