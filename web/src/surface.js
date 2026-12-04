@@ -118,15 +118,23 @@ const draw = (holder) => {
   };
   // The renderer reports here what it could not work out as it draws, such
   // as a function's words, and draws nothing in their place. It works out a
-  // Button's action as the Button is pressed and reports a failure there
-  // the same way, but that failure belongs to the press, not to the drawing.
+  // Button's action as the Button handles its click and reports a failure
+  // there the same way, but that failure belongs to the press, not to the
+  // drawing. What the press then opens, such as a Modal, draws once the
+  // click has left the Button.
   let pressing = false;
   shown.addEventListener(
     "click",
     (event) => {
-      if (!event.composedPath().some((on) => on.localName === "a2ui-basic-button")) return;
+      const button = event.composedPath().find((on) => on.localName === "a2ui-basic-button");
+      if (!button) return;
       pressing = true;
-      setTimeout(() => (pressing = false));
+      const pressed = () => {
+        pressing = false;
+        button.removeEventListener("click", pressed);
+      };
+      button.addEventListener("click", pressed);
+      setTimeout(pressed);
     },
     { capture: true },
   );

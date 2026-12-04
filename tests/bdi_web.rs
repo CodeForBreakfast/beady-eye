@@ -1692,6 +1692,49 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         })
     );
 
+    // A part a Button's press reveals that the renderer reports it could not
+    // work out still refuses the surface, here a Text in a Modal the Button
+    // opens.
+    let mut opening = a_surface_saying("The lamp is lit");
+    opening["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    for component in [
+        serde_json::json!({"id": "peek", "component": "Modal",
+                           "trigger": "go", "content": "peek_said"}),
+        serde_json::json!({"id": "peek_said", "component": "Text", "text": "The wick is short"}),
+    ] {
+        opening["createSurface"]["components"]
+            .as_array_mut()
+            .expect("a list")
+            .push(component);
+    }
+    tracker.holds(&surfaced(MARKED, &opening));
+    page.until(
+        "document.querySelector('aside .a2ui').dataset.stored.includes('peek_said') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(
+        "const shown = document.querySelector('aside .a2ui a2ui-surface'); \
+         const text = customElements.get('a2ui-basic-text').prototype; \
+         const render = text.render; \
+         text.render = function () { \
+           if (this.closest('.a2ui-modal-content')) \
+             shown.surface.dispatchError({ code: 'EXPRESSION_ERROR', message: 'no words' }); \
+           return render.call(this); \
+         }",
+    );
+    page.evaluate("document.querySelector('aside .a2ui button').focus()");
+    page.press("Enter", false);
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    page.evaluate("location.reload()");
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+
     // So does a part whose words the renderer cannot work out, here a
     // number asked for to more places than a browser formats.
     let mut counting = a_surface_saying("unused");
