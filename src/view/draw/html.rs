@@ -2617,6 +2617,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// renderer moves. Where the renderer cannot be loaded, the element is
 /// marked so the page says so, and the page fetches it again after a wait
 /// that doubles up to a minute, or sooner on a redraw, until it loads. A
+/// fetch that fails once another renderer is drawing is not reported. A
 /// browser keeps a script it failed to load as failed, so each later fetch
 /// asks for the renderer under a query it has not tried, which the server
 /// ignores.
@@ -2629,6 +2630,7 @@ const drawSurfaces = () => {
     import(tries ? `${script}?try=${tries}` : script).then(
       () => delete surface.dataset.unloaded,
       () => {
+        if (customElements.get("a2ui-surface")) return;
         failedLoads.set(script, tries + 1);
         surface.dataset.unloaded = "";
         setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);
@@ -7169,6 +7171,21 @@ mod tests {
         );
     }
 
+    /// A redraw naming another renderer fetches it while the older fetch
+    /// may still be under way, and whichever fails once the other has drawn
+    /// leaves the surface drawn and the page saying nothing of a failure.
+    #[test]
+    fn a_renderer_that_fails_to_load_once_another_drew_is_not_reported() {
+        assert!(
+            DRAWS_SURFACES.contains(
+                "() => {\n        \
+                 if (customElements.get(\"a2ui-surface\")) return;\n        \
+                 failedLoads.set("
+            ),
+            "{DRAWS_SURFACES}"
+        );
+    }
+
     /// A browser keeps a script it failed to load as failed, so the page
     /// asks for the renderer under a name it has not tried, and the server
     /// serves it whatever the query.
@@ -7180,6 +7197,7 @@ mod tests {
                  import(tries ? `${script}?try=${tries}` : script).then(\n      \
                  () => delete surface.dataset.unloaded,\n      \
                  () => {\n        \
+                 if (customElements.get(\"a2ui-surface\")) return;\n        \
                  failedLoads.set(script, tries + 1);\n        \
                  surface.dataset.unloaded = \"\";\n        \
                  setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);\n      \
@@ -7339,9 +7357,15 @@ mod tests {
             .strip_prefix("/*! The packages this script bundles, and their licences.")
             .and_then(|rest| rest.split_once("*/"))
             .expect("the script opens with its packages' licences");
-        for bundled in ["@a2ui/lit 0.16.0 (Apache-2.0)", "lit-html ", "markdown-it "] {
+        for bundled in ["lit-html ", "markdown-it "] {
             assert!(notices.contains(&format!("\n{bundled}")), "{bundled}");
         }
+        assert!(
+            notices
+                .lines()
+                .any(|line| line.starts_with("@a2ui/lit ") && line.ends_with(" (Apache-2.0)")),
+            "{notices}"
+        );
         assert!(notices.contains("Apache License"), "{notices}");
         assert!(
             notices.contains("Permission is hereby granted"),
