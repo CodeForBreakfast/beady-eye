@@ -574,7 +574,11 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
         writes: BTreeSet::new(),
     };
     expanding.expand(drawn::ROOT, "")?;
-    let grows = expanding.writes.iter().any(|(write, writes)| {
+    let mut what_each_writes = BTreeMap::new();
+    let grows = expanding.writes.iter().any(|(write, input)| {
+        let writes = what_each_writes
+            .entry(*input)
+            .or_insert_with(|| what_it_writes(&written[*input]));
         let lists = write.match_indices('/').map(|(at, _)| &write[..at]);
         lists.chain([write.as_str()]).any(|list| {
             expanding
@@ -599,8 +603,8 @@ struct Expanding<'a> {
     on_the_way: Vec<&'a str>,
     /// Each list a template draws, where it is read and what is there now.
     lists: BTreeMap<String, Option<&'a Value>>,
-    /// Where each input writes, and what it writes there.
-    writes: BTreeSet<(String, Writes)>,
+    /// Where each input writes, and the input.
+    writes: BTreeSet<(String, &'a str)>,
 }
 
 impl<'a> Expanding<'a> {
@@ -626,7 +630,7 @@ impl<'a> Expanding<'a> {
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
                 let write = where_the_renderer_reads(base, path);
-                self.writes.insert((write, what_it_writes(kind, written)));
+                self.writes.insert((write, id));
             }
         }
         for child in drawn_inside(written)? {
@@ -673,13 +677,13 @@ enum Writes {
     AnyList,
 }
 
-/// What the input `kind`, written as `written`, writes. A ChoicePicker
-/// writes the options chosen from those it lists. The page never checks a
+/// What the input written as `written` writes. A ChoicePicker writes the
+/// options chosen from those it lists. The page never checks a
 /// picker against the catalog, so a variant other than the two the catalog
 /// names, or options other than a list of values, writes a list of any
 /// length.
-fn what_it_writes(kind: &str, written: &Map<String, Value>) -> Writes {
-    if kind != "ChoicePicker" {
+fn what_it_writes(written: &Map<String, Value>) -> Writes {
+    if written.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
         return Writes::NotAList;
     }
     let variant = written.get("variant");
