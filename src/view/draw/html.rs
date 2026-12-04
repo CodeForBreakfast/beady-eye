@@ -1935,9 +1935,14 @@ fn escaped(text: &str) -> String {
 /// `--size-label` for a small capitals label. A phone sets a row at
 /// `--size-row-phone`. A search field is set at `--size-field` because iOS
 /// zooms the page into any field set smaller than 16 pixels.
+///
+/// A bead's A2UI surface reads in its description's type. A2UI's renderer
+/// works out its own sizes from `--a2ui-font-size` on the root, so the page
+/// sets that to a row's size there. A Text's markdown takes the
+/// description's rules, and the surface's controls take its face.
 const STYLE: &str = "\
 :root{--size-title:22px;--size-heading:15px;--size-row:14px;--size-detail:12.5px;--size-label:11.5px;\
---size-row-phone:15.5px;--size-field:16px;\
+--size-row-phone:15.5px;--size-field:16px;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display);\
 --chevron:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M4 6l4 4 4-4'/></svg>\");\
 --body:Inter,system-ui,-apple-system,\"Segoe UI\",sans-serif;\
 --display:\"Space Grotesk\",Inter,system-ui,sans-serif;\
@@ -1945,8 +1950,8 @@ const STYLE: &str = "\
 html{color-scheme:light dark}\
 body{margin:0;background:var(--surface);color:var(--fg);font:var(--size-row)/1.45 var(--body)}\
 body{display:flex;flex-direction:column;min-height:100dvh;box-sizing:border-box}main{flex:1 0 auto;align-content:start}\
-.code{font-family:var(--code)}\
-.code{font-size:var(--size-detail)}.line .bead .code{font-size:inherit}\
+.code,.a2ui .a2ui-text-body :is(pre,:not(pre)>code){font-family:var(--code)}\
+.code,.a2ui .a2ui-text-body :is(pre,:not(pre)>code){font-size:var(--size-detail)}.line .bead .code{font-size:inherit}\
 main{display:grid;grid-template-columns:minmax(0,1fr)}\
 main.open{position:relative;grid-template-columns:minmax(0,1fr) 500px}\
 main.open::before{content:\"\";position:absolute;inset:0 0 0 auto;width:500px;box-sizing:border-box;\
@@ -2068,23 +2073,23 @@ main.open .line .bead>.project{display:none}}\
 main.open:has(.page)>.forest{display:none}\
 aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){background:var(--surface)}}\
 .page{white-space:pre-wrap}\
-.prose{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
+.prose,.a2ui{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
 .written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
 .written .above,.written .drawn,.written .refused,.written .unloaded{display:none}\
 .written:has(.a2ui[data-drawn]) .whole{display:none}\
 .written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}\
 .written:has(.a2ui[data-refused]) .refused{display:block}\
 .written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
-.written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
-.prose>*{margin:0 0 10px}.prose>:last-child{margin-bottom:0}\
-.prose :is(ul,ol){padding-left:22px}.prose li+li{margin-top:4px}\
-.prose h4{font:600 var(--size-heading) var(--display);line-height:1.4}\
-.prose blockquote{margin-inline:0;padding-left:12px;border-left:3px solid var(--rail);color:var(--muted)}\
-.prose pre{white-space:pre-wrap;padding:8px 10px;border-radius:6px;background:var(--sunk);border:1px solid var(--line)}\
-.prose :not(pre)>code{padding:1px 5px;border-radius:4px;background:var(--sunk);border:1px solid var(--line)}\
-.prose table{border-collapse:collapse;font-size:var(--size-detail)}\
-.prose :is(th,td){padding:4px 12px 4px 0;border-bottom:1px solid var(--line);text-align:left}\
-.prose hr{border:0;border-top:1px solid var(--line)}\
+.written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
+.prose>*,.a2ui .a2ui-text-body>*{margin:0 0 10px}.prose>:last-child,.a2ui .a2ui-text-body>:last-child{margin-bottom:0}\
+.prose :is(ul,ol),.a2ui .a2ui-text-body :is(ul,ol){padding-left:22px}.prose li+li,.a2ui .a2ui-text-body li+li{margin-top:4px}\
+.prose h4,.a2ui .a2ui-text-body :is(h1,h2,h3,h4,h5,h6){font:600 var(--size-heading) var(--display);line-height:1.4}\
+.prose blockquote,.a2ui .a2ui-text-body blockquote{margin-inline:0;padding-left:12px;border-left:3px solid var(--rail);color:var(--muted)}\
+.prose pre,.a2ui .a2ui-text-body pre{white-space:pre-wrap;padding:8px 10px;border-radius:6px;background:var(--sunk);color:var(--fg);border:1px solid var(--line)}\
+.prose :not(pre)>code,.a2ui .a2ui-text-body :not(pre)>code{padding:1px 5px;border-radius:4px;background:var(--sunk);color:var(--fg);border:1px solid var(--line)}\
+.prose table,.a2ui .a2ui-text-body table{border-collapse:collapse;font-size:var(--size-detail)}\
+.prose :is(th,td),.a2ui .a2ui-text-body :is(th,td){padding:4px 12px 4px 0;border-bottom:1px solid var(--line);text-align:left}\
+.prose hr,.a2ui .a2ui-text-body hr{border:0;border-top:1px solid var(--line)}\
 .prose a.link{color:var(--accent);text-decoration:underline;text-decoration-color:var(--rail);text-underline-offset:3px}\
 .prose a.address{display:inline-block;max-width:calc(100% - 1ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
 vertical-align:bottom}\
@@ -2319,11 +2324,12 @@ white-space:normal;align-items:baseline;width:calc(100% - 2ch)}\
 .page .bead .title{grid-area:1/2;font-size:var(--size-row-phone);line-height:1.35;overflow-wrap:anywhere}\
 .page .bead .id{grid-area:2/2;font-size:var(--size-detail);font-family:var(--body)}\
 .waits>.bead{width:100%}.waits>.bead>.g{align-self:start;margin-top:4px}.waits>.bead>.title{line-height:20px}\
-.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.prose{font-size:var(--size-row-phone)}\
+.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.prose,.a2ui{font-size:var(--size-row-phone)}\
+:root{--a2ui-font-size:var(--size-row-phone)}\
 .writes{gap:8px}\
 .writes summary{height:44px;padding:0 16px;border-radius:12px;font-size:var(--size-row-phone)}\
 .writes kbd{display:none}\
-.writes :is(textarea,input){font-size:var(--size-field)}\
+.writes :is(textarea,input),.a2ui :is(input,textarea,select){font-size:var(--size-field)}\
 .writes .hint{flex-basis:100%}\
 .writes .picks{flex:1 0 100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(7.5em,1fr))}\
 .writes button{height:48px;border-radius:12px;font-size:var(--size-row-phone)}\
@@ -5057,10 +5063,7 @@ mod tests {
             .find("@media (max-width:720px){")
             .expect("a phone layout")..];
         assert!(phone.contains(".writes summary{height:44px;"), "{phone}");
-        assert!(
-            phone.contains(".writes :is(textarea,input){font-size:var(--size-field)}"),
-            "{phone}"
-        );
+        assert!(phone.contains(".writes :is(textarea,input),"), "{phone}");
         assert!(!STYLE.contains(".write{"), "{STYLE}");
     }
 
@@ -7390,7 +7393,12 @@ mod tests {
             })
             .collect();
         assert_eq!(code, ["wick"], "{view}");
-        assert!(STYLE.contains(".code{font-family:var(--code)"), "{STYLE}");
+        assert!(
+            STYLE.contains(
+                ".code,.a2ui .a2ui-text-body :is(pre,:not(pre)>code){font-family:var(--code)}"
+            ),
+            "{STYLE}"
+        );
     }
 
     /// The page reads as a web page, in a proportional face and the page's
@@ -7410,7 +7418,7 @@ mod tests {
                 .map(|(at, _)| &STYLE[STYLE[..at].rfind('}').map_or(0, |end| end + 1)..at])
                 .collect::<Vec<_>>(),
             [
-                ".code{font-family:",
+                ".code,.a2ui .a2ui-text-body :is(pre,:not(pre)>code){font-family:",
                 ".writes kbd{font:500 var(--size-label) "
             ],
             "{STYLE}"
