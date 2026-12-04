@@ -4356,7 +4356,8 @@ its own:
   where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen, and a date as written. **Button** draws
   its child between brackets unless it is borderless, greyed where no press
-  reaches it.
+  reaches it. A primary Button, the surface's main action,
+  draws bold in the accent the page fills one with.
 
 A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is

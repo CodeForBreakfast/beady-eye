@@ -1037,6 +1037,47 @@ fn a_button_whose_label_wraps_keeps_its_brackets() {
     assert_eq!(rows, ["[ Dredge the", "  north", "  berth ]"]);
 }
 
+/// A primary Button is drawn in the tone the page fills one with, and a
+/// default Button beside it in the window's own.
+#[test]
+fn a_primary_button_stands_out_from_a_default_one() {
+    let button = |id: &str, variant: &str| {
+        json!({"id": id, "component": "Button", "child": format!("{id}-said"),
+               "variant": variant, "action": {"event": {"name": id}}})
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["moor", "cast-off"]}),
+        button("moor", "primary"),
+        json!({"id": "moor-said", "component": "Text", "text": "Moor"}),
+        button("cast-off", "default"),
+        json!({"id": "cast-off-said", "component": "Text", "text": "Cast off"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(40, Takes::Answers))
+        .expect("it is drawn");
+    let toned: Vec<(String, Vec<_>)> = drawn
+        .rows
+        .iter()
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            let text = row.iter().map(|span| span.content.as_ref()).collect();
+            let mut tones: Vec<_> = row.iter().map(|span| span.style).collect();
+            tones.dedup();
+            (text, tones)
+        })
+        .collect();
+    assert_eq!(
+        toned,
+        [
+            ("[ Moor ]".to_string(), vec![palette::PRIMARY]),
+            (
+                "[ Cast off ]".to_string(),
+                vec![ratatui::style::Style::default()]
+            ),
+        ]
+    );
+}
+
 /// The options a `createSurface` message may carry must have the types A2UI
 /// gives them, though the window uses none of them.
 #[test]

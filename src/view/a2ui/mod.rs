@@ -422,6 +422,16 @@ pub(crate) struct Surface {
     model: Value,
 }
 
+/// How a Button stands among the Buttons beside it, as the catalog names it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ButtonVariant {
+    Default,
+    /// The surface's main action.
+    Primary,
+    /// A Button drawn as its child alone.
+    Borderless,
+}
+
 /// One component of a surface, with what drawing it reads.
 #[derive(Debug, Clone, PartialEq)]
 enum Component {
@@ -448,7 +458,7 @@ enum Component {
     },
     Button {
         child: String,
-        borderless: bool,
+        variant: ButtonVariant,
         /// What a press does, as the catalog writes an action.
         action: Value,
         checks: Vec<Check>,
@@ -1098,7 +1108,11 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 .ok_or(Refusal::Malformed)?;
             Component::Button {
                 child: text_at(written, "child")?,
-                borderless: choice(written, "variant", "default") == "borderless",
+                variant: match choice(written, "variant", "default") {
+                    "primary" => ButtonVariant::Primary,
+                    "borderless" => ButtonVariant::Borderless,
+                    _ => ButtonVariant::Default,
+                },
                 action: action.clone(),
                 checks: checks(written),
             }

@@ -12,7 +12,8 @@ use serde_json::Value;
 use super::bound::{text_of, truth_of, Scope};
 use super::press::{acts, failing, Acts};
 use super::{
-    Budget, Children, Choice, Component, Pressable, Refusal, Surface, Takes, BYTES_A_UNIT,
+    Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
+    BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -348,12 +349,12 @@ impl<'a> Drawing<'a> {
             }
             Component::Button {
                 child,
-                borderless,
+                variant,
                 action,
                 checks,
             } => {
                 let (open, close) = BUTTON;
-                let label = if *borderless {
+                let label = if *variant == ButtonVariant::Borderless {
                     self.component(child, scope, width)
                 } else {
                     let inner = width.saturating_sub(open.len() + close.len()).max(1);
@@ -376,6 +377,14 @@ impl<'a> Drawing<'a> {
                             }
                         })
                         .collect()
+                };
+                let label = if *variant == ButtonVariant::Primary {
+                    label
+                        .into_iter()
+                        .map(|row| row.toned(palette::PRIMARY))
+                        .collect()
+                } else {
+                    label
                 };
                 if !self.reaches(scope, action, checks) {
                     return greyed(label);
