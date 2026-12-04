@@ -1360,6 +1360,69 @@ fn surfaced(description: &str, surface: &serde_json::Value) -> String {
     beads.to_string()
 }
 
+/// While the bead's A2UI surface has a Modal open, the keys that open a
+/// write act on nothing behind it, and once it is dismissed they act again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-modal-keys",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut peeking = a_surface_saying("The lamp is lit");
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    for component in [
+        serde_json::json!({"id": "peek", "component": "Modal",
+                           "trigger": "peek_label", "content": "peek_said"}),
+        serde_json::json!({"id": "peek_label", "component": "Text", "text": "Look closer"}),
+        serde_json::json!({"id": "peek_said", "component": "Text", "text": "The wick is short"}),
+    ] {
+        peeking["createSurface"]["components"]
+            .as_array_mut()
+            .expect("a list")
+            .push(component);
+    }
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced("The lamp is dim.", &peeking),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('#write-comment') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside .a2ui-modal-trigger').click()");
+    page.until(
+        "!!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside').focus()");
+    page.press("m", false);
+    assert_eq!(
+        page.evaluate("document.querySelector('#write-comment').open"),
+        serde_json::json!(false),
+        "a write opened behind the Modal"
+    );
+
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('aside').focus()");
+    page.press("m", false);
+    page.until("document.querySelector('#write-comment').open", GIVING_UP);
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {

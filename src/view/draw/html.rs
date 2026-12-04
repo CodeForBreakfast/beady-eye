@@ -2680,6 +2680,7 @@ const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
 /// in view. A key opens an entry only while the focus is in the bead's
 /// panel, which takes the focus as a page offering writes opens, so a
 /// letter typed elsewhere on the page, or by speech input, opens nothing.
+/// No key acts while the bead's A2UI surface has a Modal open over the page.
 /// The panel takes it again once the page has loaded, because the browser's
 /// move to the address's fragment drops the focus, and when a redraw first
 /// brings it writes, as it does for a page opened before the first read.
@@ -2705,6 +2706,7 @@ const WRITES_BY_KEY: &str = r##"const focusThePanel = () =>
   addEventListener("keydown", (event) => {
     const { target, key } = event;
     if (event.defaultPrevented || event.isComposing) return;
+    if (document.querySelector(".a2ui .a2ui-modal-content")) return;
     if (event.repeat && event.code === opening) return event.preventDefault();
     const typingLines = target.matches?.("textarea") && !(event.ctrlKey || event.metaKey);
     if (event.repeat && key === "Enter" && target.closest?.("aside details[data-key]") && !typingLines) {
