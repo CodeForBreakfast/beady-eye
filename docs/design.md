@@ -190,7 +190,9 @@ tells the watcher the project changed, as *Telling `bdi` a project changed*
 says. Releasing a
 claim rests on the anomaly for a claim with no live agent, so only the
 terminal offers it, because `bdi web` reads no agents. It names the holder,
-so bd refuses it if the bead's assignee has changed since.
+so bd refuses it if the bead's assignee has changed since. Which writes a
+bead takes is one rule, in `view/offered.rs`, which both viewers read, so
+neither offers a write the other would refuse.
 
 The surface-key write is the one metadata write, as Graeme ruled. It sets or
 clears only the key the configuration names under `[a2ui] surface_key`, and
@@ -4452,6 +4454,15 @@ motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
 second way out beside `Esc`, which a row of four cannot afford.
 
+**The writes the bead takes follow the four, each with its key,** as
+`R respond   X dismiss   m comment …` on a bead that needs a human. The
+window offers what a writable page offers, by the same rule, in the same
+order, with a release added where bdi flags a claim with no live agent. A
+key for a write the bead does not take does nothing, and the bead is judged
+as it stands at the press. Nothing else in the window says which writes it
+takes, while the four can be learned once, so the writes go first when the
+row narrows.
+
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
 end, is what the foot already does with a notice's own words.
@@ -5110,7 +5121,13 @@ it past that cap. Where the
 renderer refuses a surface `bdi` let through, fails to draw it, or reports
 a part it could not work out, such as a function's words, the page keeps
 the whole description under a line saying so. That holds for a part
-the reader opens later too, such as a tab or a Modal. An Image, a Video or an
+the reader opens later too, such as a tab or a Modal. Once the reader has
+changed something in the surface, such a failure no longer costs them the
+surface or what they changed. The page keeps both, and shows the whole
+description over the surface under a line saying part of it is not drawn.
+A value the reader's own change brings that a function cannot work out,
+such as a number field cleared on the way to another number, is left to
+the renderer, which draws that part empty until the value works. An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.
 
