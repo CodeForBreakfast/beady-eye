@@ -676,7 +676,6 @@ fn answered(
             }
             Some(Action::Move(motion)) => view.scroll(motion),
             Some(Action::NextRelated) => view.apply(Action::NextRelated),
-            Some(Action::SwapDescription) => view.apply(Action::SwapDescription),
             Some(Action::ShowBead) => view.follow() || view.apply(Action::Focus),
             Some(Action::Focus) => view.apply(Action::Focus),
             Some(Action::CopyId) => view.apply(Action::CopyId),
@@ -781,11 +780,11 @@ fn answered(
                 view.apply(Action::Search)
             }
             // The ring is over a window that is not up, so there is nothing
-            // here for these to step. Answered where the key is read rather
+            // here for it to step. Answered where the key is read rather
             // than passed down for the forest to decline, so what a key means
             // in each view is settled in the one place that knows which view
             // is up.
-            Some(Action::NextRelated | Action::SwapDescription) => false,
+            Some(Action::NextRelated) => false,
             // A write is made to the bead the window is showing, and no
             // window is up.
             Some(Action::Write(_)) => false,

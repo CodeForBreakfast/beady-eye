@@ -4314,12 +4314,10 @@ part. A quiet line over the surface says it is the surface, and says it
 takes the place of part of the description where the description marks one.
 A description whose markers are not well-formed is drawn whole.
 
-`i` shows the description alone, under a line saying the surface is still
-there, with only its marker lines left out, and `i` again draws the surface.
-The window brings what `i` brought in into view: the section's heading, or
-the start of the surface. Either way it comes off any bead it was on. Wherever the window draws the description without the surface,
-because of `i` or a fallback, it leaves out only the marker lines, and so
-does `bdi web`.
+No key swaps the surface for the description, as Graeme ruled. The window
+draws the two together, so a reader always has both, and the part the
+surface replaces is never drawn beside it. Where the window falls back to
+the description, it leaves out only the marker lines, and so does `bdi web`.
 
 `bdi` turns the surface into the window's rows with a renderer of its own,
 and interprets none of it, as it renders the markdown an agent writes in a
@@ -4434,9 +4432,7 @@ forest's: pressing Enter on the thing under the cursor is what a reader of any
 list does anyway, and `Tab related` is what puts a thing under the cursor. The
 motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
-second way out beside `Esc`, which a row of four cannot afford. `i` is off
-it because it does something only on a bead with an A2UI surface, and the
-line over the surface already says the description is there.
+second way out beside `Esc`, which a row of four cannot afford.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
@@ -4750,7 +4746,6 @@ The bindings are vim-like, with the arrows as aliases:
 | `q`, `^C` | quit |
 | `Esc` | go back to the forest from the bead view |
 | `Tab` | move to the next bead the shown bead names; Enter follows it |
-| `i` | in the bead view, hide or show the A2UI surface |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |
