@@ -2442,6 +2442,11 @@ fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
             serde_json::json!(true),
             "{named}: the Modal's trigger takes the focus"
         );
+        assert_eq!(
+            page.evaluate(&format!("{trigger}.ariaLabel")),
+            serde_json::json!("Look inside"),
+            "{named}: the Modal's trigger is named for what it opens"
+        );
         let opened = "document.querySelector('aside .a2ui-modal-content')\
                       ?.textContent.includes('The wick is trimmed')";
         page.press("Enter", false);

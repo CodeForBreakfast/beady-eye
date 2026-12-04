@@ -120,6 +120,10 @@ const settle = (holder) => {
   }
   for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
     const takesTheFocus = !live && !reachable(trigger);
+    if (takesTheFocus) {
+      const named = trigger.textContent.trim();
+      if (trigger.ariaLabel !== named) trigger.ariaLabel = named;
+    }
     if (takesTheFocus === trigger.hasAttribute("tabindex")) continue;
     if (takesTheFocus) {
       trigger.tabIndex = 0;
@@ -127,6 +131,7 @@ const settle = (holder) => {
     } else {
       trigger.removeAttribute("tabindex");
       trigger.removeAttribute("role");
+      trigger.removeAttribute("aria-label");
     }
   }
 };
@@ -158,7 +163,7 @@ const answer = (action) => {
     : `${action.userMessage ?? action.name}\na2ui-action: ${JSON.stringify({ version: "1.0", action })}`;
   holder.dataset.answering = "";
   settle(holder);
-  // A form of its own, so words the reader typed into the panel's stay.
+  // A form of its own, which leaves the panel's form as the reader had it.
   const sending = document.createElement("form");
   sending.action = form.action;
   sending.method = "post";
