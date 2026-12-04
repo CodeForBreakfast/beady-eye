@@ -1769,7 +1769,8 @@ pub enum Write {
     Reopen,
     /// Respond to a human-needed bead.
     Respond,
-    /// Dismiss a human-needed bead.
+    /// Dismiss a human-needed bead, with the reason given, or with none
+    /// where nothing was.
     Dismiss,
     /// Defer until the date typed.
     Defer,
@@ -1793,10 +1794,12 @@ impl Write {
     }
 
     /// What `bdi bd` is asked for to make this write to `id`. `given` is what
-    /// the person typed, or the holder of the claim a release lets go.
+    /// the person typed, the reason a dismissal gives, or the holder of the
+    /// claim a release lets go.
     ///
     /// Each value is joined onto its flag and the bead comes after `--`, so
-    /// words typed that start with a dash are never read as a flag.
+    /// words typed that start with a dash are never read as a flag. A
+    /// comment's text and a dismissal's reason come after the bead.
     pub fn asked(self, id: &str, given: &str) -> Vec<String> {
         let (command, value): (&[&str], Option<String>) = match self {
             Write::Comment => (&["comments", "add"], None),
@@ -1811,7 +1814,8 @@ impl Write {
             Write::Release => (&["unclaim"], Some(format!("--if-assignee={given}"))),
             Write::Priority => (&["update"], Some(format!("--priority={given}"))),
         };
-        let text = (self == Write::Comment && !given.is_empty()).then(|| given.to_string());
+        let text = (matches!(self, Write::Comment | Write::Dismiss) && !given.is_empty())
+            .then(|| given.to_string());
         command
             .iter()
             .map(|word| word.to_string())
@@ -4700,6 +4704,11 @@ mod tests {
                 "human respond --response=use OAuth2 -- dun-7",
             ),
             (Write::Dismiss, "", "human dismiss -- dun-7"),
+            (
+                Write::Dismiss,
+                "not ours",
+                "human dismiss -- dun-7 not ours",
+            ),
             (Write::Defer, "tomorrow", "defer --until=tomorrow -- dun-7"),
             (
                 Write::Release,

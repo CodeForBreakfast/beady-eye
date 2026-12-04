@@ -780,12 +780,14 @@ fn from_its_own_page(head: &Head) -> bool {
 
 /// The write a post to an address ending in `named` asks for with the form
 /// `form`, and the words it posted, trimmed as the terminal trims what is
-/// typed. Nothing where it asks for no write a page offers, or posts no words
-/// for one made only with words.
+/// typed. A browser posts each line break as CRLF, and the words keep the
+/// line feed alone, as the terminal's do. Nothing where it asks for no write
+/// a page offers, or posts no words for one made only with words.
 fn asked(named: &str, form: &str) -> Option<(Write, String)> {
     let write = address::offered(named)?;
     let given = address::field(form, TEXT_FIELD)
         .unwrap_or_default()
+        .replace("\r\n", "\n")
         .trim()
         .to_string();
     (!(given.is_empty() && write.needs_words())).then_some((write, given))
@@ -2107,7 +2109,9 @@ mod tests {
             ("close", "", Write::Close, ""),
             ("reopen", "", Write::Reopen, ""),
             ("respond", "text=open+it", Write::Respond, "open it"),
+            ("respond", "text=open%0D%0Ait", Write::Respond, "open\nit"),
             ("dismiss", "", Write::Dismiss, ""),
+            ("dismiss", "text=not+ours", Write::Dismiss, "not ours"),
             ("defer", "text=tomorrow", Write::Defer, "tomorrow"),
             ("priority", "text=0", Write::Priority, "0"),
         ] {

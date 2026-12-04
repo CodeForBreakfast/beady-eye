@@ -18,7 +18,13 @@
 // such as a number field cleared on the way to another number, the renderer
 // draws empty until the value works, and the page leaves it to the renderer.
 //
-// A Button's event goes nowhere: the processor is given no handler for one.
+// A Button answers the bead only while the bead's panel offers its response,
+// which it does under `--writes` on an open bead labelled `human`. A press
+// then posts the convention's answer through the panel's own form for the
+// response, or for the dismissal where the event is `beads.dismiss`, and the
+// surface takes no second press. A Button that calls a local function, such
+// as `openUrl`, runs it there. Everywhere else the surface's Buttons and
+// inputs are greyed and take nothing, while a Tab or a Modal opens as ever.
 
 import "@a2ui/lit";
 import { MessageProcessor } from "@a2ui/web_core";
@@ -31,7 +37,7 @@ setMarkdownRenderer(renderMarkdown);
 // a validation config. This one refuses a missing root or a child no
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
-const processor = new MessageProcessor([basicCatalog], undefined, {
+const processor = new MessageProcessor([basicCatalog], (action) => answer(action), {
   validationConfig: { allowOrphanComponents: true },
 });
 
@@ -54,6 +60,74 @@ addEventListener("unhandledrejection", () => {
     for (const element of holder.querySelectorAll("*")) element.updateComplete?.catch(failed);
   }
 });
+
+/** The event name the convention reserves for a dismissal. */
+const DISMISS = "beads.dismiss";
+
+/** The field a write's form posts its words in, as bdi's server reads it. */
+const WORDS = "text";
+
+/** The elements that draw a Button or an input. */
+const CONTROLS =
+  "a2ui-basic-button,a2ui-basic-textfield,a2ui-checkbox,a2ui-slider,a2ui-datetimeinput,a2ui-choicepicker";
+
+/**
+ * The form in the bead's panel that makes `write`, where the panel offers it
+ * now. A redraw can leave a form holding words the reader typed after its
+ * write stops applying, with its button disabled.
+ */
+const offered = (holder, write) =>
+  holder.closest("aside")?.querySelector(`#writes #write-${write} form:has(button:not([disabled]))`);
+
+/** Whether a press on the surface in `holder` answers its bead. */
+const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder, "respond");
+
+/**
+ * Greys the Buttons and inputs of the surface in `holder` and has them take
+ * nothing, unless a press answers its bead. The renderer sets `inert` on
+ * its own elements as it draws them, so the mark goes on what each draws.
+ */
+const settle = (holder) => {
+  const live = answers(holder);
+  holder.toggleAttribute("data-read-only", !live);
+  for (const control of holder.querySelectorAll(CONTROLS)) {
+    for (const part of control.children) {
+      if (part.inert === live) part.inert = !live;
+    }
+  }
+};
+
+/**
+ * Answers the bead whose surface `action` came from, as the convention's
+ * section 3 says: a dismissal with the action's `userMessage` as its reason,
+ * or a response whose first line is the `userMessage`, or the event's name
+ * where there is none, and whose second is A2UI's own action message.
+ */
+const answer = (action) => {
+  const holder = drawnIn.get(action.surfaceId);
+  if (!holder || !answers(holder)) return;
+  const dismissing = action.name === DISMISS;
+  const form = offered(holder, dismissing ? "dismiss" : "respond");
+  if (!form) return;
+  const words = dismissing
+    ? (action.userMessage ?? "")
+    : `${action.userMessage ?? action.name}\na2ui-action: ${JSON.stringify({ version: "1.0", action })}`;
+  holder.dataset.answering = "";
+  settle(holder);
+  // A form of its own, so words the reader typed into the panel's stay.
+  const sending = document.createElement("form");
+  sending.action = form.action;
+  sending.method = "post";
+  sending.hidden = true;
+  for (const kept of form.querySelectorAll("input[type=hidden]")) sending.append(kept.cloneNode());
+  const given = document.createElement("input");
+  given.type = "hidden";
+  given.name = WORDS;
+  given.value = words;
+  sending.append(given);
+  form.after(sending);
+  sending.requestSubmit();
+};
 
 const forget = (bead) => {
   if (processor.getSurface(bead)) {
@@ -182,6 +256,7 @@ const sweep = () => {
   for (const holder of document.querySelectorAll(".a2ui[data-stored]")) {
     if (drawnFrom.get(holder) !== holder.dataset.stored) draw(holder);
   }
+  for (const holder of drawnIn.values()) settle(holder);
 };
 
 new MutationObserver(sweep).observe(document.body, {

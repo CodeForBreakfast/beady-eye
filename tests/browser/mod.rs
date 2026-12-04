@@ -172,6 +172,17 @@ impl Browser {
         }
     }
 
+    /// Click the left button at `x` and `y` in the page's viewport, as a
+    /// mouse does, down then up.
+    pub fn click(&mut self, x: f64, y: f64) {
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.on_page(
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+            );
+        }
+    }
+
     /// Type `text` into whatever has the focus, as a keyboard would.
     pub fn type_text(&mut self, text: &str) {
         self.on_page("Input.insertText", json!({ "text": text }));
