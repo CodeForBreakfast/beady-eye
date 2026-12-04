@@ -137,7 +137,8 @@ impl<'a> Scope<'a> {
     /// Every argument is resolved before the call, each of the values `and`
     /// and `or` are given included, as A2UI's reference renderer resolves
     /// them, so one the function does not need still stops the drawing
-    /// where it cannot be resolved.
+    /// where it cannot be resolved. Their resolving stops once the drawing
+    /// has run out, since nothing it resolves after is drawn.
     fn call(&self, name: &str, args: &Value) -> Value {
         let given_truths = matches!(name, "and" | "or");
         let resolved: Map<String, Value> = args
@@ -146,9 +147,12 @@ impl<'a> Scope<'a> {
             .flatten()
             .map(|(key, value)| {
                 let value = match value {
-                    Value::Array(values) if given_truths && key == "values" => {
-                        Value::Array(values.iter().map(|value| self.resolve(value)).collect())
-                    }
+                    Value::Array(values) if given_truths && key == "values" => Value::Array(
+                        values
+                            .iter()
+                            .map_while(|value| (!self.budget.spent()).then(|| self.resolve(value)))
+                            .collect(),
+                    ),
                     _ => self.resolve(value),
                 };
                 (key.clone(), value)

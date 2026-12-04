@@ -817,15 +817,17 @@ fn called(fields: &Map<String, Value>) -> bool {
 }
 
 /// Whether `value` can be passed to a function or carried in an event's
-/// context: a binding or a call, or a literal of any type. A literal object
-/// names none of its keys as a binding or a call would, with one `@`.
+/// context: a binding or a call, or a literal of any type but null. A
+/// literal object names none of its keys as a binding or a call would, with
+/// one `@`.
 fn an_argument(value: &Value) -> bool {
     match value {
+        Value::Null => false,
         Value::Object(_) if an_expression(value) => bound_or_called(value),
         Value::Object(fields) => fields
             .keys()
             .all(|key| !key.starts_with('@') || key.starts_with("@@")),
-        _ => true,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => true,
     }
 }
 

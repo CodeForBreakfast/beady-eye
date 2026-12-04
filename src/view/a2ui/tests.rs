@@ -1383,6 +1383,36 @@ fn an_events_context_carries_literal_objects() {
     );
 }
 
+/// A value passed to a function or carried in an event's context is never a
+/// literal null, which no dynamic value is, though a literal array or object
+/// may hold one.
+#[test]
+fn a_literal_null_passed_as_a_value_is_malformed() {
+    let button = |context: Value| {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "label",
+                   "action": {"event": {"name": "dredge", "context": context}}}),
+            json!({"id": "label", "component": "Text", "text": "Dredge"}),
+        ];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    let text = |call: Value| {
+        let components = vec![json!({"id": "root", "component": "Text", "text": call})];
+        read(&stored("ark-7d3", components), "ark-7d3").err()
+    };
+    assert_eq!(button(json!({"depth": null})), Some(Refusal::Malformed));
+    assert_eq!(
+        text(json!({"@call": "formatString", "args": {"value": null}})),
+        Some(Refusal::Malformed)
+    );
+    assert_eq!(button(json!({"depths": [null, 4]})), None);
+    assert_eq!(button(json!({"selection": {"depth": null}})), None);
+    assert_eq!(
+        text(json!({"@call": "formatString", "args": {"value": "${/depth}"}})),
+        None
+    );
+}
+
 /// A call to one of the basic catalog's functions gives the arguments the
 /// catalog defines for it, or the surface is malformed.
 #[test]
