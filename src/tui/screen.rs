@@ -3095,6 +3095,21 @@ mod tests {
         assert_eq!(writing.made(), []);
     }
 
+    /// A click on the window's border presses nothing, though a Button too
+    /// wide for a narrow window is cut off against it.
+    #[test]
+    fn a_click_on_the_windows_border_presses_nothing() {
+        let (mut shown, writing, _) = pressing("layout", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 9, 200);
+        let row = drawn_on(&rows, "│   [ N │");
+        let border = u16::try_from(rows[usize::from(row)].chars().count() - 1).expect("narrow");
+
+        let landed = shown.clicked_bead(Rect::new(0, 0, 9, 200), border, row);
+
+        assert_eq!(landed, Landed::Nothing);
+        assert_eq!(writing.made(), []);
+    }
+
     /// On a bead no `human` command answers, no Button that sends an event
     /// is one the ring stops at, so `Enter` keeps its old meaning and writes
     /// nothing.
