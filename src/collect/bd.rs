@@ -510,8 +510,9 @@ pub struct Cli<'r> {
     /// refresh. Found out once per project, from the refusal itself, so the
     /// refusal is paid for once per run rather than once per refresh.
     refusing_sql: Mutex<BTreeSet<String>>,
-    /// The slots every bd process this CLI runs takes one of.
-    slots: Slots,
+    /// The slots every bd process this CLI runs takes one of, which another
+    /// CLI in the same run may share.
+    slots: Arc<Slots>,
     /// How long each of those processes is waited for.
     patience: Patience,
     /// Whether a project claiming an events journal has it read. Only a
@@ -534,12 +535,21 @@ impl<'r> Cli<'r> {
             runner,
             ambient: environment::ambient_credential(),
             refusing_sql: Mutex::default(),
-            slots: Slots::default(),
+            slots: Arc::default(),
             patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
             watcher: None,
+        }
+    }
+
+    /// The same CLI, running its bd in `other`'s slots, so that the two
+    /// together run no more than [`MOST_AT_ONCE`] at once.
+    pub fn sharing_slots_with(self, other: &Cli<'_>) -> Self {
+        Self {
+            slots: Arc::clone(&other.slots),
+            ..self
         }
     }
 
@@ -2536,7 +2546,7 @@ mod tests {
             runner,
             ambient: ambient.map(str::to_string),
             refusing_sql: Mutex::default(),
-            slots: Slots::default(),
+            slots: Arc::default(),
             patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
@@ -2610,6 +2620,45 @@ mod tests {
             for _ in 1..MOST_AT_ONCE {
                 free_one.send(()).unwrap();
             }
+        });
+    }
+
+    /// A CLI sharing another's slots waits on the same bound: with every
+    /// slot taken through one, a call through the other does not start.
+    #[test]
+    fn a_cli_sharing_anothers_slots_waits_for_one_of_them() {
+        let runner = FakeRunner::default();
+        let collecting = launched_with(&runner, None);
+        let commenting = launched_with(&runner, None).sharing_slots_with(&collecting);
+        let (inside, entered) = (Mutex::new(0), Condvar::new());
+        let (free_all, freed) = std::sync::mpsc::channel::<()>();
+        let freed = Mutex::new(freed);
+
+        std::thread::scope(|calls| {
+            let free_all = free_all;
+            for _ in 0..MOST_AT_ONCE {
+                calls.spawn(|| {
+                    collecting.slots.run(|| {
+                        *inside.lock().unwrap() += 1;
+                        entered.notify_all();
+                        freed.lock().unwrap().recv().ok();
+                    })
+                });
+            }
+            let (all_in, waited) = entered
+                .wait_timeout_while(inside.lock().unwrap(), GIVING_UP, |now| *now < MOST_AT_ONCE)
+                .unwrap();
+            drop(all_in);
+            assert!(!waited.timed_out(), "the slots were never all taken");
+
+            let ran = commenting
+                .slots
+                .run_by(Instant::now() + LONG_ENOUGH_TO_START, || ());
+
+            for _ in 0..MOST_AT_ONCE {
+                free_all.send(()).unwrap();
+            }
+            assert_eq!(ran, None, "ran with every shared slot taken");
         });
     }
 

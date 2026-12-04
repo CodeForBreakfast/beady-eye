@@ -14,6 +14,7 @@ use signal_hook::iterator::Signals;
 
 use crate::app::{armed_unread, Arming, Asked, Outstanding, Reading, Reload, Wanted};
 use crate::collect::agents::Agents;
+use crate::collect::bd;
 use crate::collect::changes::{Heard, Reported};
 use crate::config::Config;
 use crate::model::snapshot::{Filter, Snapshot};
@@ -108,6 +109,7 @@ pub fn run(
     agents: Arc<dyn Agents>,
     hearing: Hearing,
     collect: Collecting,
+    commenting: bd::Cli<'static>,
     reload: Option<Reload>,
 ) -> anyhow::Result<()> {
     // Taken here rather than on the thread that waits on them, so that they
@@ -141,7 +143,7 @@ pub fn run(
         agents,
         hearing,
         collect,
-        cfg.bd.deadline(),
+        commenting,
         asked_to_stop,
     );
     // Only this process's own, and only the wiring's: what settling the config

@@ -3,11 +3,8 @@
 
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::Duration;
 
 use crate::collect::bd::Cli;
-use crate::collect::environment::EnvironmentCache;
-use crate::collect::run::RealRunner;
 use crate::collect::tracker::OpenFailure;
 use crate::config::Project;
 use crate::model::join::BeadKey;
@@ -34,19 +31,9 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// A reader that opens each project as `bdi` reads it, with the
-    /// environment an earlier run captured where that still holds, and
-    /// gives each bd no longer than `deadline`.
-    pub fn new<A: From<Commented> + Send + 'static>(
-        answers: Sender<A>,
-        deadline: Duration,
-    ) -> Self {
-        Self::reading(answers, move |project, bead| {
-            Cli::new(&RealRunner)
-                .waiting_at_most(deadline)
-                .caching_environments(EnvironmentCache::here())
-                .comments(project, bead)
-        })
+    /// A reader that reads each bead's comments through `cli`.
+    pub fn new<A: From<Commented> + Send + 'static>(answers: Sender<A>, cli: Cli<'static>) -> Self {
+        Self::reading(answers, move |project, bead| cli.comments(project, bead))
     }
 
     fn reading<A: From<Commented> + Send + 'static>(

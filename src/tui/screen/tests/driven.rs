@@ -724,6 +724,51 @@ fn a_bead_found_with_no_comments_has_none_left_unread() {
     );
 }
 
+/// A window a collection takes down takes what it said of the bead's
+/// comments with it.
+#[test]
+fn a_window_taken_down_stops_saying_its_comments_were_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again("[]")],
+    ]);
+
+    assert_eq!(window_over(&screen), None);
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A write that landed stays said at the foot over comments not read, since
+/// the write is what the reader did.
+#[test]
+fn a_landed_write_stays_at_the_foot_over_comments_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let landed = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Defer,
+        refused: None,
+    });
+
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![landed],
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        said.last()
+            .is_some_and(|foot| foot.contains("arkham · dun-0tp · deferred")),
+        "{said:#?}"
+    );
+}
+
 /// Comments already shown stay shown when a read of them again fails, and
 /// the next collection asks for them again.
 #[test]

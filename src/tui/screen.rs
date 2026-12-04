@@ -887,8 +887,8 @@ impl Shown {
     /// whether the screen has changed. An answer to a read asked for again
     /// since, or for a bead the window has left, is dropped. A read bd
     /// refused leaves the comments already read where they are, is said at
-    /// the foot unless a refused write is, and is asked for again on the
-    /// next collection.
+    /// the foot unless the foot is saying what the reader did, and is asked
+    /// for again on the next collection.
     fn commented(&mut self, commented: Commented) -> bool {
         self.unanswered = self.unanswered.saturating_sub(1);
         if self.unanswered > 0 {
@@ -909,7 +909,7 @@ impl Shown {
             }
             Err(_) => {
                 read.at = None;
-                if !matches!(self.said, Some(Said::NotWritten { .. })) {
+                if matches!(self.said, None | Some(Said::CommentsNotRead(_))) {
                     self.said = Some(Said::CommentsNotRead(commented.bead));
                 }
                 true
@@ -1586,6 +1586,9 @@ impl<B: PutBack> View for Screen<B> {
     fn closed_bead(&mut self) {
         self.shown.viewing = None;
         self.shown.read = None;
+        if matches!(self.shown.said, Some(Said::CommentsNotRead(_))) {
+            self.shown.said = None;
+        }
     }
 
     fn focused_on(&self) -> BTreeSet<BeadKey> {

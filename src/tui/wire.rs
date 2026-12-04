@@ -8,13 +8,13 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use ratatui::crossterm::event::{self, KeyEventKind, MouseButton, MouseEventKind};
 use signal_hook::iterator::Signals;
 
 use crate::app::Asked;
 use crate::collect::agents::Agents;
+use crate::collect::bd;
 use crate::collect::changes::{self, Heard, Reported, Socket};
 use crate::collect::comments::{self, Comments};
 use crate::collect::panes::{Aside, Panes};
@@ -94,7 +94,7 @@ pub(super) fn wire(
     agents: Arc<dyn Agents>,
     hearing: Hearing,
     collect: Collecting,
-    bd_deadline: Duration,
+    commenting: bd::Cli<'static>,
     asked_to_stop: Signals,
 ) -> Wired {
     let Hearing {
@@ -111,7 +111,7 @@ pub(super) fn wire(
     let panes: Box<dyn Panes> = Box::new(Aside::new(agents, to_the_loop.clone()));
     let writes: Box<dyn Writes> = Box::new(Writer::new(to_the_loop.clone(), watcher_at.clone()));
     let comments: Box<dyn Comments> =
-        Box::new(comments::Reader::new(to_the_loop.clone(), bd_deadline));
+        Box::new(comments::Reader::new(to_the_loop.clone(), commenting));
 
     let collecting = to_the_loop.clone();
     thread::spawn(move || collector(collect, &asked, &collecting));
