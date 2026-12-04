@@ -2659,7 +2659,14 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 
 /// The part of the page's script that keeps the focus in a Modal the bead's
 /// A2UI surface has open, which the renderer's Modal leaves where it was.
-/// The Modal's first control takes the focus as the Modal opens.
+/// The Modal's first control takes the focus as the Modal opens. Tab from
+/// its last control goes to its first, and Shift+Tab from its first to its
+/// last. The focus is brought back from wherever else it lands outside the
+/// Modal, as it does on Tab from a group of radio buttons, which is one
+/// stop whichever of them holds it. When the Modal closes, the focus
+/// returns to the control in its trigger that opened it, or to the
+/// trigger's first control. Of one Modal open inside another, the inner
+/// holds the focus.
 const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
   const TAKES_THE_FOCUS =
@@ -2667,6 +2674,11 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
   const stops = (within) => [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.checkVisibility());
   const openedFrom = new Map();
   const holdTheFocus = () => {
+    for (const [modal, [trigger, opener]] of openedFrom) {
+      if (modal.isConnected) continue;
+      openedFrom.delete(modal);
+      if (trigger?.isConnected) (opener?.isConnected ? opener : stops(trigger)[0])?.focus();
+    }
     for (const modal of openModals()) {
       if (openedFrom.has(modal)) continue;
       const trigger = modal.closest(".a2ui-modal-wrapper")?.querySelector(":scope>.a2ui-modal-trigger");
@@ -2674,23 +2686,25 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
       openedFrom.set(modal, [trigger, opener]);
       stops(modal)[0]?.focus();
     }
-    for (const [modal, [trigger, opener]] of openedFrom) {
-      if (modal.isConnected) continue;
-      openedFrom.delete(modal);
-      if (trigger?.isConnected) (opener?.isConnected ? opener : stops(trigger)[0])?.focus();
-    }
   };
   addEventListener("DOMContentLoaded", () =>
     new MutationObserver(holdTheFocus).observe(document.body, { subtree: true, childList: true }));
+  let tabbedBack = false;
+  const tabInto = (modal) => stops(modal).at(tabbedBack ? -1 : 0)?.focus();
   addEventListener("keydown", (event) => {
-    if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key !== "Tab" || event.defaultPrevented || event.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    tabbedBack = event.shiftKey;
     const modal = openModals().at(-1);
     if (!modal) return;
-    const within = stops(modal);
-    const [leftFrom, goesTo] = event.shiftKey ? [within[0], within.at(-1)] : [within.at(-1), within[0]];
-    if (modal.contains(document.activeElement) && document.activeElement !== leftFrom) return;
+    const on = document.activeElement;
+    if (modal.contains(on) && on !== stops(modal).at(tabbedBack ? 0 : -1)) return;
     event.preventDefault();
-    goesTo?.focus();
+    tabInto(modal);
+  });
+  addEventListener("focusin", (event) => {
+    const modal = openModals().at(-1);
+    if (modal && !modal.contains(event.target)) tabInto(modal);
   });
 }
 "##;
@@ -2707,9 +2721,9 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing) return;
-  const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
+  const modal = openModals().at(-1);
   if (modal) {
-    modal.click();
+    modal.querySelector(":scope>.a2ui-modal-close").click();
     return;
   }
   if (event.target.matches?.("input,textarea,select")) {
@@ -2763,7 +2777,7 @@ const WRITES_BY_KEY: &str = r##"const focusThePanel = () =>
   addEventListener("keydown", (event) => {
     const { target, key } = event;
     if (event.defaultPrevented || event.isComposing) return;
-    if (document.querySelector(".a2ui .a2ui-modal-content")) return;
+    if (openModals().length) return;
     if (event.repeat && event.code === opening) return event.preventDefault();
     const typingLines = target.matches?.("textarea") && !(event.ctrlKey || event.metaKey);
     if (event.repeat && key === "Enter" && target.closest?.("aside details[data-key]") && !typingLines) {

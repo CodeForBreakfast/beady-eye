@@ -1424,37 +1424,41 @@ fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
 }
 
 /// Where the focus is on the page: on the open Modal's close button, on
-/// another element inside the Modal, named by its tag, or outside it.
+/// another element inside the Modal, named by its type where it is an
+/// input and its tag otherwise, or outside the Modal.
 const FOCUS_IN_THE_MODAL: &str = r#"(() => {
   const on = document.activeElement;
   if (!on.closest(".a2ui-modal-content")) return "outside";
-  return on.matches(".a2ui-modal-close") ? "close" : on.localName;
+  if (on.matches(".a2ui-modal-close")) return "close";
+  return on.matches("input") ? on.type : on.localName;
 })()"#;
 
-/// A Modal a Button opens takes the focus as it opens, keeps Tab and
-/// Shift+Tab inside itself past its last and first controls, and hands the
-/// focus back to the Button when it is dismissed.
+/// The Button that opens the Modal of `a_modal_opened_from_the_keyboard`.
+const THE_MODALS_BUTTON: &str = "document.querySelector('aside .a2ui-modal-trigger button')";
+
+/// A bead's page, under a home named `named`, whose surface holds a Modal
+/// over `inside`, a list of components the first of which is the Modal's
+/// content. The Modal is opened by pressing Enter on the Button that is its
+/// trigger, and has taken the focus. The web and its tracker come back with
+/// the page, which needs them kept.
 #[cfg(target_os = "linux")]
-#[test]
-fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
+fn a_modal_opened_from_the_keyboard(
+    named: &str,
+    inside: &[serde_json::Value],
+) -> (browser::Browser, Web, ShimmedTracker) {
     let home = a_home_naming_one_project_settled(
-        "web-a2ui-modal-focus",
+        named,
         "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
     );
     let mut peeking = a_surface_saying("The lamp is lit");
     peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
-    for component in [
-        serde_json::json!({"id": "peek", "component": "Modal",
-                           "trigger": "go", "content": "peek_note"}),
-        serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
-                           "value": {"@path": "/note"}}),
-    ] {
-        peeking["createSurface"]["components"]
-            .as_array_mut()
-            .expect("a list")
-            .push(component);
-    }
-    let (_web, address, _tracker) = serving(&home, &surfaced("The lamp is dim.", &peeking), &[]);
+    let components = peeking["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.push(serde_json::json!({"id": "peek", "component": "Modal",
+                                       "trigger": "go", "content": inside[0]["id"]}));
+    components.extend_from_slice(inside);
+    let (web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &peeking), &[]);
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -1465,20 +1469,28 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
         "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
     );
-    const TRIGGER: &str = "document.querySelector('aside .a2ui-modal-trigger button')";
-    page.evaluate(&format!("{TRIGGER}.focus()"));
+    page.evaluate(&format!("{THE_MODALS_BUTTON}.focus()"));
     page.press("Enter", false);
-    page.until(
-        "!!document.querySelector('aside .a2ui-modal-content input')",
-        GIVING_UP,
-    );
-    page.until(
-        &format!("{FOCUS_IN_THE_MODAL} === 'close'"),
-        GIVING_UP,
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    (page, web, tracker)
+}
+
+/// A Modal a Button opens takes the focus as it opens, keeps Tab and
+/// Shift+Tab inside itself past its last and first controls, and hands the
+/// focus back to the Button when it is dismissed.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-focus",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
     );
 
     page.press("Tab", false);
-    assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "input");
+    assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "text");
     page.press("Tab", false);
     assert_eq!(
         page.evaluate(FOCUS_IN_THE_MODAL),
@@ -1488,7 +1500,7 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
     page.press("Shift+Tab", false);
     assert_eq!(
         page.evaluate(FOCUS_IN_THE_MODAL),
-        "input",
+        "text",
         "Shift+Tab past the Modal's first control"
     );
 
@@ -1498,9 +1510,81 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
         GIVING_UP,
     );
     page.until(
-        &format!("document.activeElement === {TRIGGER}"),
+        &format!("document.activeElement === {THE_MODALS_BUTTON}"),
         GIVING_UP,
     );
+}
+
+/// Tab stays inside a Modal that ends in a group of choices, which Tab
+/// leaves from whichever of them is chosen and not from the last.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-choices",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": ["trim"]}),
+        ],
+    );
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Tab reaches the chosen one of the group"
+    );
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+}
+
+/// How many open Modals the focus is inside, one within another.
+const MODALS_AROUND_THE_FOCUS: &str = r#"(() => {
+  let around = 0;
+  for (let on = document.activeElement; (on = on.parentElement?.closest(".a2ui-modal-content")); ) around++;
+  return around;
+})()"#;
+
+/// A Modal opened inside another holds the focus itself, and hands it back
+/// to the control inside the outer Modal that opened it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-nested",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "closer", "content": "peek_note"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"event": {"name": "trim"}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_INNER_BUTTON: &str =
+        "document.querySelector('aside .a2ui-modal-content .a2ui-modal-trigger button')";
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_INNER_BUTTON}")),
+        true
+    );
+    page.press("Enter", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    for _ in 0..3 {
+        page.press("Tab", false);
+        assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 2);
+    }
+
+    page.press("Escape", false);
+    page.until(
+        &format!("document.activeElement === {THE_INNER_BUTTON}"),
+        GIVING_UP,
+    );
+    assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 1);
 }
 
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
