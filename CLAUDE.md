@@ -67,6 +67,12 @@ copy the hash the failed build reports. The plugin starts its server from the
 committed `plugin/dist/server.js`, so a change to the plugin's source or lock
 commits the bundle that `bun run build` writes in `plugin/`.
 
+`web/` bundles A2UI's renderer into `src/view/draw/html/surface.js`, the
+script `bdi web` serves, which the crate carries. It follows the plugin's
+rules: a change to `web/bun.lock` moves `webModules`' hash in `flake.nix`,
+and a change to its source or lock commits the script that `bun run build`
+writes in `web/`. Install there with `--ignore-scripts`.
+
 Once it is pushed, `read-ci-verdict [<commit>]` says whether CI passed for it,
 and `read-ci-verdict --help` says why an empty answer from `gh` is not one.
 

@@ -443,8 +443,8 @@ const NOT_A_STORED_SURFACE: &str = "";
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Describing<'a> {
-    /// The description, for a bead with no A2UI surface or a page that
-    /// draws none.
+    /// The description, for a bead with no A2UI surface, or for the page,
+    /// which draws a surface with A2UI's own renderer.
     Description,
     /// The bead's A2UI surface, as its surface key stores it: drawn under
     /// the description where it can be, and the description with a line

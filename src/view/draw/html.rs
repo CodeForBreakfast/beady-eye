@@ -1134,8 +1134,9 @@ impl Drawing<'_> {
         let forest = self.forest;
         let mentioned = show::mentioned(forest, node);
         let followable = |related: &Related| show::followable(forest, related);
-        // The page draws the description whatever the bead's A2UI surface
-        // holds. Drawing a surface here is the page's own renderer's work.
+        // The rows stand for the description, which `described` draws with
+        // the bead's A2UI surface, so the terminal's surface rows are not
+        // asked for.
         let page = show::said(
             node,
             show::Describing::Description,
@@ -6985,8 +6986,8 @@ mod tests {
         );
     }
 
-    /// The page draws no A2UI surface, so a description's marker lines are
-    /// left out and the part they mark is drawn.
+    /// A bead with no A2UI surface has its description's marker lines left
+    /// out and the part they mark drawn.
     #[test]
     fn a_description_reaches_the_page_without_its_a2ui_marker_lines() {
         let prose = prose_of(
