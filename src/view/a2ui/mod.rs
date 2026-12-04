@@ -9,9 +9,9 @@
 
 mod bound;
 mod drawn;
-mod flex;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod flex;
 mod format;
 mod marked;
 mod pattern;

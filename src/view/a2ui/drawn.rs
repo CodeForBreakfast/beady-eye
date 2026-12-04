@@ -226,7 +226,7 @@ impl<'a> Drawing<'a> {
     }
 
     /// `component`, whose id is `id`, drawn in `width` columns and stretched
-    /// down to `tall` rows, which only a Row and a Column draw differently.
+    /// down to `tall` rows.
     #[cfg_attr(not(test), allow(unused_variables))]
     fn drawn(
         &mut self,
@@ -475,9 +475,7 @@ impl<'a> Drawing<'a> {
             .iter()
             .map(|(id, scope)| self.along(id, scope, room))
             .collect();
-        let widths = (gaps < width)
-            .then(|| flex::widths(&along, room))
-            .flatten();
+        let widths = (gaps < width).then(|| flex::widths(&along, room)).flatten();
         let Some(widths) = widths else {
             let mut rows = Vec::new();
             for (id, scope) in &laid {
@@ -525,9 +523,9 @@ impl<'a> Drawing<'a> {
             .map(|(at, ((child, wide, ..), lead))| Placed {
                 lead: lead + if at > 0 { BESIDE } else { 0 },
                 wide,
-                top: child
-                    .rows()
-                    .map_or(0, |rows| placing.align.lead(tall.saturating_sub(rows.len()))),
+                top: child.rows().map_or(0, |rows| {
+                    placing.align.lead(tall.saturating_sub(rows.len()))
+                }),
                 child,
             })
             .collect();
@@ -572,10 +570,7 @@ impl<'a> Drawing<'a> {
 
     /// The columns the component `id` takes at its own width, never more
     /// than `width`, as the page sizes it inside something sized by what it
-    /// holds. A Column and a List down take the widest of their children, a
-    /// Card and a bordered Button their child's and their own sides, a Row
-    /// its children's and the gaps between them, and a rule across none.
-    /// Any other component takes the width of the widest row it draws.
+    /// holds.
     fn own_width(&mut self, id: &str, scope: &Scope, width: usize) -> usize {
         let Some(component) = self.surface.components.get(id) else {
             return 0;
@@ -624,9 +619,8 @@ impl<'a> Drawing<'a> {
         own.min(width)
     }
 
-    /// Whether the component `id` draws differently stretched down past
-    /// where it reaches: a Column that spreads its children down, or a Row
-    /// that places its children down or stretches one that does.
+    /// Whether the component `id` draws differently once a Row stretches it
+    /// down past where it reaches.
     fn stretches(&self, id: &str) -> bool {
         match self.surface.components.get(id) {
             Some(Component::Column(_, placing)) => placing.justify != Justify::Start,
@@ -1220,7 +1214,10 @@ mod tests {
         assert!(side_by_side(&budget, Vec::new()).is_empty());
         let only_dividers = vec![placed(Beside::Divider, 1), placed(Beside::Divider, 1)];
         assert!(side_by_side(&budget, only_dividers).is_empty());
-        let empty = vec![placed(Beside::Drawn(Vec::new()), 0), placed(Beside::Divider, 1)];
+        let empty = vec![
+            placed(Beside::Drawn(Vec::new()), 0),
+            placed(Beside::Divider, 1),
+        ];
         assert!(side_by_side(&budget, empty).is_empty());
     }
 

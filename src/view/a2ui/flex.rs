@@ -157,7 +157,12 @@ pub(super) fn widths(children: &[Along], room: usize) -> Option<Vec<usize>> {
             .map(|(child, held)| held.unwrap_or_else(|| start(child)))
             .sum();
         let left = room - taken;
-        let free = || children.iter().zip(&held).filter(|(_, held)| held.is_none());
+        let free = || {
+            children
+                .iter()
+                .zip(&held)
+                .filter(|(_, held)| held.is_none())
+        };
         let factors: f64 = free().map(|(child, _)| factor(child)).sum();
         // A flexbox hands out only part of the room where the weights sum
         // to less than one, and all of it otherwise.
