@@ -2523,9 +2523,9 @@ addEventListener("DOMContentLoaded", () => new ResizeObserver(shorten).observe(d
 /// of the write's before it asks for changes, so a reload asks for the
 /// bead's page rather than posting again. It keeps the reason, and the
 /// write's entry with the words typed for it, through every change, until
-/// the reader shuts the entry or leaves. Where a change takes the bead's
-/// panel, both stay beside what the page says in its place, and the reason
-/// goes back to the top of the panel once the bead is drawn again.
+/// the reader shuts the entry or follows a link. Where a change takes the
+/// bead's panel, both stay beside what the page says in its place, and the
+/// reason goes back to the top of the panel once the bead is drawn again.
 const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   const unwritten = document.getElementById("unwritten");
   if (unwritten) {

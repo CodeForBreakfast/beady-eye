@@ -5334,8 +5334,10 @@ said, and never shows bd's own stderr, which can name the tracker's
 credentials. The write's entry is open with the words the reader typed, and
 the page's script puts the bead's own address in place of the write's. The
 reason and the write's entry, words and all, stay through every change the
-page is sent, until the reader shuts the entry or leaves the bead, as the
-terminal's foot keeps a refusal until the next key.
+page is sent, until the reader shuts the entry or follows a link, as the
+terminal's foot keeps a refusal until the next key. A link followed loads a
+new page, which holds neither, as it holds no words typed on the page before
+it.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's
