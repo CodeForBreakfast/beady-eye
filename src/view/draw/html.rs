@@ -26,7 +26,7 @@ use crate::model::watching::Watching;
 use crate::view::address::{
     line_name, segment, Asked, Root, Tokens, FIND, LONGEST_COMMENT, SHOWN, TEXT, TOKEN,
 };
-use crate::view::fitted::{indent, Block, Mark, Marked, Shorter};
+use crate::view::fitted::{indent, Block, Mark, Marked, Shorter, CUT};
 use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{self, Content, Level, Line, Note, ProjectLine, Waiting};
 use crate::view::row::{agent_doing, Cell, Layout, Progress, WARNING};
@@ -1266,8 +1266,10 @@ impl Drawing<'_> {
     /// the page's style shows the description less the part the surface
     /// replaces, where it marks one. Where the renderer refuses the surface,
     /// the style shows the line saying so over the whole description, and
-    /// where it could not draw a part once the reader had changed something,
-    /// the line saying that over the whole description and the surface.
+    /// the surface's script ends that line with what the renderer said. Where
+    /// it could not draw a part once the reader had changed something, the
+    /// style shows the line saying that over the whole description and the
+    /// surface.
     fn described(&self, html: &mut String, node: &Node, written: impl Fn(&mut String, &str, &str)) {
         let said = node.description().unwrap_or_default();
         let whole = a2ui::without_surface(&said);
@@ -1281,11 +1283,18 @@ impl Drawing<'_> {
             ));
             return written(html, "prose", &whole);
         }
+        let (before, after) = phrase::surface_refused_by_the_renderer_saying();
         html.push_str(&format!(
-            "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}</p>\
+            "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}\
+             <span id=\"a2ui-said\" data-before=\"{}\" data-after=\"{}\" data-longest=\"{}\" \
+             data-cut=\"{}\"></span></p>\
              <p class=\"quiet unloaded\">{}</p><p class=\"quiet faulted\">{}</p>",
             escaped(phrase::surface_needs_script()),
             escaped(phrase::surface_refused_by_the_renderer()),
+            escaped(before),
+            escaped(after),
+            phrase::LONGEST_QUOTED_NAME,
+            CUT,
             escaped(phrase::surface_renderer_not_loaded()),
             escaped(phrase::surface_drawn_in_part())
         ));
@@ -1298,7 +1307,8 @@ impl Drawing<'_> {
         }
         html.push_str(&format!(
             "<p class=\"quiet drawn\">{}</p>\
-             <div class=\"a2ui\" id=\"a2ui\" data-bead=\"{}\" data-script=\"{}\" data-stored=\"{}\"></div>",
+             <div class=\"a2ui\" id=\"a2ui\" data-bead=\"{}\" data-script=\"{}\" data-stored=\"{}\" \
+             data-refusal=\"a2ui-said\"></div>",
             escaped(&phrase::surface_drawn(above != said)),
             escaped(&node.id),
             surface_script_address(),
@@ -2533,6 +2543,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   };
   const reconcile = (now, next) => {
     if (now.matches?.(".a2ui")) return void Object.assign(now.dataset, { stored: next.dataset.stored, script: next.dataset.script });
+    if (now.id === "a2ui-said") return;
     if (now.isEqualNode(next)) return;
     if (now.nodeType !== Node.ELEMENT_NODE) return void (now.nodeValue = next.nodeValue);
     const leftToTheReader = (name) => name === "open" && now.matches("details");
@@ -2601,13 +2612,14 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// redraw brings in, so it is fetched only until one is drawing. The page's
 /// script leaves the surface's element to it but for the surface it holds
 /// and where the renderer is fetched from, which a `bdi web` serving another
-/// renderer moves. Where the renderer cannot be loaded, the element is
-/// marked so the page says so, and the page fetches it again after a wait
-/// that doubles up to a minute, or sooner on a redraw, until it loads. A
-/// fetch that fails once another renderer is drawing is not reported. A
-/// browser keeps a script it failed to load as failed, so each later fetch
-/// asks for the renderer under a query it has not tried, which the server
-/// ignores.
+/// renderer moves. It leaves the renderer's words, at the end of the line
+/// saying the renderer refused the surface, to the renderer too. Where the
+/// renderer cannot be loaded, the element is marked so the page says so,
+/// and the page fetches it again after a wait that doubles up to a minute,
+/// or sooner on a redraw, until it loads. A fetch that fails once another
+/// renderer is drawing is not reported. A browser keeps a script it failed
+/// to load as failed, so each later fetch asks for the renderer under a
+/// query it has not tried, which the server ignores.
 const DRAWS_SURFACES: &str = r##"const failedLoads = new Map();
 const drawSurfaces = () => {
   if (customElements.get("a2ui-surface")) return;

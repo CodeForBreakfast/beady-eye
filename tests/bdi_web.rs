@@ -1926,6 +1926,98 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     );
 }
 
+/// Where A2UI's renderer refuses a bead's surface, the line over the
+/// description quotes what the renderer said, cut short as a name a
+/// surface wrote is cut, and keeps saying it when the page is redrawn
+/// around it. A surface the renderer takes and then fails to draw is
+/// refused in the words of the failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-refused",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut unlisted = a_surface_saying("The lamp is lit");
+    unlisted["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "go", "lamp"]);
+    unlisted["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list")
+        .push(serde_json::json!({"id": "lamp", "component": "Icon", "name": "lantern"}));
+    let (_web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &unlisted), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-refused]')",
+        GIVING_UP,
+    );
+    let line = |page: &mut browser::Browser| {
+        page.evaluate("document.querySelector('aside .refused').textContent")
+            .as_str()
+            .expect("the line")
+            .to_string()
+    };
+    let refused = line(&mut page);
+    let said = refused
+        .strip_prefix("the A2UI surface is not drawn: A2UI's renderer refused it, saying “")
+        .and_then(|rest| rest.strip_suffix('”'))
+        .unwrap_or_else(|| panic!("the line quotes the renderer: {refused}"));
+    assert!(
+        said.contains("'Icon'") && said.contains("name"),
+        "the line names the component and the property: {refused}"
+    );
+    assert_eq!(said.chars().count(), 64, "{refused}");
+    assert!(said.ends_with('…'), "{refused}");
+    assert_eq!(page.evaluate(SHOWN)["refused"], true);
+
+    tracker.holds(&surfaced("The lamp is out.", &unlisted));
+    page.until(
+        "document.querySelector('aside .prose').textContent.includes('is out')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        line(&mut page),
+        refused,
+        "a redraw keeps the renderer's words"
+    );
+
+    tracker.holds(&surfaced(
+        "The lamp is out.",
+        &a_surface_saying("The lamp is lit"),
+    ));
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate("document.getElementById('a2ui-said').textContent"),
+        "",
+        "a surface drawn leaves the renderer's words behind"
+    );
+
+    page.evaluate(
+        "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
+    );
+    tracker.holds(&surfaced(
+        "The lamp is out.",
+        &a_surface_saying("The lamp is dark"),
+    ));
+    page.until(
+        "document.querySelector('aside .a2ui').dataset.stored.includes('is dark') \
+         && !document.querySelector('aside .a2ui a2ui-surface')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        line(&mut page),
+        "the A2UI surface is not drawn: A2UI's renderer refused it, saying “no ink”"
+    );
+}
+
 /// What the surface's Slider says its value is, and each of its elements
 /// that reaches past a side of the surface's container, by how far.
 #[cfg(target_os = "linux")]

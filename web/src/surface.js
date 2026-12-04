@@ -11,10 +11,15 @@
 // refuses the surface or fails to draw it, even in a part the reader opens
 // later, before the reader has changed anything in it, the element is
 // marked `data-refused` in place of `data-drawn`, and the page shows its
-// description whole under a line saying so. A part that fails once the
-// reader has changed something keeps the surface and what they changed,
-// and marks the element `data-faulted` as well, so the page shows the
-// description whole over it. What the reader's own change cannot work out,
+// description whole under a line saying so. That line ends in the element
+// whose id the surface's element names in its `data-refusal`, and the
+// module writes there what the renderer said, between that element's
+// `data-before` and `data-after`. Words longer than its `data-longest`
+// glyphs are cut short to that many, the last being its `data-cut`, as the
+// line cuts a name a surface wrote. A part that fails once the reader has
+// changed something keeps the surface and what they changed, and marks
+// the element `data-faulted` as well, so the page shows the description
+// whole over it. What the reader's own change cannot work out,
 // such as a number field cleared on the way to another number, the renderer
 // draws empty until the value works, and the page leaves it to the renderer.
 //
@@ -76,7 +81,25 @@ const created = (stored) => {
   } finally {
     listening.unsubscribe();
   }
-  return surface ? { surface } : { refused: ["no surface was created"] };
+  return surface ? { surface } : { refused: [] };
+};
+
+/** What the renderer said of the first thing it refused, if anything. */
+const said = ([refused]) => refused?.error?.message ?? refused?.message ?? "";
+
+/**
+ * Ends the line saying the renderer refused the surface in `holder` with
+ * what the renderer said of the first thing in `refused`, and leaves the
+ * line as the page wrote it where the renderer said nothing.
+ */
+const sayWhy = (holder, refused) => {
+  const words = document.getElementById(holder.dataset.refusal);
+  if (!words) return;
+  const { before, after, longest, cut } = words.dataset;
+  const glyphs = [...said(refused)];
+  if (glyphs.length === 0) return void (words.textContent = "");
+  const quoted = glyphs.length <= +longest ? glyphs.join("") : glyphs.slice(0, longest - 1).join("") + cut;
+  words.textContent = before + quoted + after;
 };
 
 /**
@@ -107,8 +130,10 @@ const draw = (holder) => {
   delete holder.dataset.refused;
   delete holder.dataset.drawn;
   delete holder.dataset.faulted;
+  sayWhy(holder, []);
   const refuse = (refused) => {
     console.warn("bdi: A2UI's renderer refused the surface of", bead, refused);
+    sayWhy(holder, refused);
     failing.delete(holder);
     holder.replaceChildren();
     delete holder.dataset.drawn;
