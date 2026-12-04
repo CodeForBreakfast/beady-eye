@@ -25,8 +25,9 @@
 // surface takes no second press. Everywhere else the surface's inputs, and
 // its Buttons whose action is an event, are greyed and take nothing. A
 // Button that calls a local function, such as `openUrl`, stays live, and a
-// Tab or a Modal opens as ever, by mouse or keyboard, even where the Modal's
-// trigger is a greyed Button.
+// Tab or a Modal opens as ever, by mouse or keyboard. Where a Modal's trigger
+// then holds nothing the keyboard can reach, such as a greyed Button, the
+// trigger itself takes the focus, and Enter or Space opens the Modal.
 
 import "@a2ui/lit";
 import { MessageProcessor } from "@a2ui/web_core";
@@ -78,8 +79,15 @@ const INPUTS = "a2ui-basic-textfield,a2ui-checkbox,a2ui-slider,a2ui-datetimeinpu
 /** Whether a press on `button` answers the bead, rather than run a local function. */
 const sendsAnAnswer = (button) => "event" in (button.node?.context.componentModel.properties.action ?? {});
 
-/** Whether `control` is all or part of what a reader presses to open a Modal. */
-const opensAModal = (control) => !!control.closest(".a2ui-modal-trigger");
+/** What a reader presses to open a Modal, as the renderer draws it. */
+const MODAL_TRIGGER = ".a2ui-modal-trigger";
+
+/** The elements the keyboard reaches, unless they or what holds them are inert. */
+const FOCUSABLE =
+  "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]";
+
+/** Whether the keyboard reaches anything inside `trigger`. */
+const reachable = (trigger) => [...trigger.querySelectorAll(FOCUSABLE)].some((part) => !part.closest("[inert]"));
 
 /**
  * The form in the bead's panel that makes `write`, where the panel offers it
@@ -94,10 +102,11 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
 
 /**
  * Greys the inputs of the surface in `holder`, and the Buttons that answer,
- * and has them take nothing, unless a press answers its bead. A greyed
- * Button that opens a Modal still takes a press, which opens the Modal and
- * answers nothing. The renderer sets `inert` on its own elements as it
- * draws them, so `inert` goes on what each draws instead.
+ * and has them take nothing, unless a press answers its bead. The renderer
+ * sets `inert` on its own elements as it draws them, so `inert` goes on what
+ * each draws instead. A click passes through an inert element to the
+ * Modal's trigger around it, and a trigger the keyboard then cannot reach
+ * into takes the focus itself.
  */
 const settle = (holder) => {
   const live = answers(holder);
@@ -105,12 +114,32 @@ const settle = (holder) => {
   for (const control of holder.querySelectorAll(`${BUTTON},${INPUTS}`)) {
     const greyed = !live && (control.localName !== BUTTON || sendsAnAnswer(control));
     control.toggleAttribute("data-greyed", greyed);
-    const takes = !greyed || (control.localName === BUTTON && opensAModal(control));
     for (const part of control.children) {
-      if (part.inert === takes) part.inert = !takes;
+      if (part.inert !== greyed) part.inert = greyed;
+    }
+  }
+  for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
+    const takesTheFocus = !live && !reachable(trigger);
+    if (takesTheFocus === trigger.hasAttribute("tabindex")) continue;
+    if (takesTheFocus) {
+      trigger.tabIndex = 0;
+      trigger.role = "button";
+    } else {
+      trigger.removeAttribute("tabindex");
+      trigger.removeAttribute("role");
     }
   }
 };
+
+// A Modal's trigger that has taken the focus opens the Modal on Enter or
+// Space, as a button does.
+addEventListener("keydown", (event) => {
+  const trigger = event.target;
+  if (!(trigger instanceof Element) || !trigger.matches(`.a2ui ${MODAL_TRIGGER}[tabindex]`)) return;
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  trigger.click();
+});
 
 /**
  * Answers the bead whose surface `action` came from, as the convention's

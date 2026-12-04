@@ -5088,8 +5088,9 @@ There such a Button answers the bead. Everywhere else the page greys them,
 and they take nothing from the mouse or the keyboard. A Button that calls a
 local function, such as `openUrl`, writes nothing, so it stays live
 everywhere, as the convention says. A Tab or a Modal still opens by mouse or
-keyboard, and a greyed Button that is a Modal's trigger still takes a press,
-which opens the Modal and answers nothing.
+keyboard. A click passes through a greyed Button to the Modal's trigger
+around it, and a trigger that then holds nothing the keyboard can reach
+takes the focus itself, so Enter or Space opens the Modal.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
@@ -5345,8 +5346,10 @@ forms.** Where the page offers the response, a press whose event is
 response the convention's section 3 gives: the `userMessage`, or the event's
 name where there is none, then `a2ui-action: ` and A2UI v1.0's action
 message on one line. Each goes through a form of its own with the panel's
-token, so words the reader typed into the panel's own forms stay where they
-are. Once a press has posted, the surface takes no second one. A browser
+token, and leaves the panel's own forms as the reader had them. Like any
+write, the press lands the reader on a page drawn afresh, so words typed into
+the panel and not sent are gone. Once a press has posted, the surface takes
+no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 

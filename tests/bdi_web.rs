@@ -2331,19 +2331,23 @@ fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
 }
 
 /// Where a press cannot answer the bead, a Button that opens a link stays
-/// live, and a Modal still opens from the keyboard, even where its trigger
-/// is a Button greyed for sending an answer. A Button that only answers
-/// stays out of the keyboard's reach.
+/// live, and a Modal still opens by keyboard and by mouse, even where its
+/// trigger is a Button greyed for sending an answer, and one whose check
+/// fails on a field the reader cannot fill. A Button that answers stays out
+/// of the keyboard's reach.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
     let mut asking = a_surface_saying("The lamp is dim");
     asking["createSurface"]["components"][0]["children"] =
-        serde_json::json!(["said", "go", "manual", "peek"]);
+        serde_json::json!(["said", "why", "go", "manual", "peek"]);
+    asking["createSurface"]["dataModel"] = serde_json::json!({"why": ""});
     let components = asking["createSurface"]["components"]
         .as_array_mut()
         .expect("a list");
     components.extend([
+        serde_json::json!({"id": "why", "component": "TextField", "label": "Why",
+                           "value": {"@path": "/why"}}),
         serde_json::json!({"id": "manual", "component": "Button", "child": "manual_label",
                            "action": {"functionCall": {"@call": "openUrl",
                                       "args": {"url": "https://lamp.invalid/wick"}}}}),
@@ -2351,6 +2355,9 @@ fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
         serde_json::json!({"id": "peek", "component": "Modal", "trigger": "look",
                            "content": "inside"}),
         serde_json::json!({"id": "look", "component": "Button", "child": "look_label",
+                           "@checks": [{"condition": {"@call": "required",
+                                                      "args": {"value": {"@path": "/why"}}},
+                                        "message": "Say why first"}],
                            "action": {"event": {"name": "look"}}}),
         serde_json::json!({"id": "look_label", "component": "Text", "text": "Look inside"}),
         serde_json::json!({"id": "inside", "component": "Text", "text": "The wick is trimmed"}),
@@ -2424,14 +2431,28 @@ fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
 
         assert_eq!(
             page.evaluate(&reached("look")),
-            serde_json::json!([true, "0.5"]),
+            serde_json::json!([false, "0.5"]),
             "{named}: a Modal's trigger that answers"
         );
+        let trigger = "document.querySelector('aside .a2ui .a2ui-modal-trigger')";
+        assert_eq!(
+            page.evaluate(&format!(
+                "(() => {{ {trigger}.focus(); return document.activeElement === {trigger}; }})()"
+            )),
+            serde_json::json!(true),
+            "{named}: the Modal's trigger takes the focus"
+        );
+        let opened = "document.querySelector('aside .a2ui-modal-content')\
+                      ?.textContent.includes('The wick is trimmed')";
         page.press("Enter", false);
+        page.until(opened, GIVING_UP);
+        page.press("Escape", false);
         page.until(
-            "document.querySelector('aside .a2ui-modal-content')?.textContent.includes('The wick is trimmed')",
+            "!document.querySelector('aside .a2ui-modal-content')",
             GIVING_UP,
         );
+        click_on(&mut page, &button("look"));
+        page.until(opened, GIVING_UP);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(
             page.evaluate("window.sent"),
