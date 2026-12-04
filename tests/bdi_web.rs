@@ -2569,6 +2569,38 @@ fn a_write_lands_under_the_actor_the_config_names() {
     assert_eq!(commented, [format!("carter {COMMENTED}")]);
 }
 
+/// The bead's page a comment sends the reader back to says the comment was
+/// made, at the top of the bead's panel, in the words the terminal's foot
+/// says it in.
+#[test]
+fn the_page_a_comment_lands_on_says_it_was_made() {
+    let home = a_home_naming_one_project_settled("web-write-said", WRITES_AS_CARTER);
+    let tracker = a_tracker_taking_the_comment(&home);
+    let (_web, address) = bdi_web(&home, &tracker, &["--writes"], Some(&home), &[]);
+    until_it_has_read(&address);
+
+    let answer = answered_from_the_beads_page(&address, "comment", "text=the+gate+is+shut");
+    let sent_to = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("Location: "))
+        .unwrap_or_else(|| panic!("the comment sends the reader on: {answer}"));
+    let (landed_on, _) = sent_to.split_once('#').unwrap_or((sent_to, ""));
+    let (status, page) = get(&address, landed_on);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(
+        page.contains(
+            "<div class=\"head\"><p class=\"landed\" role=\"status\">\
+             arkham · dun-0tp · commented on</p>"
+        ),
+        "{page}"
+    );
+    assert_eq!(
+        page.matches("class=\"landed\"").count(),
+        1,
+        "the words name a class the page gives something else: {page}"
+    );
+}
+
 /// A write lands in the tracker, and the page then shows the bead as it
 /// now stands, read again for the write though the project does not poll
 /// and no producer speaks for it.
@@ -2688,9 +2720,19 @@ fn the_comment_posted_to(address: &str) -> String {
 }
 
 /// The status line the `bdi web` at `address` answers with when the form on
-/// dun-0tp's page that makes `write` posts `fields`, as a browser posts it:
-/// from the page bdi web drew it on, with the token that form carries.
+/// dun-0tp's page that makes `write` posts `fields`, as a browser posts it.
 fn posted_from_the_beads_page(address: &str, write: &str, fields: &str) -> String {
+    answered_from_the_beads_page(address, write, fields)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// What the `bdi web` at `address` answers when the form on dun-0tp's page
+/// that makes `write` posts `fields`, as a browser posts it: from the page
+/// bdi web drew it on, with the token that form carries.
+fn answered_from_the_beads_page(address: &str, write: &str, fields: &str) -> String {
     let (_, page) = get(address, "/arkham/dun-0tp");
     let action = format!("action=\"/arkham/dun-0tp/{write}");
     let token = page
@@ -2715,5 +2757,5 @@ fn posted_from_the_beads_page(address: &str, write: &str, fields: &str) -> Strin
     stream
         .read_to_string(&mut answer)
         .expect("bdi web answers and closes");
-    answer.lines().next().unwrap_or_default().to_string()
+    answer
 }
