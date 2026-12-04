@@ -136,8 +136,14 @@ pub fn run(
     let reported = Reported::watching(projects);
     // Held, not discarded: the socket comes off the filesystem when this
     // returns, so the run that made it is the run that clears it away.
-    let (events, ask, panes, writes, _socket, from_the_wiring) =
-        wire(reported.clone(), agents, hearing, collect, asked_to_stop);
+    let (events, ask, panes, writes, comments, _socket, from_the_wiring) = wire(
+        reported.clone(),
+        agents,
+        hearing,
+        collect,
+        cfg.bd.deadline(),
+        asked_to_stop,
+    );
     // Only this process's own, and only the wiring's: what settling the config
     // could not do is on the snapshot, where both mouths read it.
     let at_startup: Vec<Notice> = from_the_wiring.into_iter().collect();
@@ -158,6 +164,7 @@ pub fn run(
         awaiting,
         panes,
         writes,
+        comments,
         cfg.projects.clone(),
         at_startup,
         Drawing::to(cfg),

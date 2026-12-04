@@ -29,7 +29,7 @@ use crate::collect::upstream::UpstreamGate;
 use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
-use crate::model::types::{Bead, Dependency, Edge, Printed, Status};
+use crate::model::types::{Bead, Comment, Dependency, Edge, Printed, Status};
 
 /// Parse a flat array of bd rows, however the answer that carried them was
 /// asked for. `bd list`, `bd ready` and `bd query` all write the same row.
@@ -709,6 +709,11 @@ impl Cli<'_> {
         Ok(rows(&listed, "list")?)
     }
 
+    /// Every comment on `bead` in `project`'s tracker, oldest first.
+    pub fn comments(&self, project: &Project, bead: &str) -> Result<Vec<Comment>, OpenFailure> {
+        Ok(self.reader(project)?.comments(bead)?)
+    }
+
     /// `project`'s tracker, opened once to settle the gates waiting on one
     /// thing.
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
@@ -828,10 +833,12 @@ impl Settling<'_> {
 
     /// The text of every comment on `bead`, oldest first.
     pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.0.asked(&["comments", bead, "--json"])?;
-        let comments: Vec<Comment> = serde_json::from_str(&out)
-            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
-        Ok(comments.into_iter().map(|comment| comment.text).collect())
+        Ok(self
+            .0
+            .comments(bead)?
+            .into_iter()
+            .map(|comment| comment.text)
+            .collect())
     }
 
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
@@ -848,10 +855,12 @@ impl Settling<'_> {
     }
 }
 
-/// One comment as `bd comments --json` writes it, holding only its text.
+/// One comment as `bd comments --json` writes it.
 #[derive(Deserialize)]
-struct Comment {
+struct CommentRow {
+    author: String,
     text: String,
+    created_at: DateTime<Utc>,
 }
 
 impl Trackers for Cli<'_> {
@@ -1161,6 +1170,21 @@ impl Reader<'_> {
             .ok()?;
         let rows: Vec<ChangedId> = serde_json::from_str(&out).ok()?;
         Some(rows.into_iter().filter_map(|row| row.id).collect())
+    }
+
+    /// Every comment on `bead`, oldest first.
+    fn comments(&self, bead: &str) -> Result<Vec<Comment>, RunFailure> {
+        let out = self.asked(&["comments", bead, "--json"])?;
+        let rows: Vec<CommentRow> = serde_json::from_str(&out)
+            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Comment {
+                author: row.author,
+                text: row.text,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
     /// Every open gate the tracker holds, whatever it waits on.
@@ -4833,5 +4857,38 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// A bead's comments come back oldest first, each with who wrote it and
+    /// when, from the one call that reads them.
+    #[test]
+    fn a_beads_comments_are_read_with_their_authors_and_times() {
+        let runner = FakeRunner::default().with(
+            &spelled("comments ark-2ud --json"),
+            include_str!("../../tests/fixtures/bd_1.3.0_comments_told_ark-2ud.json"),
+        );
+
+        let comments = Cli::new(&runner)
+            .comments(&arkham(), "ark-2ud")
+            .expect("the comments are read");
+
+        assert_eq!(
+            comments,
+            [
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "the harbour chart is half drawn".to_string(),
+                    created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+                },
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "Pull request example/ark#7 closed without being merged, so the \
+                           gh:pr gate waiting on it stays open."
+                        .to_string(),
+                    created_at: "2026-10-06T09:20:19Z".parse().expect("a time"),
+                },
+            ]
+        );
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
     }
 }

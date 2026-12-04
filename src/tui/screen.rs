@@ -21,12 +21,13 @@ use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
 use crate::app::Awaited;
+use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::writes::{Writes, Wrote};
 use crate::config::{self, Background, Config, Crop, Project};
 use crate::model::join::BeadKey;
-use crate::model::snapshot::Snapshot;
-use crate::model::types::PaneKey;
+use crate::model::snapshot::{Node, Snapshot};
+use crate::model::types::{Comment, PaneKey};
 use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
@@ -186,6 +187,14 @@ struct Shown {
     entry: Option<Entry>,
     /// Where a write from the bead window is handed to be made.
     writes: Box<dyn Writes>,
+    /// Where the comments of the bead the window is on are asked for.
+    comments: Box<dyn Comments>,
+    /// The comments last read for the bead the window is on.
+    read: Option<CommentsRead>,
+    /// How many reads of comments bd has yet to answer. It answers them one
+    /// at a time and in order, so only the answer to the last is the bead as
+    /// it now stands.
+    unanswered: usize,
     /// The projects the config in force names, which is where a write finds
     /// the tracker of the bead it is made to.
     projects: Vec<Project>,
@@ -263,6 +272,7 @@ impl Shown {
         panes: Box<dyn Panes>,
         clipboard: Box<dyn io::Write>,
         writes: Box<dyn Writes>,
+        comments: Box<dyn Comments>,
         projects: Vec<Project>,
         drawing: Drawing,
         at_startup: Vec<Notice>,
@@ -285,6 +295,9 @@ impl Shown {
             sought: None,
             entry: None,
             writes,
+            comments,
+            read: None,
+            unanswered: 0,
             projects,
             // Nothing in flight until the loop says otherwise. A collection
             // is already running by the time this exists — the run asks for
@@ -653,6 +666,7 @@ impl Shown {
                 node,
                 Describing::of(show::surface_of(node, self.drawing.surface_key.as_deref())),
                 &mentioned,
+                comments_on(self.read.as_ref(), node),
                 show::fraction(&self.forest),
                 &self.show,
                 row,
@@ -824,6 +838,95 @@ impl Shown {
         false
     }
 
+    /// Ask for the comments of the bead the window is on, where it has some
+    /// and none were asked for since its comment count or last update moved.
+    ///
+    /// The comments already read for it stay drawn until the new ones land.
+    fn read_comments(&mut self) {
+        if !self.bead_still_shown() {
+            return;
+        }
+        let Some(node) = show::selected(&self.forest) else {
+            return;
+        };
+        let (bead, count) = (node.key(), show::comment_count(node));
+        let at = (count, node.updated_at);
+        if count == 0 {
+            self.read = None;
+            self.read_after_all(bead);
+            return;
+        }
+        if self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.bead == bead && read.at == Some(at))
+        {
+            return;
+        }
+        let Some(project) = self
+            .projects
+            .iter()
+            .find(|project| project.name == bead.project)
+        else {
+            return;
+        };
+        self.comments.read(project, bead.clone());
+        self.unanswered += 1;
+        let comments = match self.read.take() {
+            Some(read) if read.bead == bead => read.comments,
+            _ => Vec::new(),
+        };
+        self.read = Some(CommentsRead {
+            bead,
+            at: Some(at),
+            comments,
+        });
+    }
+
+    /// Take what bd answered to a read of a bead's comments, reporting
+    /// whether the screen has changed. An answer to a read asked for again
+    /// since, or for a bead the window has left, is dropped. A read bd
+    /// refused leaves the comments already read where they are, is said at
+    /// the foot unless a refused write is, and is asked for again on the
+    /// next collection.
+    fn commented(&mut self, commented: Commented) -> bool {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        if self.unanswered > 0 {
+            return false;
+        }
+        let Some(read) = self
+            .read
+            .as_mut()
+            .filter(|read| read.bead == commented.bead)
+        else {
+            return false;
+        };
+        match commented.read {
+            Ok(comments) => {
+                let changed = read.comments != comments;
+                read.comments = comments;
+                self.read_after_all(commented.bead) || changed
+            }
+            Err(_) => {
+                read.at = None;
+                if !matches!(self.said, Some(Said::NotWritten { .. })) {
+                    self.said = Some(Said::CommentsNotRead(commented.bead));
+                }
+                true
+            }
+        }
+    }
+
+    /// Take back what the foot says of `bead`'s comments not being read,
+    /// now that there are none left unread, reporting whether it said so.
+    fn read_after_all(&mut self, bead: BeadKey) -> bool {
+        let unread = self.said == Some(Said::CommentsNotRead(bead));
+        if unread {
+            self.said = None;
+        }
+        unread
+    }
+
     /// Say what bd answered to a write.
     fn wrote(&mut self, wrote: &Wrote) -> bool {
         let (bead, write) = (wrote.bead.clone(), wrote.write);
@@ -895,6 +998,8 @@ impl Shown {
         // And what it can do to the bead window is rewrite what the bead it
         // is on names, under a reader who is looking at one of them.
         self.settle_ring();
+        // Or move the bead's comments on.
+        self.read_comments();
     }
 
     fn apply(&mut self, action: Action) -> bool {
@@ -917,6 +1022,7 @@ impl Shown {
                 // The way back out of a window is the forest it was opened
                 // over, whatever the last one was opened over.
                 self.trail.clear();
+                self.read_comments();
             }
             return opened;
         }
@@ -1069,6 +1175,7 @@ impl Shown {
         self.trail.push((came_from, self.show.clone()));
         self.show = Show::default();
         self.viewing = Some(key);
+        self.read_comments();
         self.moved(true);
         true
     }
@@ -1090,6 +1197,7 @@ impl Shown {
                 self.show = show;
                 self.viewing = self.selected_bead().cloned();
                 self.settle_ring();
+                self.read_comments();
                 self.moved(true);
                 return true;
             }
@@ -1132,6 +1240,7 @@ impl Screen {
         snapshot: Snapshot,
         panes: Box<dyn Panes>,
         writes: Box<dyn Writes>,
+        comments: Box<dyn Comments>,
         projects: Vec<Project>,
         at_startup: Vec<Notice>,
         drawing: Drawing,
@@ -1150,6 +1259,7 @@ impl Screen {
                 panes,
                 Box::new(io::stdout()),
                 writes,
+                comments,
                 projects,
                 drawing,
                 at_startup,
@@ -1213,6 +1323,23 @@ fn put_the_terminal_back_on_a_panic() {
 struct Prompt {
     query: Query,
     origin: forest::Origin,
+}
+
+/// The comments last read for a bead, and the bead's comment count and last
+/// update when they were asked for, which a collection that moves either
+/// asks for them again. None where the last read failed, which the next
+/// collection asks for again whatever it moved.
+struct CommentsRead {
+    bead: BeadKey,
+    at: Option<(u64, Option<DateTime<Utc>>)>,
+    comments: Vec<Comment>,
+}
+
+/// The comments `read` holds for `node`, which are none where they were read
+/// for another bead.
+fn comments_on<'a>(read: Option<&'a CommentsRead>, node: &Node) -> &'a [Comment] {
+    read.filter(|read| read.bead.project == node.project && read.bead.id == node.id)
+        .map_or(&[], |read| read.comments.as_slice())
 }
 
 /// The entry: the write it takes words for, the bead the write is to, and
@@ -1279,7 +1406,7 @@ fn paint(
     match over {
         Over::Nothing => {}
         Over::Bindings => key_bindings(frame, frame.area(), &bindings()),
-        Over::Bead(show, surface_key) => {
+        Over::Bead(show, surface_key, read) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
                 let describing = Describing::of(show::surface_of(node, surface_key));
@@ -1293,6 +1420,7 @@ fn paint(
                     node,
                     describing,
                     &mentioned,
+                    comments_on(read, node),
                     show::fraction(forest),
                     show,
                     &|related| show::followable(forest, related),
@@ -1311,9 +1439,10 @@ fn paint(
 enum Over<'a> {
     Nothing,
     Bindings,
-    /// The bead window, and the metadata key holding a bead's A2UI surface
-    /// where the config names one.
-    Bead(&'a mut Show, Option<&'a str>),
+    /// The bead window, the metadata key holding a bead's A2UI surface
+    /// where the config names one, and the comments last read for the bead
+    /// the window is on.
+    Bead(&'a mut Show, Option<&'a str>, Option<&'a CommentsRead>),
 }
 
 /// The row under the tail for whatever is up over the forest.
@@ -1450,6 +1579,15 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.bead_still_shown()
     }
 
+    fn commented(&mut self, commented: Commented) -> bool {
+        self.shown.commented(commented)
+    }
+
+    fn closed_bead(&mut self) {
+        self.shown.viewing = None;
+        self.shown.read = None;
+    }
+
     fn focused_on(&self) -> BTreeSet<BeadKey> {
         self.shown.forest.focused_on()
     }
@@ -1486,12 +1624,15 @@ impl<B: PutBack> View for Screen<B> {
             entry,
             drawing,
             room,
+            read,
             ..
         } = &mut self.shown;
         let over = match showing {
             Showing::Forest | Showing::Searching => Over::Nothing,
             Showing::Bindings => Over::Bindings,
-            Showing::Bead | Showing::Writing => Over::Bead(show, drawing.surface_key.as_deref()),
+            Showing::Bead | Showing::Writing => {
+                Over::Bead(show, drawing.surface_key.as_deref(), read.as_ref())
+            }
         };
         let keys = keys_under(&over, forest);
         let prompt = match (sought.as_ref(), entry.as_ref()) {
@@ -1596,6 +1737,26 @@ mod tests {
                 .lock()
                 .expect("the writes")
                 .push((project.name.clone(), bead, write, given));
+        }
+    }
+
+    /// Where a test's reads of a bead's comments are asked for: each bead,
+    /// with the name of the project the screen found for it.
+    #[derive(Clone, Default)]
+    pub(super) struct Asked(Arc<Mutex<Vec<(String, BeadKey)>>>);
+
+    impl Asked {
+        pub(super) fn for_comments(&self) -> Vec<(String, BeadKey)> {
+            self.0.lock().expect("the reads").clone()
+        }
+    }
+
+    impl Comments for Asked {
+        fn read(&self, project: &Project, bead: BeadKey) {
+            self.0
+                .lock()
+                .expect("the reads")
+                .push((project.name.clone(), bead));
         }
     }
 
@@ -2076,7 +2237,14 @@ mod tests {
     fn bead_view(shown: &mut Shown, width: u16, height: u16) -> Vec<String> {
         let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
         let surface_key = shown.drawing.surface_key.as_deref();
-        screen_of(forest, tail, width, height, Over::Bead(show, surface_key)).rows()
+        screen_of(
+            forest,
+            tail,
+            width,
+            height,
+            Over::Bead(show, surface_key, None),
+        )
+        .rows()
     }
 
     /// The same screen with a collection in flight, so a project line the
@@ -2382,6 +2550,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(io::sink()),
             Box::new(Writing::default()),
+            Box::new(Asked::default()),
             Vec::new(),
             drawing(),
             nothing_said(),
@@ -2400,6 +2569,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(io::sink()),
             Box::new(Writing::default()),
+            Box::new(Asked::default()),
             Vec::new(),
             drawing(),
             at_startup,
@@ -2422,6 +2592,7 @@ mod tests {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(Writing::default()),
+                Box::new(Asked::default()),
                 Vec::new(),
                 Drawing {
                     tail_every: every,
@@ -3046,7 +3217,13 @@ mod tests {
     fn window_runs(shown: &mut Shown, width: u16, height: u16) -> Vec<Run> {
         let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
         let surface_key = shown.drawing.surface_key.as_deref();
-        let painted = screen_of(forest, tail, width, height, Over::Bead(show, surface_key));
+        let painted = screen_of(
+            forest,
+            tail,
+            width,
+            height,
+            Over::Bead(show, surface_key, None),
+        );
         let left = usize::from(window_of(&painted.rows()).left());
         (0..usize::from(height))
             .flat_map(|y| {
@@ -3803,6 +3980,7 @@ mod tests {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(Writing::default()),
+                Box::new(Asked::default()),
                 Vec::new(),
                 Drawing { crops, ..drawing() },
                 nothing_said(),
@@ -4646,6 +4824,7 @@ mod tests {
                 Box::new(Asking::default()),
                 Box::new(clipboard.clone()),
                 Box::new(Writing::default()),
+                Box::new(Asked::default()),
                 Vec::new(),
                 drawing(),
                 nothing_said(),
@@ -5243,6 +5422,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(Refusing),
             Box::new(Writing::default()),
+            Box::new(Asked::default()),
             Vec::new(),
             drawing(),
             nothing_said(),

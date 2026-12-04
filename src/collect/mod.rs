@@ -11,11 +11,13 @@
 //! pull request does means to those gates, one for the gates waiting on an
 //! issue or a release, one for GitHub's webhook deliveries about pull
 //! requests, one for answering HTTP requests, which both those deliveries and
-//! the web view arrive by, and one for the writes the terminal makes.
+//! the web view arrive by, one for the writes the terminal makes, and one for
+//! the comments its bead window reads.
 
 pub mod agents;
 pub mod bd;
 pub mod changes;
+pub mod comments;
 pub mod discovery;
 pub mod environment;
 pub mod gates;

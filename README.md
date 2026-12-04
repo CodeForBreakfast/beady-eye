@@ -168,6 +168,9 @@ Keys to start with. `?` lists the lot.
 | `^R` | read the trackers again now |
 | `q` | avert the eye |
 
+An open bead shows its sections in the order `bd show` prints them, its
+comments last, each with who wrote it and when.
+
 `bdi --ready` opens on the ready list: what is in progress or has a live agent
 on it, then what you could pick up now, each bead once and most urgent
 first. Name a bead, as in `bdi --ready dun-7`, and the list covers that bead

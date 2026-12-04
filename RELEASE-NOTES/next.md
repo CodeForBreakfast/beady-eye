@@ -7,3 +7,5 @@ Minor release, **0.49.0 → 0.50.0**.
 **A bead's page in `bdi web` shows the A2UI layout an agent stored on the bead.** Where `[a2ui] surface_key` in your config names the key, the page draws that layout in its own colours under the description, and leaves out the part of the description the layout replaces. Its buttons send no answer yet, though one that opens a link opens it. A browser that runs no script shows the whole description instead.
 
 **A bead's window in the terminal names the writes the bead takes.** The foot lists each one with its key, such as `R respond` and `X dismiss` on a bead waiting on your answer. A key for a write the bead cannot take, such as `o` on an open bead, does nothing.
+
+**A bead's window in the terminal lists the bead's comments.** They come last, as `bd show` prints them, each with who wrote it and when, so a closed question shows the answer it was given. The window reads them when it opens on a bead that has any, and again when the bead's comment count or last update moves.
