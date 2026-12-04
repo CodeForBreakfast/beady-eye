@@ -2071,8 +2071,8 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .prose{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
 .written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
 .written .above,.written .drawn,.written .refused,.written .unloaded{display:none}\
-.written:has(.a2ui>a2ui-surface) .whole{display:none}\
-.written:has(.a2ui>a2ui-surface) :is(.above,.drawn){display:block}\
+.written:has(.a2ui[data-drawn]) .whole{display:none}\
+.written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}\
 .written:has(.a2ui[data-refused]) .refused{display:block}\
 .written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
 .written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
@@ -7108,7 +7108,7 @@ mod tests {
             phrase::surface_renderer_not_loaded()
         );
         assert!(
-            STYLE.contains(".written:has(.a2ui>a2ui-surface) .whole{display:none}"),
+            STYLE.contains(".written:has(.a2ui[data-drawn]) .whole{display:none}"),
             "{STYLE}"
         );
         assert!(

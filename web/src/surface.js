@@ -5,9 +5,12 @@
 // page's script leaves that element's children to this module, and changes
 // only the attribute when a redraw brings another surface. Each time the
 // stored surface differs from the one drawn, the renderer is handed a
-// `deleteSurface` and then the new `createSurface`. Where the renderer
-// refuses the surface, the element is marked `data-refused`, and the page
-// shows its description whole under a line saying so.
+// `deleteSurface` and then the new `createSurface`. Once the surface's
+// element has drawn, the element is marked `data-drawn`, and the page leaves
+// out the part of the description the surface replaces. Where the renderer
+// refuses the surface or fails to draw it, the element is marked
+// `data-refused`, and the page shows its description whole under a line
+// saying so.
 //
 // A Button's event goes nowhere: the processor is given no handler for one.
 
@@ -62,17 +65,31 @@ const draw = (holder) => {
   forget(bead);
   holder.replaceChildren();
   delete holder.dataset.refused;
-  const { surface, refused } = created(stored);
-  if (refused) {
+  delete holder.dataset.drawn;
+  const refuse = (refused) => {
     console.warn("bdi: A2UI's renderer refused the surface of", bead, refused);
+    holder.replaceChildren();
     holder.dataset.refused = "";
     forget(bead);
-    return;
-  }
+  };
+  const { surface, refused } = created(stored);
+  if (refused) return refuse(refused);
   const shown = document.createElement("a2ui-surface");
   shown.surface = surface;
   holder.append(shown);
   drawnIn.set(bead, holder);
+  const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
+  // An element the renderer never defined has no `updateComplete`, and one
+  // whose drawing throws rejects it.
+  const rendered = shown.updateComplete ?? Promise.reject(new Error("a2ui-surface is not defined"));
+  rendered.then(
+    () => {
+      if (stillShown()) holder.dataset.drawn = "";
+    },
+    (failed) => {
+      if (stillShown()) refuse([failed]);
+    },
+  );
 };
 
 const sweep = () => {

@@ -1388,9 +1388,9 @@ const SHOWN: &str = r#"(() => {
 
 /// A bead's A2UI surface is drawn on its page by A2UI's own renderer, under
 /// the description less the part the surface replaces. A change to the
-/// stored surface redraws it in the same element, and a malformed surface or
-/// one the renderer refuses leaves the description whole under a line saying
-/// so.
+/// stored surface redraws it in the same element, and a malformed surface,
+/// or one the renderer refuses or fails to draw, leaves the description whole
+/// under a line saying so.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes() {
@@ -1409,6 +1409,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     );
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('tarnished')",
+        GIVING_UP,
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
     );
     assert_eq!(
@@ -1482,6 +1486,23 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     assert_eq!(
         page.evaluate("document.querySelector('aside .whole').textContent.trim()"),
         serde_json::json!("The lamp is dim.Re-silver it?")
+    );
+
+    // A surface the renderer takes and then fails to draw is refused too.
+    page.evaluate(
+        "customElements.get('a2ui-surface').prototype.render = () => { throw new Error('no ink'); }",
+    );
+    tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is dark")));
+    page.until(
+        "document.querySelector('aside .a2ui').dataset.stored.includes('is dark') \
+         && !document.querySelector('aside .a2ui a2ui-surface')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(SHOWN),
+        serde_json::json!({
+            "whole": true, "above": false, "drawn": false, "refused": true, "surface": null,
+        })
     );
 }
 
