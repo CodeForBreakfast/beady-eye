@@ -1,0 +1,87 @@
+// Draws a bead's A2UI surface on a bdi web page with A2UI's own Lit renderer.
+//
+// The page holds the stored surface in the `data-stored` attribute of an
+// element with the class `a2ui`, and the bead's id in its `data-bead`. The
+// page's script leaves that element's children to this module, and changes
+// only the attribute when a redraw brings another surface. Each time the
+// stored surface differs from the one drawn, the renderer is handed a
+// `deleteSurface` and then the new `createSurface`. Where the renderer
+// refuses the surface, the element is marked `data-refused`, and the page
+// shows its description whole under a line saying so.
+//
+// A Button's event goes nowhere: the processor is given no handler for one.
+
+import "@a2ui/lit";
+import { MessageProcessor } from "@a2ui/web_core";
+import { basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
+import { renderMarkdown } from "@a2ui/markdown-it";
+
+setMarkdownRenderer(renderMarkdown);
+
+const processor = new MessageProcessor([basicCatalog]);
+
+/** The stored surface each element was last drawn from. */
+const drawnFrom = new WeakMap();
+
+/** The element each surface the renderer holds is drawn in, by its id. */
+const drawnIn = new Map();
+
+const forget = (bead) => {
+  if (processor.getSurface(bead)) {
+    processor.processMessages({ version: "1.0", deleteSurface: { surfaceId: bead } });
+  }
+  drawnIn.delete(bead);
+};
+
+/** The surface `stored` creates in the renderer, or why the renderer refused it. */
+const created = (stored) => {
+  let surface;
+  const listening = processor.onSurfaceCreated((made) => {
+    surface = made;
+  });
+  try {
+    const refused = processor.processMessagesWithErrors(JSON.parse(stored));
+    if (refused.length > 0) return { refused };
+  } catch (thrown) {
+    return { refused: [thrown] };
+  } finally {
+    listening.unsubscribe();
+  }
+  return surface ? { surface } : { refused: ["no surface was created"] };
+};
+
+const draw = (holder) => {
+  const { bead, stored } = holder.dataset;
+  drawnFrom.set(holder, stored);
+  forget(bead);
+  holder.replaceChildren();
+  delete holder.dataset.refused;
+  const { surface, refused } = created(stored);
+  if (refused) {
+    console.warn("bdi: A2UI's renderer refused the surface of", bead, refused);
+    holder.dataset.refused = "";
+    forget(bead);
+    return;
+  }
+  const shown = document.createElement("a2ui-surface");
+  shown.surface = surface;
+  holder.append(shown);
+  drawnIn.set(bead, holder);
+};
+
+const sweep = () => {
+  for (const [bead, holder] of drawnIn) {
+    if (!holder.isConnected) forget(bead);
+  }
+  for (const holder of document.querySelectorAll(".a2ui[data-stored]")) {
+    if (drawnFrom.get(holder) !== holder.dataset.stored) draw(holder);
+  }
+};
+
+new MutationObserver(sweep).observe(document.body, {
+  subtree: true,
+  childList: true,
+  attributes: true,
+  attributeFilter: ["data-stored"],
+});
+sweep();

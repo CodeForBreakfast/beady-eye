@@ -55,6 +55,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 const HTML: &str = "text/html; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
 const UNAVAILABLE: &str = "503 Service Unavailable";
 
@@ -646,14 +647,17 @@ fn answer(stream: TcpStream, answering: &Arc<Answering>) {
 /// The header lines `reply` is sent with: where it sends the reader on, and,
 /// from a run that takes writes, that a kept copy is asked for again before
 /// it is shown, since a page carries tokens a later run will not take. The
-/// copy is still kept, because the page's script reads the page from it.
+/// copy is still kept, because the page's script reads the page from it. A
+/// reply kept for good says so instead, whatever the run takes.
 fn headers(reply: &Reply, writable: bool) -> String {
     let sent_on = reply
         .sent_to
         .as_ref()
         .map(|to| format!("Location: {to}\r\n"))
         .unwrap_or_default();
-    let kept = if writable {
+    let kept = if reply.kept_for_good {
+        "Cache-Control: max-age=31536000, immutable\r\n"
+    } else if writable {
         "Cache-Control: no-cache\r\n"
     } else {
         ""
@@ -662,12 +666,15 @@ fn headers(reply: &Reply, writable: bool) -> String {
 }
 
 /// What a request is answered: its status, the kind of body and the body,
-/// and the address the reader is sent on to, where they are sent on.
+/// the address the reader is sent on to, where they are sent on, and
+/// whether a browser may keep the body for good, because its address
+/// names what it holds.
 struct Reply {
     status: &'static str,
     kind: &'static str,
     body: String,
     sent_to: Option<String>,
+    kept_for_good: bool,
 }
 
 impl From<(&'static str, &'static str, String)> for Reply {
@@ -677,6 +684,7 @@ impl From<(&'static str, &'static str, String)> for Reply {
             kind,
             body,
             sent_to: None,
+            kept_for_good: false,
         }
     }
 }
@@ -752,7 +760,7 @@ fn said(
         }
         _ => {
             let tokens = writes.map(|writer| writer.tokens);
-            Some(answered(&head, latest, hosts, start, tokens).into())
+            Some(answered(&head, latest, hosts, start, tokens))
         }
     }
 }
@@ -857,6 +865,7 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
                 kind: TEXT,
                 body: String::new(),
                 sent_to: Some(address::written_back(&bead, &head.target)),
+                kept_for_good: false,
             }
         }
         Err(why) => (
@@ -868,37 +877,45 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
     }
 }
 
-/// What a request comes to: its status, the kind of body, and the body. A
-/// page offers writes with the tokens `writes` issues, where it issues any.
+/// What a request comes to. A page offers writes with the tokens `writes`
+/// issues, where it issues any.
 fn answered(
     head: &Head,
     latest: &Latest,
     hosts: &Hosts,
     start: &Start,
     writes: Option<Tokens>,
-) -> (&'static str, &'static str, String) {
+) -> Reply {
     if !hosts.allow(head.only("Host")) {
         return (
             "421 Misdirected Request",
             TEXT,
             "not a host bdi web answers for\n".to_string(),
-        );
+        )
+            .into();
     }
     if head.method != "GET" {
-        return ("405 Method Not Allowed", TEXT, "GET only\n".to_string());
+        return ("405 Method Not Allowed", TEXT, "GET only\n".to_string()).into();
+    }
+    if head.path() == html::surface_script_address() {
+        return Reply {
+            kept_for_good: true,
+            ..("200 OK", JAVASCRIPT, html::SURFACE_SCRIPT.to_string()).into()
+        };
     }
     let held = latest.now();
     if head.path() == HEALTH {
         return match held.snapshot {
             Some(_) => ("200 OK", TEXT, "ok\n".to_string()),
             None => (UNAVAILABLE, TEXT, "reading\n".to_string()),
-        };
+        }
+        .into();
     }
     let Some(asked) = Asked::started_on(&head.target, start) else {
-        return (NOT_FOUND, HTML, html::saying(phrase::no_page_here()));
+        return (NOT_FOUND, HTML, html::saying(phrase::no_page_here())).into();
     };
     let (status, page) = drawn(&asked, &held, writes);
-    (status, HTML, page)
+    (status, HTML, page).into()
 }
 
 /// The page `asked` names, drawn from `held`, and its status, offering
@@ -920,6 +937,7 @@ fn drawn(asked: &Asked, held: &Held, writes: Option<Tokens>) -> (&'static str, S
         collecting: Vec::from_iter(held.collecting.clone()),
         lapsed: held.lapsed.clone(),
         writes,
+        surface_key: cfg.a2ui.surface_key.clone(),
     };
     let Some(snapshot) = held.snapshot.clone() else {
         // Until the first read answers, the forest is each project's line
@@ -1089,6 +1107,32 @@ mod tests {
             assert_eq!(status, "200 OK", "{host}");
             assert!(body.starts_with("<!doctype html>"), "{body}");
         }
+    }
+
+    /// The renderer's script is served at the address the page names, as
+    /// JavaScript a browser may keep, whether or not the run takes writes,
+    /// and before the first read answers.
+    #[test]
+    fn the_renderers_script_is_served_to_be_kept() {
+        let sent = format!(
+            "GET {} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n",
+            html::surface_script_address()
+        );
+        for latest in [read(), Latest::new(Config::naming(Vec::new()))] {
+            let runner = FakeRunner::default();
+            for writes in [None, Some(&runner as &dyn Runner)] {
+                let reply = replied(&sent, &latest, writes);
+                assert_eq!(reply.status, "200 OK");
+                assert_eq!(reply.kind, JAVASCRIPT);
+                assert_eq!(reply.body, html::SURFACE_SCRIPT);
+                assert_eq!(
+                    headers(&reply, writes.is_some()),
+                    "Cache-Control: max-age=31536000, immutable\r\n"
+                );
+            }
+        }
+        let (status, _) = answered_to("GET", "/a2ui-0000000000000000.js", &read());
+        assert_eq!(status, NOT_FOUND);
     }
 
     /// Every link carries the folds the reader pointed, so a reader who
@@ -1748,7 +1792,7 @@ mod tests {
         });
         let sent = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let head = head(&mut sent.as_bytes(), &mut Vec::new()).expect("a head");
-        let (status, _, body) =
+        let Reply { status, body, .. } =
             answered(&head, &latest, &Hosts::default(), &Start::default(), None);
         assert_eq!(status, "503 Service Unavailable");
         let line = &body[body.find(">arkham").expect("the project is named")..];

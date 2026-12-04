@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
-use super::{above_surface, read, without_surface, Budget, Refusal, MOST_WORK};
+use super::{above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_WORK};
 
 struct Fixture {
     name: String,
@@ -85,6 +85,66 @@ fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reas
             );
         }
     }
+}
+
+#[test]
+fn every_fixture_a_viewer_draws_the_page_draws_and_every_other_it_falls_back_on_for_its_reason() {
+    for fixture in fixtures() {
+        let bead = fixture.expect["bead"]
+            .as_str()
+            .expect("a fixture names its bead");
+        let checked = on_the_page(&fixture.stored, bead);
+        if fixture.expect["draws"] == Value::Bool(true) {
+            assert_eq!(checked, Ok(()), "{} is not drawn on the page", fixture.name);
+        } else {
+            let refusal = checked.expect_err(&fixture.name);
+            assert_eq!(
+                because(&refusal),
+                fixture.expect["because"],
+                "{} falls back on the page for the wrong reason",
+                fixture.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_page_draws_the_basic_components_the_terminal_does_not() {
+    for (component, written) in [
+        ("Video", json!({"url": "https://example.com/tide.mp4"})),
+        (
+            "AudioPlayer",
+            json!({"url": "https://example.com/tide.mp3"}),
+        ),
+        ("Slider", json!({"value": 3, "min": 0, "max": 10})),
+        (
+            "Tabs",
+            json!({"tabs": [{"title": "Tide", "child": "gauge"}]}),
+        ),
+        ("Modal", json!({"trigger": "gauge", "content": "gauge"})),
+    ] {
+        let mut root = json!({"id": "root", "component": component});
+        root.as_object_mut()
+            .expect("an object")
+            .extend(written.as_object().expect("an object").clone());
+        let gauge = json!({"id": "gauge", "component": "Text", "text": "High water"});
+        let surface = stored("ark-7d2", vec![root, gauge]);
+        assert_eq!(
+            read(&surface, "ark-7d2").err(),
+            Some(Refusal::Component(component.to_string())),
+            "the terminal draws {component}"
+        );
+        assert_eq!(on_the_page(&surface, "ark-7d2"), Ok(()), "{component}");
+    }
+}
+
+#[test]
+fn a_surface_with_no_root_is_malformed_on_the_page() {
+    let surface = stored(
+        "ark-7d2",
+        vec![json!({"id": "gauge", "component": "Text", "text": "High water"})],
+    );
+    assert_eq!(on_the_page(&surface, "ark-7d2"), Err(Refusal::Malformed));
 }
 
 #[test]

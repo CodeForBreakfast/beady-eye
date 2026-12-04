@@ -1340,6 +1340,18 @@ pub fn surface_refused(refusal: &Refusal) -> String {
     format!("the A2UI surface is not drawn: {why}")
 }
 
+/// The line over a bead's description on the page where A2UI's renderer,
+/// running in the reader's browser, refuses the bead's surface.
+pub fn surface_refused_by_the_renderer() -> &'static str {
+    "the A2UI surface is not drawn: A2UI's renderer refused it"
+}
+
+/// The line over a bead's description on the page where the reader's
+/// browser runs no script, which A2UI's renderer is.
+pub fn surface_needs_script() -> &'static str {
+    "the A2UI surface is not drawn: it needs the page's script"
+}
+
 /// A bead an edge names that the tracker's answer does not hold, which is
 /// all the answer can say of it.
 pub fn not_in_the_answer() -> &'static str {
