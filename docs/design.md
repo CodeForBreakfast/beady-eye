@@ -172,7 +172,7 @@ light-touch write is one bd command:
 | comment | `bd comments add` | `m` | yes |
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
-| respond to a human-needed bead | `bd human respond --response` | `R` | yes |
+| respond to a human-needed bead | `bd human respond`, with the answer in `--file` where that bd's help lists it, and in `--response` everywhere else | `R` | yes |
 | dismiss a human-needed bead | `bd human dismiss` | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
