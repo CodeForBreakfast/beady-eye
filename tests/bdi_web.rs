@@ -969,6 +969,27 @@ fn a_write_bd_refuses_keeps_the_reader_on_the_bead_with_why_and_their_words() {
         "a change from elsewhere takes the reason or the words"
     );
 
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_str(THE_DESCRIBED_SUBTREE).expect("the fixture is JSON");
+    rows.retain(|row| row["id"] != THE_ROOT.0);
+    tracker.holds(&serde_json::to_string(&rows).expect("rows serialise"));
+    page.until("document.querySelector('aside>p.missing')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(
+            "[!!document.querySelector('aside>#unwritten[role=alert]'), \
+              document.querySelector('#write-comment textarea')?.value]"
+        ),
+        serde_json::json!([true, "the gate is shut"]),
+        "the bead going takes the reason or the words"
+    );
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    page.until("!!document.querySelector('aside .page')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(left_as_refused),
+        refused,
+        "the bead coming back leaves the reason or the words elsewhere"
+    );
+
     page.evaluate("document.querySelector('#write-comment>summary').click()");
     page.until("!document.getElementById('unwritten')", GIVING_UP);
 }

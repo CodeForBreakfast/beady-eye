@@ -2282,9 +2282,9 @@ nav a:focus-visible,nav summary:focus-visible,nav button:focus-visible{outline:2
 border-bottom:1px solid var(--line);font-size:var(--size-row)}\
 .rooted{flex-wrap:nowrap;white-space:nowrap;background:var(--accent-soft)}\
 .missing{background:var(--warn-soft);color:var(--warn)}\
-.page .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}\
+aside .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}\
 .page .landed{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-soft)}\
-aside>p.missing{margin:18px 24px;padding:10px 12px;border-radius:10px}\
+aside>p.missing,aside>p.alert{margin:18px 24px;padding:10px 12px;border-radius:10px}\
 .rooted .said{color:var(--muted)}.rooted .title{font-weight:600}.rooted .bead .id{display:none}\
 .rooted .bead{min-width:0;overflow:hidden;text-overflow:ellipsis}\
 .rooted.awaited{flex-wrap:wrap;white-space:normal}\
@@ -2305,7 +2305,7 @@ aside>.acts{grid-row:3;top:auto;bottom:0;display:grid;grid-auto-flow:column;grid
 padding:8px 10px calc(8px + env(safe-area-inset-bottom));border-bottom:0;border-top:1px solid var(--line)}\
 aside>.acts>*{justify-content:center;height:48px;border:1px solid var(--line);border-radius:12px;color:var(--fg)}\
 aside>:not(.acts,.close){padding:4px 16px 24px}\
-aside>p.missing{margin:4px 16px}\
+aside>p.missing,aside>p.alert{margin:4px 16px}\
 .line{width:auto;min-height:0;align-items:stretch;white-space:pre-wrap;--arm:9px}\
 .line:has(>.bead){display:grid;grid-template-columns:auto 1.6em repeat(4,auto) minmax(0,1fr);\
 align-items:baseline;white-space:normal}\
@@ -2523,7 +2523,9 @@ addEventListener("DOMContentLoaded", () => new ResizeObserver(shorten).observe(d
 /// of the write's before it asks for changes, so a reload asks for the
 /// bead's page rather than posting again. It keeps the reason, and the
 /// write's entry with the words typed for it, through every change, until
-/// the reader shuts the entry or leaves.
+/// the reader shuts the entry or leaves. Where a change takes the bead's
+/// panel, both stay beside what the page says in its place, and the reason
+/// goes back to the top of the panel once the bead is drawn again.
 const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   const unwritten = document.getElementById("unwritten");
   if (unwritten) {
@@ -2601,6 +2603,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   const drop = (gone) => {
     const next = gone.nextSibling;
     if (gone === unwritten) return next;
+    if (unwritten && gone.contains(unwritten)) gone.before(unwritten);
     const kept = entriesIn(gone).filter((entry) => holdsWords(entry) || refusedTo(entry));
     for (const entry of kept) {
       for (const button of entry.querySelectorAll("button")) button.disabled = true;
@@ -2674,6 +2677,8 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
     reconcile(document.body, drawn.body);
     shorten();
     drawSurfaces();
+    const head = document.getElementById("head");
+    if (head && unwritten?.isConnected && unwritten.parentNode !== head) head.prepend(unwritten);
     if (!hadWrites) focusThePanel();
     const again = kept && (kept[0].isConnected ? kept[0] : document.getElementById(kept[1]));
     if (again) scrollBy(0, again.getBoundingClientRect().top - kept[2]);
@@ -5409,7 +5414,7 @@ mod tests {
             assert!(!aside.contains(&phrase::anomaly(rule)), "{aside}");
         }
         assert!(STYLE.contains(
-            ".page .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}"
+            "aside .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}"
         ));
     }
 
