@@ -24,7 +24,7 @@ use crate::model::snapshot::{Node, ProviderState, Snapshot};
 use crate::model::types::{Edge, Status};
 use crate::model::watching::Watching;
 use crate::view::address::{
-    line_name, Asked, Root, Tokens, FIND, LONGEST_COMMENT, OFFERED, SHOWN, TEXT, TOKEN,
+    line_name, segment, Asked, Root, Tokens, FIND, LONGEST_COMMENT, SHOWN, TEXT, TOKEN,
 };
 use crate::view::fitted::{indent, Block, Mark, Marked, Shorter};
 use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
@@ -218,15 +218,6 @@ pub const PAGE_KEYS: [(Write, char); 7] = [
     (Write::Defer, 'z'),
     (Write::Priority, 'p'),
 ];
-
-/// The last segment of the address `write`'s form posts to.
-fn segment(write: Write) -> &'static str {
-    OFFERED
-        .iter()
-        .find(|(offered, _)| *offered == write)
-        .map(|(_, named)| *named)
-        .expect("a page offers each write it draws")
-}
 
 /// The key that opens `write`'s entry.
 fn page_key(write: Write) -> char {
@@ -1135,6 +1126,12 @@ impl Drawing<'_> {
             .collect();
 
         html.push_str("<div class=\"page\"><div class=\"head\">");
+        if let Some((bead, write)) = self.writes.and_then(|tokens| self.asked.written(&tokens)) {
+            html.push_str(&format!(
+                "<p class=\"landed\" role=\"status\">{}</p>",
+                escaped(&phrase::said(&Said::Written { bead, write }))
+            ));
+        }
         if let Some(every_tree) = shown_among_every_tree {
             html.push_str(&format!(
                 "<p class=\"hidden\">{} <a class=\"all\" href=\"{}\">{}</a></p>",
@@ -2201,6 +2198,7 @@ border-bottom:1px solid var(--line);font-size:var(--size-row)}\
 .rooted{flex-wrap:nowrap;white-space:nowrap;background:var(--accent-soft)}\
 .missing{background:var(--warn-soft);color:var(--warn)}\
 .page .alert{margin:0;padding:10px 12px;border-radius:10px;background:var(--warn-soft);color:var(--warn)}\
+.page .landed{margin:0;padding:10px 12px;border-radius:10px;background:var(--accent-soft)}\
 aside>p.missing{margin:18px 24px;padding:10px 12px;border-radius:10px}\
 .rooted .said{color:var(--muted)}.rooted .title{font-weight:600}.rooted .bead .id{display:none}\
 .rooted .bead{min-width:0;overflow:hidden;text-overflow:ellipsis}\
@@ -4911,11 +4909,7 @@ mod tests {
             );
         }
         let entry = |write: Write| {
-            let named = OFFERED
-                .iter()
-                .find(|(offered, _)| *offered == write)
-                .map(|(_, named)| *named)
-                .expect("the page offers the write");
+            let named = segment(write);
             let entry = bead
                 .split_once(&format!("id=\"write-{named}\""))
                 .map(|(_, entry)| &entry[..entry.find("</details>").expect("the entry ends")])
