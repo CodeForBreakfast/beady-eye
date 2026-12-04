@@ -662,11 +662,15 @@ const INPUTS: [&str; 5] = [
 /// The most items a list the input `kind`, written as `written`, writes at
 /// its path can hold: a ChoicePicker writes the options chosen, of which a
 /// single choice holds one, and every other input writes a value that is
-/// not a list.
+/// not a list. The page never checks a variant against the catalog, so any
+/// variant but a single choice counts as taking several.
 fn most_written(kind: &str, written: &Map<String, Value>) -> usize {
-    match (kind, choice(written, "variant", "mutuallyExclusive")) {
-        ("ChoicePicker", "multipleSelection") => usize::MAX,
-        ("ChoicePicker", _) => 1,
+    let single = written
+        .get("variant")
+        .is_none_or(|variant| variant == "mutuallyExclusive");
+    match kind {
+        "ChoicePicker" if single => 1,
+        "ChoicePicker" => usize::MAX,
         _ => 0,
     }
 }

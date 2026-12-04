@@ -713,6 +713,7 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
                "value": {"@path": "/rows"}})
     };
     assert_eq!(with(choice("multipleSelection"), &two), Err(Refusal::Grows));
+    assert_eq!(with(choice("several"), &two), Err(Refusal::Grows));
     assert_eq!(with(choice("mutuallyExclusive"), &two), Ok(()));
     assert_eq!(
         with(choice("mutuallyExclusive"), &json!({"rows": []})),
