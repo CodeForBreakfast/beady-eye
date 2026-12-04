@@ -2615,9 +2615,11 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
 /// script leaves the surface's element to it but for the surface it holds
 /// and where the renderer is fetched from, which a `bdi web` serving another
 /// renderer moves. Where the renderer cannot be loaded, the element is
-/// marked so the page says so, until a later fetch loads it. A browser keeps
-/// a script it failed to load as failed, so each later fetch asks for the
-/// renderer under a query it has not tried, which the server ignores.
+/// marked so the page says so, and the page fetches it again after a wait
+/// that doubles up to a minute, or sooner on a redraw, until it loads. A
+/// browser keeps a script it failed to load as failed, so each later fetch
+/// asks for the renderer under a query it has not tried, which the server
+/// ignores.
 const DRAWS_SURFACES: &str = r##"const failedLoads = new Map();
 const drawSurfaces = () => {
   if (customElements.get("a2ui-surface")) return;
@@ -2629,6 +2631,7 @@ const drawSurfaces = () => {
       () => {
         failedLoads.set(script, tries + 1);
         surface.dataset.unloaded = "";
+        setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);
       },
     );
   }
@@ -7178,7 +7181,8 @@ mod tests {
                  () => delete surface.dataset.unloaded,\n      \
                  () => {\n        \
                  failedLoads.set(script, tries + 1);\n        \
-                 surface.dataset.unloaded = \"\";\n      \
+                 surface.dataset.unloaded = \"\";\n        \
+                 setTimeout(drawSurfaces, Math.min(2 ** tries, 60) * 1000);\n      \
                  },\n    );"
             ),
             "{DRAWS_SURFACES}"
