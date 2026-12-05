@@ -89,7 +89,21 @@ impl Answer {
         if begins_a_reply(said) {
             return None;
         }
-        Some(Heard::Keys(self.waited()))
+        Some(Heard::Keys(self.given_up()))
+    }
+
+    /// The keys held back that cannot be part of a reply, taken from the
+    /// front, leaving held any after them that may begin one.
+    fn given_up(&mut self) -> Vec<KeyEvent> {
+        let mut given = Vec::new();
+        while !self.held.is_empty() {
+            given.push(self.held.remove(0));
+            self.said = self.held.iter().filter_map(|key| typed(*key)).collect();
+            if begins_a_reply(&self.said) {
+                break;
+            }
+        }
+        given
     }
 
     /// The keys held back, given up on as a reply because nothing came
@@ -288,6 +302,17 @@ mod tests {
 
         let pressed = vec![ESC, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)];
         assert_eq!(heard(pressed.clone()), (pressed, Vec::new()));
+    }
+
+    /// Esc the reader pressed just before a reply arrives is theirs, and
+    /// the reply after it is still heard as the reply.
+    #[test]
+    fn a_reply_just_after_esc_is_still_the_reply() {
+        let mut keys = vec![ESC];
+        keys.extend(read_as_keys("\x1b_Gi=12386305;OK\x1b\\k"));
+        let mut pressed = vec![ESC];
+        pressed.extend(read_as_keys("k"));
+        assert_eq!(heard(keys), (pressed, vec![Heard::Holds(12_386_305, true)]));
     }
 
     /// A terminal that never answers leaves every key as the reader's.
