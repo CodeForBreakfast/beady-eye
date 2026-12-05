@@ -49,7 +49,7 @@
 
 import "@a2ui/lit";
 import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
-import { basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
+import { A2uiButton, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
 setMarkdownRenderer(renderMarkdown);
@@ -96,13 +96,43 @@ function takingUnsetArguments(catalog) {
   });
 }
 
+/**
+ * The catalog's Button, which also says under itself the message of the
+ * first of its checks that fails, as the bead window does. A2UI's renderer,
+ * as late as 0.16.0, works out a Button's messages and draws none of them.
+ * The element keeps the catalog's tag name, which the renderer registers
+ * only as it first draws a Button.
+ */
+class ButtonSayingWhy extends A2uiButton.element {
+  render() {
+    const drawn = super.render();
+    const [message] = this.controller.props?.validationErrors ?? [];
+    if (message === undefined) return drawn;
+    const said = document.createElement("div");
+    said.className = "a2ui-error-message";
+    said.textContent = message;
+    return [drawn, said];
+  }
+}
+
+/** A copy of `catalog` whose Button says why its checks disable it. */
+function sayingWhyAButtonIsDisabled(catalog) {
+  return catalog.copyWith({
+    components: [...catalog.components.values()].map((component) =>
+      component.name === A2uiButton.name ? { ...component, element: ButtonSayingWhy } : component,
+    ),
+  });
+}
+
 // The renderer holds a surface's components to their graph only when given
 // a validation config. This one refuses a missing root or a child no
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
-const processor = new MessageProcessor([takingUnsetArguments(basicCatalog)], (action) => answer(action), {
-  validationConfig: { allowOrphanComponents: true },
-});
+const processor = new MessageProcessor(
+  [sayingWhyAButtonIsDisabled(takingUnsetArguments(basicCatalog))],
+  (action) => answer(action),
+  { validationConfig: { allowOrphanComponents: true } },
+);
 
 /** The stored surface each element was last drawn from. */
 const drawnFrom = new WeakMap();
@@ -152,6 +182,16 @@ const FOCUSABLE =
 /** The elements a key presses, as a click does. */
 const A_KEY_PRESSES = "a[href],button:not(:disabled),input:is([type=checkbox],[type=radio]):not(:disabled)";
 
+/** The words `element` shows, but the message of any check that fails inside it. */
+const shownWords = (element) => {
+  const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let words = "";
+  for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+    if (!text.parentElement.closest(".a2ui-error-message")) words += text.data;
+  }
+  return words.trim();
+};
+
 /** Whether `trigger` holds a control a key presses, which then opens its Modal. */
 const opensByAKey = (trigger) => [...trigger.querySelectorAll(A_KEY_PRESSES)].some((part) => !part.closest("[inert]"));
 
@@ -188,7 +228,7 @@ const settle = (holder) => {
   for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
     const takesTheFocus = !opensByAKey(trigger);
     if (takesTheFocus) {
-      const named = trigger.textContent.trim();
+      const named = shownWords(trigger);
       if (trigger.ariaLabel !== named) trigger.ariaLabel = named;
     }
     if (takesTheFocus === trigger.hasAttribute("tabindex")) continue;
