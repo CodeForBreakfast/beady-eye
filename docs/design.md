@@ -4439,7 +4439,9 @@ its own:
   or greyed where the Button would not answer the bead anyway.
   A check says the message A2UI's renderer picks for it. A check that
   reads a result from the data model says the result's message before its
-  own, and a check that calls a function says its own message first.
+  own, and a check that calls a function says its own message first. A
+  check with neither message says nothing, where the renderer says
+  "Validation failed".
 
 A check holds where its condition gives what JavaScript reads as true, such
 as any text but the empty, and where its result is only a warning or a
