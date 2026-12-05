@@ -377,11 +377,42 @@ struct Walk<'a> {
     model: &'a Value,
     /// How many more components the surface may draw.
     left: usize,
-    /// The JSON Pointer each input's value is bound to.
-    writes: Vec<String>,
-    /// The JSON Pointer of each list a template draws, and how many items
-    /// it holds.
-    lists: Vec<(String, usize)>,
+    /// The JSON Pointer each input's value is bound to, the input's id, and
+    /// what it writes there.
+    writes: Vec<(String, String, Writes)>,
+    /// The JSON Pointer of each list a template draws, and what the data
+    /// model holds there.
+    lists: Vec<(String, Option<Value>)>,
+}
+
+/// What an input writes at the path its value is bound to.
+enum Writes {
+    /// A value that is not a list.
+    NotAList,
+    /// A list of the one option chosen.
+    OneChoice,
+    /// A list of the options chosen from these.
+    Choices(Vec<Value>),
+}
+
+impl Writes {
+    /// What the input written as `input` writes.
+    fn of(input: &Map<String, Value>) -> Writes {
+        if input.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
+            return Writes::NotAList;
+        }
+        if input.get("variant").and_then(Value::as_str) != Some("multipleSelection") {
+            return Writes::OneChoice;
+        }
+        Writes::Choices(
+            input["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| option["value"].clone())
+                .collect(),
+        )
+    }
 }
 
 impl Walk<'_> {
@@ -405,7 +436,8 @@ impl Walk<'_> {
             .and_then(Value::as_str);
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
-                self.writes.push(pointer(base, path));
+                self.writes
+                    .push((pointer(base, path), id.to_owned(), Writes::of(component)));
             }
         }
         let mut templates = Vec::new();
@@ -417,33 +449,73 @@ impl Walk<'_> {
             .all(|child| self.draws_within(child, base, depth + 1))
             && templates.iter().all(|(child, path)| {
                 let list = pointer(base, path);
-                let items = self
-                    .model
-                    .pointer(&list)
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                self.lists.push((list.clone(), items));
+                let now = self.model.pointer(&list).cloned();
+                let items = now.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
+                self.lists.push((list.clone(), now));
                 (0..items)
                     .all(|item| self.draws_within(child, &format!("{list}/{item}"), depth + 1))
             })
     }
 
-    /// Whether an input writes at a list a template draws, or at an item
-    /// past its end, so that the reader could lengthen the list.
+    /// Whether an input could lengthen a list a template draws: by writing
+    /// past its last item, or by writing in its place a list that can hold
+    /// more than it does. A picker writing in a list's place can hold any
+    /// list where another input writes there too, or inside or around it.
     fn grows(&self) -> bool {
-        self.writes.iter().any(|write| {
-            self.lists.iter().any(|(list, items)| {
-                write == list
-                    || write
-                        .strip_prefix(list.as_str())
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .is_some_and(|rest| {
-                            let item = rest.split('/').next().unwrap_or_default();
-                            item.parse::<usize>().map_or(true, |item| item >= *items)
-                        })
+        self.writes.iter().any(|(write, by, writes)| {
+            self.lists.iter().any(|(list, now)| {
+                let items = now.as_ref().and_then(Value::as_array);
+                if write == list {
+                    return match writes {
+                        Writes::NotAList => false,
+                        Writes::OneChoice => items.is_none_or(Vec::is_empty),
+                        Writes::Choices(_) if self.written_by_another(write, by) => true,
+                        Writes::Choices(options) => options
+                            .iter()
+                            .any(|option| items.is_none_or(|items| !items.contains(option))),
+                    };
+                }
+                let Some(rest) = write
+                    .strip_prefix(list.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                else {
+                    return false;
+                };
+                let item = rest.split('/').next().unwrap_or_default();
+                let Some(item) = an_index(item) else {
+                    return false;
+                };
+                match now {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Array(items)) => item >= items.len(),
+                    Some(_) => false,
+                }
             })
         })
     }
+
+    /// Whether an input other than `by` writes at `write`, inside it, or at
+    /// a place that holds it.
+    fn written_by_another(&self, write: &str, by: &str) -> bool {
+        let within = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.writes.iter().any(|(other, other_by, _)| {
+            (other == write && other_by != by) || within(write, other) || within(other, write)
+        })
+    }
+}
+
+/// The index a JSON Pointer segment names in a list, where it is written as
+/// one: `0`, or digits that do not start with `0`.
+fn an_index(segment: &str) -> Option<usize> {
+    let written_as_one = segment == "0"
+        || (!segment.is_empty()
+            && !segment.starts_with('0')
+            && segment.bytes().all(|byte| byte.is_ascii_digit()));
+    written_as_one.then(|| segment.parse().ok()).flatten()
 }
 
 /// The JSON Pointer A2UI's renderer reads `path` at from `base`: `path`
@@ -1303,6 +1375,96 @@ fn the_refused_fixtures_cover_every_reason_for_drawing_the_description() {
         .filter(|reason| !given.contains(**reason))
         .collect();
     assert!(missing.is_empty(), "no fixture is refused as {missing:?}");
+}
+
+/// An input grows a list a template draws only where both viewers say it
+/// does: where it writes past the list's last item, or writes in the list's
+/// place a list that can hold more than the list does.
+#[test]
+fn an_input_grows_a_templated_list_only_where_the_viewers_say_it_does() {
+    let over_rows = |input: Value, rows: Value| {
+        json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "ark-7e5",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                    {"id": "root", "component": "Column", "children": ["list", "input"]},
+                    {"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}},
+                    {"id": "row", "component": "Text", "text": "a row"},
+                    input,
+                ],
+                "dataModel": {"rows": rows}
+            }
+        })
+        .to_string()
+    };
+    let check_box = |path: &str| json!({"id": "input", "component": "CheckBox", "label": "Taken", "value": {"@path": path}});
+    let picker = |variant: &str, options: &[&str]| {
+        let options: Vec<Value> = options
+            .iter()
+            .map(|value| json!({"label": value, "value": value}))
+            .collect();
+        json!({"id": "input", "component": "ChoicePicker", "variant": variant,
+               "options": options, "value": {"@path": "/rows"}})
+    };
+    let cases = [
+        (
+            "a CheckBox in the list's place",
+            check_box("/rows"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox at a key",
+            check_box("/rows/taken"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox on an item",
+            check_box("/rows/0"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox past the end",
+            check_box("/rows/1"),
+            json!(["a"]),
+            Some("grows"),
+        ),
+        (
+            "one choice over one item",
+            picker("mutuallyExclusive", &["a", "b"]),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "one choice over none",
+            picker("mutuallyExclusive", &["a", "b"]),
+            json!([]),
+            Some("grows"),
+        ),
+        (
+            "choices the list holds",
+            picker("multipleSelection", &["a", "b"]),
+            json!(["a", "b"]),
+            None,
+        ),
+        (
+            "a choice the list lacks",
+            picker("multipleSelection", &["a", "b", "c"]),
+            json!(["a", "b"]),
+            Some("grows"),
+        ),
+    ];
+    for (case, input, rows, refused) in cases {
+        assert_eq!(
+            read_stored("ark-7e5", &over_rows(input, rows)).err(),
+            refused,
+            "{case}"
+        );
+    }
 }
 
 #[test]

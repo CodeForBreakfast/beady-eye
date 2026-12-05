@@ -956,9 +956,14 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         return match writes {
             Writes::NotAList => false,
             Writes::OneChoice => items.is_none_or(Vec::is_empty),
-            Writes::Choices(options) => options.iter().any(|option| {
-                items.is_none_or(|items| !items.contains(&Value::String(option.clone())))
-            }),
+            Writes::Choices(options) => match items {
+                None => !options.is_empty(),
+                Some(items) if options.len() > items.len() => true,
+                Some(items) => {
+                    let held: BTreeSet<&str> = items.iter().filter_map(Value::as_str).collect();
+                    options.iter().any(|option| !held.contains(option.as_str()))
+                }
+            },
             Writes::AnyList => true,
         };
     }
