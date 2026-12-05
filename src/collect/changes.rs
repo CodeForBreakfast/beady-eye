@@ -988,9 +988,12 @@ fn accept<F: Fn(UnixStream) + Send + Sync + 'static>(
 /// leave every connect waiting, and on some systems refused as a dead
 /// socket's is, so another `bdi` would take the name of a live one.
 ///
-/// The spare is held again before a connection is taken. A run that served
-/// the descriptor it got back to a connection instead would hold no spare,
-/// and at its limit could neither take the next connection nor turn it away.
+/// The spare is held again before a connection is taken. A run that lost its
+/// spare and served the next descriptor to free to a connection instead
+/// would hold no spare, and at its limit could neither take the next
+/// connection nor turn it away. Holding it first leaves the run as it was
+/// before it lost the spare: at its limit, it turns connections away and
+/// says so, and it takes one again once a descriptor beyond the spare frees.
 fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
     std::iter::repeat_with(move || loop {
         if let Err(why) = until_one_waits(channel) {
