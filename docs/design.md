@@ -5092,6 +5092,13 @@ keyboard. A click passes through a greyed Button to the Modal's trigger
 around it, and a trigger that then holds nothing the keyboard can reach
 takes the focus itself, so Enter or Space opens the Modal.
 
+The renderer's Modal answers only to a pointer, so the page's script gives
+it its keys. An open Modal takes the focus as it opens and keeps Tab and
+Shift+Tab inside itself, among the controls the keyboard reaches, which on a
+read-only page leave out the greyed ones. Escape dismisses it before it closes the bead, and
+the focus returns to the control that opened it. The page's write keys act
+on nothing while a Modal is open.
+
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
 page's style then leaves out the part the surface replaces and says the
