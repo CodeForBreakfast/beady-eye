@@ -899,6 +899,11 @@ fn a_slider_takes_a_number_as_its_range_would() {
 
     let ninths = slider(Some(9), 0.0, 0.63);
     assert_eq!(entered(&ninths, "0.63"), Ok(json!(0.63)));
+    let wide_halves = slider(Some(4), 1e15, 1e15 + 2.0);
+    assert_eq!(
+        entered(&wide_halves, "1000000000000000.5"),
+        Ok(json!(1_000_000_000_000_000.5))
+    );
     let finest = slider(Some(1), 0.0, 1.234_567_890_123_456);
     assert_eq!(
         entered(&finest, "1.234567890123456"),

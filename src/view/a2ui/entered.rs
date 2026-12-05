@@ -302,12 +302,12 @@ impl Range {
         let step = self.step();
         let held = number.clamp(self.min, self.max);
         let at = |taken: f64| self.min + taken * step;
-        let mut taken = (decimal((held - self.min) / step) + 0.5).floor();
+        let mut taken = (decimal((held - self.min) / step, 1.0) + 0.5).floor();
         // Past the max only where it is past it however it is written.
-        if at(taken).min(decimal(at(taken))) > self.max {
+        if at(taken).min(decimal(at(taken), step)) > self.max {
             taken -= 1.0;
         }
-        let slid = decimal(at(taken));
+        let slid = decimal(at(taken), step);
         if slid.is_finite() {
             slid.clamp(self.min, self.max)
         } else {
@@ -347,13 +347,16 @@ impl Range {
 
 /// `number` to the fifteen significant digits a decimal step is exact to, so
 /// a step of a tenth taken three times is 0.3, and 0.15 is one and a half
-/// tenths, as a browser takes them. A whole
-/// number is exact already, however many digits it has.
-fn decimal(number: f64) -> f64 {
-    if number.fract() == 0.0 {
-        return number;
+/// tenths, as a browser takes them. Only the error of binary arithmetic goes,
+/// which is less than a millionth of `unit`: a number whose sixteenth digit
+/// is part of a step keeps it.
+fn decimal(number: f64, unit: f64) -> f64 {
+    let rounded: f64 = format!("{number:.14e}").parse().unwrap_or(number);
+    if (rounded - number).abs() < unit / 1e6 {
+        rounded
+    } else {
+        number
     }
-    format!("{number:.14e}").parse().unwrap_or(number)
 }
 
 impl Moment {
