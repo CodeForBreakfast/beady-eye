@@ -3215,6 +3215,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
 /// surface wrote is cut, and keeps saying it when the page is redrawn
 /// around it. A surface the renderer takes and then fails to draw is
 /// refused in the words of the failure.
+///
+/// The page refuses every surface the bead window refuses before the
+/// renderer sees it, so here the page hands the renderer an Icon name the
+/// catalog does not list in place of the one the stored surface names.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
@@ -3222,19 +3226,35 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
         "web-a2ui-refused",
         "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
     );
-    let mut unnamed = a_surface_saying("The lamp is lit");
-    unnamed["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "go", ""]);
-    unnamed["createSurface"]["components"]
+    let mut lamp = a_surface_saying("The lamp is lit");
+    lamp["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "go", "lamp"]);
+    lamp["createSurface"]["components"]
         .as_array_mut()
         .expect("a list")
-        .push(serde_json::json!({"id": "", "component": "Text", "text": "Lit"}));
-    let (_web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &unnamed), &[]);
+        .push(serde_json::json!({"id": "lamp", "component": "Icon", "name": "home"}));
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced("The lamp is dim.", &a_surface_saying("The lamp is lit")),
+        &[],
+    );
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
         1200,
         800,
     );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(
+        r#"(() => {
+          const parse = JSON.parse;
+          JSON.parse = (text, ...rest) =>
+            parse(text.replace('"name":"home"', '"name":"lantern"'), ...rest);
+        })()"#,
+    );
+    tracker.holds(&surfaced("The lamp is dim.", &lamp));
     page.until(
         "!!document.querySelector('aside .a2ui[data-refused]')",
         GIVING_UP,
@@ -3251,14 +3271,14 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
         .and_then(|rest| rest.strip_suffix('”'))
         .unwrap_or_else(|| panic!("the line quotes the renderer: {refused}"));
     assert!(
-        said.contains("'Text'") && said.contains("'id'"),
+        said.contains("'Icon'") && said.contains("name"),
         "the line names the component and the property: {refused}"
     );
     assert_eq!(said.chars().count(), 64, "{refused}");
     assert!(said.ends_with('…'), "{refused}");
     assert_eq!(page.evaluate(SHOWN)["refused"], true);
 
-    tracker.holds(&surfaced("The lamp is out.", &unnamed));
+    tracker.holds(&surfaced("The lamp is out.", &lamp));
     page.until(
         "document.querySelector('aside .prose').textContent.includes('is out')",
         GIVING_UP,

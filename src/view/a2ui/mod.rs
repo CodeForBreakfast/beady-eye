@@ -1046,6 +1046,9 @@ fn checked(stored: &str, bead: &str) -> Result<Checked, Refusal> {
     for written in listed {
         let written = written.as_object().ok_or(Refusal::Malformed)?;
         let id = text_at(written, "id")?;
+        if id.is_empty() {
+            return Err(Refusal::Malformed);
+        }
         let kind = text_at(written, "component")?;
         if !BASIC_COMPONENTS.iter().any(|(basic, _)| *basic == kind) {
             return Err(Refusal::Component(kind));

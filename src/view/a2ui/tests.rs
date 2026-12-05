@@ -3692,6 +3692,21 @@ fn an_icon_is_written_with_a_name_the_catalog_lists() {
     );
 }
 
+/// A2UI's renderer takes an empty id for a missing one and refuses the
+/// surface, so both viewers refuse it as malformed.
+#[test]
+fn a_component_with_an_empty_id_is_malformed() {
+    let surface = stored(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": [""]}),
+            json!({"id": "", "component": "Text", "text": "Lit"}),
+        ],
+    );
+    assert_eq!(read(&surface, "ark-7d3").err(), Some(Refusal::Malformed));
+    assert_eq!(on_the_page(&surface, "ark-7d3"), Err(Refusal::Malformed));
+}
+
 /// `stored`, its surface naming no default catalog.
 fn with_no_default_catalog(stored: &str) -> String {
     let mut message: Value = serde_json::from_str(stored).expect("it is JSON");
