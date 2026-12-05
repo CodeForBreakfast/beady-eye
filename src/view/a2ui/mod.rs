@@ -719,8 +719,9 @@ struct Expanding<'a> {
     lists: BTreeMap<String, Option<&'a Value>>,
     /// Where each input writes, and the input.
     writes: BTreeSet<(String, &'a str)>,
-    /// The JSON Pointer of every data binding in the components counted.
-    bound: BTreeSet<String>,
+    /// The JSON Pointer of every data binding in the components counted,
+    /// where the walk gathers them.
+    bound: Option<BTreeSet<String>>,
 }
 
 impl<'a> Expanding<'a> {
@@ -732,7 +733,16 @@ impl<'a> Expanding<'a> {
             on_the_way: Vec::new(),
             lists: BTreeMap::new(),
             writes: BTreeSet::new(),
-            bound: BTreeSet::new(),
+            bound: None,
+        }
+    }
+
+    /// The walk that also gathers every data binding in the components it
+    /// counts.
+    fn gathering_bindings(self) -> Self {
+        Expanding {
+            bound: Some(BTreeSet::new()),
+            ..self
         }
     }
 
@@ -761,8 +771,10 @@ impl<'a> Expanding<'a> {
                 self.writes.insert((write, id));
             }
         }
-        for value in written.values() {
-            bindings(value, base, &mut self.bound);
+        if let Some(bound) = self.bound.as_mut() {
+            for value in written.values() {
+                bindings(value, base, bound);
+            }
         }
         for child in drawn_inside(written)? {
             match child {
@@ -817,9 +829,9 @@ fn bindings(value: &Value, base: &str, bound: &mut BTreeSet<String>) {
 /// cannot be drawn on the page.
 fn bound_by(stored: &str, bead: &str) -> Result<BTreeSet<String>, Refusal> {
     let Checked { written, model } = checked(stored, bead)?;
-    let mut expanding = Expanding::new(&written, &model);
+    let mut expanding = Expanding::new(&written, &model).gathering_bindings();
     expanding.expand(drawn::ROOT, "")?;
-    Ok(expanding.bound)
+    Ok(expanding.bound.unwrap_or_default())
 }
 
 /// The components of the basic catalog that write what the reader enters
