@@ -4444,8 +4444,10 @@ while the foot names the form. An empty entry clears an input that takes only
 a date or only a time. An obscured field's entry draws a dot for each
 character. A number field's entry takes a number as HTML writes one, or
 nothing, and other text changes nothing while the foot asks for a number.
-What is typed into an entry left open while the bead's surface key comes to
-hold another surface, or none, is not entered, and the foot says so.
+Enter enters nothing where the bead's surface key no longer holds the surface
+the entry opened on, and the foot says so. A key that held another surface
+while the entry was open, and holds the first one again by the time Enter is
+pressed, takes what was typed.
 
 A press sending the event `beads.dismiss` makes the dismiss
 write, with the event's resolved `userMessage` as the reason. A press sending
