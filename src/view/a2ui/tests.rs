@@ -5,6 +5,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
+use super::entered::{shown_moment, Operated};
 use super::fixtures::fixtures;
 use super::picture::{self, Cell, Picture, Pictures};
 use super::press::{Answer, Pressed};
@@ -175,29 +176,88 @@ fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_sur
     assert!(described > 0, "no fixture gives a description");
 }
 
-/// `surface` with the input `component` set to `value`, as a reader setting
-/// it writes it into the data model at the path its value is bound to, which
-/// the writing makes where the data model holds nothing there yet.
-fn set(surface: &mut Surface, component: &str, value: Value) {
-    let bound = match &surface.components[component] {
-        Component::TextField { value, .. }
-        | Component::CheckBox { value, .. }
-        | Component::ChoicePicker { value, .. }
-        | Component::DateTimeInput { value, .. } => value,
-        other => panic!("{component} is no input: {other:?}"),
+/// `surface` with the input `component` set to `value` by a reader in the
+/// bead window: a CheckBox pressed where it does not already hold `value`,
+/// each option of a ChoicePicker pressed that takes it to `value`, and a
+/// TextField or a DateTimeInput given `value` in the entry, as the window
+/// shows it.
+fn set(surface: Surface, component: &str, value: &Value) -> Surface {
+    let input = surface
+        .drawn(80, Takes::Answers)
+        .expect("the surface is drawn")
+        .pressable
+        .into_iter()
+        .map(|drawn| drawn.pressable)
+        .find(|drawn| drawn.id == component)
+        .unwrap_or_else(|| panic!("a press reaches {component}"));
+    let held = |surface: &Surface, bound: &Value| {
+        let path = bound["@path"].as_str().expect("the input is bound");
+        surface.model.pointer(path).cloned().unwrap_or(Value::Null)
     };
-    let path = bound["@path"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{component} is bound to a path"));
-    let mut at = &mut surface.model;
-    for key in path.split('/').skip(1) {
-        at = at
-            .as_object_mut()
-            .unwrap_or_else(|| panic!("{path} runs through objects"))
-            .entry(key)
-            .or_insert_with(|| json!({}));
+    let press = |surface: Surface, choice: Option<usize>| {
+        let pressed = Pressable {
+            choice,
+            ..input.clone()
+        };
+        match surface.operated(&pressed, "2027-03-02T15:00:00Z") {
+            Operated::Changed(model) => surface.with_model(model),
+            other => panic!("pressing {component} gave {other:?}"),
+        }
+    };
+    match surface.components[component].clone() {
+        Component::CheckBox { value: bound, .. } => {
+            if held(&surface, &bound) == *value {
+                surface
+            } else {
+                press(surface, None)
+            }
+        }
+        Component::ChoicePicker {
+            options,
+            value: bound,
+            ..
+        } => {
+            let now = |surface: &Surface| held(surface, &bound);
+            let place = |wanted: &Value| {
+                options
+                    .iter()
+                    .position(|option| json!(option.value) == *wanted)
+                    .unwrap_or_else(|| panic!("{component} offers {wanted}"))
+            };
+            let wanted = value.as_array().expect("a choice is a list");
+            let mut surface = surface;
+            for was in now(&surface).as_array().cloned().unwrap_or_default() {
+                if !wanted.contains(&was) {
+                    surface = press(surface, Some(place(&was)));
+                }
+            }
+            for chosen in wanted {
+                let held = now(&surface).as_array().cloned().unwrap_or_default();
+                if !held.contains(chosen) {
+                    surface = press(surface, Some(place(chosen)));
+                }
+            }
+            assert_eq!(now(&surface), *value, "{component} is chosen");
+            surface
+        }
+        Component::TextField { .. } => {
+            let typed = value.as_str().expect("a field takes text");
+            let model = surface
+                .entered(&input, typed)
+                .expect("the field is edited")
+                .expect("the text is entered");
+            surface.with_model(model)
+        }
+        Component::DateTimeInput { moment, .. } => {
+            let typed = shown_moment(value.as_str().expect("a moment is text"), moment);
+            let model = surface
+                .entered(&input, &typed)
+                .expect("the input is edited")
+                .expect("the moment is entered");
+            surface.with_model(model)
+        }
+        other => panic!("{component} is no input: {other:?}"),
     }
-    *at = value;
 }
 
 /// The answer `wanted` gives and `found` as the same: every line before the
@@ -231,7 +291,7 @@ fn every_press_a_fixture_names_does_what_it_says() {
             let mut surface = read(&fixture.stored, fixture.bead()).expect("a fixture is drawn");
             for setting in press["set"].as_array().into_iter().flatten() {
                 let component = setting["component"].as_str().expect("names an input");
-                set(&mut surface, component, setting["value"].clone());
+                surface = set(surface, component, &setting["value"]);
             }
             let button = press["press"].as_str().expect("names a Button");
             let at = press["at"].as_str().expect("gives its time");
@@ -304,7 +364,7 @@ fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let moored: Vec<String> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(|button| {
             let pressable = &button.pressable;
@@ -342,7 +402,7 @@ fn a_button_a_row_draws_twice_is_one_button() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let buttons: Vec<&Pressable> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(|button| &button.pressable)
         .collect();
@@ -351,9 +411,10 @@ fn a_button_a_row_draws_twice_is_one_button() {
         [&Pressable {
             id: "berth".to_string(),
             at: vec![0, 0],
+            choice: None,
         }]
     );
-    assert!(!drawn.buttons[0].spans.is_empty(), "the Button is drawn");
+    assert!(!drawn.pressable[0].spans.is_empty(), "the Button is drawn");
 }
 
 /// Two lists can draw one Button component over different data, and a
@@ -377,7 +438,7 @@ fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let moored: Vec<String> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(
             |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z") {
@@ -482,32 +543,35 @@ fn a_button_that_draws_nothing_is_not_pressable() {
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
             .and_then(|surface| surface.drawn(40, Takes::Answers))
             .expect("it is drawn");
-        assert!(drawn.buttons.is_empty(), "a {variant} Button");
+        assert!(drawn.pressable.is_empty(), "a {variant} Button");
     }
 }
 
-/// Each Button a press reaches on the fixture `name`, drawn for a bead that
-/// `takes` answers or not, with the text of the spans it is drawn as. Each
-/// span is drawn in its own colours, where the terminal greys a Button no
-/// press reaches.
+/// Each Button and input a press reaches on the fixture `name`, drawn for a
+/// bead that `takes` answers or not, with the text of the spans it is drawn
+/// as. Each is drawn in its own colours, where the terminal greys one no
+/// press reaches, though a field's placeholder is grey.
 fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
     let fixture = super::fixtures::fixture(name);
     let drawn = read(&fixture.stored, fixture.bead())
         .and_then(|surface| surface.drawn(60, takes))
         .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"));
     drawn
-        .buttons
+        .pressable
         .into_iter()
         .map(|button| {
-            let text = button
+            let spans: Vec<_> = button
                 .spans
                 .iter()
-                .map(|&(row, span)| {
-                    let span = &drawn.rows[row][span];
-                    assert_ne!(span.style, span.style.patch(palette::QUIET), "{name}");
-                    span.content.to_string()
-                })
+                .map(|&(row, span)| &drawn.rows[row][span])
                 .collect();
+            assert!(
+                spans
+                    .iter()
+                    .any(|span| span.style != span.style.patch(palette::QUIET)),
+                "{name}: {spans:?}"
+            );
+            let text = spans.iter().map(|span| span.content.as_ref()).collect();
             (button.pressable, text)
         })
         .collect()
@@ -518,6 +582,15 @@ fn a_press_on(id: &str, at: &[usize]) -> Pressable {
     Pressable {
         id: id.to_string(),
         at: at.to_vec(),
+        choice: None,
+    }
+}
+
+/// The option `choice` of the ChoicePicker `id` drawn at the place `at`.
+fn a_choice_of(id: &str, at: &[usize], choice: usize) -> Pressable {
+    Pressable {
+        choice: Some(choice),
+        ..a_press_on(id, at)
     }
 }
 
@@ -540,6 +613,7 @@ fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
     assert_eq!(
         pressable("dismiss", Takes::Answers),
         [
+            (a_press_on("why", &[1]), "Why not? —".to_string()),
             (
                 a_press_on("not_ours", &[2, 0]),
                 "[ Not ours to dredge ]".to_string()
@@ -547,7 +621,20 @@ fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
             (a_press_on("drop", &[2, 1]), "Drop the question".to_string()),
         ]
     );
-    assert_eq!(pressable("checks", Takes::Answers), []);
+    assert_eq!(
+        pressable("checks", Takes::Answers),
+        [
+            (a_press_on("vessel", &[0]), "Vessel: —".to_string()),
+            (a_press_on("permit", &[1]), "Permit: MP-0000".to_string()),
+            (a_press_on("engine", &[2]), "Engine: —".to_string()),
+            (a_press_on("towed", &[3]), "☐ Towed in".to_string()),
+            (
+                a_press_on("after_dark", &[4]),
+                "☐ Arrives after dark".to_string()
+            ),
+        ],
+        "the Button's checks fail, so only the inputs are reached"
+    );
 }
 
 /// A Button that opens a link writes nothing, so a press reaches it on a
@@ -670,10 +757,184 @@ fn every_input_shows_the_value_the_data_model_holds() {
             "  ◉ Day crew",
             "  ○ Night crew",
             "",
-            "Start: 2027-03-15T06:30:00",
+            "Start: 2027-03-15 06:30",
             "",
             "[ Book it ]",
         ]
+    );
+}
+
+/// On a bead that takes an answer, a press reaches each input and each
+/// option of a ChoicePicker, in the order the surface draws them, and each
+/// is drawn in its own colours.
+#[test]
+fn on_a_bead_taking_an_answer_a_press_reaches_each_input_and_each_option() {
+    assert_eq!(
+        pressable("inputs", Takes::Answers),
+        [
+            (
+                a_press_on("note", &[0]),
+                "Notes for the skipper: —".to_string()
+            ),
+            (a_press_on("tow", &[1]), "☐ Tow the barge in".to_string()),
+            (a_choice_of("berths", &[2], 0), "☐ North berth".to_string()),
+            (a_choice_of("berths", &[2], 1), "☐ South berth".to_string()),
+            (a_choice_of("berths", &[2], 2), "☐ Fuel pontoon".to_string()),
+            (a_choice_of("crew", &[3], 0), "◉ Day crew".to_string()),
+            (a_choice_of("crew", &[3], 1), "○ Night crew".to_string()),
+            (
+                a_press_on("start", &[4]),
+                "Start: 2027-03-15 06:30".to_string()
+            ),
+            (a_press_on("book", &[5]), "[ Book it ]".to_string()),
+        ]
+    );
+}
+
+/// On a bead that takes no answer, no press reaches an input, and each is
+/// drawn greyed, labels and all.
+#[test]
+fn on_a_bead_taking_no_answer_every_input_is_greyed() {
+    assert_eq!(pressable("inputs", Takes::NoAnswer), []);
+    let fixture = super::fixtures::fixture("inputs");
+    let drawn = read(&fixture.stored, fixture.bead())
+        .and_then(|surface| surface.drawn(60, Takes::NoAnswer))
+        .expect("it is drawn");
+    let row = drawn
+        .rows
+        .iter()
+        .find(|row| {
+            row.iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                == "Which crew?"
+        })
+        .expect("the picker's label is drawn");
+    for span in row.iter().chain(&drawn.rows[0]) {
+        assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
+    }
+}
+
+/// An empty TextField shows its placeholder after its label, in the grey of
+/// a hint, and a TextField holding a value shows the value instead.
+#[test]
+fn an_empty_field_shows_its_placeholder_in_grey() {
+    let field = |value: &str| {
+        let components = vec![
+            json!({"id": "root", "component": "TextField", "label": "Skipper", "placeholder": "Who takes her out", "value": {"@path": "/skipper"}}),
+        ];
+        let stored = stored_with("ark-7d3", components, json!({"skipper": value}));
+        read(&stored, "ark-7d3")
+            .and_then(|surface| surface.drawn(60, Takes::Answers))
+            .expect("it is drawn")
+            .rows
+    };
+
+    let empty = field("");
+    let said: Vec<(String, bool)> = empty[0]
+        .iter()
+        .map(|span| {
+            let quiet = span.style == span.style.patch(palette::QUIET);
+            (span.content.to_string(), quiet)
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("Skipper: ".to_string(), false),
+            ("Who takes her out".to_string(), true)
+        ]
+    );
+
+    let given: String = field("Morwenna")[0]
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(given, "Skipper: Morwenna");
+}
+
+/// A placeholder too long to sit beside its label wraps under it.
+#[test]
+fn a_placeholder_too_long_for_its_row_wraps_under_the_label() {
+    let components = vec![
+        json!({"id": "root", "component": "TextField", "label": "Skipper", "placeholder": "Whoever takes her out", "value": {"@path": "/skipper"}}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"skipper": ""}));
+    assert_eq!(
+        drawn_rows(&stored, 20),
+        Ok(vec![
+            "Skipper:".to_string(),
+            "Whoever takes her".to_string(),
+            "out".to_string()
+        ])
+    );
+}
+
+/// A DateTimeInput shows what the page's fields show: the date, the time to
+/// the minute, or both, as the input takes them.
+#[test]
+fn a_date_time_input_shows_what_the_pages_fields_hold() {
+    let moment = |enabled: Value, value: &str| {
+        let mut input = json!({"id": "root", "component": "DateTimeInput", "label": "Start", "value": {"@path": "/start"}});
+        for (key, on) in enabled.as_object().expect("flags") {
+            input[key] = on.clone();
+        }
+        let stored = stored_with("ark-7d3", vec![input], json!({"start": value}));
+        drawn_rows(&stored, 60).expect("it is drawn")
+    };
+    let both = json!({"enableDate": true, "enableTime": true});
+    let at_dawn = "2027-03-15T06:30:15";
+
+    assert_eq!(moment(both.clone(), at_dawn), ["Start: 2027-03-15 06:30"]);
+    assert_eq!(moment(json!({}), at_dawn), ["Start: 2027-03-15"]);
+    assert_eq!(
+        moment(json!({"enableTime": true}), at_dawn),
+        ["Start: 06:30"]
+    );
+    assert_eq!(moment(both.clone(), "06:30:15"), ["Start: 06:30"]);
+    assert_eq!(moment(both, ""), ["Start: —"]);
+}
+
+/// A TextField holding a line break is drawn greyed and reached by no
+/// press, because the window's entry is one line and would lose the break.
+#[test]
+fn a_field_holding_a_line_break_takes_no_edit() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["address", "town"]}),
+        json!({"id": "address", "component": "TextField", "label": "Address", "variant": "longText", "value": {"@path": "/address"}}),
+        json!({"id": "town", "component": "TextField", "label": "Town", "value": {"@path": "/town"}}),
+    ];
+    let stored = stored_with(
+        "ark-7d3",
+        components,
+        json!({"address": "4 Quay Road\nSaltmarsh", "town": "Saltmarsh"}),
+    );
+    let drawn = read(&stored, "ark-7d3")
+        .and_then(|surface| surface.drawn(60, Takes::Answers))
+        .expect("it is drawn");
+
+    let reached: Vec<&Pressable> = drawn
+        .pressable
+        .iter()
+        .map(|drawn| &drawn.pressable)
+        .collect();
+    assert_eq!(reached, [&a_press_on("town", &[1])]);
+}
+
+/// An input bound to no path has nowhere in the data model to write, so no
+/// press reaches it.
+#[test]
+fn an_input_bound_to_no_path_takes_no_edit() {
+    let components = vec![
+        json!({"id": "root", "component": "CheckBox", "label": "Tow the barge in", "value": true}),
+    ];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(60, Takes::Answers).expect("it is drawn");
+
+    assert!(drawn.pressable.is_empty(), "{:?}", drawn.pressable);
+    assert_eq!(
+        surface.operated(&a_press_on("root", &[]), "2027-03-02T15:00:00Z"),
+        Operated::Nothing
     );
 }
 
@@ -2031,7 +2292,7 @@ fn a_button_calling_any_other_function_is_greyed() {
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
         .and_then(|surface| surface.drawn(40, Takes::Answers))
         .expect("it is drawn");
-    assert!(drawn.buttons.is_empty(), "no press reaches the Button");
+    assert!(drawn.pressable.is_empty(), "no press reaches the Button");
     let tones: Vec<_> = drawn.rows[0].iter().map(|span| span.style).collect();
     assert!(
         tones.iter().all(|tone| *tone == palette::QUIET),

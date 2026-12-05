@@ -1,6 +1,6 @@
 //! A surface drawn as rows of the bead window: each component as rows of its
-//! own, laid out by the layout components around it. Every input is greyed,
-//! because the terminal edits none, and so is every Button no press reaches.
+//! own, laid out by the layout components around it. Every Button and input
+//! no press reaches is greyed.
 
 use std::collections::BTreeSet;
 use std::net::Ipv6Addr;
@@ -10,12 +10,13 @@ use ratatui::text::Span;
 use serde_json::Value;
 
 use super::bound::{text_of, truth_of, Scope};
+use super::entered::{editable, shown_moment};
 use super::flex::{self, Align, Along, Justify, Placing};
 use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
     Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
-    BYTES_A_UNIT,
+    TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -77,13 +78,15 @@ pub(crate) struct Drawn {
     /// The web address of each Image drawn as its link because the terminal
     /// holds no picture for it.
     pub(crate) wanted: Vec<String>,
-    /// Each Button a press reaches, in the order the surface draws them.
-    pub(crate) buttons: Vec<DrawnButton>,
+    /// Each Button or input a press reaches, in the order the surface
+    /// draws them.
+    pub(crate) pressable: Vec<DrawnPressable>,
 }
 
-/// A Button a press reaches, and which span of which row it is drawn as.
+/// A Button or input a press reaches, and which span of which row it is
+/// drawn as.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DrawnButton {
+pub(crate) struct DrawnPressable {
     pub(crate) pressable: Pressable,
     pub(crate) spans: Vec<(usize, usize)>,
 }
@@ -93,12 +96,13 @@ pub(crate) struct DrawnButton {
 enum Tag {
     /// A link, to where it goes.
     Link(String),
-    /// The Button a press reaches, by its place in `Drawing::pressable`.
-    Button(usize),
+    /// The Button or input a press reaches, by its place in
+    /// `Drawing::pressable`.
+    Pressable(usize),
 }
 
 /// One row while it is being laid out: its spans, which of them are part
-/// of a link or a Button, and the span that starts a picture, with what
+/// of a link, a Button or an input, and the span that starts a picture, with what
 /// places it.
 #[derive(Debug, Clone, Default)]
 struct Row {
@@ -138,10 +142,11 @@ impl Row {
         }
     }
 
-    /// The row with every span tagged as part of the Button `button`.
-    fn pressed_as(mut self, button: usize) -> Self {
+    /// The row with every span tagged as part of the Button or input
+    /// `pressed`.
+    fn pressed_as(mut self, pressed: usize) -> Self {
         self.tags
-            .extend((0..self.spans.len()).map(|span| (span, Tag::Button(button))));
+            .extend((0..self.spans.len()).map(|span| (span, Tag::Pressable(pressed))));
         self
     }
 
@@ -228,10 +233,10 @@ impl Surface {
         }
         let mut drawn = Drawn {
             wanted: drawing.wanted.into_iter().collect(),
-            buttons: drawing
+            pressable: drawing
                 .pressable
                 .into_iter()
-                .map(|pressable| DrawnButton {
+                .map(|pressable| DrawnPressable {
                     pressable,
                     spans: Vec::new(),
                 })
@@ -242,7 +247,7 @@ impl Surface {
             for (span, tag) in row.tags {
                 match tag {
                     Tag::Link(to) => drawn.links.push((at, span, to)),
-                    Tag::Button(button) => drawn.buttons[button].spans.push((at, span)),
+                    Tag::Pressable(pressed) => drawn.pressable[pressed].spans.push((at, span)),
                 }
             }
             drawn
@@ -281,7 +286,7 @@ struct Drawing<'a> {
     budget: &'a Budget,
     /// Whether the bead takes an answer from a press.
     takes: Takes,
-    /// Each Button a press reaches, in the order it is drawn.
+    /// Each Button or input a press reaches, in the order it is drawn.
     pressable: Vec<Pressable>,
     /// The place of the component being drawn, as `Pressable::at` gives it.
     at: Vec<usize>,
@@ -496,31 +501,41 @@ impl<'a> Drawing<'a> {
                 if !self.reaches(scope, action, checks) {
                     return greyed(label);
                 }
-                let button = self.pressable(id);
+                let button = self.pressable(self.placed(id));
                 label
                     .into_iter()
                     .map(|row| row.pressed_as(button))
                     .collect()
             }
-            // A placeholder is not drawn: in a window that is never typed
-            // into, it would read as a value somebody gave.
             Component::TextField {
                 label,
                 value,
-                obscured,
+                placeholder,
+                variant,
             } => {
                 let value = scope.text(value);
-                let shown = if *obscured {
-                    OBSCURED.repeat(value.chars().count())
-                } else {
-                    value
+                let label = scope.text(label);
+                let placeholder = placeholder
+                    .as_ref()
+                    .map(|placeholder| scope.text(placeholder))
+                    .filter(|placeholder| value.is_empty() && !placeholder.is_empty());
+                let rows = match placeholder {
+                    Some(placeholder) => awaiting(self.budget, &label, &placeholder, width),
+                    None if *variant == TextVariant::Obscured => labelled(
+                        self.budget,
+                        &label,
+                        &OBSCURED.repeat(value.chars().count()),
+                        width,
+                    ),
+                    None => labelled(self.budget, &label, &value, width),
                 };
-                greyed(labelled(self.budget, &scope.text(label), &shown, width))
+                self.input(id, component, scope, None, rows)
             }
             Component::CheckBox { label, value } => {
                 let ticked = truth_of(&scope.resolve(value));
                 let mark = if ticked { TICKED } else { UNTICKED };
-                greyed(marked(self.budget, mark, &scope.text(label), width))
+                let rows = marked(self.budget, mark, &scope.text(label), width);
+                self.input(id, component, scope, None, rows)
             }
             Component::ChoicePicker {
                 label,
@@ -529,16 +544,23 @@ impl<'a> Drawing<'a> {
                 several,
             } => {
                 let chosen = scope.resolve(value);
-                let chosen: BTreeSet<&str> = chosen
-                    .as_array()
-                    .map(|chosen| chosen.iter().filter_map(Value::as_str).collect())
-                    .unwrap_or_default();
-                let mut rows = label
+                // The renderer reads a lone value as the one option chosen.
+                let chosen: BTreeSet<&str> = match &chosen {
+                    Value::Array(chosen) => chosen.iter().filter_map(Value::as_str).collect(),
+                    Value::String(chosen) => BTreeSet::from([chosen.as_str()]),
+                    _ => BTreeSet::new(),
+                };
+                let rows = label
                     .as_ref()
                     .map(|label| wrapped(self.budget, &scope.text(label), width))
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
-                for Choice { label, value } in options {
+                let mut rows = if self.live(component, scope) {
+                    rows
+                } else {
+                    greyed(rows)
+                };
+                for (choice, Choice { label, value }) in options.iter().enumerate() {
                     if !self.budget.affords(rows.len()) || !self.budget.spend_on(value) {
                         return Vec::new();
                     }
@@ -549,22 +571,59 @@ impl<'a> Drawing<'a> {
                         (false, false) => UNCHOSEN,
                     };
                     let room = width.saturating_sub(indent).max(1);
+                    let option = marked(self.budget, mark, &scope.text(label), room);
                     rows.extend(
-                        marked(self.budget, mark, &scope.text(label), room)
+                        self.input(id, component, scope, Some(choice), option)
                             .into_iter()
                             .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
                     );
                 }
-                greyed(rows)
+                rows
             }
-            Component::DateTimeInput { label, value } => {
+            Component::DateTimeInput {
+                label,
+                value,
+                moment,
+            } => {
                 let label = label
                     .as_ref()
                     .map(|label| scope.text(label))
                     .unwrap_or_default();
-                greyed(labelled(self.budget, &label, &scope.text(value), width))
+                let shown = shown_moment(&scope.text(value), *moment);
+                let rows = labelled(self.budget, &label, &shown, width);
+                self.input(id, component, scope, None, rows)
             }
         }
+    }
+
+    /// `rows`, drawn for the input `component`, whose id is `id`, or for its
+    /// option `choice` of a ChoicePicker, as a press reaches them where the
+    /// bead takes an answer and the window can edit the input, and greyed
+    /// where not.
+    fn input(
+        &mut self,
+        id: &str,
+        component: &Component,
+        scope: &Scope,
+        choice: Option<usize>,
+        rows: Vec<Row>,
+    ) -> Vec<Row> {
+        if !self.live(component, scope) || rows.iter().all(|row| row.width() == 0) {
+            return greyed(rows);
+        }
+        let pressable = self.pressable(Pressable {
+            choice,
+            ..self.placed(id)
+        });
+        rows.into_iter()
+            .map(|row| row.pressed_as(pressable))
+            .collect()
+    }
+
+    /// Whether a press reaches the input `component` drawn in `scope`: the
+    /// bead takes an answer, and the window can edit the input.
+    fn live(&self, component: &Component, scope: &Scope) -> bool {
+        self.takes == Takes::Answers && editable(component, scope).is_some()
     }
 
     /// Each of `children` drawn in `width` columns.
@@ -904,11 +963,10 @@ impl<'a> Drawing<'a> {
         drawn
     }
 
-    /// The Button `id` drawn here, by its place in `pressable`. A Row may
+    /// The Button or input `placed`, by its place in `pressable`. A Row may
     /// draw a child more than once while it lays them out, and every drawing
-    /// of the same place is the same Button.
-    fn pressable(&mut self, id: &str) -> usize {
-        let placed = self.placed(id);
+    /// of the same place is the same Button or input.
+    fn pressable(&mut self, placed: Pressable) -> usize {
         match self.pressable.iter().position(|known| *known == placed) {
             Some(button) => button,
             None => {
@@ -918,11 +976,12 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    /// The Button `id` as a press names it where it is being drawn.
+    /// The component `id` as a press names it where it is being drawn.
     fn placed(&self, id: &str) -> Pressable {
         Pressable {
             id: id.to_string(),
             at: self.at.clone(),
+            choice: None,
         }
     }
 }
@@ -1304,12 +1363,34 @@ fn percent_decoded(written: &str) -> Option<String> {
 /// given is drawn as a dash, so an empty input still reads as one.
 fn labelled(budget: &Budget, label: &str, value: &str, width: usize) -> Vec<Row> {
     let value = if value.is_empty() { EMPTY } else { value };
-    let said = match label.chars().last() {
-        None => value.to_string(),
-        Some(last) if last.is_ascii_punctuation() => format!("{label} {value}"),
-        Some(_) => format!("{label}: {value}"),
-    };
-    wrapped(budget, &said, width)
+    wrapped(budget, &format!("{}{value}", lead_of(label)), width)
+}
+
+/// What comes before an input's value: its label, with a colon unless it
+/// ends in punctuation of its own, and a space. Nothing for no label.
+fn lead_of(label: &str) -> String {
+    match label.chars().last() {
+        None => String::new(),
+        Some(last) if last.is_ascii_punctuation() => format!("{label} "),
+        Some(_) => format!("{label}: "),
+    }
+}
+
+/// An empty field's label, then its placeholder in the grey of a hint, as
+/// a browser draws one: on one row where both fit, and otherwise the
+/// placeholder wrapped under the label.
+fn awaiting(budget: &Budget, label: &str, placeholder: &str, width: usize) -> Vec<Row> {
+    let lead = lead_of(label);
+    let one_row = vec![
+        Span::raw(lead.clone()),
+        Span::styled(placeholder.to_string(), palette::QUIET),
+    ];
+    if !placeholder.contains(['\n', '\r']) && columns(&one_row) <= width {
+        return vec![Row::of(one_row)];
+    }
+    let mut rows = wrapped(budget, lead.trim_end(), width);
+    rows.extend(greyed(wrapped(budget, placeholder, width)));
+    rows
 }
 
 /// A box or a dot, then the text it stands beside, hanging under the text.
