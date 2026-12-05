@@ -220,7 +220,8 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
  * Greys the inputs of the surface in `holder`, and the Buttons that answer,
  * and has them take nothing, unless a press answers its bead. The renderer
  * sets `inert` on its own elements as it draws them, so `inert` goes on what
- * each draws instead. A click passes through an inert element to the
+ * each draws instead, but for the message under a Button whose check fails,
+ * which a screen reader still reads out. A click passes through an inert element to the
  * Modal's trigger around it. A trigger that holds no control a key presses,
  * such as one holding a Text, a field, a greyed Button or one its check
  * disables, takes the focus itself.
@@ -232,7 +233,8 @@ const settle = (holder) => {
     const greyed = !live && (control.localName !== BUTTON || sendsAnAnswer(control));
     control.toggleAttribute("data-greyed", greyed);
     for (const part of control.children) {
-      if (part.inert !== greyed) part.inert = greyed;
+      const inert = greyed && !part.matches(".a2ui-error-message");
+      if (part.inert !== inert) part.inert = inert;
     }
   }
   for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
