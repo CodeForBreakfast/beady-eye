@@ -10,7 +10,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::bound::{truth_of, Scope};
+use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
 use super::{Budget, Check, Children, Component, Pressable, Surface, VERSION};
 use crate::collect::bd::Write;
@@ -125,14 +125,54 @@ pub(super) fn sends(action: &Value, scope: &Scope) -> Sends {
     }
 }
 
-/// The message of each of `checks` that fails in `scope`, in their order. A
-/// check that says nothing fails with an empty message.
+/// The message of each of `checks` that fails in `scope`, in their order,
+/// as A2UI's renderer picks it. A check whose result is only a warning or a
+/// note does not fail. A check that says nothing fails with an empty
+/// message.
 pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
     checks
         .iter()
-        .filter(|check| !truth_of(&scope.resolve(&check.condition)))
-        .map(|check| check.message.clone().unwrap_or_default())
+        .filter_map(|check| {
+            let result = scope.resolve(&check.condition);
+            (!truth_of(&result) && !only_advises(&result)).then(|| said_for(check, &result))
+        })
         .collect()
+}
+
+/// A check's `result` as the renderer reads one: a validation result, which
+/// is an object saying whether it is valid.
+fn validation_result(result: &Value) -> Option<&Map<String, Value>> {
+    result
+        .as_object()
+        .filter(|result| result.contains_key("valid"))
+}
+
+/// Whether a check's `result` is a warning or a note, which A2UI's renderer
+/// neither disables a Button for nor says.
+fn only_advises(result: &Value) -> bool {
+    validation_result(result)
+        .and_then(|result| result.get("severity"))
+        .is_some_and(|severity| severity == "warning" || severity == "info")
+}
+
+/// What `check` says where it fails with `result`. A check that reads a
+/// result from the data model says that result's message before its own,
+/// since the result carries the finding. A check that calls a function says
+/// its own message before the function's.
+fn said_for(check: &Check, result: &Value) -> String {
+    let found = validation_result(result)
+        .and_then(|result| result.get("message"))
+        .filter(|message| !message.is_null())
+        .map(text_of);
+    let reads_a_result = check.condition.get("@path").is_some_and(Value::is_string)
+        && check.condition.get("@call").is_none();
+    let own = check.message.clone();
+    if reads_a_result {
+        found.or(own)
+    } else {
+        own.or(found)
+    }
+    .unwrap_or_default()
 }
 
 impl Surface {

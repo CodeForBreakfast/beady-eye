@@ -4427,8 +4427,12 @@ its own:
   draws bold in the accent the page fills one with. Under a Button its
   checks disable, the message of the first check that fails draws in red,
   or greyed where the Button would not answer the bead anyway.
+  A check says the message A2UI's renderer picks for it. A check that
+  reads a result from the data model says the result's message before its
+  own, and a check that calls a function says its own message first.
 
-A press reaches a Button whose checks all hold and whose action either calls
+A check whose result is only a warning or a note holds, as it does on the
+page. A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is
 open and labelled `human`, because bd's `human` commands answer no other. On
 such a bead a press reaches each input bound to a path in the data model, and

@@ -1004,16 +1004,16 @@ fn an_input_whose_check_fails_says_its_message_under_it() {
 }
 
 /// Every kind of input says the message of its check that fails, under the
-/// whole input, and a check that gives no message says nothing.
+/// whole input, and a check whose condition and it give no message says
+/// nothing.
 #[test]
 fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_nothing() {
-    let failing = |message: Option<&str>| {
-        let mut check =
-            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}}});
-        if let Some(message) = message {
-            check["message"] = json!(message);
+    let failing = |message: Option<&str>| match message {
+        Some(message) => {
+            json!([{"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}},
+                                 "message": message}])
         }
-        json!([check])
+        None => json!([{"condition": {"@path": "/ready"}}]),
     };
     let components = vec![
         json!({"id": "root", "component": "Column", "children": ["towed", "berth", "arrives", "skipper"]}),
@@ -1030,7 +1030,7 @@ fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_n
     let stored = stored_with(
         "ark-7d3",
         components,
-        json!({"towed": false, "berth": [], "arrives": "", "skipper": ""}),
+        json!({"towed": false, "berth": [], "arrives": "", "skipper": "", "ready": false}),
     );
     assert_eq!(
         drawn_rows(&stored, 60),
@@ -1051,6 +1051,90 @@ fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_n
         .map(str::to_string)
         .to_vec())
     );
+}
+
+/// A failing check says what the page says for it. A check that reads a
+/// result from the data model says that result's message before its own,
+/// because the result carries the finding. A check that calls a function
+/// says its own message before the function's.
+#[test]
+fn a_failing_check_says_the_message_the_page_does() {
+    let field = |id: &str, check: Value| {
+        json!({"id": id, "component": "TextField", "label": id, "value": {"@path": "/unset"},
+               "@checks": [check]})
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["called", "named", "found", "unfound"]}),
+        field(
+            "called",
+            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}}}),
+        ),
+        field(
+            "named",
+            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}},
+                   "message": "Name the vessel"}),
+        ),
+        field(
+            "found",
+            json!({"condition": {"@path": "/permit"}, "message": "Check the permit"}),
+        ),
+        field(
+            "unfound",
+            json!({"condition": {"@path": "/survey"}, "message": "Book a survey"}),
+        ),
+    ];
+    let stored = stored_with(
+        "ark-7d3",
+        components,
+        json!({"unset": "", "permit": {"valid": false, "message": "Permit expired"},
+               "survey": {"valid": false}}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok([
+            "called: —",
+            "This field is required.",
+            "",
+            "named: —",
+            "Name the vessel",
+            "",
+            "found: —",
+            "Permit expired",
+            "",
+            "unfound: —",
+            "Book a survey",
+        ]
+        .map(str::to_string)
+        .to_vec())
+    );
+}
+
+/// A check whose result is only a warning or a note neither disables its
+/// Button nor says anything, as on the page: the press sends.
+#[test]
+fn a_check_result_of_warning_or_info_severity_lets_the_press_through() {
+    for severity in ["warning", "info"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "go_label",
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@path": "/tide"}, "message": "Mind the tide"}]}),
+            json!({"id": "go_label", "component": "Text", "text": "Moor her"}),
+        ];
+        let stored = stored_with(
+            "ark-7d3",
+            components,
+            json!({"tide": {"valid": false, "severity": severity, "message": "The tide is low"}}),
+        );
+        let surface = read(&stored, "ark-7d3").expect("it is drawn");
+        assert_eq!(answering_rows(&surface), ["[ Moor her ]"], "{severity}");
+        assert!(
+            matches!(
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                Pressed::Answers(_)
+            ),
+            "{severity}"
+        );
+    }
 }
 
 /// A failing check's message is drawn in the colour of a fault where a
