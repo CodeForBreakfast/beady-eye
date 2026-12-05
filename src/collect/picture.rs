@@ -11,7 +11,7 @@
 
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ureq::http::header::LOCATION;
 use ureq::http::uri::Scheme;
@@ -92,15 +92,23 @@ fn agent(proxy: Option<Proxy>, patience: Duration) -> Agent {
 }
 
 /// The PNG at `url`, where `agent` fetches it through at most
-/// `MOST_REDIRECTS` redirects, every hop is `fetchable`, and what comes back
-/// is a PNG of no more than `most` bytes.
+/// `MOST_REDIRECTS` redirects within its patience, every hop is
+/// `fetchable`, and what comes back is a PNG of no more than `most` bytes.
 fn fetched(agent: &Agent, url: &str, most: u64) -> Option<Png> {
+    let deadline = Instant::now() + agent.config().timeouts().global?;
     let mut at: Uri = url.parse().ok()?;
     for _ in 0..=MOST_REDIRECTS {
         if !fetchable(&at) {
             return None;
         }
-        let mut response = agent.get(at.clone()).call().ok()?;
+        let left = deadline.checked_duration_since(Instant::now())?;
+        let mut response = agent
+            .get(at.clone())
+            .config()
+            .timeout_global(Some(left))
+            .build()
+            .call()
+            .ok()?;
         if !response.status().is_redirection() {
             let bytes = response
                 .body_mut()
@@ -125,27 +133,55 @@ fn fetchable(at: &Uri) -> bool {
     web && !credentials
 }
 
-/// Where a redirect from `from` to `location` leads: `location` itself where
-/// it names a scheme, and otherwise `location` taken on `from`'s scheme, its
-/// server too unless `location` names one, and the directory of its path
-/// unless `location` is a path from the root.
+/// Where a redirect from `from` to `location` leads, as RFC 3986 resolves a
+/// reference against the URL it came from. A fragment is dropped, since no
+/// request carries one.
 fn redirected(from: &Uri, location: &str) -> Option<Uri> {
+    let location = location.split('#').next().unwrap_or_default();
     let scheme = from.scheme_str()?;
-    let joined = if names_a_scheme(location) {
-        location.to_string()
-    } else if location.starts_with("//") {
-        format!("{scheme}:{location}")
-    } else {
-        let server = from.authority()?;
-        if location.starts_with('/') {
-            format!("{scheme}://{server}{location}")
-        } else {
-            let path = from.path();
-            let directory = &path[..=path.rfind('/')?];
-            format!("{scheme}://{server}{directory}{location}")
-        }
+    if names_a_scheme(location) {
+        return location.parse().ok();
+    }
+    if location.starts_with("//") {
+        return format!("{scheme}:{location}").parse().ok();
+    }
+    let server = from.authority()?;
+    let (path, query) = match location.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (location, None),
     };
-    joined.parse().ok()
+    let (path, query) = if path.is_empty() {
+        (from.path().to_string(), query.or(from.query()))
+    } else if path.starts_with('/') {
+        (without_dot_segments(path), query)
+    } else {
+        let base = from.path();
+        let directory = &base[..=base.rfind('/')?];
+        (without_dot_segments(&format!("{directory}{path}")), query)
+    };
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    format!("{scheme}://{server}{path}{query}").parse().ok()
+}
+
+/// `path`, a path from the root, with its `.` and `..` segments taken out
+/// as RFC 3986 takes them out.
+fn without_dot_segments(path: &str) -> String {
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for (at, segment) in segments.iter().enumerate() {
+        match *segment {
+            "." | ".." => {
+                if *segment == ".." {
+                    kept.pop();
+                }
+                if at + 1 == segments.len() {
+                    kept.push("");
+                }
+            }
+            segment => kept.push(segment),
+        }
+    }
+    format!("/{}", kept.join("/"))
 }
 
 /// Whether `reference` begins with a scheme, as RFC 3986 reads one: a
@@ -196,7 +232,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
 
     /// A server on this machine that answers one request with `status` and
     /// `body`, and the URL it answers at.
@@ -345,6 +380,94 @@ mod tests {
                 location("")
             );
         }
+    }
+
+    /// A redirect's target is resolved against the URL it came from as RFC
+    /// 3986 resolves a reference.
+    #[test]
+    fn a_redirect_leads_where_its_location_resolves() {
+        let from: Uri = "http://charts.example.org/charts/north-berth.png?v=1"
+            .parse()
+            .expect("a URL");
+        for (location, leads) in [
+            (
+                "https://moorings.example.org/n.png",
+                "https://moorings.example.org/n.png",
+            ),
+            (
+                "//moorings.example.org/n.png",
+                "http://moorings.example.org/n.png",
+            ),
+            (
+                "/moorings/n.png",
+                "http://charts.example.org/moorings/n.png",
+            ),
+            (
+                "south-berth.png",
+                "http://charts.example.org/charts/south-berth.png",
+            ),
+            (
+                "./south-berth.png?hop=1",
+                "http://charts.example.org/charts/south-berth.png?hop=1",
+            ),
+            (
+                "../moorings/n.png",
+                "http://charts.example.org/moorings/n.png",
+            ),
+            ("../../../n.png", "http://charts.example.org/n.png"),
+            ("..", "http://charts.example.org/"),
+            (
+                "?version=2",
+                "http://charts.example.org/charts/north-berth.png?version=2",
+            ),
+            (
+                "#harbour",
+                "http://charts.example.org/charts/north-berth.png?v=1",
+            ),
+            ("", "http://charts.example.org/charts/north-berth.png?v=1"),
+        ] {
+            assert_eq!(
+                redirected(&from, location).map(|uri| uri.to_string()),
+                Some(leads.to_string()),
+                "{location}"
+            );
+        }
+    }
+
+    /// The fetch's patience runs across every hop, not afresh at each.
+    #[test]
+    fn a_fetch_through_slow_redirects_is_given_up_on_at_its_patience() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port to listen on");
+        let url = format!(
+            "http://{}/north-berth.png",
+            listener.local_addr().expect("its port")
+        );
+        let to = url.clone();
+        let png = png_of(640, 480);
+        thread::spawn(move || {
+            for hop in 0..=4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut asked = [0; 4096];
+                let _ = stream.read(&mut asked);
+                thread::sleep(Duration::from_millis(150));
+                let head = if hop < 4 {
+                    format!("HTTP/1.1 302 Found\r\nLocation: {to}?hop={hop}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    )
+                };
+                let _ = stream.write_all(head.as_bytes());
+                if hop == 4 {
+                    let _ = stream.write_all(&png);
+                }
+            }
+        });
+        let patience = Duration::from_millis(400);
+        assert_eq!(fetched(&agent(None, patience), &url, MOST_BYTES), None);
     }
 
     /// A browser refuses an image whose URL names a user or password, so
