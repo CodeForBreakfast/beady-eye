@@ -48,6 +48,10 @@ pub(crate) const PRIMARY: Style = IDENTITY.add_modifier(Modifier::BOLD);
 /// renderer draws such a message in on the page.
 pub(crate) const FAILING_CHECK: Style = Style::new().fg(Color::Red);
 
+/// The title of the tab an A2UI surface's Tabs shows: a weight, over the
+/// heavy part of the rule under the titles.
+pub(crate) const SHOWN_TAB: Style = Style::new().add_modifier(Modifier::BOLD);
+
 // ---- the two axes `bd` cannot draw -------------------------------------
 
 /// A live agent is here.

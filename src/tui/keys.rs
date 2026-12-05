@@ -157,7 +157,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Esc, "Esc")],
         action: Action::Back,
-        does: "go back to the forest from the bead view",
+        does: "close a Modal, or go back to the forest from the bead view",
         hint: None,
     },
     Binding {

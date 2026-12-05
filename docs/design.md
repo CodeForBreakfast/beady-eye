@@ -1882,8 +1882,8 @@ default, as that renderer resolves them, and every extension its metadata
 or a component's names is named by an identifier; its
 version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
-A2UI v1.0's basic catalog; it uses a component the window does not draw; or
-it calls a function the basic catalog does not define. The line quotes the
+A2UI v1.0's basic catalog; it uses a component the basic catalog does not
+define; or it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
 named, cut short past sixty-four characters. An extension's name is held
 to the identifier rule exactly in its ASCII characters, and of its other
@@ -4339,7 +4339,7 @@ the description, it leaves out only the marker lines, and so does `bdi web`.
 and interprets none of it, as it renders the markdown an agent writes in a
 description. The `a2ui-tui` crate paints a fixed area of a frame, so it
 cannot scroll inside the window, and its Text draws markdown its own way. The
-window draws these components of A2UI v1.0's basic catalog, each as rows of
+window draws every component of A2UI v1.0's basic catalog, each as rows of
 its own:
 
 - **Column** draws its children one under another, with a blank row between
@@ -4412,16 +4412,26 @@ its own:
   pictures sent take at most 256 MiB once the terminal has decoded them,
   short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
   that is not sent, and its Image draws its link.
-- **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
-  the values the surface's data model holds, greyed where no press reaches
-  them: a field its label and value, each line of the value on rows of its
-  own, an empty field its placeholder in grey, a box `☑` where its value
-  holds and `☐` where not, each option of a choice `◉` or `○`, or `☑` or
-  `☐` where several may be chosen. A DateTimeInput shows what the page's
-  date and time fields hold, the date as `YYYY-MM-DD` and the time as
-  `HH:MM`, each where the input takes it. Under an input, the message of
-  each of its checks that fails draws in red, or greyed with the input.
-  **Button** draws
+- **Video** draws its poster as an Image draws its picture, then `▶` and
+  its URL as a link. **AudioPlayer** draws `♪`, its description and its URL
+  as a link, as an Image without a picture does. Neither plays in the
+  terminal.
+- **Tabs** draws its titles side by side, on as many rows as they need,
+  each row over a rule that is heavy under the tab it shows, and then that
+  tab's child. It shows its first tab until the reader chooses another, as
+  the page does. **Modal** draws its trigger, and once it is open, its
+  content boxed under the trigger.
+- **TextField**, **CheckBox**, **ChoicePicker**, **DateTimeInput** and
+  **Slider** show the values the surface's data model holds, greyed where
+  no press reaches them: a field its label and value, each line of the
+  value on rows of its own, an empty field its placeholder in grey, a box
+  `☑` where its value holds and `☐` where not, each option of a choice `◉`
+  or `○`, or `☑` or `☐` where several may be chosen. A DateTimeInput shows
+  what the page's date and time fields hold, the date as `YYYY-MM-DD` and
+  the time as `HH:MM`, each where the input takes it. A Slider shows its
+  label and value, then a bar with its knob where the page's range input
+  puts it. Under an input, the message of each of its checks that fails
+  draws in red, or greyed with the input. **Button** draws
   its child between brackets unless it is borderless, greyed where no press
   reaches it. A primary Button, the surface's main action,
   draws bold in the accent the page fills one with. Under a Button its
@@ -4438,14 +4448,22 @@ open and labelled `human`, because bd's `human` commands answer no other. On
 such a bead a press reaches each input bound to a path in the data model, and
 each option of a ChoicePicker, except a TextField whose value holds a line
 break, which the window's one-line entry would lose.
-`Tab` stands on each Button and input a press reaches, in the order the
-surface draws them and before the beads the bead names, and draws it
-reversed. `Enter` or a click presses it.
+A press reaches each tab's title and each Modal's trigger on any bead,
+because opening either writes nothing. A press on something inside the
+trigger that a press reaches, such as a Button, lands there and opens the
+Modal as well. A press on the rest of the trigger only opens the Modal, as
+a click on the page does. `Tab` stands on each Button,
+input, title and trigger a press reaches, in the order the surface draws
+them and before the beads the bead names, and draws it reversed. `Enter` or
+a click presses it.
 
 A press on a CheckBox ticks it or takes the tick off. A press on an option
 chooses it, or, where several may be chosen, adds it or takes it out. A press
-on a TextField or a DateTimeInput opens the entry, asking by the input's label
-and holding its value, which `Enter` sets and `Esc` leaves as it was. A
+on a TextField, a DateTimeInput or a Slider opens the entry, asking by the
+input's label and holding its value, which `Enter` sets and `Esc` leaves as
+it was. A Slider's entry names its range and takes a number, which it holds
+to the range and moves to the nearest of its steps, as the page's range
+input does. A
 DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
 the input takes, and a value that does not read in that form changes nothing
 while the foot names the form. An empty entry clears an input that takes only
@@ -4504,10 +4522,15 @@ quantifier, such as `a++`, other than the `?` that makes one lazy.
 A validation function works out to the result that renderer gives, valid or
 not with a message saying why. Text shows that result as JSON, with its keys
 in alphabetical order where that renderer keeps the order it wrote them in.
-A surface using any other component falls
-back, as
-*Degradation is the rule either way* says. Video and AudioPlayer join the
-list when a bead needs one.
+A press on a tab's title shows its tab. A press on a Modal's trigger opens
+the Modal, or closes it where it is open. `Esc` closes the Modal opened last
+before it leaves the window, and a ring inside it goes back to the Modal's
+trigger. Unlike the page, the window keeps neither `Tab` inside an open Modal nor
+its write keys from acting while one is open. The window keeps the tab each
+Tabs shows and the Modals open as it keeps what the reader entered.
+
+A surface using a component outside the basic catalog falls back, as
+*Degradation is the rule either way* says.
 
 The line naming the bead wraps too: this is the one place a reader has asked
 for that bead in full, and the reason a forest row is cut — a forest is a
@@ -4872,7 +4895,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `n`, `^G` | go to the next bead matching the search |
 | `N`, `^T` | go to the one before it |
 | `q`, `^C` | quit |
-| `Esc` | go back to the forest from the bead view |
+| `Esc` | close a Modal, or go back to the forest from the bead view |
 | `Tab` | move to a Button, input or named bead; Enter acts on it |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |

@@ -15,6 +15,7 @@ pub(crate) mod fixtures;
 mod flex;
 mod format;
 mod marked;
+mod opened;
 mod pattern;
 pub(crate) mod picture;
 mod press;
@@ -32,6 +33,7 @@ use flex::{Align, Justify, Placing};
 pub(crate) use drawn::{web_address, DrawnPressable};
 pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
+pub(crate) use opened::{Opened, Touched};
 pub(crate) use press::{Answer, Pressed};
 
 /// Whether the bead a surface is drawn for takes an answer from a press: it
@@ -42,18 +44,20 @@ pub(crate) enum Takes {
     NoAnswer,
 }
 
-/// One Button or input a press reaches: its id, the place it is drawn at,
-/// which tells apart every instance of it the surface draws, and for a
-/// ChoicePicker, which of its options.
+/// One Button, input, tab or Modal a press reaches: its id, the place it is
+/// drawn at, which tells apart every instance of it the surface draws, and
+/// for a ChoicePicker or a Tabs, which of its options or its tabs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pressable {
     pub id: String,
     /// Which child each component on the way down from the surface's root
-    /// draws it in, counting a list template's items as its children. A Card
-    /// or a Button has one child, which is counted as no step.
+    /// draws it in, counting a list template's items as its children, a
+    /// Tabs' tabs as its children, and a Modal's trigger and content as its
+    /// first and second. A Card or a Button has one child, which is counted
+    /// as no step.
     pub at: Vec<usize>,
-    /// Which of a ChoicePicker's options a press chooses, counted from 0,
-    /// and nothing for any other component.
+    /// Which of a ChoicePicker's options or a Tabs' tabs a press chooses,
+    /// counted from 0, and nothing for any other component.
     pub choice: Option<usize>,
 }
 
@@ -73,11 +77,11 @@ const CREATE_SURFACE_KEYS: [&str; 6] = [
     "metadata",
 ];
 
-/// The basic catalog's components that the terminal draws, which
-/// `docs/design.md` names, and the properties the catalog gives each besides
-/// the ones every component may hold. A surface using any other component is
-/// not drawn.
-const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
+/// Every component of A2UI v1.0's basic catalog, all of which the terminal
+/// and `bdi web` draw, and the properties the catalog gives each besides the
+/// ones every component may hold. A surface using any other component is not
+/// drawn.
+const BASIC_COMPONENTS: [(&str, &[&str]); 18] = [
     ("Column", &["children", "justify", "align"]),
     ("Row", &["children", "justify", "align"]),
     ("List", &["children", "direction", "align"]),
@@ -86,6 +90,10 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
     ("Text", &["text", "variant"]),
     ("Icon", &["name"]),
     ("Image", &["url", "description", "fit", "variant"]),
+    ("Video", &["url", "posterUrl"]),
+    ("AudioPlayer", &["url", "description"]),
+    ("Tabs", &["tabs"]),
+    ("Modal", &["trigger", "content"]),
     ("Button", &["child", "variant", "action", "@checks"]),
     (
         "TextField",
@@ -105,6 +113,10 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
         ],
     ),
     (
+        "Slider",
+        &["label", "min", "max", "value", "steps", "@checks"],
+    ),
+    (
         "DateTimeInput",
         &[
             "value",
@@ -116,29 +128,6 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
             "@checks",
         ],
     ),
-];
-
-/// Every component of A2UI v1.0's basic catalog, all of which `bdi web`
-/// draws.
-const BASIC_COMPONENTS: [&str; 18] = [
-    "Text",
-    "Image",
-    "Icon",
-    "Video",
-    "AudioPlayer",
-    "Row",
-    "Column",
-    "List",
-    "Card",
-    "Tabs",
-    "Modal",
-    "Divider",
-    "Button",
-    "TextField",
-    "CheckBox",
-    "ChoicePicker",
-    "Slider",
-    "DateTimeInput",
 ];
 
 /// The properties every component may hold.
@@ -469,6 +458,8 @@ pub(crate) struct Surface {
     /// Each component's weight, where it gives one a flexbox reads.
     weights: BTreeMap<String, f64>,
     model: Value,
+    /// What the reader has opened on the surface.
+    opened: Opened,
 }
 
 /// How a Button stands among the Buttons beside it, as the catalog names it.
@@ -505,6 +496,14 @@ enum Component {
         url: Value,
         description: Option<Value>,
     },
+    Video {
+        url: Value,
+        poster: Option<Value>,
+    },
+    AudioPlayer {
+        url: Value,
+        description: Option<Value>,
+    },
     Button {
         child: String,
         variant: ButtonVariant,
@@ -537,6 +536,33 @@ enum Component {
         moment: Moment,
         checks: Vec<Check>,
     },
+    Slider {
+        label: Option<Value>,
+        value: Value,
+        range: Range,
+    },
+    Tabs(Vec<Tab>),
+    /// A component drawn as its `trigger`, which opens its `content`.
+    Modal {
+        trigger: String,
+        content: String,
+    },
+}
+
+/// One tab of a `Tabs`: its title, and the child it shows.
+#[derive(Debug, Clone, PartialEq)]
+struct Tab {
+    title: Value,
+    child: String,
+}
+
+/// The numbers a `Slider` moves between: from `min` to `max`, in `steps`
+/// equal divisions where it gives them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Range {
+    min: f64,
+    max: f64,
+    steps: Option<f64>,
 }
 
 /// How a TextField takes what is typed into it, by its `variant`: as text,
@@ -620,8 +646,7 @@ fn an_identifier(name: &str) -> bool {
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
-    let terminal_draws = |kind: &str| DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind);
-    let Checked { written, model } = checked(stored, bead, terminal_draws)?;
+    let Checked { written, model } = checked(stored, bead)?;
     let weights = written
         .iter()
         .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
@@ -646,6 +671,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         components,
         weights,
         model,
+        opened: Opened::default(),
     })
 }
 
@@ -655,8 +681,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
 /// draws the whole basic catalog, and refuses anything else it finds wrong
 /// as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let Checked { written, model } =
-        checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
+    let Checked { written, model } = checked(stored, bead)?;
     let mut expanding = Expanding {
         written: &written,
         model: &model,
@@ -906,10 +931,9 @@ struct Checked {
     model: Value,
 }
 
-/// `stored`, where it passes the convention's checks for a viewer that draws
-/// the components `draws` says it draws. Otherwise the first reason the
-/// convention gives for drawing the description instead.
-fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Checked, Refusal> {
+/// `stored`, where it passes the convention's checks. Otherwise the first
+/// reason the convention gives for drawing the description instead.
+fn checked(stored: &str, bead: &str) -> Result<Checked, Refusal> {
     let message: Value = serde_json::from_str(stored).map_err(|_| Refusal::Malformed)?;
     let envelope = message.as_object().ok_or(Refusal::Malformed)?;
     let version = envelope.get("version").and_then(Value::as_str);
@@ -959,7 +983,7 @@ fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Che
         let written = written.as_object().ok_or(Refusal::Malformed)?;
         let id = text_at(written, "id")?;
         let kind = text_at(written, "component")?;
-        if !draws(&kind) {
+        if !BASIC_COMPONENTS.iter().any(|(basic, _)| *basic == kind) {
             return Err(Refusal::Component(kind));
         }
         match written.get("@catalogId") {
@@ -1319,13 +1343,17 @@ const ALIGNED: [&str; 4] = ["start", "center", "end", "stretch"];
 /// gives it, and those that drawing does not read are of the type the
 /// catalog gives them.
 fn keeps_to_the_catalog(kind: &str, written: &Map<String, Value>) -> bool {
-    let own = DRAWN_COMPONENTS
+    let own = BASIC_COMPONENTS
         .iter()
         .find(|(drawn, _)| *drawn == kind)
         .map_or(&[][..], |(_, own)| *own);
     written.iter().all(|(key, value)| {
         (EVERY_COMPONENTS_PROPERTIES.contains(&key.as_str()) || own.contains(&key.as_str()))
             && match key.as_str() {
+                "min" | "max" if kind == "Slider" => value.is_number(),
+                "steps" => value
+                    .as_f64()
+                    .is_some_and(|steps| steps >= 1.0 && steps.fract() == 0.0),
                 "weight" => value.is_number(),
                 "@accessibility" => accessible(value),
                 "@metadata" => metadata_shaped(value),
@@ -1464,6 +1492,14 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             url: dynamic(written, "url", Literal::Text)?,
             description: optional(written, "description", Literal::Text)?,
         },
+        "Video" => Component::Video {
+            url: dynamic(written, "url", Literal::Text)?,
+            poster: optional(written, "posterUrl", Literal::Text)?,
+        },
+        "AudioPlayer" => Component::AudioPlayer {
+            url: dynamic(written, "url", Literal::Text)?,
+            description: optional(written, "description", Literal::Text)?,
+        },
         "Button" => {
             let action = written
                 .get("action")
@@ -1531,6 +1567,41 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 checks: checks(written),
             }
         }
+        "Slider" => {
+            let number = |key| written.get(key).and_then(Value::as_f64);
+            Component::Slider {
+                label: optional(written, "label", Literal::Text)?,
+                value: dynamic(written, "value", Literal::Number)?,
+                range: Range {
+                    min: number("min").unwrap_or(0.0),
+                    max: number("max").ok_or(Refusal::Malformed)?,
+                    steps: number("steps"),
+                },
+            }
+        }
+        "Tabs" => Component::Tabs(
+            written
+                .get("tabs")
+                .and_then(Value::as_array)
+                .filter(|tabs| !tabs.is_empty())
+                .ok_or(Refusal::Malformed)?
+                .iter()
+                .map(|tab| {
+                    let tab = tab
+                        .as_object()
+                        .filter(|tab| tab.len() == 2)
+                        .ok_or(Refusal::Malformed)?;
+                    Ok(Tab {
+                        title: dynamic(tab, "title", Literal::Text)?,
+                        child: text_at(tab, "child")?,
+                    })
+                })
+                .collect::<Result<_, Refusal>>()?,
+        ),
+        "Modal" => Component::Modal {
+            trigger: text_at(written, "trigger")?,
+            content: text_at(written, "content")?,
+        },
         _ => return Err(Refusal::Component(kind)),
     })
 }
@@ -1543,14 +1614,19 @@ impl Component {
             | Component::Row(children, _)
             | Component::List { children, .. } => children.ids(),
             Component::Card(child) | Component::Button { child, .. } => vec![child.as_str()],
+            Component::Tabs(tabs) => tabs.iter().map(|tab| tab.child.as_str()).collect(),
+            Component::Modal { trigger, content } => vec![trigger.as_str(), content.as_str()],
             Component::Divider { .. }
             | Component::Text { .. }
             | Component::Icon(_)
             | Component::Image { .. }
+            | Component::Video { .. }
+            | Component::AudioPlayer { .. }
             | Component::TextField { .. }
             | Component::CheckBox { .. }
             | Component::ChoicePicker { .. }
-            | Component::DateTimeInput { .. } => Vec::new(),
+            | Component::DateTimeInput { .. }
+            | Component::Slider { .. } => Vec::new(),
         }
     }
 }

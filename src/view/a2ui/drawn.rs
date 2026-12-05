@@ -15,7 +15,8 @@ use super::flex::{self, Align, Along, Justify, Placing};
 use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
-    Budget, ButtonVariant, Check, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
+    Budget, ButtonVariant, Check, Children, Choice, Component, Pressable, Refusal, Surface, Tab,
+    Takes,
     TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
@@ -37,6 +38,12 @@ const LEAST_BESIDE: usize = 12;
 /// What marks an image's description, and stands in for the picture where
 /// the terminal holds none.
 const IMAGE: &str = "▣";
+
+/// What marks a video's link, under its poster where the terminal holds one.
+const VIDEO: &str = "▶";
+
+/// What marks an audio player's description and its link.
+const AUDIO: &str = "♪";
 
 /// A ticked and an unticked box, for a `CheckBox` and a choice of several.
 const TICKED: &str = "☑";
@@ -61,6 +68,20 @@ const CARD_TOP: (&str, &str) = ("┌", "┐");
 const CARD_FOOT: (&str, &str) = ("└", "┘");
 const CARD_SIDES: usize = 4;
 
+/// A `Slider`'s bar: the part of it before the value, the value, and the
+/// part after.
+const SLID: &str = "━";
+const KNOB: &str = "●";
+const UNSLID: &str = "─";
+
+/// The most columns a `Slider`'s bar takes.
+const BAR: usize = 21;
+
+/// The rule under a `Tabs`' titles: heavy under the tab it shows, and light
+/// under the rest.
+const SHOWN_TAB: &str = "━";
+const OTHER_TAB: &str = "─";
+
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
 
@@ -78,13 +99,13 @@ pub(crate) struct Drawn {
     /// The web address of each Image drawn as its link because the terminal
     /// holds no picture for it.
     pub(crate) wanted: Vec<String>,
-    /// Each Button or input a press reaches, in the order the surface
-    /// draws them.
+    /// Each Button, input, tab's title or Modal a press reaches, in the
+    /// order the surface draws them.
     pub(crate) pressable: Vec<DrawnPressable>,
 }
 
-/// A Button or input a press reaches, and which span of which row it is
-/// drawn as.
+/// A Button, input, tab's title or Modal a press reaches, and which span
+/// of which row it is drawn as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DrawnPressable {
     pub(crate) pressable: Pressable,
@@ -144,6 +165,30 @@ impl Row {
 
     /// The row with every span tagged as part of the Button or input
     /// `pressed`.
+    /// Each span of the row that no press reaches, from the first such span
+    /// that shows something to the last.
+    fn unreached(&self) -> Vec<usize> {
+        let unreached: Vec<usize> = (0..self.spans.len())
+            .filter(|&span| {
+                !self
+                    .tags
+                    .iter()
+                    .any(|(at, tag)| *at == span && matches!(tag, Tag::Pressable(_)))
+            })
+            .collect();
+        let shows = |span: &usize| !self.spans[*span].content.trim().is_empty();
+        let (Some(&first), Some(&last)) = (
+            unreached.iter().find(|span| shows(span)),
+            unreached.iter().rev().find(|span| shows(span)),
+        ) else {
+            return Vec::new();
+        };
+        unreached
+            .into_iter()
+            .filter(|span| (first..=last).contains(span))
+            .collect()
+    }
+
     fn pressed_as(mut self, pressed: usize) -> Self {
         self.tags
             .extend((0..self.spans.len()).map(|span| (span, Tag::Pressable(pressed))));
@@ -286,7 +331,8 @@ struct Drawing<'a> {
     budget: &'a Budget,
     /// Whether the bead takes an answer from a press.
     takes: Takes,
-    /// Each Button or input a press reaches, in the order it is drawn.
+    /// Each Button, input, tab's title or Modal a press reaches, in the order
+    /// it is drawn.
     pressable: Vec<Pressable>,
     /// The place of the component being drawn, as `Pressable::at` gives it.
     at: Vec<usize>,
@@ -443,14 +489,31 @@ impl<'a> Drawing<'a> {
             )])],
             Component::Image { url, description } => {
                 let url = scope.text(url);
-                let description = description
-                    .as_ref()
-                    .map(|description| one_line(&scope.text(description)))
-                    .filter(|description| !description.is_empty());
                 let mut rows = self.pictured(&url, width);
-                rows.extend(image(self.budget, description, &url, width));
+                rows.extend(media(
+                    self.budget,
+                    IMAGE,
+                    described(scope, description.as_ref()),
+                    &url,
+                    width,
+                ));
                 rows
             }
+            Component::Video { url, poster } => {
+                let mut rows = poster
+                    .as_ref()
+                    .map(|poster| self.pictured(&scope.text(poster), width))
+                    .unwrap_or_default();
+                rows.extend(media(self.budget, VIDEO, None, &scope.text(url), width));
+                rows
+            }
+            Component::AudioPlayer { url, description } => media(
+                self.budget,
+                AUDIO,
+                described(scope, description.as_ref()),
+                &scope.text(url),
+                width,
+            ),
             Component::Button {
                 child,
                 variant,
@@ -613,7 +676,119 @@ impl<'a> Drawing<'a> {
                 rows.extend(self.failing_said(component, checks, scope, width));
                 rows
             }
+            Component::Slider {
+                label,
+                value,
+                range,
+            } => {
+                let label = label
+                    .as_ref()
+                    .map(|label| scope.text(label))
+                    .unwrap_or_default();
+                let now = scope.resolve(value);
+                let mut rows = labelled(self.budget, &label, &text_of(&now), width);
+                rows.push(bar(range.along(&now), width));
+                self.input(id, component, scope, None, rows)
+            }
+            Component::Tabs(tabs) => {
+                let shown = self.surface.opened.tab(id, &self.at, tabs.len());
+                let mut rows = self.titles(id, tabs, shown, scope, width);
+                rows.extend(
+                    self.as_child(shown, |d| d.component(&tabs[shown].child, scope, width)),
+                );
+                rows
+            }
+            Component::Modal { trigger, content } => {
+                let mut rows = self.as_child(0, |d| d.component(trigger, scope, width));
+                let unreached: Vec<Vec<usize>> = rows.iter().map(Row::unreached).collect();
+                if unreached.iter().any(|spans| !spans.is_empty()) {
+                    let modal = self.pressable(self.placed(id));
+                    for (row, spans) in rows.iter_mut().zip(unreached) {
+                        row.tags
+                            .extend(spans.into_iter().map(|span| (span, Tag::Pressable(modal))));
+                    }
+                }
+                if self.surface.opened.open(id, &self.at) {
+                    let inner = width.saturating_sub(CARD_SIDES).max(1);
+                    let drawn = self.as_child(1, |d| d.component(content, scope, inner));
+                    if width > CARD_SIDES {
+                        rows.extend(carded(self.budget, drawn, inner));
+                    } else {
+                        rows.extend(drawn);
+                    }
+                }
+                rows
+            }
         }
+    }
+
+    /// The titles of the Tabs `id`, side by side on as few rows as hold them
+    /// in `width` columns, each over a rule that is heavy under the tab
+    /// `shown`. A press reaches each title on any bead, because choosing a
+    /// tab writes nothing. A title wider than a row is cut short, and one
+    /// that says nothing is drawn as a dash, so that it can still be
+    /// pressed.
+    fn titles(
+        &mut self,
+        id: &str,
+        tabs: &[Tab],
+        shown: usize,
+        scope: &Scope,
+        width: usize,
+    ) -> Vec<Row> {
+        let mut lines: Vec<Vec<(usize, String)>> = Vec::new();
+        let mut used = 0;
+        for (tab, Tab { title, .. }) in tabs.iter().enumerate() {
+            let said = one_line(&scope.text(title));
+            if !self.budget.spend_on(&said) {
+                return Vec::new();
+            }
+            let said = if said.is_empty() {
+                EMPTY.to_string()
+            } else {
+                cut_to(said, width).unwrap_or_else(|| EMPTY.to_string())
+            };
+            let wide = columns_of(&said);
+            match lines.last_mut() {
+                Some(line) if used + BESIDE + wide <= width => {
+                    used += BESIDE + wide;
+                    line.push((tab, said));
+                }
+                _ => {
+                    used = wide;
+                    lines.push(vec![(tab, said)]);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for line in lines {
+            let mut titles = Row::default();
+            let mut rule = String::new();
+            for (n, (tab, said)) in line.into_iter().enumerate() {
+                if n > 0 {
+                    titles.spans.push(Span::raw(" ".repeat(BESIDE)));
+                    rule.push_str(&OTHER_TAB.repeat(BESIDE));
+                }
+                let under = if tab == shown { SHOWN_TAB } else { OTHER_TAB };
+                rule.push_str(&under.repeat(columns_of(&said)));
+                let style = if tab == shown {
+                    palette::SHOWN_TAB
+                } else {
+                    Style::default()
+                };
+                let pressed = self.pressable(Pressable {
+                    choice: Some(tab),
+                    ..self.placed(id)
+                });
+                titles
+                    .tags
+                    .push((titles.spans.len(), Tag::Pressable(pressed)));
+                titles.spans.push(Span::styled(said, style));
+            }
+            rows.push(titles);
+            rows.push(Row::of(vec![Span::styled(rule, palette::QUIET)]));
+        }
+        rows
     }
 
     /// `rows`, drawn for the input `component`, whose id is `id`, or for its
@@ -751,7 +926,7 @@ impl<'a> Drawing<'a> {
         let room = width - gaps;
         let along: Vec<Along> = laid
             .iter()
-            .map(|(_, id, scope)| self.along(id, scope, room))
+            .map(|(child, id, scope)| self.as_child(*child, |d| d.along(id, scope, room)))
             .collect();
         let Some(widths) = flex::widths(&along, room) else {
             return self.under(&laid, width);
@@ -928,7 +1103,9 @@ impl<'a> Drawing<'a> {
             } => {
                 let laid: Vec<(usize, &str, Scope)> = each(children, scope).collect();
                 laid.iter()
-                    .map(|(_, id, scope)| self.own_width(id, scope, width))
+                    .map(|(child, id, scope)| {
+                        self.as_child(*child, |d| d.own_width(id, scope, width))
+                    })
                     .max()
                     .unwrap_or(0)
             }
@@ -964,19 +1141,36 @@ impl<'a> Drawing<'a> {
                 let room = width.saturating_sub(gaps);
                 // A Row gives each child a column at least, as `along` says.
                 laid.iter()
-                    .map(|(_, id, scope)| self.own_width(id, scope, room).max(1))
+                    .map(|(child, id, scope)| {
+                        self.as_child(*child, |d| d.own_width(id, scope, room).max(1))
+                    })
                     .sum::<usize>()
                     + gaps
+            }
+            // An open Modal's content is boxed as a Card's child is.
+            Component::Modal { trigger, content } => {
+                let trigger = self.as_child(0, |d| d.own_width(trigger, scope, width));
+                if !self.surface.opened.open(id, &self.at) {
+                    trigger
+                } else if width > CARD_SIDES {
+                    let inner = width - CARD_SIDES;
+                    let content = self.as_child(1, |d| d.own_width(content, scope, inner));
+                    trigger.max(content.max(1) + CARD_SIDES)
+                } else {
+                    trigger.max(self.as_child(1, |d| d.own_width(content, scope, width)))
+                }
             }
             // Drawn in twice the columns, a component whose own width is more
             // than `width` either fits on a row wider than `width` or wraps
             // to rows of which one is at least `width` wide.
+            // Drawn at the place it is laid, so it shows what the reader
+            // opened there.
             _ => widest(
-                &Drawing::new(self.surface, self.budget, self.pictures, self.takes).component(
-                    id,
-                    scope,
-                    width.saturating_mul(2),
-                ),
+                &Drawing {
+                    at: self.at.clone(),
+                    ..Drawing::new(self.surface, self.budget, self.pictures, self.takes)
+                }
+                .component(id, scope, width.saturating_mul(2)),
             ),
         };
         own.min(width)
@@ -1216,16 +1410,30 @@ fn affords_padding(budget: &Budget, bytes: usize) -> bool {
     budget.affords(bytes / BYTES_A_UNIT)
 }
 
-/// The stand-in for an image: its description whole, hanging under itself,
-/// then its URL as a link the terminal can open. The link follows the
-/// description on its last row where it fits there, and takes a row of its
-/// own where it does not, cut short where it is wider than the row. A URL
-/// that is no web address has nothing for the terminal to open, and is
-/// left off.
-fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) -> Vec<Row> {
+/// A media component's description on one line, where it gives one that
+/// says anything.
+fn described(scope: &Scope, description: Option<&Value>) -> Option<String> {
+    description
+        .map(|description| one_line(&scope.text(description)))
+        .filter(|description| !description.is_empty())
+}
+
+/// The stand-in for an image, a video or an audio clip: its `mark`, its
+/// description whole, hanging under itself, then its URL as a link the
+/// terminal can open. The link follows the description on its last row
+/// where it fits there, and takes a row of its own where it does not, cut
+/// short where it is wider than the row. A URL that is no web address has
+/// nothing for the terminal to open, and is left off.
+fn media(
+    budget: &Budget,
+    mark: &str,
+    description: Option<String>,
+    url: &str,
+    width: usize,
+) -> Vec<Row> {
     let mut rows = match description {
-        Some(description) => marked(budget, IMAGE, &description, width),
-        None => vec![Row::of(vec![Span::raw(format!("{IMAGE} "))])],
+        Some(description) => marked(budget, mark, &description, width),
+        None => vec![Row::of(vec![Span::raw(format!("{mark} "))])],
     };
     let Some(last) = rows.len().checked_sub(1) else {
         return rows;
@@ -1234,7 +1442,7 @@ fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) 
     let Some(link) = web_address(url) else {
         return rows;
     };
-    let hang = columns_of(&format!("{IMAGE} "));
+    let hang = columns_of(&format!("{mark} "));
     let room = width.saturating_sub(hang);
     let row = &mut rows[last];
     let alone = row.width() == hang;
@@ -1487,6 +1695,30 @@ fn said(budget: &Budget, messages: &[String], width: usize, live: bool) -> Vec<R
         .flat_map(|message| wrapped(budget, message, width))
         .map(|row| row.toned(tone))
         .collect()
+}
+
+/// A slider's bar, `BAR` columns wide or `width` where that is fewer, with
+/// its knob `along` the way from one end to the other. A knob past either
+/// end, or nowhere at all, stands at the end it is nearest, or the start.
+fn bar(along: f64, width: usize) -> Row {
+    let cells = width.clamp(1, BAR);
+    let along = if along.is_nan() {
+        0.0
+    } else {
+        along.clamp(0.0, 1.0)
+    };
+    // Within the bar's cells, since `along` lies between 0 and 1.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let knob = ((along * (cells - 1) as f64).round() as usize).min(cells - 1);
+    Row::of(vec![Span::raw(format!(
+        "{}{KNOB}{}",
+        SLID.repeat(knob),
+        UNSLID.repeat(cells - 1 - knob)
+    ))])
 }
 
 /// `rows` in the grey that says the terminal will not press them.

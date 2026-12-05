@@ -886,6 +886,7 @@ fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
     let fits = match surface.kind(id) {
         Some("TextField" | "DateTimeInput") => value.is_string(),
         Some("CheckBox") => value.is_boolean(),
+        Some("Slider") => value.is_number(),
         Some("ChoicePicker") => {
             let picker = &surface.components[id];
             let offered: Vec<_> = list(&Value::Object(picker.clone()), "options")?
