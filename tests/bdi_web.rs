@@ -1448,17 +1448,26 @@ fn a_modal_opened_from_the_keyboard(
 ) -> (browser::Browser, Web, ShimmedTracker) {
     let home = a_home_naming_one_project_settled(
         named,
-        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
     );
     let mut peeking = a_surface_saying("The lamp is lit");
     peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
     let components = peeking["createSurface"]["components"]
         .as_array_mut()
         .expect("a list");
+    components[2]["action"] = serde_json::json!(
+        {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}
+    );
     components.push(serde_json::json!({"id": "peek", "component": "Modal",
                                        "trigger": "go", "content": inside[0]["id"]}));
     components.extend_from_slice(inside);
-    let (web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &peeking), &[]);
+    let (web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &peeking),
+        &["--writes"],
+    );
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -1695,7 +1704,7 @@ fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
             serde_json::json!({"id": "peek_closer", "component": "Modal",
                                "trigger": "closer", "content": "peek_note"}),
             serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
-                               "action": {"event": {"name": "trim"}}}),
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
             serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
             serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
                                "value": {"@path": "/note"}}),
@@ -1738,10 +1747,10 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
             serde_json::json!({"id": "peek_pair", "component": "Row",
                                "children": ["nearer", "closer"]}),
             serde_json::json!({"id": "nearer", "component": "Button", "child": "nearer_label",
-                               "action": {"event": {"name": "wipe"}}}),
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
             serde_json::json!({"id": "nearer_label", "component": "Text", "text": "Nearer"}),
             serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
-                               "action": {"event": {"name": "trim"}}}),
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
             serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
             serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
                                "value": {"@path": "/note"}}),
