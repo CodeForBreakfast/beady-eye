@@ -872,32 +872,24 @@ enum Writes {
     AnyList,
 }
 
-/// What the input written as `written` writes. A ChoicePicker writes the
-/// options chosen from those it lists. The page never checks a
-/// picker against the catalog, so a variant other than the two the catalog
-/// names, or options other than a list of values, writes a list of any
-/// length.
+/// What the input written as `written`, a component that has been read,
+/// writes. A ChoicePicker writes the options chosen from those it lists.
 fn what_it_writes(written: &Map<String, Value>) -> Writes {
     if written.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
         return Writes::NotAList;
     }
-    let variant = written.get("variant");
-    if variant.is_none_or(|variant| variant == "mutuallyExclusive") {
+    if written.get("variant").and_then(Value::as_str) != Some("multipleSelection") {
         return Writes::OneChoice;
     }
-    match variant.and_then(Value::as_str) {
-        Some("multipleSelection") => written
+    Writes::Choices(
+        written
             .get("options")
             .and_then(Value::as_array)
-            .and_then(|options| {
-                options
-                    .iter()
-                    .map(|option| option.get("value")?.as_str().map(str::to_string))
-                    .collect::<Option<BTreeSet<_>>>()
-            })
-            .map_or(Writes::AnyList, Writes::Choices),
-        _ => Writes::AnyList,
-    }
+            .into_iter()
+            .flatten()
+            .filter_map(|option| option["value"].as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Whether an input other than `input` writes at `write`, inside what is

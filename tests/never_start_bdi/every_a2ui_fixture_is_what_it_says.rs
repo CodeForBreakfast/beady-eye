@@ -373,10 +373,12 @@ fn draws_within(
             } else {
                 format!("{base}/{path}")
             };
-            let items = model.pointer(&list).and_then(Value::as_array).map_or(0, Vec::len);
-            (0..items).all(|item| {
-                draws_within(components, model, child, &format!("{list}/{item}"), left)
-            })
+            let items = model
+                .pointer(&list)
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            (0..items)
+                .all(|item| draws_within(components, model, child, &format!("{list}/{item}"), left))
         })
 }
 

@@ -3222,14 +3222,13 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
         "web-a2ui-refused",
         "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
     );
-    let mut unlisted = a_surface_saying("The lamp is lit");
-    unlisted["createSurface"]["components"][0]["children"] =
-        serde_json::json!(["said", "go", "lamp"]);
-    unlisted["createSurface"]["components"]
+    let mut unnamed = a_surface_saying("The lamp is lit");
+    unnamed["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "go", ""]);
+    unnamed["createSurface"]["components"]
         .as_array_mut()
         .expect("a list")
-        .push(serde_json::json!({"id": "lamp", "component": "Icon", "name": "lantern"}));
-    let (_web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &unlisted), &[]);
+        .push(serde_json::json!({"id": "", "component": "Text", "text": "Lit"}));
+    let (_web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &unnamed), &[]);
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -3252,14 +3251,14 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
         .and_then(|rest| rest.strip_suffix('”'))
         .unwrap_or_else(|| panic!("the line quotes the renderer: {refused}"));
     assert!(
-        said.contains("'Icon'") && said.contains("name"),
+        said.contains("'Text'") && said.contains("'id'"),
         "the line names the component and the property: {refused}"
     );
     assert_eq!(said.chars().count(), 64, "{refused}");
     assert!(said.ends_with('…'), "{refused}");
     assert_eq!(page.evaluate(SHOWN)["refused"], true);
 
-    tracker.holds(&surfaced("The lamp is out.", &unlisted));
+    tracker.holds(&surfaced("The lamp is out.", &unnamed));
     page.until(
         "document.querySelector('aside .prose').textContent.includes('is out')",
         GIVING_UP,

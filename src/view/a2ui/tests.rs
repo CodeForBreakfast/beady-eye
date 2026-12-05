@@ -2249,17 +2249,16 @@ fn multiplied_tenfold_seven_deep() -> Vec<Value> {
 }
 
 /// Each level draws the one below it ten times, so seven levels would draw
-/// ten million components. The drawing runs out long before, and says the
-/// surface is too large rather than drawing part of it.
+/// ten million components. The window refuses it as too large on reading,
+/// before it draws any part of it.
 #[test]
-fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
-    let surface = read(
-        &stored("ark-7d3", multiplied_tenfold_seven_deep()),
-        "ark-7d3",
-    )
-    .expect("it reads");
+fn a_surface_that_multiplies_its_components_past_the_cap_is_too_large() {
     assert_eq!(
-        surface.drawn(60, Takes::NoAnswer).err(),
+        read(
+            &stored("ark-7d3", multiplied_tenfold_seven_deep()),
+            "ark-7d3",
+        )
+        .err(),
         Some(Refusal::TooLarge)
     );
 }
@@ -2300,10 +2299,7 @@ fn the_page_draws_as_many_components_as_its_cap_and_no_more() {
         )
     };
     // The List, then a Divider for each item.
-    assert_eq!(
-        on_the_page(&divided(MOST_DRAWN - 1), "ark-7d3"),
-        Ok(())
-    );
+    assert_eq!(on_the_page(&divided(MOST_DRAWN - 1), "ark-7d3"), Ok(()));
     assert_eq!(
         on_the_page(&divided(MOST_DRAWN), "ark-7d3"),
         Err(Refusal::TooLarge)
@@ -2364,7 +2360,8 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
 /// reader grow the surface past the page's cap, so the page refuses it. One
 /// writing inside an item the list already holds lengthens nothing, as a
 /// CheckBox on each row does, and nor does a single choice writing its one
-/// item over a list that holds one already.
+/// item over a list that holds one already. A picker the window cannot read
+/// is refused for that before its list is looked at.
 #[test]
 fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
     let with_all = |inputs: Vec<Value>, model: &Value| {
@@ -2397,7 +2394,7 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
                "value": {"@path": "/rows"}})
     };
     assert_eq!(with(choice("multipleSelection"), &two), Err(Refusal::Grows));
-    assert_eq!(with(choice("several"), &two), Err(Refusal::Grows));
+    assert_eq!(with(choice("several"), &two), Err(Refusal::Malformed));
     let chosen = json!({"rows": ["tide"]});
     assert_eq!(with(choice("multipleSelection"), &chosen), Ok(()));
     let mut more = choice("multipleSelection");
@@ -2405,7 +2402,7 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     assert_eq!(with(more, &chosen), Err(Refusal::Grows));
     let mut read = choice("multipleSelection");
     read["options"] = json!({"@path": "/offered"});
-    assert_eq!(with(read, &chosen), Err(Refusal::Grows));
+    assert_eq!(with(read, &chosen), Err(Refusal::Malformed));
     assert_eq!(
         with_all(vec![choice("multipleSelection"), field("/rows/0")], &chosen),
         Err(Refusal::Grows)
@@ -2424,7 +2421,7 @@ fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_th
     );
     let mut numbered = choice("multipleSelection");
     numbered["options"] = json!([{"label": "Tide", "value": "tide"}, {"label": "Ebb", "value": 7}]);
-    assert_eq!(with(numbered, &chosen), Err(Refusal::Grows));
+    assert_eq!(with(numbered, &chosen), Err(Refusal::Malformed));
     assert_eq!(with(choice("mutuallyExclusive"), &two), Ok(()));
     assert_eq!(
         with(choice("mutuallyExclusive"), &json!({"rows": []})),
@@ -2680,7 +2677,7 @@ fn a_list_of_choices_with_long_values_is_too_large() {
 /// are paid for, so the drawing runs out before it lays them all.
 #[test]
 fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
-    let short: Vec<String> = (0..90).map(|n| format!("s{n}")).collect();
+    let short: Vec<String> = (0..120).map(|n| format!("s{n}")).collect();
     let children = [vec!["tall".to_string()], short.clone()].concat();
     let mut components = vec![
         json!({"id": "root", "component": "Row", "children": children}),
@@ -2696,11 +2693,11 @@ fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
         "surfaceId": "ark-7d3",
         "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
         "components": components,
-        "dataModel": {"items": vec![0; 15_000]},
+        "dataModel": {"items": vec![0; 9_000]},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
     assert_eq!(
-        surface.drawn(300, Takes::NoAnswer).err(),
+        surface.drawn(400, Takes::NoAnswer).err(),
         Some(Refusal::TooLarge)
     );
 }
@@ -3681,7 +3678,10 @@ fn an_icon_is_written_with_a_name_the_catalog_lists() {
             json!({"mark": "anchor"}),
         )
     };
-    assert_eq!(drawn_rows(&icon(json!("home")), 60), Ok(vec!["⌂".to_string()]));
+    assert_eq!(
+        drawn_rows(&icon(json!("home")), 60),
+        Ok(vec!["⌂".to_string()])
+    );
     assert_eq!(
         drawn_rows(&icon(json!("anchor")), 60).err(),
         Some(Refusal::Malformed)
