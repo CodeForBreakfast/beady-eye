@@ -13,7 +13,7 @@ use ratatui::Frame;
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
-use crate::model::types::{Edge, Status};
+use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
 use crate::view::a2ui;
 use crate::view::draw::bead::{badge_marks, badge_style};
@@ -36,6 +36,7 @@ const PARENT: &str = "PARENT";
 const DEPENDS_ON: &str = "DEPENDS ON";
 const CHILDREN: &str = "CHILDREN";
 const BLOCKS: &str = "BLOCKS";
+const COMMENTS: &str = "COMMENTS";
 
 /// The section for the beads the description names. Neither `bd show` nor
 /// beads has one, so the word is coined (see `design.md`'s terminology).
@@ -53,6 +54,9 @@ const STARTED: &str = "started";
 const CLOSED: &str = "closed";
 const DEFER_UNTIL: &str = "defer until";
 const DATE: &str = "%Y-%m-%d";
+
+/// The format `bd show` writes the time a comment was written in.
+const COMMENTED: &str = "%Y-%m-%d %H:%M";
 
 /// How `bd show` separates one label from the next.
 const BETWEEN_LABELS: &str = ", ";
@@ -408,6 +412,16 @@ pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a s
 /// JSON at all.
 const NOT_A_STORED_SURFACE: &str = "";
 
+/// How many comments the tracker says `node` has, which is none where its
+/// row does not say. A listing carries the count and not the comments.
+pub fn comment_count(node: &Node) -> u64 {
+    node.row
+        .fields()
+        .get("comment_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Describing<'a> {
@@ -439,10 +453,12 @@ pub enum Prose {
     Notes,
 }
 
-/// What a section of the page holds: prose, or the beads it names.
+/// What a section of the page holds: prose, the beads it names, or the
+/// bead's comments.
 enum Holds {
     Prose(Prose),
     Beads(Ties),
+    Comments,
 }
 
 /// What ties the beads a section of the page names to the bead it shows,
@@ -516,6 +532,7 @@ fn lay_out(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Laid {
@@ -525,6 +542,7 @@ fn lay_out(
         node,
         describing,
         mentioned,
+        comments,
         progress,
         inner.width as usize,
         inner.height as usize,
@@ -571,12 +589,15 @@ pub fn drawn_at<'a>(
     node: &'a Node,
     describing: Describing,
     mentioned: &'a [Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &Show,
     row: u16,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
-    let Laid { page, inner, .. } = lay_out(area, node, describing, mentioned, progress, followable);
+    let Laid { page, inner, .. } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
     }
@@ -632,10 +653,15 @@ fn show_window(area: Rect) -> Rect {
 /// `followable` is whether the forest can take the reader to a bead this one
 /// names, which only the forest can say and which decides the colour of that
 /// bead's id.
+///
+/// `comments` are the bead's comments as last read, which no collection
+/// carries.
+#[allow(clippy::too_many_arguments)]
 pub fn said(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     width: usize,
     window: usize,
@@ -793,6 +819,7 @@ pub fn said(
             tied(NAMED, mentioned),
             Holds::Beads(Ties::Mentions),
         ),
+        (COMMENTS, commented(comments, room), Holds::Comments),
     ] {
         if body.is_empty() {
             continue;
@@ -821,6 +848,7 @@ pub fn said(
                     beads: drawn,
                 });
             }
+            Holds::Comments => {}
         }
         rows.extend(body);
     }
@@ -835,6 +863,29 @@ pub fn said(
         prose: written,
         marks,
     }
+}
+
+/// The rows under `COMMENTS`, `room` columns wide inside the indent: each
+/// comment under the time it was written and who wrote it, as `bd show`
+/// prints them, its text indented a step further.
+fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
+    let step = indent();
+    comments
+        .iter()
+        .flat_map(|comment| {
+            let head = indented(vec![
+                Span::styled(
+                    comment.created_at.format(COMMENTED).to_string(),
+                    palette::QUIET,
+                ),
+                Span::raw(format!(" {}", comment.author)),
+            ]);
+            let text = markdown::rows(&comment.text, room.saturating_sub(step.len()))
+                .into_iter()
+                .map(|row| indented(indented(row)));
+            std::iter::once(head).chain(text)
+        })
+        .collect()
 }
 
 /// The rows under `DESCRIPTION`, with the links among the surface's rows by
@@ -1095,6 +1146,7 @@ pub fn show(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &mut Show,
     followable: &dyn Fn(&Related) -> bool,
@@ -1103,7 +1155,9 @@ pub fn show(
         page,
         window,
         inner,
-    } = lay_out(area, node, describing, mentioned, progress, followable);
+    } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if window.is_empty() {
         return;
     }
@@ -1315,9 +1369,31 @@ mod tests {
                 node,
                 describing,
                 &[],
+                &[],
                 progress,
                 view,
                 followable,
+            )
+        })
+        .rows()
+        .into_iter()
+        .map(|row| row.trim_end().to_string())
+        .collect()
+    }
+
+    /// The window over `node` with `comments` read for it.
+    fn drawn_commented(node: &Node, comments: &[Comment], width: u16, height: u16) -> Vec<String> {
+        Painted::drawn_by(width, height, |frame| {
+            show(
+                frame,
+                frame.area(),
+                node,
+                Describing::Description,
+                &[],
+                comments,
+                None,
+                &mut Show::default(),
+                &nothing_followable,
             )
         })
         .rows()
@@ -1394,6 +1470,57 @@ mod tests {
                 "│                                          │",
                 "│ ◐ dun-7.1  re-point the dish             │",
                 "│   in_progress · P2 · task                │",
+                "└──────────────────────────────────────────┘",
+                "",
+            ]
+        );
+    }
+
+    /// A bead's comments come last, as `bd show` prints them: each under the
+    /// time it was written and who wrote it, oldest first.
+    #[test]
+    fn a_beads_comments_are_shown_with_their_authors_and_times() {
+        let bare = Node {
+            agent: None,
+            row: Printed::saying("", ""),
+            created_by: None,
+            assignee: None,
+            created_at: None,
+            updated_at: None,
+            metadata: Default::default(),
+            metadata_not_strings: Default::default(),
+            parent: None,
+            depends_on: Vec::new(),
+            children: Vec::new(),
+            blocks: Vec::new(),
+            ..a_bead()
+        };
+        let comments = [
+            Comment {
+                author: "Rowan Ash".to_string(),
+                text: "the harbour chart is half drawn".to_string(),
+                created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+            },
+            Comment {
+                author: "kim".to_string(),
+                text: "The crane is booked.".to_string(),
+                created_at: "2026-10-07T14:05:00Z".parse().expect("a time"),
+            },
+        ];
+
+        assert_eq!(
+            drawn_commented(&bare, &comments, 44, 12),
+            vec![
+                "┌dun-7.1───────────────────────────────────┐",
+                "│                                          │",
+                "│ ◐ dun-7.1  re-point the dish             │",
+                "│   in_progress · P2 · task                │",
+                "│                                          │",
+                "│ COMMENTS                                 │",
+                "│   2026-10-06 09:20 Rowan Ash             │",
+                "│     the harbour chart is half drawn      │",
+                "│   2026-10-07 14:05 kim                   │",
+                "│     The crane is booked.                 │",
                 "└──────────────────────────────────────────┘",
                 "",
             ]
@@ -1767,6 +1894,7 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &view,
                         drawn_on(&rows, drawn_as),
@@ -1796,6 +1924,7 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     &view,
                     drawn_on(&rows, drawn_as),
@@ -1823,6 +1952,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 drawn_on(&rows, "┌dun-7.1"),
@@ -1836,6 +1966,7 @@ mod tests {
                 over(WIDE, TALL),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -1868,6 +1999,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 under,
@@ -1899,6 +2031,7 @@ mod tests {
                 over(WIDE, short),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -1937,6 +2070,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 under_the_blank_row,
@@ -1950,6 +2084,7 @@ mod tests {
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -2232,6 +2367,7 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &mut view,
                         &nothing_followable,
@@ -2242,6 +2378,7 @@ mod tests {
                         over(width, height),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         &nothing_followable,
@@ -2292,6 +2429,7 @@ mod tests {
                 frame.area(),
                 node,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &mut Show::default(),
@@ -2674,6 +2812,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             60,
             60,
@@ -2746,6 +2885,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             60,
@@ -2833,6 +2973,7 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     view,
                     &everything_followable,
@@ -2850,6 +2991,7 @@ mod tests {
                         frame.area(),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         view,
@@ -2883,6 +3025,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -2913,6 +3056,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             58,
@@ -2947,6 +3091,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -2976,6 +3121,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             58,
@@ -3147,6 +3293,7 @@ mod tests {
                     frame.area(),
                     node,
                     describing,
+                    &[],
                     &[],
                     None,
                     &mut Show::default(),

@@ -590,12 +590,19 @@ pub fn run() -> anyhow::Result<ExitCode> {
     // which is as long as a project read here waits for its next poll.
     let (heard_from_the_watcher, from_the_watcher) = mpsc::channel();
     let watcher_at = where_this_machine_watches(&cfg);
+    let reading = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here());
+    // The bead window's reads of a bead's comments take the same slots, so
+    // the run as a whole stays within bd's bound.
+    let commenting = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here())
+        .sharing_slots_with(&reading);
     let trackers = Arc::new(Through::staying(
         watcher_at.as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner)
-            .waiting_at_most(cfg.bd.deadline())
-            .caching_environments(EnvironmentCache::here()),
+        reading,
         heard_from_the_watcher,
         cfg.tui.refresh(),
     ));
@@ -640,6 +647,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 Some(collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now()))
             }
         }),
+        commenting,
         reload,
     )?;
 

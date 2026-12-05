@@ -18,6 +18,7 @@ use crate::app::{
     reads_under, Arming, Asked, Awaited, Outstanding, Reading, Reload, Reloaded, Wanted,
 };
 use crate::collect::changes::Heard;
+use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
 use crate::collect::writes::Wrote;
 use crate::model::join::BeadKey;
@@ -57,6 +58,8 @@ pub(super) enum Event {
     Tailed(Answer),
     /// bd has answered a write made from the bead window.
     Wrote(Wrote),
+    /// bd has answered a read of a bead's comments for the bead window.
+    Commented(Commented),
     /// Something outside has asked `bdi` to stop.
     ///
     /// Its own event rather than a keystroke standing in for one: the loop
@@ -91,6 +94,12 @@ impl From<Answer> for Event {
 impl From<Wrote> for Event {
     fn from(wrote: Wrote) -> Self {
         Event::Wrote(wrote)
+    }
+}
+
+impl From<Commented> for Event {
+    fn from(commented: Commented) -> Self {
+        Event::Commented(commented)
     }
 }
 
@@ -279,6 +288,13 @@ pub(super) trait View {
     /// Take what bd answered to a write, reporting whether the screen has
     /// changed.
     fn wrote(&mut self, wrote: &Wrote) -> bool;
+
+    /// Take what bd answered to a read of a bead's comments, reporting
+    /// whether the screen has changed.
+    fn commented(&mut self, commented: Commented) -> bool;
+
+    /// Let go of the bead the window was on, once the window is down.
+    fn closed_bead(&mut self);
 
     /// Put text the reader pasted into the prompt that is up, reporting
     /// whether the screen has changed.
@@ -645,6 +661,7 @@ fn answered(
     if keeps_what_is_open(&event, *showing) {
         view.keep_what_is_open();
     }
+    let had_bead = matches!(*showing, Showing::Bead | Showing::Writing);
     let changed = match event {
         // Any key at all, because a reader who opened the bindings by
         // accident must not have to find the one key that closes them.
@@ -878,11 +895,15 @@ fn answered(
                 && asked_for(view, outstanding, Wanted::Project(wrote.bead.project));
             said || read
         }
+        Event::Commented(commented) => view.commented(commented),
         // The same `None` 'q' hands back, and for the same reason: it is
         // returning that drops the screen, and dropping the screen is
         // what hands the terminal back.
         Event::Signalled => return None,
     };
+    if had_bead && !matches!(*showing, Showing::Bead | Showing::Writing) {
+        view.closed_bead();
+    }
     Some(pressed || changed)
 }
 
@@ -1196,6 +1217,12 @@ pub(super) mod tests {
             self.wrote.push(wrote.clone());
             true
         }
+
+        fn commented(&mut self, _commented: Commented) -> bool {
+            false
+        }
+
+        fn closed_bead(&mut self) {}
 
         fn pressed(&mut self) -> bool {
             self.pressed_after
