@@ -1181,14 +1181,17 @@ impl<'a> Drawing<'a> {
             // than `width` either fits on a row wider than `width` or wraps
             // to rows of which one is at least `width` wide.
             // Drawn at the place it is laid, so it shows what the reader
-            // opened there.
-            _ => widest(
-                &Drawing {
+            // opened there, with the checks already read there.
+            _ => {
+                let mut measuring = Drawing {
                     at: self.at.clone(),
+                    failed: std::mem::take(&mut self.failed),
                     ..Drawing::new(self.surface, self.budget, self.pictures, self.takes)
-                }
-                .component(id, scope, width.saturating_mul(2)),
-            ),
+                };
+                let drawn = measuring.component(id, scope, width.saturating_mul(2));
+                self.failed = measuring.failed;
+                widest(&drawn)
+            }
         };
         own.min(width)
     }

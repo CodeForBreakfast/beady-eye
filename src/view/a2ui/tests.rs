@@ -1651,26 +1651,35 @@ fn a_slider_says_its_failing_checks_message_under_its_bar() {
     );
 }
 
-/// A Row sizes a Button by its failing check's message as well as its
-/// label, and reads each of its checks once for sizing and drawing it both,
-/// so a check that costs over half of what the drawing may spend still draws.
+/// A Row sizes a Button or an input by its failing check's message as well
+/// as the rest of it, and reads each of its checks once for sizing and
+/// drawing it both, so a check that costs over half of what the drawing may
+/// spend still draws.
 #[test]
-fn a_button_in_a_row_reads_its_checks_once() {
-    let components = vec![
-        json!({"id": "root", "component": "Row", "children": ["moor"]}),
+fn a_button_or_input_in_a_row_reads_its_checks_once() {
+    let check = json!([{"condition": {"@call": "regex", "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                        "message": "Log the mooring"}]);
+    let checked = [
         json!({"id": "moor", "component": "Button", "child": "label",
-               "action": {"event": {"name": "moor"}},
-               "@checks": [{"condition": {"@call": "regex", "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
-                            "message": "Log the mooring"}]}),
-        json!({"id": "label", "component": "Text", "text": "Moor her"}),
+               "action": {"event": {"name": "moor"}}, "@checks": check}),
+        json!({"id": "moor", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": check}),
     ];
-    let model = json!({"log": "a".repeat(2_000)});
-    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60).expect("it is drawn");
-    assert_eq!(
-        rows.last().map(String::as_str),
-        Some("Log the mooring"),
-        "{rows:?}"
-    );
+    for checked in checked {
+        let components = vec![
+            json!({"id": "root", "component": "Row", "children": ["moor"]}),
+            checked.clone(),
+            json!({"id": "label", "component": "Text", "text": "Moor her"}),
+        ];
+        let model = json!({"log": "a".repeat(2_000)});
+        let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+            .unwrap_or_else(|refusal| panic!("{checked} is not drawn: {refusal:?}"));
+        assert_eq!(
+            rows.last().map(String::as_str),
+            Some("Log the mooring"),
+            "{checked}: {rows:?}"
+        );
+    }
 }
 
 /// A failing check says what the page says for it. A check that reads a
