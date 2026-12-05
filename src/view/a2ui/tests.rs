@@ -1629,6 +1629,28 @@ fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_n
     );
 }
 
+/// A Slider says the message of its check that fails under its bar, as the
+/// page does.
+#[test]
+fn a_slider_says_its_failing_checks_message_under_its_bar() {
+    let components = vec![
+        json!({"id": "root", "component": "Slider", "label": "Draught", "value": {"@path": "/draught"},
+               "max": 10,
+               "@checks": [{"condition": {"@call": "numeric", "args": {"value": {"@path": "/draught"}, "min": 2}},
+                            "message": "She draws at least two metres"}]}),
+    ];
+    let rows = drawn_rows(
+        &stored_with("ark-7d3", components, json!({"draught": 1})),
+        60,
+    )
+    .expect("it is drawn");
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("She draws at least two metres"),
+        "{rows:?}"
+    );
+}
+
 /// A failing check says what the page says for it. A check that reads a
 /// result from the data model says that result's message before its own,
 /// because the result carries the finding. A check that calls a function

@@ -540,6 +540,7 @@ enum Component {
         label: Option<Value>,
         value: Value,
         range: Range,
+        checks: Vec<Check>,
     },
     Tabs(Vec<Tab>),
     /// A component drawn as its `trigger`, which opens its `content`.
@@ -1577,6 +1578,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                     max: number("max").ok_or(Refusal::Malformed)?,
                     steps: number("steps"),
                 },
+                checks: checks(written),
             }
         }
         "Tabs" => Component::Tabs(

@@ -16,8 +16,7 @@ use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
     Budget, ButtonVariant, Check, Children, Choice, Component, Pressable, Refusal, Surface, Tab,
-    Takes,
-    TextVariant, BYTES_A_UNIT,
+    Takes, TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -680,6 +679,7 @@ impl<'a> Drawing<'a> {
                 label,
                 value,
                 range,
+                checks,
             } => {
                 let label = label
                     .as_ref()
@@ -688,7 +688,9 @@ impl<'a> Drawing<'a> {
                 let now = scope.resolve(value);
                 let mut rows = labelled(self.budget, &label, &text_of(&now), width);
                 rows.push(bar(range.along(&now), width));
-                self.input(id, component, scope, None, rows)
+                let mut rows = self.input(id, component, scope, None, rows);
+                rows.extend(self.failing_said(component, checks, scope, width));
+                rows
             }
             Component::Tabs(tabs) => {
                 let shown = self.surface.opened.tab(id, &self.at, tabs.len());
