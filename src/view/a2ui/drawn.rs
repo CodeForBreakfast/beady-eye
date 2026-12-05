@@ -16,7 +16,7 @@ use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
     Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
-    BYTES_A_UNIT,
+    TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -511,7 +511,7 @@ impl<'a> Drawing<'a> {
                 label,
                 value,
                 placeholder,
-                obscured,
+                variant,
             } => {
                 let value = scope.text(value);
                 let label = scope.text(label);
@@ -521,7 +521,7 @@ impl<'a> Drawing<'a> {
                     .filter(|placeholder| value.is_empty() && !placeholder.is_empty());
                 let rows = match placeholder {
                     Some(placeholder) => awaiting(self.budget, &label, &placeholder, width),
-                    None if *obscured => labelled(
+                    None if *variant == TextVariant::Obscured => labelled(
                         self.budget,
                         &label,
                         &OBSCURED.repeat(value.chars().count()),

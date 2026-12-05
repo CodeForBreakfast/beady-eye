@@ -4441,8 +4441,10 @@ and holding its value, which `Enter` sets and `Esc` leaves as it was. A
 DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
 the input takes, and a value that does not read in that form changes nothing
 while the foot names the form. An obscured field's entry draws a dot for each
-character. What is typed into an entry left open while the bead's surface key
-comes to hold another surface is not entered, and the foot says so.
+character. A number field's entry takes a number as HTML writes one, or
+nothing, and other text changes nothing while the foot asks for a number.
+What is typed into an entry left open while the bead's surface key comes to
+hold another surface, or none, is not entered, and the foot says so.
 
 A press sending the event `beads.dismiss` makes the dismiss
 write, with the event's resolved `userMessage` as the reason. A press sending

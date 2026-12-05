@@ -1311,13 +1311,11 @@ impl Shown {
         else {
             return;
         };
-        let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
-            return;
-        };
-        if stored != opened_on {
+        let stored = show::surface_of(node, self.drawing.surface_key.as_deref());
+        let Some(stored) = stored.filter(|stored| *stored == opened_on) else {
             self.said = Some(Said::NotEntered(phrase::surface_changed().to_string()));
             return;
-        }
+        };
         let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
             return;
         };
@@ -3802,6 +3800,31 @@ mod tests {
         assert!(
             rows.iter().all(|row| !row.contains("Lighter at dawn")),
             "{rows:#?}"
+        );
+    }
+
+    /// What is typed into a field's entry is not entered where a collection
+    /// has taken the bead's surface away since the entry opened, and the
+    /// foot says why rather than dropping it unsaid.
+    #[test]
+    fn an_entry_opened_on_a_surface_since_taken_away_enters_nothing() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("note", NOTE));
+        assert!(shown.press());
+
+        let mut bare = labelled_grove("inputs", AWAITING_A_HUMAN);
+        for tree in &mut bare.collected {
+            Arc::make_mut(tree).beads[0].metadata.remove(SURFACE_KEY);
+        }
+        bare.trees = bare.collected.clone();
+        shown.collected(bare);
+        typed_over(&mut shown, "Lighter at dawn");
+
+        assert_eq!(
+            shown.said,
+            Some(Said::NotEntered(
+                "the bead's surface changed while the entry was open".to_string()
+            ))
         );
     }
 

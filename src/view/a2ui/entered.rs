@@ -9,7 +9,8 @@ use serde_json::{json, Map, Value};
 use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
 use super::{
-    where_the_renderer_reads, Budget, Component, Moment, Pressable, Pressed, Surface, MOST_NESTED,
+    where_the_renderer_reads, Budget, Component, Moment, Pressable, Pressed, Surface, TextVariant,
+    MOST_NESTED,
 };
 use crate::view::phrase;
 
@@ -41,6 +42,8 @@ pub(crate) enum NotEntered {
     /// Text that does not read as what a DateTimeInput takes, which is
     /// written in the form named.
     NotAMoment(&'static str),
+    /// Text that does not read as a number, typed into a number field.
+    NotANumber,
     /// A place A2UI's renderer cannot write the value at, which it names.
     NoPlace(String),
 }
@@ -101,15 +104,10 @@ impl Surface {
                 };
                 changed(chosen(&now, &option.value, *several))
             }
-            (
-                Component::TextField {
-                    label, obscured, ..
-                },
-                None,
-            ) => Operated::Asks {
+            (Component::TextField { label, variant, .. }, None) => Operated::Asks {
                 asks: phrase::entering(&scope.text(label), None),
                 holding: text_of(&now),
-                obscured: *obscured,
+                obscured: *variant == TextVariant::Obscured,
             },
             (Component::DateTimeInput { label, moment, .. }, None) => Operated::Asks {
                 asks: phrase::entering(
@@ -140,6 +138,12 @@ impl Surface {
         let scope = self.scope_of(ROOT, root, &pressable.id, &pressable.at)?;
         let path = editable(component, &scope)?;
         let value = match component {
+            Component::TextField {
+                variant: TextVariant::Number,
+                ..
+            } if !typed.is_empty() && !a_number(typed) => {
+                return Some(Err(NotEntered::NotANumber));
+            }
             Component::TextField { .. } => typed.to_string(),
             Component::DateTimeInput { value, moment, .. } => {
                 match moment.entered(&text_of(&scope.resolve(value)), typed) {
@@ -190,6 +194,25 @@ fn bound_value(component: &Component) -> &Value {
         | Component::DateTimeInput { value, .. } => value,
         _ => &Value::Null,
     }
+}
+
+/// Whether `typed` is a floating-point number as HTML writes one, which is
+/// what a browser's number field holds: a sign of `-` at most, digits with
+/// a fraction after a point or without one, and an exponent.
+fn a_number(typed: &str) -> bool {
+    let digits = |written: &str| !written.is_empty() && written.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = typed.strip_prefix('-').unwrap_or(typed);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let mantissa_reads = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole.is_empty() || digits(whole)) && digits(fraction),
+        None => digits(mantissa),
+    };
+    mantissa_reads
+        && exponent
+            .is_none_or(|exponent| digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent)))
 }
 
 /// What a ChoicePicker holding `now` holds once `option` is pressed: the
@@ -544,6 +567,28 @@ mod tests {
             field.entered(&at("root", &[], None), "  Mind the fuel pontoon "),
             Some(Ok(json!({"note": "  Mind the fuel pontoon "})))
         );
+    }
+
+    /// A number field takes what a browser's number field holds: a number
+    /// as HTML writes one, as the text typed, or nothing at all. What does
+    /// not read as one changes nothing, and says so.
+    #[test]
+    fn a_number_field_takes_only_a_number_or_nothing() {
+        let depth = json!({"id": "root", "component": "TextField", "label": "Depth", "variant": "number", "value": {"@path": "/depth"}});
+        let field = surface(vec![depth], json!({"depth": "4"}));
+        let typing = |typed| {
+            field
+                .entered(&at("root", &[], None), typed)
+                .expect("the field is edited")
+                .map(|model| model["depth"].clone())
+        };
+
+        for typed in ["42", "-3.5", ".5", "0.25", "1e3", "2.5E-2", "6e+1", ""] {
+            assert_eq!(typing(typed), Ok(json!(typed)), "{typed:?}");
+        }
+        for typed in ["abc", "1.", "+1", "1,5", " 1", "1 ", "--1", "e3", "1e", "."] {
+            assert_eq!(typing(typed), Err(NotEntered::NotANumber), "{typed:?}");
+        }
     }
 
     fn moment(enabled: Value, value: &str) -> Surface {

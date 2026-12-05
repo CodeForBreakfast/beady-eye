@@ -516,7 +516,7 @@ enum Component {
         label: Value,
         value: Value,
         placeholder: Option<Value>,
-        obscured: bool,
+        variant: TextVariant,
     },
     CheckBox {
         label: Value,
@@ -533,6 +533,15 @@ enum Component {
         value: Value,
         moment: Moment,
     },
+}
+
+/// How a TextField takes what is typed into it, by its `variant`: as text,
+/// as a number, or as text drawn as dots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextVariant {
+    Text,
+    Number,
+    Obscured,
 }
 
 /// Which of a date and a time a `DateTimeInput` takes. It takes a date
@@ -1483,7 +1492,11 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Text)?,
             placeholder: optional(written, "placeholder", Literal::Text)?,
-            obscured: choice(written, "variant", "shortText") == "obscured",
+            variant: match choice(written, "variant", "shortText") {
+                "number" => TextVariant::Number,
+                "obscured" => TextVariant::Obscured,
+                _ => TextVariant::Text,
+            },
         },
         "CheckBox" => Component::CheckBox {
             label: dynamic(written, "label", Literal::Text)?,

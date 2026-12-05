@@ -1107,6 +1107,7 @@ pub fn entering(label: &str, form: Option<&str>) -> String {
 pub(crate) fn not_entered(why: &NotEntered) -> String {
     match why {
         NotEntered::NotAMoment(form) => format!("write it as {form}"),
+        NotEntered::NotANumber => "write it as a number".to_string(),
         NotEntered::NoPlace(pointer) => {
             format!("the surface's data model has no place at {pointer}")
         }
