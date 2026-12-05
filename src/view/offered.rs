@@ -1,7 +1,6 @@
 //! Which light-touch writes a bead takes, which both the bead window and a
 //! writable bead's page offer from.
 
-use crate::collect::bd::NEEDS_A_HUMAN;
 use crate::model::anomaly::Anomaly;
 use crate::model::snapshot::Node;
 use crate::model::types::Status;
@@ -32,9 +31,7 @@ pub fn takes(write: Write, node: &Node) -> bool {
         Write::Comment | Write::Priority => true,
         Write::Close | Write::Defer => !closed,
         Write::Reopen => closed,
-        Write::Respond | Write::Dismiss => {
-            !closed && node.labels.iter().any(|label| label == NEEDS_A_HUMAN)
-        }
+        Write::Respond | Write::Dismiss => node.awaits_a_human(),
         Write::Release => released_from(node).is_some(),
     }
 }
