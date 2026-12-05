@@ -517,21 +517,25 @@ enum Component {
         value: Value,
         placeholder: Option<Value>,
         variant: TextVariant,
+        checks: Vec<Check>,
     },
     CheckBox {
         label: Value,
         value: Value,
+        checks: Vec<Check>,
     },
     ChoicePicker {
         label: Option<Value>,
         options: Vec<Choice>,
         value: Value,
         several: bool,
+        checks: Vec<Check>,
     },
     DateTimeInput {
         label: Option<Value>,
         value: Value,
         moment: Moment,
+        checks: Vec<Check>,
     },
 }
 
@@ -1485,10 +1489,12 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 "obscured" => TextVariant::Obscured,
                 _ => TextVariant::Text,
             },
+            checks: checks(written),
         },
         "CheckBox" => Component::CheckBox {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Truth)?,
+            checks: checks(written),
         },
         "ChoicePicker" => Component::ChoicePicker {
             label: optional(written, "label", Literal::Text)?,
@@ -1510,6 +1516,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 .collect::<Result<_, Refusal>>()?,
             value: dynamic(written, "value", Literal::Texts)?,
             several: choice(written, "variant", "mutuallyExclusive") == "multipleSelection",
+            checks: checks(written),
         },
         "DateTimeInput" => {
             let enabled = |key| written.get(key).and_then(Value::as_bool);
@@ -1521,6 +1528,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                     date: enabled("enableDate").unwrap_or(!time),
                     time,
                 },
+                checks: checks(written),
             }
         }
         _ => return Err(Refusal::Component(kind)),

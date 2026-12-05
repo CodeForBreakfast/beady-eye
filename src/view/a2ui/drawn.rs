@@ -15,7 +15,7 @@ use super::flex::{self, Align, Along, Justify, Placing};
 use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
-    Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
+    Budget, ButtonVariant, Check, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
     TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
@@ -512,6 +512,7 @@ impl<'a> Drawing<'a> {
                 value,
                 placeholder,
                 variant,
+                checks,
             } => {
                 let value = scope.text(value);
                 let label = scope.text(label);
@@ -529,19 +530,28 @@ impl<'a> Drawing<'a> {
                     ),
                     None => labelled(self.budget, &label, &value, width),
                 };
-                self.input(id, component, scope, None, rows)
+                let mut rows = self.input(id, component, scope, None, rows);
+                rows.extend(self.failing_said(component, checks, scope, width));
+                rows
             }
-            Component::CheckBox { label, value } => {
+            Component::CheckBox {
+                label,
+                value,
+                checks,
+            } => {
                 let ticked = truth_of(&scope.resolve(value));
                 let mark = if ticked { TICKED } else { UNTICKED };
                 let rows = marked(self.budget, mark, &scope.text(label), width);
-                self.input(id, component, scope, None, rows)
+                let mut rows = self.input(id, component, scope, None, rows);
+                rows.extend(self.failing_said(component, checks, scope, width));
+                rows
             }
             Component::ChoicePicker {
                 label,
                 options,
                 value,
                 several,
+                checks,
             } => {
                 let chosen = scope.resolve(value);
                 // The renderer reads a lone value as the one option chosen.
@@ -578,12 +588,14 @@ impl<'a> Drawing<'a> {
                             .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
                     );
                 }
+                rows.extend(self.failing_said(component, checks, scope, width));
                 rows
             }
             Component::DateTimeInput {
                 label,
                 value,
                 moment,
+                checks,
             } => {
                 let label = label
                     .as_ref()
@@ -591,7 +603,9 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let shown = shown_moment(&scope.text(value), *moment);
                 let rows = labelled(self.budget, &label, &shown, width);
-                self.input(id, component, scope, None, rows)
+                let mut rows = self.input(id, component, scope, None, rows);
+                rows.extend(self.failing_said(component, checks, scope, width));
+                rows
             }
         }
     }
@@ -617,6 +631,30 @@ impl<'a> Drawing<'a> {
         });
         rows.into_iter()
             .map(|row| row.pressed_as(pressable))
+            .collect()
+    }
+
+    /// The message of each of `checks` that fails in `scope`, under the
+    /// input `component` they check, as the page draws them: in the colour
+    /// of a fault where a press reaches the input, and greyed with it where
+    /// none does. A check that gives no message draws nothing.
+    fn failing_said(
+        &self,
+        component: &Component,
+        checks: &[Check],
+        scope: &Scope,
+        width: usize,
+    ) -> Vec<Row> {
+        let tone = if self.live(component, scope) {
+            palette::FAILING_CHECK
+        } else {
+            palette::QUIET
+        };
+        failing(checks, scope)
+            .iter()
+            .filter(|message| !message.is_empty())
+            .flat_map(|message| wrapped(self.budget, message, width))
+            .map(|row| row.toned(tone))
             .collect()
     }
 

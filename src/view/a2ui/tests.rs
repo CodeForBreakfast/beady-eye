@@ -815,6 +815,151 @@ fn on_a_bead_taking_no_answer_every_input_is_greyed() {
     }
 }
 
+/// `surface` drawn in 60 columns on a bead that takes an answer, a row of
+/// text at a time.
+fn answering_rows(surface: &Surface) -> Vec<String> {
+    surface
+        .drawn(60, Takes::Answers)
+        .expect("the surface is drawn")
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// The rows of the checks fixture drawn above its Button, which hold its
+/// inputs.
+fn above_the_button(rows: Vec<String>) -> Vec<String> {
+    let button = rows
+        .iter()
+        .position(|row| row == "[ File the movement ]")
+        .expect("the Button is drawn");
+    rows[..button].to_vec()
+}
+
+/// An input whose check fails says that check's message under it, as the
+/// page does, and says nothing once the check holds.
+#[test]
+fn an_input_whose_check_fails_says_its_message_under_it() {
+    let fixture = super::fixtures::fixture("checks");
+    let surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+    assert_eq!(
+        above_the_button(answering_rows(&surface)),
+        [
+            "Vessel: —",
+            "Name the vessel",
+            "",
+            "Permit: MP-0000",
+            "",
+            "Engine: —",
+            "",
+            "☐ Towed in",
+            "",
+            "☐ Arrives after dark",
+            "",
+        ]
+    );
+
+    let named = set(surface, "vessel", &json!("Kittiwake"));
+    assert_eq!(
+        above_the_button(answering_rows(&named)),
+        [
+            "Vessel: Kittiwake",
+            "",
+            "Permit: MP-0000",
+            "",
+            "Engine: —",
+            "",
+            "☐ Towed in",
+            "",
+            "☐ Arrives after dark",
+            "",
+        ]
+    );
+}
+
+/// Every kind of input says the message of its check that fails, under the
+/// whole input, and a check that gives no message says nothing.
+#[test]
+fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_nothing() {
+    let failing = |message: Option<&str>| {
+        let mut check =
+            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}}});
+        if let Some(message) = message {
+            check["message"] = json!(message);
+        }
+        json!([check])
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["towed", "berth", "arrives", "skipper"]}),
+        json!({"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
+               "@checks": failing(Some("Say whether she is towed"))}),
+        json!({"id": "berth", "component": "ChoicePicker", "label": "Berth", "value": {"@path": "/berth"},
+               "options": [{"label": "North", "value": "north"}, {"label": "South", "value": "south"}],
+               "@checks": failing(Some("Pick a berth"))}),
+        json!({"id": "arrives", "component": "DateTimeInput", "label": "Arrives", "value": {"@path": "/arrives"},
+               "@checks": failing(Some("Give her arrival"))}),
+        json!({"id": "skipper", "component": "TextField", "label": "Skipper", "value": {"@path": "/skipper"},
+               "@checks": failing(None)}),
+    ];
+    let stored = stored_with(
+        "ark-7d3",
+        components,
+        json!({"towed": false, "berth": [], "arrives": "", "skipper": ""}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok([
+            "☐ Towed in",
+            "Say whether she is towed",
+            "",
+            "Berth",
+            "  ○ North",
+            "  ○ South",
+            "Pick a berth",
+            "",
+            "Arrives: —",
+            "Give her arrival",
+            "",
+            "Skipper: —",
+        ]
+        .map(str::to_string)
+        .to_vec())
+    );
+}
+
+/// A failing check's message is drawn in the colour of a fault where a
+/// press reaches its input, and greyed with the input where none does.
+#[test]
+fn a_failing_checks_message_is_drawn_as_a_fault_unless_its_input_is_greyed() {
+    let fixture = super::fixtures::fixture("checks");
+    let surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+    let message_in = |takes| {
+        surface
+            .drawn(60, takes)
+            .expect("it is drawn")
+            .rows
+            .into_iter()
+            .find(|row| {
+                row.iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    == "Name the vessel"
+            })
+            .expect("the message is drawn")
+    };
+    for span in message_in(Takes::Answers).iter() {
+        assert_eq!(
+            span.style,
+            span.style.patch(palette::FAILING_CHECK),
+            "{span:?}"
+        );
+    }
+    for span in message_in(Takes::NoAnswer).iter() {
+        assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
+    }
+}
+
 /// An empty TextField shows its placeholder after its label, in the grey of
 /// a hint, and a TextField holding a value shows the value instead.
 #[test]
