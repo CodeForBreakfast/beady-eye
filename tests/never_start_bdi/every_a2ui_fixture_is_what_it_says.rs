@@ -320,9 +320,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     }
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
     let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
-    if nesting(&components, "root", &mut Vec::new(), &mut BTreeMap::new())? > MOST_NESTED {
-        return Err("too_large");
-    }
+    nesting(&components, "root", &mut Vec::new(), &mut BTreeMap::new())?;
     let mut walk = Walk {
         components: &components,
         model: &model,
@@ -356,8 +354,9 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
 }
 
 /// How deep the components drawn from `id` nest, `id` included, counting
-/// a template's component whether or not its list holds anything, or
-/// `malformed` where one is drawn inside itself. `on_the_way` holds the
+/// a template's component whether or not its list holds anything.
+/// `malformed` where one is drawn inside itself, and `too_large` where they
+/// nest more than `MOST_NESTED` deep from the root. `on_the_way` holds the
 /// components `id` is drawn inside, and `depths` how deep each component
 /// already walked nests.
 fn nesting(
@@ -372,14 +371,21 @@ fn nesting(
     if on_the_way.iter().any(|seen| seen == id) {
         return Err("malformed");
     }
+    if on_the_way.len() >= MOST_NESTED {
+        return Err("too_large");
+    }
     on_the_way.push(id.to_owned());
     let mut deepest = 0;
     for child in children(&components[id], &mut Vec::new()) {
         deepest = deepest.max(nesting(components, &child, on_the_way, depths)?);
     }
     on_the_way.pop();
-    depths.insert(id.to_owned(), deepest + 1);
-    Ok(deepest + 1)
+    let depth = deepest + 1;
+    if on_the_way.len() + depth > MOST_NESTED {
+        return Err("too_large");
+    }
+    depths.insert(id.to_owned(), depth);
+    Ok(depth)
 }
 
 /// The most components a surface may draw, counting a component once for
@@ -1529,10 +1535,18 @@ fn a_component_drawn_inside_itself_is_malformed_and_one_nested_too_deep_too_larg
         );
     }
     deep.push(json!({"id": "c64", "component": "Text", "text": "the floor"}));
+    let mut far_deeper = vec![around("c1")];
+    for at in 1..20_000 {
+        far_deeper.push(
+            json!({"id": format!("c{at}"), "component": "Card", "child": format!("c{}", at + 1)}),
+        );
+    }
+    far_deeper.push(json!({"id": "c20000", "component": "Text", "text": "the floor"}));
     for (case, stored, refused) in [
         ("itself", itself, "malformed"),
         ("through an empty list", through_an_empty_list, "malformed"),
         ("deep under an empty list", surface(deep), "too_large"),
+        ("far deeper than that", surface(far_deeper), "too_large"),
     ] {
         assert_eq!(
             read_stored("ark-7e6", &stored).err(),
