@@ -1052,6 +1052,9 @@ pub fn said(said: &Said) -> String {
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
         }
+        Said::CommentsNotRead(bead) => {
+            format!("{} · its comments could not be read", bead_key(bead))
+        }
     }
 }
 
@@ -1339,6 +1342,15 @@ pub fn surface_refused(refusal: &Refusal) -> String {
 /// running in the reader's browser, refuses the bead's surface.
 pub fn surface_refused_by_the_renderer() -> &'static str {
     "the A2UI surface is not drawn: A2UI's renderer refused it"
+}
+
+/// The words the page sets either side of what A2UI's renderer said, after
+/// the line `surface_refused_by_the_renderer` gives, where the renderer
+/// said why it refused the surface. The page quotes the renderer's words
+/// between them, cut short at `LONGEST_QUOTED_NAME` glyphs as a name a
+/// surface wrote is, because the renderer's words can run long.
+pub fn surface_refused_by_the_renderer_saying() -> (&'static str, &'static str) {
+    (", saying “", "”")
 }
 
 /// The line over a bead's description on the page where the reader's
@@ -1653,7 +1665,7 @@ fn quoted(word: &str) -> String {
 }
 
 /// The longest a name a surface wrote is quoted, in glyphs.
-const LONGEST_QUOTED_NAME: usize = 64;
+pub(crate) const LONGEST_QUOTED_NAME: usize = 64;
 
 /// A name a surface wrote, quoted, and cut short where it is long: a
 /// surface can write a name of any length, and the line quoting it says why
@@ -1698,6 +1710,17 @@ mod tests {
         assert_eq!(quoted.chars().count(), LONGEST_QUOTED_NAME);
         assert!(quoted.ends_with(CUT), "{quoted}");
         assert!(said.ends_with("”, a component bdi does not draw"), "{said}");
+    }
+
+    /// The page quotes what A2UI's renderer said where it refused a
+    /// surface as a name the surface wrote is quoted.
+    #[test]
+    fn the_renderers_words_are_quoted_as_a_name_a_surface_wrote() {
+        let (before, after) = surface_refused_by_the_renderer_saying();
+        assert_eq!(
+            format!("{before}no ink{after}"),
+            format!(", saying {}", quoted_name("no ink"))
+        );
     }
     use crate::model::types::testing::{
         an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,

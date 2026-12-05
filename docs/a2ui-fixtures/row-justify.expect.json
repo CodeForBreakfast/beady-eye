@@ -1,0 +1,9 @@
+{
+  "about": "A Row justified spaceBetween, whose children a viewer draws at its two ends, and a Row justified end, whose children it draws at the right",
+  "bead": "ark-7d3",
+  "draws": true,
+  "texts": [
+    {"component": "flood", "text": "Flood"},
+    {"component": "slack", "text": "Slack"}
+  ]
+}

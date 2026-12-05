@@ -178,8 +178,9 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
 ```
 
 - **The first line** is the action's resolved `userMessage`, or the event name
-  where the Button has none. A `userMessage` with line breaks in it is written
-  as it stands, so it takes every line before the last.
+  where the Button has none or it resolves to nothing but spaces. A
+  `userMessage` with line breaks in it is written as it stands, so it takes
+  every line before the last.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
   The message's schema is A2UI's `renderer_to_agent.json`. The answer ends
