@@ -3392,6 +3392,131 @@ fn every_fixture_a_viewer_draws_shows_its_texts_on_the_page() {
     }
 }
 
+/// For each Divider on the surface, its axis, its length along that axis
+/// as drawn, and the length of the shorter Card beside it along the same
+/// axis.
+#[cfg(target_os = "linux")]
+const RULES_BETWEEN: &str = r#"(() => [...document.querySelectorAll("aside .a2ui a2ui-divider")].map((divider) => {
+  const vertical = !!divider.querySelector(".a2ui-divider-vertical");
+  const along = vertical ? "height" : "width";
+  const cards = [...divider.parentElement.querySelectorAll(":scope > a2ui-card")]
+    .map((card) => card.getBoundingClientRect()[along]);
+  return {
+    axis: vertical ? "vertical" : "horizontal",
+    length: divider.querySelector("hr").getBoundingClientRect()[along],
+    shorter: Math.min(...cards),
+  };
+}))()"#;
+
+/// A Divider between two Cards draws a rule at least as long as the shorter
+/// Card, vertical in a Row and horizontal in a Column, where each centres
+/// its children.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_divider_shows_between_children_a_row_or_column_centres() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-divider",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut divided = a_surface_saying("Two lamps");
+    divided["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "side_by_side", "stacked"]);
+    let card = |id: &str, text: &str| {
+        [
+            serde_json::json!({"id": id, "component": "Card", "child": format!("{id}_said")}),
+            serde_json::json!({"id": format!("{id}_said"), "component": "Text", "text": text}),
+        ]
+    };
+    let components = divided["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.extend([
+        serde_json::json!({"id": "side_by_side", "component": "Row", "align": "center",
+                           "children": ["brass", "upright", "tin"]}),
+        serde_json::json!({"id": "upright", "component": "Divider", "axis": "vertical"}),
+        serde_json::json!({"id": "stacked", "component": "Column", "align": "center",
+                           "children": ["copper", "across", "pewter"]}),
+        serde_json::json!({"id": "across", "component": "Divider", "axis": "horizontal"}),
+    ]);
+    components.extend(card("brass", "Brass"));
+    components.extend(card("tin", "Tin\n\nDented, but it burns."));
+    components.extend(card("copper", "Copper"));
+    components.extend(card("pewter", "Pewter, polished on Sundays"));
+    let (_web, address, _tracker) = serving(&home, &surfaced("Two lamps", &divided), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1400,
+        900,
+    );
+    page.until(
+        "document.querySelectorAll('aside .a2ui[data-drawn] a2ui-divider hr').length === 2",
+        GIVING_UP,
+    );
+
+    let rules = page.evaluate(RULES_BETWEEN);
+    for rule in rules.as_array().expect("the rules") {
+        let length = |of: &str| rule[of].as_f64().expect("a length");
+        assert!(
+            length("length") >= length("shorter"),
+            "the {} rule is shorter than the shorter Card beside it: {rule}",
+            rule["axis"]
+        );
+    }
+    assert_eq!(rules.as_array().map(Vec::len), Some(2), "{rules}");
+}
+
+/// A horizontal Divider with a weight in a Row that centres its children
+/// draws its rule across the middle of the Row, as the Row aligns it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_divider_across_a_row_keeps_to_the_rows_alignment() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-divider-across",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut divided = a_surface_saying("Two lamps");
+    divided["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "shelf"]);
+    let components = divided["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.extend([
+        serde_json::json!({"id": "shelf", "component": "Row", "align": "center",
+                           "children": ["brass", "level", "tin"]}),
+        serde_json::json!({"id": "level", "component": "Divider", "axis": "horizontal",
+                           "weight": 1}),
+        serde_json::json!({"id": "brass", "component": "Card", "child": "brass_said"}),
+        serde_json::json!({"id": "brass_said", "component": "Text",
+                           "text": "Brass\n\nPolished.\n\nHung by the door.\n\nLit at dusk."}),
+        serde_json::json!({"id": "tin", "component": "Card", "child": "tin_said"}),
+        serde_json::json!({"id": "tin_said", "component": "Text", "text": "Tin"}),
+    ]);
+    let (_web, address, _tracker) = serving(&home, &surfaced("Two lamps", &divided), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1400,
+        900,
+    );
+    page.until(
+        "document.querySelectorAll('aside .a2ui[data-drawn] a2ui-divider hr').length === 1",
+        GIVING_UP,
+    );
+
+    let off_centre = page.evaluate(
+        r#"(() => {
+  const middle = (box) => box.top + box.height / 2;
+  const rule = document.querySelector("aside .a2ui a2ui-divider hr");
+  const row = rule.closest("a2ui-divider").parentElement;
+  return Math.abs(middle(rule.getBoundingClientRect()) - middle(row.getBoundingClientRect()));
+})()"#,
+    );
+    assert!(
+        off_centre.as_f64().expect("a distance") <= 2.0,
+        "the rule sits {off_centre} px from the middle of its Row"
+    );
+}
+
 /// `surfaced`, with the bead beneath labelled `human`, so a writable page
 /// offers it a response.
 fn surfaced_needing_a_human(description: &str, surface: &serde_json::Value) -> String {

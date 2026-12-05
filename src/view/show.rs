@@ -15,11 +15,11 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui::{self, picture::Pictures};
+use crate::view::a2ui::{self, picture::Pictures, DrawnButton, Pressable, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
-use crate::view::fitted::{self, cover, indent, Fitted, Mark, Marked};
+use crate::view::fitted::{self, columns, cover, indent, Fitted, Mark, Marked};
 use crate::view::forest::Forest;
 use crate::view::lines::{Content, Waiting};
 use crate::view::markdown;
@@ -130,7 +130,28 @@ pub struct Show {
     /// stand for a different bead, so the ring moves without moving and
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
-    on: Option<String>,
+    ///
+    /// Or the Button of the bead's A2UI surface the window is on, by its id
+    /// and instance, for the same reason.
+    on: Option<On>,
+    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    buttons: Vec<Pressable>,
+    /// Whether the ring has moved since the last frame, which brings what it
+    /// is on into view. Only a move does, so the reader can scroll away.
+    moved: bool,
+    /// The first and last row of the page the last frame drew what the ring
+    /// is on across.
+    ring_rows: Option<(usize, usize)>,
+}
+
+/// What the window's ring is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum On {
+    /// One of the beads this one names, by its id.
+    Bead(String),
+    /// A Button of the bead's A2UI surface that a press reaches.
+    Button(Pressable),
 }
 
 impl Show {
@@ -180,12 +201,47 @@ impl Show {
 
     /// The bead this one names that the window is on.
     pub fn on(&self) -> Option<&str> {
-        self.on.as_deref()
+        match &self.on {
+            Some(On::Bead(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The Button of the bead's A2UI surface the window is on.
+    pub fn on_button(&self) -> Option<&Pressable> {
+        match &self.on {
+            Some(On::Button(button)) => Some(button),
+            _ => None,
+        }
+    }
+
+    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    pub fn buttons(&self) -> &[Pressable] {
+        &self.buttons
     }
 
     /// Put the window on one of the beads this one names.
     pub fn go_to(&mut self, on: &str) {
-        self.on = Some(on.to_string());
+        self.on = Some(On::Bead(on.to_string()));
+        self.moved = true;
+    }
+
+    /// Put the window on a Button of the bead's A2UI surface.
+    pub fn press_on(&mut self, button: Pressable) {
+        self.on = Some(On::Button(button));
+        self.moved = true;
+    }
+
+    /// Bring what the ring is on back into view where the reader has
+    /// scrolled the window off it, reporting whether they had. `Enter` asks
+    /// this first, so it never presses or follows what the reader cannot see.
+    pub fn bring_back_the_ring(&mut self) -> bool {
+        let out_of_view = self
+            .ring_rows
+            .is_some_and(|(first, last)| last < self.from || first >= self.from + self.room);
+        self.moved |= out_of_view;
+        out_of_view
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -382,6 +438,9 @@ pub struct Page {
     pub sections: usize,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
+    /// Each Button of the bead's A2UI surface a press reaches, in the order
+    /// the surface draws them, with the spans of the page it is drawn as.
+    pub(crate) buttons: Vec<DrawnButton>,
     /// The sections that name beads, in the order they are drawn.
     pub tied: Vec<Tied>,
     /// The rows the description's and the notes' sections each take, from
@@ -420,7 +479,7 @@ pub(crate) fn wanted_pictures(
         return Vec::new();
     };
     a2ui::read(stored, &node.id)
-        .and_then(|surface| surface.drawn_with(WANTED_AT, pictures))
+        .and_then(|surface| surface.drawn_with(WANTED_AT, pictures, Takes::NoAnswer))
         .map(|drawn| drawn.wanted)
         .unwrap_or_default()
 }
@@ -579,15 +638,16 @@ fn lay_out(
     }
 }
 
-/// What the window drew on one row of the screen.
+/// What the window drew at one point of the screen.
 ///
-/// A row rather than a point, because a click reaches the loop as its row
-/// alone. So `Beyond` is off the page up or down the screen — the window's
-/// own border, or the foot beneath it — and the forest showing to the left
-/// of the window, on a row the window is on, is not something this can tell
-/// from the page.
+/// Everything but a Button is answered by its row alone. So `Beyond` is off
+/// the page up or down the screen — the window's own border, or the foot
+/// beneath it — and the forest showing to the left of the window, on a row
+/// the window is on, is not something this can tell from the page.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Drawn<'a> {
+    /// A Button of the bead's A2UI surface that a press reaches.
+    Button(Pressable),
     /// One of the beads this one names, by its id.
     Related(&'a str),
     /// A row of the page that names none: the bead's own facts, its prose, a
@@ -616,7 +676,7 @@ pub(crate) fn drawn_at<'a>(
     comments: &[Comment],
     progress: Option<Progress>,
     view: &Show,
-    row: u16,
+    (column, row): (u16, u16),
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
     let Laid { page, inner, .. } = lay_out(
@@ -626,6 +686,20 @@ pub(crate) fn drawn_at<'a>(
         return Drawn::Beyond;
     }
     let at = view.from + usize::from(row - inner.y);
+    let across = usize::from(column.saturating_sub(inner.x));
+    let pressed = page.buttons.iter().find(|button| {
+        button
+            .spans
+            .iter()
+            .filter(|(drawn, _)| *drawn == at)
+            .any(|&(_, span)| {
+                let starts = columns(&page.rows[at][..span]);
+                (starts..starts + page.rows[at][span].width()).contains(&across)
+            })
+    });
+    if let Some(button) = pressed {
+        return Drawn::Button(button.pressable.clone());
+    }
     related(node, mentioned)
         .into_iter()
         .zip(page.related)
@@ -810,7 +884,9 @@ pub(crate) fn said(
     let Described {
         rows: described,
         links: mut surface_links,
+        buttons: mut surface_buttons,
     } = described(node, describing, room, &prose);
+    let mut buttons = Vec::new();
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -861,6 +937,16 @@ pub(crate) fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
+                    buttons.extend(surface_buttons.drain(..).map(|button| {
+                        DrawnButton {
+                            spans: button
+                                .spans
+                                .into_iter()
+                                .map(|(row, span)| (drawn.start + row, span))
+                                .collect(),
+                            ..button
+                        }
+                    }));
                 }
                 written.push((from..drawn.end, prose));
             }
@@ -883,6 +969,7 @@ pub(crate) fn said(
         badges: badged,
         sections,
         related,
+        buttons,
         tied: lists,
         prose: written,
         marks,
@@ -912,11 +999,13 @@ fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
         .collect()
 }
 
-/// The rows under `DESCRIPTION`, with the links among the surface's rows by
-/// the row of the section they are on.
+/// The rows under `DESCRIPTION`, with the links among the surface's rows and
+/// the spans of each Button a press reaches, by the row of the section they
+/// are on.
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
+    buttons: Vec<DrawnButton>,
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -949,6 +1038,7 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
+        buttons: Vec::new(),
     };
     let (stored, pictures) = match describing {
         Describing::Description => return alone(description()),
@@ -962,15 +1052,21 @@ fn described(
         }
         Describing::Surface(stored, pictures) => (stored, pictures),
     };
-    let drawn =
-        match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn_with(room, pictures)) {
-            Ok(drawn) => drawn,
-            Err(refusal) => {
-                let mut rows = quiet(phrase::surface_refused(&refusal));
-                rows.extend(description());
-                return alone(rows);
-            }
-        };
+    let takes = if node.awaits_a_human() {
+        Takes::Answers
+    } else {
+        Takes::NoAnswer
+    };
+    let drawn = match a2ui::read(stored, &node.id)
+        .and_then(|surface| surface.drawn_with(room, pictures, takes))
+    {
+        Ok(drawn) => drawn,
+        Err(refusal) => {
+            let mut rows = quiet(phrase::surface_refused(&refusal));
+            rows.extend(description());
+            return alone(rows);
+        }
+    };
     let above = a2ui::above_surface(&said);
     let mut rows = prose(&above);
     if !rows.is_empty() {
@@ -998,8 +1094,24 @@ fn described(
             (first + row, mark)
         })
         .collect();
+    let buttons = drawn
+        .buttons
+        .into_iter()
+        .map(|button| DrawnButton {
+            spans: button
+                .spans
+                .into_iter()
+                .map(|(row, span)| (first + row, span + 1))
+                .collect(),
+            ..button
+        })
+        .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    Described { rows, links }
+    Described {
+        rows,
+        links,
+        buttons,
+    }
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,
@@ -1168,9 +1280,10 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// page's tone.
 ///
 /// The bead the window is on is drawn as the forest draws the row the
-/// selection is on, and brought inside the window where the last frame left
-/// it beyond what there was room for — a ring nobody can see is a ring the
-/// reader has lost.
+/// selection is on, and brought inside the window on the frame after the
+/// ring moves to it — a ring nobody can see is a ring the reader has lost.
+/// After that the window stays where the reader scrolls it, until `Enter`
+/// brings it back.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show(
     frame: &mut Frame,
@@ -1197,12 +1310,41 @@ pub(crate) fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
+    view.buttons = page
+        .buttons
+        .iter()
+        .map(|button| button.pressable.clone())
+        .collect();
     let on = view
         .on()
         .and_then(|id| at(node, mentioned, id))
         .and_then(|at| page.related.get(at).copied());
-    if let Some(row) = on {
+    let moved = std::mem::take(&mut view.moved);
+    if let Some(row) = on.filter(|_| moved) {
         view.reveal(row);
+    }
+    view.ring_rows = on.map(|row| (row, row));
+    let mut rows = page.rows;
+    if let Some(button) = view.on_button().cloned() {
+        match page.buttons.iter().find(|drawn| drawn.pressable == button) {
+            Some(drawn) => {
+                for &(row, span) in &drawn.spans {
+                    let span = &mut rows[row][span];
+                    span.style = span.style.patch(palette::SELECTED);
+                }
+                if let Some(&(first, _)) = drawn.spans.first().filter(|_| moved) {
+                    view.reveal(first);
+                }
+                view.ring_rows = drawn
+                    .spans
+                    .first()
+                    .zip(drawn.spans.last())
+                    .map(|(&(first, _), &(last, _))| (first, last));
+            }
+            // A press no longer reaches it, so the ring is an offer of
+            // nothing, and goes.
+            None => view.go_nowhere(),
+        }
     }
     let block = block.title(Span::styled(
         phrase::bead_window_title(&node.id, view.from, view.room, view.total),
@@ -1211,8 +1353,7 @@ pub(crate) fn show(
     cover(frame, window);
     frame.render_widget(block, window);
 
-    for (n, row) in page
-        .rows
+    for (n, row) in rows
         .into_iter()
         .skip(view.from)
         .take(inner.height as usize)
@@ -1929,7 +2070,7 @@ mod tests {
                         &[],
                         None,
                         &view,
-                        drawn_on(&rows, drawn_as),
+                        (0, drawn_on(&rows, drawn_as)),
                         &nothing_followable,
                     ),
                     Drawn::Related(id),
@@ -1959,7 +2100,7 @@ mod tests {
                     &[],
                     None,
                     &view,
-                    drawn_on(&rows, drawn_as),
+                    (0, drawn_on(&rows, drawn_as)),
                     &nothing_followable,
                 ),
                 Drawn::Page,
@@ -1987,7 +2128,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&rows, "┌dun-7.1"),
+                (0, drawn_on(&rows, "┌dun-7.1")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -2002,7 +2143,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&rows, "└─"),
+                (0, drawn_on(&rows, "└─")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -2034,7 +2175,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under,
+                (0, under),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -2067,7 +2208,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                drawn_on(&after, "dun-7.4  file the licence"),
+                (0, drawn_on(&after, "dun-7.4  file the licence")),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.4"),
@@ -2105,7 +2246,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under_the_blank_row,
+                (0, under_the_blank_row),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.1.1"),
@@ -2120,7 +2261,7 @@ mod tests {
                 &[],
                 None,
                 &view,
-                under_the_blank_row - 1,
+                (0, under_the_blank_row - 1),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -3184,6 +3325,26 @@ mod tests {
         view.fit(total, room);
         view.from = from;
         view
+    }
+
+    /// The ring is brought back only where none of the rows it was drawn
+    /// across is inside the window, and bringing it back reveals it on the
+    /// next frame.
+    #[test]
+    fn the_ring_is_brought_back_only_from_out_of_view() {
+        let brought_back = |rows: (usize, usize)| {
+            let mut view = looking(10, 8, 40);
+            view.ring_rows = Some(rows);
+            let back = view.bring_back_the_ring();
+            assert_eq!(view.moved, back, "{rows:?}");
+            back
+        };
+
+        assert!(!brought_back((10, 10)), "on the window's top row");
+        assert!(!brought_back((17, 17)), "on the window's bottom row");
+        assert!(!brought_back((8, 10)), "running on into the window");
+        assert!(brought_back((9, 9)), "just above the window");
+        assert!(brought_back((18, 18)), "just below the window");
     }
 
     /// Scrolling up to a row above the window puts that row at the top and

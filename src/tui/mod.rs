@@ -28,6 +28,7 @@ mod drive;
 mod graphics;
 mod keys;
 mod leaving;
+mod opener;
 mod pictured;
 mod screen;
 mod wire;

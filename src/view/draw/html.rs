@@ -2024,6 +2024,12 @@ fn escaped(text: &str) -> String {
 /// A2UI's renderer draws a Slider, and the range input in it, as wide as
 /// its parent, and the margins on their sides carry them past its right
 /// edge. The page gives each a margin above and below only.
+///
+/// A2UI's renderer draws a Divider's rule as long as the Divider's own
+/// element, which spans its Row or Column only when that Row or Column
+/// stretches its children. The page stretches a vertical Divider in a Row
+/// and a horizontal one in a Column, whatever the Row or Column aligns the
+/// rest to. A Divider whose rule runs the other way keeps to that alignment.
 const STYLE: &str = "\
 :root{--size-title:22px;--size-heading:15px;--size-row:14px;--size-detail:12.5px;--size-label:11.5px;\
 --size-row-phone:15.5px;--size-field:16px;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display);\
@@ -2171,6 +2177,8 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
 .a2ui [data-greyed]{opacity:.5}\
 .a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\
+.a2ui :is(a2ui-basic-row>a2ui-divider:has(>.a2ui-divider-vertical),\
+a2ui-basic-column>a2ui-divider:has(>.a2ui-divider-horizontal)){align-self:stretch}\
 .prose>*,.a2ui .a2ui-text-body>*{margin:0 0 10px}.prose>:last-child,.a2ui .a2ui-text-body>:last-child{margin-bottom:0}\
 .a2ui .a2ui-text-body>* :is(p,h1,h2,h3,h4,h5,h6,ol,ul,li,blockquote,pre){margin:revert}\
 .prose :is(ul,ol),.a2ui .a2ui-text-body :is(ul,ol){padding-left:22px}.prose li+li,.a2ui .a2ui-text-body li+li{margin-top:4px}\

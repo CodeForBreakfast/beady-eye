@@ -16,6 +16,7 @@ mod format;
 mod marked;
 mod pattern;
 pub(crate) mod picture;
+mod press;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -27,7 +28,28 @@ use serde_json::{Map, Value};
 
 use flex::{Align, Justify, Placing};
 
+pub(crate) use drawn::{web_address, DrawnButton};
 pub use marked::{above_surface, without_surface};
+pub(crate) use press::{Answer, Pressed};
+
+/// Whether the bead a surface is drawn for takes an answer from a press: it
+/// is open and labelled `human`, and the viewer can write to its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Answers,
+    NoAnswer,
+}
+
+/// One Button a press reaches: its id, and the place it is drawn at, which
+/// tells apart every instance of it the surface draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pressable {
+    pub id: String,
+    /// Which child each component on the way down from the surface's root
+    /// draws it in, counting a list template's items as its children. A Card
+    /// or a Button has one child, which is counted as no step.
+    pub at: Vec<usize>,
+}
 
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";
@@ -435,10 +457,22 @@ impl Budget {
 /// A surface that read as one the terminal can draw.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Surface {
+    /// The surface's id, which is the bead's.
+    id: String,
     components: BTreeMap<String, Component>,
     /// Each component's weight, where it gives one a flexbox reads.
     weights: BTreeMap<String, f64>,
     model: Value,
+}
+
+/// How a Button stands among the Buttons beside it, as the catalog names it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ButtonVariant {
+    Default,
+    /// The surface's main action.
+    Primary,
+    /// A Button drawn as its child alone.
+    Borderless,
 }
 
 /// One component of a surface, with what drawing it reads.
@@ -467,7 +501,10 @@ enum Component {
     },
     Button {
         child: String,
-        borderless: bool,
+        variant: ButtonVariant,
+        /// What a press does, as the catalog writes an action.
+        action: Value,
+        checks: Vec<Check>,
     },
     TextField {
         label: Value,
@@ -488,6 +525,14 @@ enum Component {
         label: Option<Value>,
         value: Value,
     },
+}
+
+/// One of a component's checks: a condition that must hold, and what to
+/// say where it does not.
+#[derive(Debug, Clone, PartialEq)]
+struct Check {
+    condition: Value,
+    message: Option<String>,
 }
 
 /// One option a `ChoicePicker` offers.
@@ -568,6 +613,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
     }
     nested_well(&components)?;
     Ok(Surface {
+        id: bead.to_string(),
         components,
         weights,
         model,
@@ -1169,9 +1215,7 @@ fn an_argument(value: &Value) -> bool {
 }
 
 /// Whether `value` is a Button's action: an event, which has a name and may
-/// have a message and a context, or a call to a function. The window
-/// presses no Button, but a surface whose Button could not be pressed is
-/// not one the catalog allows.
+/// have a message and a context, or a call to a function.
 fn an_action(value: &Value) -> bool {
     let Value::Object(action) = value else {
         return false;
@@ -1305,6 +1349,24 @@ fn a_check(value: &Value) -> bool {
     })
 }
 
+/// The checks a component holds, which `keeps_to_the_catalog` has already
+/// checked are each one.
+fn checks(written: &Map<String, Value>) -> Vec<Check> {
+    written
+        .get("@checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|check| Check {
+            condition: check["condition"].clone(),
+            message: check
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
 /// Whether every fixed choice a `kind` of component makes is one the
 /// catalog offers.
 fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
@@ -1387,12 +1449,19 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             description: optional(written, "description", Literal::Text)?,
         },
         "Button" => {
-            if !written.get("action").is_some_and(an_action) {
-                return Err(Refusal::Malformed);
-            }
+            let action = written
+                .get("action")
+                .filter(|action| an_action(action))
+                .ok_or(Refusal::Malformed)?;
             Component::Button {
                 child: text_at(written, "child")?,
-                borderless: choice(written, "variant", "default") == "borderless",
+                variant: match choice(written, "variant", "default") {
+                    "primary" => ButtonVariant::Primary,
+                    "borderless" => ButtonVariant::Borderless,
+                    _ => ButtonVariant::Default,
+                },
+                action: action.clone(),
+                checks: checks(written),
             }
         }
         "TextField" => Component::TextField {

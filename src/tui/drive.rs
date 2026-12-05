@@ -35,8 +35,11 @@ use super::keys::{action, typing};
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Event {
     Key(KeyEvent),
-    /// A left click, on the row of the screen it landed on.
-    Clicked(u16),
+    /// A left click, on the column and the row of the screen it landed on.
+    Clicked {
+        column: u16,
+        row: u16,
+    },
     /// A wheel notch, and which way it turned.
     Scrolled(Notch),
     /// Text the reader pasted, all of it.
@@ -170,6 +173,9 @@ pub(super) enum Landed {
     /// A reference the forest can reach, and the window has gone to the bead
     /// it names.
     Followed,
+    /// A Button of the bead's A2UI surface that a press reaches, which the
+    /// window has pressed.
+    Pressed,
     /// The page, and nothing on it to go to.
     Nothing,
     /// Off the page — the window's own border, or the band beneath it —
@@ -359,9 +365,10 @@ pub(super) trait View {
     /// trees the screen draws.
     fn focused_on(&self) -> BTreeSet<BeadKey>;
 
-    /// Go to the bead the bead view's ring is on, reporting whether it went.
+    /// Press the Button the bead view's ring is on, or go to the bead it is
+    /// on, reporting whether it did either.
     ///
-    /// Nothing where the ring is on no bead, or on one the forest draws
+    /// Nothing where the ring is on neither, or on a bead the forest draws
     /// nowhere — the loop leaves the key to mean what it meant before, which
     /// is to focus the pane.
     fn follow(&mut self) -> bool;
@@ -379,15 +386,16 @@ pub(super) trait View {
     /// nothing about what is drawn there.
     fn clicked(&mut self, row: u16) -> bool;
 
-    /// Go to the bead a reference drawn on one row of the bead window names,
-    /// reporting what the click came to.
+    /// Press the Button of the bead's A2UI surface drawn at one column of
+    /// one row of the bead window, or go to the bead a reference drawn on
+    /// that row names, reporting what the click came to.
     ///
     /// The same seam again over the window: the loop knows a bead is up and
     /// where the pointer was, and the view knows what it drew there. What
     /// the window is drawn over is not the forest's answer to that row, so
     /// this is a question of its own rather than a `clicked` the view
     /// answers differently while a window is up.
-    fn clicked_bead(&mut self, row: u16) -> Landed;
+    fn clicked_bead(&mut self, column: u16, row: u16) -> Landed;
 
     /// Draw the screen as it stands at `now`, the instant every project's age
     /// and the frame its mark is on are measured against.
@@ -654,7 +662,7 @@ fn sleeps_for(
 /// moves no fold and no selection.
 fn keeps_what_is_open(event: &Event, showing: Showing) -> bool {
     match event {
-        Event::Key(_) | Event::Clicked(_)
+        Event::Key(_) | Event::Clicked { .. }
             if matches!(showing, Showing::Searching | Showing::Writing) =>
         {
             false
@@ -663,7 +671,7 @@ fn keeps_what_is_open(event: &Event, showing: Showing) -> bool {
             action(*key),
             Some(Action::NextMatch | Action::PreviousMatch | Action::Search)
         ),
-        Event::Clicked(_) => true,
+        Event::Clicked { .. } => true,
         _ => false,
     }
 }
@@ -682,7 +690,7 @@ fn answered(
     // on the foot after the first press has taken it off, not before.
     let pressed = matches!(
         event,
-        Event::Key(_) | Event::Clicked(_) | Event::Scrolled(_)
+        Event::Key(_) | Event::Clicked { .. } | Event::Scrolled(_)
     ) && view.pressed();
     if keeps_what_is_open(&event, *showing) {
         view.keep_what_is_open();
@@ -843,20 +851,20 @@ fn answered(
         // A click or a notch takes the bindings away and does no more,
         // for the same reason a key does: the window is over the forest,
         // so the rows under the pointer are rows nobody can see.
-        Event::Clicked(_) | Event::Scrolled(_) if *showing == Showing::Bindings => {
+        Event::Clicked { .. } | Event::Scrolled(_) if *showing == Showing::Bindings => {
             *showing = Showing::Forest;
             true
         }
         // And it leaves the prompt, which is a reader looking away from what
         // they were typing. The forest goes back to how it stood at `/`, as
         // Esc puts it back: what they typed was never confirmed.
-        Event::Clicked(_) | Event::Scrolled(_) if *showing == Showing::Searching => {
+        Event::Clicked { .. } | Event::Scrolled(_) if *showing == Showing::Searching => {
             *showing = Showing::Forest;
             view.typing(Typing::Abandoned);
             true
         }
         // And it leaves the entry with the write unmade, as Esc does.
-        Event::Clicked(_) | Event::Scrolled(_) if *showing == Showing::Writing => {
+        Event::Clicked { .. } | Event::Scrolled(_) if *showing == Showing::Writing => {
             *showing = Showing::Bead;
             view.typing(Typing::Abandoned);
             true
@@ -865,19 +873,21 @@ fn answered(
         // because there the rows under the pointer are rows the reader is
         // looking at — and the references the window draws are the one thing
         // on that screen a pointer could otherwise not reach.
-        Event::Clicked(row) if *showing == Showing::Bead => match view.clicked_bead(row) {
-            Landed::Followed => true,
-            Landed::Nothing => false,
-            Landed::Away => {
-                *showing = Showing::Forest;
-                true
+        Event::Clicked { column, row } if *showing == Showing::Bead => {
+            match view.clicked_bead(column, row) {
+                Landed::Followed | Landed::Pressed => true,
+                Landed::Nothing => false,
+                Landed::Away => {
+                    *showing = Showing::Forest;
+                    true
+                }
             }
-        },
+        }
         // A notch moves the bead, as it moves the forest, and by the same
         // distance: a reader turning the wheel is making one gesture and it
         // covers the same ground wherever they are looking.
         Event::Scrolled(notch) if *showing == Showing::Bead => view.scrolled_bead(notch),
-        Event::Clicked(row) => view.clicked(row),
+        Event::Clicked { row, .. } => view.clicked(row),
         Event::Scrolled(notch) => view.scrolled(notch),
         Event::Resize => true,
         Event::Changed(wanted) => asked_for(view, outstanding, wanted),
@@ -1329,7 +1339,7 @@ pub(super) mod tests {
             !self.nothing_under_the_pointer
         }
 
-        fn clicked_bead(&mut self, row: u16) -> Landed {
+        fn clicked_bead(&mut self, _column: u16, row: u16) -> Landed {
             self.clicked_bead.push(row);
             self.lands_on.unwrap_or(Landed::Nothing)
         }
@@ -1743,7 +1753,7 @@ pub(super) mod tests {
         let (ask, _asked) = mpsc::channel();
         let events = waiting(vec![
             Event::Key(key(KeyCode::Char('/'))),
-            Event::Clicked(3),
+            Event::Clicked { column: 0, row: 3 },
             Event::Key(key(KeyCode::Char('q'))),
         ]);
 
@@ -1940,6 +1950,32 @@ pub(super) mod tests {
             view.scrolled,
             [Motion::NextRow],
             "j after Esc scrolled the bead, so the window was back"
+        );
+    }
+
+    /// A click while the entry is up leaves it with the write unmade, as Esc
+    /// does, and lands on nothing.
+    #[test]
+    fn a_click_leaves_the_entry_for_the_bead_window() {
+        let mut view = Recorder::default();
+        driven(
+            &mut view,
+            waiting(vec![
+                Event::Key(key(KeyCode::Enter)),
+                Event::Key(key(KeyCode::Char('x'))),
+                Event::Clicked { column: 0, row: 3 },
+                Event::Key(key(KeyCode::Char('j'))),
+                Event::Key(key(KeyCode::Char('q'))),
+                Event::Key(key(KeyCode::Char('q'))),
+            ]),
+        );
+
+        assert_eq!(view.typed, [Typing::Abandoned]);
+        assert!(view.clicked.is_empty(), "the click landed on nothing");
+        assert_eq!(
+            view.scrolled,
+            [Motion::NextRow],
+            "j after the click scrolled the bead, so the window was back"
         );
     }
 
@@ -2500,6 +2536,18 @@ pub(super) mod tests {
         assert_eq!(view.notched_bead, [Notch::Down], "{:?}", view.applied);
     }
 
+    /// A click that pressed a Button of the bead's surface leaves the window
+    /// up, and the screen is drawn again with the ring on the Button.
+    #[test]
+    fn a_click_that_pressed_a_button_leaves_the_window_up() {
+        let view = a_click_over_the_bead_view(Landed::Pressed);
+
+        assert_eq!(
+            view.showing,
+            [Showing::Forest, Showing::Bead, Showing::Bead, Showing::Bead]
+        );
+    }
+
     /// A click on the page that went nowhere leaves the window up and the
     /// screen unredrawn: nothing about it moved.
     #[test]
@@ -2547,7 +2595,7 @@ pub(super) mod tests {
         let (ask, _asked) = mpsc::channel();
         let events = waiting(vec![
             Event::Key(key(KeyCode::Enter)),
-            Event::Clicked(3),
+            Event::Clicked { column: 0, row: 3 },
             Event::Scrolled(Notch::Down),
         ]);
 
@@ -4471,7 +4519,7 @@ pub(super) mod tests {
             &mut view,
             &waiting(vec![
                 Event::Key(key(KeyCode::Char('y'))),
-                Event::Clicked(3),
+                Event::Clicked { column: 0, row: 3 },
                 Event::Scrolled(Notch::Down),
                 Event::Key(key(KeyCode::Char('?'))),
             ]),
@@ -4507,7 +4555,7 @@ pub(super) mod tests {
                 Event::Key(key(KeyCode::Char('y'))),
                 Event::Key(key(KeyCode::Char('?'))),
                 Event::Key(key(KeyCode::Char('j'))),
-                Event::Clicked(3),
+                Event::Clicked { column: 0, row: 3 },
             ]),
             &ask,
             at_once(),
@@ -4535,7 +4583,7 @@ pub(super) mod tests {
                 Event::Key(key(KeyCode::Char('N'))),
                 Event::Key(key(KeyCode::Char('/'))),
                 Event::Key(key(KeyCode::Char('x'))),
-                Event::Clicked(3),
+                Event::Clicked { column: 0, row: 3 },
                 Event::Key(key(KeyCode::Char('/'))),
                 Event::Key(key(KeyCode::Char('x'))),
                 Event::Key(key(KeyCode::Enter)),
@@ -4611,7 +4659,7 @@ pub(super) mod tests {
 
         drive(
             &mut view,
-            &waiting(vec![Event::Clicked(9)]),
+            &waiting(vec![Event::Clicked { column: 0, row: 9 }]),
             &ask,
             at_once(),
             a_run_reading(nothing_armed()),
@@ -4637,7 +4685,7 @@ pub(super) mod tests {
 
         drive(
             &mut view,
-            &waiting(vec![Event::Clicked(21)]),
+            &waiting(vec![Event::Clicked { column: 0, row: 21 }]),
             &ask,
             at_once(),
             a_run_reading(nothing_armed()),
@@ -4689,8 +4737,8 @@ pub(super) mod tests {
             &mut view,
             &waiting(vec![
                 Event::Key(key(KeyCode::Char('?'))),
-                Event::Clicked(9),
-                Event::Clicked(9),
+                Event::Clicked { column: 0, row: 9 },
+                Event::Clicked { column: 0, row: 9 },
             ]),
             &ask,
             at_once(),
