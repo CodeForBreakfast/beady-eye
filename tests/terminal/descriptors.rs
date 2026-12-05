@@ -50,21 +50,36 @@ pub fn descriptors_held(pid: u32) -> usize {
 /// The descriptor `pid` would be given next. A soft limit at it refuses the
 /// next one, since a descriptor has to be below the limit.
 pub fn lowest_free_descriptor(pid: u32) -> libc::rlim_t {
-    let held: std::collections::BTreeSet<libc::rlim_t> =
-        std::fs::read_dir(format!("/proc/{pid}/fd"))
-            .expect("the run is ours to read")
-            .map(|entry| {
-                let entry = entry.expect("the run is ours to read");
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .parse()
-                    .expect("a descriptor is a number")
-            })
-            .collect();
+    let held = descriptors_of(pid);
     (0..)
         .find(|descriptor| !held.contains(descriptor))
         .expect("a descriptor is free")
+}
+
+/// The soft limit that brings `pid` to its limit and keeps every descriptor
+/// it holds below it.
+///
+/// A run can hold descriptors above one it has closed, such as a socket and
+/// its spare opened while something held a descriptor for a moment. A limit
+/// at the lowest free descriptor would leave those above it, and a spare
+/// above the limit frees nothing a connection can be taken on. Under this
+/// one, the free descriptors below the highest held are taken first.
+pub fn past_every_descriptor_held(pid: u32) -> libc::rlim_t {
+    descriptors_of(pid).last().map_or(0, |highest| highest + 1)
+}
+
+fn descriptors_of(pid: u32) -> std::collections::BTreeSet<libc::rlim_t> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("the run is ours to read")
+        .map(|entry| {
+            let entry = entry.expect("the run is ours to read");
+            entry
+                .file_name()
+                .to_string_lossy()
+                .parse()
+                .expect("a descriptor is a number")
+        })
+        .collect()
 }
 
 /// What a run did with a report sent to it.
@@ -152,5 +167,6 @@ const UNTAKEN_AFTER: std::time::Duration = std::time::Duration::from_millis(500)
 /// More connections than a run with no descriptor free takes before it turns
 /// one away. A collection or a check of the config can hold a descriptor
 /// for a moment as the limit is lowered, and the run takes a connection on
-/// each one that closes.
+/// each one that closes, and on each free descriptor below the highest it
+/// holds.
 const PAST_THE_LIMIT: usize = 16;

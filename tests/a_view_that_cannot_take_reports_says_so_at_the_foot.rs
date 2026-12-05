@@ -17,7 +17,7 @@ mod terminal;
 
 use terminal::descriptors::{
     a_new_report_answered, a_report_turned_away, limit_open_files, lowest_free_descriptor,
-    open_files, Answered,
+    open_files, past_every_descriptor_held, Answered,
 };
 use terminal::driver::{Driven, GIVING_UP};
 use terminal::{
@@ -68,7 +68,7 @@ fn a_view_out_of_descriptors_says_so_at_the_foot_until_it_has_room_again() {
     let pid = bdi.pid() as u32;
     let room = open_files(pid).rlim_cur;
 
-    limit_open_files(pid, lowest_free_descriptor(pid));
+    limit_open_files(pid, past_every_descriptor_held(pid));
     let _taken_past_the_limit = a_report_turned_away(&the_socket_under(&home));
     let mut rows = ROWS;
     let frame = whole_frames_until(&mut bdi, &mut rows, ROWS, COLS, GIVING_UP, says_not_taken);
@@ -134,7 +134,7 @@ fn a_view_out_of_descriptors_answers_a_report_once_it_has_one_free() {
     bdi.settle(A_SILENCE, GIVING_UP);
     let pid = bdi.pid() as u32;
 
-    limit_open_files(pid, lowest_free_descriptor(pid));
+    limit_open_files(pid, past_every_descriptor_held(pid));
     let _taken_past_the_limit = a_report_turned_away(&the_socket_under(&home));
     // The view turns a report away on its spare descriptor, and holds the
     // spare again only after the producer has seen the connection close. It
