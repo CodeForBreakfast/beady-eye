@@ -99,11 +99,21 @@ function takingUnsetArguments(catalog) {
 /**
  * The catalog's Button, which also says under itself the message of the
  * first of its checks that fails, as the bead window does. A2UI's renderer,
- * as late as 0.16.0, works out a Button's messages and draws none of them.
- * The element keeps the catalog's tag name, which the renderer registers
- * only as it first draws a Button.
+ * as late as web_core 0.16.1, works out a Button's messages and draws none
+ * of them. The element keeps the catalog's tag name, which the renderer
+ * registers only as it first draws a Button. Its message is styled as the
+ * renderer styles an input's, by the renderer, which takes a style as text.
  */
 class ButtonSayingWhy extends A2uiButton.element {
+  static styles = [
+    A2uiButton.element.styles,
+    `.a2ui-error-message {
+      margin: 0 var(--a2ui-spacing-m, 0.5rem);
+      color: red;
+      font-size: var(--a2ui-font-size-xs, 0.75rem);
+    }`,
+  ];
+
   render() {
     const drawn = super.render();
     const [message] = this.controller.props?.validationErrors ?? [];

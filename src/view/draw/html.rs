@@ -2176,7 +2176,6 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written .a2ui[data-faulted]{margin-top:12px}\
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
 .a2ui [data-greyed]{opacity:.5}\
-.a2ui a2ui-basic-button>.a2ui-error-message{margin:0 var(--a2ui-spacing-m,.5rem);color:red;font-size:var(--a2ui-font-size-xs,.75rem)}\
 .a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\
 .a2ui :is(a2ui-basic-row>a2ui-divider:has(>.a2ui-divider-vertical),\
 a2ui-basic-column>a2ui-divider:has(>.a2ui-divider-horizontal)){align-self:stretch}\

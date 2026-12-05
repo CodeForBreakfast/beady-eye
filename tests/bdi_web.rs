@@ -4135,6 +4135,17 @@ fn a_button_a_failing_check_disables_says_its_first_message_on_the_page() {
                 serde_json::json!(true),
                 "the message sits under the Button"
             );
+            assert_eq!(
+                page.evaluate(&format!(
+                    "(() => {{ const file = {file}; \
+                     const button = getComputedStyle(file.querySelector('button')); \
+                     const said = getComputedStyle(file.querySelector('.a2ui-error-message')); \
+                     return {{ red: said.color === 'rgb(255, 0, 0)', \
+                     smaller: parseFloat(said.fontSize) < parseFloat(button.fontSize) }}; }})()"
+                )),
+                serde_json::json!({"red": true, "smaller": true}),
+                "the message is styled as an input's"
+            );
         }
     }
 }
