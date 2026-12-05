@@ -996,6 +996,7 @@ fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
         if let Err(why) = until_one_waits(channel) {
             return Accepted::Failed(why);
         }
+        hold_a_spare();
         match channel.accept() {
             // A connection takes its listener's nonblocking flag on some
             // systems, and is read and written as one that waits.
