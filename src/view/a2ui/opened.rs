@@ -2,7 +2,7 @@
 //! Tabs shows and the Modals open. Opening either writes nothing, so a
 //! press opens one on any bead, as it does on the page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -23,11 +23,17 @@ pub(crate) struct Opened {
 }
 
 /// What the reader has done to a surface in the bead window: the data model
-/// with the values entered into its inputs, where they entered any, and
-/// what they opened.
+/// with the values entered into its inputs, where they entered any, the
+/// place in it of each value they gave, and what they opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Touched {
     pub(crate) model: Option<Value>,
+    /// The JSON Pointer of each value the reader gave, as A2UI's renderer
+    /// writes it.
+    pub(crate) given: BTreeSet<String>,
+    /// Whether the stored surface changed under the reader and left out
+    /// something they gave, since they last gave anything.
+    pub(crate) dropped: bool,
     pub(crate) opened: Opened,
 }
 

@@ -378,6 +378,10 @@ pub(super) trait View {
     /// after a press so the keys go to it.
     fn entering(&self) -> bool;
 
+    /// Whether a Modal is open on the bead's A2UI surface, which holds the
+    /// bead view's write keys off, as the page does.
+    fn holds_a_modal(&self) -> bool;
+
     /// Close the Modal opened last on the bead's A2UI surface, reporting
     /// whether one was open.
     fn close_a_modal(&mut self) -> bool;
@@ -753,6 +757,8 @@ fn answered(
             Some(Action::Refresh) => asked_for(view, outstanding, Wanted::Everything),
             // A write given words opens the entry for them, where the view
             // says the bead takes the write at all. Any other is made at once.
+            // An open Modal holds every write off, as the page's does.
+            Some(Action::Write(_)) if view.holds_a_modal() => false,
             Some(Action::Write(write)) => {
                 let opened = view.apply(Action::Write(write));
                 if opened && write.is_typed() {
@@ -1021,6 +1027,12 @@ fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) {
         }
         *showing = Showing::Forest;
     }
+    // One that changed the surface an entry was typing a value for, with no
+    // place in the new surface for the value, takes the entry away, and the
+    // keys go back to the bead window.
+    if *showing == Showing::Writing && !view.entering() {
+        *showing = Showing::Bead;
+    }
 }
 
 /// Ask for a read, and say so on the screen at the instant it was asked for
@@ -1099,6 +1111,10 @@ pub(super) mod tests {
         /// Whether Enter, or a click over the bead window, opens the entry,
         /// as a press on an input that takes typing does.
         opens_the_entry: bool,
+        /// Whether a collection takes the entry away, as one changing the
+        /// surface it types a value for does where the new surface has no
+        /// place for the value.
+        collection_closes_the_entry: bool,
         /// Whether a reference has been followed and there is a bead to go
         /// back to, for the tests about the way back.
         somewhere_to_go_back_to: bool,
@@ -1356,7 +1372,13 @@ pub(super) mod tests {
         }
 
         fn entering(&self) -> bool {
-            self.opens_the_entry && self.followed + self.clicked_bead.len() > 0
+            self.opens_the_entry
+                && self.followed + self.clicked_bead.len() > 0
+                && !(self.collection_closes_the_entry && self.collected > 0)
+        }
+
+        fn holds_a_modal(&self) -> bool {
+            self.modals_open > 0
         }
 
         fn close_a_modal(&mut self) -> bool {
@@ -2449,6 +2471,32 @@ pub(super) mod tests {
         );
     }
 
+    /// A write key does nothing while a Modal is open on the bead's A2UI
+    /// surface, as on the page, and makes its write once the Modal is closed.
+    #[test]
+    fn a_write_key_writes_nothing_behind_an_open_modal() {
+        let mut view = Recorder {
+            modals_open: 1,
+            ..Recorder::default()
+        };
+        driven(
+            &mut view,
+            pressing([
+                key(KeyCode::Enter),
+                key(KeyCode::Char('m')),
+                key(KeyCode::Esc),
+                key(KeyCode::Char('m')),
+            ]),
+        );
+
+        assert_eq!(
+            view.applied,
+            [Action::ShowBead, Action::Write(Write::Comment)]
+        );
+        assert_eq!(view.modals_open, 0);
+        assert_eq!(view.showing.last(), Some(&Showing::Writing));
+    }
+
     #[test]
     fn esc_leaves_the_view_where_there_is_no_bead_to_go_back_to() {
         let mut view = Recorder::default();
@@ -2615,6 +2663,50 @@ pub(super) mod tests {
             "j after the collection moved the selection rather than the bead"
         );
         assert!(view.scrolled.is_empty(), "{:?}", view.scrolled);
+    }
+
+    /// A collection that takes the entry away, because the surface it was
+    /// typing a value for changed and has no place for it, puts the bead
+    /// window back, so the next key means what it means there rather than
+    /// a letter of an entry nobody can see.
+    #[test]
+    fn a_collection_that_takes_the_entry_away_puts_the_bead_window_back() {
+        let mut view = Recorder {
+            opens_the_entry: true,
+            collection_closes_the_entry: true,
+            ..Recorder::default()
+        };
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![
+            Event::Key(key(KeyCode::Enter)),
+            Event::Key(key(KeyCode::Enter)),
+            Event::Collected(Box::new(a_snapshot())),
+            Event::Key(key(KeyCode::Char('j'))),
+        ]);
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        assert_eq!(
+            view.showing,
+            [
+                Showing::Forest,
+                Showing::Bead,
+                Showing::Writing,
+                Showing::Bead,
+                Showing::Bead
+            ]
+        );
+        assert!(view.typed.is_empty(), "{:?}", view.typed);
+        assert_eq!(view.scrolled, [Motion::NextRow]);
     }
 
     /// A notch over the bead view moves the bead, rather than the selection
