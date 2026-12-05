@@ -4495,9 +4495,9 @@ control of the same component, and on an option of a ChoicePicker wherever
 that option now sits. Where the new surface draws no such control, the ring
 is on nothing, so that `Enter` presses nothing the reader did not mean. An
 entry open as the surface changes carries too, as words being typed into a
-field on the page do. It stays open with its words on the input that writes
-the same place in the new surface, and the ring goes to that input. Where no
-input writes there, the entry goes, the foot says why, and the line over the
+field on the page do. It stays open with its words on the first input that
+writes the same place in the new surface and takes typing, and the ring goes
+to that input. Where no such input writes there, the entry goes, the foot says why, and the line over the
 surface says something was dropped.
 
 The window resolves the data
@@ -4532,7 +4532,9 @@ the Modal, or closes it where it is open. `Esc` closes the Modal opened last
 before it leaves the window, and a ring inside it goes back to the Modal's
 trigger. While a Modal is open, `Tab` steps only through what the content of
 the one opened last draws, as the page keeps its focus inside an open Modal,
-and the window's write keys act on nothing. The window keeps the tab each
+and the window's write keys act on nothing. A click on a control or a bead
+outside that content only closes the Modal, as a click on the page's overlay
+does. The window keeps the tab each
 Tabs shows and the Modals open as it keeps what the reader entered. A
 surface that replaces the one they were opened on starts with every Modal
 closed and each Tabs on its first tab, as the page's renderer starts one.

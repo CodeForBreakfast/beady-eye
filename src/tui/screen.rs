@@ -708,6 +708,9 @@ impl Shown {
     /// it was when the bead turns out not to be one the forest can reach —
     /// the reader pointed at it and arrived nowhere, and a ring left sitting
     /// on it would be a move they never asked for.
+    ///
+    /// While a Modal is open, a click on anything outside its content only
+    /// closes it, as a click on the page's overlay does.
     fn clicked_bead(&mut self, screen: Rect, column: u16, row: u16) -> Landed {
         let mentioned = show::selected(&self.forest)
             .map(|node| show::mentioned(&self.forest, node))
@@ -731,6 +734,17 @@ impl Shown {
                 &|related| show::followable(&self.forest, related),
             )
         });
+        if let Some(modal) = self.open_modal() {
+            let behind = match &landed {
+                Some(show::Drawn::Pressable(pressed)) => !inside(&modal, MODAL_CONTENT, pressed),
+                Some(show::Drawn::Related(_) | show::Drawn::Beyond) => true,
+                Some(show::Drawn::Page) | None => false,
+            };
+            if behind {
+                self.close_a_modal();
+                return Landed::Pressed;
+            }
+        }
         let on = match landed {
             Some(show::Drawn::Pressable(button)) => {
                 self.show.press_on(button);
@@ -1424,11 +1438,13 @@ impl Shown {
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let moved = stored.zip(typing_at).and_then(|(stored, at)| {
             let surface = show::surface(stored, &node.id, self.show.touched(node, stored)).ok()?;
-            let input = surface.input_writing(&at, node.awaits_a_human())?;
-            match surface.operated(&input, &now) {
-                Operated::Asks { asks, obscured, .. } => Some((stored, input, asks, obscured)),
-                _ => None,
-            }
+            surface
+                .inputs_writing(&at, node.awaits_a_human())
+                .into_iter()
+                .find_map(|input| match surface.operated(&input, &now) {
+                    Operated::Asks { asks, obscured, .. } => Some((stored, input, asks, obscured)),
+                    _ => None,
+                })
         });
         match (moved, self.entry.as_mut()) {
             (Some((stored, input, asks, obscured)), Some(entry)) => {
@@ -4527,6 +4543,85 @@ mod tests {
         drawn_on(&rows, "Remark: Trim them");
         assert!(!says_it_dropped(&rows), "{rows:#?}");
         assert_eq!(shown.show.on_pressable(), Some(&on("remark", &[1])));
+    }
+
+    /// An entry carried into a changed surface goes to an input there that
+    /// takes typing, past one writing the same place that takes none.
+    #[test]
+    fn an_entry_open_when_the_surface_changes_passes_over_an_input_that_takes_no_typing() {
+        let mut shown = pressing_on(a_surface_counting_wicks());
+        ring_on(&mut shown, &on("note", &[2]));
+        assert!(shown.press());
+        typing_into_the_entry(&mut shown, "Trim them");
+
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["noted", "remark"]},
+                {"id": "noted", "component": "CheckBox", "label": "Noted", "value": {"@path": "note"}},
+                {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "note"}}
+            ]),
+            serde_json::json!({"note": ""}),
+        )));
+
+        let entry = shown.entry.as_ref().expect("the entry is still up");
+        assert_eq!(entry.asks(), "Remark: ");
+        assert_eq!(entry.query.typed(), "Trim them");
+        assert_eq!(shown.show.on_pressable(), Some(&on("remark", &[1])));
+    }
+
+    /// A click outside an open Modal's content closes the Modal, as a click
+    /// on the page's overlay does, and presses nothing behind it.
+    #[test]
+    fn a_click_outside_an_open_modal_closes_it_and_presses_nothing() {
+        let (mut shown, writing, _) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "Sound again");
+        let column = rows[usize::from(row)]
+            .find("Sound again")
+            .map(|at| rows[usize::from(row)][..at].chars().count())
+            .expect("drawn");
+
+        let landed = shown.clicked_bead(
+            Rect::new(0, 0, 120, 40),
+            u16::try_from(column).expect("narrow"),
+            row,
+        );
+
+        assert_eq!(landed, Landed::Pressed);
+        assert!(!shown.holds_a_modal());
+        assert!(writing.made().is_empty(), "{:?}", writing.made());
+        assert_ne!(shown.show.on_pressable(), Some(&on("after", &[2])));
+    }
+
+    /// A click inside an open Modal's content presses what it lands on.
+    #[test]
+    fn a_click_inside_an_open_modal_presses_what_it_lands_on() {
+        let (mut shown, writing, _) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "Doubted");
+        let column = rows[usize::from(row)]
+            .find("Doubted")
+            .map(|at| rows[usize::from(row)][..at].chars().count())
+            .expect("drawn");
+
+        let landed = shown.clicked_bead(
+            Rect::new(0, 0, 120, 40),
+            u16::try_from(column).expect("narrow"),
+            row,
+        );
+
+        assert_eq!(landed, Landed::Pressed);
+        assert_eq!(shown.show.on_pressable(), Some(&on("doubted", &[1, 1, 1])));
+        assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
     }
 
     /// An entry open when a collection writes the bead's surface afresh

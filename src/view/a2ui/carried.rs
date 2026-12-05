@@ -132,22 +132,25 @@ impl Surface {
         })
     }
 
-    /// The input a press reaches on this surface that writes its value at
-    /// `at`, a JSON Pointer, on a bead that takes an answer from a press
-    /// where `answerable`.
-    pub(crate) fn input_writing(&self, at: &str, answerable: bool) -> Option<Pressable> {
+    /// The inputs a press reaches on this surface that write their value at
+    /// `at`, a JSON Pointer, in the order the surface draws them, on a bead
+    /// that takes an answer from a press where `answerable`.
+    pub(crate) fn inputs_writing(&self, at: &str, answerable: bool) -> Vec<Pressable> {
         let takes = if answerable {
             Takes::Answers
         } else {
             Takes::NoAnswer
         };
-        let drawn = self.drawn_with(REACHED_AT, Pictures::NONE, takes).ok()?;
+        let Ok(drawn) = self.drawn_with(REACHED_AT, Pictures::NONE, takes) else {
+            return Vec::new();
+        };
         drawn
             .pressable
             .into_iter()
             .map(|drawn| drawn.pressable)
             .filter(|pressable| pressable.choice.is_none())
-            .find(|pressable| self.writes_at(pressable).as_deref() == Some(at))
+            .filter(|pressable| self.writes_at(pressable).as_deref() == Some(at))
+            .collect()
     }
 
     /// The Button or input a press reaches on this surface that is `held`,
