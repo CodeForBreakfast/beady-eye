@@ -1353,7 +1353,9 @@ impl<'a> Drawing<'a> {
     /// the surface's script ends that line with what the renderer said. Where
     /// it could not draw a part once the reader had changed something, the
     /// style shows the line saying that over the whole description and the
-    /// surface.
+    /// surface. Where the stored surface changed under the reader and the new
+    /// one has no place for something they gave, the style shows the line
+    /// saying so.
     fn described(&self, html: &mut String, node: &Node, written: impl Fn(&mut String, &str, &str)) {
         let said = node.description().unwrap_or_default();
         let whole = a2ui::without_surface(&said);
@@ -1372,7 +1374,8 @@ impl<'a> Drawing<'a> {
             "<noscript><p class=\"quiet\">{}</p></noscript><p class=\"quiet refused\">{}\
              <span id=\"a2ui-said\" data-before=\"{}\" data-after=\"{}\" data-longest=\"{}\" \
              data-cut=\"{}\"></span></p>\
-             <p class=\"quiet unloaded\">{}</p><p class=\"quiet faulted\">{}</p>",
+             <p class=\"quiet unloaded\">{}</p><p class=\"quiet faulted\">{}</p>\
+             <p class=\"quiet dropped\">{}</p>",
             escaped(phrase::surface_needs_script()),
             escaped(phrase::surface_refused_by_the_renderer()),
             escaped(before),
@@ -1380,7 +1383,8 @@ impl<'a> Drawing<'a> {
             phrase::LONGEST_QUOTED_NAME,
             CUT,
             escaped(phrase::surface_renderer_not_loaded()),
-            escaped(phrase::surface_drawn_in_part())
+            escaped(phrase::surface_drawn_in_part()),
+            escaped(phrase::surface_changed_dropping_words())
         ));
         let above = a2ui::above_surface(&said);
         if above == whole {
@@ -2161,11 +2165,12 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .page{white-space:pre-wrap}\
 .prose,.a2ui{white-space:normal;font-size:var(--size-row);line-height:1.5;overflow-wrap:anywhere}\
 .written .quiet{margin:0 0 8px;color:var(--muted);font-size:var(--size-detail)}\
-.written .above,.written .drawn,.written .refused,.written .unloaded,.written .faulted{display:none}\
+.written .above,.written .drawn,.written .refused,.written .unloaded,.written .faulted,.written .dropped{display:none}\
 .written:has(.a2ui[data-drawn]) .whole{display:none}\
 .written:has(.a2ui[data-drawn]) :is(.above,.drawn){display:block}\
 .written:has(.a2ui[data-refused]) .refused{display:block}\
 .written:has(.a2ui[data-unloaded]) .unloaded{display:block}\
+.written:has(.a2ui[data-dropped]) .dropped{display:block}\
 .written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}\
 .written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
 .written .a2ui[data-faulted]{margin-top:12px}\
@@ -7408,6 +7413,7 @@ mod tests {
                 "quiet refused",
                 "quiet unloaded",
                 "quiet faulted",
+                "quiet dropped",
                 "prose whole",
                 "prose above",
                 "quiet drawn",
@@ -7435,6 +7441,14 @@ mod tests {
             phrase::surface_renderer_not_loaded()
         );
         assert_eq!(says("quiet faulted"), phrase::surface_drawn_in_part());
+        assert_eq!(
+            says("quiet dropped"),
+            phrase::surface_changed_dropping_words()
+        );
+        assert!(
+            STYLE.contains(".written:has(.a2ui[data-dropped]) .dropped{display:block}"),
+            "{STYLE}"
+        );
         assert!(
             STYLE.contains(".written:has(.a2ui[data-drawn]) .whole{display:none}"),
             "{STYLE}"
@@ -7575,6 +7589,10 @@ mod tests {
                     "quiet faulted".to_string(),
                     phrase::surface_drawn_in_part().to_string()
                 ),
+                (
+                    "quiet dropped".to_string(),
+                    phrase::surface_changed_dropping_words().to_string()
+                ),
                 ("prose".to_string(), "The lamp is dim.".to_string()),
                 ("quiet drawn".to_string(), phrase::surface_drawn(false)),
                 ("a2ui".to_string(), String::new()),
@@ -7623,6 +7641,7 @@ mod tests {
                 "quiet refused",
                 "quiet unloaded",
                 "quiet faulted",
+                "quiet dropped",
                 "prose",
                 "quiet drawn",
                 "a2ui"
