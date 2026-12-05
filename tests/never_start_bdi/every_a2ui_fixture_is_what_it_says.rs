@@ -106,14 +106,16 @@ const COVERED_FUNCTIONS: [&str; 12] = [
 ];
 
 /// Every reason the convention gives a viewer for drawing the description
-/// instead, as an expectation's `because` names it.
-const REASONS: [&str; 6] = [
+/// instead, and the two `bdi` adds, as an expectation's `because` names it.
+const REASONS: [&str; 8] = [
     "malformed",
     "surface_id",
     "version",
     "catalog",
     "component",
     "agent_function",
+    "too_large",
+    "grows",
 ];
 
 const CREATE_SURFACE_KEYS: [&str; 6] = [
@@ -317,6 +319,21 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         return Err("agent_function");
     }
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
+    let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
+    nesting(&components, "root", &mut Vec::new(), &mut BTreeMap::new())?;
+    let mut walk = Walk {
+        components: &components,
+        model: &model,
+        left: MOST_DRAWN,
+        writes: Vec::new(),
+        lists: Vec::new(),
+    };
+    if !walk.draws_within("root", "") {
+        return Err("too_large");
+    }
+    if walk.grows() {
+        return Err("grows");
+    }
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
     let mut templates = Vec::new();
@@ -332,8 +349,220 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     Ok(Surface {
         components,
         templated,
-        model: create.get("dataModel").cloned().unwrap_or(Value::Null),
+        model,
     })
+}
+
+/// How deep the components drawn from `id` nest, `id` included, counting
+/// a template's component whether or not its list holds anything.
+/// `malformed` where one is drawn inside itself, and `too_large` where they
+/// nest more than `MOST_NESTED` deep from the root. `on_the_way` holds the
+/// components `id` is drawn inside, and `depths` how deep each component
+/// already walked nests.
+fn nesting(
+    components: &BTreeMap<String, Map<String, Value>>,
+    id: &str,
+    on_the_way: &mut Vec<String>,
+    depths: &mut BTreeMap<String, usize>,
+) -> Result<usize, &'static str> {
+    if let Some(depth) = depths.get(id) {
+        return Ok(*depth);
+    }
+    if on_the_way.iter().any(|seen| seen == id) {
+        return Err("malformed");
+    }
+    if on_the_way.len() >= MOST_NESTED {
+        return Err("too_large");
+    }
+    on_the_way.push(id.to_owned());
+    let mut deepest = 0;
+    for child in children(&components[id], &mut Vec::new()) {
+        deepest = deepest.max(nesting(components, &child, on_the_way, depths)?);
+    }
+    on_the_way.pop();
+    let depth = deepest + 1;
+    if on_the_way.len() + depth > MOST_NESTED {
+        return Err("too_large");
+    }
+    depths.insert(id.to_owned(), depth);
+    Ok(depth)
+}
+
+/// The most components a surface may draw, counting a component once for
+/// each place it is drawn.
+const MOST_DRAWN: usize = 10_000;
+
+/// The most components a surface may nest one inside another, the root
+/// included.
+const MOST_NESTED: usize = 64;
+
+/// The basic catalog's components that write their `value` as the reader
+/// changes it.
+const INPUTS: [&str; 5] = [
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+];
+
+/// The components a surface draws from its root, with what each input
+/// writes and each list a template draws.
+struct Walk<'a> {
+    components: &'a BTreeMap<String, Map<String, Value>>,
+    model: &'a Value,
+    /// How many more components the surface may draw.
+    left: usize,
+    /// The JSON Pointer each input's value is bound to, the input's id, and
+    /// what it writes there.
+    writes: Vec<(String, String, Writes)>,
+    /// The JSON Pointer of each list a template draws, and what the data
+    /// model holds there.
+    lists: Vec<(String, Option<Value>)>,
+}
+
+/// What an input writes at the path its value is bound to.
+enum Writes {
+    /// A value that is not a list.
+    NotAList,
+    /// A list of the one option chosen.
+    OneChoice,
+    /// A list of the options chosen from these.
+    Choices(Vec<Value>),
+}
+
+impl Writes {
+    /// What the input written as `input` writes.
+    fn of(input: &Map<String, Value>) -> Writes {
+        if input.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
+            return Writes::NotAList;
+        }
+        if input.get("variant").and_then(Value::as_str) != Some("multipleSelection") {
+            return Writes::OneChoice;
+        }
+        Writes::Choices(
+            input["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| option["value"].clone())
+                .collect(),
+        )
+    }
+}
+
+impl Walk<'_> {
+    /// Whether the component `id`, and everything drawn inside it, take no
+    /// more of the components the surface may draw than are left, where
+    /// relative paths start from `base`.
+    fn draws_within(&mut self, id: &str, base: &str) -> bool {
+        let Some(rest) = self.left.checked_sub(1) else {
+            return false;
+        };
+        self.left = rest;
+        let component = &self.components[id];
+        let kind = component.get("component").and_then(Value::as_str);
+        let bound = component
+            .get("value")
+            .and_then(|value| value.get("@path"))
+            .and_then(Value::as_str);
+        if let (Some(kind), Some(path)) = (kind, bound) {
+            if INPUTS.contains(&kind) {
+                self.writes
+                    .push((pointer(base, path), id.to_owned(), Writes::of(component)));
+            }
+        }
+        let mut templates = Vec::new();
+        let listed = children(component, &mut templates);
+        let drawn_from_a_template = |child: &String| templates.iter().any(|(id, _)| id == child);
+        listed
+            .iter()
+            .filter(|child| !drawn_from_a_template(child))
+            .all(|child| self.draws_within(child, base))
+            && templates.iter().all(|(child, path)| {
+                let list = pointer(base, path);
+                let now = self.model.pointer(&list).cloned();
+                let items = now.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
+                self.lists.push((list.clone(), now));
+                (0..items).all(|item| self.draws_within(child, &format!("{list}/{item}")))
+            })
+    }
+
+    /// Whether an input could lengthen a list a template draws: by writing
+    /// past its last item, or by writing in its place a list that can hold
+    /// more than it does. A picker writing in a list's place can hold any
+    /// list where another input writes there too, or inside or around it.
+    fn grows(&self) -> bool {
+        self.writes.iter().any(|(write, by, writes)| {
+            self.lists.iter().any(|(list, now)| {
+                let items = now.as_ref().and_then(Value::as_array);
+                if write == list {
+                    return match writes {
+                        Writes::NotAList => false,
+                        Writes::OneChoice => items.is_none_or(Vec::is_empty),
+                        Writes::Choices(_) if self.written_by_another(write, by) => true,
+                        Writes::Choices(options) => options
+                            .iter()
+                            .any(|option| items.is_none_or(|items| !items.contains(option))),
+                    };
+                }
+                let Some(rest) = write
+                    .strip_prefix(list.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                else {
+                    return false;
+                };
+                let item = rest.split('/').next().unwrap_or_default();
+                let Some(item) = an_index(item) else {
+                    return false;
+                };
+                match now {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Array(items)) => item >= items.len(),
+                    Some(_) => false,
+                }
+            })
+        })
+    }
+
+    /// Whether an input other than `by` writes at `write`, inside it, or at
+    /// a place that holds it.
+    fn written_by_another(&self, write: &str, by: &str) -> bool {
+        let within = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.writes.iter().any(|(other, other_by, _)| {
+            (other == write && other_by != by) || within(write, other) || within(other, write)
+        })
+    }
+}
+
+/// The index a JSON Pointer segment names in a list, where it is written as
+/// one: `0`, or digits that do not start with `0`.
+fn an_index(segment: &str) -> Option<usize> {
+    let written_as_one = segment == "0"
+        || (!segment.is_empty()
+            && !segment.starts_with('0')
+            && segment.bytes().all(|byte| byte.is_ascii_digit()));
+    written_as_one.then(|| segment.parse().ok()).flatten()
+}
+
+/// The JSON Pointer A2UI's renderer reads `path` at from `base`: `path`
+/// itself where it starts with `/`, `base` where it is empty or `.`, and
+/// `path` under `base` otherwise, with every empty segment dropped.
+fn pointer(base: &str, path: &str) -> String {
+    let joined = match path {
+        absolute if absolute.starts_with('/') => absolute.to_owned(),
+        "" | "." => base.to_owned(),
+        relative => format!("{base}/{relative}"),
+    };
+    joined
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
 }
 
 /// Checks a message against one of A2UI v1.0's own schemas, with the basic
@@ -1177,6 +1406,154 @@ fn the_refused_fixtures_cover_every_reason_for_drawing_the_description() {
         .filter(|reason| !given.contains(**reason))
         .collect();
     assert!(missing.is_empty(), "no fixture is refused as {missing:?}");
+}
+
+/// An input grows a list a template draws only where both viewers say it
+/// does: where it writes past the list's last item, or writes in the list's
+/// place a list that can hold more than the list does.
+#[test]
+fn an_input_grows_a_templated_list_only_where_the_viewers_say_it_does() {
+    let over_rows = |input: Value, rows: Value| {
+        json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "ark-7e5",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                    {"id": "root", "component": "Column", "children": ["list", "input"]},
+                    {"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}},
+                    {"id": "row", "component": "Text", "text": "a row"},
+                    input,
+                ],
+                "dataModel": {"rows": rows}
+            }
+        })
+        .to_string()
+    };
+    let check_box = |path: &str| json!({"id": "input", "component": "CheckBox", "label": "Taken", "value": {"@path": path}});
+    let picker = |variant: &str, options: &[&str]| {
+        let options: Vec<Value> = options
+            .iter()
+            .map(|value| json!({"label": value, "value": value}))
+            .collect();
+        json!({"id": "input", "component": "ChoicePicker", "variant": variant,
+               "options": options, "value": {"@path": "/rows"}})
+    };
+    let cases = [
+        (
+            "a CheckBox in the list's place",
+            check_box("/rows"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox at a key",
+            check_box("/rows/taken"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox on an item",
+            check_box("/rows/0"),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "a CheckBox past the end",
+            check_box("/rows/1"),
+            json!(["a"]),
+            Some("grows"),
+        ),
+        (
+            "one choice over one item",
+            picker("mutuallyExclusive", &["a", "b"]),
+            json!(["a"]),
+            None,
+        ),
+        (
+            "one choice over none",
+            picker("mutuallyExclusive", &["a", "b"]),
+            json!([]),
+            Some("grows"),
+        ),
+        (
+            "choices the list holds",
+            picker("multipleSelection", &["a", "b"]),
+            json!(["a", "b"]),
+            None,
+        ),
+        (
+            "a choice the list lacks",
+            picker("multipleSelection", &["a", "b", "c"]),
+            json!(["a", "b"]),
+            Some("grows"),
+        ),
+    ];
+    for (case, input, rows, refused) in cases {
+        assert_eq!(
+            read_stored("ark-7e5", &over_rows(input, rows)).err(),
+            refused,
+            "{case}"
+        );
+    }
+}
+
+/// Both viewers find a component drawn inside itself malformed, and
+/// components nested more than sixty-four deep too large, whether or not a
+/// template on the way draws anything.
+#[test]
+fn a_component_drawn_inside_itself_is_malformed_and_one_nested_too_deep_too_large() {
+    let surface = |components: Vec<Value>| {
+        json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "ark-7e6",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": components,
+                "dataModel": {"rows": []}
+            }
+        })
+        .to_string()
+    };
+    let around = |child: &str| json!({"id": "root", "component": "Column", "children": [child]});
+    let itself = surface(vec![
+        around("loop"),
+        json!({"id": "loop", "component": "Card", "child": "loop"}),
+    ]);
+    let through_an_empty_list = surface(vec![
+        around("list"),
+        json!({"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+        json!({"id": "row", "component": "Card", "child": "list"}),
+    ]);
+    let mut deep = vec![
+        around("list"),
+        json!({"id": "list", "component": "List", "children": {"componentId": "c1", "path": "/rows"}}),
+    ];
+    for at in 1..64 {
+        deep.push(
+            json!({"id": format!("c{at}"), "component": "Card", "child": format!("c{}", at + 1)}),
+        );
+    }
+    deep.push(json!({"id": "c64", "component": "Text", "text": "the floor"}));
+    let mut far_deeper = vec![around("c1")];
+    for at in 1..20_000 {
+        far_deeper.push(
+            json!({"id": format!("c{at}"), "component": "Card", "child": format!("c{}", at + 1)}),
+        );
+    }
+    far_deeper.push(json!({"id": "c20000", "component": "Text", "text": "the floor"}));
+    for (case, stored, refused) in [
+        ("itself", itself, "malformed"),
+        ("through an empty list", through_an_empty_list, "malformed"),
+        ("deep under an empty list", surface(deep), "too_large"),
+        ("far deeper than that", surface(far_deeper), "too_large"),
+    ] {
+        assert_eq!(
+            read_stored("ark-7e6", &stored).err(),
+            Some(refused),
+            "{case}"
+        );
+    }
 }
 
 #[test]

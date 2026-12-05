@@ -1770,11 +1770,17 @@ fn greyed(rows: Vec<Row>) -> Vec<Row> {
         .collect()
 }
 
-/// The glyph the terminal draws for one of the basic catalog's icons. A name
+/// The glyph the terminal draws for an icon. A name a binding brings that
 /// the catalog does not list, or an icon drawn from an SVG path, is drawn as
 /// a plain diamond rather than left out.
 fn icon(name: &str) -> &'static str {
-    match name {
+    glyph(name).unwrap_or("◇")
+}
+
+/// The glyph the terminal draws for each name the basic catalog lists for
+/// an icon, and nothing for any other name.
+pub(super) fn glyph(name: &str) -> Option<&'static str> {
+    Some(match name {
         "accountCircle" | "person" => "👤",
         "add" => "+",
         "arrowBack" => "←",
@@ -1829,8 +1835,8 @@ fn icon(name: &str) -> &'static str {
         "volumeMute" | "volumeOff" => "🔇",
         "volumeUp" => "🔊",
         "warning" => "⚠",
-        _ => "◇",
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7e4",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["moorings", "far"]},
+      {"id": "moorings", "component": "List", "children": {"componentId": "mooring", "path": "/moorings"}},
+      {"id": "mooring", "component": "CheckBox", "label": {"@path": "name"}, "value": {"@path": "taken"}},
+      {"id": "far", "component": "CheckBox", "label": "The far buoy is taken", "value": {"@path": "/moorings/5/taken"}}
+    ],
+    "dataModel": {"moorings": [{"name": "North buoy", "taken": false}, {"name": "South buoy", "taken": true}]}
+  }
+}
