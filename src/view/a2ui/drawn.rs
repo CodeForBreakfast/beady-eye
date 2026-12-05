@@ -594,6 +594,11 @@ fn beside_or_under(budget: &Budget, children: Vec<Beside>, width: usize) -> Vec<
                 let shift = row.spans.len();
                 row.links
                     .extend(cell.links.into_iter().map(|(span, to)| (span + shift, to)));
+                row.placed.extend(
+                    cell.placed
+                        .into_iter()
+                        .map(|(span, how)| (span + shift, how)),
+                );
                 row.spans.extend(cell.spans);
             }
             row

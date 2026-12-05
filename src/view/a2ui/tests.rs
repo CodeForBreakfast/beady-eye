@@ -435,8 +435,8 @@ fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
 
 /// Where the terminal holds an Image's picture, the Image draws it above
 /// its description, in cells whose colours are the picture's id and its
-/// placement's, and places it from every row. Where the terminal holds none, the Image draws
-/// its link, and asks for the picture.
+/// placement's, and places it from every row. Where the terminal holds
+/// none, the Image draws its link, and asks for the picture.
 #[test]
 fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not() {
     const CHART: &str = "https://charts.example.org/n.png";
@@ -497,6 +497,66 @@ fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not
         ]
     );
     assert!(held.wanted.is_empty());
+}
+
+/// An Image laid beside its siblings places its picture from every row it
+/// draws, at the span its cells start.
+#[test]
+fn an_image_beside_its_siblings_places_its_picture() {
+    const CHART: &str = "https://charts.example.org/n.png";
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["berth", "chart"]}),
+        json!({"id": "berth", "component": "Text", "text": "North"}),
+        json!({
+            "id": "chart",
+            "component": "Image",
+            "url": CHART,
+            "description": "Depth chart",
+        }),
+    ];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let chart = Picture {
+        id: 0xBD_0001,
+        width: 40,
+        height: 40,
+    };
+    let pictures = Pictures {
+        held: [(CHART.to_string(), chart)].into(),
+        cell: Cell::UNSAID,
+    };
+    let drawn = surface.drawn_with(80, &pictures).expect("it is drawn");
+    assert!(
+        drawn.rows[0].iter().any(|span| span.content == "North"),
+        "{:?}",
+        drawn.rows
+    );
+    let pictured: Vec<usize> = drawn
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, spans)| {
+            spans
+                .iter()
+                .any(|span| span.content.starts_with('\u{10EEEE}'))
+        })
+        .map(|(row, _)| row)
+        .collect();
+    assert!(!pictured.is_empty(), "{:?}", drawn.rows);
+    assert_eq!(
+        drawn
+            .placed
+            .iter()
+            .map(|(row, _, _)| *row)
+            .collect::<Vec<_>>(),
+        pictured
+    );
+    for (row, span, _) in &drawn.placed {
+        assert!(
+            drawn.rows[*row][*span].content.starts_with('\u{10EEEE}'),
+            "{:?}",
+            drawn.rows[*row]
+        );
+    }
 }
 
 /// An image links only to a web address with a host. A local file, a
