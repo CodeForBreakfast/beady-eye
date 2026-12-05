@@ -25,33 +25,42 @@ const REACHED_AT: usize = 80;
 /// surface has no place for one, or cannot be drawn, what is carried says
 /// it was dropped.
 pub(crate) fn carried(touched: &Touched, stored: &str, bead: &str) -> Touched {
+    let nothing_carried = Touched {
+        dropped: touched.dropped || !touched.given.is_empty(),
+        ..Touched::default()
+    };
+    let (Some(given_in), Ok(mut surface), Ok(bound)) =
+        (&touched.model, read(stored, bead), bound_by(stored, bead))
+    else {
+        return nothing_carried;
+    };
     let mut carried = Touched {
         dropped: touched.dropped,
         ..Touched::default()
     };
-    let (Some(given_in), Ok(surface), Ok(bound)) =
-        (&touched.model, read(stored, bead), bound_by(stored, bead))
-    else {
-        carried.dropped |= !touched.given.is_empty();
-        return carried;
-    };
-    let mut model = surface.model;
     for at in &touched.given {
         let written = given_in
             .pointer(at)
             .filter(|_| bound.contains(at))
-            .and_then(|value| set(&model, at, value.clone()).ok());
+            .and_then(|value| set(&surface.model, at, value.clone()).ok());
         match written {
             Some(written) => {
-                model = written;
+                surface.model = written;
                 carried.given.insert(at.clone());
             }
             None => carried.dropped = true,
         }
     }
-    if !carried.given.is_empty() {
-        carried.model = Some(model);
+    if carried.given.is_empty() {
+        return carried;
     }
+    if surface
+        .drawn_with(REACHED_AT, Pictures::NONE, Takes::NoAnswer)
+        .is_err()
+    {
+        return nothing_carried;
+    }
+    carried.model = Some(surface.model);
     carried
 }
 
@@ -121,6 +130,24 @@ impl Surface {
             control,
             choosing,
         })
+    }
+
+    /// The input a press reaches on this surface that writes its value at
+    /// `at`, a JSON Pointer, on a bead that takes an answer from a press
+    /// where `answerable`.
+    pub(crate) fn input_writing(&self, at: &str, answerable: bool) -> Option<Pressable> {
+        let takes = if answerable {
+            Takes::Answers
+        } else {
+            Takes::NoAnswer
+        };
+        let drawn = self.drawn_with(REACHED_AT, Pictures::NONE, takes).ok()?;
+        drawn
+            .pressable
+            .into_iter()
+            .map(|drawn| drawn.pressable)
+            .filter(|pressable| pressable.choice.is_none())
+            .find(|pressable| self.writes_at(pressable).as_deref() == Some(at))
     }
 
     /// The Button or input a press reaches on this surface that is `held`,
@@ -286,6 +313,29 @@ mod tests {
             json!({}),
         );
         assert!(carried(&after, &plain, BEAD).dropped);
+    }
+
+    /// A surface that reads but that the window refuses as it draws it,
+    /// here for a template its data model holds that does not read, takes
+    /// nothing the reader gave, though it binds the place they gave it at.
+    #[test]
+    fn a_surface_the_window_refuses_as_it_draws_takes_nothing() {
+        let touched = given(json!({}), &[("/note", json!("Trim"))]);
+        let refusing = stored(
+            json!([
+                {"id": "root", "component": "Column", "children": ["note", "said"]},
+                {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+                {"id": "said", "component": "Text",
+                 "text": {"@call": "formatString", "args": {"value": {"@path": "/said"}}}}
+            ]),
+            json!({"note": "", "said": "${/cut off}"}),
+        );
+
+        let carried = carried(&touched, &refusing, BEAD);
+
+        assert_eq!(carried.model, None);
+        assert!(carried.given.is_empty());
+        assert!(carried.dropped);
     }
 
     /// An option of a ChoicePicker is held by its value, wherever the new

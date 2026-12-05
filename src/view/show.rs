@@ -271,6 +271,13 @@ impl Show {
         touched.dropped = false;
     }
 
+    /// Say over `node`'s A2UI surface, stored as `stored`, that it changed
+    /// under an entry the reader was typing a value into and has no place
+    /// for the value.
+    pub(crate) fn dropped_an_entry(&mut self, node: &Node, stored: &str) {
+        self.keeping(node, stored).dropped = true;
+    }
+
     /// Carry what the reader has done to `node`'s A2UI surface into the one
     /// its surface key now holds, `stored`, where that is another, as
     /// `bdi web` carries it: the values they gave, and the ring, where it is

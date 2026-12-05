@@ -1392,12 +1392,62 @@ impl Shown {
     /// into the surface its key holds now, where a collection has changed
     /// it, and start keeping for the bead where the window was keeping for
     /// another.
+    ///
+    /// An entry open on the surface that changed carries too, as the words
+    /// being typed into a field on the page do. It stays open with its words
+    /// on the input that writes the same place in the new surface, asking
+    /// as that input asks, and the ring goes to that input. Where no input
+    /// writes there, the entry goes, the foot says why and the window says
+    /// it dropped something.
     fn settle_surface(&mut self) {
         let Some(node) = show::selected(&self.forest) else {
             return;
         };
         let stored = show::surface_of(node, self.drawing.surface_key.as_deref());
+        let typing_at = match self.entry.as_ref().map(|entry| (&entry.takes, &entry.bead)) {
+            Some((
+                Takes::Value {
+                    stored: on, input, ..
+                },
+                bead,
+            )) if *bead == node.key() && stored != Some(on.as_str()) => Some(
+                show::surface(on, &node.id, self.show.touched(node, on))
+                    .ok()
+                    .and_then(|was| was.writes_at(input)),
+            ),
+            _ => None,
+        };
         self.show.carry(node, stored);
+        let Some(typing_at) = typing_at else {
+            return;
+        };
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let moved = stored.zip(typing_at).and_then(|(stored, at)| {
+            let surface = show::surface(stored, &node.id, self.show.touched(node, stored)).ok()?;
+            let input = surface.input_writing(&at, node.awaits_a_human())?;
+            match surface.operated(&input, &now) {
+                Operated::Asks { asks, obscured, .. } => Some((stored, input, asks, obscured)),
+                _ => None,
+            }
+        });
+        match (moved, self.entry.as_mut()) {
+            (Some((stored, input, asks, obscured)), Some(entry)) => {
+                entry.takes = Takes::Value {
+                    stored: stored.to_string(),
+                    input: input.clone(),
+                    asks,
+                    obscured,
+                };
+                self.show.press_on(input);
+            }
+            _ => {
+                self.entry = None;
+                self.said = Some(Said::NotEntered(phrase::surface_changed().to_string()));
+                if let Some(stored) = stored {
+                    self.show.dropped_an_entry(node, stored);
+                }
+            }
+        }
     }
 
     /// The bead the window's ring is on, where it is on one the forest draws.
@@ -4439,23 +4489,63 @@ mod tests {
         assert!(!shown.holds_a_modal());
     }
 
-    /// What is typed into a field's entry is not entered where a collection
-    /// has written the bead's surface afresh since the entry opened, because
-    /// the field it was typed for may now write somewhere else, and the foot
-    /// says why.
+    /// Type `typed` into the entry over whatever it held, leaving it open.
+    fn typing_into_the_entry(shown: &mut Shown, typed: &str) {
+        assert!(shown.entry.is_some(), "the entry is up");
+        shown.typing(Typing::Edit(Edit::RubOutToStart));
+        for glyph in typed.chars() {
+            shown.typing(Typing::Edit(Edit::Character(glyph)));
+        }
+    }
+
+    /// An entry open when a collection changes the bead's surface stays
+    /// open with the words typed into it, on the input that writes the same
+    /// place in the new surface, and asks for it as that input asks. Enter
+    /// then gives the words to that input.
     #[test]
-    fn an_entry_opened_on_a_surface_since_rewritten_enters_nothing() {
+    fn an_entry_open_when_the_surface_changes_stays_open_on_the_input_writing_its_place() {
+        let mut shown = pressing_on(a_surface_counting_wicks());
+        ring_on(&mut shown, &on("note", &[2]));
+        assert!(shown.press());
+        typing_into_the_entry(&mut shown, "Trim them");
+
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["said", "remark"]},
+                {"id": "said", "component": "Text", "text": "Say how to trim them"},
+                {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "note"}}
+            ]),
+            serde_json::json!({"note": ""}),
+        )));
+
+        let entry = shown.entry.as_ref().expect("the entry is still up");
+        assert_eq!(entry.asks(), "Remark: ");
+        assert_eq!(entry.query.typed(), "Trim them");
+        assert!(shown.typing(Typing::Sought));
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Remark: Trim them");
+        assert!(!says_it_dropped(&rows), "{rows:#?}");
+        assert_eq!(shown.show.on_pressable(), Some(&on("remark", &[1])));
+    }
+
+    /// An entry open when a collection writes the bead's surface afresh
+    /// with no input writing the place it was typing a value for is taken
+    /// away, and the window and the foot say so.
+    #[test]
+    fn an_entry_open_when_the_surface_changes_goes_where_nothing_writes_its_place() {
         let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
         ring_on(&mut shown, &on("note", NOTE));
         assert!(shown.press());
+        typing_into_the_entry(&mut shown, "Lighter at dawn");
 
         let rebound = fixture("inputs").stored.replace(
             r#""Notes for the skipper", "variant": "longText", "value": {"@path": "/input/note"}"#,
             r#""Notes for the crew", "variant": "longText", "value": {"@path": "/input/crew_note"}"#,
         );
         shown.collected(storing(rebound));
-        typed_over(&mut shown, "Lighter at dawn");
 
+        assert!(shown.entry.is_none(), "the entry is still up");
         assert_eq!(
             shown.said,
             Some(Said::NotEntered(
@@ -4464,20 +4554,22 @@ mod tests {
         );
         let rows = bead_view(&mut shown, 120, 40);
         drawn_on(&rows, "Notes for the crew");
+        assert!(says_it_dropped(&rows), "{rows:#?}");
         assert!(
             rows.iter().all(|row| !row.contains("Lighter at dawn")),
             "{rows:#?}"
         );
     }
 
-    /// What is typed into a field's entry is not entered where a collection
-    /// has taken the bead's surface away since the entry opened, and the
-    /// foot says why rather than dropping it unsaid.
+    /// An entry open when a collection takes the bead's surface away is
+    /// taken away with it, and the foot says why rather than dropping it
+    /// unsaid.
     #[test]
-    fn an_entry_opened_on_a_surface_since_taken_away_enters_nothing() {
+    fn an_entry_open_when_the_surface_is_taken_away_goes_with_it() {
         let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
         ring_on(&mut shown, &on("note", NOTE));
         assert!(shown.press());
+        typing_into_the_entry(&mut shown, "Lighter at dawn");
 
         let mut bare = labelled_grove("inputs", AWAITING_A_HUMAN);
         for tree in &mut bare.collected {
@@ -4485,8 +4577,8 @@ mod tests {
         }
         bare.trees = bare.collected.clone();
         shown.collected(bare);
-        typed_over(&mut shown, "Lighter at dawn");
 
+        assert!(shown.entry.is_none(), "the entry is still up");
         assert_eq!(
             shown.said,
             Some(Said::NotEntered(

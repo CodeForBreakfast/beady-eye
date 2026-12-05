@@ -4493,7 +4493,12 @@ Where the new surface has no place for one, or cannot be drawn, a line over
 it says so until the reader next gives a value. The ring stays on the same
 control of the same component, and on an option of a ChoicePicker wherever
 that option now sits. Where the new surface draws no such control, the ring
-is on nothing, so that `Enter` presses nothing the reader did not mean.
+is on nothing, so that `Enter` presses nothing the reader did not mean. An
+entry open as the surface changes carries too, as words being typed into a
+field on the page do. It stays open with its words on the input that writes
+the same place in the new surface, and the ring goes to that input. Where no
+input writes there, the entry goes, the foot says why, and the line over the
+surface says something was dropped.
 
 The window resolves the data
 bindings, `@index`, the format functions, the logic functions and the
