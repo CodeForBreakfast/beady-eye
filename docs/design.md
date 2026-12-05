@@ -4358,7 +4358,9 @@ its own:
   The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
   terminal whether it speaks the protocol, and waits for nothing: an answer
   arrives among the reader's keys, where the keys thread takes it out, and a
-  terminal that never answers is drawn no picture. Once the terminal has
+  terminal that never answers is drawn no picture. An answer can arrive in
+  parts, so keys that may begin one, Esc and Alt+_ among them, are held for
+  50 ms for the rest of it. Once the terminal has
   said it draws pictures, opening the window on a bead fetches the picture
   each linked Image names, the way a browser fetches it for the page. The
   fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
@@ -4368,7 +4370,11 @@ its own:
   At most four pictures are fetched at once, and at most 256 in a run. The
   terminal is sent each picture once, and the window draws it in kitty's
   Unicode placeholder cells, as wide as its pixels fill and no wider than the
-  window, so it scrolls and is covered as text is.
+  window, so it scrolls and is covered as text is. Each size a picture is
+  drawn at is a placement of its own, and every row of cells places it. The
+  pictures sent take at most 256 MiB once the terminal has decoded them,
+  short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
+  that is not sent, and its Image draws its link.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`

@@ -22,6 +22,12 @@ const MOST_ASKED: usize = 256;
 /// The most pictures being fetched at once. The rest wait their turn.
 const MOST_AT_ONCE: usize = 4;
 
+/// The most memory, in bytes, the pictures `bdi` sends may take in the
+/// terminal once it has decoded them. kitty and Ghostty each keep 320 MiB
+/// of pictures for a screen and drop the oldest past it, and every program
+/// drawing in the terminal shares that, so `bdi` keeps to a share of it.
+const MOST_DECODED: u64 = 256 * 1024 * 1024;
+
 pub(super) struct Pictured {
     /// Whether the terminal has said it draws pictures.
     draws: bool,
@@ -37,6 +43,8 @@ pub(super) struct Pictured {
     held: Pictures,
     /// Each picture fetched and not yet sent, with the id it is sent under.
     unsent: Vec<(u32, Png)>,
+    /// The memory the pictures held take in the terminal.
+    decoded: u64,
 }
 
 impl Pictured {
@@ -49,6 +57,7 @@ impl Pictured {
             fetching: 0,
             held: Pictures::NONE.clone(),
             unsent: Vec::new(),
+            decoded: 0,
         }
     }
 
@@ -100,6 +109,11 @@ impl Pictured {
         let Some(png) = fetched.png else {
             return false;
         };
+        let decoded = self.decoded + u64::from(png.width) * u64::from(png.height) * 4;
+        if decoded > MOST_DECODED {
+            return false;
+        }
+        self.decoded = decoded;
         let Ok(count) = u32::try_from(self.held.held.len()) else {
             return false;
         };
@@ -237,6 +251,38 @@ mod tests {
         assert_eq!((held.width, held.height), (640, 320));
         assert_eq!(pictured.sending(), picture::transmitted(held.id, &png));
         assert_eq!(pictured.sending(), "");
+    }
+
+    /// The terminal drops pictures it holds once they take more memory than
+    /// it keeps for them. A picture that would take `bdi`'s past its share
+    /// is not sent, and its Image draws its link, rather than one the
+    /// terminal has dropped drawing nothing.
+    #[test]
+    fn a_picture_past_the_terminals_memory_for_them_is_not_sent() {
+        let (mut pictured, _) = asking();
+        let side = 4096;
+        let fits = usize::try_from(MOST_DECODED / (u64::from(side) * u64::from(side) * 4))
+            .expect("a count");
+        let urls: Vec<String> = (0..=fits)
+            .map(|n| format!("https://charts.example.org/berth-{n}.png"))
+            .collect();
+        let held: Vec<bool> = urls
+            .iter()
+            .map(|url| {
+                pictured.fetched(Fetched {
+                    url: url.clone(),
+                    png: Some(Png {
+                        bytes: png_of(side, side),
+                        width: side,
+                        height: side,
+                    }),
+                })
+            })
+            .collect();
+        assert!(held[..fits].iter().all(|held| *held), "{held:?}");
+        assert!(!held[fits]);
+        assert_eq!(pictured.held().held.len(), fits);
+        assert!(!pictured.held().held.contains_key(&urls[fits]));
     }
 
     #[test]
