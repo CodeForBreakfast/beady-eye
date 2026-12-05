@@ -32,7 +32,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::{Node, Snapshot};
 use crate::model::types::{Comment, PaneKey};
 use crate::view::a2ui::picture::{Cell, Pictures};
-use crate::view::a2ui::{self, Pressed};
+use crate::view::a2ui::{self, Operated, Pressable, Pressed};
 use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
@@ -716,8 +716,11 @@ impl Shown {
                 screen,
                 node,
                 Describing::of(
-                    show::surface_of(node, self.drawing.surface_key.as_deref()),
+                    node,
+                    self.drawing.surface_key.as_deref(),
                     self.pictured.held(),
+                    self.show
+                        .entered_into(node, self.drawing.surface_key.as_deref()),
                 ),
                 &mentioned,
                 comments_on(self.read.as_ref(), node),
@@ -835,14 +838,26 @@ impl Shown {
                 true
             }
             Typing::Sought => {
-                if let Some(Entry { write, bead, query }) = self.entry.take() {
-                    let typed = query.typed().trim().to_string();
-                    if typed.is_empty() && write.needs_words() {
-                        let why = phrase::NOTHING_TYPED.to_string();
-                        self.said = Some(Said::NotWritten { bead, write, why });
-                    } else {
-                        self.make(bead, write, typed);
+                match self.entry.take() {
+                    Some(Entry {
+                        takes: Takes::Words(write),
+                        bead,
+                        query,
+                    }) => {
+                        let typed = query.typed().trim().to_string();
+                        if typed.is_empty() && write.needs_words() {
+                            let why = phrase::NOTHING_TYPED.to_string();
+                            self.said = Some(Said::NotWritten { bead, write, why });
+                        } else {
+                            self.make(bead, write, typed);
+                        }
                     }
+                    Some(Entry {
+                        takes: Takes::Value { input, .. },
+                        bead,
+                        query,
+                    }) => self.enter_value(&bead, &input, query.typed()),
+                    None => {}
                 }
                 true
             }
@@ -872,7 +887,7 @@ impl Shown {
         }
         if write.is_typed() {
             self.entry = Some(Entry {
-                write,
+                takes: Takes::Words(write),
                 bead,
                 query: Query::default(),
             });
@@ -1205,29 +1220,62 @@ impl Shown {
         self.show.bring_back_the_ring() || self.press() || self.follow_related()
     }
 
-    /// Press the Button of the bead's A2UI surface the window's ring is on,
-    /// reporting whether it is on one.
+    /// Press the Button or input of the bead's A2UI surface the window's
+    /// ring is on, reporting whether it is on one.
     ///
     /// A press that answers the bead hands its write to the bead's tracker
     /// the way every write from the window goes, and one that opens a link
-    /// hands it to the opener. A Button is pressed as the frame drew it, so
-    /// the bead is asked again whether it takes an answer, and the press
-    /// works out its checks again, in case a collection has landed since.
+    /// hands it to the opener. A press on a CheckBox or on an option of a
+    /// ChoicePicker changes the value the window keeps for it, and one on a
+    /// TextField or a DateTimeInput opens the entry for its value. A Button
+    /// or input is pressed as the frame drew it, over the values the reader
+    /// has entered, so the bead is asked again whether it takes an answer,
+    /// and the press works out its checks again, in case a collection has
+    /// landed since.
     fn press(&mut self) -> bool {
-        let Some(button) = self.show.on_button().cloned() else {
+        let Some(pressed) = self.show.on_button().cloned() else {
             return false;
         };
         let Some(node) = show::selected(&self.forest) else {
             return false;
         };
-        let surface = show::surface_of(node, self.drawing.surface_key.as_deref())
-            .and_then(|stored| a2ui::read(stored, &node.id).ok());
-        let Some(surface) = surface else {
+        let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
+            return false;
+        };
+        let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
             return false;
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let (bead, answerable) = (node.key(), node.awaits_a_human());
-        match surface.press(&button, &at) {
+        let pressed_a_button = match surface.operated(&pressed, &at) {
+            Operated::Pressed(pressed_a_button) => pressed_a_button,
+            Operated::Changed(model) if answerable => {
+                self.show.enter(node, stored, model);
+                return true;
+            }
+            Operated::Asks {
+                asks,
+                holding,
+                obscured,
+            } if answerable => {
+                self.entry = Some(Entry {
+                    takes: Takes::Value {
+                        input: pressed,
+                        asks,
+                        obscured,
+                    },
+                    bead,
+                    query: Query::holding(&holding),
+                });
+                return true;
+            }
+            Operated::Unchanged(why) => {
+                self.said = Some(Said::NotEntered(phrase::not_entered(&why)));
+                return true;
+            }
+            Operated::Changed(_) | Operated::Asks { .. } | Operated::Nothing => return true,
+        };
+        match pressed_a_button {
             Pressed::Answers(a2ui::Answer { write, given }) if answerable => {
                 self.make(bead, write, given);
             }
@@ -1249,6 +1297,30 @@ impl Shown {
             Pressed::Answers(_) | Pressed::Disabled(_) | Pressed::Nothing => {}
         }
         true
+    }
+
+    /// Enter `typed`, which the reader typed into the entry for the input
+    /// `input` of `bead`'s A2UI surface, into the value the window keeps for
+    /// it, or say why it was not. Nothing where the window has moved off the
+    /// bead, the bead takes no answer any more, or the surface no longer
+    /// draws the input.
+    fn enter_value(&mut self, bead: &BeadKey, input: &Pressable, typed: &str) {
+        let Some(node) = show::selected(&self.forest)
+            .filter(|node| node.key() == *bead && node.awaits_a_human())
+        else {
+            return;
+        };
+        let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
+            return;
+        };
+        let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
+            return;
+        };
+        match surface.entered(input, typed) {
+            Some(Ok(model)) => self.show.enter(node, stored, model),
+            Some(Err(why)) => self.said = Some(Said::NotEntered(phrase::not_entered(&why))),
+            None => {}
+        }
     }
 
     /// The bead the window's ring is on, where it is on one the forest draws.
@@ -1483,15 +1555,43 @@ fn comments_on<'a>(read: Option<&'a CommentsRead>, node: &Node) -> &'a [Comment]
         .map_or(&[], |read| read.comments.as_slice())
 }
 
-/// The entry: the write it takes words for, the bead the write is to, and
-/// what has been typed.
+/// The entry: what it takes, the bead that goes to, and what has been
+/// typed.
 ///
 /// The bead is kept rather than read off the window when Enter is pressed,
-/// so the write goes to the bead the entry was opened on.
+/// so what was typed goes to the bead the entry was opened on.
 struct Entry {
-    write: Write,
+    takes: Takes,
     bead: BeadKey,
     query: Query,
+}
+
+/// What the entry takes.
+enum Takes {
+    /// The words of a write.
+    Words(Write),
+    /// The value of an input of the bead's A2UI surface: the input, what
+    /// the entry asks for it, and whether what is typed is drawn as dots.
+    Value {
+        input: Pressable,
+        asks: String,
+        obscured: bool,
+    },
+}
+
+impl Entry {
+    /// What the entry asks.
+    fn asks(&self) -> &str {
+        match &self.takes {
+            Takes::Words(write) => phrase::asks(*write),
+            Takes::Value { asks, .. } => asks,
+        }
+    }
+
+    /// Whether what is typed is drawn as dots.
+    fn obscured(&self) -> bool {
+        matches!(self.takes, Takes::Value { obscured: true, .. })
+    }
 }
 
 /// Put a paste into a prompt at its cursor, reporting whether what it holds
@@ -1550,7 +1650,10 @@ fn paint(
         Over::Bead(show, surface_key, read, pictures) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
-                let describing = Describing::of(show::surface_of(node, surface_key), pictures);
+                // The window's view keeps what the reader entered, and is
+                // the window's to move as it draws.
+                let entered = show.entered_into(node, surface_key).cloned();
+                let describing = Describing::of(node, surface_key, pictures, entered.as_ref());
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
                 // the ids it answers for are drawn in blue, and the title
@@ -1762,6 +1865,10 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.enter()
     }
 
+    fn entering(&self) -> bool {
+        self.shown.entry.is_some()
+    }
+
     fn retrace(&mut self) -> bool {
         self.shown.retrace()
     }
@@ -1813,12 +1920,14 @@ impl<B: PutBack> View for Screen<B> {
         let keys = keys_under(&over, forest);
         let prompt = match (sought.as_ref(), entry.as_ref()) {
             (_, Some(entry)) => Some(draw::Prompt {
-                asks: phrase::asks(entry.write),
+                asks: entry.asks(),
                 query: &entry.query,
+                obscured: entry.obscured(),
             }),
             (Some(prompt), None) => Some(draw::Prompt {
                 asks: phrase::SEEKING,
                 query: &prompt.query,
+                obscured: false,
             }),
             (None, None) => None,
         };
@@ -2415,6 +2524,7 @@ mod tests {
             prompt: pressed.prompt.map(|query| draw::Prompt {
                 asks: phrase::SEEKING,
                 query,
+                obscured: false,
             }),
             keys: &keys,
         };
@@ -3333,9 +3443,7 @@ mod tests {
     #[test]
     fn enter_on_a_dismissing_button_dismisses_the_bead() {
         let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
-        assert!(shown.apply(Action::NextRelated));
-        assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+        ring_on(&mut shown, &on("drop", &[2, 1]));
 
         assert!(shown.press());
 
@@ -3355,9 +3463,7 @@ mod tests {
     #[test]
     fn a_press_on_a_bead_that_has_stopped_awaiting_a_human_writes_nothing() {
         let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
-        assert!(shown.apply(Action::NextRelated));
-        assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+        ring_on(&mut shown, &on("drop", &[2, 1]));
 
         shown.collected(labelled_grove("dismiss", &[]));
 
@@ -3459,6 +3565,299 @@ mod tests {
         assert_eq!(opening.opened(), [url]);
         assert_eq!(shown.said, Some(Said::Opening(url.to_string())));
         assert_eq!(writing.made(), []);
+    }
+
+    /// Put the window's ring on `target`, stepping with `Tab` and drawing a
+    /// frame after each step, as a reader at the keyboard does.
+    fn ring_on(shown: &mut Shown, target: &Pressable) {
+        for _ in 0..20 {
+            if shown.show.on_button() == Some(target) {
+                return;
+            }
+            assert!(shown.apply(Action::NextRelated), "Tab moves the ring");
+            bead_view(shown, 120, 40);
+        }
+        panic!("Tab never reached {target:?}");
+    }
+
+    fn a_choice_of(id: &str, at: &[usize], choice: usize) -> Pressable {
+        Pressable {
+            choice: Some(choice),
+            ..on(id, at)
+        }
+    }
+
+    /// Type `typed` into the entry over whatever it held, and press Enter.
+    fn typed_over(shown: &mut Shown, typed: &str) {
+        assert!(shown.entry.is_some(), "the entry is up");
+        shown.typing(Typing::Edit(Edit::RubOutToStart));
+        for glyph in typed.chars() {
+            shown.typing(Typing::Edit(Edit::Character(glyph)));
+        }
+        assert!(shown.typing(Typing::Sought));
+        assert!(shown.entry.is_none(), "Enter takes the entry down");
+        bead_view(shown, 120, 40);
+    }
+
+    /// The `inputs` fixture's inputs, where the window draws them.
+    const NOTE: &[usize] = &[0];
+    const TOW: &[usize] = &[1];
+    const BERTHS: &[usize] = &[2];
+    const CREW: &[usize] = &[3];
+    const START: &[usize] = &[4];
+    const BOOK: &[usize] = &[5];
+
+    /// Set the `inputs` fixture's input `component` to `value` with the
+    /// window's keys: `Enter` on a CheckBox that does not hold it, on each
+    /// option to choose, and on a field to type its value into the entry.
+    fn set_in_the_window(shown: &mut Shown, component: &str, value: &serde_json::Value) {
+        let options = |id: &str| match id {
+            "berths" => vec!["north", "south", "fuel"],
+            _ => vec!["day", "night"],
+        };
+        match component {
+            "note" => {
+                ring_on(shown, &on("note", NOTE));
+                assert!(shown.press());
+                typed_over(shown, value.as_str().expect("text"));
+            }
+            "tow" => {
+                if value != &serde_json::json!(false) {
+                    ring_on(shown, &on("tow", TOW));
+                    assert!(shown.press());
+                    bead_view(shown, 120, 40);
+                }
+            }
+            "berths" | "crew" => {
+                let at = if component == "berths" { BERTHS } else { CREW };
+                for chosen in value.as_array().expect("a list") {
+                    let choice = options(component)
+                        .iter()
+                        .position(|option| chosen == option)
+                        .expect("an option");
+                    ring_on(shown, &a_choice_of(component, at, choice));
+                    assert!(shown.press());
+                    bead_view(shown, 120, 40);
+                }
+            }
+            "start" => {
+                ring_on(shown, &on("start", START));
+                assert!(shown.press());
+                let (date, time) = value
+                    .as_str()
+                    .and_then(|value| value.split_once('T'))
+                    .expect("a date and a time");
+                typed_over(shown, &format!("{date} {}", &time[..5]));
+            }
+            other => panic!("the inputs fixture has no input {other}"),
+        }
+    }
+
+    /// The answer `answer` with the time of its press taken out, as two
+    /// parts to compare: the line said, and the action message as JSON.
+    fn untimed(answer: &str) -> (String, serde_json::Value) {
+        let (said, typed) = answer.rsplit_once("\na2ui-action: ").expect("two lines");
+        let mut message: serde_json::Value = serde_json::from_str(typed).expect("JSON");
+        message["action"]["timestamp"].take();
+        (said.to_string(), message)
+    }
+
+    /// Each press the `inputs` fixture names, made in the bead window with
+    /// its keys: every input it sets is edited there, then its Button is
+    /// pressed, and the bead is answered with the fixture's answer. Between
+    /// them the presses edit a TextField, a CheckBox, a ChoicePicker of each
+    /// variant and a DateTimeInput.
+    #[test]
+    fn each_press_the_inputs_fixture_names_made_with_the_windows_keys_sends_its_answer() {
+        let presses = fixture("inputs").expect["presses"]
+            .as_array()
+            .cloned()
+            .expect("the fixture names presses");
+        for press in presses {
+            let (mut shown, writing, _) = pressing("inputs", AWAITING_A_HUMAN);
+            for setting in press["set"].as_array().expect("it sets inputs") {
+                let component = setting["component"].as_str().expect("names an input");
+                set_in_the_window(&mut shown, component, &setting["value"]);
+            }
+            ring_on(&mut shown, &on("book", BOOK));
+            assert!(shown.press());
+
+            let made = writing.made();
+            let [(_, bead, Write::Respond, given)] = made.as_slice() else {
+                panic!("one response, not {made:?}");
+            };
+            assert_eq!(bead.id, "ark-7d6");
+            let wanted = press["respond"].as_str().expect("the press responds");
+            assert_eq!(untimed(given), untimed(wanted), "{press}");
+        }
+    }
+
+    /// An edit shows in the window at once, and the ring stays where it was.
+    #[test]
+    fn an_edit_shows_in_the_window_and_the_ring_stays_on_the_input() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("tow", TOW));
+        assert!(shown.press());
+        ring_on(&mut shown, &a_choice_of("crew", CREW, 1));
+        assert!(shown.press());
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "☑ Tow the barge in");
+        drawn_on(&rows, "○ Day crew");
+        drawn_on(&rows, "◉ Night crew");
+        assert_eq!(shown.show.on_button(), Some(&a_choice_of("crew", CREW, 1)));
+    }
+
+    /// `Enter` on a field opens the entry holding the value the field holds,
+    /// asked for by the field's label, and `Esc` leaves the value as it was.
+    #[test]
+    fn esc_in_a_fields_entry_leaves_its_value_as_it_was() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("start", START));
+        assert!(shown.press());
+
+        let entry = shown.entry.as_ref().expect("the entry is up");
+        assert_eq!(entry.asks(), "Start (YYYY-MM-DD HH:MM): ");
+        assert_eq!(entry.query.typed(), "2027-03-15 06:30");
+
+        shown.typing(Typing::Edit(Edit::RubOutToStart));
+        shown.typing(Typing::Edit(Edit::Character('x')));
+        assert!(shown.typing(Typing::Abandoned));
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Start: 2027-03-15 06:30");
+    }
+
+    /// A date that does not read changes nothing, and the foot says the form
+    /// it is written in.
+    #[test]
+    fn a_date_that_does_not_read_is_not_entered_and_the_foot_says_why() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("start", START));
+        assert!(shown.press());
+
+        typed_over(&mut shown, "16/03/2027 05:45");
+
+        assert_eq!(
+            shown.said,
+            Some(Said::NotEntered(
+                "write it as YYYY-MM-DD HH:MM".to_string()
+            ))
+        );
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Start: 2027-03-15 06:30");
+    }
+
+    /// What the reader entered outlasts a collection that leaves the bead's
+    /// surface as it was, and goes once one writes the surface afresh.
+    #[test]
+    fn an_edit_lasts_while_the_surface_is_the_one_it_was_entered_into() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("tow", TOW));
+        assert!(shown.press());
+
+        shown.collected(labelled_grove("inputs", AWAITING_A_HUMAN));
+        drawn_on(&bead_view(&mut shown, 120, 40), "☑ Tow the barge in");
+
+        let rewritten = fixture("inputs")
+            .stored
+            .replace("Tow the barge in", "Tow the lighter in");
+        shown.collected(storing(rewritten));
+
+        drawn_on(&bead_view(&mut shown, 120, 40), "☐ Tow the lighter in");
+    }
+
+    /// On a bead that takes no answer, the ring stops at no input, so no
+    /// value can be edited there.
+    #[test]
+    fn on_a_bead_awaiting_no_human_the_ring_passes_every_input() {
+        let (mut shown, ..) = pressing("inputs", &[]);
+
+        assert!(!shown.apply(Action::NextRelated));
+        assert!(!shown.press());
+        assert!(shown.entry.is_none());
+    }
+
+    /// A click on a CheckBox ticks it, and one on an option of a
+    /// ChoicePicker chooses it, as `Enter` on each does.
+    #[test]
+    fn a_click_on_a_checkbox_or_an_option_does_what_enter_does() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        let click_on = |shown: &mut Shown, drawn_as: &str| {
+            let rows = bead_view(shown, 120, 40);
+            let row = drawn_on(&rows, drawn_as);
+            let column = rows[usize::from(row)][..rows[usize::from(row)].find(drawn_as).expect("drawn")]
+                .chars()
+                .count();
+            let column = u16::try_from(column).expect("a narrow row");
+            shown.clicked_bead(Rect::new(0, 0, 120, 40), column, row)
+        };
+
+        assert_eq!(click_on(&mut shown, "☐ Tow the barge in"), Landed::Pressed);
+        assert_eq!(click_on(&mut shown, "○ Night crew"), Landed::Pressed);
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "☑ Tow the barge in");
+        drawn_on(&rows, "◉ Night crew");
+    }
+
+    /// A click on a field opens the entry for its value, as `Enter` does.
+    #[test]
+    fn a_click_on_a_field_opens_its_entry() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "Notes for the skipper");
+        let column = rows[usize::from(row)]
+            .find("Notes")
+            .map(|at| rows[usize::from(row)][..at].chars().count())
+            .expect("drawn");
+
+        let landed = shown.clicked_bead(
+            Rect::new(0, 0, 120, 40),
+            u16::try_from(column).expect("narrow"),
+            row,
+        );
+
+        assert_eq!(landed, Landed::Pressed);
+        assert_eq!(
+            shown.entry.as_ref().map(Entry::asks),
+            Some("Notes for the skipper: ")
+        );
+    }
+
+    /// The entry for an obscured field holds its value, to be drawn as dots.
+    #[test]
+    fn the_entry_for_an_obscured_field_draws_dots() {
+        let components = serde_json::json!([
+            {"id": "root", "component": "TextField", "label": "Pin", "variant": "obscured", "value": {"@path": "/pin"}}
+        ]);
+        let stored = serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": "ark-7d6",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": components,
+            "dataModel": {"pin": "4417"},
+        }});
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        shown.collected(storing(stored.to_string()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("root", &[]));
+        assert!(shown.press());
+
+        let entry = shown.entry.as_ref().expect("the entry is up");
+        assert_eq!((entry.asks(), entry.query.typed()), ("Pin: ", "4417"));
+        assert!(entry.obscured());
+    }
+
+    /// The grove whose bead, awaiting a human, stores the surface `stored`
+    /// where the `inputs` fixture's bead stores its own.
+    fn storing(stored: String) -> Snapshot {
+        let mut snapshot = labelled_grove("inputs", AWAITING_A_HUMAN);
+        for tree in &mut snapshot.collected {
+            Arc::make_mut(tree).beads[0]
+                .metadata
+                .insert(SURFACE_KEY.to_string(), stored.clone());
+        }
+        snapshot.trees = snapshot.collected.clone();
+        snapshot
     }
 
     /// The bead window opened over the bead `fixture` names, at a width

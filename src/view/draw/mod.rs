@@ -146,7 +146,34 @@ pub struct Foot<'a> {
 pub struct Prompt<'a> {
     pub asks: &'a str,
     pub query: &'a Query,
+    /// Whether what is typed is drawn as dots, as a browser draws a
+    /// password.
+    pub obscured: bool,
 }
+
+impl Prompt<'_> {
+    /// What the prompt shows of what is typed.
+    fn shown(&self) -> String {
+        let typed = self.query.typed();
+        if self.obscured {
+            OBSCURED.repeat(typed.chars().count())
+        } else {
+            typed.to_string()
+        }
+    }
+
+    /// The columns what is typed takes up before the cursor.
+    fn columns_before_cursor(&self) -> usize {
+        if self.obscured {
+            self.query.characters_before_cursor()
+        } else {
+            self.query.columns_before_cursor()
+        }
+    }
+}
+
+/// What an obscured prompt draws for each character typed into it.
+const OBSCURED: &str = "•";
 
 /// Draw the forest and the foot into the bands `regions` gave them, leaving
 /// the tail's band to whoever holds a tail.
@@ -189,7 +216,7 @@ pub fn draw(
             &notices(forest.snapshot(), foot.standing),
             foot.said,
             foot.prompt
-                .map(|prompt| phrase::prompt(prompt.asks, prompt.query.typed())),
+                .map(|prompt| phrase::prompt(prompt.asks, &prompt.shown())),
             foot.keys,
             forest.spine(),
             forest.is_focused(),
@@ -205,7 +232,7 @@ pub fn draw(
 /// Where the terminal's cursor goes while the prompt is up: in the query where
 /// the reader is typing, and never past the last column of the row.
 fn prompt_cursor(prompt: Prompt<'_>, row: Rect) -> Position {
-    let into = prompt.asks.chars().count() + prompt.query.columns_before_cursor();
+    let into = prompt.asks.chars().count() + prompt.columns_before_cursor();
     let last = row.width.saturating_sub(1);
     Position {
         x: row.x + u16::try_from(into).unwrap_or(u16::MAX).min(last),
@@ -363,6 +390,25 @@ mod tests {
 
     pub(super) use crate::view::painted::Painted;
     pub(super) use crate::view::tests::{does_not_say, says};
+
+    /// An obscured prompt draws a dot for each character typed, and puts the
+    /// cursor after the dot of the character before it.
+    #[test]
+    fn an_obscured_prompt_draws_a_dot_for_each_character() {
+        let mut query = Query::holding("Ψ44");
+        query.edit(Edit::Back);
+        let prompt = Prompt {
+            asks: "Pin: ",
+            query: &query,
+            obscured: true,
+        };
+
+        assert_eq!(phrase::prompt(prompt.asks, &prompt.shown()), "Pin: •••");
+        assert_eq!(
+            prompt_cursor(prompt, Rect::new(0, 0, 40, 1)),
+            Position { x: 7, y: 0 }
+        );
+    }
 
     pub(super) const OPEN: &str = "▾ ";
     pub(super) const SHUT: &str = "▸ ";
@@ -787,6 +833,7 @@ mod tests {
                         prompt: Some(Prompt {
                             asks: phrase::SEEKING,
                             query,
+                            obscured: false,
                         }),
                         keys: &a_key_row(),
                     },

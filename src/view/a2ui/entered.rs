@@ -8,7 +8,9 @@ use serde_json::{json, Map, Value};
 
 use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
-use super::{where_the_renderer_reads, Budget, Component, Moment, Pressable, Pressed, Surface};
+use super::{
+    where_the_renderer_reads, Budget, Component, Moment, Pressable, Pressed, Surface, MOST_NESTED,
+};
 use crate::view::phrase;
 
 /// What a press on a Button or an input does.
@@ -19,8 +21,13 @@ pub(crate) enum Operated {
     /// The surface's data model with the input changed.
     Changed(Value),
     /// The reader types the input's value: the entry asks `asks`, and starts
-    /// out holding the value the input shows.
-    Asks { asks: String, holding: String },
+    /// out holding the value the input holds, drawn as dots where the field
+    /// is `obscured`.
+    Asks {
+        asks: String,
+        holding: String,
+        obscured: bool,
+    },
     /// The input could not be changed, and why.
     Unchanged(NotEntered),
     /// Nothing, because the surface draws no such Button, or no input there
@@ -41,6 +48,13 @@ pub(crate) enum NotEntered {
 /// The deepest index of an array A2UI's renderer writes at.
 const FURTHEST_INDEX: usize = 10_000;
 
+/// The most places one write may pad arrays with to reach its index. The
+/// renderer pads as far as any index it writes at, and a path through many
+/// such indexes would make one write build more than any reader could
+/// enter. This is `bdi`'s own limit, which lets a write reach the furthest
+/// index of one array.
+const MOST_PADDED: usize = FURTHEST_INDEX + 1;
+
 /// The path segments A2UI's renderer refuses to write through.
 const FORBIDDEN_SEGMENTS: [&str; 3] = ["__proto__", "constructor", "prototype"];
 
@@ -49,11 +63,6 @@ const DATE: &str = "%Y-%m-%d";
 const TIME: &str = "%H:%M";
 
 impl Surface {
-    /// The surface's data model, with every value the reader has entered.
-    pub(crate) fn model(&self) -> &Value {
-        &self.model
-    }
-
     /// The surface drawn and pressed with `model` as its data model, which
     /// holds the values the reader has entered.
     pub(crate) fn with_model(self, model: Value) -> Surface {
@@ -92,9 +101,12 @@ impl Surface {
                 };
                 changed(chosen(&now, &option.value, *several))
             }
-            (Component::TextField { label, .. }, None) => Operated::Asks {
+            (Component::TextField {
+                label, obscured, ..
+            }, None) => Operated::Asks {
                 asks: phrase::entering(&scope.text(label), None),
                 holding: text_of(&now),
+                obscured: *obscured,
             },
             (Component::DateTimeInput { label, moment, .. }, None) => Operated::Asks {
                 asks: phrase::entering(
@@ -105,6 +117,7 @@ impl Surface {
                     Some(moment.form()),
                 ),
                 holding: shown_moment(&text_of(&now), *moment),
+                obscured: false,
             },
             _ => Operated::Nothing,
         }
@@ -302,7 +315,9 @@ pub(super) fn shown_moment(value: &str, moment: Moment) -> String {
 /// `model` with `value` written at the JSON Pointer `pointer`, as A2UI's
 /// renderer writes an input's value: making an object or an array for each
 /// place on the way that holds nothing, an array where the next segment is
-/// an index, and refusing to write through a value that is neither.
+/// an index, and refusing to write through a value that is neither. A
+/// pointer deeper than `MOST_NESTED`, or one whose indexes would pad arrays
+/// with more than `MOST_PADDED` places, is refused too.
 pub(super) fn set(model: &Value, pointer: &str, value: Value) -> Result<Value, NotEntered> {
     let no_place = || NotEntered::NoPlace(pointer.to_string());
     let segments: Vec<String> = pointer
@@ -310,12 +325,22 @@ pub(super) fn set(model: &Value, pointer: &str, value: Value) -> Result<Value, N
         .filter(|segment| !segment.is_empty())
         .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
         .collect();
-    if segments
+    let forbidden = segments
         .iter()
-        .any(|segment| FORBIDDEN_SEGMENTS.contains(&segment.as_str()))
-    {
+        .any(|segment| FORBIDDEN_SEGMENTS.contains(&segment.as_str()));
+    if forbidden || segments.len() > MOST_NESTED {
         return Err(no_place());
     }
+    let mut padded = 0;
+    let mut reach = |items: &mut Vec<Value>, index: usize| {
+        let more = (index + 1).saturating_sub(items.len());
+        padded += more;
+        if padded > MOST_PADDED {
+            return Err(no_place());
+        }
+        items.resize(items.len() + more, Value::Null);
+        Ok(())
+    };
     let Some((last, way)) = segments.split_last() else {
         return Ok(if value.is_null() { json!({}) } else { value });
     };
@@ -330,9 +355,7 @@ pub(super) fn set(model: &Value, pointer: &str, value: Value) -> Result<Value, N
         let held = match at {
             Value::Array(items) => {
                 let index = an_index(segment).ok_or_else(no_place)?;
-                if index >= items.len() {
-                    items.resize(index + 1, Value::Null);
-                }
+                reach(items, index)?;
                 &mut items[index]
             }
             Value::Object(fields) => fields.entry(segment.clone()).or_insert(Value::Null),
@@ -355,9 +378,7 @@ pub(super) fn set(model: &Value, pointer: &str, value: Value) -> Result<Value, N
     match at {
         Value::Array(items) => {
             let index = an_index(last).ok_or_else(no_place)?;
-            if index >= items.len() {
-                items.resize(index + 1, Value::Null);
-            }
+            reach(items, index)?;
             items[index] = value;
         }
         Value::Object(fields) => {
@@ -507,6 +528,7 @@ mod tests {
             Operated::Asks {
                 asks: "Notes for the skipper: ".to_string(),
                 holding: "Mind the moorings".to_string(),
+                obscured: false,
             }
         );
         assert_eq!(
@@ -544,6 +566,7 @@ mod tests {
             Operated::Asks {
                 asks: "Start (YYYY-MM-DD HH:MM): ".to_string(),
                 holding: "2027-03-15 06:30".to_string(),
+                obscured: false,
             }
         );
     }
@@ -645,6 +668,8 @@ mod tests {
             set(&json!({"a/b": {"~": 1}}), "/a~1b/~0", json!(2)),
             Ok(json!({"a/b": {"~": 2}}))
         );
+        let furthest = set(&json!({}), "/rows/10000", json!("last")).expect("written");
+        assert_eq!(furthest["rows"].as_array().map(Vec::len), Some(10_001));
     }
 
     /// The renderer refuses to write through a value that holds no others,
@@ -660,6 +685,8 @@ mod tests {
             (json!({}), "/fresh/10001/name"),
             (json!({}), "/__proto__/name"),
             (json!("text"), "/note"),
+            (json!({}), "/a/1/b/2/c/3/d/4/e/5/f/6/g/7/h/8/i/9/j/10/k/11/l/12/m/13/n/14/o/15/p/16/q/17/r/18/s/19/t/20/u/21/v/22/w/23/x/24/y/25/z/26/aa/27/bb/28/cc/29/dd/30/ee/31/ff/32/gg"),
+            (json!({}), "/rows/10000/cells/1"),
         ] {
             assert_eq!(
                 set(&model, pointer, json!(true)),

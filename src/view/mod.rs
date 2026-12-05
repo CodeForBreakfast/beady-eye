@@ -232,6 +232,9 @@ pub enum Said {
     Opening(String),
     /// A link a press did not open, and why.
     NotOpened { url: String, why: String },
+    /// Why a value the reader entered into an input of a bead's A2UI surface
+    /// did not change it.
+    NotEntered(String),
     /// The bead whose comments bd would not read for the bead window.
     CommentsNotRead(BeadKey),
 }
@@ -638,7 +641,10 @@ mod tests {
                 url: url.clone(),
                 why: "No such file or directory (os error 2)".to_string(),
             }),
-            Said::NotOpened { .. } => None,
+            Said::NotOpened { .. } => Some(Said::NotEntered(
+                "write it as YYYY-MM-DD HH:MM".to_string(),
+            )),
+            Said::NotEntered(_) => None,
         })
     }
 

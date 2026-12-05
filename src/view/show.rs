@@ -9,13 +9,14 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Padding};
 use ratatui::Frame;
+use serde_json::Value;
 
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui::{self, picture::Pictures, DrawnButton, Pressable, Takes};
+use crate::view::a2ui::{self, picture::Pictures, DrawnButton, Pressable, Refusal, Surface, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -143,6 +144,20 @@ pub struct Show {
     /// The first and last row of the page the last frame drew what the ring
     /// is on across.
     ring_rows: Option<(usize, usize)>,
+    /// The values the reader has entered into the inputs of a bead's A2UI
+    /// surface, where they have entered any.
+    entered: Option<Entered>,
+}
+
+/// The data model of one bead's A2UI surface, with the values the reader
+/// has entered into its inputs. It holds only while the bead's surface key
+/// holds the surface it was entered into, as A2UI's renderer starts again
+/// from a surface written afresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entered {
+    bead: BeadKey,
+    stored: String,
+    model: Value,
 }
 
 /// What the window's ring is on.
@@ -242,6 +257,31 @@ impl Show {
             .is_some_and(|(first, last)| last < self.from || first >= self.from + self.room);
         self.moved |= out_of_view;
         out_of_view
+    }
+
+    /// Keep `model` as the data model of `node`'s A2UI surface, stored as
+    /// `stored`, with the values the reader has entered.
+    pub fn enter(&mut self, node: &Node, stored: &str, model: Value) {
+        self.entered = Some(Entered {
+            bead: node.key(),
+            stored: stored.to_string(),
+            model,
+        });
+    }
+
+    /// The data model of `node`'s A2UI surface, stored under `surface_key`,
+    /// with the values the reader has entered, where they have entered any.
+    pub fn entered_into(&self, node: &Node, surface_key: Option<&str>) -> Option<&Value> {
+        self.entered(node, surface_of(node, surface_key)?)
+    }
+
+    /// The data model of `node`'s A2UI surface, stored as `stored`, with the
+    /// values the reader has entered, where they have entered any.
+    pub fn entered(&self, node: &Node, stored: &str) -> Option<&Value> {
+        self.entered
+            .as_ref()
+            .filter(|entered| entered.bead == node.key() && entered.stored == stored)
+            .map(|entered| &entered.model)
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -511,22 +551,44 @@ pub(crate) enum Describing<'a> {
     /// with A2UI's own renderer: the section is there even where the
     /// description is empty.
     SurfaceOnThePage,
-    /// The bead's A2UI surface, as its surface key stores it, and the
-    /// pictures the terminal holds for its Images: drawn under the
+    /// The bead's A2UI surface, as its surface key stores it, the pictures
+    /// the terminal holds for its Images, and its data model with the values
+    /// the reader has entered, where they have entered any: drawn under the
     /// description where it can be, and the description with a line saying
     /// why where not.
-    Surface(&'a str, &'a Pictures),
+    Surface(&'a str, &'a Pictures, Option<&'a Value>),
 }
 
 impl<'a> Describing<'a> {
-    /// What the window draws under `DESCRIPTION` for a bead whose surface
-    /// key holds `stored`, which is nothing where the bead has no surface or
-    /// the configuration names no key, with `pictures` drawn in it.
-    pub(crate) fn of(stored: Option<&'a str>, pictures: &'a Pictures) -> Self {
-        stored.map_or(Describing::Description, |stored| {
-            Describing::Surface(stored, pictures)
+    /// What the window draws under `DESCRIPTION` for `node`, whose A2UI
+    /// surface is stored under `surface_key`, with `pictures` drawn in it and
+    /// `entered` as its data model where the reader has entered values into
+    /// it. The description alone where the bead has no surface or the
+    /// configuration names no key.
+    pub(crate) fn of(
+        node: &'a Node,
+        surface_key: Option<&str>,
+        pictures: &'a Pictures,
+        entered: Option<&'a Value>,
+    ) -> Self {
+        surface_of(node, surface_key).map_or(Describing::Description, |stored| {
+            Describing::Surface(stored, pictures, entered)
         })
     }
+}
+
+/// The A2UI surface `stored` for the bead `bead`, with `entered` as its data
+/// model where the reader has entered values into it.
+pub(crate) fn surface(
+    stored: &str,
+    bead: &str,
+    entered: Option<&Value>,
+) -> Result<Surface, Refusal> {
+    let surface = a2ui::read(stored, bead)?;
+    Ok(match entered {
+        Some(model) => surface.with_model(model.clone()),
+        None => surface,
+    })
 }
 
 /// Which of a bead's two pieces of prose a run of the page's rows draws.
@@ -1040,7 +1102,7 @@ fn described(
         links: Vec::new(),
         buttons: Vec::new(),
     };
-    let (stored, pictures) = match describing {
+    let (stored, pictures, entered) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -1050,14 +1112,14 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored, pictures) => (stored, pictures),
+        Describing::Surface(stored, pictures, entered) => (stored, pictures, entered),
     };
     let takes = if node.awaits_a_human() {
         Takes::Answers
     } else {
         Takes::NoAnswer
     };
-    let drawn = match a2ui::read(stored, &node.id)
+    let drawn = match surface(stored, &node.id, entered)
         .and_then(|surface| surface.drawn_with(room, pictures, takes))
     {
         Ok(drawn) => drawn,
@@ -3729,7 +3791,7 @@ mod tests {
         ];
         wanted.extend(SURFACE_ROWS);
         assert_eq!(
-            section_describing(Describing::Surface(SURFACE, Pictures::NONE)),
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE, None)),
             wanted
         );
     }
@@ -3750,7 +3812,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(SURFACE, Pictures::NONE)
+                Describing::Surface(SURFACE, Pictures::NONE, None)
             ),
             wanted
         );
@@ -3768,7 +3830,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(whole),
-                Describing::Surface(SURFACE, Pictures::NONE)
+                Describing::Surface(SURFACE, Pictures::NONE, None)
             ),
             wanted
         );
@@ -3790,7 +3852,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(empty, Pictures::NONE)
+                Describing::Surface(empty, Pictures::NONE, None)
             ),
             [
                 "│ DESCRIPTION",
@@ -3809,7 +3871,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged, Pictures::NONE)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE, None)),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -3826,7 +3888,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere, Pictures::NONE))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE, None))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -3838,7 +3900,7 @@ mod tests {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         for describing in [
             Describing::Description,
-            Describing::Surface(&elsewhere, Pictures::NONE),
+            Describing::Surface(&elsewhere, Pictures::NONE, None),
         ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
@@ -3860,7 +3922,7 @@ mod tests {
     fn an_images_url_is_a_link_in_the_window() {
         let said = symbols_describing(
             &a_bead(),
-            Describing::Surface(SURFACE, Pictures::NONE),
+            Describing::Surface(SURFACE, Pictures::NONE, None),
             90,
             40,
         );

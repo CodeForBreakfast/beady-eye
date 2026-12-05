@@ -23,7 +23,7 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
-use crate::view::a2ui::Refusal;
+use crate::view::a2ui::{NotEntered, Refusal};
 use crate::view::fitted::CUT;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
@@ -1054,6 +1054,7 @@ pub fn said(said: &Said) -> String {
         }
         Said::Opening(url) => format!("opening {url}"),
         Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
+        Said::NotEntered(why) => format!("not entered: {why}"),
         Said::CommentsNotRead(bead) => {
             format!("{} · its comments could not be read", bead_key(bead))
         }
@@ -1099,6 +1100,16 @@ pub fn entering(label: &str, form: Option<&str>) -> String {
             format!("{label} ")
         }
         (label, None) => format!("{label}: "),
+    }
+}
+
+/// Why a value the reader entered into an A2UI input did not change it.
+pub(crate) fn not_entered(why: &NotEntered) -> String {
+    match why {
+        NotEntered::NotAMoment(form) => format!("write it as {form}"),
+        NotEntered::NoPlace(pointer) => {
+            format!("the surface's data model has no place at {pointer}")
+        }
     }
 }
 
