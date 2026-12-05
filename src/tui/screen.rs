@@ -2234,7 +2234,7 @@ mod tests {
                 "  N, ^T     go to the one before it",
                 "  q, ^C     quit",
                 "  Esc       go back to the forest from the bead view",
-                "  Tab       move to a Button or named bead; Enter presses or follows it",
+                "  Tab       move to a Button, input or named bead; Enter acts on it",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -3739,9 +3739,7 @@ mod tests {
 
         assert_eq!(
             shown.said,
-            Some(Said::NotEntered(
-                "write it as YYYY-MM-DD HH:MM".to_string()
-            ))
+            Some(Said::NotEntered("write it as YYYY-MM-DD HH:MM".to_string()))
         );
         let rows = bead_view(&mut shown, 120, 40);
         drawn_on(&rows, "Start: 2027-03-15 06:30");
@@ -3785,7 +3783,8 @@ mod tests {
         let click_on = |shown: &mut Shown, drawn_as: &str| {
             let rows = bead_view(shown, 120, 40);
             let row = drawn_on(&rows, drawn_as);
-            let column = rows[usize::from(row)][..rows[usize::from(row)].find(drawn_as).expect("drawn")]
+            let column = rows[usize::from(row)]
+                [..rows[usize::from(row)].find(drawn_as).expect("drawn")]
                 .chars()
                 .count();
             let column = u16::try_from(column).expect("a narrow row");

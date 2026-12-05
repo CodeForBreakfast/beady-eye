@@ -4413,20 +4413,37 @@ its own:
   short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
   that is not sent, and its Image draws its link.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
-  the values the surface's data model holds, greyed: a field its label and
-  value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`
-  where not, each option of a choice `◉` or `○`, or `☑` or
-  `☐` where several may be chosen, and a date as written. **Button** draws
+  the values the surface's data model holds, greyed where no press reaches
+  them: a field its label and value, each line of the value on rows of its
+  own, an empty field its placeholder in grey, a box `☑` where its value
+  holds and `☐` where not, each option of a choice `◉` or `○`, or `☑` or
+  `☐` where several may be chosen. A DateTimeInput shows what the page's
+  date and time fields hold, the date as `YYYY-MM-DD` and the time as
+  `HH:MM`, each where the input takes it. **Button** draws
   its child between brackets unless it is borderless, greyed where no press
   reaches it. A primary Button, the surface's main action,
   draws bold in the accent the page fills one with.
 
 A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is
-open and labelled `human`, because bd's `human` commands answer no other.
-`Tab` stands on each Button a press reaches, in the order the surface draws
-them and before the beads the bead names, and draws it reversed. `Enter` or a
-click presses it. A press sending the event `beads.dismiss` makes the dismiss
+open and labelled `human`, because bd's `human` commands answer no other. On
+such a bead a press reaches each input bound to a path in the data model, and
+each option of a ChoicePicker, except a TextField whose value holds a line
+break, which the window's one-line entry would lose.
+`Tab` stands on each Button and input a press reaches, in the order the
+surface draws them and before the beads the bead names, and draws it
+reversed. `Enter` or a click presses it.
+
+A press on a CheckBox ticks it or takes the tick off. A press on an option
+chooses it, or, where several may be chosen, adds it or takes it out. A press
+on a TextField or a DateTimeInput opens the entry, asking by the input's label
+and holding its value, which `Enter` sets and `Esc` leaves as it was. A
+DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
+the input takes, and a value that does not read in that form changes nothing
+while the foot names the form. An obscured field's entry draws a dot for each
+character.
+
+A press sending the event `beads.dismiss` makes the dismiss
 write, with the event's resolved `userMessage` as the reason. A press sending
 any other event makes the respond write, with the convention's two-line
 answer. Both go through the write path every other write from the window
@@ -4435,8 +4452,18 @@ takes. A press calling `openUrl` hands the link to the system's opener,
 open a link. It opens only an `http:` or `https:` address with a host, the
 ones an Image links, and over ssh it opens where `bdi` runs.
 
-The window edits no input, so a press sends the data model as the surface
-stores it. It resolves the data
+Each input writes its value into the surface's data model at the path it is
+bound to, as A2UI's renderer writes it, so a Button pressed afterwards sends
+what the page sends for the same edits. A changed date is written over the
+time the input already held, and a changed time, to the second, over the date.
+A write makes an object or an array for each place on its way that holds
+nothing, and is refused where the renderer refuses it. `bdi` also refuses a
+write deeper than 64 segments, or one that pads arrays with more than 10,001
+places, so that a stored surface cannot make one write expensive. The window
+keeps what the reader entered until it is opened afresh, or until the bead's
+surface key holds another surface.
+
+The window resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
@@ -4832,7 +4859,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `N`, `^T` | go to the one before it |
 | `q`, `^C` | quit |
 | `Esc` | go back to the forest from the bead view |
-| `Tab` | move to a Button or named bead; Enter presses or follows it |
+| `Tab` | move to a Button, input or named bead; Enter acts on it |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |

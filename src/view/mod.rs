@@ -641,9 +641,9 @@ mod tests {
                 url: url.clone(),
                 why: "No such file or directory (os error 2)".to_string(),
             }),
-            Said::NotOpened { .. } => Some(Said::NotEntered(
-                "write it as YYYY-MM-DD HH:MM".to_string(),
-            )),
+            Said::NotOpened { .. } => {
+                Some(Said::NotEntered("write it as YYYY-MM-DD HH:MM".to_string()))
+            }
             Said::NotEntered(_) => None,
         })
     }

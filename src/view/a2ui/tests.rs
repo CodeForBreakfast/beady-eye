@@ -5,9 +5,9 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
+use super::entered::{shown_moment, Operated};
 use super::fixtures::fixtures;
 use super::picture::{self, Cell, Picture, Pictures};
-use super::entered::{shown_moment, Operated};
 use super::press::{Answer, Pressed};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Component, Pressable, Refusal,
@@ -772,14 +772,20 @@ fn on_a_bead_taking_an_answer_a_press_reaches_each_input_and_each_option() {
     assert_eq!(
         pressable("inputs", Takes::Answers),
         [
-            (a_press_on("note", &[0]), "Notes for the skipper: —".to_string()),
+            (
+                a_press_on("note", &[0]),
+                "Notes for the skipper: —".to_string()
+            ),
             (a_press_on("tow", &[1]), "☐ Tow the barge in".to_string()),
             (a_choice_of("berths", &[2], 0), "☐ North berth".to_string()),
             (a_choice_of("berths", &[2], 1), "☐ South berth".to_string()),
             (a_choice_of("berths", &[2], 2), "☐ Fuel pontoon".to_string()),
             (a_choice_of("crew", &[3], 0), "◉ Day crew".to_string()),
             (a_choice_of("crew", &[3], 1), "○ Night crew".to_string()),
-            (a_press_on("start", &[4]), "Start: 2027-03-15 06:30".to_string()),
+            (
+                a_press_on("start", &[4]),
+                "Start: 2027-03-15 06:30".to_string()
+            ),
             (a_press_on("book", &[5]), "[ Book it ]".to_string()),
         ]
     );
@@ -797,7 +803,12 @@ fn on_a_bead_taking_no_answer_every_input_is_greyed() {
     let row = drawn
         .rows
         .iter()
-        .find(|row| row.iter().map(|span| span.content.as_ref()).collect::<String>() == "Which crew?")
+        .find(|row| {
+            row.iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                == "Which crew?"
+        })
         .expect("the picker's label is drawn");
     for span in row.iter().chain(&drawn.rows[0]) {
         assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");

@@ -101,9 +101,12 @@ impl Surface {
                 };
                 changed(chosen(&now, &option.value, *several))
             }
-            (Component::TextField {
-                label, obscured, ..
-            }, None) => Operated::Asks {
+            (
+                Component::TextField {
+                    label, obscured, ..
+                },
+                None,
+            ) => Operated::Asks {
                 asks: phrase::entering(&scope.text(label), None),
                 holding: text_of(&now),
                 obscured: *obscured,
@@ -627,8 +630,19 @@ mod tests {
         let date = moment(json!({}), "2027-03-15");
         let refused = |form| Err(NotEntered::NotAMoment(form));
 
-        for typed in ["", "2027-03-16", "05:45", "2027-02-30 05:45", "2027-03-16 25:00", "2027-03-16 05:45 x"] {
-            assert_eq!(entered(&both, typed), refused("YYYY-MM-DD HH:MM"), "{typed:?}");
+        for typed in [
+            "",
+            "2027-03-16",
+            "05:45",
+            "2027-02-30 05:45",
+            "2027-03-16 25:00",
+            "2027-03-16 05:45 x",
+        ] {
+            assert_eq!(
+                entered(&both, typed),
+                refused("YYYY-MM-DD HH:MM"),
+                "{typed:?}"
+            );
         }
         assert_eq!(entered(&date, "16/03/2027"), refused("YYYY-MM-DD"));
     }

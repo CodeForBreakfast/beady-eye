@@ -163,7 +163,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Tab, "Tab")],
         action: Action::NextRelated,
-        does: "move to a Button or named bead; Enter presses or follows it",
+        does: "move to a Button, input or named bead; Enter acts on it",
         hint: None,
     },
     Binding {
