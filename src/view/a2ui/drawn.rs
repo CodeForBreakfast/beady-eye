@@ -562,16 +562,17 @@ impl<'a> Drawing<'a> {
                 // Resolved as everything drawn is, so a value a press could
                 // not send leaves the surface malformed.
                 sends(action, scope);
-                let failing = self.failing(id, checks, scope);
+                let does = self.does(action);
+                let failing = self.failing(id, checks, scope, does);
                 let first = failing
                     .first()
                     .map(std::slice::from_ref)
                     .unwrap_or_default();
-                let why = said(self.budget, first, width, self.does(action));
+                let why = self.saying(first, width, does);
                 if label.iter().all(|row| row.width() == 0) {
                     return label.into_iter().chain(why).collect();
                 }
-                if !self.does(action) || !failing.is_empty() {
+                if !does || !failing.is_empty() {
                     return greyed(label).into_iter().chain(why).collect();
                 }
                 let button = self.pressable(self.placed(id));
@@ -817,9 +818,7 @@ impl<'a> Drawing<'a> {
 
     /// The message of each of `checks` that fails in `scope`, to draw under
     /// the input `id` they check, as the page draws them, greyed unless a
-    /// press reaches the input, as `live` says. Checks that cost more than
-    /// is left say nothing, and the drawing goes on, since the reader may
-    /// still fill the input in.
+    /// press reaches the input, as `live` says.
     fn failing_said(
         &mut self,
         id: &str,
@@ -828,32 +827,42 @@ impl<'a> Drawing<'a> {
         scope: &Scope,
         width: usize,
     ) -> Vec<Row> {
-        let budget = self.budget;
-        let failing = self.read_once(id, || {
-            budget.trying(|| failing(checks, scope)).unwrap_or_default()
-        });
-        said(self.budget, &failing, width, live)
+        let failing = self.failing(id, checks, scope, false);
+        self.saying(&failing, width, live)
     }
 
     /// The message of each of the component `id`'s `checks` that fails in
     /// `scope`. A Row can size and draw a component more than once, and its
     /// checks are read the first time only, since reading one can cost much
     /// of what the drawing may spend. Each later time shares the messages
-    /// read the first, copying none of them.
-    fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope) -> Rc<[String]> {
-        self.read_once(id, || failing(checks, scope))
-    }
-
-    /// The failing check messages `read` gives for the component `id`, read
-    /// the first time only at this place.
-    fn read_once(&mut self, id: &str, read: impl FnOnce() -> Vec<String>) -> Rc<[String]> {
+    /// read the first, copying none of them. Unless the checks are `needed`,
+    /// as a Button's are to say whether a press answers, they only add
+    /// messages to the drawing, so checks that cost more than is left say
+    /// nothing and the drawing goes on.
+    fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope, needed: bool) -> Rc<[String]> {
         let place = (id.to_string(), self.at.clone());
         if let Some(failing) = self.failed.get(&place) {
             return Rc::clone(failing);
         }
-        let failing: Rc<[String]> = read().into();
+        let failing: Rc<[String]> = if needed {
+            failing(checks, scope)
+        } else {
+            self.budget
+                .trying(|| failing(checks, scope))
+                .unwrap_or_default()
+        }
+        .into();
         self.failed.insert(place, Rc::clone(&failing));
         failing
+    }
+
+    /// `messages` drawn `width` wide under the component they are about,
+    /// greyed unless `live`. They only add to the drawing, so messages that
+    /// cost more than is left to lay out say nothing and the drawing goes on.
+    fn saying(&self, messages: &[String], width: usize, live: bool) -> Vec<Row> {
+        self.budget
+            .trying(|| said(self.budget, messages, width, live))
+            .unwrap_or_default()
     }
 
     /// Whether a press reaches the input `component` drawn in `scope`: the
@@ -1142,8 +1151,8 @@ impl<'a> Drawing<'a> {
             Component::Button {
                 child,
                 variant,
+                action,
                 checks,
-                ..
             } => {
                 let label = if *variant == ButtonVariant::Borderless {
                     self.own_width(child, scope, width)
@@ -1152,12 +1161,12 @@ impl<'a> Drawing<'a> {
                     let sides = open.len() + close.len();
                     self.own_width(child, scope, width.saturating_sub(sides).max(1)) + sides
                 };
-                let failing = self.failing(id, checks, scope);
+                let failing = self.failing(id, checks, scope, self.does(action));
                 let first = failing
                     .first()
                     .map(std::slice::from_ref)
                     .unwrap_or_default();
-                label.max(widest(&said(self.budget, first, width, true)))
+                label.max(widest(&self.saying(first, width, true)))
             }
             Component::Row(children, _) | Component::List { children, .. } => {
                 let laid = self.drawing_any(children, scope);
@@ -2076,8 +2085,8 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         let mut drawing = Drawing::new(&surface, &budget, Pictures::NONE, Takes::NoAnswer);
-        let first = drawing.failing("moor", &checks, &scope);
-        let again = drawing.failing("moor", &checks, &scope);
+        let first = drawing.failing("moor", &checks, &scope, true);
+        let again = drawing.failing("moor", &checks, &scope, true);
         assert_eq!(*first, ["Name the vessel".to_string()]);
         assert!(Rc::ptr_eq(&first, &again));
     }

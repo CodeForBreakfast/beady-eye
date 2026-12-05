@@ -1709,6 +1709,55 @@ fn an_input_whose_check_costs_too_much_is_drawn_without_its_message() {
     );
 }
 
+/// A Button a press cannot answer from is drawn greyed without the message
+/// of a check that costs more than the drawing may spend, and so is the rest
+/// of the surface, since its checks decide no press.
+#[test]
+fn a_button_that_cannot_answer_is_drawn_without_a_check_that_costs_too_much() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["moor", "after"]}),
+        json!({"id": "moor", "component": "Button", "child": "label",
+               "action": {"event": {"name": "moor"}},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "label", "component": "Text", "text": "Moor her"}),
+        json!({"id": "after", "component": "Text", "text": "Cast off"}),
+    ];
+    let model = json!({"log": "a".repeat(4_000)});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(
+        !rows.iter().any(|row| row.contains("Log the mooring")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Cast off"),
+        "{rows:?}"
+    );
+}
+
+/// A failing check's message that would cost more than the drawing may
+/// spend to lay out says nothing, and the rest of the surface is drawn.
+#[test]
+fn a_check_message_too_long_to_lay_out_says_nothing() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/unset"},
+               "@checks": [{"condition": {"@path": "/permit"}}]}),
+        json!({"id": "after", "component": "Text", "text": "Moor her"}),
+    ];
+    let model = json!({"unset": "", "permit": {"valid": false, "message": "\n".repeat(2_000_000)}});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Moor her"),
+        "{rows:?}"
+    );
+}
+
 /// A failing check says what the page says for it. A check that reads a
 /// result from the data model says that result's message before its own,
 /// because the result carries the finding. A check that calls a function
