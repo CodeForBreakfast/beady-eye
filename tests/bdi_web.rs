@@ -3530,20 +3530,36 @@ fn every_fixture_a_viewer_draws_shows_its_texts_on_the_page() {
     }
 }
 
-/// The example surface in section 1 of the convention draws on the page,
-/// though its Button's check reads a choice the data model leaves out.
+/// The example surface that section 1 of `docs/a2ui-surfaces.md` gives, which
+/// has to change with it. The convention is not in the source this test is
+/// built from, so the test cannot read it there.
+const THE_CONVENTIONS_EXAMPLE: &str = r##"{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d2",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["intro", "tenders", "pick", "award"]},
+      {"id": "intro", "component": "Text", "text": "**Three tenders came back.** The cheapest leaves out the silt survey."},
+      {"id": "tenders", "component": "List", "children": {"componentId": "row", "path": "/tenders"}},
+      {"id": "row", "component": "Row", "children": ["name", "price"]},
+      {"id": "name", "component": "Text", "text": {"@path": "name"}},
+      {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
+      {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}], "value": {"@path": "/input/choice"}},
+      {"id": "award", "component": "Button", "child": "award_label", "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/choice"}}}, "message": "Pick a tender first"}], "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"}
+    ],
+    "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}]}
+  }
+}"##;
+
+/// The convention's example surface draws on the page, though its Button's
+/// check reads a choice the data model leaves out.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_conventions_example_surface_draws_on_the_page() {
-    let convention =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-surfaces.md"))
-            .expect("the convention is there");
-    let section = &convention[convention
-        .find("## 1. The stored surface")
-        .expect("a section 1")..];
-    let example = &section[section.find("```json\n").expect("an example") + "```json\n".len()..];
-    let example = &example[..example.find("```").expect("the example ends")];
-    let mut surface: serde_json::Value = serde_json::from_str(example).expect("JSON");
+    let mut surface: serde_json::Value =
+        serde_json::from_str(THE_CONVENTIONS_EXAMPLE).expect("JSON");
     surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
     let home = a_home_naming_one_project_settled(
         "web-a2ui-convention-example",
