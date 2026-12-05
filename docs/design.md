@@ -1911,7 +1911,13 @@ sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
 follows. A pattern may compile to four kilobytes, and one that compiles
 larger matches nothing. Each match costs 257, and 256 more for each byte of
-the value, as though the pattern compiled to the most it may. The
+the value, as though the pattern compiled to the most it may. A check's message
+only adds to the drawing, so a second budget of a million pays for the
+messages and for reading the checks of each input, and of each Button whose
+press does nothing in the window. A component whose checks would cost more
+than that budget has left, or expand a template too deep, says none of their
+messages, and so does a message that would cost more than is left to lay
+out. Either way the window draws the rest of the surface on its own budget. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read. The window refuses a surface, too, where
 one of its inputs could lengthen a list a template draws. Its limits are
@@ -4439,12 +4445,22 @@ its own:
   what the page's date and time fields hold, the date as `YYYY-MM-DD` and
   the time as `HH:MM`, each where the input takes it. A Slider shows its
   label and value, then a bar with its knob where the page's range input
-  puts it. **Button** draws
+  puts it. Under an input, the message of each of its checks that fails
+  draws in red, or greyed with the input. **Button** draws
   its child between brackets unless it is borderless, greyed where no press
   reaches it. A primary Button, the surface's main action,
-  draws bold in the accent the page fills one with.
+  draws bold in the accent the page fills one with. Under a Button its
+  checks disable, the message of the first check that fails draws in red,
+  or greyed where the Button would not answer the bead anyway.
+  A check says the message A2UI's renderer picks for it. A check that
+  reads a result from the data model says the result's message before its
+  own, and a check that calls a function says its own message first. A
+  check with neither message says nothing, where the renderer says
+  "Validation failed".
 
-A press reaches a Button whose checks all hold and whose action either calls
+A check holds where its condition gives what JavaScript reads as true, such
+as any text but the empty, and where its result is only a warning or a
+note, as it does on the page. A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is
 open and labelled `human`, because bd's `human` commands answer no other. On
 such a bead a press reaches each input bound to a path in the data model, and
@@ -5249,6 +5265,11 @@ local function, such as `openUrl`, writes nothing, so it stays live
 everywhere, as the convention says. A Tab or a Modal still opens by mouse or
 keyboard. A click passes through a greyed Button to the Modal's trigger
 around it.
+
+The renderer draws the message of each failing check under an input, and
+none under a Button its checks disable. So the page draws the catalog's
+Button with an element of its own, which says the message of the first
+check that fails under the Button, as the bead window does.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
 it its keys. A trigger that holds no control a key presses, such as one

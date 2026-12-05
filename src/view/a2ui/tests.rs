@@ -566,6 +566,27 @@ fn a_button_that_draws_nothing_is_not_pressable() {
     }
 }
 
+/// A Button whose child draws nothing still says why a failing check
+/// disables it, as the page does.
+#[test]
+fn a_button_that_draws_nothing_still_says_its_failing_checks_message() {
+    for variant in ["borderless", "default"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "rule", "variant": variant,
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                                "message": "Name the vessel"}]}),
+            json!({"id": "rule", "component": "Divider", "axis": "vertical"}),
+        ];
+        let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it is drawn");
+        assert_eq!(
+            answering_rows(&surface).last().map(String::as_str),
+            Some("Name the vessel"),
+            "a {variant} Button"
+        );
+    }
+}
+
 /// Each Button and input a press reaches on the fixture `name`, drawn for a
 /// bead that `takes` answers or not, with the text of the spans it is drawn
 /// as. Each is drawn in its own colours, where the terminal greys one no
@@ -1387,6 +1408,528 @@ fn on_a_bead_taking_no_answer_every_input_is_greyed() {
         })
         .expect("the picker's label is drawn");
     for span in row.iter().chain(&drawn.rows[0]) {
+        assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
+    }
+}
+
+/// `surface` drawn in 60 columns on a bead that takes an answer, a row of
+/// text at a time.
+fn answering_rows(surface: &Surface) -> Vec<String> {
+    surface
+        .drawn(60, Takes::Answers)
+        .expect("the surface is drawn")
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// The rows of the checks fixture drawn above its Button, which hold its
+/// inputs.
+fn above_the_button(rows: Vec<String>) -> Vec<String> {
+    let button = rows
+        .iter()
+        .position(|row| row == "[ File the movement ]")
+        .expect("the Button is drawn");
+    rows[..button].to_vec()
+}
+
+/// The checks fixture's Button and the rows drawn under it.
+fn from_the_button(rows: Vec<String>) -> Vec<String> {
+    let button = rows
+        .iter()
+        .position(|row| row == "[ File the movement ]")
+        .expect("the Button is drawn");
+    rows[button..].to_vec()
+}
+
+/// A Button that a failing check disables says the first failing check's
+/// message under it, for each press the checks fixture names, and says
+/// nothing once every check holds.
+#[test]
+fn a_button_a_failing_check_disables_says_its_first_message_under_it() {
+    let fixture = super::fixtures::fixture("checks");
+    let presses = fixture.expect["presses"]
+        .as_array()
+        .expect("it names presses");
+    assert!(presses.iter().any(|press| press.get("respond").is_some()));
+    for press in presses {
+        let mut surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+        for setting in press["set"].as_array().into_iter().flatten() {
+            let component = setting["component"].as_str().expect("names an input");
+            surface = set(surface, component, &setting["value"]);
+        }
+        let mut wanted = vec!["[ File the movement ]".to_string()];
+        if let Some(disabled) = press["disabled"].as_array() {
+            wanted.push(disabled[0].as_str().expect("a message").to_string());
+        }
+        assert_eq!(
+            from_the_button(answering_rows(&surface)),
+            wanted,
+            "{}",
+            press["set"]
+        );
+    }
+}
+
+/// A Button beside its siblings takes the width of the message under it
+/// where the message is the wider, as the page sizes it.
+#[test]
+fn a_button_in_a_row_is_as_wide_as_its_failing_checks_message() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ready", "go"]}),
+        json!({"id": "ready", "component": "Text", "text": "Ready?"}),
+        json!({"id": "go", "component": "Button", "child": "label",
+               "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                            "message": "Name the vessel"}],
+               "action": {"event": {"name": "go"}}}),
+        json!({"id": "label", "component": "Text", "text": "Go"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"vessel": ""}));
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok(vec![
+            "Ready?  [ Go ]".to_string(),
+            "        Name the vessel".to_string(),
+        ])
+    );
+}
+
+/// A Button's failing check is said in the colour of a fault where the
+/// Button would otherwise answer the bead, and greyed where it would not.
+#[test]
+fn a_buttons_failing_check_is_said_as_a_fault_unless_the_button_is_greyed_anyway() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["file"]}),
+        json!({"id": "file", "component": "Button", "child": "label",
+               "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                            "message": "Name the vessel"}],
+               "action": {"event": {"name": "file"}}}),
+        json!({"id": "label", "component": "Text", "text": "File"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"vessel": ""}));
+    let surface = read(&stored, "ark-7d3").expect("it is drawn");
+    let message_in = |takes| {
+        let last = surface
+            .drawn(60, takes)
+            .expect("it is drawn")
+            .rows
+            .into_iter()
+            .last()
+            .expect("a row is drawn");
+        assert_eq!(
+            last.iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "Name the vessel",
+            "{takes:?}"
+        );
+        last
+    };
+    for span in message_in(Takes::Answers).iter() {
+        assert_eq!(
+            span.style,
+            span.style.patch(palette::FAILING_CHECK),
+            "{span:?}"
+        );
+    }
+    for span in message_in(Takes::NoAnswer).iter() {
+        assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
+    }
+}
+
+/// An input whose check fails says that check's message under it, as the
+/// page does, and says nothing once the check holds.
+#[test]
+fn an_input_whose_check_fails_says_its_message_under_it() {
+    let fixture = super::fixtures::fixture("checks");
+    let surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+    assert_eq!(
+        above_the_button(answering_rows(&surface)),
+        [
+            "Vessel: —",
+            "Name the vessel",
+            "",
+            "Permit: MP-0000",
+            "",
+            "Engine: —",
+            "",
+            "☐ Towed in",
+            "",
+            "☐ Arrives after dark",
+            "",
+        ]
+    );
+
+    let named = set(surface, "vessel", &json!("Kittiwake"));
+    assert_eq!(
+        above_the_button(answering_rows(&named)),
+        [
+            "Vessel: Kittiwake",
+            "",
+            "Permit: MP-0000",
+            "",
+            "Engine: —",
+            "",
+            "☐ Towed in",
+            "",
+            "☐ Arrives after dark",
+            "",
+        ]
+    );
+}
+
+/// Every kind of input says the message of its check that fails, under the
+/// whole input, and a check whose condition and it give no message says
+/// nothing.
+#[test]
+fn every_kind_of_input_says_its_failing_checks_message_and_a_silent_check_says_nothing() {
+    let failing = |message: Option<&str>| match message {
+        Some(message) => {
+            json!([{"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}},
+                                 "message": message}])
+        }
+        None => json!([{"condition": {"@path": "/ready"}}]),
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["towed", "berth", "arrives", "skipper"]}),
+        json!({"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
+               "@checks": failing(Some("Say whether she is towed"))}),
+        json!({"id": "berth", "component": "ChoicePicker", "label": "Berth", "value": {"@path": "/berth"},
+               "options": [{"label": "North", "value": "north"}, {"label": "South", "value": "south"}],
+               "@checks": failing(Some("Pick a berth"))}),
+        json!({"id": "arrives", "component": "DateTimeInput", "label": "Arrives", "value": {"@path": "/arrives"},
+               "@checks": failing(Some("Give her arrival"))}),
+        json!({"id": "skipper", "component": "TextField", "label": "Skipper", "value": {"@path": "/skipper"},
+               "@checks": failing(None)}),
+    ];
+    let stored = stored_with(
+        "ark-7d3",
+        components,
+        json!({"towed": false, "berth": [], "arrives": "", "skipper": "", "ready": false}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok([
+            "☐ Towed in",
+            "Say whether she is towed",
+            "",
+            "Berth",
+            "  ○ North",
+            "  ○ South",
+            "Pick a berth",
+            "",
+            "Arrives: —",
+            "Give her arrival",
+            "",
+            "Skipper: —",
+        ]
+        .map(str::to_string)
+        .to_vec())
+    );
+}
+
+/// A Slider says the message of its check that fails under its bar, as the
+/// page does.
+#[test]
+fn a_slider_says_its_failing_checks_message_under_its_bar() {
+    let components = vec![
+        json!({"id": "root", "component": "Slider", "label": "Draught", "value": {"@path": "/draught"},
+               "max": 10,
+               "@checks": [{"condition": {"@call": "numeric", "args": {"value": {"@path": "/draught"}, "min": 2}},
+                            "message": "She draws at least two metres"}]}),
+    ];
+    let rows = drawn_rows(
+        &stored_with("ark-7d3", components, json!({"draught": 1})),
+        60,
+    )
+    .expect("it is drawn");
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("She draws at least two metres"),
+        "{rows:?}"
+    );
+}
+
+/// A Row sizes a Button or an input by its failing check's message as well
+/// as the rest of it, and reads each of its checks once for sizing and
+/// drawing it both, so a check that costs over half of what the drawing may
+/// spend still draws.
+#[test]
+fn a_button_or_input_in_a_row_reads_its_checks_once() {
+    let check = json!([{"condition": {"@call": "regex", "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                        "message": "Log the mooring"}]);
+    let checked = [
+        json!({"id": "moor", "component": "Button", "child": "label",
+               "action": {"event": {"name": "moor"}}, "@checks": check}),
+        json!({"id": "moor", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": check}),
+    ];
+    for checked in checked {
+        let components = vec![
+            json!({"id": "root", "component": "Row", "children": ["moor"]}),
+            checked.clone(),
+            json!({"id": "label", "component": "Text", "text": "Moor her"}),
+        ];
+        let model = json!({"log": "a".repeat(2_000)});
+        let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+            .unwrap_or_else(|refusal| panic!("{checked} is not drawn: {refusal:?}"));
+        assert_eq!(
+            rows.last().map(String::as_str),
+            Some("Log the mooring"),
+            "{checked}: {rows:?}"
+        );
+    }
+}
+
+/// An input whose check costs more than the drawing may spend is drawn
+/// saying nothing for it, and so is the rest of the surface, since the
+/// reader may still fill the input in.
+#[test]
+fn an_input_whose_check_costs_too_much_is_drawn_without_its_message() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "after", "component": "Text", "text": "Moor her"}),
+    ];
+    let model = json!({"log": "a".repeat(4_000)});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(
+        !rows.iter().any(|row| row.contains("Log the mooring")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Moor her"),
+        "{rows:?}"
+    );
+}
+
+/// A Button a press cannot answer from is drawn greyed without the message
+/// of a check that costs more than the drawing may spend, and so is the rest
+/// of the surface, since its checks decide no press.
+#[test]
+fn a_button_that_cannot_answer_is_drawn_without_a_check_that_costs_too_much() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["moor", "after"]}),
+        json!({"id": "moor", "component": "Button", "child": "label",
+               "action": {"event": {"name": "moor"}},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "label", "component": "Text", "text": "Moor her"}),
+        json!({"id": "after", "component": "Text", "text": "Cast off"}),
+    ];
+    let model = json!({"log": "a".repeat(4_000)});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(
+        !rows.iter().any(|row| row.contains("Log the mooring")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Cast off"),
+        "{rows:?}"
+    );
+}
+
+/// An input's checks are read on an allowance of their own, so a check that
+/// costs most of what the drawing may spend still leaves the drawing all of
+/// it for the rest of the surface.
+#[test]
+fn an_input_check_leaves_the_drawing_its_budget() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "after", "component": "Text", "text": {"@path": "/after"}}),
+    ];
+    let model =
+        json!({"log": "a".repeat(3_500), "after": format!("{}Moor her", "ab ".repeat(400_000))});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(rows.iter().any(|row| row == "Log the mooring"));
+    assert!(rows.last().is_some_and(|row| row.ends_with("Moor her")));
+}
+
+/// A failing check's message that would cost more than the drawing may
+/// spend to lay out says nothing, and the rest of the surface is drawn.
+#[test]
+fn a_check_message_too_long_to_lay_out_says_nothing() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/unset"},
+               "@checks": [{"condition": {"@path": "/permit"}}]}),
+        json!({"id": "after", "component": "Text", "text": "Moor her"}),
+    ];
+    let model = json!({"unset": "", "permit": {"valid": false, "message": "\n".repeat(2_000_000)}});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Moor her"),
+        "{rows:?}"
+    );
+}
+
+/// A failing check says what the page says for it. A check that reads a
+/// result from the data model says that result's message before its own,
+/// because the result carries the finding. A check that calls a function
+/// says its own message before the function's.
+#[test]
+fn a_failing_check_says_the_message_the_page_does() {
+    let field = |id: &str, check: Value| {
+        json!({"id": id, "component": "TextField", "label": id, "value": {"@path": "/unset"},
+               "@checks": [check]})
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["called", "named", "found", "unfound", "listed"]}),
+        field(
+            "called",
+            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}}}),
+        ),
+        field(
+            "named",
+            json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}},
+                   "message": "Name the vessel"}),
+        ),
+        field(
+            "found",
+            json!({"condition": {"@path": "/permit"}, "message": "Check the permit"}),
+        ),
+        field(
+            "unfound",
+            json!({"condition": {"@path": "/survey"}, "message": "Book a survey"}),
+        ),
+        field("listed", json!({"condition": {"@path": "/crew"}})),
+    ];
+    let stored = stored_with(
+        "ark-7d3",
+        components,
+        json!({"unset": "", "permit": {"valid": false, "message": "Permit expired"},
+               "survey": {"valid": false},
+               "crew": {"valid": false, "message": ["Name the skipper", null, 2.5]}}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok([
+            "called: —",
+            "This field is required.",
+            "",
+            "named: —",
+            "Name the vessel",
+            "",
+            "found: —",
+            "Permit expired",
+            "",
+            "unfound: —",
+            "Book a survey",
+            "",
+            "listed: —",
+            "Name the skipper,,2.5",
+        ]
+        .map(str::to_string)
+        .to_vec())
+    );
+}
+
+/// A check holds where the page reads what its condition gives as true, as
+/// JavaScript does: any text but the empty, any list, and a result whose
+/// `valid` is any such value.
+#[test]
+fn a_check_holds_where_the_page_reads_its_condition_as_true() {
+    for (given, holds) in [
+        (json!("no"), true),
+        (json!([]), true),
+        (json!({"valid": 1}), true),
+        (json!({"valid": "false"}), true),
+        (json!(""), false),
+        (json!(0), false),
+        (json!(null), false),
+        (json!({"valid": 0}), false),
+    ] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "go_label",
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@path": "/given"}, "message": "Not yet"}]}),
+            json!({"id": "go_label", "component": "Text", "text": "Moor her"}),
+        ];
+        let stored = stored_with("ark-7d3", components, json!({"given": given}));
+        let surface = read(&stored, "ark-7d3").expect("it is drawn");
+        assert_eq!(
+            matches!(
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                Pressed::Answers(_)
+            ),
+            holds,
+            "{given}"
+        );
+    }
+}
+
+/// A check whose result is only a warning or a note neither disables its
+/// Button nor says anything, as on the page: the press sends.
+#[test]
+fn a_check_result_of_warning_or_info_severity_lets_the_press_through() {
+    for severity in ["warning", "info"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "go_label",
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@path": "/tide"}, "message": "Mind the tide"}]}),
+            json!({"id": "go_label", "component": "Text", "text": "Moor her"}),
+        ];
+        let stored = stored_with(
+            "ark-7d3",
+            components,
+            json!({"tide": {"valid": false, "severity": severity, "message": "The tide is low"}}),
+        );
+        let surface = read(&stored, "ark-7d3").expect("it is drawn");
+        assert_eq!(answering_rows(&surface), ["[ Moor her ]"], "{severity}");
+        assert!(
+            matches!(
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                Pressed::Answers(_)
+            ),
+            "{severity}"
+        );
+    }
+}
+
+/// A failing check's message is drawn in the colour of a fault where a
+/// press reaches its input, and greyed with the input where none does.
+#[test]
+fn a_failing_checks_message_is_drawn_as_a_fault_unless_its_input_is_greyed() {
+    let fixture = super::fixtures::fixture("checks");
+    let surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+    let message_in = |takes| {
+        surface
+            .drawn(60, takes)
+            .expect("it is drawn")
+            .rows
+            .into_iter()
+            .find(|row| {
+                row.iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    == "Name the vessel"
+            })
+            .expect("the message is drawn")
+    };
+    for span in message_in(Takes::Answers).iter() {
+        assert_eq!(
+            span.style,
+            span.style.patch(palette::FAILING_CHECK),
+            "{span:?}"
+        );
+    }
+    for span in message_in(Takes::NoAnswer).iter() {
         assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
     }
 }
