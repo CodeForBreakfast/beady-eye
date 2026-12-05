@@ -14,6 +14,7 @@ pub(crate) mod fixtures;
 mod format;
 mod marked;
 mod pattern;
+pub(crate) mod picture;
 mod template;
 #[cfg(test)]
 mod tests;

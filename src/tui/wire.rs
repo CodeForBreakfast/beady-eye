@@ -14,13 +14,17 @@ use signal_hook::iterator::Signals;
 
 use crate::app::Asked;
 use crate::collect::agents::Agents;
+use crate::collect::bd;
 use crate::collect::changes::{self, Heard, Reported, Socket};
+use crate::collect::comments::{self, Comments};
 use crate::collect::panes::{Aside, Panes};
+use crate::collect::picture::{Fetcher, Fetches};
 use crate::collect::watched;
 use crate::collect::writes::{Writer, Writes};
 use crate::view::{Notch, Notice};
 
 use super::drive::Event;
+use super::graphics;
 use super::leaving;
 use super::{Collecting, Hearing, PassingOn};
 
@@ -73,13 +77,16 @@ fn said_at_the_foot(refused: &changes::Refused) -> Notice {
 
 /// The loop's ends: the events it waits on, the channel a collection is asked
 /// for on, the provider to ask what is on a pane, where a write is handed to
-/// be made, the inbound socket for as long as there is a view to keep live,
-/// and whatever this run of `bdi` has to say about itself.
+/// be made, where a bead's comments are asked for, where a picture is asked
+/// for, the inbound socket for as long as there is a view to keep live, and
+/// whatever this run of `bdi` has to say about itself.
 pub(super) type Wired = (
     Receiver<Event>,
     Sender<Asked>,
     Box<dyn Panes>,
     Box<dyn Writes>,
+    Box<dyn Comments>,
+    Box<dyn Fetches>,
     Option<Socket>,
     Vec<Notice>,
 );
@@ -90,6 +97,7 @@ pub(super) fn wire(
     agents: Arc<dyn Agents>,
     hearing: Hearing,
     collect: Collecting,
+    commenting: bd::Cli<'static>,
     asked_to_stop: Signals,
 ) -> Wired {
     let Hearing {
@@ -105,6 +113,9 @@ pub(super) fn wire(
     // else's: the loop waits on one channel and never on the provider.
     let panes: Box<dyn Panes> = Box::new(Aside::new(agents, to_the_loop.clone()));
     let writes: Box<dyn Writes> = Box::new(Writer::new(to_the_loop.clone(), watcher_at.clone()));
+    let comments: Box<dyn Comments> =
+        Box::new(comments::Reader::new(to_the_loop.clone(), commenting));
+    let fetches: Box<dyn Fetches> = Box::new(Fetcher::new(to_the_loop.clone()));
 
     let collecting = to_the_loop.clone();
     thread::spawn(move || collector(collect, &asked, &collecting));
@@ -164,6 +175,8 @@ pub(super) fn wire(
         ask,
         panes,
         writes,
+        comments,
+        fetches,
         socket,
         refused.into_iter().collect(),
     )
@@ -271,11 +284,72 @@ fn signalled(mut asked_to_stop: Signals, to: &Sender<Event>) {
 
 /// Read the terminal until it has nothing more to say.
 fn keys(to: &Sender<Event>) {
-    while let Ok(read) = event::read() {
-        let Some(event) = incoming(read) else {
-            continue;
+    heard_from(&mut Crossterm, to);
+}
+
+/// What the keys thread reads.
+trait Terminal {
+    /// The next thing the terminal reports, waiting for it, or nothing once
+    /// it can report nothing more.
+    fn read(&mut self) -> Option<event::Event>;
+    /// Whether the terminal reports more within `graphics::REPLY_PATIENCE`,
+    /// counting what it has already reported and is not yet read.
+    fn reports_soon(&mut self) -> bool;
+}
+
+/// The terminal `bdi` runs in, as crossterm reads it.
+struct Crossterm;
+
+impl Terminal for Crossterm {
+    fn read(&mut self) -> Option<event::Event> {
+        event::read().ok()
+    }
+
+    fn reports_soon(&mut self) -> bool {
+        event::poll(graphics::REPLY_PATIENCE).unwrap_or(false)
+    }
+}
+
+/// Read `terminal` until it has nothing more to say, telling the loop each
+/// thing it reports and taking out the terminal's answer to whether it
+/// draws pictures and its replies to the pictures sent it.
+///
+/// An answer can reach `bdi` in parts, over ssh for one, so keys that begin
+/// like one are held back while more follows them within
+/// `graphics::REPLY_PATIENCE`. A key the reader pressed alone reaches the
+/// loop that long after it is read, which is well inside the time between
+/// two keystrokes.
+fn heard_from(terminal: &mut impl Terminal, to: &Sender<Event>) {
+    let mut answer = graphics::Answer::default();
+    let tell = |events: Vec<Event>| events.into_iter().all(|event| to.send(event).is_ok());
+    loop {
+        if answer.holding() && !terminal.reports_soon() {
+            let held = answer.waited().into_iter().map(Event::Key).collect();
+            if !tell(held) {
+                return;
+            }
+        }
+        let Some(read) = terminal.read() else {
+            return;
         };
-        if to.send(event).is_err() {
+        let events = match read {
+            event::Event::Key(key) if key.kind == KeyEventKind::Press => match answer.heard(key) {
+                Some(graphics::Heard::Keys(keys)) => keys.into_iter().map(Event::Key).collect(),
+                Some(graphics::Heard::Answered(draws)) => vec![Event::DrawsPictures(draws)],
+                Some(graphics::Heard::Holds(id, holds)) => vec![Event::HoldsPicture(id, holds)],
+                None => Vec::new(),
+            },
+            read => match incoming(read) {
+                Some(event) => {
+                    let mut events: Vec<Event> =
+                        answer.waited().into_iter().map(Event::Key).collect();
+                    events.push(event);
+                    events
+                }
+                None => Vec::new(),
+            },
+        };
+        if !tell(events) {
             return;
         }
     }
@@ -567,6 +641,186 @@ mod tests {
         assert_eq!(incoming(event::Event::Resize(80, 24)), Some(Event::Resize));
         assert_eq!(incoming(event::Event::FocusGained), None);
         assert_eq!(incoming(event::Event::FocusLost), None);
+    }
+
+    /// When a burst arrives, after the one before it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Arriving {
+        /// Within the time a reply's next part is waited for.
+        Soon,
+        /// Long after, as a key the reader presses next does.
+        Late,
+    }
+
+    /// A terminal that reports in bursts, each of which has arrived in full
+    /// by the time its first event is read, and what the loop had been told
+    /// before each burst after the first was read.
+    struct Bursts {
+        bursts: std::collections::VecDeque<(Arriving, std::collections::VecDeque<event::Event>)>,
+        heard: Receiver<Event>,
+        told_before: Vec<Vec<Event>>,
+    }
+
+    impl Bursts {
+        /// Bursts each arriving long after the one before it.
+        fn of(bursts: Vec<Vec<event::Event>>, heard: Receiver<Event>) -> Self {
+            Self::arriving(
+                bursts
+                    .into_iter()
+                    .map(|burst| (Arriving::Late, burst))
+                    .collect(),
+                heard,
+            )
+        }
+
+        fn arriving(bursts: Vec<(Arriving, Vec<event::Event>)>, heard: Receiver<Event>) -> Self {
+            Bursts {
+                bursts: bursts
+                    .into_iter()
+                    .map(|(arriving, burst)| (arriving, burst.into()))
+                    .collect(),
+                heard,
+                told_before: Vec::new(),
+            }
+        }
+    }
+
+    impl Terminal for Bursts {
+        fn read(&mut self) -> Option<event::Event> {
+            while self
+                .bursts
+                .front()
+                .is_some_and(|(_, burst)| burst.is_empty())
+            {
+                self.bursts.pop_front();
+                self.told_before.push(self.heard.try_iter().collect());
+            }
+            self.bursts.front_mut()?.1.pop_front()
+        }
+
+        fn reports_soon(&mut self) -> bool {
+            match (self.bursts.front(), self.bursts.get(1)) {
+                (Some((_, now)), _) if !now.is_empty() => true,
+                (_, Some((arriving, _))) => *arriving == Arriving::Soon,
+                _ => false,
+            }
+        }
+    }
+
+    /// The events crossterm reads `text` as, an escape reading as Alt on the
+    /// character after it, and as Esc where nothing comes after it.
+    fn read_as(text: &str) -> Vec<event::Event> {
+        let mut read = Vec::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            let key = match c {
+                '\x1b' => chars
+                    .next()
+                    .map_or(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), |c| {
+                        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+                    }),
+                c if c.is_ascii_uppercase() => KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT),
+                c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+            };
+            read.push(event::Event::Key(key));
+        }
+        read
+    }
+
+    /// The keys `text` is read as, as the loop is told them.
+    fn told(text: &str) -> Vec<Event> {
+        read_as(text)
+            .into_iter()
+            .filter_map(|read| match read {
+                event::Event::Key(key) => Some(Event::Key(key)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The terminal's answer to whether it draws pictures, arriving among
+    /// keys the reader typed ahead of it and after it, is told to the loop
+    /// as that, and every key reaches the loop in the order it was pressed.
+    #[test]
+    fn the_terminals_answer_among_keys_typed_ahead_is_told_apart_from_them() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::of(
+            vec![read_as("jj"), read_as("\x1b_Gi=31;OK\x1b\\"), read_as("k")],
+            nothing,
+        );
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        let mut wanted = told("jj");
+        wanted.push(Event::DrawsPictures(true));
+        wanted.extend(told("k"));
+        assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
+    }
+
+    /// The terminal's reply to a picture sent it is told to the loop as
+    /// whether it holds that picture, apart from the keys around it.
+    #[test]
+    fn the_terminals_reply_to_a_picture_is_told_apart_from_keys() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::of(
+            vec![
+                read_as("j"),
+                read_as("\x1b_Gi=12386305;OK\x1b\\"),
+                read_as("k"),
+            ],
+            nothing,
+        );
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        let mut wanted = told("j");
+        wanted.push(Event::HoldsPicture(12_386_305, true));
+        wanted.extend(told("k"));
+        assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
+    }
+
+    /// Alt and an underscore that the reader pressed, with nothing waiting
+    /// after it, reaches the loop before the terminal reports anything more.
+    #[test]
+    fn alt_underscore_pressed_alone_reaches_the_loop_at_once() {
+        let (to_the_loop, events) = mpsc::channel();
+        let mut terminal = Bursts::of(vec![read_as("\x1b_"), read_as("j")], events);
+        heard_from(&mut terminal, &to_the_loop);
+        assert_eq!(terminal.told_before, [told("\x1b_"), told("j")]);
+    }
+
+    /// The terminal's answer arriving in two parts, as it can over ssh, is
+    /// still told to the loop as the answer, and none of it as keys.
+    #[test]
+    fn the_terminals_answer_in_two_parts_is_still_told_apart_from_keys() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::arriving(
+            vec![
+                (Arriving::Late, read_as("j\x1b")),
+                (Arriving::Soon, read_as("_Gi=31;OK\x1b\\")),
+                (Arriving::Late, read_as("k")),
+            ],
+            nothing,
+        );
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        let mut wanted = told("j");
+        wanted.push(Event::DrawsPictures(true));
+        wanted.extend(told("k"));
+        assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
+    }
+
+    /// A terminal that never answers leaves every key the reader's, and
+    /// nothing waits for it.
+    #[test]
+    fn a_terminal_that_never_answers_leaves_every_key_the_readers() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::of(vec![read_as("q?jk/G")], nothing);
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        assert_eq!(events.iter().collect::<Vec<_>>(), told("q?jk/G"));
     }
 
     /// A paste reaches the loop as the one event carrying all of it, not as
