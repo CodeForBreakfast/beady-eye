@@ -378,6 +378,10 @@ pub(super) trait View {
     /// after a press so the keys go to it.
     fn entering(&self) -> bool;
 
+    /// Whether a Modal is open on the bead's A2UI surface, which holds the
+    /// bead view's write keys off, as the page does.
+    fn holds_a_modal(&self) -> bool;
+
     /// Close the Modal opened last on the bead's A2UI surface, reporting
     /// whether one was open.
     fn close_a_modal(&mut self) -> bool;
@@ -753,6 +757,8 @@ fn answered(
             Some(Action::Refresh) => asked_for(view, outstanding, Wanted::Everything),
             // A write given words opens the entry for them, where the view
             // says the bead takes the write at all. Any other is made at once.
+            // An open Modal holds every write off, as the page's does.
+            Some(Action::Write(_)) if view.holds_a_modal() => false,
             Some(Action::Write(write)) => {
                 let opened = view.apply(Action::Write(write));
                 if opened && write.is_typed() {
@@ -1357,6 +1363,10 @@ pub(super) mod tests {
 
         fn entering(&self) -> bool {
             self.opens_the_entry && self.followed + self.clicked_bead.len() > 0
+        }
+
+        fn holds_a_modal(&self) -> bool {
+            self.modals_open > 0
         }
 
         fn close_a_modal(&mut self) -> bool {
@@ -2447,6 +2457,32 @@ pub(super) mod tests {
                 Showing::Forest
             ]
         );
+    }
+
+    /// A write key does nothing while a Modal is open on the bead's A2UI
+    /// surface, as on the page, and makes its write once the Modal is closed.
+    #[test]
+    fn a_write_key_writes_nothing_behind_an_open_modal() {
+        let mut view = Recorder {
+            modals_open: 1,
+            ..Recorder::default()
+        };
+        driven(
+            &mut view,
+            pressing([
+                key(KeyCode::Enter),
+                key(KeyCode::Char('m')),
+                key(KeyCode::Esc),
+                key(KeyCode::Char('m')),
+            ]),
+        );
+
+        assert_eq!(
+            view.applied,
+            [Action::ShowBead, Action::Write(Write::Comment)]
+        );
+        assert_eq!(view.modals_open, 0);
+        assert_eq!(view.showing.last(), Some(&Showing::Writing));
     }
 
     #[test]

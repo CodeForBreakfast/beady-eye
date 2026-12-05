@@ -4485,8 +4485,15 @@ A write makes an object or an array for each place on its way that holds
 nothing, and is refused where the renderer refuses it. `bdi` also refuses a
 write deeper than 64 segments, or one that pads arrays with more than 10,001
 places, so that a stored surface cannot make one write expensive. The window
-keeps what the reader entered until it is opened afresh, and draws and sends
-it while the bead's surface key holds the surface it was entered into.
+keeps what the reader entered until it is opened afresh. Where the bead's
+surface key comes to hold another surface, the window carries each value the
+reader gave into it as the page does: wherever a component the new surface's
+root reaches binds the same place, a List's rows each under their own item.
+Where the new surface has no place for one, or cannot be drawn, a line over
+it says so until the reader next gives a value. The ring stays on the same
+control of the same component, and on an option of a ChoicePicker wherever
+that option now sits. Where the new surface draws no such control, the ring
+is on nothing, so that `Enter` presses nothing the reader did not mean.
 
 The window resolves the data
 bindings, `@index`, the format functions, the logic functions and the
@@ -4518,9 +4525,12 @@ in alphabetical order where that renderer keeps the order it wrote them in.
 A press on a tab's title shows its tab. A press on a Modal's trigger opens
 the Modal, or closes it where it is open. `Esc` closes the Modal opened last
 before it leaves the window, and a ring inside it goes back to the Modal's
-trigger. Unlike the page, the window keeps neither `Tab` inside an open Modal nor
-its write keys from acting while one is open. The window keeps the tab each
-Tabs shows and the Modals open as it keeps what the reader entered.
+trigger. While a Modal is open, `Tab` steps only through what the content of
+the one opened last draws, as the page keeps its focus inside an open Modal,
+and the window's write keys act on nothing. The window keeps the tab each
+Tabs shows and the Modals open as it keeps what the reader entered. A
+surface that replaces the one they were opened on starts with every Modal
+closed and each Tabs on its first tab, as the page's renderer starts one.
 
 A surface using a component outside the basic catalog falls back, as
 *Degradation is the rule either way* says.

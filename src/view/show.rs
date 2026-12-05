@@ -151,10 +151,10 @@ pub struct Show {
     kept: Option<Kept>,
 }
 
-/// What the reader has done to one bead's A2UI surface: the values entered
-/// into its inputs and what they opened. It holds only while the bead's
-/// surface key holds the surface it was done to, as A2UI's renderer starts
-/// again from a surface written afresh.
+/// What the reader has done to one bead's A2UI surface, stored as `stored`:
+/// the values entered into its inputs and what they opened. Where the
+/// bead's surface key comes to hold another surface, what carries into it
+/// is carried as `bdi web` carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
     bead: BeadKey,
@@ -262,9 +262,64 @@ impl Show {
     }
 
     /// Keep `model` as the data model of `node`'s A2UI surface, stored as
-    /// `stored`, with the values the reader has entered.
-    pub(crate) fn enter(&mut self, node: &Node, stored: &str, model: Value) {
-        self.keeping(node, stored).model = Some(model);
+    /// `stored`, with the value the reader has just given at `at`, a JSON
+    /// Pointer, and the values they gave before.
+    pub(crate) fn enter(&mut self, node: &Node, stored: &str, model: Value, at: String) {
+        let touched = self.keeping(node, stored);
+        touched.model = Some(model);
+        touched.given.insert(at);
+        touched.dropped = false;
+    }
+
+    /// Carry what the reader has done to `node`'s A2UI surface into the one
+    /// its surface key now holds, `stored`, where that is another, as
+    /// `bdi web` carries it: the values they gave, and the ring, where it is
+    /// on a Button or input the new surface draws as the same control. The
+    /// ring goes nowhere where the new surface draws no such control, so
+    /// that `Enter` presses nothing the reader did not mean. The window
+    /// starts keeping for `node` where it was keeping for another bead.
+    pub(crate) fn carry(&mut self, node: &Node, stored: Option<&str>) {
+        let bead = node.key();
+        let kept = self.kept.take().filter(|kept| kept.bead == bead);
+        let Some(stored) = stored else {
+            if self.on_pressable().is_some() {
+                self.go_nowhere();
+            }
+            return;
+        };
+        let kept = match kept {
+            Some(kept) if kept.stored != stored => kept,
+            kept => {
+                self.kept = Some(kept.unwrap_or_else(|| Kept {
+                    bead,
+                    stored: stored.to_string(),
+                    touched: Touched::default(),
+                }));
+                return;
+            }
+        };
+        let carried = a2ui::carried(&kept.touched, stored, &node.id);
+        if let Some(on) = self.on_pressable().cloned() {
+            let takes = if node.awaits_a_human() {
+                Takes::Answers
+            } else {
+                Takes::NoAnswer
+            };
+            let holding = surface(&kept.stored, &node.id, Some(&kept.touched))
+                .ok()
+                .and_then(|was| was.held(&on))
+                .zip(surface(stored, &node.id, Some(&carried)).ok())
+                .and_then(|(held, now)| now.holding(&held, takes));
+            match holding {
+                Some(now) => self.on = Some(On::Pressable(now)),
+                None => self.go_nowhere(),
+            }
+        }
+        self.kept = Some(Kept {
+            bead,
+            stored: stored.to_string(),
+            touched: carried,
+        });
     }
 
     /// Keep `opened` as what the reader has opened on `node`'s A2UI
@@ -1098,6 +1153,9 @@ struct Described {
 /// saying it is the surface. One it cannot draw starts with a line saying
 /// why, then the description, which is the bead's record. The line wraps
 /// rather than being cut, because the reason is what it is there to say.
+/// Where the stored surface changed under the reader and left out something
+/// they gave, a quiet line says so ahead of the description, as the page's
+/// does.
 fn described(
     node: &Node,
     describing: Describing,
@@ -1140,19 +1198,27 @@ fn described(
     } else {
         Takes::NoAnswer
     };
+    let dropped = if touched.is_some_and(|touched| touched.dropped) {
+        quiet(phrase::surface_changed_dropping_words().to_string())
+    } else {
+        Vec::new()
+    };
     let drawn = match surface(stored, &node.id, touched)
         .and_then(|surface| surface.drawn_with(room, pictures, takes))
     {
         Ok(drawn) => drawn,
         Err(refusal) => {
             let mut rows = quiet(phrase::surface_refused(&refusal));
+            rows.extend(dropped);
             rows.extend(description());
             return alone(rows);
         }
     };
     let above = a2ui::above_surface(&said);
-    let mut rows = prose(&above);
-    if !rows.is_empty() {
+    let mut rows = dropped;
+    let above_rows = prose(&above);
+    if !above_rows.is_empty() {
+        rows.extend(above_rows);
         rows.push(Vec::new());
     }
     rows.extend(quiet(phrase::surface_drawn(above != said)));

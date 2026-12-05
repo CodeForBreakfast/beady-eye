@@ -1071,8 +1071,10 @@ impl Shown {
         // the band is move the selection off the pane it is showing.
         self.follow();
         // And what it can do to the bead window is rewrite what the bead it
-        // is on names, under a reader who is looking at one of them.
+        // is on names, under a reader who is looking at one of them, or the
+        // surface they are filling in.
         self.settle_ring();
+        self.settle_surface();
         // Or move the bead's comments on.
         self.read_comments();
     }
@@ -1094,6 +1096,7 @@ impl Shown {
             if opened {
                 self.show = Show::default();
                 self.viewing = self.selected_bead().cloned();
+                self.settle_surface();
                 // The way back out of a window is the forest it was opened
                 // over, whatever the last one was opened over.
                 self.trail.clear();
@@ -1183,6 +1186,9 @@ impl Shown {
     /// so; putting the ring on it would offer a reader an Enter that does
     /// nothing.
     fn step_related(&mut self) -> bool {
+        if let Some(modal) = self.open_modal() {
+            return self.step_inside(&modal);
+        }
         let Some(node) = show::selected(&self.forest) else {
             return false;
         };
@@ -1211,6 +1217,42 @@ impl Shown {
             None => self.show.press_on(pressable[to].clone()),
         }
         true
+    }
+
+    /// Move the window on to the next Button or input the content of the
+    /// open Modal `modal` draws, coming round to the first past the last,
+    /// reporting whether it moved. Nothing behind the Modal is reached, as
+    /// the page keeps its focus inside an open one.
+    fn step_inside(&mut self, modal: &Pressable) -> bool {
+        let inner: Vec<Pressable> = self
+            .show
+            .pressable()
+            .iter()
+            .filter(|pressable| inside(modal, MODAL_CONTENT, pressable))
+            .cloned()
+            .collect();
+        let from = self
+            .show
+            .on_pressable()
+            .and_then(|on| inner.iter().position(|pressable| pressable == on));
+        let Some(to) = show::stepped(from, inner.len(), |_| true) else {
+            return false;
+        };
+        self.show.press_on(inner[to].clone());
+        true
+    }
+
+    /// The Modal the reader opened last on the bead's A2UI surface, where
+    /// one is open.
+    fn open_modal(&self) -> Option<Pressable> {
+        let node = show::selected(&self.forest)?;
+        let stored = show::surface_of(node, self.drawing.surface_key.as_deref())?;
+        self.show.touched(node, stored)?.opened.last_open()
+    }
+
+    /// Whether a Modal is open on the bead's A2UI surface.
+    fn holds_a_modal(&self) -> bool {
+        self.open_modal().is_some()
     }
 
     /// What `Enter` does in the bead window, reporting whether it did
@@ -1265,7 +1307,9 @@ impl Shown {
         let pressed_a_button = match operated {
             Operated::Pressed(pressed_a_button) => pressed_a_button,
             Operated::Changed(model) if answerable => {
-                self.show.enter(node, stored, model);
+                if let Some(at) = surface.writes_at(&pressed) {
+                    self.show.enter(node, stored, model, at);
+                }
                 return true;
             }
             Operated::Asks {
@@ -1337,11 +1381,23 @@ impl Shown {
         let Ok(surface) = show::surface(stored, &node.id, self.show.touched(node, stored)) else {
             return;
         };
-        match surface.entered(input, typed) {
-            Some(Ok(model)) => self.show.enter(node, stored, model),
-            Some(Err(why)) => self.said = Some(Said::NotEntered(phrase::not_entered(&why))),
+        match surface.entered(input, typed).zip(surface.writes_at(input)) {
+            Some((Ok(model), at)) => self.show.enter(node, stored, model, at),
+            Some((Err(why), _)) => self.said = Some(Said::NotEntered(phrase::not_entered(&why))),
             None => {}
         }
+    }
+
+    /// Carry what the reader has done to the window's bead's A2UI surface
+    /// into the surface its key holds now, where a collection has changed
+    /// it, and start keeping for the bead where the window was keeping for
+    /// another.
+    fn settle_surface(&mut self) {
+        let Some(node) = show::selected(&self.forest) else {
+            return;
+        };
+        let stored = show::surface_of(node, self.drawing.surface_key.as_deref());
+        self.show.carry(node, stored);
     }
 
     /// The bead the window's ring is on, where it is on one the forest draws.
@@ -1397,6 +1453,7 @@ impl Shown {
         self.trail.push((came_from, self.show.clone()));
         self.show = Show::default();
         self.viewing = Some(key);
+        self.settle_surface();
         self.read_comments();
         self.moved(true);
         true
@@ -1434,17 +1491,16 @@ impl Shown {
             return false;
         };
         self.show.open(node, stored, closed);
-        let inside = |part: usize, pressable: &Pressable| {
-            pressable.at.len() > modal.at.len()
-                && pressable.at.starts_with(&modal.at)
-                && pressable.at[modal.at.len()] == part
-        };
-        if self.show.on_pressable().is_some_and(|ring| inside(1, ring)) {
+        if self
+            .show
+            .on_pressable()
+            .is_some_and(|ring| inside(&modal, MODAL_CONTENT, ring))
+        {
             let opener = self
                 .show
                 .pressable()
                 .iter()
-                .find(|pressable| **pressable == modal || inside(0, pressable))
+                .find(|pressable| **pressable == modal || inside(&modal, MODAL_TRIGGER, pressable))
                 .cloned();
             match opener {
                 Some(opener) => self.show.press_on(opener),
@@ -1460,6 +1516,7 @@ impl Shown {
                 self.show = show;
                 self.viewing = self.selected_bead().cloned();
                 self.settle_ring();
+                self.settle_surface();
                 self.read_comments();
                 self.moved(true);
                 return true;
@@ -1667,6 +1724,18 @@ fn typed_in(query: &mut Query, text: &str) -> bool {
         changed |= query.edit(Edit::Character(glyph)) == Edited::Changed;
     }
     changed
+}
+
+/// Which part of a Modal a press reaches inside it, as `Pressable::at`
+/// counts them: its trigger, and its content.
+const MODAL_TRIGGER: usize = 0;
+const MODAL_CONTENT: usize = 1;
+
+/// Whether `pressable` is drawn inside the `part` of the Modal `modal`.
+fn inside(modal: &Pressable, part: usize, pressable: &Pressable) -> bool {
+    pressable.at.len() > modal.at.len()
+        && pressable.at.starts_with(&modal.at)
+        && pressable.at[modal.at.len()] == part
 }
 
 /// Words pasted into the entry as one line: each line break or tab between
@@ -1931,6 +2000,10 @@ impl<B: PutBack> View for Screen<B> {
 
     fn entering(&self) -> bool {
         self.shown.entry.is_some()
+    }
+
+    fn holds_a_modal(&self) -> bool {
+        self.shown.holds_a_modal()
     }
 
     fn close_a_modal(&mut self) -> bool {
@@ -3938,9 +4011,10 @@ mod tests {
     }
 
     /// What the reader entered outlasts a collection that leaves the bead's
-    /// surface as it was, and goes once one writes the surface afresh.
+    /// surface as it was, and one that writes the surface afresh where it
+    /// still binds the same place.
     #[test]
-    fn an_edit_lasts_while_the_surface_is_the_one_it_was_entered_into() {
+    fn an_edit_outlasts_a_surface_written_afresh_that_still_asks_for_it() {
         let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
         ring_on(&mut shown, &on("tow", TOW));
         assert!(shown.press());
@@ -3953,7 +4027,416 @@ mod tests {
             .replace("Tow the barge in", "Tow the lighter in");
         shown.collected(storing(rewritten));
 
-        drawn_on(&bead_view(&mut shown, 120, 40), "☐ Tow the lighter in");
+        drawn_on(&bead_view(&mut shown, 120, 40), "☑ Tow the lighter in");
+    }
+
+    /// A surface for the bead the fixture `name` names, of `components` over
+    /// `model`, as its surface key stores it.
+    fn a_surface_for(
+        name: &str,
+        components: serde_json::Value,
+        model: serde_json::Value,
+    ) -> String {
+        serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": fixture(name).bead(),
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": components,
+            "dataModel": model
+        }})
+        .to_string()
+    }
+
+    /// The bead window over the `inputs` fixture's bead, which awaits a
+    /// human, storing `stored` in place of the fixture's surface.
+    fn pressing_on(stored: String) -> Shown {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        shown.collected(storing(stored));
+        bead_view(&mut shown, 120, 40);
+        shown
+    }
+
+    /// A surface asking how many wicks, which a Text counts, and for a note.
+    fn a_surface_counting_wicks() -> String {
+        a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["wicks", "counted", "note"]},
+                {"id": "wicks", "component": "TextField", "label": "Wicks", "variant": "number",
+                 "value": {"@path": "/wicks"}},
+                {"id": "counted", "component": "Text",
+                 "text": {"@call": "formatNumber", "args": {"value": {"@path": "/wicks"}}}},
+                {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}}
+            ]),
+            serde_json::json!({"wicks": 3, "note": ""}),
+        )
+    }
+
+    /// Whether the window says the surface changed and dropped something
+    /// the reader gave.
+    fn says_it_dropped(rows: &[String]) -> bool {
+        let (gone, _) = phrase::surface_changed_dropping_words()
+            .split_once(':')
+            .expect("the line says what is gone, then why");
+        rows.iter().any(|row| row.contains(gone))
+    }
+
+    /// A surface changing under the reader keeps the words they gave where
+    /// it still asks for them, says it dropped the rest, and keeps the ring
+    /// on the field it was on. A field binding the same place under another
+    /// id, relative to the root, still takes the words, and the ring the
+    /// gone field held is on nothing.
+    #[test]
+    fn a_surface_changing_under_the_reader_keeps_their_ring_and_their_words() {
+        let mut shown = pressing_on(a_surface_counting_wicks());
+        ring_on(&mut shown, &on("wicks", &[0]));
+        assert!(shown.press());
+        typed_over(&mut shown, "5");
+        ring_on(&mut shown, &on("note", &[2]));
+        assert!(shown.press());
+        typed_over(&mut shown, "Trim them");
+
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["note", "even"]},
+                {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+                {"id": "even", "component": "Text", "text": "Trim them to an even length"}
+            ]),
+            serde_json::json!({"note": ""}),
+        )));
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Note: Trim them");
+        assert!(says_it_dropped(&rows), "{rows:#?}");
+        assert_eq!(shown.show.on_pressable(), Some(&on("note", &[0])));
+
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["remark"]},
+                {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "note"}}
+            ]),
+            serde_json::json!({"note": ""}),
+        )));
+        drawn_on(&bead_view(&mut shown, 120, 40), "Remark: Trim them");
+        assert_eq!(shown.show.on_pressable(), None);
+    }
+
+    /// The window stops saying it dropped something once the reader gives
+    /// a value again.
+    #[test]
+    fn the_window_says_what_it_dropped_until_the_reader_gives_again() {
+        let mut shown = pressing_on(a_surface_counting_wicks());
+        ring_on(&mut shown, &on("wicks", &[0]));
+        assert!(shown.press());
+        typed_over(&mut shown, "5");
+
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["note"]},
+                {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}}
+            ]),
+            serde_json::json!({"note": ""}),
+        )));
+        assert!(says_it_dropped(&bead_view(&mut shown, 120, 40)));
+
+        ring_on(&mut shown, &on("note", &[0]));
+        assert!(shown.press());
+        typed_over(&mut shown, "Trim");
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Note: Trim");
+        assert!(!says_it_dropped(&rows), "{rows:#?}");
+    }
+
+    /// A value typed in a List's row carries into a changed surface that
+    /// draws the same row, and the ring stays on it. A surface whose root no
+    /// longer reaches the List draws no row, beside a stray field binding
+    /// the row's place, and the window says the value was dropped.
+    #[test]
+    fn a_value_typed_in_a_list_row_carries_only_into_a_row_the_changed_surface_draws() {
+        a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+            serde_json::json!({"@path": "length"}),
+            serde_json::json!([{"length": ""}, {"length": ""}]),
+            "/wicks/1/length",
+        );
+    }
+
+    /// A row's field bound to `.` writes the row itself, and carries under
+    /// the row's own place as a field of the row does.
+    #[test]
+    fn a_value_typed_in_a_list_row_bound_to_the_row_itself_carries_into_the_changed_surface() {
+        a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+            serde_json::json!({"@path": "."}),
+            serde_json::json!(["", ""]),
+            "/wicks/1",
+        );
+    }
+
+    /// Draws a List whose rows each hold a field bound by `bound` over
+    /// `wicks`, types in the second row's field, and changes the surface
+    /// twice: once drawing the same rows, and once reaching no row from its
+    /// root, beside a stray field bound to `stray`.
+    fn a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+        bound: serde_json::Value,
+        wicks: serde_json::Value,
+        stray: &str,
+    ) {
+        let measuring = |said: &str, reached: serde_json::Value| {
+            a_surface_for(
+                "inputs",
+                serde_json::json!([
+                    {"id": "root", "component": "Column", "children": reached},
+                    {"id": "said", "component": "Text", "text": said},
+                    {"id": "wicks", "component": "List",
+                     "children": {"componentId": "wick", "path": "/wicks"}},
+                    {"id": "wick", "component": "TextField", "label": "Length", "value": bound},
+                    {"id": "stray", "component": "TextField", "label": "Stray",
+                     "value": {"@path": stray}}
+                ]),
+                serde_json::json!({ "wicks": wicks }),
+            )
+        };
+        let second_wick = on("wick", &[1, 1]);
+        let mut shown = pressing_on(measuring(
+            "Measure each wick",
+            serde_json::json!(["said", "wicks"]),
+        ));
+        ring_on(&mut shown, &second_wick);
+        assert!(shown.press());
+        typed_over(&mut shown, "Long");
+
+        shown.collected(storing(measuring(
+            "Measure each wick again",
+            serde_json::json!(["said", "wicks"]),
+        )));
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Length: Long");
+        assert!(!says_it_dropped(&rows), "{rows:#?}");
+        assert_eq!(shown.show.on_pressable(), Some(&second_wick));
+
+        shown.collected(storing(measuring(
+            "Say nothing of wicks",
+            serde_json::json!(["said"]),
+        )));
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Say nothing of wicks");
+        assert!(rows.iter().all(|row| !row.contains("Long")), "{rows:#?}");
+        assert!(says_it_dropped(&rows), "{rows:#?}");
+    }
+
+    /// The ring on one option of a ChoicePicker goes back to that option in
+    /// a changed surface that still draws the picker, wherever the option
+    /// now sits, so that the reader's next press chooses what they were on.
+    #[test]
+    fn the_option_the_ring_was_on_keeps_it_when_the_surface_changes() {
+        let choosing = |said: &str, oils: &[&str]| {
+            let options: Vec<_> = oils
+                .iter()
+                .map(|oil| serde_json::json!({"label": oil, "value": oil}))
+                .collect();
+            a_surface_for(
+                "inputs",
+                serde_json::json!([
+                    {"id": "root", "component": "Column", "children": ["said", "oils"]},
+                    {"id": "said", "component": "Text", "text": said},
+                    {"id": "oils", "component": "ChoicePicker", "label": "Oils",
+                     "variant": "multipleSelection", "options": options,
+                     "value": {"@path": "/oils"}}
+                ]),
+                serde_json::json!({"oils": []}),
+            )
+        };
+        let mut shown = pressing_on(choosing("Choose the oils", &["whale", "colza", "olive"]));
+        ring_on(&mut shown, &a_choice_of("oils", &[1], 1));
+
+        shown.collected(storing(choosing(
+            "Choose the oils again",
+            &["olive", "whale", "colza"],
+        )));
+
+        drawn_on(&bead_view(&mut shown, 120, 40), "Choose the oils again");
+        assert_eq!(
+            shown.show.on_pressable(),
+            Some(&a_choice_of("oils", &[1], 2))
+        );
+    }
+
+    /// A value given under a place the changed surface no longer binds has
+    /// no place in it, and the window says so. The ring stays on the field,
+    /// which is the same control of the same component.
+    #[test]
+    fn a_value_carries_only_into_the_place_a_changed_surface_binds() {
+        a_value_typed_in_a_field_meets_its_component_changed(
+            serde_json::json!([
+                {"id": "wick", "component": "TextField", "label": "Length",
+                 "value": {"@path": "/new"}}
+            ]),
+            (None, true, Some(on("wick", &[1]))),
+        );
+    }
+
+    /// A path names a place in the data model however it is spelt, so a
+    /// value carries into a changed surface that spells the same place
+    /// another way.
+    #[test]
+    fn a_value_carries_into_the_same_place_however_the_changed_surface_spells_its_path() {
+        a_value_typed_in_a_field_meets_its_component_changed(
+            serde_json::json!([
+                {"id": "wick", "component": "TextField", "label": "Length",
+                 "value": {"@path": "/old/"}}
+            ]),
+            (Some("Length: Long"), false, Some(on("wick", &[1]))),
+        );
+    }
+
+    /// A component drawn again as another kind of control takes the ring
+    /// off it, so that the reader's next `Enter` presses nothing they did
+    /// not mean to.
+    #[test]
+    fn the_ring_goes_where_its_component_becomes_another_kind_of_control() {
+        a_value_typed_in_a_field_meets_its_component_changed(
+            serde_json::json!([
+                {"id": "wick", "component": "Button", "child": "wick_label",
+                 "action": {"event": {"name": "trim"}}},
+                {"id": "wick_label", "component": "Text", "text": "Trim it"}
+            ]),
+            (None, true, None),
+        );
+    }
+
+    /// Draws a surface asking for a wick's length in a field bound to
+    /// `/old`, types in it, and changes the surface to draw `wick` in its
+    /// place, then checks the window against `expected`: the row the value
+    /// is drawn on where it is drawn at all, whether the window says it
+    /// dropped something, and where the ring is.
+    fn a_value_typed_in_a_field_meets_its_component_changed(
+        wick: serde_json::Value,
+        expected: (Option<&str>, bool, Option<Pressable>),
+    ) {
+        let asking = |said: &str, wick: serde_json::Value| {
+            let mut components = vec![
+                serde_json::json!({"id": "root", "component": "Column", "children": ["said", "wick"]}),
+                serde_json::json!({"id": "said", "component": "Text", "text": said}),
+            ];
+            components.extend(wick.as_array().expect("a list").iter().cloned());
+            a_surface_for("inputs", components.into(), serde_json::json!({}))
+        };
+        let mut shown = pressing_on(asking(
+            "Measure the wick",
+            serde_json::json!([
+                {"id": "wick", "component": "TextField", "label": "Length",
+                 "value": {"@path": "/old"}}
+            ]),
+        ));
+        ring_on(&mut shown, &on("wick", &[1]));
+        assert!(shown.press());
+        typed_over(&mut shown, "Long");
+
+        shown.collected(storing(asking("Measure the wick anew", wick)));
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Measure the wick anew");
+        let (value, dropped, ring) = expected;
+        match value {
+            Some(value) => {
+                drawn_on(&rows, value);
+            }
+            None => assert!(rows.iter().all(|row| !row.contains("Long")), "{rows:#?}"),
+        }
+        assert_eq!(says_it_dropped(&rows), dropped, "{rows:#?}");
+        assert_eq!(shown.show.on_pressable(), ring.as_ref());
+    }
+
+    /// A changed surface the window cannot draw takes nothing the reader
+    /// gave, and the window says so over the description.
+    #[test]
+    fn a_changed_surface_the_window_cannot_draw_says_it_dropped_what_was_given() {
+        let mut shown = pressing_on(a_surface_counting_wicks());
+        ring_on(&mut shown, &on("note", &[2]));
+        assert!(shown.press());
+        typed_over(&mut shown, "Trim them");
+
+        shown.collected(storing("not a surface".to_string()));
+
+        let rows = bead_view(&mut shown, 120, 40);
+        assert!(says_it_dropped(&rows), "{rows:#?}");
+        assert_eq!(shown.show.on_pressable(), None);
+    }
+
+    /// A surface holding a Modal whose content holds two Buttons, with a
+    /// Button after it, for the `modal` fixture's bead.
+    fn a_modal_between_buttons() -> String {
+        a_surface_for(
+            "modal",
+            serde_json::json!([
+                {"id": "root", "component": "Column", "children": ["heading", "soundings", "after"]},
+                {"id": "heading", "component": "Text", "text": "The survey found silt."},
+                {"id": "soundings", "component": "Modal", "trigger": "soundings_link",
+                 "content": "soundings_detail"},
+                {"id": "soundings_link", "component": "Text", "text": "See the soundings"},
+                {"id": "soundings_detail", "component": "Column", "children": ["noted", "doubted"]},
+                {"id": "noted", "component": "Button", "child": "noted_label",
+                 "action": {"event": {"name": "noted"}}},
+                {"id": "noted_label", "component": "Text", "text": "Noted"},
+                {"id": "doubted", "component": "Button", "child": "doubted_label",
+                 "action": {"event": {"name": "doubted"}}},
+                {"id": "doubted_label", "component": "Text", "text": "Doubted"},
+                {"id": "after", "component": "Button", "child": "after_label",
+                 "action": {"event": {"name": "after"}}},
+                {"id": "after_label", "component": "Text", "text": "Sound again"}
+            ]),
+            serde_json::json!({}),
+        )
+    }
+
+    /// While a Modal is open, `Tab` steps only through what its content
+    /// draws, coming round to the first past the last, and never reaches
+    /// what lies behind it. Once it is closed, `Tab` reaches the rest again.
+    #[test]
+    fn tab_stays_inside_an_open_modal() {
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        bead_view(&mut shown, 120, 40);
+
+        let mut stops = Vec::new();
+        for _ in 0..3 {
+            assert!(shown.apply(Action::NextRelated));
+            bead_view(&mut shown, 120, 40);
+            stops.push(shown.show.on_pressable().cloned());
+        }
+        assert_eq!(
+            stops,
+            [
+                Some(on("noted", &[1, 1, 0])),
+                Some(on("doubted", &[1, 1, 1])),
+                Some(on("noted", &[1, 1, 0])),
+            ]
+        );
+
+        assert!(shown.close_a_modal());
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("after", &[2]));
+    }
+
+    /// The window holds a Modal while one is open on the bead's surface,
+    /// which is what turns its write keys off, and lets it go once the
+    /// Modal is closed.
+    #[test]
+    fn the_window_holds_a_modal_while_one_is_open() {
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        assert!(!shown.holds_a_modal());
+
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        assert!(shown.holds_a_modal());
+
+        assert!(shown.close_a_modal());
+        assert!(!shown.holds_a_modal());
     }
 
     /// What is typed into a field's entry is not entered where a collection

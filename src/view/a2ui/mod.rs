@@ -8,6 +8,7 @@
 //! here interprets what a surface says: it is drawn as the description is.
 
 mod bound;
+mod carried;
 mod drawn;
 mod entered;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use serde_json::{Map, Value};
 
 use flex::{Align, Justify, Placing};
 
+pub(crate) use carried::carried;
 pub(crate) use drawn::{web_address, DrawnPressable};
 pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
@@ -678,14 +680,7 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
 /// as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
     let Checked { written, model } = checked(stored, bead)?;
-    let mut expanding = Expanding {
-        written: &written,
-        model: &model,
-        left: MOST_ON_THE_PAGE,
-        on_the_way: Vec::new(),
-        lists: BTreeMap::new(),
-        writes: BTreeSet::new(),
-    };
+    let mut expanding = Expanding::new(&written, &model);
     expanding.expand(drawn::ROOT, "")?;
     let mut what_each_writes = BTreeMap::new();
     let grows = expanding.writes.iter().any(|(write, input)| {
@@ -724,9 +719,23 @@ struct Expanding<'a> {
     lists: BTreeMap<String, Option<&'a Value>>,
     /// Where each input writes, and the input.
     writes: BTreeSet<(String, &'a str)>,
+    /// The JSON Pointer of every data binding in the components counted.
+    bound: BTreeSet<String>,
 }
 
 impl<'a> Expanding<'a> {
+    fn new(written: &'a BTreeMap<String, Map<String, Value>>, model: &'a Value) -> Self {
+        Expanding {
+            written,
+            model,
+            left: MOST_ON_THE_PAGE,
+            on_the_way: Vec::new(),
+            lists: BTreeMap::new(),
+            writes: BTreeSet::new(),
+            bound: BTreeSet::new(),
+        }
+    }
+
     /// Count the component `id` and every component drawn inside it, where
     /// relative paths start from `base`. `Malformed` where `id` is missing
     /// or drawn inside itself, and `TooLarge` past `MOST_NESTED` deep or
@@ -752,6 +761,9 @@ impl<'a> Expanding<'a> {
                 self.writes.insert((write, id));
             }
         }
+        for value in written.values() {
+            bindings(value, base, &mut self.bound);
+        }
         for child in drawn_inside(written)? {
             match child {
                 Inside::One(child) => self.expand(child, base)?,
@@ -769,6 +781,45 @@ impl<'a> Expanding<'a> {
         self.on_the_way.pop();
         Ok(())
     }
+}
+
+/// The JSON Pointer of every data binding inside `value`, with relative
+/// paths starting from `base`, as A2UI's renderer reads a component's
+/// properties: an object naming a `@path` is a binding, and one naming a
+/// `componentId` is a list template, which binds nothing.
+fn bindings(value: &Value, base: &str, bound: &mut BTreeSet<String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                bindings(item, base, bound);
+            }
+        }
+        Value::Object(fields) if !fields.contains_key("componentId") => {
+            match fields.get("@path").and_then(Value::as_str) {
+                Some(path) => {
+                    bound.insert(bound::pointer(base, path));
+                }
+                None => {
+                    for field in fields.values() {
+                        bindings(field, base, bound);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The JSON Pointer of every data binding in each component that the root
+/// of the surface `stored` reaches, for the bead `bead`, a list template's
+/// bindings once for each item of the list it draws, as A2UI's renderer
+/// reads them. The first reason the convention gives where the surface
+/// cannot be drawn on the page.
+fn bound_by(stored: &str, bead: &str) -> Result<BTreeSet<String>, Refusal> {
+    let Checked { written, model } = checked(stored, bead)?;
+    let mut expanding = Expanding::new(&written, &model);
+    expanding.expand(drawn::ROOT, "")?;
+    Ok(expanding.bound)
 }
 
 /// The components of the basic catalog that write what the reader enters

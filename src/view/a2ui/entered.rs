@@ -178,6 +178,16 @@ impl Surface {
         Some(set(&self.model, &pointer, value))
     }
 
+    /// The JSON Pointer the input `pressable` writes its value at, where the
+    /// surface draws such an input the window can edit.
+    pub(crate) fn writes_at(&self, pressable: &Pressable) -> Option<String> {
+        let budget = Budget::new();
+        let root = Scope::root(&self.model, &budget);
+        let component = self.components.get(&pressable.id)?;
+        let scope = self.scope_of(ROOT, root, &pressable.id, &pressable.at)?;
+        Some(scope.pointer(editable(component, &scope)?))
+    }
+
     /// The data model with `value` written where the input bound to `path`
     /// in `scope` writes it.
     fn written(&self, scope: &Scope, path: &str, value: Value) -> Operated {
