@@ -4041,6 +4041,170 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
     }
 }
 
+/// A Button that a failing check disables says the first failing check's
+/// message with it, for each press the shared fixture `checks` names, and
+/// says nothing once every check holds. A2UI's renderer draws no message
+/// for a Button, so this holds only while the page's own Button element
+/// stands in for the renderer's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_button_a_failing_check_disables_says_its_first_message_on_the_page() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let read = |name: &str| {
+        std::fs::read_to_string(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let expect: serde_json::Value =
+        serde_json::from_str(&read("checks.expect.json")).expect("an expectation is JSON");
+    let presses = expect["presses"].as_array().expect("it names presses");
+    assert!(presses.iter().any(|press| press.get("respond").is_some()));
+    let mut surface: serde_json::Value =
+        serde_json::from_str(&read("checks.surface.json")).expect("JSON");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let stored = serde_json::to_string(&surface.to_string()).expect("a string");
+    let components = surface["createSurface"]["components"]
+        .as_array()
+        .expect("a surface lists its components")
+        .clone();
+
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-button-checks",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let opened = format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0);
+    let mut page = browser::Browser::open(&home, &opened, 1200, 800);
+    let file = drawing("file", 0);
+    for press in presses {
+        page.go_to(&opened, GIVING_UP);
+        page.until(
+            &format!(
+                "document.readyState === 'complete' \
+                 && document.querySelector('aside .a2ui')?.dataset.stored === {stored} \
+                 && !!document.querySelector('aside .a2ui[data-drawn]') \
+                 && !document.querySelector('aside .a2ui[data-read-only]')"
+            ),
+            GIVING_UP,
+        );
+        page.evaluate(&format!(
+            "window.drawnButton = {file}.querySelector('button')"
+        ));
+        for set in press["set"].as_array().into_iter().flatten() {
+            let component = &set["component"];
+            let path = components
+                .iter()
+                .find(|drawn| &drawn["id"] == component)
+                .and_then(|drawn| drawn["value"]["@path"].as_str())
+                .unwrap_or_else(|| panic!("{component} is bound to a path"));
+            page.evaluate(&format!(
+                "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set({}, {})",
+                serde_json::json!(path),
+                set["value"]
+            ));
+        }
+        let wanted: Vec<&str> = press["disabled"]
+            .as_array()
+            .map(|disabled| vec![disabled[0].as_str().expect("a message")])
+            .unwrap_or_default();
+        page.until(
+            &format!(
+                "{file}.querySelector('button').disabled === {}",
+                !wanted.is_empty()
+            ),
+            GIVING_UP,
+        );
+        assert_eq!(
+            page.evaluate(&format!(
+                "{file}.querySelector('button') === window.drawnButton"
+            )),
+            true,
+            "the Button is redrawn in place as its message comes and goes, for {}",
+            press["set"]
+        );
+        assert_eq!(
+            page.evaluate(&format!(
+                "[...{file}.querySelectorAll('.a2ui-error-message')]\
+                 .filter((said) => said.checkVisibility()).map((said) => said.textContent)"
+            )),
+            serde_json::json!(wanted),
+            "{}",
+            press["set"]
+        );
+        if !wanted.is_empty() {
+            assert_eq!(
+                page.evaluate(&format!(
+                    "(() => {{ const file = {file}; \
+                     const button = file.querySelector('button').getBoundingClientRect(); \
+                     const said = file.querySelector('.a2ui-error-message').getBoundingClientRect(); \
+                     return said.top >= button.bottom && said.left < button.right; }})()"
+                )),
+                serde_json::json!(true),
+                "the message sits under the Button"
+            );
+            assert_eq!(
+                page.evaluate(&format!(
+                    "(() => {{ const file = {file}; \
+                     const button = getComputedStyle(file.querySelector('button')); \
+                     const said = getComputedStyle(file.querySelector('.a2ui-error-message')); \
+                     return {{ red: said.color === 'rgb(255, 0, 0)', \
+                     smaller: parseFloat(said.fontSize) < parseFloat(button.fontSize) }}; }})()"
+                )),
+                serde_json::json!({"red": true, "smaller": true}),
+                "the message is styled as an input's"
+            );
+        }
+    }
+}
+
+/// On a read-only page, the message under a Button its checks disable stays
+/// where assistive technology reads it, while the Button takes nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failing_checks_message_on_a_read_only_page_is_not_inert() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let mut surface: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("checks.surface.json")).expect("the fixture"),
+    )
+    .expect("JSON");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-read-only-checks",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, _tracker) = serving(&home, &surfaced("Described.", &surface), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let file = drawing("file", 0);
+    page.until(
+        &format!(
+            "document.readyState === 'complete' \
+             && !!document.querySelector('aside .a2ui[data-drawn][data-read-only]') \
+             && !!{file}?.querySelector('button')?.closest('[inert]') \
+             && !!{file}.querySelector('.a2ui-error-message')"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(&format!(
+            "[...{file}.querySelectorAll('.a2ui-error-message')]\
+             .filter((said) => said.checkVisibility())\
+             .map((said) => [said.textContent, !!said.closest('[inert]')])"
+        )),
+        serde_json::json!([["Name the vessel", false]]),
+    );
+}
+
 /// Where a press cannot answer the bead, the surface's inputs and the
 /// Buttons that answer are greyed and take nothing from the mouse or the
 /// keyboard: on a page that takes no writes, and on a writable page for a
@@ -4151,8 +4315,8 @@ fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
 /// Where a press cannot answer the bead, a Button that opens a link stays
 /// live, and a Modal still opens by keyboard and by mouse, even where its
 /// trigger is a Button greyed for sending an answer, and one whose check
-/// fails on a field the reader cannot fill. A Button that answers stays out
-/// of the keyboard's reach.
+/// fails on a field the reader cannot fill, which the trigger says to a
+/// screen reader. A Button that answers stays out of the keyboard's reach.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
@@ -4261,9 +4425,10 @@ fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
             "{named}: the Modal's trigger takes the focus"
         );
         assert_eq!(
-            page.evaluate(&format!("{trigger}.ariaLabel")),
-            serde_json::json!("Look inside"),
-            "{named}: the Modal's trigger is named for what it opens"
+            page.evaluate(&format!("[{trigger}.ariaLabel, {trigger}.ariaDescription]")),
+            serde_json::json!(["Look inside", "Say why first"]),
+            "{named}: the Modal's trigger is named for what it opens, \
+             and described by why its Button will not press"
         );
         let opened = "document.querySelector('aside .a2ui-modal-content')\
                       ?.textContent.includes('The wick is trimmed')";

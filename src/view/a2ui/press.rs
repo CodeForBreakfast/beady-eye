@@ -10,7 +10,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::bound::{truth_of, Scope};
+use super::bound::{text_of, Scope};
 use super::drawn::ROOT;
 use super::{Budget, Check, Children, Component, Pressable, Surface, VERSION};
 use crate::collect::bd::Write;
@@ -125,14 +125,101 @@ pub(super) fn sends(action: &Value, scope: &Scope) -> Sends {
     }
 }
 
-/// The message of each of `checks` that fails in `scope`, in their order. A
-/// check that says nothing fails with an empty message.
+/// The message of each of `checks` that fails in `scope`, in their order,
+/// as A2UI's renderer picks it. A check whose result is only a warning or a
+/// note does not fail. A check that says nothing fails with an empty
+/// message. Once the drawing has nothing left to spend, no check is read.
 pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
     checks
         .iter()
-        .filter(|check| !truth_of(&scope.resolve(&check.condition)))
-        .map(|check| check.message.clone().unwrap_or_default())
+        .take_while(|_| !scope.budget.spent())
+        .filter_map(|check| {
+            let result = scope.resolve(&check.condition);
+            let fails = !holds(&result) && !only_advises(&result) && !scope.budget.spent();
+            fails.then(|| said_for(check, &result, scope.budget))
+        })
         .collect()
+}
+
+/// A check's `result` as the renderer reads one: a validation result, which
+/// is an object saying whether it is valid.
+fn validation_result(result: &Value) -> Option<&Map<String, Value>> {
+    result
+        .as_object()
+        .filter(|result| result.contains_key("valid"))
+}
+
+/// Whether a check whose condition gave `result` holds, as A2UI's renderer
+/// reads one: by the truth JavaScript gives a value, which for a validation
+/// result is the truth of its `valid`.
+fn holds(result: &Value) -> bool {
+    let given = validation_result(result).map_or(result, |result| &result["valid"]);
+    match given {
+        Value::Null => false,
+        Value::Bool(truth) => *truth,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// Whether a check's `result` is a warning or a note, which A2UI's renderer
+/// neither disables a Button for nor says.
+fn only_advises(result: &Value) -> bool {
+    validation_result(result)
+        .and_then(|result| result.get("severity"))
+        .is_some_and(|severity| severity == "warning" || severity == "info")
+}
+
+/// What `check` says where it fails with `result`. A check that reads a
+/// result from the data model says that result's message before its own,
+/// since the result carries the finding. A check that calls a function says
+/// its own message before the function's. The check's own message is paid
+/// for from `budget`, and the result's was paid for as it was resolved.
+fn said_for(check: &Check, result: &Value, budget: &Budget) -> String {
+    let found = || {
+        validation_result(result)
+            .and_then(|result| result.get("message"))
+            .filter(|message| !message.is_null())
+            .map(string_of)
+    };
+    let own = || {
+        check
+            .message
+            .as_deref()
+            .filter(|message| budget.spend_on(message))
+            .map(str::to_string)
+    };
+    let reads_a_result = check.condition.get("@path").is_some_and(Value::is_string)
+        && check.condition.get("@call").is_none();
+    if reads_a_result {
+        found().or_else(own)
+    } else {
+        own().or_else(found)
+    }
+    .unwrap_or_default()
+}
+
+/// `value` as JavaScript's `String` writes it, which is what A2UI's renderer
+/// makes of a result's message that is not text: a list's items joined by
+/// commas, with nothing for a null.
+fn string_of(value: &Value) -> String {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    string_of(item)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+        Value::Null => "null".to_string(),
+        _ => text_of(value),
+    }
 }
 
 impl Surface {

@@ -49,7 +49,7 @@
 
 import "@a2ui/lit";
 import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
-import { basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
+import { A2uiButton, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
 setMarkdownRenderer(renderMarkdown);
@@ -96,13 +96,57 @@ function takingUnsetArguments(catalog) {
   });
 }
 
+/**
+ * The catalog's Button, which also says under itself the message of the
+ * first of its checks that fails, as the bead window does. A2UI's renderer,
+ * as late as web_core 0.16.1, works out a Button's messages and draws none
+ * of them. The element keeps the catalog's tag name, which the renderer
+ * registers only as it first draws a Button. Its message is styled as the
+ * renderer styles an input's, by the renderer, which takes a style as text.
+ */
+class ButtonSayingWhy extends A2uiButton.element {
+  static styles = [
+    A2uiButton.element.styles,
+    `.a2ui-error-message {
+      margin: 0 var(--a2ui-spacing-m, 0.5rem);
+      color: red;
+      font-size: var(--a2ui-font-size-xs, 0.75rem);
+    }`,
+  ];
+
+  /** The message under the Button, kept from one drawing to the next. */
+  #said = Object.assign(document.createElement("div"), { className: "a2ui-error-message" });
+
+  /**
+   * The renderer's Button and then its message, as a list of two however
+   * many checks fail, so a check that starts or stops failing redraws the
+   * Button in place.
+   */
+  render() {
+    const [message] = this.controller.props?.validationErrors ?? [];
+    if (message !== undefined) this.#said.textContent = message;
+    return [super.render(), message === undefined ? "" : this.#said];
+  }
+}
+
+/** A copy of `catalog` whose Button says why its checks disable it. */
+function sayingWhyAButtonIsDisabled(catalog) {
+  return catalog.copyWith({
+    components: [...catalog.components.values()].map((component) =>
+      component.name === A2uiButton.name ? { ...component, element: ButtonSayingWhy } : component,
+    ),
+  });
+}
+
 // The renderer holds a surface's components to their graph only when given
 // a validation config. This one refuses a missing root or a child no
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
-const processor = new MessageProcessor([takingUnsetArguments(basicCatalog)], (action) => answer(action), {
-  validationConfig: { allowOrphanComponents: true },
-});
+const processor = new MessageProcessor(
+  [sayingWhyAButtonIsDisabled(takingUnsetArguments(basicCatalog))],
+  (action) => answer(action),
+  { validationConfig: { allowOrphanComponents: true } },
+);
 
 /** The stored surface each element was last drawn from. */
 const drawnFrom = new WeakMap();
@@ -152,6 +196,23 @@ const FOCUSABLE =
 /** The elements a key presses, as a click does. */
 const A_KEY_PRESSES = "a[href],button:not(:disabled),input:is([type=checkbox],[type=radio]):not(:disabled)";
 
+/** The words `element` shows, but the message of any check that fails inside it. */
+const shownWords = (element) => {
+  const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let words = "";
+  for (let text = texts.nextNode(); text; text = texts.nextNode()) {
+    if (!text.parentElement.closest(".a2ui-error-message")) words += text.data;
+  }
+  return words.trim();
+};
+
+/** The messages of the checks that fail inside `element`, one after another. */
+const saidWords = (element) =>
+  [...element.querySelectorAll(".a2ui-error-message")]
+    .map((said) => said.textContent.trim())
+    .filter((said) => said !== "")
+    .join(" ");
+
 /** Whether `trigger` holds a control a key presses, which then opens its Modal. */
 const opensByAKey = (trigger) => [...trigger.querySelectorAll(A_KEY_PRESSES)].some((part) => !part.closest("[inert]"));
 
@@ -170,10 +231,13 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
  * Greys the inputs of the surface in `holder`, and the Buttons that answer,
  * and has them take nothing, unless a press answers its bead. The renderer
  * sets `inert` on its own elements as it draws them, so `inert` goes on what
- * each draws instead. A click passes through an inert element to the
+ * each draws instead, but for the message under a Button whose check fails,
+ * which a screen reader still reads out. A click passes through an inert element to the
  * Modal's trigger around it. A trigger that holds no control a key presses,
  * such as one holding a Text, a field, a greyed Button or one its check
- * disables, takes the focus itself.
+ * disables, takes the focus itself. It is named for the words it shows and
+ * described by the messages of the checks that fail inside it, since a screen
+ * reader reads nothing inside a trigger that has the focus.
  */
 const settle = (holder) => {
   const live = answers(holder);
@@ -182,14 +246,17 @@ const settle = (holder) => {
     const greyed = !live && (control.localName !== BUTTON || sendsAnAnswer(control));
     control.toggleAttribute("data-greyed", greyed);
     for (const part of control.children) {
-      if (part.inert !== greyed) part.inert = greyed;
+      const inert = greyed && !part.matches(".a2ui-error-message");
+      if (part.inert !== inert) part.inert = inert;
     }
   }
   for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
     const takesTheFocus = !opensByAKey(trigger);
     if (takesTheFocus) {
-      const named = trigger.textContent.trim();
+      const named = shownWords(trigger);
       if (trigger.ariaLabel !== named) trigger.ariaLabel = named;
+      const described = saidWords(trigger) || null;
+      if (trigger.ariaDescription !== described) trigger.ariaDescription = described;
     }
     if (takesTheFocus === trigger.hasAttribute("tabindex")) continue;
     if (takesTheFocus) {
@@ -199,6 +266,7 @@ const settle = (holder) => {
       trigger.removeAttribute("tabindex");
       trigger.removeAttribute("role");
       trigger.removeAttribute("aria-label");
+      trigger.removeAttribute("aria-description");
     }
   }
 };
