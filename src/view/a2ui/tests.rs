@@ -837,6 +837,110 @@ fn above_the_button(rows: Vec<String>) -> Vec<String> {
     rows[..button].to_vec()
 }
 
+/// The checks fixture's Button and the rows drawn under it.
+fn from_the_button(rows: Vec<String>) -> Vec<String> {
+    let button = rows
+        .iter()
+        .position(|row| row == "[ File the movement ]")
+        .expect("the Button is drawn");
+    rows[button..].to_vec()
+}
+
+/// A Button that a failing check disables says the first failing check's
+/// message under it, for each press the checks fixture names, and says
+/// nothing once every check holds.
+#[test]
+fn a_button_a_failing_check_disables_says_its_first_message_under_it() {
+    let fixture = super::fixtures::fixture("checks");
+    let presses = fixture.expect["presses"]
+        .as_array()
+        .expect("it names presses");
+    assert!(presses.iter().any(|press| press.get("respond").is_some()));
+    for press in presses {
+        let mut surface = read(&fixture.stored, fixture.bead()).expect("it is drawn");
+        for setting in press["set"].as_array().into_iter().flatten() {
+            let component = setting["component"].as_str().expect("names an input");
+            surface = set(surface, component, &setting["value"]);
+        }
+        let mut wanted = vec!["[ File the movement ]".to_string()];
+        if let Some(disabled) = press["disabled"].as_array() {
+            wanted.push(disabled[0].as_str().expect("a message").to_string());
+        }
+        assert_eq!(
+            from_the_button(answering_rows(&surface)),
+            wanted,
+            "{}",
+            press["set"]
+        );
+    }
+}
+
+/// A Button beside its siblings takes the width of the message under it
+/// where the message is the wider, as the page sizes it.
+#[test]
+fn a_button_in_a_row_is_as_wide_as_its_failing_checks_message() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ready", "go"]}),
+        json!({"id": "ready", "component": "Text", "text": "Ready?"}),
+        json!({"id": "go", "component": "Button", "child": "label",
+               "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                            "message": "Name the vessel"}],
+               "action": {"event": {"name": "go"}}}),
+        json!({"id": "label", "component": "Text", "text": "Go"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"vessel": ""}));
+    assert_eq!(
+        drawn_rows(&stored, 60),
+        Ok(vec![
+            "Ready?  [ Go ]".to_string(),
+            "        Name the vessel".to_string(),
+        ])
+    );
+}
+
+/// A Button's failing check is said in the colour of a fault where the
+/// Button would otherwise answer the bead, and greyed where it would not.
+#[test]
+fn a_buttons_failing_check_is_said_as_a_fault_unless_the_button_is_greyed_anyway() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["file"]}),
+        json!({"id": "file", "component": "Button", "child": "label",
+               "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                            "message": "Name the vessel"}],
+               "action": {"event": {"name": "file"}}}),
+        json!({"id": "label", "component": "Text", "text": "File"}),
+    ];
+    let stored = stored_with("ark-7d3", components, json!({"vessel": ""}));
+    let surface = read(&stored, "ark-7d3").expect("it is drawn");
+    let message_in = |takes| {
+        let last = surface
+            .drawn(60, takes)
+            .expect("it is drawn")
+            .rows
+            .into_iter()
+            .last()
+            .expect("a row is drawn");
+        assert_eq!(
+            last.iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "Name the vessel",
+            "{takes:?}"
+        );
+        last
+    };
+    for span in message_in(Takes::Answers).iter() {
+        assert_eq!(
+            span.style,
+            span.style.patch(palette::FAILING_CHECK),
+            "{span:?}"
+        );
+    }
+    for span in message_in(Takes::NoAnswer).iter() {
+        assert_eq!(span.style, span.style.patch(palette::QUIET), "{span:?}");
+    }
+}
+
 /// An input whose check fails says that check's message under it, as the
 /// page does, and says nothing once the check holds.
 #[test]

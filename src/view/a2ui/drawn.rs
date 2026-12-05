@@ -343,15 +343,15 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    /// Whether a press reaches the Button `id` drawn in `scope`: its checks
-    /// hold, and it opens a link or sends an event the bead takes.
-    fn reaches(&self, scope: &Scope, action: &Value, checks: &[super::Check]) -> bool {
-        let does = match acts(action) {
+    /// Whether a press on a Button whose action is `action` does anything
+    /// while its checks hold: it opens a link or sends an event the bead
+    /// takes.
+    fn does(&self, action: &Value) -> bool {
+        match acts(action) {
             Acts::Answers => self.takes == Takes::Answers,
             Acts::Opens => true,
             Acts::Nothing => false,
-        };
-        does && failing(checks, scope).is_empty()
+        }
     }
 
     /// The component `id` drawn in `width` columns, or nothing once the
@@ -498,8 +498,15 @@ impl<'a> Drawing<'a> {
                 if label.iter().all(|row| row.width() == 0) {
                     return label;
                 }
-                if !self.reaches(scope, action, checks) {
-                    return greyed(label);
+                let failing = failing(checks, scope);
+                if !self.does(action) || !failing.is_empty() {
+                    let first = failing
+                        .first()
+                        .map(std::slice::from_ref)
+                        .unwrap_or_default();
+                    let mut rows = greyed(label);
+                    rows.extend(said(self.budget, first, width, self.does(action)));
+                    return rows;
                 }
                 let button = self.pressable(self.placed(id));
                 label
@@ -634,10 +641,8 @@ impl<'a> Drawing<'a> {
             .collect()
     }
 
-    /// The message of each of `checks` that fails in `scope`, under the
-    /// input `component` they check, as the page draws them: in the colour
-    /// of a fault where a press reaches the input, and greyed with it where
-    /// none does. A check that gives no message draws nothing.
+    /// The message of each of `checks` that fails in `scope`, to draw under
+    /// the input `component` they check, as the page draws them.
     fn failing_said(
         &self,
         component: &Component,
@@ -645,17 +650,12 @@ impl<'a> Drawing<'a> {
         scope: &Scope,
         width: usize,
     ) -> Vec<Row> {
-        let tone = if self.live(component, scope) {
-            palette::FAILING_CHECK
-        } else {
-            palette::QUIET
-        };
-        failing(checks, scope)
-            .iter()
-            .filter(|message| !message.is_empty())
-            .flat_map(|message| wrapped(self.budget, message, width))
-            .map(|row| row.toned(tone))
-            .collect()
+        said(
+            self.budget,
+            &failing(checks, scope),
+            width,
+            self.live(component, scope),
+        )
     }
 
     /// Whether a press reaches the input `component` drawn in `scope`: the
@@ -938,16 +938,26 @@ impl<'a> Drawing<'a> {
             Component::Card(child) if width > CARD_SIDES => {
                 self.own_width(child, scope, width - CARD_SIDES).max(1) + CARD_SIDES
             }
-            Component::Card(child)
-            | Component::Button {
+            Component::Card(child) => self.own_width(child, scope, width),
+            Component::Button {
                 child,
-                variant: ButtonVariant::Borderless,
+                variant,
+                checks,
                 ..
-            } => self.own_width(child, scope, width),
-            Component::Button { child, .. } => {
-                let (open, close) = BUTTON;
-                let sides = open.len() + close.len();
-                self.own_width(child, scope, width.saturating_sub(sides).max(1)) + sides
+            } => {
+                let label = if *variant == ButtonVariant::Borderless {
+                    self.own_width(child, scope, width)
+                } else {
+                    let (open, close) = BUTTON;
+                    let sides = open.len() + close.len();
+                    self.own_width(child, scope, width.saturating_sub(sides).max(1)) + sides
+                };
+                let failing = failing(checks, scope);
+                let first = failing
+                    .first()
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default();
+                label.max(widest(&said(self.budget, first, width, true)))
             }
             Component::Row(children, _) | Component::List { children, .. } => {
                 let laid = self.drawing_any(children, scope);
@@ -1460,6 +1470,23 @@ fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
         .unwrap_or_default()
         .into_iter()
         .map(Row::of)
+        .collect()
+}
+
+/// Each of the failing checks' `messages`, wrapped to `width`: in the
+/// colour of a fault where the component they check is `live`, and greyed
+/// with it where not. A check that gives no message draws nothing.
+fn said(budget: &Budget, messages: &[String], width: usize, live: bool) -> Vec<Row> {
+    let tone = if live {
+        palette::FAILING_CHECK
+    } else {
+        palette::QUIET
+    };
+    messages
+        .iter()
+        .filter(|message| !message.is_empty())
+        .flat_map(|message| wrapped(budget, message, width))
+        .map(|row| row.toned(tone))
         .collect()
 }
 
