@@ -5094,7 +5094,8 @@ takes the focus itself, so Enter or Space opens the Modal.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
 it its keys. An open Modal takes the focus as it opens and keeps Tab and
-Shift+Tab inside itself. Escape dismisses it before it closes the bead, and
+Shift+Tab inside itself, among the controls the keyboard reaches, which on a
+read-only page leave out the greyed ones. Escape dismisses it before it closes the bead, and
 the focus returns to the control that opened it. The page's write keys act
 on nothing while a Modal is open.
 

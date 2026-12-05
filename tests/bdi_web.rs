@@ -1446,6 +1446,16 @@ fn a_modal_opened_from_the_keyboard(
     named: &str,
     inside: &[serde_json::Value],
 ) -> (browser::Browser, Web, ShimmedTracker) {
+    a_modal_opened_from_the_keyboard_on(named, inside, true)
+}
+
+/// `a_modal_opened_from_the_keyboard`, on a page that answers its bead when
+/// `answering`, and otherwise on one that is read-only.
+fn a_modal_opened_from_the_keyboard_on(
+    named: &str,
+    inside: &[serde_json::Value],
+    answering: bool,
+) -> (browser::Browser, Web, ShimmedTracker) {
     let home = a_home_naming_one_project_settled(
         named,
         &format!(
@@ -1463,11 +1473,15 @@ fn a_modal_opened_from_the_keyboard(
     components.push(serde_json::json!({"id": "peek", "component": "Modal",
                                        "trigger": "go", "content": inside[0]["id"]}));
     components.extend_from_slice(inside);
-    let (web, address, tracker) = serving(
-        &home,
-        &surfaced_needing_a_human("The lamp is dim.", &peeking),
-        &["--writes"],
-    );
+    let (web, address, tracker) = if answering {
+        serving(
+            &home,
+            &surfaced_needing_a_human("The lamp is dim.", &peeking),
+            &["--writes"],
+        )
+    } else {
+        serving(&home, &surfaced("The lamp is dim.", &peeking), &[])
+    };
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -1526,6 +1540,41 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
         page.evaluate("document.documentElement.lastElementChild === document.body"),
         true,
         "the page ends where it did before the Modal opened"
+    );
+}
+
+/// On a read-only page the surface's inputs are inert, so a Modal that ends
+/// in one still wraps Shift+Tab from its first control to the last control
+/// the keyboard reaches.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_ending_in_an_inert_input_wraps_to_the_last_control_the_keyboard_reaches() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard_on(
+        "web-a2ui-modal-inert",
+        &[
+            serde_json::json!({"id": "peek_pair", "component": "Column",
+                               "children": ["peek_link", "peek_note"]}),
+            serde_json::json!({"id": "peek_link", "component": "Button", "child": "peek_link_label",
+                               "action": {"functionCall": {"@call": "openUrl",
+                                          "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "peek_link_label", "component": "Text", "text": "Wick"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+        false,
+    );
+
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "button",
+        "Shift+Tab past the Modal's first control"
+    );
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "close",
+        "Tab past the Modal's last control the keyboard reaches"
     );
 }
 

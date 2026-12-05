@@ -2672,7 +2672,7 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
   const passedOverForTheChosen = (stop) =>
     !stop.checked && [...document.querySelectorAll(`${GROUPED}:checked`)].some((chosen) => oneStop(stop, chosen));
   const stops = (within) =>
-    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !passedOverForTheChosen(stop));
+    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !stop.closest("[inert]") && !passedOverForTheChosen(stop));
   const endsThePage = Object.assign(document.createElement("span"), { tabIndex: 0 });
   endsThePage.style.position = "fixed";
   let clicked = null;
