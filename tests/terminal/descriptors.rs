@@ -78,20 +78,33 @@ pub fn past_its_spare(pid: u32) -> libc::rlim_t {
 /// A run that has lost its spare holds it again on the next descriptor to
 /// free, before it takes a connection. A single descriptor freed for a
 /// connection while it holds none goes to the spare instead.
+///
+/// A command the run starts holds a read-only `/dev/null` too, for as long as
+/// starting it takes, and one it fails to start at its limit holds it for
+/// less. So the spare is a descriptor that stays a read-only `/dev/null` on
+/// every look for [`HELD_STEADILY`].
 pub fn until_it_holds_its_spare(pid: u32, giving_up: std::time::Duration) {
     let started = std::time::Instant::now();
-    while !holds_its_spare(pid) {
+    let mut held_throughout = spares_of(pid);
+    let mut since = std::time::Instant::now();
+    while held_throughout.is_empty() || since.elapsed() < HELD_STEADILY {
         assert!(
             started.elapsed() < giving_up,
             "the run holds its spare again"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
+        let held = spares_of(pid);
+        held_throughout.retain(|descriptor| held.contains(descriptor));
+        if held_throughout.is_empty() {
+            held_throughout = held;
+            since = std::time::Instant::now();
+        }
     }
 }
 
-fn holds_its_spare(pid: u32) -> bool {
-    !spares_of(pid).is_empty()
-}
+/// Longer than a run at its limit without its spare waits before it tries
+/// to hold one again, and far longer than a command takes to start.
+const HELD_STEADILY: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Each read-only `/dev/null` `pid` holds other than its standard streams.
 /// One is its spare, and any other is the end of a command's input it is
