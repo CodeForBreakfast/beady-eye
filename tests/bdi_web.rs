@@ -904,6 +904,148 @@ fn escape_never_takes_the_reader_away_from_words_typed() {
     );
 }
 
+/// A write bd refuses leaves the reader on the bead's page, at the bead's
+/// own address, with the reason at the top of the bead's panel and the
+/// words they typed in the write's open entry. A change arriving from
+/// elsewhere leaves both, and shutting the entry lets the reason go.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_bd_refuses_keeps_the_reader_on_the_bead_with_why_and_their_words() {
+    let home = a_home_naming_one_project_settled(
+        "web-write-refused",
+        &format!("[tui]\nrefresh_seconds = 1\n{WRITES_AS_CARTER}"),
+    );
+    let named = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a home has a name")
+        .to_string();
+    let (_web, address, tracker) = serving(&home, THE_DESCRIBED_SUBTREE, &["--writes"]);
+    tracker.refuses_for(&named, COMMENTED, "Error: connection refused");
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", THE_ROOT.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && document.querySelector('#write-comment')",
+        GIVING_UP,
+    );
+    page.press("m", false);
+    page.until(
+        "document.activeElement === document.querySelector('#write-comment textarea')",
+        GIVING_UP,
+    );
+    page.type_text("the gate is shut");
+    page.press("Enter", true);
+    page.until(
+        "document.readyState === 'complete' && !!document.getElementById('unwritten')",
+        GIVING_UP,
+    );
+    let left_as_refused = "[location.pathname, \
+          document.querySelector('.page>.head>#unwritten[role=alert]')?.textContent\
+            .startsWith('bd did not make the write'), \
+          document.querySelector('#write-comment').open, \
+          document.querySelector('#write-comment textarea').value]";
+    let refused = serde_json::json!([
+        format!("/arkham/{}", THE_ROOT.0),
+        true,
+        true,
+        "the gate is shut"
+    ]);
+    assert_eq!(page.evaluate(left_as_refused), refused);
+
+    tracker.holds(&with_the_root_changed(THE_DESCRIBED_SUBTREE, |root| {
+        root["priority"] = 0.into();
+    }));
+    page.until(
+        "document.querySelector('#write-priority>summary').textContent === 'P0'",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(left_as_refused),
+        refused,
+        "a change from elsewhere takes the reason or the words"
+    );
+
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_str(THE_DESCRIBED_SUBTREE).expect("the fixture is JSON");
+    rows.retain(|row| row["id"] != THE_ROOT.0);
+    tracker.holds(&serde_json::to_string(&rows).expect("rows serialise"));
+    page.until("document.querySelector('aside>p.missing')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(
+            "[!!document.querySelector('aside>#unwritten[role=alert]'), \
+              document.querySelector('#write-comment textarea')?.value]"
+        ),
+        serde_json::json!([true, "the gate is shut"]),
+        "the bead going takes the reason or the words"
+    );
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    page.until("!!document.querySelector('aside .page')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(left_as_refused),
+        refused,
+        "the bead coming back leaves the reason or the words elsewhere"
+    );
+
+    page.evaluate("document.querySelector('#write-comment>summary').click()");
+    page.until("!document.getElementById('unwritten')", GIVING_UP);
+}
+
+/// The entry of a write bd refused stays with the reason, though it holds
+/// no words and the bead has changed so the page no longer offers that
+/// write, so the reader can still shut it and let the reason go.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_entry_stays_once_its_write_no_longer_applies() {
+    let home = a_home_naming_one_project_settled(
+        "web-refused-entry-stays",
+        &format!("[tui]\nrefresh_seconds = 1\n{WRITES_AS_CARTER}"),
+    );
+    let named = home
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a home has a name")
+        .to_string();
+    let (_web, address, tracker) = serving(&home, THE_DESCRIBED_SUBTREE, &["--writes"]);
+    tracker.refuses_for(&named, CLOSED, "Error: connection refused");
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", THE_ROOT.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && document.querySelector('#write-close')",
+        GIVING_UP,
+    );
+    page.evaluate("document.querySelector('#write-close>summary').click()");
+    page.evaluate("document.querySelector('#write-close .foot button').click()");
+    page.until(
+        "document.readyState === 'complete' && !!document.getElementById('unwritten')",
+        GIVING_UP,
+    );
+
+    tracker.holds(&with_the_root_changed(THE_DESCRIBED_SUBTREE, |root| {
+        root["status"] = "closed".into();
+    }));
+    page.until("!!document.querySelector('#write-reopen')", GIVING_UP);
+    assert_eq!(
+        page.evaluate(
+            "[!!document.getElementById('unwritten'), \
+              document.querySelector('#write-close')?.open, \
+              document.querySelector('#write-close .foot button')?.disabled]"
+        ),
+        serde_json::json!([true, true, true]),
+        "the refused close goes, or can still be made"
+    );
+
+    page.evaluate("document.querySelector('#write-close>summary').click()");
+    page.until("!document.getElementById('unwritten')", GIVING_UP);
+}
+
 /// A write's entry holding words stays as the page is kept current, though
 /// the bead has changed so the page no longer offers that write, and it
 /// makes no write until the bead takes it again. An entry holding no words
@@ -1423,6 +1565,404 @@ fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
     page.until("document.querySelector('#write-comment').open", GIVING_UP);
 }
 
+/// Where the focus is on the page: on the open Modal's close button, on
+/// another element inside the Modal, named by its type where it is an
+/// input and its tag otherwise, or outside the Modal.
+const FOCUS_IN_THE_MODAL: &str = r#"(() => {
+  const on = document.activeElement;
+  if (!on.closest(".a2ui-modal-content")) return "outside";
+  if (on.matches(".a2ui-modal-close")) return "close";
+  return on.matches("input") ? on.type : on.localName;
+})()"#;
+
+/// The Button that opens the Modal of `a_modal_opened_from_the_keyboard`.
+const THE_MODALS_BUTTON: &str = "document.querySelector('aside .a2ui-modal-trigger button')";
+
+/// A bead's page, under a home named `named`, whose surface holds a Modal
+/// over `inside`, a list of components the first of which is the Modal's
+/// content. The Modal is opened by pressing Enter on the Button that is its
+/// trigger, and has taken the focus. The web and its tracker come back with
+/// the page, which needs them kept.
+#[cfg(target_os = "linux")]
+fn a_modal_opened_from_the_keyboard(
+    named: &str,
+    inside: &[serde_json::Value],
+) -> (browser::Browser, Web, ShimmedTracker) {
+    a_modal_opened_from_the_keyboard_on(named, inside, true)
+}
+
+/// `a_modal_opened_from_the_keyboard`, on a page that answers its bead when
+/// `answering`, and otherwise on one that is read-only.
+#[cfg(target_os = "linux")]
+fn a_modal_opened_from_the_keyboard_on(
+    named: &str,
+    inside: &[serde_json::Value],
+    answering: bool,
+) -> (browser::Browser, Web, ShimmedTracker) {
+    let home = a_home_naming_one_project_settled(
+        named,
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut peeking = a_surface_saying("The lamp is lit");
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    let components = peeking["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components[2]["action"] = serde_json::json!(
+        {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}
+    );
+    components.push(serde_json::json!({"id": "peek", "component": "Modal",
+                                       "trigger": "go", "content": inside[0]["id"]}));
+    components.extend_from_slice(inside);
+    let (web, address, tracker) = if answering {
+        serving(
+            &home,
+            &surfaced_needing_a_human("The lamp is dim.", &peeking),
+            &["--writes"],
+        )
+    } else {
+        serving(&home, &surfaced("The lamp is dim.", &peeking), &[])
+    };
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(&format!("{THE_MODALS_BUTTON}.focus()"));
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    (page, web, tracker)
+}
+
+/// A Modal a Button opens takes the focus as it opens, keeps Tab and
+/// Shift+Tab inside itself past its last and first controls, and hands the
+/// focus back to the Button when it is dismissed.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-focus",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+
+    page.press("Tab", false);
+    assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "text");
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "close",
+        "Tab past the Modal's last control"
+    );
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "text",
+        "Shift+Tab past the Modal's first control"
+    );
+
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+    page.until(
+        &format!("document.activeElement === {THE_MODALS_BUTTON}"),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate("document.documentElement.lastElementChild === document.body"),
+        true,
+        "the page ends where it did before the Modal opened"
+    );
+}
+
+/// On a read-only page the surface's inputs are inert, so a Modal that ends
+/// in one still wraps Shift+Tab from its first control to the last control
+/// the keyboard reaches.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_ending_in_an_inert_input_wraps_to_the_last_control_the_keyboard_reaches() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard_on(
+        "web-a2ui-modal-inert",
+        &[
+            serde_json::json!({"id": "peek_pair", "component": "Column",
+                               "children": ["peek_link", "peek_note"]}),
+            serde_json::json!({"id": "peek_link", "component": "Button", "child": "peek_link_label",
+                               "action": {"functionCall": {"@call": "openUrl",
+                                          "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "peek_link_label", "component": "Text", "text": "Wick"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+        false,
+    );
+
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "button",
+        "Shift+Tab past the Modal's first control"
+    );
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(FOCUS_IN_THE_MODAL),
+        "close",
+        "Tab past the Modal's last control the keyboard reaches"
+    );
+}
+
+/// Tab stays inside a Modal that ends in a group of choices, which Tab
+/// leaves from whichever of them is chosen and not from the last. Shift+Tab
+/// past the Modal's first control enters the group at the chosen one too.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-choices",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": ["trim"]}),
+        ],
+    );
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Tab reaches the chosen one of the group"
+    );
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    page.press("Shift+Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Shift+Tab reaches the chosen one of the group"
+    );
+}
+
+/// An audio clip of no length, as a URL that asks nothing of a network.
+const A_SILENT_CLIP: &str =
+    "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+
+/// Keeps on the page, for each element outside the open Modal that takes the
+/// focus, whether it comes after the Modal on the page.
+const NOTES_THE_FOCUS_OUTSIDE: &str = r#"window.tookTheFocusAfterTheModal = [];
+addEventListener("focusin", (event) => {
+  const modal = document.querySelector(".a2ui-modal-content");
+  if (modal.contains(event.target)) return;
+  const after = modal.compareDocumentPosition(event.target) & Node.DOCUMENT_POSITION_FOLLOWING;
+  window.tookTheFocusAfterTheModal.push(!!after);
+}, true);"#;
+
+/// Tab from a group of choices that ends a Modal, none of them chosen, goes
+/// straight to the Modal's first control. The focus lands nowhere outside
+/// the Modal on its way.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_goes_straight_round_an_a2ui_modal_ending_in_choices_none_chosen() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-unchosen",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": []}),
+        ],
+    );
+    page.evaluate(NOTES_THE_FOCUS_OUTSIDE);
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate("document.activeElement.value"),
+        "trim",
+        "Tab enters the group at its first"
+    );
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    assert_eq!(
+        page.evaluate("window.tookTheFocusAfterTheModal.length"),
+        0,
+        "how often the focus landed outside the Modal"
+    );
+}
+
+/// Leaves nothing the page drew after the open Modal able to take the focus
+/// from Tab, as on the page of a bead that has nothing after its surface.
+const ENDS_THE_PAGE_AT_THE_MODAL: &str = r#"(() => {
+  const modal = document.querySelector(".a2ui-modal-content");
+  for (const stop of document.body.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")) {
+    const after = modal.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (after && !modal.contains(stop)) stop.tabIndex = -1;
+  }
+})()"#;
+
+/// Tab reaches an audio player in a Modal and walks the player's own
+/// controls, which the browser draws inside it, before it comes round to the
+/// Modal's first control. The player is the last thing on the page to take
+/// the focus, and Tab still comes round by the page and not by the browser's
+/// own controls.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-audio",
+        &[
+            serde_json::json!({"id": "peek_bell", "component": "AudioPlayer",
+                               "url": A_SILENT_CLIP}),
+        ],
+    );
+    page.evaluate(ENDS_THE_PAGE_AT_THE_MODAL);
+    page.evaluate(NOTES_THE_FOCUS_OUTSIDE);
+
+    let mut on_the_player = 0;
+    loop {
+        page.press("Tab", false);
+        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
+            Some("audio") => on_the_player += 1,
+            Some("close") => break,
+            on => panic!("Tab left the Modal's player for {on:?}"),
+        }
+        assert!(on_the_player < 20, "Tab never left the Modal's player");
+    }
+    assert!(
+        on_the_player > 1,
+        "Tab stopped on the player {on_the_player} times, so not on its own controls"
+    );
+    assert_eq!(
+        page.evaluate("window.tookTheFocusAfterTheModal.join()"),
+        "true",
+        "what took the focus between the player and the Modal's first control"
+    );
+}
+
+/// Tab walks the parts of a date field that ends a Modal, such as its month
+/// and its day, which the browser draws inside the one field, before it
+/// comes round to the Modal's first control.
+#[cfg(target_os = "linux")]
+#[test]
+fn tab_walks_the_parts_of_a_date_field_in_an_a2ui_modal_and_stays_inside() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-date",
+        &[
+            serde_json::json!({"id": "peek_lit", "component": "DateTimeInput",
+                               "label": "Lit on", "value": "", "enableDate": true}),
+        ],
+    );
+
+    let mut on_the_date = 0;
+    loop {
+        page.press("Tab", false);
+        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
+            Some("date") => on_the_date += 1,
+            Some("close") => break,
+            on => panic!("Tab left the Modal's date field for {on:?}"),
+        }
+        assert!(on_the_date < 20, "Tab never left the Modal's date field");
+    }
+    assert!(
+        on_the_date > 1,
+        "Tab stopped on the date field {on_the_date} times, so not on its own parts"
+    );
+}
+
+/// How many open Modals the focus is inside, one within another.
+const MODALS_AROUND_THE_FOCUS: &str = r#"(() => {
+  let around = 0;
+  for (let on = document.activeElement; (on = on.parentElement?.closest(".a2ui-modal-content")); ) around++;
+  return around;
+})()"#;
+
+/// A Modal opened inside another holds the focus itself, and hands it back
+/// to the control inside the outer Modal that opened it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-nested",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "closer", "content": "peek_note"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_INNER_BUTTON: &str =
+        "document.querySelector('aside .a2ui-modal-content .a2ui-modal-trigger button')";
+
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_INNER_BUTTON}")),
+        true
+    );
+    page.press("Enter", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    for _ in 0..3 {
+        page.press("Tab", false);
+        assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 2);
+    }
+
+    page.press("Escape", false);
+    page.until(
+        &format!("document.activeElement === {THE_INNER_BUTTON}"),
+        GIVING_UP,
+    );
+    assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 1);
+}
+
+/// A Modal a click opened hands the focus back to the control that was
+/// clicked, of the several its trigger holds, in a browser whose click on a
+/// button leaves the focus where it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-clicked",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["nearer", "closer"]}),
+            serde_json::json!({"id": "nearer", "component": "Button", "child": "nearer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "nearer_label", "component": "Text", "text": "Nearer"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_SECOND_BUTTON: &str =
+        "document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger button')[1]";
+
+    page.evaluate(&format!("{THE_SECOND_BUTTON}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_SECOND_BUTTON}")),
+        true,
+        "the focus is on {}",
+        page.evaluate("document.activeElement.textContent.trim()")
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text
 /// saying the number as `formatNumber` writes it, and a note.
 fn a_surface_counting_wicks() -> serde_json::Value {
@@ -1464,10 +2004,15 @@ fn typing_in_an_a2ui_surface_never_costs_the_reader_the_surface() {
     const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow many wicks?\n<!-- /a2ui -->";
     let home = a_home_naming_one_project_settled(
         "web-a2ui-typing",
-        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
     );
-    let (_web, address, _tracker) =
-        serving(&home, &surfaced(MARKED, &a_surface_counting_wicks()), &[]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(MARKED, &a_surface_counting_wicks()),
+        &["--writes"],
+    );
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -1585,10 +2130,12 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nRe-silver it?\n<!-- /a2ui -->";
     let home = a_home_naming_one_project_settled(
         "web-a2ui",
-        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
     );
-    let first = surfaced(MARKED, &a_surface_saying("The reflector has tarnished"));
-    let (_web, address, tracker) = serving(&home, &first, &[]);
+    let first = surfaced_needing_a_human(MARKED, &a_surface_saying("The reflector has tarnished"));
+    let (_web, address, tracker) = serving(&home, &first, &["--writes"]);
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -1616,7 +2163,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     );
 
     page.evaluate("window.held = document.querySelector('aside .a2ui')");
-    tracker.holds(&surfaced(
+    tracker.holds(&surfaced_needing_a_human(
         MARKED,
         &a_surface_saying("The lamp has been relit"),
     ));
@@ -1639,7 +2186,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     let mut dangling = a_surface_saying("The lamp is out");
     dangling["createSurface"]["components"][0]["children"] =
         serde_json::json!(["said", "go", "gone"]);
-    tracker.holds(&surfaced(MARKED, &dangling));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &dangling));
     page.until("!document.querySelector('aside .a2ui')", GIVING_UP);
     assert_eq!(
         page.evaluate(
@@ -1652,7 +2199,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         ])
     );
 
-    tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is lit")));
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &a_surface_saying("The lamp is lit"),
+    ));
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('is lit')",
         GIVING_UP,
@@ -1678,7 +2228,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             .expect("a list")
             .push(component);
     }
-    tracker.holds(&surfaced(MARKED, &peeking));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &peeking));
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Look closer')",
         GIVING_UP,
@@ -1755,7 +2305,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             .push(component);
     }
     echoing["createSurface"]["dataModel"] = serde_json::json!({"note": "Trim it"});
-    tracker.holds(&surfaced(MARKED, &echoing));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &echoing));
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Trim it') \
          && !!document.querySelector('aside .a2ui[data-drawn]')",
@@ -1799,7 +2349,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     linking["createSurface"]["components"][2]["action"] = serde_json::json!(
         {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}
     );
-    tracker.holds(&surfaced(MARKED, &linking));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &linking));
     page.until(
         "document.querySelector('aside .a2ui').dataset.stored.includes('openUrl') \
          && !!document.querySelector('aside .a2ui[data-drawn]')",
@@ -1827,8 +2377,8 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
 
     // A part a Button's press reveals that the renderer reports it could not
     // work out still refuses the surface, here a Text in a Modal the Button
-    // opens.
-    let mut opening = a_surface_saying("The lamp is lit");
+    // opens. The Button's own link fails, so the press answers nothing.
+    let mut opening = linking.clone();
     opening["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
     for component in [
         serde_json::json!({"id": "peek", "component": "Modal",
@@ -1840,7 +2390,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             .expect("a list")
             .push(component);
     }
-    tracker.holds(&surfaced(MARKED, &opening));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &opening));
     page.until(
         "document.querySelector('aside .a2ui').dataset.stored.includes('peek_said') \
          && !!document.querySelector('aside .a2ui[data-drawn]')",
@@ -1875,7 +2425,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         {"@call": "formatNumber", "args": {"value": 3, "decimals": {"@path": "/places"}}}
     );
     counting["createSurface"]["dataModel"] = serde_json::json!({"places": 500});
-    tracker.holds(&surfaced(MARKED, &counting));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &counting));
     page.until(
         "!!document.querySelector('aside .a2ui[data-refused]')",
         GIVING_UP,
@@ -1891,7 +2441,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     // also holds a Text to its schema, which wants text, not a number.
     let mut numbered = a_surface_saying("unused");
     numbered["createSurface"]["components"][1]["text"] = 7.into();
-    tracker.holds(&surfaced(MARKED, &numbered));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &numbered));
     page.until(
         "!!document.querySelector('aside .a2ui[data-refused]')",
         GIVING_UP,
@@ -1912,7 +2462,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     page.evaluate(
         "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
     );
-    tracker.holds(&surfaced(MARKED, &a_surface_saying("The lamp is dark")));
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &a_surface_saying("The lamp is dark"),
+    ));
     page.until(
         "document.querySelector('aside .a2ui').dataset.stored.includes('is dark') \
          && !document.querySelector('aside .a2ui a2ui-surface')",
@@ -2206,6 +2759,445 @@ fn every_fixture_a_viewer_draws_shows_its_texts_on_the_page() {
     }
 }
 
+/// `surfaced`, with the bead beneath labelled `human`, so a writable page
+/// offers it a response.
+fn surfaced_needing_a_human(description: &str, surface: &serde_json::Value) -> String {
+    let mut beads: serde_json::Value =
+        serde_json::from_str(&surfaced(description, surface)).expect("the beads are JSON");
+    let bead = beads
+        .as_array_mut()
+        .and_then(|beads| beads.iter_mut().find(|bead| bead["id"] == A_BEAD_BENEATH.0))
+        .expect("the beads hold the bead");
+    bead["labels"] = serde_json::json!(["human"]);
+    beads.to_string()
+}
+
+/// The `item`th element drawing the surface's component `component`, in
+/// the order the page draws them.
+fn drawing(component: &str, item: u64) -> String {
+    format!(
+        "[...document.querySelectorAll('aside .a2ui a2ui-surface *')]\
+         .filter((drawn) => drawn.node?.componentId === {})[{item}]",
+        serde_json::to_string(component).expect("a string")
+    )
+}
+
+/// Click the middle of `element`, once the page has scrolled it into view.
+fn click_on(page: &mut browser::Browser, element: &str) {
+    let at = page.evaluate(&format!(
+        "(() => {{ const at = {element}; at.scrollIntoView({{ block: 'center' }}); \
+         const box = at.getBoundingClientRect(); \
+         return [box.x + box.width / 2, box.y + box.height / 2]; }})()"
+    ));
+    page.click(
+        at[0].as_f64().expect("a position"),
+        at[1].as_f64().expect("a position"),
+    );
+}
+
+/// The answers to bd's `human` commands the tracker was asked for, each
+/// past the actor and the command's name, in the order they were asked. A
+/// response runs over more than one line, so each runs to the next call.
+fn answers_asked(tracker: &ShimmedTracker) -> Vec<String> {
+    let acted = tracker.acted_calls().join("\n");
+    acted
+        .split("carter human ")
+        .skip(1)
+        .map(|call| {
+            call.split_once(&format!(" -- {}", A_BEAD_BENEATH.0))
+                .map(|(asked, reason)| {
+                    let reason = reason.lines().next().unwrap_or_default();
+                    format!("{asked}{reason}")
+                })
+                .unwrap_or_else(|| panic!("the call names the bead: {call}"))
+        })
+        .collect()
+}
+
+/// Every press a shared fixture says answers its bead, made on a writable
+/// page for a bead that takes a response, asks bd for the fixture's answer.
+/// The page posts it through the bead's own form, so bd is asked as the
+/// page's actor. The renderer stamps the press with the browser's clock, so
+/// the action message is compared with the fixture's but for its timestamp.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let read = |name: &str| {
+        std::fs::read_to_string(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let mut pressed: Vec<(String, serde_json::Value, Vec<serde_json::Value>)> = Vec::new();
+    for entry in std::fs::read_dir(&fixtures).expect("the fixtures are there") {
+        let name = entry
+            .expect("an entry")
+            .file_name()
+            .into_string()
+            .expect("a name");
+        let Some(fixture) = name.strip_suffix(".expect.json") else {
+            continue;
+        };
+        let expect: serde_json::Value =
+            serde_json::from_str(&read(&name)).expect("an expectation is JSON");
+        let answering: Vec<serde_json::Value> = expect["presses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|press| press.get("respond").is_some() || press.get("dismiss").is_some())
+            .cloned()
+            .collect();
+        if answering.is_empty() {
+            continue;
+        }
+        let mut surface: serde_json::Value =
+            serde_json::from_str(&read(&format!("{fixture}.surface.json"))).expect("JSON");
+        surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+        pressed.push((fixture.to_string(), surface, answering));
+    }
+    pressed.sort_by(|one, other| one.0.cmp(&other.0));
+    assert!(pressed
+        .iter()
+        .any(|(_, _, presses)| presses.iter().any(|press| press.get("dismiss").is_some())));
+
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-presses",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &pressed[0].1),
+        &["--writes"],
+    );
+    let opened = format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0);
+    let mut page = browser::Browser::open(&home, &opened, 1200, 800);
+    for (fixture, surface, presses) in &pressed {
+        tracker.holds(&surfaced_needing_a_human("Described.", surface));
+        let stored = serde_json::to_string(&surface.to_string()).expect("a string");
+        let components = surface["createSurface"]["components"]
+            .as_array()
+            .expect("a surface lists its components");
+        for press in presses {
+            page.evaluate(&format!("location.href = {}", serde_json::json!(opened)));
+            page.until(
+                &format!(
+                    "document.readyState === 'complete' \
+                     && document.querySelector('aside .a2ui')?.dataset.stored === {stored} \
+                     && !!document.querySelector('aside .a2ui[data-drawn]') \
+                     && !document.querySelector('aside .a2ui[data-read-only]')"
+                ),
+                GIVING_UP,
+            );
+            for set in press["set"].as_array().into_iter().flatten() {
+                let component = &set["component"];
+                let path = components
+                    .iter()
+                    .find(|drawn| &drawn["id"] == component)
+                    .and_then(|drawn| drawn["value"]["@path"].as_str())
+                    .unwrap_or_else(|| panic!("{fixture}: {component} is bound to a path"));
+                page.evaluate(&format!(
+                    "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set({}, {})",
+                    serde_json::json!(path),
+                    set["value"]
+                ));
+            }
+            let asked_before = answers_asked(&tracker).len();
+            let button = press["press"].as_str().expect("a press names its Button");
+            click_on(
+                &mut page,
+                &format!(
+                    "{}.querySelector('button')",
+                    drawing(button, press["item"].as_u64().unwrap_or_default())
+                ),
+            );
+            let giving_up = Instant::now() + GIVING_UP;
+            while answers_asked(&tracker).len() == asked_before {
+                assert!(
+                    Instant::now() < giving_up,
+                    "{fixture}: a press on {button} asked bd for nothing"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let asked = answers_asked(&tracker)
+                .pop()
+                .expect("an answer was asked for");
+            if let Some(respond) = press["respond"].as_str() {
+                let asked = asked
+                    .strip_prefix("respond --response=")
+                    .unwrap_or_else(|| panic!("{fixture}: {button} asked for {asked}"));
+                let (said, action) = asked
+                    .rsplit_once('\n')
+                    .unwrap_or_else(|| panic!("{fixture}: {button} answered on one line: {asked}"));
+                let (wanted_said, wanted_action) = respond.rsplit_once('\n').expect("two lines");
+                assert_eq!(said, wanted_said, "{fixture}: {button}");
+                let typed = |line: &str| -> serde_json::Value {
+                    serde_json::from_str(
+                        line.strip_prefix("a2ui-action: ")
+                            .unwrap_or_else(|| panic!("{fixture}: {line}")),
+                    )
+                    .expect("an action message is JSON")
+                };
+                let mut action = typed(action);
+                let mut wanted = typed(wanted_action);
+                wanted["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+                action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
+                assert_eq!(action, wanted, "{fixture}: {button}");
+            } else {
+                let wanted = match press["dismiss"]["reason"].as_str() {
+                    Some(reason) => format!("dismiss {reason}"),
+                    None => "dismiss".to_string(),
+                };
+                assert_eq!(asked.trim_end(), wanted, "{fixture}: {button}");
+            }
+        }
+    }
+}
+
+/// Where a press cannot answer the bead, the surface's inputs and the
+/// Buttons that answer are greyed and take nothing from the mouse or the
+/// keyboard: on a page that takes no writes, and on a writable page for a
+/// bead that takes no response. On a writable page for a bead that takes
+/// one, they take both, and once a press has answered, the surface takes no
+/// second press.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
+    let mut asking = a_surface_saying("The lamp is dim");
+    asking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "why", "go"]);
+    asking["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list")
+        .push(serde_json::json!({"id": "why", "component": "TextField",
+                                 "label": "Why", "value": {"@path": "/why"}}));
+    let field = "document.querySelector('aside .a2ui a2ui-basic-textfield input')";
+    let taken = format!(
+        "(() => {{ const surface = document.querySelector('aside .a2ui a2ui-surface'); \
+         return {{ readOnly: !!document.querySelector('aside .a2ui[data-read-only]'), \
+         greyed: [...surface.querySelectorAll('a2ui-basic-button, a2ui-basic-textfield')] \
+           .map((control) => getComputedStyle(control).opacity), \
+         typed: {field}.value, focused: document.activeElement === {field}, \
+         pressed: window.pressed, sent: window.sent }}; }})()"
+    );
+    for (named, beads, args, live) in [
+        (
+            "web-a2ui-read-only",
+            surfaced_needing_a_human("Described.", &asking),
+            &[][..],
+            false,
+        ),
+        (
+            "web-a2ui-no-response",
+            surfaced("Described.", &asking),
+            &["--writes"][..],
+            false,
+        ),
+        (
+            "web-a2ui-live",
+            surfaced_needing_a_human("Described.", &asking),
+            &["--writes"][..],
+            true,
+        ),
+    ] {
+        let home = a_home_naming_one_project_settled(
+            named,
+            &format!(
+                "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+            ),
+        );
+        let (_web, address, tracker) = serving(&home, &beads, args);
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            1200,
+            800,
+        );
+        page.until(
+            "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
+            GIVING_UP,
+        );
+        // Each press the renderer hands on and each answer the page posts is
+        // counted, and the answer kept on the page, so the page stays to be
+        // read.
+        page.evaluate(
+            "window.pressed = 0; window.sent = 0; \
+             document.querySelector('aside .a2ui a2ui-surface').surface.onAction \
+               .subscribe(() => { window.pressed += 1; }); \
+             document.addEventListener('submit', (event) => { \
+               event.preventDefault(); window.sent += 1; }, true)",
+        );
+        click_on(&mut page, field);
+        page.type_text("the wick is short");
+        let (opacity, typed) = if live {
+            ("1", "the wick is short")
+        } else {
+            ("0.5", "")
+        };
+        assert_eq!(
+            page.evaluate(&taken),
+            serde_json::json!({
+                "readOnly": !live, "greyed": [opacity, opacity],
+                "typed": typed, "focused": live, "pressed": 0, "sent": 0,
+            }),
+            "{named}: typed into"
+        );
+
+        let go = format!("{}.querySelector('button')", drawing("go", 0));
+        click_on(&mut page, &go);
+        if live {
+            page.until("window.sent === 1", GIVING_UP);
+        }
+        click_on(&mut page, &go);
+        let answered = u64::from(live);
+        assert_eq!(
+            page.evaluate(&taken),
+            serde_json::json!({
+                "readOnly": true, "greyed": ["0.5", "0.5"],
+                "typed": typed, "focused": false, "pressed": answered, "sent": answered,
+            }),
+            "{named}: pressed twice"
+        );
+        assert_eq!(answers_asked(&tracker), Vec::<String>::new(), "{named}");
+    }
+}
+
+/// Where a press cannot answer the bead, a Button that opens a link stays
+/// live, and a Modal still opens by keyboard and by mouse, even where its
+/// trigger is a Button greyed for sending an answer, and one whose check
+/// fails on a field the reader cannot fill. A Button that answers stays out
+/// of the keyboard's reach.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
+    let mut asking = a_surface_saying("The lamp is dim");
+    asking["createSurface"]["components"][0]["children"] =
+        serde_json::json!(["said", "why", "go", "manual", "peek"]);
+    asking["createSurface"]["dataModel"] = serde_json::json!({"why": ""});
+    let components = asking["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.extend([
+        serde_json::json!({"id": "why", "component": "TextField", "label": "Why",
+                           "value": {"@path": "/why"}}),
+        serde_json::json!({"id": "manual", "component": "Button", "child": "manual_label",
+                           "action": {"functionCall": {"@call": "openUrl",
+                                      "args": {"url": "https://lamp.invalid/wick"}}}}),
+        serde_json::json!({"id": "manual_label", "component": "Text", "text": "Read the manual"}),
+        serde_json::json!({"id": "peek", "component": "Modal", "trigger": "look",
+                           "content": "inside"}),
+        serde_json::json!({"id": "look", "component": "Button", "child": "look_label",
+                           "@checks": [{"condition": {"@call": "required",
+                                                      "args": {"value": {"@path": "/why"}}},
+                                        "message": "Say why first"}],
+                           "action": {"event": {"name": "look"}}}),
+        serde_json::json!({"id": "look_label", "component": "Text", "text": "Look inside"}),
+        serde_json::json!({"id": "inside", "component": "Text", "text": "The wick is trimmed"}),
+    ]);
+    let button = |component: &str| format!("{}.querySelector('button')", drawing(component, 0));
+    let reached = |component: &str| {
+        format!(
+            "(() => {{ const button = {}; button.focus(); \
+             return [document.activeElement === button, \
+                     getComputedStyle(button.closest('a2ui-basic-button')).opacity]; }})()",
+            button(component)
+        )
+    };
+    for (named, beads, args) in [
+        (
+            "web-a2ui-read-only-opens",
+            surfaced_needing_a_human("Described.", &asking),
+            &[][..],
+        ),
+        (
+            "web-a2ui-no-response-opens",
+            surfaced("Described.", &asking),
+            &["--writes"][..],
+        ),
+    ] {
+        let home = a_home_naming_one_project_settled(
+            named,
+            &format!(
+                "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+            ),
+        );
+        let (_web, address, tracker) = serving(&home, &beads, args);
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            1200,
+            800,
+        );
+        page.until(
+            "document.readyState === 'complete' \
+             && !!document.querySelector('aside .a2ui[data-drawn][data-read-only]')",
+            GIVING_UP,
+        );
+        // Each link opened and each answer the page posts is counted, and
+        // the answer kept on the page, so the page stays to be read.
+        page.evaluate(
+            "window.opened = []; window.sent = 0; \
+             window.open = (url) => { window.opened.push(url); return null; }; \
+             document.addEventListener('submit', (event) => { \
+               event.preventDefault(); window.sent += 1; }, true)",
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("go")),
+            serde_json::json!([false, "0.5"]),
+            "{named}: a Button that answers"
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("manual")),
+            serde_json::json!([true, "1"]),
+            "{named}: a Button that opens a link"
+        );
+        page.press("Enter", false);
+        page.until("window.opened.length === 1", GIVING_UP);
+        assert_eq!(
+            page.evaluate("window.opened"),
+            serde_json::json!(["https://lamp.invalid/wick"]),
+            "{named}"
+        );
+
+        assert_eq!(
+            page.evaluate(&reached("look")),
+            serde_json::json!([false, "0.5"]),
+            "{named}: a Modal's trigger that answers"
+        );
+        let trigger = "document.querySelector('aside .a2ui .a2ui-modal-trigger')";
+        assert_eq!(
+            page.evaluate(&format!(
+                "(() => {{ {trigger}.focus(); return document.activeElement === {trigger}; }})()"
+            )),
+            serde_json::json!(true),
+            "{named}: the Modal's trigger takes the focus"
+        );
+        assert_eq!(
+            page.evaluate(&format!("{trigger}.ariaLabel")),
+            serde_json::json!("Look inside"),
+            "{named}: the Modal's trigger is named for what it opens"
+        );
+        let opened = "document.querySelector('aside .a2ui-modal-content')\
+                      ?.textContent.includes('The wick is trimmed')";
+        page.press("Enter", false);
+        page.until(opened, GIVING_UP);
+        page.press("Escape", false);
+        page.until(
+            "!document.querySelector('aside .a2ui-modal-content')",
+            GIVING_UP,
+        );
+        click_on(&mut page, &button("look"));
+        page.until(opened, GIVING_UP);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            page.evaluate("window.sent"),
+            serde_json::json!(0),
+            "{named}"
+        );
+        assert_eq!(answers_asked(&tracker), Vec::<String>::new(), "{named}");
+    }
+}
+
 /// A bead's page that takes no writes has no keys to answer, so its panel
 /// leaves the focus where the browser puts it.
 #[cfg(target_os = "linux")]
@@ -2398,6 +3390,9 @@ fn each_view_picked_from_the_menu_lists_only_what_it_selects() {
 /// A comment, as the shim records the call past the `-C` naming the tracker.
 const COMMENTED: &str = "comments add -- dun-0tp the gate is shut";
 
+/// A close with no reason, as the shim records the call.
+const CLOSED: &str = "close -- dun-0tp";
+
 /// The config's table naming the one actor a writable `bdi web` writes as.
 const WRITES_AS_CARTER: &str = "[web]\nactor = \"carter\"\n";
 
@@ -2468,7 +3463,7 @@ fn the_page_a_comment_lands_on_says_it_was_made() {
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(
         page.contains(
-            "<div class=\"head\"><p class=\"landed\" role=\"status\">\
+            "<div class=\"head\" id=\"head\"><p class=\"landed\" role=\"status\">\
              arkham · dun-0tp · commented on</p>"
         ),
         "{page}"

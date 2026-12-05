@@ -18,7 +18,9 @@ use crate::app::{
     reads_under, Arming, Asked, Awaited, Outstanding, Reading, Reload, Reloaded, Wanted,
 };
 use crate::collect::changes::Heard;
+use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
+use crate::collect::picture::Fetched;
 use crate::collect::writes::Wrote;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
@@ -57,6 +59,15 @@ pub(super) enum Event {
     Tailed(Answer),
     /// bd has answered a write made from the bead window.
     Wrote(Wrote),
+    /// bd has answered a read of a bead's comments for the bead window.
+    Commented(Commented),
+    /// The terminal has answered whether it draws pictures.
+    DrawsPictures(bool),
+    /// The terminal has said whether it holds the picture sent it under an
+    /// id.
+    HoldsPicture(u32, bool),
+    /// A picture the bead window asked for has been fetched, or given up on.
+    Fetched(Fetched),
     /// Something outside has asked `bdi` to stop.
     ///
     /// Its own event rather than a keystroke standing in for one: the loop
@@ -91,6 +102,18 @@ impl From<Answer> for Event {
 impl From<Wrote> for Event {
     fn from(wrote: Wrote) -> Self {
         Event::Wrote(wrote)
+    }
+}
+
+impl From<Commented> for Event {
+    fn from(commented: Commented) -> Self {
+        Event::Commented(commented)
+    }
+}
+
+impl From<Fetched> for Event {
+    fn from(fetched: Fetched) -> Self {
+        Event::Fetched(fetched)
     }
 }
 
@@ -208,6 +231,18 @@ pub(super) trait View {
     /// landed, which is what the next read of that pane is timed from.
     fn tailed(&mut self, answer: Answer, now: DateTime<Utc>) -> bool;
 
+    /// Take the terminal's answer to whether it draws pictures, reporting
+    /// whether the screen has changed.
+    fn draws_pictures(&mut self, draws: bool) -> bool;
+
+    /// Take what came of fetching a picture the bead window asked for,
+    /// reporting whether the screen has changed.
+    fn fetched(&mut self, fetched: Fetched) -> bool;
+
+    /// Take the terminal's word on whether it holds the picture sent it
+    /// under `id`, reporting whether the screen has changed.
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool;
+
     /// Ask the provider for the pane the band is showing again, where the band has
     /// been showing it for its interval. Nothing on the screen changes for
     /// the ask: the rows stand until the answer lands.
@@ -279,6 +314,13 @@ pub(super) trait View {
     /// Take what bd answered to a write, reporting whether the screen has
     /// changed.
     fn wrote(&mut self, wrote: &Wrote) -> bool;
+
+    /// Take what bd answered to a read of a bead's comments, reporting
+    /// whether the screen has changed.
+    fn commented(&mut self, commented: Commented) -> bool;
+
+    /// Let go of the bead the window was on, once the window is down.
+    fn closed_bead(&mut self);
 
     /// Put text the reader pasted into the prompt that is up, reporting
     /// whether the screen has changed.
@@ -645,6 +687,7 @@ fn answered(
     if keeps_what_is_open(&event, *showing) {
         view.keep_what_is_open();
     }
+    let had_bead = matches!(*showing, Showing::Bead | Showing::Writing);
     let changed = match event {
         // Any key at all, because a reader who opened the bindings by
         // accident must not have to find the one key that closes them.
@@ -870,6 +913,9 @@ fn answered(
             true
         }
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
+        Event::DrawsPictures(draws) => view.draws_pictures(draws),
+        Event::Fetched(fetched) => view.fetched(fetched),
+        Event::HoldsPicture(id, holds) => view.holds_picture(id, holds),
         // A write that landed has changed the bead, so its project is read
         // again to draw the bead as it now stands.
         Event::Wrote(wrote) => {
@@ -878,11 +924,15 @@ fn answered(
                 && asked_for(view, outstanding, Wanted::Project(wrote.bead.project));
             said || read
         }
+        Event::Commented(commented) => view.commented(commented),
         // The same `None` 'q' hands back, and for the same reason: it is
         // returning that drops the screen, and dropping the screen is
         // what hands the terminal back.
         Event::Signalled => return None,
     };
+    if had_bead && !matches!(*showing, Showing::Bead | Showing::Writing) {
+        view.closed_bead();
+    }
     Some(pressed || changed)
 }
 
@@ -1169,6 +1219,18 @@ pub(super) mod tests {
             true
         }
 
+        fn draws_pictures(&mut self, _draws: bool) -> bool {
+            false
+        }
+
+        fn fetched(&mut self, _fetched: Fetched) -> bool {
+            false
+        }
+
+        fn holds_picture(&mut self, _id: u32, _holds: bool) -> bool {
+            false
+        }
+
         fn reread(&mut self, now: DateTime<Utc>) {
             self.reread_at.push(now);
             if let Some(went_round) = &self.went_round {
@@ -1196,6 +1258,12 @@ pub(super) mod tests {
             self.wrote.push(wrote.clone());
             true
         }
+
+        fn commented(&mut self, _commented: Commented) -> bool {
+            false
+        }
+
+        fn closed_bead(&mut self) {}
 
         fn pressed(&mut self) -> bool {
             self.pressed_after

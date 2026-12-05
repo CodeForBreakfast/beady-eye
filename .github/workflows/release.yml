@@ -318,8 +318,9 @@ jobs:
   # distribution older than that image, and says so as a GLIBC_2.xx link error
   # with nothing pointing at the cause. musl is linked statically instead, so
   # the binary asks the machine it lands on for nothing. Rust ships the crt
-  # objects for these targets, and the dependency tree compiles no C, so a
-  # musl C toolchain is not among the things this needs.
+  # objects for these targets. ring, under the TLS that fetches an Image's
+  # picture, compiles C for the target, and the runner's own C compiler
+  # builds for glibc, so the job installs musl's.
   linux-binaries:
     name: build ${{ matrix.target }}
     needs: detect
@@ -348,6 +349,9 @@ jobs:
       - name: the target's standard library
         run: rustup target add ${{ matrix.target }}
 
+      - name: the target's C compiler
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
       # The runner's own Rust rather than the flake's. What pins the toolchain
       # this code is tested with is `nix flake check` below; the flake's
       # package builds against the host platform's own glibc and has no musl
@@ -355,6 +359,8 @@ jobs:
       # that is out of scope here.
       - name: build
         run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          TARGET_CC: musl-gcc
 
       - name: the binary runs
         run: ./target/${{ matrix.target }}/release/bdi --version
