@@ -899,6 +899,11 @@ fn a_slider_takes_a_number_as_its_range_would() {
 
     let ninths = slider(Some(9), 0.0, 0.63);
     assert_eq!(entered(&ninths, "0.63"), Ok(json!(0.63)));
+    let finest = slider(Some(1), 0.0, 1.234_567_890_123_456);
+    assert_eq!(
+        entered(&finest, "1.234567890123456"),
+        Ok(json!(1.234_567_890_123_456))
+    );
 
     let ones = slider(None, 0.5, 3.0);
     assert_eq!(entered(&ones, "2"), Ok(json!(2.5)));
@@ -1044,6 +1049,48 @@ fn a_button_on_a_tab_is_pressed_where_the_tab_draws_it() {
         surface.press(&award, "2027-03-04T10:00:00Z"),
         Pressed::Answers(_)
     ));
+}
+
+/// A press on a Button inside a Modal's trigger takes the Button's action,
+/// and a press on the rest of the trigger opens the Modal and sends
+/// nothing, as a click on the page does. Tab stands on the Button, then on
+/// the rest of the trigger.
+#[test]
+fn a_modals_trigger_beside_a_button_opens_it_without_the_buttons_action() {
+    let fixture = super::fixtures::fixture("modal");
+    let surface = read(
+        &super::fixtures::modal_triggered_beside_a_button(),
+        fixture.bead(),
+    )
+    .expect("it reads");
+    let drawn = surface.drawn(60, Takes::Answers).expect("it is drawn");
+    let stops: Vec<(Pressable, String)> = drawn
+        .pressable
+        .iter()
+        .map(|stop| {
+            let text = stop
+                .spans
+                .iter()
+                .map(|&(row, span)| drawn.rows[row][span].content.as_ref())
+                .collect();
+            (stop.pressable.clone(), text)
+        })
+        .collect();
+    let modal = a_press_on("soundings", &[1]);
+    assert_eq!(
+        stops,
+        [
+            (a_press_on("noted", &[1, 0, 1]), "[ Noted ]".to_string()),
+            (modal.clone(), "See the soundings".to_string()),
+        ]
+    );
+    let open = opened_by(surface, &modal);
+    assert!(
+        rows_of(&open, 60)
+            .iter()
+            .any(|row| row.contains("1.8 m below chart datum")),
+        "the Modal is open"
+    );
 }
 
 /// A Row lays out a Tabs and a Modal at the width of what they show,

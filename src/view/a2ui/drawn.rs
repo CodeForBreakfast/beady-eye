@@ -164,6 +164,30 @@ impl Row {
 
     /// The row with every span tagged as part of the Button or input
     /// `pressed`.
+    /// Each span of the row that no press reaches, from the first such span
+    /// that shows something to the last.
+    fn unreached(&self) -> Vec<usize> {
+        let unreached: Vec<usize> = (0..self.spans.len())
+            .filter(|&span| {
+                !self
+                    .tags
+                    .iter()
+                    .any(|(at, tag)| *at == span && matches!(tag, Tag::Pressable(_)))
+            })
+            .collect();
+        let shows = |span: &usize| !self.spans[*span].content.trim().is_empty();
+        let (Some(&first), Some(&last)) = (
+            unreached.iter().find(|span| shows(span)),
+            unreached.iter().rev().find(|span| shows(span)),
+        ) else {
+            return Vec::new();
+        };
+        unreached
+            .into_iter()
+            .filter(|span| (first..=last).contains(span))
+            .collect()
+    }
+
     fn pressed_as(mut self, pressed: usize) -> Self {
         self.tags
             .extend((0..self.spans.len()).map(|span| (span, Tag::Pressable(pressed))));
@@ -655,14 +679,13 @@ impl<'a> Drawing<'a> {
             }
             Component::Modal { trigger, content } => {
                 let mut rows = self.as_child(0, |d| d.component(trigger, scope, width));
-                let reached_inside = rows.iter().any(|row| {
-                    row.tags
-                        .iter()
-                        .any(|(_, tag)| matches!(tag, Tag::Pressable(_)))
-                });
-                if !reached_inside && rows.iter().any(|row| row.width() > 0) {
+                let unreached: Vec<Vec<usize>> = rows.iter().map(Row::unreached).collect();
+                if unreached.iter().any(|spans| !spans.is_empty()) {
                     let modal = self.pressable(self.placed(id));
-                    rows = rows.into_iter().map(|row| row.pressed_as(modal)).collect();
+                    for (row, spans) in rows.iter_mut().zip(unreached) {
+                        row.tags
+                            .extend(spans.into_iter().map(|span| (span, Tag::Pressable(modal))));
+                    }
                 }
                 if self.surface.opened.open(id, &self.at) {
                     let inner = width.saturating_sub(CARD_SIDES).max(1);

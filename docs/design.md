@@ -4442,9 +4442,10 @@ such a bead a press reaches each input bound to a path in the data model, and
 each option of a ChoicePicker, except a TextField whose value holds a line
 break, which the window's one-line entry would lose.
 A press reaches each tab's title and each Modal's trigger on any bead,
-because opening either writes nothing. Where a press reaches something
-inside the trigger, such as a Button, it lands there instead, and opens the
-Modal as well, as a click on the page does. `Tab` stands on each Button,
+because opening either writes nothing. A press on something inside the
+trigger that a press reaches, such as a Button, lands there and opens the
+Modal as well. A press on the rest of the trigger only opens the Modal, as
+a click on the page does. `Tab` stands on each Button,
 input, title and trigger a press reaches, in the order the surface draws
 them and before the beads the bead names, and draws it reversed. `Enter` or
 a click presses it.

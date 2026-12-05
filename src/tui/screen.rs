@@ -2061,7 +2061,9 @@ mod tests {
     use crate::tui::keys::tests::key;
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
     use crate::tui::pictured::testing::{Asked as AskedForPictures, Unfetched};
-    use crate::view::a2ui::fixtures::{fixture, fixtures, modal_holding_a_button, Fixture};
+    use crate::view::a2ui::fixtures::{
+        fixture, fixtures, modal_holding_a_button, modal_triggered_beside_a_button, Fixture,
+    };
     use crate::view::a2ui::Pressable;
     use crate::view::bindings::{bindings_block, bindings_window};
     use crate::view::forest::Spine;
@@ -3845,6 +3847,22 @@ mod tests {
         );
         assert_eq!(shown.show.on_pressable(), Some(&modal));
         assert!(!shown.close_a_modal(), "no Modal is left open");
+    }
+
+    /// `Tab` stands on the text of a Modal's trigger beside a Button, and
+    /// `Enter` there opens the Modal and sends nothing.
+    #[test]
+    fn a_modals_trigger_beside_a_button_opens_it_with_the_windows_keys() {
+        let (mut shown, writing, _) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", modal_triggered_beside_a_button()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        drawn_on(
+            &bead_view(&mut shown, 120, 40),
+            "1.8 m below chart datum at low water.",
+        );
+        assert!(writing.made().is_empty(), "{:?}", writing.made());
     }
 
     /// Text that is no number changes a Slider not at all, and the foot asks
