@@ -362,8 +362,9 @@ impl Shown {
             return;
         };
         let surface_key = self.drawing.surface_key.as_deref();
+        let touched = self.show.touched_into(node, surface_key);
         self.pictured
-            .want(|held| show::wanted_pictures(node, surface_key, held));
+            .want(|held| show::wanted_pictures(node, surface_key, touched, held));
     }
 
     /// Say what the collection in flight is reading, or that none is,
@@ -720,7 +721,7 @@ impl Shown {
                     self.drawing.surface_key.as_deref(),
                     self.pictured.held(),
                     self.show
-                        .entered_into(node, self.drawing.surface_key.as_deref()),
+                        .touched_into(node, self.drawing.surface_key.as_deref()),
                 ),
                 &mentioned,
                 comments_on(self.read.as_ref(), node),
@@ -1227,11 +1228,13 @@ impl Shown {
     /// the way every write from the window goes, and one that opens a link
     /// hands it to the opener. A press on a CheckBox or on an option of a
     /// ChoicePicker changes the value the window keeps for it, and one on a
-    /// TextField or a DateTimeInput opens the entry for its value. A Button
-    /// or input is pressed as the frame drew it, over the values the reader
-    /// has entered, so the bead is asked again whether it takes an answer,
-    /// and the press works out its checks again, in case a collection has
-    /// landed since.
+    /// TextField, a DateTimeInput or a Slider opens the entry for its value.
+    /// A press on a tab's title shows its tab, and one on a Modal's trigger
+    /// opens or closes it, on any bead. A press inside a Modal's trigger
+    /// opens the Modal too. A Button or input is pressed as the frame drew
+    /// it, over what the reader has done to the surface, so the bead is
+    /// asked again whether it takes an answer, and the press works out its
+    /// checks again, in case a collection has landed since.
     fn press(&mut self) -> bool {
         let Some(pressed) = self.show.on_pressable().cloned() else {
             return false;
@@ -1242,12 +1245,24 @@ impl Shown {
         let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
             return false;
         };
-        let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
+        let Ok(surface) = show::surface(stored, &node.id, self.show.touched(node, stored)) else {
             return false;
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let (bead, answerable) = (node.key(), node.awaits_a_human());
-        let pressed_a_button = match surface.operated(&pressed, &at) {
+        let operated = surface.operated(&pressed, &at);
+        if operated == Operated::Nothing {
+            return true;
+        }
+        let opened = match &operated {
+            Operated::Opened(opened) => opened.clone(),
+            _ => surface.opened().clone(),
+        };
+        let opened = surface.opened_by(&pressed, opened);
+        if opened != *surface.opened() {
+            self.show.open(node, stored, opened);
+        }
+        let pressed_a_button = match operated {
             Operated::Pressed(pressed_a_button) => pressed_a_button,
             Operated::Changed(model) if answerable => {
                 self.show.enter(node, stored, model);
@@ -1274,7 +1289,10 @@ impl Shown {
                 self.said = Some(Said::NotEntered(phrase::not_entered(&why)));
                 return true;
             }
-            Operated::Changed(_) | Operated::Asks { .. } | Operated::Nothing => return true,
+            Operated::Opened(_)
+            | Operated::Changed(_)
+            | Operated::Asks { .. }
+            | Operated::Nothing => return true,
         };
         match pressed_a_button {
             Pressed::Answers(a2ui::Answer { write, given }) if answerable => {
@@ -1316,7 +1334,7 @@ impl Shown {
             self.said = Some(Said::NotEntered(phrase::surface_changed().to_string()));
             return;
         };
-        let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
+        let Ok(surface) = show::surface(stored, &node.id, self.show.touched(node, stored)) else {
             return;
         };
         match surface.entered(input, typed) {
@@ -1395,6 +1413,47 @@ impl Shown {
     /// collection settles the window the reader is looking at and reaches
     /// none of the ones parked behind it. The way back is where a stale one
     /// arrives.
+    /// Close the Modal the reader opened last on the bead's A2UI surface,
+    /// reporting whether one was open. A ring inside it goes back to what
+    /// opened it, as the page's focus does.
+    fn close_a_modal(&mut self) -> bool {
+        let Some(node) = show::selected(&self.forest) else {
+            return false;
+        };
+        let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
+            return false;
+        };
+        let Some(opened) = self
+            .show
+            .touched(node, stored)
+            .map(|touched| &touched.opened)
+        else {
+            return false;
+        };
+        let (Some(modal), Some(closed)) = (opened.last_open(), opened.closing_the_last()) else {
+            return false;
+        };
+        self.show.open(node, stored, closed);
+        let inside = |part: usize, pressable: &Pressable| {
+            pressable.at.len() > modal.at.len()
+                && pressable.at.starts_with(&modal.at)
+                && pressable.at[modal.at.len()] == part
+        };
+        if self.show.on_pressable().is_some_and(|ring| inside(1, ring)) {
+            let opener = self
+                .show
+                .pressable()
+                .iter()
+                .find(|pressable| **pressable == modal || inside(0, pressable))
+                .cloned();
+            match opener {
+                Some(opener) => self.show.press_on(opener),
+                None => self.show.go_nowhere(),
+            }
+        }
+        true
+    }
+
     fn retrace(&mut self) -> bool {
         while let Some((place, show)) = self.trail.pop() {
             if self.forest.go_to_place(&place) {
@@ -1655,10 +1714,10 @@ fn paint(
         Over::Bead(show, surface_key, read, pictures) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
-                // The window's view keeps what the reader entered, and is
-                // the window's to move as it draws.
-                let entered = show.entered_into(node, surface_key).cloned();
-                let describing = Describing::of(node, surface_key, pictures, entered.as_ref());
+                // The window's view keeps what the reader did to the
+                // surface, and is the window's to move as it draws.
+                let touched = show.touched_into(node, surface_key).cloned();
+                let describing = Describing::of(node, surface_key, pictures, touched.as_ref());
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
                 // the ids it answers for are drawn in blue, and the title
@@ -1874,6 +1933,10 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.entry.is_some()
     }
 
+    fn close_a_modal(&mut self) -> bool {
+        self.shown.close_a_modal()
+    }
+
     fn retrace(&mut self) -> bool {
         self.shown.retrace()
     }
@@ -1998,7 +2061,9 @@ mod tests {
     use crate::tui::keys::tests::key;
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
     use crate::tui::pictured::testing::{Asked as AskedForPictures, Unfetched};
-    use crate::view::a2ui::fixtures::{fixture, fixtures, Fixture};
+    use crate::view::a2ui::fixtures::{
+        fixture, fixtures, modal_holding_a_button, modal_triggered_beside_a_button, Fixture,
+    };
     use crate::view::a2ui::Pressable;
     use crate::view::bindings::{bindings_block, bindings_window};
     use crate::view::forest::Spine;
@@ -2238,7 +2303,7 @@ mod tests {
                 "  n, ^G     go to the next bead matching the search",
                 "  N, ^T     go to the one before it",
                 "  q, ^C     quit",
-                "  Esc       go back to the forest from the bead view",
+                "  Esc       close a Modal, or go back to the forest from the bead view",
                 "  Tab       move to a Button, input or named bead; Enter acts on it",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
@@ -3697,6 +3762,125 @@ mod tests {
         }
     }
 
+    /// `Tab` reaches the `slider` fixture's Slider, and `Enter` opens the
+    /// entry for its number. What is typed moves the knob to the nearest
+    /// step, and the Button then sends what the fixture says.
+    #[test]
+    fn a_slider_is_set_with_the_windows_keys_and_its_button_sends_its_value() {
+        let presses = fixture("slider").expect["presses"]
+            .as_array()
+            .cloned()
+            .expect("the fixture names presses");
+        let (mut shown, writing, _) = pressing("slider", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("depth", &[0]));
+        assert!(shown.press());
+        let entry = shown.entry.as_ref().expect("the entry is up");
+        assert_eq!(entry.asks(), "Dredge to depth (1 to 4): ");
+        assert_eq!(entry.query.typed(), "2.5");
+        typed_over(&mut shown, "3.1");
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Dredge to depth: 3");
+        drawn_on(&rows, "━━━━━━━━━━━━━●───────");
+        ring_on(&mut shown, &on("dredge", &[1]));
+        assert!(shown.press());
+
+        let made = writing.made();
+        let [(_, _, Write::Respond, given)] = made.as_slice() else {
+            panic!("one response, not {made:?}");
+        };
+        let wanted = presses[1]["respond"].as_str().expect("the press responds");
+        assert_eq!(untimed(given), untimed(wanted));
+    }
+
+    /// `Tab` reaches each title of the `tabs` fixture's Tabs, on a bead that
+    /// takes no answer too, and `Enter` shows its tab.
+    #[test]
+    fn a_tab_is_chosen_with_the_windows_keys_on_any_bead() {
+        let (mut shown, ..) = pressing("tabs", &[]);
+        let second = Pressable {
+            choice: Some(1),
+            ..on("tenders", &[1])
+        };
+        ring_on(&mut shown, &second);
+        assert!(shown.press());
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "£4,200.00 and three days on site.");
+        assert!(
+            !rows.iter().any(|row| row.contains("£3,850.50")),
+            "the first tab is still drawn: {rows:#?}"
+        );
+        assert_eq!(shown.show.on_pressable(), Some(&second));
+    }
+
+    /// `Tab` reaches the `modal` fixture's trigger and `Enter` opens the
+    /// Modal. `Tab` then reaches the Button inside it, which answers the
+    /// bead, and `Esc` closes the Modal and puts the ring back on its
+    /// trigger before it leaves the window.
+    #[test]
+    fn a_modal_is_opened_pressed_inside_and_closed_with_the_windows_keys() {
+        let (mut shown, writing, _) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", modal_holding_a_button()));
+        bead_view(&mut shown, 120, 40);
+        let modal = on("soundings", &[1]);
+        ring_on(&mut shown, &modal);
+        assert!(shown.press());
+        drawn_on(
+            &bead_view(&mut shown, 120, 40),
+            "1.8 m below chart datum at low water.",
+        );
+
+        ring_on(&mut shown, &on("soundings_when", &[1, 1, 1]));
+        assert!(shown.press());
+        let made = writing.made();
+        let [(_, _, Write::Respond, given)] = made.as_slice() else {
+            panic!("one response, not {made:?}");
+        };
+        assert!(given.starts_with("noted\n"), "{given:?}");
+
+        assert!(shown.close_a_modal());
+        let rows = bead_view(&mut shown, 120, 40);
+        assert!(
+            !rows.iter().any(|row| row.contains("1.8 m below")),
+            "the Modal is still open: {rows:#?}"
+        );
+        assert_eq!(shown.show.on_pressable(), Some(&modal));
+        assert!(!shown.close_a_modal(), "no Modal is left open");
+    }
+
+    /// `Tab` stands on the text of a Modal's trigger beside a Button, and
+    /// `Enter` there opens the Modal and sends nothing.
+    #[test]
+    fn a_modals_trigger_beside_a_button_opens_it_with_the_windows_keys() {
+        let (mut shown, writing, _) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", modal_triggered_beside_a_button()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        drawn_on(
+            &bead_view(&mut shown, 120, 40),
+            "1.8 m below chart datum at low water.",
+        );
+        assert!(writing.made().is_empty(), "{:?}", writing.made());
+    }
+
+    /// Text that is no number changes a Slider not at all, and the foot asks
+    /// for a number.
+    #[test]
+    fn a_slider_takes_no_text_that_is_not_a_number() {
+        let (mut shown, ..) = pressing("slider", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("depth", &[0]));
+        assert!(shown.press());
+        typed_over(&mut shown, "deep");
+
+        assert_eq!(
+            shown.said,
+            Some(Said::NotEntered("write it as a number".to_string()))
+        );
+        drawn_on(&bead_view(&mut shown, 120, 40), "Dredge to depth: 2.5");
+    }
+
     /// An edit shows in the window at once, and the ring stays where it was.
     #[test]
     fn an_edit_shows_in_the_window_and_the_ring_stays_on_the_input() {
@@ -3913,7 +4097,13 @@ mod tests {
     /// The grove whose bead, awaiting a human, stores the surface `stored`
     /// where the `inputs` fixture's bead stores its own.
     fn storing(stored: String) -> Snapshot {
-        let mut snapshot = labelled_grove("inputs", AWAITING_A_HUMAN);
+        storing_for("inputs", stored)
+    }
+
+    /// The grove whose bead, awaiting a human, stores the surface `stored`
+    /// where the fixture `name`'s bead stores its own.
+    fn storing_for(name: &str, stored: String) -> Snapshot {
+        let mut snapshot = labelled_grove(name, AWAITING_A_HUMAN);
         for tree in &mut snapshot.collected {
             Arc::make_mut(tree).beads[0]
                 .metadata
@@ -4053,6 +4243,35 @@ mod tests {
                 && !inner.contains(&"Fell the old oak?".to_string()),
             "{inner:#?}"
         );
+    }
+
+    /// The window asks for the picture of an Image it draws only once the
+    /// reader has opened the Modal that holds it.
+    #[test]
+    fn the_window_asks_for_a_picture_inside_a_modal_once_it_is_opened() {
+        const CHART: &str = "https://charts.example.org/north-berth.png";
+        let caption = r#"{"id": "soundings_when", "component": "Text", "variant": "caption", "text": "Taken on the morning tide."}"#;
+        let image = format!(
+            r#"{{"id": "soundings_when", "component": "Image", "url": "{CHART}", "description": "Depth chart of the north berth"}}"#
+        );
+        let stored = fixture("modal").stored;
+        assert!(
+            stored.contains(caption),
+            "the modal fixture has its caption"
+        );
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", stored.replace(caption, &image)));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        shown.pictured = Pictured::new(Box::new(AskedForPictures(asked.clone())));
+        assert!(shown.draws_pictures(true));
+        bead_view(&mut shown, 120, 40);
+        shown.want_pictures(Showing::Bead);
+        assert!(asked.borrow().is_empty(), "the Modal is closed");
+
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        shown.want_pictures(Showing::Bead);
+        assert_eq!(*asked.borrow(), [CHART]);
     }
 
     /// Once the terminal has said it draws pictures, a window over a bead
