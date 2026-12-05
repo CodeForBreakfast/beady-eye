@@ -320,6 +320,9 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     }
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
     let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
+    if nesting(&components, "root", &mut Vec::new(), &mut BTreeMap::new())? > MOST_NESTED {
+        return Err("too_large");
+    }
     let mut walk = Walk {
         components: &components,
         model: &model,
@@ -327,7 +330,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         writes: Vec::new(),
         lists: Vec::new(),
     };
-    if !walk.draws_within("root", "", 1) {
+    if !walk.draws_within("root", "") {
         return Err("too_large");
     }
     if walk.grows() {
@@ -350,6 +353,33 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         templated,
         model,
     })
+}
+
+/// How deep the components drawn from `id` nest, `id` included, counting
+/// a template's component whether or not its list holds anything, or
+/// `malformed` where one is drawn inside itself. `on_the_way` holds the
+/// components `id` is drawn inside, and `depths` how deep each component
+/// already walked nests.
+fn nesting(
+    components: &BTreeMap<String, Map<String, Value>>,
+    id: &str,
+    on_the_way: &mut Vec<String>,
+    depths: &mut BTreeMap<String, usize>,
+) -> Result<usize, &'static str> {
+    if let Some(depth) = depths.get(id) {
+        return Ok(*depth);
+    }
+    if on_the_way.iter().any(|seen| seen == id) {
+        return Err("malformed");
+    }
+    on_the_way.push(id.to_owned());
+    let mut deepest = 0;
+    for child in children(&components[id], &mut Vec::new()) {
+        deepest = deepest.max(nesting(components, &child, on_the_way, depths)?);
+    }
+    on_the_way.pop();
+    depths.insert(id.to_owned(), deepest + 1);
+    Ok(deepest + 1)
 }
 
 /// The most components a surface may draw, counting a component once for
@@ -416,17 +446,13 @@ impl Writes {
 }
 
 impl Walk<'_> {
-    /// Whether the component `id`, `depth` deep, and everything drawn inside
-    /// it, nest no deeper than a surface may and take no more of the
-    /// components it may draw than are left, where relative paths start
-    /// from `base`.
-    fn draws_within(&mut self, id: &str, base: &str, depth: usize) -> bool {
+    /// Whether the component `id`, and everything drawn inside it, take no
+    /// more of the components the surface may draw than are left, where
+    /// relative paths start from `base`.
+    fn draws_within(&mut self, id: &str, base: &str) -> bool {
         let Some(rest) = self.left.checked_sub(1) else {
             return false;
         };
-        if depth > MOST_NESTED {
-            return false;
-        }
         self.left = rest;
         let component = &self.components[id];
         let kind = component.get("component").and_then(Value::as_str);
@@ -446,14 +472,13 @@ impl Walk<'_> {
         listed
             .iter()
             .filter(|child| !drawn_from_a_template(child))
-            .all(|child| self.draws_within(child, base, depth + 1))
+            .all(|child| self.draws_within(child, base))
             && templates.iter().all(|(child, path)| {
                 let list = pointer(base, path);
                 let now = self.model.pointer(&list).cloned();
                 let items = now.as_ref().and_then(Value::as_array).map_or(0, Vec::len);
                 self.lists.push((list.clone(), now));
-                (0..items)
-                    .all(|item| self.draws_within(child, &format!("{list}/{item}"), depth + 1))
+                (0..items).all(|item| self.draws_within(child, &format!("{list}/{item}")))
             })
     }
 
@@ -1462,6 +1487,56 @@ fn an_input_grows_a_templated_list_only_where_the_viewers_say_it_does() {
         assert_eq!(
             read_stored("ark-7e5", &over_rows(input, rows)).err(),
             refused,
+            "{case}"
+        );
+    }
+}
+
+/// Both viewers find a component drawn inside itself malformed, and
+/// components nested more than sixty-four deep too large, whether or not a
+/// template on the way draws anything.
+#[test]
+fn a_component_drawn_inside_itself_is_malformed_and_one_nested_too_deep_too_large() {
+    let surface = |components: Vec<Value>| {
+        json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "ark-7e6",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": components,
+                "dataModel": {"rows": []}
+            }
+        })
+        .to_string()
+    };
+    let around = |child: &str| json!({"id": "root", "component": "Column", "children": [child]});
+    let itself = surface(vec![
+        around("loop"),
+        json!({"id": "loop", "component": "Card", "child": "loop"}),
+    ]);
+    let through_an_empty_list = surface(vec![
+        around("list"),
+        json!({"id": "list", "component": "List", "children": {"componentId": "row", "path": "/rows"}}),
+        json!({"id": "row", "component": "Card", "child": "list"}),
+    ]);
+    let mut deep = vec![
+        around("list"),
+        json!({"id": "list", "component": "List", "children": {"componentId": "c1", "path": "/rows"}}),
+    ];
+    for at in 1..64 {
+        deep.push(
+            json!({"id": format!("c{at}"), "component": "Card", "child": format!("c{}", at + 1)}),
+        );
+    }
+    deep.push(json!({"id": "c64", "component": "Text", "text": "the floor"}));
+    for (case, stored, refused) in [
+        ("itself", itself, "malformed"),
+        ("through an empty list", through_an_empty_list, "malformed"),
+        ("deep under an empty list", surface(deep), "too_large"),
+    ] {
+        assert_eq!(
+            read_stored("ark-7e6", &stored).err(),
+            Some(refused),
             "{case}"
         );
     }
