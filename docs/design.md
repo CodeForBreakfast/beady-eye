@@ -1909,7 +1909,10 @@ sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
 follows. A pattern may compile to four kilobytes, and one that compiles
 larger matches nothing. Each match costs 257, and 256 more for each byte of
-the value, as though the pattern compiled to the most it may. The
+the value, as though the pattern compiled to the most it may. Where reading an
+input's checks would cost more than is left, or expand a template too deep,
+the input says none of their messages, and the window draws the rest of the
+surface. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 

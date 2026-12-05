@@ -357,6 +357,8 @@ pub(super) struct Budget {
     left: std::cell::Cell<usize>,
     /// Whether the drawing asked for more than was left.
     ran_out: std::cell::Cell<bool>,
+    /// What was left when the drawing ran out.
+    left_when_out: std::cell::Cell<usize>,
     refused: std::cell::RefCell<Option<Refusal>>,
     /// Each pattern compiled so far by its text, and nothing for one that
     /// would not compile.
@@ -368,6 +370,7 @@ impl Budget {
         Budget {
             left: std::cell::Cell::new(MOST_WORK),
             ran_out: std::cell::Cell::new(false),
+            left_when_out: std::cell::Cell::new(0),
             refused: std::cell::RefCell::new(None),
             patterns: std::cell::RefCell::new(BTreeMap::new()),
         }
@@ -435,6 +438,26 @@ impl Budget {
         self.exhaust();
     }
 
+    /// What `work` gives, where it did not run out, for work the drawing can
+    /// go on without. Where it ran out, the drawing keeps what was left
+    /// when it did, having spent what `work` spent until then, unless `work`
+    /// found the surface cannot be drawn. Nothing is left for `work` once
+    /// the drawing has run out.
+    pub(super) fn trying<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        if self.spent() {
+            return None;
+        }
+        let given = work();
+        if !self.spent() {
+            return Some(given);
+        }
+        if self.refused.borrow().is_none() {
+            self.left.set(self.left_when_out.get());
+            self.ran_out.set(false);
+        }
+        None
+    }
+
     /// Why the drawing stopped short, if it did.
     pub(super) fn refusal(&self) -> Option<Refusal> {
         let refused = self.refused.borrow().clone();
@@ -444,6 +467,9 @@ impl Budget {
     /// Spend whatever is left, for a surface found to be too large on the
     /// way.
     pub(super) fn exhaust(&self) {
+        if !self.ran_out.get() {
+            self.left_when_out.set(self.left.get());
+        }
         self.left.set(0);
         self.ran_out.set(true);
     }

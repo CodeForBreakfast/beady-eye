@@ -817,7 +817,9 @@ impl<'a> Drawing<'a> {
 
     /// The message of each of `checks` that fails in `scope`, to draw under
     /// the input `id` they check, as the page draws them, greyed unless a
-    /// press reaches the input, as `live` says.
+    /// press reaches the input, as `live` says. Checks that cost more than
+    /// is left say nothing, and the drawing goes on, since the reader may
+    /// still fill the input in.
     fn failing_said(
         &mut self,
         id: &str,
@@ -826,7 +828,10 @@ impl<'a> Drawing<'a> {
         scope: &Scope,
         width: usize,
     ) -> Vec<Row> {
-        let failing = self.failing(id, checks, scope);
+        let budget = self.budget;
+        let failing = self.read_once(id, || {
+            budget.trying(|| failing(checks, scope)).unwrap_or_default()
+        });
         said(self.budget, &failing, width, live)
     }
 
@@ -836,11 +841,17 @@ impl<'a> Drawing<'a> {
     /// of what the drawing may spend. Each later time shares the messages
     /// read the first, copying none of them.
     fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope) -> Rc<[String]> {
+        self.read_once(id, || failing(checks, scope))
+    }
+
+    /// The failing check messages `read` gives for the component `id`, read
+    /// the first time only at this place.
+    fn read_once(&mut self, id: &str, read: impl FnOnce() -> Vec<String>) -> Rc<[String]> {
         let place = (id.to_string(), self.at.clone());
         if let Some(failing) = self.failed.get(&place) {
             return Rc::clone(failing);
         }
-        let failing: Rc<[String]> = failing(checks, scope).into();
+        let failing: Rc<[String]> = read().into();
         self.failed.insert(place, Rc::clone(&failing));
         failing
     }
@@ -1850,6 +1861,26 @@ mod tests {
         let budget = Budget::new();
         assert!(budget.spend(MOST_WORK - 400));
         assert_eq!(wrapped(&budget, &words, 79).len(), 100);
+    }
+
+    /// Work tried that runs out gives nothing, and the drawing goes on with
+    /// what was left once it has paid for what the work did. Work that finds
+    /// the surface cannot be drawn still stops the drawing.
+    #[test]
+    fn work_tried_that_runs_out_leaves_the_drawing_what_it_did_not_spend() {
+        let budget = Budget::new();
+        assert_eq!(budget.trying(|| budget.spend(100)), Some(true));
+        let tried = budget.trying(|| budget.spend(300) && budget.spend(MOST_WORK));
+        assert_eq!(tried, None);
+        assert!(!budget.spent());
+        assert!(budget.spend(MOST_WORK - 400));
+        assert!(!budget.spend(1));
+        assert_eq!(budget.trying(|| ()), None);
+
+        let budget = Budget::new();
+        let refused = budget.trying(|| budget.refuse(Refusal::Malformed));
+        assert_eq!(refused, None);
+        assert_eq!(budget.refusal(), Some(Refusal::Malformed));
     }
 
     /// Rows of one letter, `count` of them.

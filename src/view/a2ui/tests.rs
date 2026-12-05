@@ -1682,6 +1682,33 @@ fn a_button_or_input_in_a_row_reads_its_checks_once() {
     }
 }
 
+/// An input whose check costs more than the drawing may spend is drawn
+/// saying nothing for it, and so is the rest of the surface, since the
+/// reader may still fill the input in.
+#[test]
+fn an_input_whose_check_costs_too_much_is_drawn_without_its_message() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "after", "component": "Text", "text": "Moor her"}),
+    ];
+    let model = json!({"log": "a".repeat(4_000)});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(
+        !rows.iter().any(|row| row.contains("Log the mooring")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.last().map(String::as_str),
+        Some("Moor her"),
+        "{rows:?}"
+    );
+}
+
 /// A failing check says what the page says for it. A check that reads a
 /// result from the data model says that result's message before its own,
 /// because the result carries the finding. A check that calls a function
