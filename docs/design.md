@@ -4419,10 +4419,14 @@ its own:
   holds and `☐` where not, each option of a choice `◉` or `○`, or `☑` or
   `☐` where several may be chosen. A DateTimeInput shows what the page's
   date and time fields hold, the date as `YYYY-MM-DD` and the time as
-  `HH:MM`, each where the input takes it. **Button** draws
+  `HH:MM`, each where the input takes it. Under an input, the message of
+  each of its checks that fails draws in red, or greyed with the input.
+  **Button** draws
   its child between brackets unless it is borderless, greyed where no press
   reaches it. A primary Button, the surface's main action,
-  draws bold in the accent the page fills one with.
+  draws bold in the accent the page fills one with. Under a Button its
+  checks disable, the message of the first check that fails draws in red,
+  or greyed where the Button would not answer the bead anyway.
 
 A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is
@@ -5199,6 +5203,11 @@ local function, such as `openUrl`, writes nothing, so it stays live
 everywhere, as the convention says. A Tab or a Modal still opens by mouse or
 keyboard. A click passes through a greyed Button to the Modal's trigger
 around it.
+
+The renderer draws the message of each failing check under an input, and
+none under a Button its checks disable. So the page draws the catalog's
+Button with an element of its own, which says the message of the first
+check that fails under the Button, as the bead window does.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
 it its keys. A trigger that holds no control a key presses, such as one
