@@ -5165,11 +5165,15 @@ and they take nothing from the mouse or the keyboard. A Button that calls a
 local function, such as `openUrl`, writes nothing, so it stays live
 everywhere, as the convention says. A Tab or a Modal still opens by mouse or
 keyboard. A click passes through a greyed Button to the Modal's trigger
-around it, and a trigger that then holds nothing the keyboard can reach
-takes the focus itself, so Enter or Space opens the Modal.
+around it.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
-it its keys. An open Modal takes the focus as it opens and keeps Tab and
+it its keys. A trigger that holds no control a key presses, such as one
+holding a Text, a field or a greyed Button, is a stop for Tab that says it
+is a button. Enter on it opens the Modal as the key goes down, and Space as
+it is let go, as each presses a button. A trigger holding a live Button, a
+link, a checkbox or a radio button opens by that control's own key. An open
+Modal takes the focus as it opens and keeps Tab and
 Shift+Tab inside itself, among the controls the keyboard reaches, which on a
 read-only page leave out the greyed ones. Escape dismisses it before it closes the bead, and
 the focus returns to the control that opened it. The page's write keys act
