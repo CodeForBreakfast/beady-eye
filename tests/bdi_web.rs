@@ -1686,6 +1686,36 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
     );
 }
 
+/// A Modal's close button keeps the size the renderer gives its ×, and the
+/// click target that size makes, where the page sets every form control to
+/// the type around it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modals_close_button_keeps_its_own_size() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-close-size",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+
+    assert_eq!(
+        page.evaluate(
+            "getComputedStyle(document.querySelector('aside .a2ui-modal-close')).fontSize"
+        ),
+        "24px",
+        "the close button's ×"
+    );
+    assert_eq!(
+        page.evaluate(
+            "document.querySelector('aside .a2ui-modal-close').getBoundingClientRect().height >= 24"
+        ),
+        true,
+        "the close button's click target"
+    );
+}
+
 /// On a read-only page the surface's inputs are inert, so a Modal that ends
 /// in one still wraps Shift+Tab from its first control to the last control
 /// the keyboard reaches.
