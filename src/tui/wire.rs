@@ -8,7 +8,6 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
 use ratatui::crossterm::event::{self, KeyEventKind, MouseButton, MouseEventKind};
 use signal_hook::iterator::Signals;
@@ -286,8 +285,9 @@ trait Terminal {
     /// The next thing the terminal reports, waiting for it, or nothing once
     /// it can report nothing more.
     fn read(&mut self) -> Option<event::Event>;
-    /// Whether the terminal has already reported more than has been read.
-    fn waiting(&mut self) -> bool;
+    /// Whether the terminal reports more within `graphics::REPLY_PATIENCE`,
+    /// counting what it has already reported and is not yet read.
+    fn reports_soon(&mut self) -> bool;
 }
 
 /// The terminal `bdi` runs in, as crossterm reads it.
@@ -298,8 +298,8 @@ impl Terminal for Crossterm {
         event::read().ok()
     }
 
-    fn waiting(&mut self) -> bool {
-        event::poll(Duration::ZERO).unwrap_or(false)
+    fn reports_soon(&mut self) -> bool {
+        event::poll(graphics::REPLY_PATIENCE).unwrap_or(false)
     }
 }
 
@@ -307,14 +307,16 @@ impl Terminal for Crossterm {
 /// thing it reports and taking out the terminal's answer to whether it
 /// draws pictures.
 ///
-/// An answer arrives all at once, so keys that begin like one are held back
-/// only while more of what the terminal reported is already waiting. A key
-/// the reader pressed alone reaches the loop as soon as it is read.
+/// An answer can reach `bdi` in parts, over ssh for one, so keys that begin
+/// like one are held back while more follows them within
+/// `graphics::REPLY_PATIENCE`. A key the reader pressed alone reaches the
+/// loop that long after it is read, which is well inside the time between
+/// two keystrokes.
 fn heard_from(terminal: &mut impl Terminal, to: &Sender<Event>) {
     let mut answer = graphics::Answer::default();
     let tell = |events: Vec<Event>| events.into_iter().all(|event| to.send(event).is_ok());
     loop {
-        if answer.holding() && !terminal.waiting() {
+        if answer.holding() && !terminal.reports_soon() {
             let held = answer.waited().into_iter().map(Event::Key).collect();
             if !tell(held) {
                 return;
@@ -633,19 +635,39 @@ mod tests {
         assert_eq!(incoming(event::Event::FocusLost), None);
     }
 
+    /// When a burst arrives, after the one before it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Arriving {
+        /// Within the time a reply's next part is waited for.
+        Soon,
+        /// Long after, as a key the reader presses next does.
+        Late,
+    }
+
     /// A terminal that reports in bursts, each of which has arrived in full
     /// by the time its first event is read, and what the loop had been told
     /// before each burst after the first was read.
     struct Bursts {
-        bursts: std::collections::VecDeque<std::collections::VecDeque<event::Event>>,
+        bursts: std::collections::VecDeque<(Arriving, std::collections::VecDeque<event::Event>)>,
         heard: Receiver<Event>,
         told_before: Vec<Vec<Event>>,
     }
 
     impl Bursts {
+        /// Bursts each arriving long after the one before it.
         fn of(bursts: Vec<Vec<event::Event>>, heard: Receiver<Event>) -> Self {
+            Self::arriving(
+                bursts.into_iter().map(|burst| (Arriving::Late, burst)).collect(),
+                heard,
+            )
+        }
+
+        fn arriving(bursts: Vec<(Arriving, Vec<event::Event>)>, heard: Receiver<Event>) -> Self {
             Bursts {
-                bursts: bursts.into_iter().map(Into::into).collect(),
+                bursts: bursts
+                    .into_iter()
+                    .map(|(arriving, burst)| (arriving, burst.into()))
+                    .collect(),
                 heard,
                 told_before: Vec::new(),
             }
@@ -654,28 +676,32 @@ mod tests {
 
     impl Terminal for Bursts {
         fn read(&mut self) -> Option<event::Event> {
-            while self.bursts.front().is_some_and(|burst| burst.is_empty()) {
+            while self.bursts.front().is_some_and(|(_, burst)| burst.is_empty()) {
                 self.bursts.pop_front();
                 self.told_before.push(self.heard.try_iter().collect());
             }
-            self.bursts.front_mut()?.pop_front()
+            self.bursts.front_mut()?.1.pop_front()
         }
 
-        fn waiting(&mut self) -> bool {
-            self.bursts.front().is_some_and(|burst| !burst.is_empty())
+        fn reports_soon(&mut self) -> bool {
+            match (self.bursts.front(), self.bursts.get(1)) {
+                (Some((_, now)), _) if !now.is_empty() => true,
+                (_, Some((arriving, _))) => *arriving == Arriving::Soon,
+                _ => false,
+            }
         }
     }
 
     /// The events crossterm reads `text` as, an escape reading as Alt on the
-    /// character after it.
+    /// character after it, and as Esc where nothing comes after it.
     fn read_as(text: &str) -> Vec<event::Event> {
         let mut read = Vec::new();
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
             let key = match c {
-                '\x1b' => KeyEvent::new(
-                    KeyCode::Char(chars.next().expect("an escape is followed")),
-                    KeyModifiers::ALT,
+                '\x1b' => chars.next().map_or(
+                    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                    |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT),
                 ),
                 c if c.is_ascii_uppercase() => KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT),
                 c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
@@ -723,6 +749,28 @@ mod tests {
         let mut terminal = Bursts::of(vec![read_as("\x1b_"), read_as("j")], events);
         heard_from(&mut terminal, &to_the_loop);
         assert_eq!(terminal.told_before, [told("\x1b_"), told("j")]);
+    }
+
+    /// The terminal's answer arriving in two parts, as it can over ssh, is
+    /// still told to the loop as the answer, and none of it as keys.
+    #[test]
+    fn the_terminals_answer_in_two_parts_is_still_told_apart_from_keys() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::arriving(
+            vec![
+                (Arriving::Late, read_as("j\x1b")),
+                (Arriving::Soon, read_as("_Gi=31;OK\x1b\\")),
+                (Arriving::Late, read_as("k")),
+            ],
+            nothing,
+        );
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        let mut wanted = told("j");
+        wanted.push(Event::DrawsPictures(true));
+        wanted.extend(told("k"));
+        assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
     }
 
     /// A terminal that never answers leaves every key the reader's, and

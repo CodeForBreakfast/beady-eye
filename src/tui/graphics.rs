@@ -9,6 +9,13 @@
 //! of the answer still reaches the loop. Any other reply the terminal makes
 //! to the protocol, such as an error about a picture, is dropped there too,
 //! so none reaches the loop as keys.
+//!
+//! crossterm reads an escape as Alt on the character after it, and as Esc
+//! where it is the last of what one read brought. So a reply that reaches
+//! `bdi` in two parts can begin or end with Esc and a key of its own, and
+//! both are heard as the escape they were.
+
+use std::time::Duration;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -16,16 +23,23 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// drawn under, since `a=q` only asks.
 pub(super) const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
-/// What every reply to the protocol says first, between the escapes
-/// around it.
-const REPLY: char = 'G';
+/// How long keys that may begin a reply are held back for the rest of it.
+/// A terminal's own escape timeout makes the same trade, and it is well
+/// inside the time between two keystrokes.
+pub(super) const REPLY_PATIENCE: Duration = Duration::from_millis(50);
+
+/// What every reply to the protocol says first.
+const OPENS: &str = "\x1b_G";
+
+/// What every reply to the protocol says last.
+const CLOSES: &str = "\x1b\\";
 
 /// What the answer to the query says, up to where it says whether the
 /// terminal draws.
-const ANSWERED: &str = "Gi=31;";
+const ANSWERED: &str = "\x1b_Gi=31;";
 
-/// What the answer says where the terminal draws pictures.
-const DRAWS: &str = "Gi=31;OK";
+/// The answer where the terminal draws pictures.
+const DRAWS: &str = "\x1b_Gi=31;OK\x1b\\";
 
 /// The longest reply heard. A real one is a few dozen characters, and a
 /// longer run of keys is the reader typing.
@@ -56,30 +70,25 @@ impl Answer {
 
     /// What `key` turns out to be, with the keys held back before it.
     pub(super) fn heard(&mut self, key: KeyEvent) -> Option<Heard> {
-        if !self.holding() {
-            if key == alt('_') {
-                self.held.push(key);
-                return None;
-            }
-            return Some(Heard::Keys(vec![key]));
-        }
-        if key == alt('\\') && self.said.starts_with(REPLY) {
-            let said = std::mem::take(&mut self.said);
-            self.held.clear();
-            return said
+        let Some(text) = typed(key) else {
+            let mut keys = self.waited();
+            keys.push(key);
+            return Some(Heard::Keys(keys));
+        };
+        self.held.push(key);
+        self.said.push_str(&text);
+        let said = self.said.as_str();
+        if said.len() > OPENS.len() && said.starts_with(OPENS) && said.ends_with(CLOSES) {
+            let answered = said
                 .starts_with(ANSWERED)
                 .then(|| Heard::Answered(said == DRAWS));
+            self.waited();
+            return answered;
         }
-        if let Some(said) = typed(key) {
-            self.said.push(said);
-            if self.said.starts_with(REPLY) && self.said.len() <= LONGEST_REPLY {
-                self.held.push(key);
-                return None;
-            }
+        if begins_a_reply(said) {
+            return None;
         }
-        let mut keys = self.waited();
-        keys.push(key);
-        Some(Heard::Keys(keys))
+        Some(Heard::Keys(self.waited()))
     }
 
     /// The keys held back, given up on as a reply because nothing came
@@ -90,16 +99,27 @@ impl Answer {
     }
 }
 
-/// `c` pressed with Alt, as crossterm reads an escape before it.
-fn alt(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+/// Whether `said` is the start of a reply, unfinished: an escape, then an
+/// underscore and a `G`, then no escape until the last character, and no
+/// longer than a reply is.
+fn begins_a_reply(said: &str) -> bool {
+    let Some(body) = said.strip_prefix(OPENS) else {
+        return OPENS.starts_with(said);
+    };
+    let escaped_last = body
+        .find('\x1b')
+        .is_none_or(|at| at + 1 == body.len());
+    escaped_last && said.len() <= LONGEST_REPLY
 }
 
-/// The character `key` types, where it types one with no modifier but
-/// Shift.
-fn typed(key: KeyEvent) -> Option<char> {
+/// What the terminal sent for `key`, where it is a character with no
+/// modifier but Shift, a character with Alt, or Esc.
+fn typed(key: KeyEvent) -> Option<String> {
+    let modifiers = key.modifiers - KeyModifiers::SHIFT;
     match key.code {
-        KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(c),
+        KeyCode::Char(c) if modifiers.is_empty() => Some(c.to_string()),
+        KeyCode::Char(c) if modifiers == KeyModifiers::ALT => Some(format!("\x1b{c}")),
+        KeyCode::Esc if modifiers.is_empty() => Some("\x1b".to_string()),
         _ => None,
     }
 }
@@ -108,14 +128,22 @@ fn typed(key: KeyEvent) -> Option<char> {
 mod tests {
     use super::*;
 
+    /// Esc, as crossterm reads an escape with nothing after it.
+    const ESC: KeyEvent = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+    /// `c` pressed with Alt, as crossterm reads an escape before it.
+    fn alt(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+    }
+
     /// The keys crossterm reads `text` as, an escape reading as Alt on the
-    /// character after it.
+    /// character after it, and as Esc where nothing comes after it.
     fn read_as_keys(text: &str) -> Vec<KeyEvent> {
         let mut keys = Vec::new();
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
             keys.push(match c {
-                '\x1b' => alt(chars.next().expect("an escape is followed")),
+                '\x1b' => chars.next().map_or(ESC, alt),
                 c if c.is_ascii_uppercase() => KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT),
                 c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
             });
@@ -183,6 +211,38 @@ mod tests {
         assert!(answer.holding());
         assert_eq!(answer.waited(), vec![alt('_')]);
         assert!(!answer.holding());
+    }
+
+    /// An answer read in two parts is heard as the answer wherever it was
+    /// split, even where crossterm read an escape ending the first part as
+    /// Esc and the character after it as a key of its own.
+    #[test]
+    fn an_answer_read_in_two_parts_is_still_the_answer() {
+        for (first, rest) in [
+            ("j\x1b", "_Gi=31;OK\x1b\\k"),
+            ("j\x1b_Gi=3", "1;OK\x1b\\k"),
+            ("j\x1b_Gi=31;OK\x1b", "\\k"),
+        ] {
+            let mut keys = read_as_keys(first);
+            keys.extend(read_as_keys(rest));
+            assert_eq!(
+                heard(keys),
+                (read_as_keys("jk"), vec![true]),
+                "{first:?} then {rest:?}"
+            );
+        }
+    }
+
+    /// Esc that the reader pressed is theirs, whether nothing follows it or
+    /// a key that no reply starts with.
+    #[test]
+    fn esc_the_reader_pressed_is_theirs() {
+        let mut answer = Answer::default();
+        assert_eq!(answer.heard(ESC), None);
+        assert_eq!(answer.waited(), vec![ESC]);
+
+        let pressed = vec![ESC, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)];
+        assert_eq!(heard(pressed.clone()), (pressed, Vec::new()));
     }
 
     /// A terminal that never answers leaves every key as the reader's.
