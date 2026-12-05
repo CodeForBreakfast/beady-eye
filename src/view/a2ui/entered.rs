@@ -301,11 +301,12 @@ impl Range {
         }
         let step = self.step();
         let held = number.clamp(self.min, self.max);
-        let mut taken = (decimal((held - self.min) / step) + 0.5).floor();
-        if self.min + taken * step > self.max {
-            taken -= 1.0;
+        let taken = (decimal((held - self.min) / step) + 0.5).floor();
+        let at = |taken: f64| decimal(self.min + taken * step);
+        let mut slid = at(taken);
+        if slid > self.max {
+            slid = at(taken - 1.0);
         }
-        let slid = decimal(self.min + taken * step);
         if slid.is_finite() {
             slid.clamp(self.min, self.max)
         } else {

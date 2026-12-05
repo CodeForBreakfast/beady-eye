@@ -897,6 +897,9 @@ fn a_slider_takes_a_number_as_its_range_would() {
     assert_eq!(entered(&tenths, "0.3"), Ok(json!(0.3)));
     assert_eq!(entered(&tenths, "0.15"), Ok(json!(0.2)));
 
+    let ninths = slider(Some(9), 0.0, 0.63);
+    assert_eq!(entered(&ninths, "0.63"), Ok(json!(0.63)));
+
     let ones = slider(None, 0.5, 3.0);
     assert_eq!(entered(&ones, "2"), Ok(json!(2.5)));
     assert_eq!(entered(&ones, "3"), Ok(json!(2.5)));
