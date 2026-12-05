@@ -16,18 +16,22 @@ use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{enable_raw_mode, Clear, ClearType, EnterAlternateScreen};
+use ratatui::crossterm::terminal::{
+    enable_raw_mode, window_size, Clear, ClearType, EnterAlternateScreen,
+};
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
 use crate::app::Awaited;
 use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
+use crate::collect::picture::{Fetched, Fetches};
 use crate::collect::writes::{Writes, Wrote};
 use crate::config::{self, Background, Config, Crop, Project};
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{Node, Snapshot};
 use crate::model::types::{Comment, PaneKey};
+use crate::view::a2ui::picture::{Cell, Pictures};
 use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
@@ -42,8 +46,10 @@ use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Ty
 
 use super::clipboard;
 use super::drive::{Landed, Showing, View};
+use super::graphics;
 use super::keys::{bead_key_rows, bindings, forest_key_rows};
 use super::leaving;
+use super::pictured::Pictured;
 use crate::app::due_after;
 use crate::app::Reloaded;
 
@@ -245,6 +251,8 @@ struct Shown {
     standing: Vec<Notice>,
     /// What was settled before the first collection, said until it retires.
     at_startup: Retiring,
+    /// The pictures the bead window draws.
+    pictured: Pictured,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -277,6 +285,7 @@ impl Shown {
         drawing: Drawing,
         at_startup: Vec<Notice>,
         started: DateTime<Utc>,
+        fetches: Box<dyn Fetches>,
     ) -> Self {
         let mut forest = forest::flatten(snapshot);
         forest.laid_out_to(drawing.layout.clone());
@@ -310,11 +319,44 @@ impl Shown {
             trail: Vec::new(),
             standing: Vec::new(),
             at_startup: Retiring::settled(at_startup, started),
+            pictured: Pictured::new(fetches),
         };
         // Asked for here rather than waited for: the first frame is drawn on
         // the answer to this arriving, not on the provider getting round to it.
         shown.ask();
         shown
+    }
+
+    /// Take the terminal's answer to whether it draws pictures, reporting
+    /// whether the screen has changed.
+    fn draws_pictures(&mut self, draws: bool) -> bool {
+        self.pictured.draws(draws)
+    }
+
+    /// Take what came of fetching a picture, reporting whether there is a
+    /// picture to send.
+    fn fetched(&mut self, fetched: Fetched) -> bool {
+        self.pictured.fetched(fetched)
+    }
+
+    /// Take the terminal's word on whether it holds the picture sent it
+    /// under `id`, reporting whether the screen has changed.
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool {
+        self.pictured.holds(id, holds)
+    }
+
+    /// Ask for each picture the bead window would draw and the terminal
+    /// does not hold, where the window is up.
+    fn want_pictures(&mut self, showing: Showing) {
+        if !matches!(showing, Showing::Bead | Showing::Writing) {
+            return;
+        }
+        let Some(node) = show::selected(&self.forest) else {
+            return;
+        };
+        let surface_key = self.drawing.surface_key.as_deref();
+        self.pictured
+            .want(|held| show::wanted_pictures(node, surface_key, held));
     }
 
     /// Say what the collection in flight is reading, or that none is,
@@ -664,7 +706,10 @@ impl Shown {
             show::drawn_at(
                 screen,
                 node,
-                Describing::of(show::surface_of(node, self.drawing.surface_key.as_deref())),
+                Describing::of(
+                    show::surface_of(node, self.drawing.surface_key.as_deref()),
+                    self.pictured.held(),
+                ),
                 &mentioned,
                 comments_on(self.read.as_ref(), node),
                 show::fraction(&self.forest),
@@ -1229,9 +1274,13 @@ pub(super) struct Screen<B: PutBack = CrosstermBackend<Stdout>> {
     shown: Shown,
 }
 
-/// A backend `Screen` hands back as it found it when it is dropped.
+/// A backend `Screen` hands back as it found it when it is dropped, and
+/// sends what goes to the terminal outside a frame.
 pub(super) trait PutBack: Backend<Error: Send + Sync + 'static> {
     fn put_back(&mut self);
+
+    /// Send the terminal `said` before the next frame, as a picture is.
+    fn send(&mut self, said: &str) -> io::Result<()>;
 }
 
 impl Screen {
@@ -1241,6 +1290,7 @@ impl Screen {
         panes: Box<dyn Panes>,
         writes: Box<dyn Writes>,
         comments: Box<dyn Comments>,
+        fetches: Box<dyn Fetches>,
         projects: Vec<Project>,
         at_startup: Vec<Notice>,
         drawing: Drawing,
@@ -1264,6 +1314,7 @@ impl Screen {
                 drawing,
                 at_startup,
                 started,
+                fetches,
             ),
         };
 
@@ -1287,6 +1338,11 @@ impl Screen {
         // Not `terminal.clear()`, which opens by asking the terminal where
         // the cursor is and waiting for the reply.
         execute!(io::stdout(), Clear(ClearType::All))?;
+
+        // Asked and not waited for: the keys thread hears the answer, if
+        // one comes, among the reader's keys.
+        io::Write::write_all(&mut io::stdout(), graphics::QUERY.as_bytes())?;
+        io::Write::flush(&mut io::stdout())?;
 
         Ok(screen)
     }
@@ -1406,10 +1462,10 @@ fn paint(
     match over {
         Over::Nothing => {}
         Over::Bindings => key_bindings(frame, frame.area(), &bindings()),
-        Over::Bead(show, surface_key, read) => {
+        Over::Bead(show, surface_key, read, pictures) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
-                let describing = Describing::of(show::surface_of(node, surface_key));
+                let describing = Describing::of(show::surface_of(node, surface_key), pictures);
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
                 // the ids it answers for are drawn in blue, and the title
@@ -1440,9 +1496,14 @@ enum Over<'a> {
     Nothing,
     Bindings,
     /// The bead window, the metadata key holding a bead's A2UI surface
-    /// where the config names one, and the comments last read for the bead
-    /// the window is on.
-    Bead(&'a mut Show, Option<&'a str>, Option<&'a CommentsRead>),
+    /// where the config names one, the comments last read for the bead the
+    /// window is on, and the pictures the terminal holds for its Images.
+    Bead(
+        &'a mut Show,
+        Option<&'a str>,
+        Option<&'a CommentsRead>,
+        &'a Pictures,
+    ),
 }
 
 /// The row under the tail for whatever is up over the forest.
@@ -1484,6 +1545,11 @@ impl<B: PutBack> Drop for Screen<B> {
 }
 
 impl PutBack for CrosstermBackend<Stdout> {
+    fn send(&mut self, said: &str) -> io::Result<()> {
+        io::Write::write_all(self, said.as_bytes())?;
+        io::Write::flush(self)
+    }
+
     fn put_back(&mut self) {
         // Ahead of the restore, mirroring the order they were turned on in.
         // A terminal left reporting the mouse writes an escape sequence into
@@ -1521,6 +1587,18 @@ impl<B: PutBack> View for Screen<B> {
 
     fn tailed(&mut self, answer: Answer, now: DateTime<Utc>) -> bool {
         self.shown.tailed(answer, now)
+    }
+
+    fn draws_pictures(&mut self, draws: bool) -> bool {
+        self.shown.draws_pictures(draws)
+    }
+
+    fn fetched(&mut self, fetched: Fetched) -> bool {
+        self.shown.fetched(fetched)
+    }
+
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool {
+        self.shown.holds_picture(id, holds)
     }
 
     fn reread(&mut self, now: DateTime<Utc>) {
@@ -1614,6 +1692,12 @@ impl<B: PutBack> View for Screen<B> {
     }
 
     fn draw(&mut self, showing: Showing, now: DateTime<Utc>) -> anyhow::Result<()> {
+        self.shown.want_pictures(showing);
+        self.shown.pictured.measured(cell());
+        let sending = self.shown.pictured.sending();
+        if !sending.is_empty() {
+            self.terminal.backend_mut().send(&sending)?;
+        }
         let says = self.shown.says(now);
         let Shown {
             forest,
@@ -1627,15 +1711,19 @@ impl<B: PutBack> View for Screen<B> {
             entry,
             drawing,
             room,
+            pictured,
             read,
             ..
         } = &mut self.shown;
         let over = match showing {
             Showing::Forest | Showing::Searching => Over::Nothing,
             Showing::Bindings => Over::Bindings,
-            Showing::Bead | Showing::Writing => {
-                Over::Bead(show, drawing.surface_key.as_deref(), read.as_ref())
-            }
+            Showing::Bead | Showing::Writing => Over::Bead(
+                show,
+                drawing.surface_key.as_deref(),
+                read.as_ref(),
+                pictured.held(),
+            ),
         };
         let keys = keys_under(&over, forest);
         let prompt = match (sought.as_ref(), entry.as_ref()) {
@@ -1677,6 +1765,14 @@ impl<B: PutBack> View for Screen<B> {
     }
 }
 
+/// The size in pixels of one of the terminal's cells, where it says.
+fn cell() -> Option<Cell> {
+    let size = window_size().ok()?;
+    let width = u32::from(size.width) / u32::from(size.columns).max(1);
+    let height = u32::from(size.height) / u32::from(size.rows).max(1);
+    (width > 0 && height > 0).then_some(Cell { width, height })
+}
+
 #[cfg(test)]
 mod tests {
     mod driven;
@@ -1685,6 +1781,8 @@ mod tests {
 
     use super::*;
     use crate::app::Wanted;
+    use crate::collect::picture::testing::png_of;
+    use crate::collect::picture::Png;
     use crate::collect::run::{FailureKind, RunFailure};
     use crate::config::Scope;
     use crate::model::edges::Related;
@@ -1699,11 +1797,12 @@ mod tests {
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, PATIENCE};
     use crate::tui::keys::tests::key;
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
+    use crate::tui::pictured::testing::{Asked as AskedForPictures, Unfetched};
     use crate::view::a2ui::fixtures::{fixture, fixtures, Fixture};
     use crate::view::bindings::{bindings_block, bindings_window};
     use crate::view::forest::Spine;
     use crate::view::lines::{Content, GroupKind};
-    use crate::view::painted::{Painted, Run};
+    use crate::view::painted::{sent_by, Painted, Run};
     use crate::view::palette;
     use crate::view::row::Cell;
     use crate::view::walk::{self, Rows};
@@ -2185,6 +2284,25 @@ mod tests {
         width: u16,
         height: u16,
     ) -> Painted {
+        Painted::drawn_by(width, height, |frame| {
+            paint_over(
+                frame, forest, tail, tail_band, over, pressed, collecting, lapsed,
+            );
+        })
+    }
+
+    /// The screen `painted` reads, drawn onto `frame`.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_over(
+        frame: &mut Frame,
+        forest: &mut Forest,
+        tail: &Tail,
+        tail_band: TailBand,
+        over: Over<'_>,
+        pressed: Pressed<'_>,
+        collecting: &[Awaited],
+        lapsed: &[String],
+    ) {
         let keys = keys_under(&over, forest);
         let foot = draw::Foot {
             standing: &[],
@@ -2195,23 +2313,21 @@ mod tests {
             }),
             keys: &keys,
         };
-        Painted::drawn_by(width, height, |frame| {
-            paint(
-                frame,
-                forest,
-                &Layout::default(),
-                draw::Band {
-                    tail,
-                    background: Background::Dark,
-                },
-                tail_band,
-                over,
-                foot,
-                collecting,
-                lapsed,
-                an_instant(),
-            );
-        })
+        paint(
+            frame,
+            forest,
+            &Layout::default(),
+            draw::Band {
+                tail,
+                background: Background::Dark,
+            },
+            tail_band,
+            over,
+            foot,
+            collecting,
+            lapsed,
+            an_instant(),
+        );
     }
 
     fn screen_of(
@@ -2240,14 +2356,36 @@ mod tests {
     fn bead_view(shown: &mut Shown, width: u16, height: u16) -> Vec<String> {
         let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
         let surface_key = shown.drawing.surface_key.as_deref();
+        let pictures = shown.pictured.held();
         screen_of(
             forest,
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None),
+            Over::Bead(show, surface_key, None, pictures),
         )
         .rows()
+    }
+
+    /// What the screen with the bead view up sends a terminal, escape
+    /// sequences and all.
+    fn bead_view_sent(shown: &mut Shown, width: u16, height: u16) -> String {
+        let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
+        let surface_key = shown.drawing.surface_key.as_deref();
+        let pictures = shown.pictured.held();
+        let sent = sent_by(width, height, |frame| {
+            paint_over(
+                frame,
+                forest,
+                tail,
+                TailBand::Shown,
+                Over::Bead(show, surface_key, None, pictures),
+                Pressed::default(),
+                &[],
+                &[],
+            );
+        });
+        String::from_utf8(sent).expect("a draw sends text")
     }
 
     /// The same screen with a collection in flight, so a project line the
@@ -2558,6 +2696,7 @@ mod tests {
             drawing(),
             nothing_said(),
             an_instant(),
+            Box::new(Unfetched),
         )
     }
 
@@ -2577,6 +2716,7 @@ mod tests {
             drawing(),
             at_startup,
             started,
+            Box::new(Unfetched),
         )
     }
 
@@ -2603,6 +2743,7 @@ mod tests {
                 },
                 nothing_said(),
                 an_instant(),
+                Box::new(Unfetched),
             ),
             panes,
         )
@@ -3081,6 +3222,87 @@ mod tests {
         );
     }
 
+    /// Once the terminal has said it draws pictures, a window over a bead
+    /// whose surface names an Image asks for the picture, and draws it in
+    /// placeholder cells once it has come back. Until the terminal says so,
+    /// the window draws the Image's link and asks for nothing.
+    #[test]
+    fn the_window_draws_an_images_picture_once_the_terminal_says_it_draws_pictures() {
+        const CHART: &str = "https://charts.example.org/north-berth.png";
+        let stored = serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": "grv-1",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [{"id": "root", "component": "Image", "url": CHART,
+                "description": "Depth chart of the north berth"}],
+        }})
+        .to_string();
+        let mut snapshot = a_grove_of(Vec::new());
+        for tree in &mut snapshot.collected {
+            let tree = Arc::make_mut(tree);
+            tree.beads[0]
+                .metadata
+                .insert(SURFACE_KEY.to_string(), stored.clone());
+        }
+        snapshot.trees = snapshot.collected.clone();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut shown = shown(snapshot);
+        shown.pictured = Pictured::new(Box::new(AskedForPictures(asked.clone())));
+        assert!(shown.apply(Action::ShowBead));
+        let pictured = |page: &[String]| page.iter().any(|row| row.contains('\u{10EEEE}'));
+
+        shown.want_pictures(Showing::Bead);
+        let page = bead_page(&mut shown, 120, 40);
+        assert!(asked.borrow().is_empty());
+        assert!(!pictured(&page), "{page:#?}");
+        assert!(page.iter().any(|row| row.contains(CHART)), "{page:#?}");
+
+        assert!(shown.draws_pictures(true));
+        shown.want_pictures(Showing::Bead);
+        assert_eq!(*asked.borrow(), [CHART]);
+        let png = png_of(160, 80);
+        assert!(shown.fetched(Fetched {
+            url: CHART.to_string(),
+            png: Some(Png {
+                bytes: png,
+                width: 160,
+                height: 80,
+            }),
+        }));
+        assert!(
+            shown.pictured.sending().contains("\x1b_Ga=t,"),
+            "the picture is sent"
+        );
+        let page = bead_page(&mut shown, 120, 40);
+        assert!(
+            !pictured(&page),
+            "drawn before the terminal holds it: {page:#?}"
+        );
+
+        assert!(shown.holds_picture(crate::tui::pictured::FIRST_ID, true));
+        let page = bead_page(&mut shown, 120, 40);
+        assert!(pictured(&page), "{page:#?}");
+        assert!(page.iter().any(|row| row.contains(CHART)), "{page:#?}");
+        assert!(
+            bead_view_sent(&mut shown, 120, 40).contains("\x1b_Ga=p,U=1,"),
+            "the terminal is told where the picture goes"
+        );
+
+        // Scrolled so that the picture's first row is above the window, the
+        // rows still drawn tell the terminal where the picture goes.
+        let first_row = "\u{10EEEE}\u{0305}\u{0305}";
+        let partway = |page: &[String]| {
+            page.first()
+                .is_some_and(|row| row.contains('\u{10EEEE}') && !row.contains(first_row))
+        };
+        while !partway(&bead_page(&mut shown, 120, 9)) {
+            assert!(shown.scroll(Motion::NextRow), "the picture scrolls partway");
+        }
+        assert!(
+            bead_view_sent(&mut shown, 120, 9).contains("\x1b_Ga=p,U=1,"),
+            "the terminal is told where a picture scrolled partway goes"
+        );
+    }
+
     /// A project's line is not a bead, so there is nothing to show: Enter
     /// there does nothing and says nothing, the same as before.
     #[test]
@@ -3225,7 +3447,7 @@ mod tests {
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None),
+            Over::Bead(show, surface_key, None, Pictures::NONE),
         );
         let left = usize::from(window_of(&painted.rows()).left());
         (0..usize::from(height))
@@ -3988,6 +4210,7 @@ mod tests {
                 Drawing { crops, ..drawing() },
                 nothing_said(),
                 an_instant(),
+                Box::new(Unfetched),
             ),
             panes,
         )
@@ -4832,6 +5055,7 @@ mod tests {
                 drawing(),
                 nothing_said(),
                 an_instant(),
+                Box::new(Unfetched),
             ),
             clipboard,
         )
@@ -5430,6 +5654,7 @@ mod tests {
             drawing(),
             nothing_said(),
             an_instant(),
+            Box::new(Unfetched),
         );
 
         assert!(!shown.apply(Action::CopyId));

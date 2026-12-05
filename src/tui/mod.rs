@@ -25,8 +25,10 @@ mod fixtures;
 
 mod clipboard;
 mod drive;
+mod graphics;
 mod keys;
 mod leaving;
+mod pictured;
 mod screen;
 mod wire;
 
@@ -138,7 +140,7 @@ pub fn run(
     let reported = Reported::watching(projects);
     // Held, not discarded: the socket comes off the filesystem when this
     // returns, so the run that made it is the run that clears it away.
-    let (events, ask, panes, writes, comments, _socket, from_the_wiring) = wire(
+    let (events, ask, panes, writes, comments, fetches, _socket, from_the_wiring) = wire(
         reported.clone(),
         agents,
         hearing,
@@ -167,6 +169,7 @@ pub fn run(
         panes,
         writes,
         comments,
+        fetches,
         cfg.projects.clone(),
         at_startup,
         Drawing::to(cfg),

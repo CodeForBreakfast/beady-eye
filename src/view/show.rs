@@ -15,7 +15,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui;
+use crate::view::a2ui::{self, picture::Pictures};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -408,6 +408,27 @@ pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a s
     Some(stored)
 }
 
+/// The web address of each Image the bead's surface draws without its
+/// picture, because `pictures` does not hold it. Nothing where the bead has
+/// no surface, or one the window cannot draw.
+pub(crate) fn wanted_pictures(
+    node: &Node,
+    surface_key: Option<&str>,
+    pictures: &Pictures,
+) -> Vec<String> {
+    let Some(stored) = surface_of(node, surface_key) else {
+        return Vec::new();
+    };
+    a2ui::read(stored, &node.id)
+        .and_then(|surface| surface.drawn_with(WANTED_AT, pictures))
+        .map(|drawn| drawn.wanted)
+        .unwrap_or_default()
+}
+
+/// The width a surface is drawn at to learn which pictures it wants, which
+/// draws the same Images at any width.
+const WANTED_AT: usize = 80;
+
 /// What a surface key holding a value that is not a string is read as: no
 /// JSON at all.
 const NOT_A_STORED_SURFACE: &str = "";
@@ -424,25 +445,28 @@ pub fn comment_count(node: &Node) -> u64 {
 
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Describing<'a> {
+pub(crate) enum Describing<'a> {
     /// The description, for a bead with no A2UI surface.
     Description,
     /// The description, for the page, which draws the bead's A2UI surface
     /// with A2UI's own renderer: the section is there even where the
     /// description is empty.
     SurfaceOnThePage,
-    /// The bead's A2UI surface, as its surface key stores it: drawn under
-    /// the description where it can be, and the description with a line
-    /// saying why where not.
-    Surface(&'a str),
+    /// The bead's A2UI surface, as its surface key stores it, and the
+    /// pictures the terminal holds for its Images: drawn under the
+    /// description where it can be, and the description with a line saying
+    /// why where not.
+    Surface(&'a str, &'a Pictures),
 }
 
 impl<'a> Describing<'a> {
     /// What the window draws under `DESCRIPTION` for a bead whose surface
     /// key holds `stored`, which is nothing where the bead has no surface or
-    /// the configuration names no key.
-    pub fn of(stored: Option<&'a str>) -> Self {
-        stored.map_or(Describing::Description, Describing::Surface)
+    /// the configuration names no key, with `pictures` drawn in it.
+    pub(crate) fn of(stored: Option<&'a str>, pictures: &'a Pictures) -> Self {
+        stored.map_or(Describing::Description, |stored| {
+            Describing::Surface(stored, pictures)
+        })
     }
 }
 
@@ -584,7 +608,7 @@ pub enum Drawn<'a> {
 /// drawn whatever colour its id takes, and the page a pointer landed on is
 /// the page the reader was looking at.
 #[allow(clippy::too_many_arguments)]
-pub fn drawn_at<'a>(
+pub(crate) fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
     describing: Describing,
@@ -657,7 +681,7 @@ fn show_window(area: Rect) -> Rect {
 /// `comments` are the bead's comments as last read, which no collection
 /// carries.
 #[allow(clippy::too_many_arguments)]
-pub fn said(
+pub(crate) fn said(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
@@ -926,7 +950,7 @@ fn described(
         rows,
         links: Vec::new(),
     };
-    let stored = match describing {
+    let (stored, pictures) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -936,16 +960,17 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored) => stored,
+        Describing::Surface(stored, pictures) => (stored, pictures),
     };
-    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
-        Ok(drawn) => drawn,
-        Err(refusal) => {
-            let mut rows = quiet(phrase::surface_refused(&refusal));
-            rows.extend(description());
-            return alone(rows);
-        }
-    };
+    let drawn =
+        match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn_with(room, pictures)) {
+            Ok(drawn) => drawn,
+            Err(refusal) => {
+                let mut rows = quiet(phrase::surface_refused(&refusal));
+                rows.extend(description());
+                return alone(rows);
+            }
+        };
     let above = a2ui::above_surface(&said);
     let mut rows = prose(&above);
     if !rows.is_empty() {
@@ -953,15 +978,22 @@ fn described(
     }
     rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
-    let links = drawn
+    let linked = drawn
         .links
         .into_iter()
-        .map(|(row, span, to)| {
+        .map(|(row, span, to)| (row, span, Marked::Link(to)));
+    let placed = drawn
+        .placed
+        .into_iter()
+        .map(|(row, span, how)| (row, span, Marked::Placed(how)));
+    let links = linked
+        .chain(placed)
+        .map(|(row, span, is)| {
             let mark = Mark {
                 block: fitted::Block::Identity,
                 // The indent is the row's first span.
                 at: span + 1,
-                is: Marked::Link(to),
+                is,
             };
             (first + row, mark)
         })
@@ -1140,7 +1172,7 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// it beyond what there was room for — a ring nobody can see is a ring the
 /// reader has lost.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub(crate) fn show(
     frame: &mut Frame,
     area: Rect,
     node: &Node,
@@ -3535,7 +3567,10 @@ mod tests {
             "│",
         ];
         wanted.extend(SURFACE_ROWS);
-        assert_eq!(section_describing(Describing::Surface(SURFACE)), wanted);
+        assert_eq!(
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE)),
+            wanted
+        );
     }
 
     /// The part of the description its marker lines mark is left out where
@@ -3552,7 +3587,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(SURFACE, Pictures::NONE)
+            ),
             wanted
         );
     }
@@ -3567,7 +3605,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(whole), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(whole),
+                Describing::Surface(SURFACE, Pictures::NONE)
+            ),
             wanted
         );
     }
@@ -3586,7 +3627,10 @@ mod tests {
             ],
             "dataModel":{"asks":[]}}}"#;
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(empty)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(empty, Pictures::NONE)
+            ),
             [
                 "│ DESCRIPTION",
                 "│   Point it at the new bird.",
@@ -3604,7 +3648,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE)),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -3621,7 +3665,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -3631,7 +3675,10 @@ mod tests {
     #[test]
     fn a_description_drawn_without_its_surface_leaves_out_only_its_marker_lines() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
-        for describing in [Describing::Description, Describing::Surface(&elsewhere)] {
+        for describing in [
+            Describing::Description,
+            Describing::Surface(&elsewhere, Pictures::NONE),
+        ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
                 section[section.len() - 5..],
@@ -3650,7 +3697,12 @@ mod tests {
     /// The image's URL is a link the terminal can open, as a badge's is.
     #[test]
     fn an_images_url_is_a_link_in_the_window() {
-        let said = symbols_describing(&a_bead(), Describing::Surface(SURFACE), 90, 40);
+        let said = symbols_describing(
+            &a_bead(),
+            Describing::Surface(SURFACE, Pictures::NONE),
+            90,
+            40,
+        );
         assert!(
             said.contains(
                 &hyperlink(MOUNT, MOUNT).expect("this vocabulary holds no control character")

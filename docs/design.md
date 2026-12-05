@@ -4353,17 +4353,45 @@ its own:
   and broken markdown is drawn as written. A caption is quiet.
 - **Icon** draws as one glyph. An icon the catalog does not name, or one
   drawn from an SVG path, draws as `◇`.
-- **Image** draws as one stand-in line: `▣`, its description, and its URL as
-  a link the terminal can open, because the terminal decodes no image. The
-  description is drawn on one line. A description that would push the link off the row is cut short. Where the
-  URL is too wide to leave the description room, the description is the
-  link. Only an `http:` or `https:` URL is linked, and only where its host
+- **Image** draws its picture where the terminal draws pictures, as the
+  next paragraph says. Under the picture, or in its place where there is
+  none, it draws `▣`, its description whole as one
+  paragraph hanging under itself, and its URL as a link the terminal can
+  open. The link follows the description on its last row where it fits
+  there, and takes a row of its own where it does not, cut short where it
+  is wider than the row. Only an `http:` or `https:` URL is linked, and only where its host
   is a name holding nothing a host cannot once its percent escapes are
   decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
   bracketed IPv6 address, and any port it gives is a number that fits in
-  sixteen bits. Any other URL is left off the line. The window does not
+  sixteen bits. Any other URL is left off. The window does not
   check a name against IDNA's rules, so a browser may still refuse a name
   it links.
+
+  The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
+  terminal whether it speaks the protocol, and waits for nothing: an answer
+  arrives among the reader's keys, where the keys thread takes it out, and a
+  terminal that never answers is drawn no picture. An answer can arrive in
+  parts, so keys that may begin one, Esc and Alt+_ among them, are held for
+  50 ms for the rest of it. Once the terminal has
+  said it draws pictures, opening the window on a bead fetches the picture
+  each linked Image names, the way a browser fetches it for the page. The
+  fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
+  names, and gives up after ten seconds. As a browser does for an image, it
+  fetches from any address, private and loopback ones included, follows at
+  most ten redirects, sends no cookies, and refuses a URL that names a user
+  or password, whether the surface gives it or a redirect does. It draws only a PNG of at most
+  8 MiB and 4096 pixels across and down, and draws no picture for anything
+  else.
+  At most four pictures are fetched at once, and at most 256 in a run. The
+  terminal is sent each picture once, and answers among the keys whether it
+  holds it. Until it says it does, the Image draws its link, so a PNG the
+  terminal cannot decode draws as its link. Once it does, the window draws
+  the picture in kitty's Unicode placeholder cells, as wide as its pixels fill and no wider than the
+  window, so it scrolls and is covered as text is. Each size a picture is
+  drawn at is a placement of its own, and every row of cells places it. The
+  pictures sent take at most 256 MiB once the terminal has decoded them,
+  short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
+  that is not sent, and its Image draws its link.
 - **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
   the values the surface's data model holds, greyed: a field its label and
   value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`
