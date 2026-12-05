@@ -51,8 +51,8 @@ pub(crate) struct Answer {
 /// The write that answers a bead for the A2UI v1.0 action message `message`.
 /// An event named `beads.dismiss` dismisses the bead, with the event's
 /// `userMessage` as the reason. Any other responds, with the message's
-/// `userMessage`, or its name where it has none, over a last line carrying
-/// the message itself.
+/// `userMessage`, or its name where it has none or it is blank, over a last
+/// line carrying the message itself.
 pub(crate) fn answer(message: &Value) -> Answer {
     let action = &message["action"];
     let name = action["name"].as_str().unwrap_or_default();
@@ -65,7 +65,10 @@ pub(crate) fn answer(message: &Value) -> Answer {
     }
     Answer {
         write: Write::Respond,
-        given: format!("{}\n{ACTION_LINE}{message}", said.unwrap_or(name)),
+        given: format!(
+            "{}\n{ACTION_LINE}{message}",
+            said.filter(|said| !said.trim().is_empty()).unwrap_or(name)
+        ),
     }
 }
 
@@ -162,7 +165,8 @@ impl Surface {
         sent.insert("surfaceId".into(), json!(self.id));
         sent.insert("sourceComponentId".into(), json!(button.id));
         sent.insert("timestamp".into(), json!(at));
-        if let Some(said) = said {
+        // A2UI's renderer leaves out a userMessage that resolves to nothing.
+        if let Some(said) = said.filter(|said| !said.is_empty()) {
             sent.insert("userMessage".into(), json!(said));
         }
         sent.insert("context".into(), Value::Object(context));
@@ -186,8 +190,8 @@ impl Surface {
             Component::Card(child) | Component::Button { child, .. } => {
                 self.scope_of(child, scope, button, at)
             }
-            Component::Column(children)
-            | Component::Row(children)
+            Component::Column(children, _)
+            | Component::Row(children, _)
             | Component::List { children, .. } => {
                 let (&child, rest) = at.split_first()?;
                 match children {

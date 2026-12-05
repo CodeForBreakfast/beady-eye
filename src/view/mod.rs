@@ -232,6 +232,8 @@ pub enum Said {
     Opening(String),
     /// A link a press did not open, and why.
     NotOpened { url: String, why: String },
+    /// The bead whose comments bd would not read for the bead window.
+    CommentsNotRead(BeadKey),
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -628,7 +630,8 @@ mod tests {
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => Some(Said::Opening(
+            Said::NotWritten { bead, .. } => Some(Said::CommentsNotRead(bead.clone())),
+            Said::CommentsNotRead(_) => Some(Said::Opening(
                 "https://charts.example.org/north".to_string(),
             )),
             Said::Opening(url) => Some(Said::NotOpened {

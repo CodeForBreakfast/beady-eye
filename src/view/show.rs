@@ -13,9 +13,9 @@ use ratatui::Frame;
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
-use crate::model::types::{Edge, Status};
+use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui::{self, DrawnButton, Pressable, Takes};
+use crate::view::a2ui::{self, picture::Pictures, DrawnButton, Pressable, Takes};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -36,6 +36,7 @@ const PARENT: &str = "PARENT";
 const DEPENDS_ON: &str = "DEPENDS ON";
 const CHILDREN: &str = "CHILDREN";
 const BLOCKS: &str = "BLOCKS";
+const COMMENTS: &str = "COMMENTS";
 
 /// The section for the beads the description names. Neither `bd show` nor
 /// beads has one, so the word is coined (see `design.md`'s terminology).
@@ -53,6 +54,9 @@ const STARTED: &str = "started";
 const CLOSED: &str = "closed";
 const DEFER_UNTIL: &str = "defer until";
 const DATE: &str = "%Y-%m-%d";
+
+/// The format `bd show` writes the time a comment was written in.
+const COMMENTED: &str = "%Y-%m-%d %H:%M";
 
 /// How `bd show` separates one label from the next.
 const BETWEEN_LABELS: &str = ", ";
@@ -463,31 +467,65 @@ pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a s
     Some(stored)
 }
 
+/// The web address of each Image the bead's surface draws without its
+/// picture, because `pictures` does not hold it. Nothing where the bead has
+/// no surface, or one the window cannot draw.
+pub(crate) fn wanted_pictures(
+    node: &Node,
+    surface_key: Option<&str>,
+    pictures: &Pictures,
+) -> Vec<String> {
+    let Some(stored) = surface_of(node, surface_key) else {
+        return Vec::new();
+    };
+    a2ui::read(stored, &node.id)
+        .and_then(|surface| surface.drawn_with(WANTED_AT, pictures, Takes::NoAnswer))
+        .map(|drawn| drawn.wanted)
+        .unwrap_or_default()
+}
+
+/// The width a surface is drawn at to learn which pictures it wants, which
+/// draws the same Images at any width.
+const WANTED_AT: usize = 80;
+
 /// What a surface key holding a value that is not a string is read as: no
 /// JSON at all.
 const NOT_A_STORED_SURFACE: &str = "";
 
+/// How many comments the tracker says `node` has, which is none where its
+/// row does not say. A listing carries the count and not the comments.
+pub fn comment_count(node: &Node) -> u64 {
+    node.row
+        .fields()
+        .get("comment_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Describing<'a> {
+pub(crate) enum Describing<'a> {
     /// The description, for a bead with no A2UI surface.
     Description,
     /// The description, for the page, which draws the bead's A2UI surface
     /// with A2UI's own renderer: the section is there even where the
     /// description is empty.
     SurfaceOnThePage,
-    /// The bead's A2UI surface, as its surface key stores it: drawn under
-    /// the description where it can be, and the description with a line
-    /// saying why where not.
-    Surface(&'a str),
+    /// The bead's A2UI surface, as its surface key stores it, and the
+    /// pictures the terminal holds for its Images: drawn under the
+    /// description where it can be, and the description with a line saying
+    /// why where not.
+    Surface(&'a str, &'a Pictures),
 }
 
 impl<'a> Describing<'a> {
     /// What the window draws under `DESCRIPTION` for a bead whose surface
     /// key holds `stored`, which is nothing where the bead has no surface or
-    /// the configuration names no key.
-    pub fn of(stored: Option<&'a str>) -> Self {
-        stored.map_or(Describing::Description, Describing::Surface)
+    /// the configuration names no key, with `pictures` drawn in it.
+    pub(crate) fn of(stored: Option<&'a str>, pictures: &'a Pictures) -> Self {
+        stored.map_or(Describing::Description, |stored| {
+            Describing::Surface(stored, pictures)
+        })
     }
 }
 
@@ -498,10 +536,12 @@ pub enum Prose {
     Notes,
 }
 
-/// What a section of the page holds: prose, or the beads it names.
+/// What a section of the page holds: prose, the beads it names, or the
+/// bead's comments.
 enum Holds {
     Prose(Prose),
     Beads(Ties),
+    Comments,
 }
 
 /// What ties the beads a section of the page names to the bead it shows,
@@ -575,6 +615,7 @@ fn lay_out(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Laid {
@@ -584,6 +625,7 @@ fn lay_out(
         node,
         describing,
         mentioned,
+        comments,
         progress,
         inner.width as usize,
         inner.height as usize,
@@ -626,17 +668,20 @@ pub enum Drawn<'a> {
 /// drawn whatever colour its id takes, and the page a pointer landed on is
 /// the page the reader was looking at.
 #[allow(clippy::too_many_arguments)]
-pub fn drawn_at<'a>(
+pub(crate) fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
     describing: Describing,
     mentioned: &'a [Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &Show,
     (column, row): (u16, u16),
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
-    let Laid { page, inner, .. } = lay_out(area, node, describing, mentioned, progress, followable);
+    let Laid { page, inner, .. } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
     }
@@ -706,10 +751,15 @@ fn show_window(area: Rect) -> Rect {
 /// `followable` is whether the forest can take the reader to a bead this one
 /// names, which only the forest can say and which decides the colour of that
 /// bead's id.
-pub fn said(
+///
+/// `comments` are the bead's comments as last read, which no collection
+/// carries.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn said(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     width: usize,
     window: usize,
@@ -869,6 +919,7 @@ pub fn said(
             tied(NAMED, mentioned),
             Holds::Beads(Ties::Mentions),
         ),
+        (COMMENTS, commented(comments, room), Holds::Comments),
     ] {
         if body.is_empty() {
             continue;
@@ -907,6 +958,7 @@ pub fn said(
                     beads: drawn,
                 });
             }
+            Holds::Comments => {}
         }
         rows.extend(body);
     }
@@ -922,6 +974,29 @@ pub fn said(
         prose: written,
         marks,
     }
+}
+
+/// The rows under `COMMENTS`, `room` columns wide inside the indent: each
+/// comment under the time it was written and who wrote it, as `bd show`
+/// prints them, its text indented a step further.
+fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
+    let step = indent();
+    comments
+        .iter()
+        .flat_map(|comment| {
+            let head = indented(vec![
+                Span::styled(
+                    comment.created_at.format(COMMENTED).to_string(),
+                    palette::QUIET,
+                ),
+                Span::raw(format!(" {}", comment.author)),
+            ]);
+            let text = markdown::rows(&comment.text, room.saturating_sub(step.len()))
+                .into_iter()
+                .map(|row| indented(indented(row)));
+            std::iter::once(head).chain(text)
+        })
+        .collect()
 }
 
 /// The rows under `DESCRIPTION`, with the links among the surface's rows and
@@ -965,7 +1040,7 @@ fn described(
         links: Vec::new(),
         buttons: Vec::new(),
     };
-    let stored = match describing {
+    let (stored, pictures) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -975,14 +1050,16 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored) => stored,
+        Describing::Surface(stored, pictures) => (stored, pictures),
     };
     let takes = if node.awaits_a_human() {
         Takes::Answers
     } else {
         Takes::NoAnswer
     };
-    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room, takes)) {
+    let drawn = match a2ui::read(stored, &node.id)
+        .and_then(|surface| surface.drawn_with(room, pictures, takes))
+    {
         Ok(drawn) => drawn,
         Err(refusal) => {
             let mut rows = quiet(phrase::surface_refused(&refusal));
@@ -997,15 +1074,22 @@ fn described(
     }
     rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
-    let links = drawn
+    let linked = drawn
         .links
         .into_iter()
-        .map(|(row, span, to)| {
+        .map(|(row, span, to)| (row, span, Marked::Link(to)));
+    let placed = drawn
+        .placed
+        .into_iter()
+        .map(|(row, span, how)| (row, span, Marked::Placed(how)));
+    let links = linked
+        .chain(placed)
+        .map(|(row, span, is)| {
             let mark = Mark {
                 block: fitted::Block::Identity,
                 // The indent is the row's first span.
                 at: span + 1,
-                is: Marked::Link(to),
+                is,
             };
             (first + row, mark)
         })
@@ -1201,12 +1285,13 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// After that the window stays where the reader scrolls it, until `Enter`
 /// brings it back.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub(crate) fn show(
     frame: &mut Frame,
     area: Rect,
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &mut Show,
     followable: &dyn Fn(&Related) -> bool,
@@ -1215,7 +1300,9 @@ pub fn show(
         page,
         window,
         inner,
-    } = lay_out(area, node, describing, mentioned, progress, followable);
+    } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if window.is_empty() {
         return;
     }
@@ -1455,9 +1542,31 @@ mod tests {
                 node,
                 describing,
                 &[],
+                &[],
                 progress,
                 view,
                 followable,
+            )
+        })
+        .rows()
+        .into_iter()
+        .map(|row| row.trim_end().to_string())
+        .collect()
+    }
+
+    /// The window over `node` with `comments` read for it.
+    fn drawn_commented(node: &Node, comments: &[Comment], width: u16, height: u16) -> Vec<String> {
+        Painted::drawn_by(width, height, |frame| {
+            show(
+                frame,
+                frame.area(),
+                node,
+                Describing::Description,
+                &[],
+                comments,
+                None,
+                &mut Show::default(),
+                &nothing_followable,
             )
         })
         .rows()
@@ -1534,6 +1643,57 @@ mod tests {
                 "│                                          │",
                 "│ ◐ dun-7.1  re-point the dish             │",
                 "│   in_progress · P2 · task                │",
+                "└──────────────────────────────────────────┘",
+                "",
+            ]
+        );
+    }
+
+    /// A bead's comments come last, as `bd show` prints them: each under the
+    /// time it was written and who wrote it, oldest first.
+    #[test]
+    fn a_beads_comments_are_shown_with_their_authors_and_times() {
+        let bare = Node {
+            agent: None,
+            row: Printed::saying("", ""),
+            created_by: None,
+            assignee: None,
+            created_at: None,
+            updated_at: None,
+            metadata: Default::default(),
+            metadata_not_strings: Default::default(),
+            parent: None,
+            depends_on: Vec::new(),
+            children: Vec::new(),
+            blocks: Vec::new(),
+            ..a_bead()
+        };
+        let comments = [
+            Comment {
+                author: "Rowan Ash".to_string(),
+                text: "the harbour chart is half drawn".to_string(),
+                created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+            },
+            Comment {
+                author: "kim".to_string(),
+                text: "The crane is booked.".to_string(),
+                created_at: "2026-10-07T14:05:00Z".parse().expect("a time"),
+            },
+        ];
+
+        assert_eq!(
+            drawn_commented(&bare, &comments, 44, 12),
+            vec![
+                "┌dun-7.1───────────────────────────────────┐",
+                "│                                          │",
+                "│ ◐ dun-7.1  re-point the dish             │",
+                "│   in_progress · P2 · task                │",
+                "│                                          │",
+                "│ COMMENTS                                 │",
+                "│   2026-10-06 09:20 Rowan Ash             │",
+                "│     the harbour chart is half drawn      │",
+                "│   2026-10-07 14:05 kim                   │",
+                "│     The crane is booked.                 │",
                 "└──────────────────────────────────────────┘",
                 "",
             ]
@@ -1907,6 +2067,7 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &view,
                         (0, drawn_on(&rows, drawn_as)),
@@ -1936,6 +2097,7 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     &view,
                     (0, drawn_on(&rows, drawn_as)),
@@ -1963,6 +2125,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 (0, drawn_on(&rows, "┌dun-7.1")),
@@ -1976,6 +2139,7 @@ mod tests {
                 over(WIDE, TALL),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -2008,6 +2172,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 (0, under),
@@ -2039,6 +2204,7 @@ mod tests {
                 over(WIDE, short),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -2077,6 +2243,7 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
                 (0, under_the_blank_row),
@@ -2090,6 +2257,7 @@ mod tests {
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &view,
@@ -2372,6 +2540,7 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &mut view,
                         &nothing_followable,
@@ -2382,6 +2551,7 @@ mod tests {
                         over(width, height),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         &nothing_followable,
@@ -2432,6 +2602,7 @@ mod tests {
                 frame.area(),
                 node,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &mut Show::default(),
@@ -2814,6 +2985,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             60,
             60,
@@ -2886,6 +3058,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             60,
@@ -2973,6 +3146,7 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     view,
                     &everything_followable,
@@ -2990,6 +3164,7 @@ mod tests {
                         frame.area(),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         view,
@@ -3023,6 +3198,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -3053,6 +3229,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             58,
@@ -3087,6 +3264,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -3116,6 +3294,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             58,
@@ -3307,6 +3486,7 @@ mod tests {
                     frame.area(),
                     node,
                     describing,
+                    &[],
                     &[],
                     None,
                     &mut Show::default(),
@@ -3548,7 +3728,10 @@ mod tests {
             "│",
         ];
         wanted.extend(SURFACE_ROWS);
-        assert_eq!(section_describing(Describing::Surface(SURFACE)), wanted);
+        assert_eq!(
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE)),
+            wanted
+        );
     }
 
     /// The part of the description its marker lines mark is left out where
@@ -3565,7 +3748,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(SURFACE, Pictures::NONE)
+            ),
             wanted
         );
     }
@@ -3580,7 +3766,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(whole), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(whole),
+                Describing::Surface(SURFACE, Pictures::NONE)
+            ),
             wanted
         );
     }
@@ -3599,7 +3788,10 @@ mod tests {
             ],
             "dataModel":{"asks":[]}}}"#;
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(empty)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(empty, Pictures::NONE)
+            ),
             [
                 "│ DESCRIPTION",
                 "│   Point it at the new bird.",
@@ -3617,7 +3809,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE)),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -3634,7 +3826,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -3644,7 +3836,10 @@ mod tests {
     #[test]
     fn a_description_drawn_without_its_surface_leaves_out_only_its_marker_lines() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
-        for describing in [Describing::Description, Describing::Surface(&elsewhere)] {
+        for describing in [
+            Describing::Description,
+            Describing::Surface(&elsewhere, Pictures::NONE),
+        ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
                 section[section.len() - 5..],
@@ -3663,7 +3858,12 @@ mod tests {
     /// The image's URL is a link the terminal can open, as a badge's is.
     #[test]
     fn an_images_url_is_a_link_in_the_window() {
-        let said = symbols_describing(&a_bead(), Describing::Surface(SURFACE), 90, 40);
+        let said = symbols_describing(
+            &a_bead(),
+            Describing::Surface(SURFACE, Pictures::NONE),
+            90,
+            40,
+        );
         assert!(
             said.contains(
                 &hyperlink(MOUNT, MOUNT).expect("this vocabulary holds no control character")
