@@ -2061,6 +2061,7 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
 .written .a2ui[data-faulted]{margin-top:12px}\
 .written .drawn{margin-top:12px}.a2ui{white-space:normal;--a2ui-font-size:var(--size-row);--a2ui-font-family-title:var(--display)}\
+.a2ui [data-greyed]{opacity:.5}\
 .a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\
 .prose>*{margin:0 0 10px}.prose>:last-child{margin-bottom:0}\
 .prose :is(ul,ol){padding-left:22px}.prose li+li{margin-top:4px}\
