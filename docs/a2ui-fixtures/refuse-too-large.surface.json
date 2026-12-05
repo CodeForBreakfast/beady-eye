@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7e3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["chart", "chart", "chart", "chart", "chart", "chart", "chart", "chart", "chart", "chart"]},
+      {"id": "chart", "component": "Column", "children": ["leg", "leg", "leg", "leg", "leg", "leg", "leg", "leg", "leg", "leg"]},
+      {"id": "leg", "component": "Row", "children": ["sounding", "sounding", "sounding", "sounding", "sounding", "sounding", "sounding", "sounding", "sounding", "sounding"]},
+      {"id": "sounding", "component": "Column", "children": ["fathoms", "fathoms", "fathoms", "fathoms", "fathoms", "fathoms", "fathoms", "fathoms", "fathoms", "fathoms"]},
+      {"id": "fathoms", "component": "Text", "text": "4"}
+    ]
+  }
+}

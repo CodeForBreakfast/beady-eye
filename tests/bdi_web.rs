@@ -2610,17 +2610,16 @@ fn the_option_a_reader_was_on_keeps_the_focus_when_the_surface_changes() {
     );
 }
 
-/// A field's binding is its `@path`, as A2UI's renderer reads it, so a value
-/// given under a path the changed surface names only as a field's `path`
-/// has no place in it, and the page says so.
+/// A value given under a path the changed surface no longer binds has no
+/// place in it, even where the same field now binds another path, and the
+/// page says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_value_carries_only_into_the_path_a_changed_surface_binds() {
     a_value_typed_in_a_field_meets_its_component_changed(
         "web-a2ui-binding",
         &[serde_json::json!(
-            {"id": "wick", "component": "TextField", "label": "Length",
-             "value": {"@path": "/new", "path": "/old"}}
+            {"id": "wick", "component": "TextField", "label": "Length", "value": {"@path": "/new"}}
         )],
         &serde_json::json!({"value": "", "dropped": true, "focus": "field"}),
     );
@@ -3216,6 +3215,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
 /// surface wrote is cut, and keeps saying it when the page is redrawn
 /// around it. A surface the renderer takes and then fails to draw is
 /// refused in the words of the failure.
+///
+/// The page refuses every surface the bead window refuses before the
+/// renderer sees it, so here the page hands the renderer an Icon name the
+/// catalog does not list in place of the one the stored surface names.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
@@ -3223,20 +3226,35 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
         "web-a2ui-refused",
         "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
     );
-    let mut unlisted = a_surface_saying("The lamp is lit");
-    unlisted["createSurface"]["components"][0]["children"] =
-        serde_json::json!(["said", "go", "lamp"]);
-    unlisted["createSurface"]["components"]
+    let mut lamp = a_surface_saying("The lamp is lit");
+    lamp["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "go", "lamp"]);
+    lamp["createSurface"]["components"]
         .as_array_mut()
         .expect("a list")
-        .push(serde_json::json!({"id": "lamp", "component": "Icon", "name": "lantern"}));
-    let (_web, address, tracker) = serving(&home, &surfaced("The lamp is dim.", &unlisted), &[]);
+        .push(serde_json::json!({"id": "lamp", "component": "Icon", "name": "home"}));
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced("The lamp is dim.", &a_surface_saying("The lamp is lit")),
+        &[],
+    );
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
         1200,
         800,
     );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.evaluate(
+        r#"(() => {
+          const parse = JSON.parse;
+          JSON.parse = (text, ...rest) =>
+            parse(text.replace('"name":"home"', '"name":"lantern"'), ...rest);
+        })()"#,
+    );
+    tracker.holds(&surfaced("The lamp is dim.", &lamp));
     page.until(
         "!!document.querySelector('aside .a2ui[data-refused]')",
         GIVING_UP,
@@ -3260,7 +3278,7 @@ fn a_surface_a2uis_renderer_refuses_is_refused_in_the_renderers_words() {
     assert!(said.ends_with('…'), "{refused}");
     assert_eq!(page.evaluate(SHOWN)["refused"], true);
 
-    tracker.holds(&surfaced("The lamp is out.", &unlisted));
+    tracker.holds(&surfaced("The lamp is out.", &lamp));
     page.until(
         "document.querySelector('aside .prose').textContent.includes('is out')",
         GIVING_UP,
