@@ -205,6 +205,15 @@ impl Surface {
                     }
                 }
             }
+            Component::Tabs(tabs) => {
+                let (&tab, rest) = at.split_first()?;
+                self.scope_of(&tabs.get(tab)?.child, scope, button, rest)
+            }
+            Component::Modal { trigger, content } => match at.split_first()? {
+                (0, rest) => self.scope_of(trigger, scope, button, rest),
+                (1, rest) => self.scope_of(content, scope, button, rest),
+                _ => None,
+            },
             _ => None,
         }
     }

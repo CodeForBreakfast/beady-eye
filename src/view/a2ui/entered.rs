@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
 use super::{
-    Budget, Component, Moment, Pressable, Pressed, Range, Surface, TextVariant, MOST_NESTED,
+    Budget, Component, Moment, Opened, Pressable, Pressed, Range, Surface, TextVariant, MOST_NESTED,
 };
 use crate::view::phrase;
 
@@ -28,6 +28,9 @@ pub(crate) enum Operated {
         holding: String,
         obscured: bool,
     },
+    /// What the reader has opened on the surface, with the tab chosen, or
+    /// the Modal opened or closed.
+    Opened(Opened),
     /// The input could not be changed, and why.
     Unchanged(NotEntered),
     /// Nothing, because the surface draws no such Button, or no input there
@@ -84,6 +87,9 @@ impl Surface {
         };
         if let Component::Button { .. } = component {
             return Operated::Pressed(self.press(pressable, at));
+        }
+        if let Some(opened) = self.opens(component, pressable) {
+            return Operated::Opened(opened);
         }
         let Some(path) = editable(component, &scope) else {
             return Operated::Nothing;
@@ -286,7 +292,8 @@ impl Range {
     /// The number the slider takes for `number`, as a browser's range input
     /// sanitizes its value: held between the min and the max, then moved to
     /// the nearest step from the min, the higher of two as near, that is no
-    /// further than the max. A max below the min leaves the min alone.
+    /// further than the max. A max below the min leaves the min alone, and
+    /// so does a range too wide for a number to measure.
     pub(super) fn slid(self, number: f64) -> f64 {
         if self.max < self.min {
             return self.min;
@@ -297,7 +304,12 @@ impl Range {
         if self.min + taken * step > self.max {
             taken -= 1.0;
         }
-        decimal(self.min + taken * step)
+        let slid = decimal(self.min + taken * step);
+        if slid.is_finite() {
+            slid.clamp(self.min, self.max)
+        } else {
+            self.min
+        }
     }
 
     /// The number a browser's range input shows for the value `value` the

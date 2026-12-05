@@ -10,8 +10,8 @@ use super::fixtures::fixtures;
 use super::picture::{self, Cell, Picture, Pictures};
 use super::press::{Answer, Pressed};
 use super::{
-    above_surface, on_the_page, read, without_surface, Budget, Component, Pressable, Refusal,
-    Surface, Takes, MOST_ON_THE_PAGE, MOST_WORK,
+    above_surface, on_the_page, read, without_surface, Budget, Component, Opened, Pressable,
+    Refusal, Surface, Takes, MOST_ON_THE_PAGE, MOST_WORK,
 };
 use crate::collect::bd::Write;
 use crate::view::palette;
@@ -82,9 +82,18 @@ fn every_fixture_a_viewer_draws_the_page_draws_and_every_other_it_falls_back_on_
     }
 }
 
+/// A surface using only the basic catalog's components is drawn in the
+/// window and on the page alike, and one using any other falls back on both.
 #[test]
-fn the_page_draws_the_basic_components_the_terminal_does_not() {
+fn the_window_and_the_page_draw_every_basic_component_and_no_other() {
+    let gauge = json!({"id": "gauge", "component": "Text", "text": "High water"});
     for (component, written) in [
+        ("Video", json!({"url": "https://example.com/tide.mp4"})),
+        (
+            "AudioPlayer",
+            json!({"url": "https://example.com/tide.mp3"}),
+        ),
+        ("Slider", json!({"value": 3, "min": 0, "max": 10})),
         (
             "Tabs",
             json!({"tabs": [{"title": "Tide", "child": "gauge"}]}),
@@ -95,15 +104,23 @@ fn the_page_draws_the_basic_components_the_terminal_does_not() {
         root.as_object_mut()
             .expect("an object")
             .extend(written.as_object().expect("an object").clone());
-        let gauge = json!({"id": "gauge", "component": "Text", "text": "High water"});
-        let surface = stored("ark-7d2", vec![root, gauge]);
-        assert_eq!(
-            read(&surface, "ark-7d2").err(),
-            Some(Refusal::Component(component.to_string())),
-            "the terminal draws {component}"
+        let surface = stored("ark-7d2", vec![root, gauge.clone()]);
+        assert!(
+            read(&surface, "ark-7d2").is_ok(),
+            "the window draws {component}"
         );
         assert_eq!(on_the_page(&surface, "ark-7d2"), Ok(()), "{component}");
     }
+    let surface = stored(
+        "ark-7d2",
+        vec![
+            json!({"id": "root", "component": "Chart", "child": "gauge"}),
+            gauge,
+        ],
+    );
+    let other = Some(Refusal::Component("Chart".to_string()));
+    assert_eq!(read(&surface, "ark-7d2").err(), other);
+    assert_eq!(on_the_page(&surface, "ark-7d2").err(), other);
 }
 
 #[test]
@@ -790,18 +807,17 @@ fn a_slider_places_its_knob_as_a_browsers_range_does() {
         drawn_rows(
             &stored_with(
                 "ark-7d3",
-                vec![json!({"id": "root", "component": "Slider", "label": "Depth",
-                    "min": 2, "max": 12, "steps": 10, "value": {"@path": "/depth"}})],
+                vec![
+                    json!({"id": "root", "component": "Slider", "label": "Depth",
+                    "min": 2, "max": 12, "steps": 10, "value": {"@path": "/depth"}}),
+                ],
                 model,
             ),
             60,
         )
         .expect("it is drawn")
     };
-    assert_eq!(
-        drawn(json!({})),
-        ["Depth: —", "●────────────────────"]
-    );
+    assert_eq!(drawn(json!({})), ["Depth: —", "●────────────────────"]);
     assert_eq!(
         drawn(json!({"depth": "deep"})),
         ["Depth: deep", "━━━━━━━━━━●──────────"]
@@ -883,6 +899,288 @@ fn a_slider_takes_a_number_as_its_range_would() {
     let ones = slider(None, 0.5, 3.0);
     assert_eq!(entered(&ones, "2"), Ok(json!(2.5)));
     assert_eq!(entered(&ones, "3"), Ok(json!(2.5)));
+}
+
+/// A range too wide for a number to measure stays at its min, and its bar
+/// draws its knob at the start.
+#[test]
+fn a_slider_wider_than_a_number_measures_stays_at_its_min() {
+    let stored = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Slider", "label": "Depth",
+            "min": -1e308, "max": 1e308, "steps": 3, "value": {"@path": "/depth"}}),
+        ],
+        json!({"depth": 1e308}),
+    );
+    assert_eq!(
+        drawn_rows(&stored, 60).expect("it is drawn"),
+        ["Depth: 1e+308", "●────────────────────"]
+    );
+    let surface = read(&stored, "ark-7d3").expect("it reads");
+    assert_eq!(
+        surface
+            .entered(&a_press_on("root", &[]), "5")
+            .expect("the slider is edited")
+            .map(|model| model["depth"].clone()),
+        Ok(json!(-1e308))
+    );
+}
+
+/// The fixture `name` as stored, read for its bead.
+fn fixture_surface(name: &str) -> Surface {
+    let fixture = super::fixtures::fixture(name);
+    read(&fixture.stored, fixture.bead()).unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"))
+}
+
+/// The rows `surface` draws in `width` columns for a bead that takes no
+/// answer, as text.
+fn rows_of(surface: &Surface, width: usize) -> Vec<String> {
+    surface
+        .drawn(width, Takes::NoAnswer)
+        .expect("the surface is drawn")
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+        .collect()
+}
+
+/// `surface` with what a press on `pressable` opens or closes, where it
+/// opens or closes anything.
+fn opened_by(surface: Surface, pressable: &Pressable) -> Surface {
+    match surface.operated(pressable, "2027-03-04T10:00:00Z") {
+        Operated::Opened(opened) => surface.with_opened(opened),
+        other => panic!("pressing {pressable:?} gave {other:?}"),
+    }
+}
+
+/// Tabs draws its titles side by side, a rule under them that is heavy
+/// under the tab it shows, and that tab's child. It shows its first tab
+/// until the reader chooses another.
+#[test]
+fn tabs_draws_its_titles_over_the_tab_it_shows() {
+    assert_eq!(
+        drawn_fixture("tabs", 60),
+        [
+            "Two crews tendered for the north berth.",
+            "",
+            "Saltmarsh Marine  Gull Rock Dredging",
+            "━━━━━━━━━━━━━━━━────────────────────",
+            "£3,850.50 and one day on site.",
+            "",
+            "[ Award it ]",
+        ]
+    );
+}
+
+/// Titles too wide to lie side by side take a row each, with a rule under
+/// each row.
+#[test]
+fn tabs_lays_titles_too_wide_for_one_row_on_rows_of_their_own() {
+    assert_eq!(
+        drawn_fixture("tabs", 24)[3..7],
+        [
+            "Saltmarsh Marine",
+            "━━━━━━━━━━━━━━━━",
+            "Gull Rock Dredging",
+            "──────────────────",
+        ]
+    );
+}
+
+/// A press reaches each tab's title on any bead, because choosing a tab
+/// writes nothing, and a press on one shows its tab.
+#[test]
+fn a_press_on_a_tabs_title_shows_its_tab_on_any_bead() {
+    let tab = |choice| Pressable {
+        choice: Some(choice),
+        ..a_press_on("tenders", &[1])
+    };
+    assert_eq!(
+        pressable("tabs", Takes::NoAnswer),
+        [
+            (tab(0), "Saltmarsh Marine".to_string()),
+            (tab(1), "Gull Rock Dredging".to_string()),
+        ]
+    );
+    let chosen = opened_by(fixture_surface("tabs"), &tab(1));
+    assert_eq!(
+        rows_of(&chosen, 60)[2..],
+        [
+            "Saltmarsh Marine  Gull Rock Dredging",
+            "──────────────────━━━━━━━━━━━━━━━━━━",
+            "£4,200.00 and three days on site.",
+        ]
+    );
+    let back = opened_by(chosen, &tab(0));
+    assert_eq!(rows_of(&back, 60), drawn_fixture("tabs", 60));
+}
+
+/// A Button on a tab is pressed where that tab draws it.
+#[test]
+fn a_button_on_a_tab_is_pressed_where_the_tab_draws_it() {
+    let surface = fixture_surface("tabs");
+    let award = a_press_on("award", &[1, 0, 1]);
+    assert!(
+        surface
+            .drawn(60, Takes::Answers)
+            .expect("it is drawn")
+            .pressable
+            .iter()
+            .any(|drawn| drawn.pressable == award),
+        "the Button is drawn at {award:?}"
+    );
+    assert!(matches!(
+        surface.press(&award, "2027-03-04T10:00:00Z"),
+        Pressed::Answers(_)
+    ));
+}
+
+/// A Modal draws its trigger, which a press reaches on any bead. A press
+/// opens the Modal, whose content is drawn boxed under the trigger, and
+/// another closes it.
+#[test]
+fn a_press_on_a_modals_trigger_opens_it_under_the_trigger() {
+    let modal = a_press_on("soundings", &[1]);
+    assert_eq!(
+        drawn_fixture("modal", 48),
+        [
+            "The survey found silt at the north berth.",
+            "",
+            "See the soundings",
+        ]
+    );
+    assert_eq!(
+        pressable("modal", Takes::NoAnswer),
+        [(modal.clone(), "See the soundings".to_string())]
+    );
+    let open = opened_by(fixture_surface("modal"), &modal);
+    assert_eq!(
+        rows_of(&open, 48)[2..],
+        [
+            "See the soundings",
+            "┌──────────────────────────────────────────────┐",
+            "│ 1.8 m below chart datum at low water.        │",
+            "│                                              │",
+            "│ Taken on the morning tide.                   │",
+            "└──────────────────────────────────────────────┘",
+        ]
+    );
+    let closed = opened_by(open, &modal);
+    assert_eq!(rows_of(&closed, 48), drawn_fixture("modal", 48));
+}
+
+/// A Button inside an open Modal is pressed where the Modal's content draws
+/// it.
+#[test]
+fn a_button_inside_an_open_modal_is_pressed_where_it_is_drawn() {
+    let modal = a_press_on("soundings", &[1]);
+    let surface =
+        read(&super::fixtures::modal_holding_a_button(), "ark-7dz").expect("the surface is drawn");
+    let noted = a_press_on("soundings_when", &[1, 1, 1]);
+    let reached = |surface: &Surface| -> Vec<Pressable> {
+        surface
+            .drawn(48, Takes::Answers)
+            .expect("the surface is drawn")
+            .pressable
+            .into_iter()
+            .map(|drawn| drawn.pressable)
+            .collect()
+    };
+    assert_eq!(reached(&surface), std::slice::from_ref(&modal));
+    let open = opened_by(surface, &modal);
+    assert_eq!(reached(&open), [modal, noted.clone()]);
+    assert!(matches!(
+        open.press(&noted, "2027-03-04T10:00:00Z"),
+        Pressed::Answers(_)
+    ));
+}
+
+/// A press on a Button inside a Modal's trigger opens the Modal as well as
+/// doing what the Button does, as a click on the page does. Where no press
+/// reaches the Button, the press lands on the Modal.
+#[test]
+fn a_press_inside_a_modals_trigger_opens_the_modal_too() {
+    let surface = |action: Value| {
+        read(
+            &stored(
+                "ark-7d3",
+                vec![
+                    json!({"id": "root", "component": "Modal", "trigger": "open", "content": "said"}),
+                    json!({"id": "open", "component": "Button", "child": "open_said", "action": action}),
+                    json!({"id": "open_said", "component": "Text", "text": "Chart"}),
+                    json!({"id": "said", "component": "Text", "text": "Soundings"}),
+                ],
+            ),
+            "ark-7d3",
+        )
+        .expect("it reads")
+    };
+    let opens_a_link = surface(json!({"functionCall": {"@call": "openUrl",
+        "args": {"url": "https://charts.example.org/n.png"}}}));
+    let button = a_press_on("open", &[0]);
+    let reached: Vec<Pressable> = opens_a_link
+        .drawn(40, Takes::NoAnswer)
+        .expect("it is drawn")
+        .pressable
+        .into_iter()
+        .map(|drawn| drawn.pressable)
+        .collect();
+    assert_eq!(reached, std::slice::from_ref(&button));
+    let opened = opens_a_link.opened_by(&button, Opened::default());
+    assert_eq!(
+        rows_of(&opens_a_link.with_opened(opened), 40)[1..],
+        [
+            "┌──────────────────────────────────────┐",
+            "│ Soundings                            │",
+            "└──────────────────────────────────────┘",
+        ]
+    );
+
+    let answers = surface(json!({"event": {"name": "chart"}}));
+    let reached: Vec<Pressable> = answers
+        .drawn(40, Takes::NoAnswer)
+        .expect("it is drawn")
+        .pressable
+        .into_iter()
+        .map(|drawn| drawn.pressable)
+        .collect();
+    assert_eq!(reached, [a_press_on("root", &[])]);
+}
+
+/// Closing the last Modal opened leaves any opened before it open, and
+/// there is nothing to close once none is open.
+#[test]
+fn the_last_modal_opened_closes_first() {
+    let surface = read(
+        &stored(
+            "ark-7d3",
+            vec![
+                json!({"id": "root", "component": "Modal", "trigger": "outer_said", "content": "inner"}),
+                json!({"id": "outer_said", "component": "Text", "text": "Survey"}),
+                json!({"id": "inner", "component": "Modal", "trigger": "inner_said", "content": "detail"}),
+                json!({"id": "inner_said", "component": "Text", "text": "Soundings"}),
+                json!({"id": "detail", "component": "Text", "text": "1.8 m"}),
+            ],
+        ),
+        "ark-7d3",
+    )
+    .expect("it reads");
+    let both = opened_by(
+        opened_by(surface, &a_press_on("root", &[])),
+        &a_press_on("inner", &[1]),
+    );
+    assert!(rows_of(&both, 30).iter().any(|row| row.contains("1.8 m")));
+    let closed = both.opened().closing_the_last().expect("a Modal is open");
+    let outer = both.with_opened(closed);
+    let rows = rows_of(&outer, 30);
+    assert!(rows.iter().any(|row| row.contains("Soundings")));
+    assert!(!rows.iter().any(|row| row.contains("1.8 m")));
+    let none = outer
+        .opened()
+        .closing_the_last()
+        .expect("the first Modal is open");
+    assert_eq!(none.closing_the_last(), None);
 }
 
 /// A list template draws its template once for each item, and a Row whose

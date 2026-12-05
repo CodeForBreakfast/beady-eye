@@ -17,7 +17,7 @@ use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
 use crate::view::a2ui::{
-    self, picture::Pictures, DrawnPressable, Pressable, Refusal, Surface, Takes,
+    self, picture::Pictures, DrawnPressable, Opened, Pressable, Refusal, Surface, Takes, Touched,
 };
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
@@ -146,20 +146,20 @@ pub struct Show {
     /// The first and last row of the page the last frame drew what the ring
     /// is on across.
     ring_rows: Option<(usize, usize)>,
-    /// The values the reader has entered into the inputs of a bead's A2UI
-    /// surface, where they have entered any.
-    entered: Option<Entered>,
+    /// What the reader has done to a bead's A2UI surface, where they have
+    /// done anything.
+    kept: Option<Kept>,
 }
 
-/// The data model of one bead's A2UI surface, with the values the reader
-/// has entered into its inputs. It holds only while the bead's surface key
-/// holds the surface it was entered into, as A2UI's renderer starts again
-/// from a surface written afresh.
+/// What the reader has done to one bead's A2UI surface: the values entered
+/// into its inputs and what they opened. It holds only while the bead's
+/// surface key holds the surface it was done to, as A2UI's renderer starts
+/// again from a surface written afresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Entered {
+struct Kept {
     bead: BeadKey,
     stored: String,
-    model: Value,
+    touched: Touched,
 }
 
 /// What the window's ring is on.
@@ -263,27 +263,46 @@ impl Show {
 
     /// Keep `model` as the data model of `node`'s A2UI surface, stored as
     /// `stored`, with the values the reader has entered.
-    pub fn enter(&mut self, node: &Node, stored: &str, model: Value) {
-        self.entered = Some(Entered {
-            bead: node.key(),
-            stored: stored.to_string(),
-            model,
-        });
+    pub(crate) fn enter(&mut self, node: &Node, stored: &str, model: Value) {
+        self.keeping(node, stored).model = Some(model);
     }
 
-    /// The data model of `node`'s A2UI surface, stored under `surface_key`,
-    /// with the values the reader has entered, where they have entered any.
-    pub fn entered_into(&self, node: &Node, surface_key: Option<&str>) -> Option<&Value> {
-        self.entered(node, surface_of(node, surface_key)?)
+    /// Keep `opened` as what the reader has opened on `node`'s A2UI
+    /// surface, stored as `stored`.
+    pub(crate) fn open(&mut self, node: &Node, stored: &str, opened: Opened) {
+        self.keeping(node, stored).opened = opened;
     }
 
-    /// The data model of `node`'s A2UI surface, stored as `stored`, with the
-    /// values the reader has entered, where they have entered any.
-    pub fn entered(&self, node: &Node, stored: &str) -> Option<&Value> {
-        self.entered
+    /// What the window keeps of what the reader has done to `node`'s A2UI
+    /// surface, stored as `stored`, which starts afresh where it kept it for
+    /// another bead or another surface.
+    fn keeping(&mut self, node: &Node, stored: &str) -> &mut Touched {
+        let bead = node.key();
+        let kept = self
+            .kept
+            .take()
+            .filter(|kept| kept.bead == bead && kept.stored == stored)
+            .unwrap_or_else(|| Kept {
+                bead,
+                stored: stored.to_string(),
+                touched: Touched::default(),
+            });
+        &mut self.kept.insert(kept).touched
+    }
+
+    /// What the reader has done to `node`'s A2UI surface, stored under
+    /// `surface_key`, where they have done anything.
+    pub(crate) fn touched_into(&self, node: &Node, surface_key: Option<&str>) -> Option<&Touched> {
+        self.touched(node, surface_of(node, surface_key)?)
+    }
+
+    /// What the reader has done to `node`'s A2UI surface, stored as
+    /// `stored`, where they have done anything.
+    pub(crate) fn touched(&self, node: &Node, stored: &str) -> Option<&Touched> {
+        self.kept
             .as_ref()
-            .filter(|entered| entered.bead == node.key() && entered.stored == stored)
-            .map(|entered| &entered.model)
+            .filter(|kept| kept.bead == node.key() && kept.stored == stored)
+            .map(|kept| &kept.touched)
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -554,41 +573,39 @@ pub(crate) enum Describing<'a> {
     /// description is empty.
     SurfaceOnThePage,
     /// The bead's A2UI surface, as its surface key stores it, the pictures
-    /// the terminal holds for its Images, and its data model with the values
-    /// the reader has entered, where they have entered any: drawn under the
-    /// description where it can be, and the description with a line saying
-    /// why where not.
-    Surface(&'a str, &'a Pictures, Option<&'a Value>),
+    /// the terminal holds for its Images, and what the reader has done to
+    /// it, where they have done anything: drawn under the description where
+    /// it can be, and the description with a line saying why where not.
+    Surface(&'a str, &'a Pictures, Option<&'a Touched>),
 }
 
 impl<'a> Describing<'a> {
     /// What the window draws under `DESCRIPTION` for `node`, whose A2UI
     /// surface is stored under `surface_key`, with `pictures` drawn in it and
-    /// `entered` as its data model where the reader has entered values into
-    /// it. The description alone where the bead has no surface or the
-    /// configuration names no key.
+    /// what the reader has `touched` on it. The description alone where the
+    /// bead has no surface or the configuration names no key.
     pub(crate) fn of(
         node: &'a Node,
         surface_key: Option<&str>,
         pictures: &'a Pictures,
-        entered: Option<&'a Value>,
+        touched: Option<&'a Touched>,
     ) -> Self {
         surface_of(node, surface_key).map_or(Describing::Description, |stored| {
-            Describing::Surface(stored, pictures, entered)
+            Describing::Surface(stored, pictures, touched)
         })
     }
 }
 
-/// The A2UI surface `stored` for the bead `bead`, with `entered` as its data
-/// model where the reader has entered values into it.
+/// The A2UI surface `stored` for the bead `bead`, with what the reader has
+/// `touched` on it, where they have done anything.
 pub(crate) fn surface(
     stored: &str,
     bead: &str,
-    entered: Option<&Value>,
+    touched: Option<&Touched>,
 ) -> Result<Surface, Refusal> {
     let surface = a2ui::read(stored, bead)?;
-    Ok(match entered {
-        Some(model) => surface.with_model(model.clone()),
+    Ok(match touched {
+        Some(touched) => surface.touched_by(touched),
         None => surface,
     })
 }
@@ -1104,7 +1121,7 @@ fn described(
         links: Vec::new(),
         pressable: Vec::new(),
     };
-    let (stored, pictures, entered) = match describing {
+    let (stored, pictures, touched) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -1114,14 +1131,14 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored, pictures, entered) => (stored, pictures, entered),
+        Describing::Surface(stored, pictures, touched) => (stored, pictures, touched),
     };
     let takes = if node.awaits_a_human() {
         Takes::Answers
     } else {
         Takes::NoAnswer
     };
-    let drawn = match surface(stored, &node.id, entered)
+    let drawn = match surface(stored, &node.id, touched)
         .and_then(|surface| surface.drawn_with(room, pictures, takes))
     {
         Ok(drawn) => drawn,

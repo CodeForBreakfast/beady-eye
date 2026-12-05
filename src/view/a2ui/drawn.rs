@@ -15,7 +15,7 @@ use super::flex::{self, Align, Along, Justify, Placing};
 use super::picture::{self, Pictures};
 use super::press::{acts, failing, sends, Acts};
 use super::{
-    Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Takes,
+    Budget, ButtonVariant, Children, Choice, Component, Pressable, Refusal, Surface, Tab, Takes,
     TextVariant, BYTES_A_UNIT,
 };
 use crate::view::fitted::{columns, head_of, openable, CUT};
@@ -75,6 +75,11 @@ const UNSLID: &str = "─";
 
 /// The most columns a `Slider`'s bar takes.
 const BAR: usize = 21;
+
+/// The rule under a `Tabs`' titles: heavy under the tab it shows, and light
+/// under the rest.
+const SHOWN_TAB: &str = "━";
+const OTHER_TAB: &str = "─";
 
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
@@ -639,7 +644,106 @@ impl<'a> Drawing<'a> {
                 rows.push(bar(range.along(&now), width));
                 self.input(id, component, scope, None, rows)
             }
+            Component::Tabs(tabs) => {
+                let shown = self.surface.opened.tab(id, &self.at, tabs.len());
+                let mut rows = self.titles(id, tabs, shown, scope, width);
+                rows.extend(
+                    self.as_child(shown, |d| d.component(&tabs[shown].child, scope, width)),
+                );
+                rows
+            }
+            Component::Modal { trigger, content } => {
+                let mut rows = self.as_child(0, |d| d.component(trigger, scope, width));
+                let reached_inside = rows.iter().any(|row| {
+                    row.tags
+                        .iter()
+                        .any(|(_, tag)| matches!(tag, Tag::Pressable(_)))
+                });
+                if !reached_inside && rows.iter().any(|row| row.width() > 0) {
+                    let modal = self.pressable(self.placed(id));
+                    rows = rows.into_iter().map(|row| row.pressed_as(modal)).collect();
+                }
+                if self.surface.opened.open(id, &self.at) {
+                    let inner = width.saturating_sub(CARD_SIDES).max(1);
+                    let drawn = self.as_child(1, |d| d.component(content, scope, inner));
+                    if width > CARD_SIDES {
+                        rows.extend(carded(self.budget, drawn, inner));
+                    } else {
+                        rows.extend(drawn);
+                    }
+                }
+                rows
+            }
         }
+    }
+
+    /// The titles of the Tabs `id`, side by side on as few rows as hold them
+    /// in `width` columns, each over a rule that is heavy under the tab
+    /// `shown`. A press reaches each title on any bead, because choosing a
+    /// tab writes nothing. A title wider than a row is cut short, and one
+    /// that says nothing is drawn as a dash, so that it can still be
+    /// pressed.
+    fn titles(
+        &mut self,
+        id: &str,
+        tabs: &[Tab],
+        shown: usize,
+        scope: &Scope,
+        width: usize,
+    ) -> Vec<Row> {
+        let mut lines: Vec<Vec<(usize, String)>> = Vec::new();
+        let mut used = 0;
+        for (tab, Tab { title, .. }) in tabs.iter().enumerate() {
+            let said = one_line(&scope.text(title));
+            if !self.budget.spend_on(&said) {
+                return Vec::new();
+            }
+            let said = if said.is_empty() {
+                EMPTY.to_string()
+            } else {
+                cut_to(said, width).unwrap_or_else(|| EMPTY.to_string())
+            };
+            let wide = columns_of(&said);
+            match lines.last_mut() {
+                Some(line) if used + BESIDE + wide <= width => {
+                    used += BESIDE + wide;
+                    line.push((tab, said));
+                }
+                _ => {
+                    used = wide;
+                    lines.push(vec![(tab, said)]);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for line in lines {
+            let mut titles = Row::default();
+            let mut rule = String::new();
+            for (n, (tab, said)) in line.into_iter().enumerate() {
+                if n > 0 {
+                    titles.spans.push(Span::raw(" ".repeat(BESIDE)));
+                    rule.push_str(&OTHER_TAB.repeat(BESIDE));
+                }
+                let under = if tab == shown { SHOWN_TAB } else { OTHER_TAB };
+                rule.push_str(&under.repeat(columns_of(&said)));
+                let style = if tab == shown {
+                    palette::SHOWN_TAB
+                } else {
+                    Style::default()
+                };
+                let pressed = self.pressable(Pressable {
+                    choice: Some(tab),
+                    ..self.placed(id)
+                });
+                titles
+                    .tags
+                    .push((titles.spans.len(), Tag::Pressable(pressed)));
+                titles.spans.push(Span::styled(said, style));
+            }
+            rows.push(titles);
+            rows.push(Row::of(vec![Span::styled(rule, palette::QUIET)]));
+        }
+        rows
     }
 
     /// `rows`, drawn for the input `component`, whose id is `id`, or for its
@@ -970,12 +1074,14 @@ impl<'a> Drawing<'a> {
             // Drawn in twice the columns, a component whose own width is more
             // than `width` either fits on a row wider than `width` or wraps
             // to rows of which one is at least `width` wide.
+            // Drawn at the place it is laid, so it shows what the reader
+            // opened there.
             _ => widest(
-                &Drawing::new(self.surface, self.budget, self.pictures, self.takes).component(
-                    id,
-                    scope,
-                    width.saturating_mul(2),
-                ),
+                &Drawing {
+                    at: self.at.clone(),
+                    ..Drawing::new(self.surface, self.budget, self.pictures, self.takes)
+                }
+                .component(id, scope, width.saturating_mul(2)),
             ),
         };
         own.min(width)
@@ -1486,16 +1592,22 @@ fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
 }
 
 /// A slider's bar, `BAR` columns wide or `width` where that is fewer, with
-/// its knob `along` the way from one end to the other.
+/// its knob `along` the way from one end to the other. A knob past either
+/// end, or nowhere at all, stands at the end it is nearest, or the start.
 fn bar(along: f64, width: usize) -> Row {
     let cells = width.clamp(1, BAR);
+    let along = if along.is_nan() {
+        0.0
+    } else {
+        along.clamp(0.0, 1.0)
+    };
     // Within the bar's cells, since `along` lies between 0 and 1.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )]
-    let knob = (along * (cells - 1) as f64).round() as usize;
+    let knob = ((along * (cells - 1) as f64).round() as usize).min(cells - 1);
     Row::of(vec![Span::raw(format!(
         "{}{KNOB}{}",
         SLID.repeat(knob),

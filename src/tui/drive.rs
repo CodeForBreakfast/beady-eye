@@ -378,6 +378,10 @@ pub(super) trait View {
     /// after a press so the keys go to it.
     fn entering(&self) -> bool;
 
+    /// Close the Modal opened last on the bead's A2UI surface, reporting
+    /// whether one was open.
+    fn close_a_modal(&mut self) -> bool;
+
     /// Go back to the bead a reference was followed from, reporting whether
     /// there was one. Nothing on the bead the view was opened on, which is
     /// where the way back leads out of the view altogether.
@@ -711,8 +715,9 @@ fn answered(
         // The bead view is the hub: a motion moves the bead, Tab moves it on
         // to the next bead this one names, Enter goes to that bead or else
         // focuses the pane, `f` focuses it whatever the view is on, and Esc
-        // goes back — to the bead a reference was followed from where there
-        // is one, and out to the forest on the bead the view was opened on.
+        // closes the Modal opened last on the bead's A2UI surface, or goes
+        // back — to the bead a reference was followed from where there is
+        // one, and out to the forest on the bead the view was opened on.
         // `q` leaves altogether, as it does from the bindings, so the forest
         // a reader was looking at is still there to quit from — the whole way
         // back out rather than one step of it, which is what makes it worth
@@ -721,7 +726,7 @@ fn answered(
         // them away lands there.
         Event::Key(key) if *showing == Showing::Bead => match action(key) {
             Some(Action::Back) => {
-                if !view.retrace() {
+                if !view.close_a_modal() && !view.retrace() {
                     *showing = Showing::Forest;
                 }
                 true
@@ -1097,6 +1102,9 @@ pub(super) mod tests {
         /// Whether a reference has been followed and there is a bead to go
         /// back to, for the tests about the way back.
         somewhere_to_go_back_to: bool,
+        /// How many Modals are open on the bead's A2UI surface, which Esc
+        /// closes one at a time before it goes back.
+        modals_open: usize,
         /// How many times the view was asked to follow a reference and to go
         /// back, in the order the loop asked, so a test can tell a key the
         /// loop swallowed from one it passed on.
@@ -1349,6 +1357,12 @@ pub(super) mod tests {
 
         fn entering(&self) -> bool {
             self.opens_the_entry && self.followed + self.clicked_bead.len() > 0
+        }
+
+        fn close_a_modal(&mut self) -> bool {
+            let open = self.modals_open > 0;
+            self.modals_open = self.modals_open.saturating_sub(1);
+            open
         }
 
         fn retrace(&mut self) -> bool {
@@ -2393,6 +2407,45 @@ pub(super) mod tests {
             view.showing,
             [Showing::Forest, Showing::Bead, Showing::Bead],
             "Esc left the view with a bead still to go back to"
+        );
+    }
+
+    /// `Esc` closes a Modal open on the bead's A2UI surface before it goes
+    /// back, as it does on the page.
+    #[test]
+    fn esc_closes_an_open_modal_before_it_goes_back() {
+        let mut view = Recorder {
+            modals_open: 1,
+            ..Recorder::default()
+        };
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![
+            Event::Key(key(KeyCode::Enter)),
+            Event::Key(key(KeyCode::Esc)),
+            Event::Key(key(KeyCode::Esc)),
+        ]);
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        assert_eq!(view.modals_open, 0);
+        assert_eq!(view.retraced, 1, "the second Esc did not go back");
+        assert_eq!(
+            view.showing,
+            [
+                Showing::Forest,
+                Showing::Bead,
+                Showing::Bead,
+                Showing::Forest
+            ]
         );
     }
 
