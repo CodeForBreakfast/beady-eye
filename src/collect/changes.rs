@@ -987,6 +987,10 @@ fn accept<F: Fn(UnixStream) + Send + Sync + 'static>(
 /// the queue does not fill while the run waits for one. A full queue would
 /// leave every connect waiting, and on some systems refused as a dead
 /// socket's is, so another `bdi` would take the name of a live one.
+///
+/// The spare is held again before a connection is taken. A run that served
+/// the descriptor it got back to a connection instead would hold no spare,
+/// and at its limit could neither take the next connection nor turn it away.
 fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
     std::iter::repeat_with(move || loop {
         if let Err(why) = until_one_waits(channel) {
@@ -996,7 +1000,6 @@ fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
             // A connection takes its listener's nonblocking flag on some
             // systems, and is read and written as one that waits.
             Ok((connection, _)) => {
-                hold_a_spare();
                 return match connection.set_nonblocking(false) {
                     Ok(()) => Accepted::Taken(connection),
                     Err(why) => Accepted::Failed(why),
@@ -1021,22 +1024,28 @@ fn no_descriptor_free(why: &io::Error) -> bool {
 /// listens on.
 static SPARE: Mutex<Option<fs::File>> = Mutex::new(None);
 
-/// Hold the spare, where the run does not hold it already.
-fn hold_a_spare() {
+/// Hold the spare, where the run does not hold it already, and say whether
+/// it holds it now.
+fn hold_a_spare() -> bool {
     let mut spare = locked(&SPARE);
     if spare.is_none() {
         *spare = a_spare();
     }
+    spare.is_some()
 }
 
 fn a_spare() -> Option<fs::File> {
     fs::File::open("/dev/null").ok()
 }
 
+/// How often a run that holds no spare tries to hold one again while no
+/// connection waits.
+const UNTIL_HOLDING_THE_SPARE_AGAIN: Duration = Duration::from_millis(100);
+
 /// Whether a connection waiting on `channel` was taken on the spare and
 /// closed. Another thread can take the descriptor the spare gives up before
-/// the accept does, and the spare is then held again once a connection is
-/// taken.
+/// the accept does, or after the connection is closed and before the spare
+/// is opened again. The run then holds no spare until a descriptor frees.
 fn turned_one_away(channel: &UnixListener) -> bool {
     let mut spare = locked(&SPARE);
     let Some(given_up) = spare.take().or_else(a_spare) else {
@@ -1049,6 +1058,9 @@ fn turned_one_away(channel: &UnixListener) -> bool {
 }
 
 /// Wait until a connection is queued on `channel`, without a descriptor.
+/// While the run holds no spare, it tries to hold one again every
+/// [`UNTIL_HOLDING_THE_SPARE_AGAIN`], so the spare takes a descriptor that
+/// frees before the next connection does.
 fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut waiting = libc::pollfd {
@@ -1057,8 +1069,15 @@ fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
         revents: 0,
     };
     loop {
-        if unsafe { libc::poll(&mut waiting, 1, -1) } >= 0 {
-            return Ok(());
+        let patience = if hold_a_spare() {
+            -1
+        } else {
+            UNTIL_HOLDING_THE_SPARE_AGAIN.as_millis() as libc::c_int
+        };
+        match unsafe { libc::poll(&mut waiting, 1, patience) } {
+            0 => continue,
+            queued if queued > 0 => return Ok(()),
+            _ => {}
         }
         let why = io::Error::last_os_error();
         if why.kind() != ErrorKind::Interrupted {
