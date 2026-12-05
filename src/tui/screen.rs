@@ -3241,6 +3241,7 @@ mod tests {
         Pressable {
             id: id.to_string(),
             at: at.to_vec(),
+            choice: None,
         }
     }
 

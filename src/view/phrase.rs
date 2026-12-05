@@ -1088,6 +1088,20 @@ pub fn asks(write: Write) -> &'static str {
     }
 }
 
+/// What the entry asks for the value of an A2UI input labelled `label`,
+/// with the form a date or a time is written in where the input takes one.
+pub fn entering(label: &str, form: Option<&str>) -> String {
+    match (label.trim(), form) {
+        ("", Some(form)) => format!("{form}: "),
+        ("", None) => "value: ".to_string(),
+        (label, Some(form)) => format!("{label} ({form}): "),
+        (label, None) if label.ends_with(|last: char| last.is_ascii_punctuation()) => {
+            format!("{label} ")
+        }
+        (label, None) => format!("{label}: "),
+    }
+}
+
 /// Why a write had no tracker to go to: the config in force names no project
 /// the bead is in.
 pub fn not_configured(project: &str) -> String {

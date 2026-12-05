@@ -9,6 +9,7 @@
 
 mod bound;
 mod drawn;
+mod entered;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod flex;
@@ -29,6 +30,7 @@ use serde_json::{Map, Value};
 use flex::{Align, Justify, Placing};
 
 pub(crate) use drawn::{web_address, DrawnButton};
+pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
 pub(crate) use press::{Answer, Pressed};
 
@@ -40,8 +42,9 @@ pub(crate) enum Takes {
     NoAnswer,
 }
 
-/// One Button a press reaches: its id, and the place it is drawn at, which
-/// tells apart every instance of it the surface draws.
+/// One Button or input a press reaches: its id, the place it is drawn at,
+/// which tells apart every instance of it the surface draws, and for a
+/// ChoicePicker, which of its options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pressable {
     pub id: String,
@@ -49,6 +52,9 @@ pub struct Pressable {
     /// draws it in, counting a list template's items as its children. A Card
     /// or a Button has one child, which is counted as no step.
     pub at: Vec<usize>,
+    /// Which of a ChoicePicker's options a press chooses, counted from 0,
+    /// and nothing for any other component.
+    pub choice: Option<usize>,
 }
 
 /// The A2UI version this renderer speaks.
@@ -509,6 +515,7 @@ enum Component {
     TextField {
         label: Value,
         value: Value,
+        placeholder: Option<Value>,
         obscured: bool,
     },
     CheckBox {
@@ -524,7 +531,16 @@ enum Component {
     DateTimeInput {
         label: Option<Value>,
         value: Value,
+        moment: Moment,
     },
+}
+
+/// Which of a date and a time a `DateTimeInput` takes. It takes a date
+/// unless it says otherwise, or takes only a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment {
+    date: bool,
+    time: bool,
 }
 
 /// One of a component's checks: a condition that must hold, and what to
@@ -817,8 +833,7 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         return false;
     };
     let index = rest.split('/').next().unwrap_or_default();
-    let is_an_index =
-        index == "0" || (!index.starts_with('0') && index.bytes().all(|b| b.is_ascii_digit()));
+    let is_an_index = entered::written_as_an_index(index);
     let Some(index) = is_an_index.then(|| index.parse::<usize>().ok()).flatten() else {
         return false;
     };
@@ -1467,6 +1482,7 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         "TextField" => Component::TextField {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Text)?,
+            placeholder: optional(written, "placeholder", Literal::Text)?,
             obscured: choice(written, "variant", "shortText") == "obscured",
         },
         "CheckBox" => Component::CheckBox {
@@ -1494,10 +1510,18 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             value: dynamic(written, "value", Literal::Texts)?,
             several: choice(written, "variant", "mutuallyExclusive") == "multipleSelection",
         },
-        "DateTimeInput" => Component::DateTimeInput {
-            label: optional(written, "label", Literal::Text)?,
-            value: dynamic(written, "value", Literal::Text)?,
-        },
+        "DateTimeInput" => {
+            let enabled = |key| written.get(key).and_then(Value::as_bool);
+            let time = enabled("enableTime").unwrap_or(false);
+            Component::DateTimeInput {
+                label: optional(written, "label", Literal::Text)?,
+                value: dynamic(written, "value", Literal::Text)?,
+                moment: Moment {
+                    date: enabled("enableDate").unwrap_or(!time),
+                    time,
+                },
+            }
+        }
         _ => return Err(Refusal::Component(kind)),
     })
 }

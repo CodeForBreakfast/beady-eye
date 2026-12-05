@@ -175,7 +175,7 @@ impl Surface {
 
     /// The scope the component `button` is drawn in at the place `at`, found
     /// by following it down from `id` drawn in `scope`.
-    fn scope_of<'a>(
+    pub(super) fn scope_of<'a>(
         &'a self,
         id: &str,
         scope: Scope<'a>,
