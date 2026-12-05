@@ -4441,7 +4441,8 @@ and holding its value, which `Enter` sets and `Esc` leaves as it was. A
 DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
 the input takes, and a value that does not read in that form changes nothing
 while the foot names the form. An obscured field's entry draws a dot for each
-character.
+character. What is typed into an entry left open while the bead's surface key
+comes to hold another surface is not entered, and the foot says so.
 
 A press sending the event `beads.dismiss` makes the dismiss
 write, with the event's resolved `userMessage` as the reason. A press sending
@@ -4460,8 +4461,8 @@ A write makes an object or an array for each place on its way that holds
 nothing, and is refused where the renderer refuses it. `bdi` also refuses a
 write deeper than 64 segments, or one that pads arrays with more than 10,001
 places, so that a stored surface cannot make one write expensive. The window
-keeps what the reader entered until it is opened afresh, or until the bead's
-surface key holds another surface.
+keeps what the reader entered until it is opened afresh, and draws and sends
+it while the bead's surface key holds the surface it was entered into.
 
 The window resolves the data
 bindings, `@index`, the format functions, the logic functions and the

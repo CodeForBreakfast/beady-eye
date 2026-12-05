@@ -233,8 +233,14 @@ impl Moment {
         let date = self.date.then(|| parts.next()).flatten();
         let time = self.time.then(|| parts.next()).flatten();
         let read = parts.next().is_none()
-            && date.is_none_or(|date| chrono::NaiveDate::parse_from_str(date, DATE).is_ok())
-            && time.is_none_or(|time| chrono::NaiveTime::parse_from_str(time, TIME).is_ok())
+            && date.is_none_or(|date| {
+                chrono::NaiveDate::parse_from_str(date, DATE)
+                    .is_ok_and(|read| read.format(DATE).to_string() == date)
+            })
+            && time.is_none_or(|time| {
+                chrono::NaiveTime::parse_from_str(time, TIME)
+                    .is_ok_and(|read| read.format(TIME).to_string() == time)
+            })
             && date.is_some() == self.date
             && time.is_some() == self.time;
         if !read {
@@ -306,8 +312,8 @@ fn part(value: &str, part: Part) -> &str {
 /// fields: the date, then the time, each where the input takes it and the
 /// value holds it.
 pub(super) fn shown_moment(value: &str, moment: Moment) -> String {
-    let date = Some(part(value, Part::Date)).filter(|_| moment.date);
-    let time = Some(part(value, Part::Time)).filter(|_| moment.time);
+    let date = moment.date.then_some(part(value, Part::Date));
+    let time = moment.time.then_some(part(value, Part::Time));
     date.into_iter()
         .chain(time)
         .filter(|part| !part.is_empty())
@@ -637,6 +643,8 @@ mod tests {
             "2027-02-30 05:45",
             "2027-03-16 25:00",
             "2027-03-16 05:45 x",
+            "2027-03-16 5:45",
+            "2027-3-16 05:45",
         ] {
             assert_eq!(
                 entered(&both, typed),

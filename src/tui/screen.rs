@@ -731,7 +731,7 @@ impl Shown {
             )
         });
         let on = match landed {
-            Some(show::Drawn::Button(button)) => {
+            Some(show::Drawn::Pressable(button)) => {
                 self.show.press_on(button);
                 self.press();
                 return Landed::Pressed;
@@ -853,10 +853,10 @@ impl Shown {
                         }
                     }
                     Some(Entry {
-                        takes: Takes::Value { input, .. },
+                        takes: Takes::Value { input, stored, .. },
                         bead,
                         query,
-                    }) => self.enter_value(&bead, &input, query.typed()),
+                    }) => self.enter_value(&bead, &stored, &input, query.typed()),
                     None => {}
                 }
                 true
@@ -1187,17 +1187,17 @@ impl Shown {
         };
         let mentioned = show::mentioned(&self.forest, node);
         let related = show::related(node, &mentioned);
-        let buttons = self.show.buttons().to_vec();
-        let from = match self.show.on_button() {
-            Some(on) => buttons.iter().position(|button| button == on),
+        let pressable = self.show.pressable().to_vec();
+        let from = match self.show.on_pressable() {
+            Some(on) => pressable.iter().position(|button| button == on),
             None => self
                 .show
                 .on()
                 .and_then(|id| show::at(node, &mentioned, id))
-                .map(|at| buttons.len() + at),
+                .map(|at| pressable.len() + at),
         };
-        let to = show::stepped(from, buttons.len() + related.len(), |at| {
-            let Some(at) = at.checked_sub(buttons.len()) else {
+        let to = show::stepped(from, pressable.len() + related.len(), |at| {
+            let Some(at) = at.checked_sub(pressable.len()) else {
                 return true;
             };
             show::first_naming(&related, at) && show::followable(&self.forest, related[at])
@@ -1205,9 +1205,9 @@ impl Shown {
         let Some(to) = to else {
             return false;
         };
-        match to.checked_sub(buttons.len()) {
+        match to.checked_sub(pressable.len()) {
             Some(at) => self.show.go_to(&related[at].id.clone()),
-            None => self.show.press_on(buttons[to].clone()),
+            None => self.show.press_on(pressable[to].clone()),
         }
         true
     }
@@ -1233,7 +1233,7 @@ impl Shown {
     /// and the press works out its checks again, in case a collection has
     /// landed since.
     fn press(&mut self) -> bool {
-        let Some(pressed) = self.show.on_button().cloned() else {
+        let Some(pressed) = self.show.on_pressable().cloned() else {
             return false;
         };
         let Some(node) = show::selected(&self.forest) else {
@@ -1260,6 +1260,7 @@ impl Shown {
             } if answerable => {
                 self.entry = Some(Entry {
                     takes: Takes::Value {
+                        stored: stored.to_string(),
                         input: pressed,
                         asks,
                         obscured,
@@ -1304,7 +1305,7 @@ impl Shown {
     /// it, or say why it was not. Nothing where the window has moved off the
     /// bead, the bead takes no answer any more, or the surface no longer
     /// draws the input.
-    fn enter_value(&mut self, bead: &BeadKey, input: &Pressable, typed: &str) {
+    fn enter_value(&mut self, bead: &BeadKey, opened_on: &str, input: &Pressable, typed: &str) {
         let Some(node) = show::selected(&self.forest)
             .filter(|node| node.key() == *bead && node.awaits_a_human())
         else {
@@ -1313,6 +1314,10 @@ impl Shown {
         let Some(stored) = show::surface_of(node, self.drawing.surface_key.as_deref()) else {
             return;
         };
+        if stored != opened_on {
+            self.said = Some(Said::NotEntered(phrase::surface_changed().to_string()));
+            return;
+        }
         let Ok(surface) = show::surface(stored, &node.id, self.show.entered(node, stored)) else {
             return;
         };
@@ -1570,9 +1575,11 @@ struct Entry {
 enum Takes {
     /// The words of a write.
     Words(Write),
-    /// The value of an input of the bead's A2UI surface: the input, what
-    /// the entry asks for it, and whether what is typed is drawn as dots.
+    /// The value of an input of the bead's A2UI surface: the surface as
+    /// stored when the entry opened, the input, what the entry asks for it,
+    /// and whether what is typed is drawn as dots.
     Value {
+        stored: String,
         input: Pressable,
         asks: String,
         obscured: bool,
@@ -3364,7 +3371,7 @@ mod tests {
         let mut stops = Vec::new();
         for _ in 0..3 {
             assert!(shown.apply(Action::NextRelated));
-            stops.push(shown.show.on_button().cloned());
+            stops.push(shown.show.on_pressable().cloned());
         }
 
         assert_eq!(
@@ -3492,7 +3499,7 @@ mod tests {
         let landed = shown.clicked_bead(Rect::new(0, 0, 120, 40), column("Drop"), row);
 
         assert_eq!(landed, Landed::Pressed);
-        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+        assert_eq!(shown.show.on_pressable(), Some(&on("drop", &[2, 1])));
         assert_eq!(
             writing.made(),
             [(
@@ -3571,7 +3578,7 @@ mod tests {
     /// frame after each step, as a reader at the keyboard does.
     fn ring_on(shown: &mut Shown, target: &Pressable) {
         for _ in 0..20 {
-            if shown.show.on_button() == Some(target) {
+            if shown.show.on_pressable() == Some(target) {
                 return;
             }
             assert!(shown.apply(Action::NextRelated), "Tab moves the ring");
@@ -3705,7 +3712,10 @@ mod tests {
         drawn_on(&rows, "☑ Tow the barge in");
         drawn_on(&rows, "○ Day crew");
         drawn_on(&rows, "◉ Night crew");
-        assert_eq!(shown.show.on_button(), Some(&a_choice_of("crew", CREW, 1)));
+        assert_eq!(
+            shown.show.on_pressable(),
+            Some(&a_choice_of("crew", CREW, 1))
+        );
     }
 
     /// `Enter` on a field opens the entry holding the value the field holds,
@@ -3762,6 +3772,37 @@ mod tests {
         shown.collected(storing(rewritten));
 
         drawn_on(&bead_view(&mut shown, 120, 40), "☐ Tow the lighter in");
+    }
+
+    /// What is typed into a field's entry is not entered where a collection
+    /// has written the bead's surface afresh since the entry opened, because
+    /// the field it was typed for may now write somewhere else, and the foot
+    /// says why.
+    #[test]
+    fn an_entry_opened_on_a_surface_since_rewritten_enters_nothing() {
+        let (mut shown, ..) = pressing("inputs", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("note", NOTE));
+        assert!(shown.press());
+
+        let rebound = fixture("inputs").stored.replace(
+            r#""Notes for the skipper", "variant": "longText", "value": {"@path": "/input/note"}"#,
+            r#""Notes for the crew", "variant": "longText", "value": {"@path": "/input/crew_note"}"#,
+        );
+        shown.collected(storing(rebound));
+        typed_over(&mut shown, "Lighter at dawn");
+
+        assert_eq!(
+            shown.said,
+            Some(Said::NotEntered(
+                "the bead's surface changed while the entry was open".to_string()
+            ))
+        );
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Notes for the crew");
+        assert!(
+            rows.iter().all(|row| !row.contains("Lighter at dawn")),
+            "{rows:#?}"
+        );
     }
 
     /// On a bead that takes no answer, the ring stops at no input, so no
@@ -4387,10 +4428,10 @@ mod tests {
         bead_view(&mut shown, 120, 40);
 
         assert!(shown.apply(Action::NextRelated));
-        assert_eq!(shown.show.on_button(), Some(&on("root", &[])));
+        assert_eq!(shown.show.on_pressable(), Some(&on("root", &[])));
         assert!(shown.apply(Action::NextRelated));
         assert_eq!(
-            (shown.show.on_button(), shown.show.on()),
+            (shown.show.on_pressable(), shown.show.on()),
             (None, Some("grv-1"))
         );
     }

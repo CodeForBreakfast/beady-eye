@@ -185,7 +185,7 @@ fn set(surface: Surface, component: &str, value: &Value) -> Surface {
     let input = surface
         .drawn(80, Takes::Answers)
         .expect("the surface is drawn")
-        .buttons
+        .pressable
         .into_iter()
         .map(|drawn| drawn.pressable)
         .find(|drawn| drawn.id == component)
@@ -364,7 +364,7 @@ fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let moored: Vec<String> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(|button| {
             let pressable = &button.pressable;
@@ -402,7 +402,7 @@ fn a_button_a_row_draws_twice_is_one_button() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let buttons: Vec<&Pressable> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(|button| &button.pressable)
         .collect();
@@ -414,7 +414,7 @@ fn a_button_a_row_draws_twice_is_one_button() {
             choice: None,
         }]
     );
-    assert!(!drawn.buttons[0].spans.is_empty(), "the Button is drawn");
+    assert!(!drawn.pressable[0].spans.is_empty(), "the Button is drawn");
 }
 
 /// Two lists can draw one Button component over different data, and a
@@ -438,7 +438,7 @@ fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
     let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
 
     let moored: Vec<String> = drawn
-        .buttons
+        .pressable
         .iter()
         .map(
             |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z") {
@@ -543,7 +543,7 @@ fn a_button_that_draws_nothing_is_not_pressable() {
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
             .and_then(|surface| surface.drawn(40, Takes::Answers))
             .expect("it is drawn");
-        assert!(drawn.buttons.is_empty(), "a {variant} Button");
+        assert!(drawn.pressable.is_empty(), "a {variant} Button");
     }
 }
 
@@ -557,7 +557,7 @@ fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
         .and_then(|surface| surface.drawn(60, takes))
         .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"));
     drawn
-        .buttons
+        .pressable
         .into_iter()
         .map(|button| {
             let spans: Vec<_> = button
@@ -913,7 +913,11 @@ fn a_field_holding_a_line_break_takes_no_edit() {
         .and_then(|surface| surface.drawn(60, Takes::Answers))
         .expect("it is drawn");
 
-    let reached: Vec<&Pressable> = drawn.buttons.iter().map(|drawn| &drawn.pressable).collect();
+    let reached: Vec<&Pressable> = drawn
+        .pressable
+        .iter()
+        .map(|drawn| &drawn.pressable)
+        .collect();
     assert_eq!(reached, [&a_press_on("town", &[1])]);
 }
 
@@ -927,7 +931,7 @@ fn an_input_bound_to_no_path_takes_no_edit() {
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it is read");
     let drawn = surface.drawn(60, Takes::Answers).expect("it is drawn");
 
-    assert!(drawn.buttons.is_empty(), "{:?}", drawn.buttons);
+    assert!(drawn.pressable.is_empty(), "{:?}", drawn.pressable);
     assert_eq!(
         surface.operated(&a_press_on("root", &[]), "2027-03-02T15:00:00Z"),
         Operated::Nothing
@@ -2288,7 +2292,7 @@ fn a_button_calling_any_other_function_is_greyed() {
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
         .and_then(|surface| surface.drawn(40, Takes::Answers))
         .expect("it is drawn");
-    assert!(drawn.buttons.is_empty(), "no press reaches the Button");
+    assert!(drawn.pressable.is_empty(), "no press reaches the Button");
     let tones: Vec<_> = drawn.rows[0].iter().map(|span| span.style).collect();
     assert!(
         tones.iter().all(|tone| *tone == palette::QUIET),

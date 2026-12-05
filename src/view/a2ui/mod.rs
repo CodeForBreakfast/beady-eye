@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 
 use flex::{Align, Justify, Placing};
 
-pub(crate) use drawn::{web_address, DrawnButton};
+pub(crate) use drawn::{web_address, DrawnPressable};
 pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
 pub(crate) use press::{Answer, Pressed};

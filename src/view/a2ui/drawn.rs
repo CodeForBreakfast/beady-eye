@@ -78,13 +78,15 @@ pub(crate) struct Drawn {
     /// The web address of each Image drawn as its link because the terminal
     /// holds no picture for it.
     pub(crate) wanted: Vec<String>,
-    /// Each Button a press reaches, in the order the surface draws them.
-    pub(crate) buttons: Vec<DrawnButton>,
+    /// Each Button or input a press reaches, in the order the surface
+    /// draws them.
+    pub(crate) pressable: Vec<DrawnPressable>,
 }
 
-/// A Button a press reaches, and which span of which row it is drawn as.
+/// A Button or input a press reaches, and which span of which row it is
+/// drawn as.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DrawnButton {
+pub(crate) struct DrawnPressable {
     pub(crate) pressable: Pressable,
     pub(crate) spans: Vec<(usize, usize)>,
 }
@@ -94,12 +96,13 @@ pub(crate) struct DrawnButton {
 enum Tag {
     /// A link, to where it goes.
     Link(String),
-    /// The Button a press reaches, by its place in `Drawing::pressable`.
-    Button(usize),
+    /// The Button or input a press reaches, by its place in
+    /// `Drawing::pressable`.
+    Pressable(usize),
 }
 
 /// One row while it is being laid out: its spans, which of them are part
-/// of a link or a Button, and the span that starts a picture, with what
+/// of a link, a Button or an input, and the span that starts a picture, with what
 /// places it.
 #[derive(Debug, Clone, Default)]
 struct Row {
@@ -139,10 +142,11 @@ impl Row {
         }
     }
 
-    /// The row with every span tagged as part of the Button `button`.
-    fn pressed_as(mut self, button: usize) -> Self {
+    /// The row with every span tagged as part of the Button or input
+    /// `pressed`.
+    fn pressed_as(mut self, pressed: usize) -> Self {
         self.tags
-            .extend((0..self.spans.len()).map(|span| (span, Tag::Button(button))));
+            .extend((0..self.spans.len()).map(|span| (span, Tag::Pressable(pressed))));
         self
     }
 
@@ -229,10 +233,10 @@ impl Surface {
         }
         let mut drawn = Drawn {
             wanted: drawing.wanted.into_iter().collect(),
-            buttons: drawing
+            pressable: drawing
                 .pressable
                 .into_iter()
-                .map(|pressable| DrawnButton {
+                .map(|pressable| DrawnPressable {
                     pressable,
                     spans: Vec::new(),
                 })
@@ -243,7 +247,7 @@ impl Surface {
             for (span, tag) in row.tags {
                 match tag {
                     Tag::Link(to) => drawn.links.push((at, span, to)),
-                    Tag::Button(button) => drawn.buttons[button].spans.push((at, span)),
+                    Tag::Pressable(pressed) => drawn.pressable[pressed].spans.push((at, span)),
                 }
             }
             drawn
@@ -282,7 +286,7 @@ struct Drawing<'a> {
     budget: &'a Budget,
     /// Whether the bead takes an answer from a press.
     takes: Takes,
-    /// Each Button a press reaches, in the order it is drawn.
+    /// Each Button or input a press reaches, in the order it is drawn.
     pressable: Vec<Pressable>,
     /// The place of the component being drawn, as `Pressable::at` gives it.
     at: Vec<usize>,

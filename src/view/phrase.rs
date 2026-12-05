@@ -1113,6 +1113,12 @@ pub(crate) fn not_entered(why: &NotEntered) -> String {
     }
 }
 
+/// Why a value typed into an input's entry was not entered: the bead's
+/// surface was stored afresh while the entry was open.
+pub fn surface_changed() -> &'static str {
+    "the bead's surface changed while the entry was open"
+}
+
 /// Why a write had no tracker to go to: the config in force names no project
 /// the bead is in.
 pub fn not_configured(project: &str) -> String {
