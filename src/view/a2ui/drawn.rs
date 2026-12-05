@@ -746,11 +746,13 @@ impl<'a> Drawing<'a> {
             // Drawn in twice the columns, a component whose own width is more
             // than `width` either fits on a row wider than `width` or wraps
             // to rows of which one is at least `width` wide.
-            _ => widest(&Drawing::new(self.surface, self.budget).component(
-                id,
-                scope,
-                width.saturating_mul(2),
-            )),
+            _ => widest(
+                &Drawing::new(self.surface, self.budget, self.pictures).component(
+                    id,
+                    scope,
+                    width.saturating_mul(2),
+                ),
+            ),
         };
         own.min(width)
     }
