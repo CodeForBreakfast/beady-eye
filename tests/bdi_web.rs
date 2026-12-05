@@ -1599,6 +1599,27 @@ fn a_modal_opened_from_the_keyboard_on(
     inside: &[serde_json::Value],
     answering: bool,
 ) -> (browser::Browser, Web, ShimmedTracker) {
+    let (mut page, web, tracker) = a_page_holding_a_modal(named, "go", inside, answering);
+    page.evaluate(&format!("{THE_MODALS_BUTTON}.focus()"));
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    (page, web, tracker)
+}
+
+/// A bead's page, under a home named `named`, whose surface holds a Modal
+/// over `inside`, a list of components the first of which is the Modal's
+/// content. The Modal's trigger is `trigger`, which is `said` for the
+/// surface's Text, `go` for its Button, or a component of `inside`, and the
+/// Modal is not yet open. The page answers its bead when `answering`, and
+/// is otherwise read-only. The web and its tracker come back with the page,
+/// which needs them kept.
+#[cfg(target_os = "linux")]
+fn a_page_holding_a_modal(
+    named: &str,
+    trigger: &str,
+    inside: &[serde_json::Value],
+    answering: bool,
+) -> (browser::Browser, Web, ShimmedTracker) {
     let home = a_home_naming_one_project_settled(
         named,
         &format!(
@@ -1606,7 +1627,12 @@ fn a_modal_opened_from_the_keyboard_on(
         ),
     );
     let mut peeking = a_surface_saying("The lamp is lit");
-    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "peek"]);
+    let beside: Vec<&str> = ["said", "go"]
+        .into_iter()
+        .filter(|beside| *beside != trigger)
+        .chain(["peek"])
+        .collect();
+    peeking["createSurface"]["components"][0]["children"] = serde_json::json!(beside);
     let components = peeking["createSurface"]["components"]
         .as_array_mut()
         .expect("a list");
@@ -1614,7 +1640,7 @@ fn a_modal_opened_from_the_keyboard_on(
         {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}
     );
     components.push(serde_json::json!({"id": "peek", "component": "Modal",
-                                       "trigger": "go", "content": inside[0]["id"]}));
+                                       "trigger": trigger, "content": inside[0]["id"]}));
     components.extend_from_slice(inside);
     let (web, address, tracker) = if answering {
         serving(
@@ -1635,9 +1661,6 @@ fn a_modal_opened_from_the_keyboard_on(
         "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
         GIVING_UP,
     );
-    page.evaluate(&format!("{THE_MODALS_BUTTON}.focus()"));
-    page.press("Enter", false);
-    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
     (page, web, tracker)
 }
 
@@ -1991,6 +2014,174 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
         "the focus is on {}",
         page.evaluate("document.activeElement.textContent.trim()")
     );
+}
+
+/// The Modal's trigger of `a_page_holding_a_modal`.
+const THE_MODALS_TRIGGER: &str = "document.querySelector('aside .a2ui-modal-trigger')";
+
+/// A Modal whose trigger is a Text, which holds no control, opens from the
+/// keyboard alone on a page that answers its bead. Tab reaches the trigger,
+/// Enter on it opens the Modal, and the focus returns to the trigger as the
+/// Modal closes.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-text-trigger",
+        "said",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+        true,
+    );
+    let on_the_trigger = format!("document.activeElement === {THE_MODALS_TRIGGER}");
+
+    let mut tabs = 0;
+    while page.evaluate(&on_the_trigger) != true {
+        page.press("Tab", false);
+        tabs += 1;
+        assert!(tabs < 100, "Tab never reached the Modal's trigger");
+    }
+    assert_eq!(
+        page.evaluate(&format!(
+            "[{THE_MODALS_TRIGGER}.role, {THE_MODALS_TRIGGER}.ariaLabel]"
+        )),
+        serde_json::json!(["button", "The lamp is lit"]),
+        "the trigger says it is a button, named for what it shows"
+    );
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+
+    page.press("Escape", false);
+    page.until(&on_the_trigger, GIVING_UP);
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui-modal-content')"),
+        false,
+        "the Modal is still open"
+    );
+}
+
+/// Space opens such a Modal too, and as it is let go, as it presses a
+/// button, so letting it go never lands on the Modal it opened. The press
+/// is not also the page's to scroll by.
+#[cfg(target_os = "linux")]
+#[test]
+fn space_opens_an_a2ui_modal_whose_trigger_is_not_a_button() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-space",
+        "said",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+        true,
+    );
+    page.evaluate(&format!(
+        "window.clicks = 0; \
+         addEventListener('click', () => {{ window.clicks++; }}, true); \
+         addEventListener('keydown', (event) => {{ \
+           window.asSpaceWentDown = {{ leftToThePage: !event.defaultPrevented, clicks: window.clicks }}; \
+         }}); \
+         {THE_MODALS_TRIGGER}.focus()"
+    ));
+
+    page.press(" ", false);
+
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    assert_eq!(
+        page.evaluate("window.asSpaceWentDown"),
+        serde_json::json!({"leftToThePage": false, "clicks": 0})
+    );
+}
+
+/// A Modal whose trigger holds only a field opens from the keyboard too.
+/// The trigger is a stop of its own, as no key in the field opens the
+/// Modal, and the field is the next stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_opens_an_a2ui_modal_whose_trigger_holds_only_a_field() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-field-trigger",
+        "asked",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "Text", "text": "Noted"}),
+            serde_json::json!({"id": "asked", "component": "TextField", "label": "Wick",
+                               "value": {"@path": "/wick"}}),
+        ],
+        true,
+    );
+
+    page.evaluate(&format!("{THE_MODALS_TRIGGER}.focus()"));
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_MODALS_TRIGGER}")),
+        true,
+        "the trigger takes the focus"
+    );
+    page.press("Tab", false);
+    assert_eq!(
+        page.evaluate(&format!(
+            "{THE_MODALS_TRIGGER}.contains(document.activeElement) && document.activeElement.localName"
+        )),
+        "input",
+        "the field is the next stop"
+    );
+    page.press("Shift+Tab", false);
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+}
+
+/// A Modal whose trigger holds a Button that its check disables opens from
+/// the keyboard too, by the trigger. Once the reader's words in the Modal
+/// pass the check, the Button is a stop again, and the trigger gives up its
+/// own stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_opens_an_a2ui_modal_whose_trigger_holds_a_button_its_check_disables() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-checked-trigger",
+        "trim",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "TextField", "label": "Wick",
+                               "value": {"@path": "/wick"}}),
+            serde_json::json!({"id": "trim", "component": "Button", "child": "trim_label",
+                               "@checks": [{"condition": {"@call": "required",
+                                                          "args": {"value": {"@path": "/wick"}}},
+                                            "message": "Say what the wick is"}],
+                               "action": {"functionCall": {"@call": "openUrl",
+                                                           "args": {"url": "ftp://lamp.invalid/trim"}}}}),
+            serde_json::json!({"id": "trim_label", "component": "Text", "text": "Trim the wick"}),
+        ],
+        true,
+    );
+    let the_button = format!("{THE_MODALS_TRIGGER}.querySelector('button')");
+
+    page.evaluate(&format!("{THE_MODALS_TRIGGER}.focus()"));
+    assert_eq!(
+        page.evaluate(&format!(
+            "[document.activeElement === {THE_MODALS_TRIGGER}, {the_button}.disabled]"
+        )),
+        serde_json::json!([true, true]),
+        "the trigger takes the focus while its Button is disabled"
+    );
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'text'"), GIVING_UP);
+    page.type_text("cotton");
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+
+    page.until(
+        &format!("!{the_button}.disabled && !{THE_MODALS_TRIGGER}.hasAttribute('tabindex')"),
+        GIVING_UP,
+    );
+    page.evaluate(&format!("{the_button}.focus()"));
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
 }
 
 /// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text
@@ -3390,6 +3581,145 @@ fn every_fixture_a_viewer_draws_shows_its_texts_on_the_page() {
             "{fixture} is refused"
         );
     }
+}
+
+/// The example surface that section 1 of `docs/a2ui-surfaces.md` gives, which
+/// has to change with it. The convention is not in the source this test is
+/// built from, so the test cannot read it there.
+const THE_CONVENTIONS_EXAMPLE: &str = r##"{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d2",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["intro", "tenders", "pick", "award"]},
+      {"id": "intro", "component": "Text", "text": "**Three tenders came back.** The cheapest leaves out the silt survey."},
+      {"id": "tenders", "component": "List", "children": {"componentId": "row", "path": "/tenders"}},
+      {"id": "row", "component": "Row", "children": ["name", "price"]},
+      {"id": "name", "component": "Text", "text": {"@path": "name"}},
+      {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
+      {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}], "value": {"@path": "/input/choice"}},
+      {"id": "award", "component": "Button", "child": "award_label", "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/choice"}}}, "message": "Pick a tender first"}], "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"}
+    ],
+    "dataModel": {"tenders": [{"name": "Gull Rock Dredging", "price": 4200}]}
+  }
+}"##;
+
+/// The convention's example surface draws on the page, though its Button's
+/// check reads a choice the data model leaves out.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_conventions_example_surface_draws_on_the_page() {
+    let mut surface: serde_json::Value =
+        serde_json::from_str(THE_CONVENTIONS_EXAMPLE).expect("JSON");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-convention-example",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let (_web, address, _tracker) = serving(&home, &surfaced("Described.", &surface), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+
+    page.until(
+        "!!document.querySelector('aside .a2ui:is([data-drawn],[data-refused])')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui[data-refused]')"),
+        false,
+        "the page says {}",
+        page.evaluate("document.querySelector('aside .a2ui').textContent")
+    );
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Gull Rock Dredging')",
+        GIVING_UP,
+    );
+}
+
+/// A check that reads a path the data model leaves out works out as the
+/// bead window works it out. `required` on the unset path fails, and the
+/// unset path read as a truth is false, without failing an `or` whose other
+/// value holds. So a Button checked by either `or` takes a press, and one
+/// checked by the `required` alone does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
+    let engine = serde_json::json!({"@call": "required", "args": {"value": {"@path": "/engine"}}});
+    let surface = serde_json::json!({"version": "1.0", "createSurface": {
+        "surfaceId": A_BEAD_BENEATH.0,
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "Column", "children": ["either", "towed", "neither", "only"]},
+            {"id": "neither", "component": "Button", "child": "neither_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/engine"}, {"@path": "/moored"}]}},
+                          "message": "Say she is under way or moored"}],
+             "action": {"event": {"name": "neither"}}},
+            {"id": "neither_label", "component": "Text", "text": "Neither"},
+            {"id": "towed", "component": "Button", "child": "towed_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/engine"}, {"@path": "/towed"}]}},
+                          "message": "Say she is under way or towed in"}],
+             "action": {"event": {"name": "towed"}}},
+            {"id": "towed_label", "component": "Text", "text": "Towed"},
+            {"id": "either", "component": "Button", "child": "either_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/towed"}, engine]}},
+                          "message": "Give the engine, or say she is towed in"}],
+             "action": {"event": {"name": "either"}}},
+            {"id": "either_label", "component": "Text", "text": "Either"},
+            {"id": "only", "component": "Button", "child": "only_label",
+             "@checks": [{"condition": engine, "message": "Give the engine"}],
+             "action": {"event": {"name": "only"}}},
+            {"id": "only_label", "component": "Text", "text": "Only"}
+        ],
+        "dataModel": {"towed": true, "moored": false}
+    }});
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-unset-check",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+
+    page.until(
+        "!!document.querySelector('aside .a2ui:is([data-drawn],[data-refused])')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui[data-refused]')"),
+        false,
+        "the page says {}",
+        page.evaluate("document.querySelector('aside .a2ui').textContent")
+    );
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('aside .a2ui a2ui-basic-button button')]\
+             .map((button) => [button.textContent.trim(), button.disabled])"
+        ),
+        serde_json::json!([
+            ["Either", false],
+            ["Towed", false],
+            ["Neither", true],
+            ["Only", true]
+        ])
+    );
 }
 
 /// For each Divider on the surface, its axis, its length along that axis

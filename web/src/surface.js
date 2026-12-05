@@ -40,9 +40,12 @@
 // surface takes no second press. Everywhere else the surface's inputs, and
 // its Buttons whose action is an event, are greyed and take nothing. A
 // Button that calls a local function, such as `openUrl`, stays live, and a
-// Tab or a Modal opens as ever, by mouse or keyboard. Where a Modal's trigger
-// then holds nothing the keyboard can reach, such as a greyed Button, the
-// trigger itself takes the focus, and Enter or Space opens the Modal.
+// Tab or a Modal opens as ever, by mouse or keyboard.
+//
+// The renderer opens a Modal only on a click in its trigger. Where the
+// trigger holds no control a key presses, such as a Text, a field, a greyed
+// Button or one its check disables, the trigger itself takes the focus, and
+// Enter or Space opens the Modal.
 
 import "@a2ui/lit";
 import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
@@ -51,11 +54,53 @@ import { renderMarkdown } from "@a2ui/markdown-it";
 
 setMarkdownRenderer(renderMarkdown);
 
+/**
+ * Whether the arguments of a call failed their schema only where an
+ * argument bound to a data path resolved to nothing.
+ */
+const failedOnlyWhereUnset = (issues, args) =>
+  issues.every((issue) => {
+    const [argument] = issue.path;
+    return argument !== undefined && Object.hasOwn(args, argument) && args[argument] === undefined;
+  });
+
+/**
+ * `schema`, which also passes a call whose only fault is an argument bound
+ * to a data path that holds nothing. The call then runs with that argument
+ * unset, as the bead window runs it.
+ */
+const passingUnset = (schema) =>
+  Object.assign(Object.create(schema), {
+    safeParse(args) {
+      const parsed = schema.safeParse(args);
+      if (parsed.success || !failedOnlyWhereUnset(parsed.error.issues, args)) return parsed;
+      return { success: true, data: args };
+    },
+    parse(args) {
+      const parsed = this.safeParse(args);
+      if (parsed.success) return parsed.data;
+      throw parsed.error;
+    },
+  });
+
+/**
+ * A copy of `catalog` whose functions run on an argument bound to a data
+ * path nobody has given a value yet. A2UI's renderer, as late as 0.17.0,
+ * checks a call's arguments after resolving them, so such an argument
+ * fails its schema. `required` then reports an error rather than that the
+ * value is missing, and the page would refuse the whole surface.
+ */
+function takingUnsetArguments(catalog) {
+  return catalog.copyWith({
+    functions: [...catalog.functions.values()].map((fn) => ({ ...fn, schema: passingUnset(fn.schema) })),
+  });
+}
+
 // The renderer holds a surface's components to their graph only when given
 // a validation config. This one refuses a missing root or a child no
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
-const processor = new MessageProcessor([basicCatalog], (action) => answer(action), {
+const processor = new MessageProcessor([takingUnsetArguments(basicCatalog)], (action) => answer(action), {
   validationConfig: { allowOrphanComponents: true },
 });
 
@@ -104,8 +149,11 @@ const MODAL_TRIGGER = ".a2ui-modal-trigger";
 const FOCUSABLE =
   "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]";
 
-/** Whether the keyboard reaches anything inside `trigger`. */
-const reachable = (trigger) => [...trigger.querySelectorAll(FOCUSABLE)].some((part) => !part.closest("[inert]"));
+/** The elements a key presses, as a click does. */
+const A_KEY_PRESSES = "a[href],button:not(:disabled),input:is([type=checkbox],[type=radio]):not(:disabled)";
+
+/** Whether `trigger` holds a control a key presses, which then opens its Modal. */
+const opensByAKey = (trigger) => [...trigger.querySelectorAll(A_KEY_PRESSES)].some((part) => !part.closest("[inert]"));
 
 /**
  * The form in the bead's panel that makes `write`, where the panel offers it
@@ -123,8 +171,9 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
  * and has them take nothing, unless a press answers its bead. The renderer
  * sets `inert` on its own elements as it draws them, so `inert` goes on what
  * each draws instead. A click passes through an inert element to the
- * Modal's trigger around it, and a trigger the keyboard then cannot reach
- * into takes the focus itself.
+ * Modal's trigger around it. A trigger that holds no control a key presses,
+ * such as one holding a Text, a field, a greyed Button or one its check
+ * disables, takes the focus itself.
  */
 const settle = (holder) => {
   const live = answers(holder);
@@ -137,7 +186,7 @@ const settle = (holder) => {
     }
   }
   for (const trigger of holder.querySelectorAll(MODAL_TRIGGER)) {
-    const takesTheFocus = !live && !reachable(trigger);
+    const takesTheFocus = !opensByAKey(trigger);
     if (takesTheFocus) {
       const named = trigger.textContent.trim();
       if (trigger.ariaLabel !== named) trigger.ariaLabel = named;
@@ -154,14 +203,27 @@ const settle = (holder) => {
   }
 };
 
-// A Modal's trigger that has taken the focus opens the Modal on Enter or
-// Space, as a button does.
+/** Whether `event` is Enter or Space on a Modal's trigger that has taken the focus. */
+const pressesATrigger = (event) =>
+  (event.key === "Enter" || event.key === " ") &&
+  !event.defaultPrevented &&
+  !event.isComposing &&
+  !(event.ctrlKey || event.metaKey || event.altKey) &&
+  event.target instanceof Element &&
+  event.target.matches(`.a2ui ${MODAL_TRIGGER}[tabindex]`);
+
+// A Modal's trigger that has taken the focus opens the Modal as a button
+// is pressed: on Enter as it goes down, and on Space as it is let go, so
+// the Space let go never lands on the Modal it opened.
 addEventListener("keydown", (event) => {
-  const trigger = event.target;
-  if (!(trigger instanceof Element) || !trigger.matches(`.a2ui ${MODAL_TRIGGER}[tabindex]`)) return;
-  if (event.key !== "Enter" && event.key !== " ") return;
+  if (!pressesATrigger(event)) return;
   event.preventDefault();
-  trigger.click();
+  if (event.key === "Enter" && !event.repeat) event.target.click();
+});
+addEventListener("keyup", (event) => {
+  if (event.key !== " " || !pressesATrigger(event)) return;
+  event.preventDefault();
+  event.target.click();
 });
 
 /**
@@ -512,6 +574,6 @@ new MutationObserver(sweep).observe(document.body, {
   subtree: true,
   childList: true,
   attributes: true,
-  attributeFilter: ["data-stored"],
+  attributeFilter: ["data-stored", "disabled"],
 });
 sweep();
