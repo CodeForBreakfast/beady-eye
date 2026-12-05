@@ -832,6 +832,9 @@ impl<'a> Drawing<'a> {
         width: usize,
     ) -> Vec<Row> {
         let failing = self.failing(id, checks, scope);
+        if failing.is_empty() {
+            return Vec::new();
+        }
         said(self.budget, &failing, width, self.live(component, scope))
     }
 
@@ -1992,6 +1995,37 @@ mod tests {
             Drawing::new(&surface, &budget, Pictures::NONE, Takes::NoAnswer)
                 .children(children, &scope, 60)
                 .is_empty()
+        );
+    }
+
+    /// An input with no failing check reads its value once to draw it and
+    /// once more to learn whether a press reaches it, and no more to say
+    /// its messages, since it has none.
+    #[test]
+    fn an_input_with_no_failing_check_reads_its_value_no_more_for_its_messages() {
+        let log = "a".repeat(160_000);
+        let stored = json!({"version": "1.0", "createSurface": {
+            "surfaceId": "ark-7d3",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "TextField", "label": "Log", "value": {"@path": "/log"}},
+            ],
+            "dataModel": {"log": log},
+        }})
+        .to_string();
+        let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
+        let spent = |takes| {
+            let budget = Budget::new();
+            let scope = Scope::root(&surface.model, &budget);
+            let left = budget.left.get();
+            Drawing::new(&surface, &budget, Pictures::NONE, takes).component(ROOT, &scope, 60);
+            left - budget.left.get()
+        };
+        let reading_the_value = log.len() / BYTES_A_UNIT;
+        let read_to_answer = spent(Takes::Answers) - spent(Takes::NoAnswer);
+        assert!(
+            read_to_answer < 2 * reading_the_value,
+            "{read_to_answer} spent to learn a press reaches it"
         );
     }
 
