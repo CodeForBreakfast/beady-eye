@@ -4091,6 +4091,9 @@ fn a_button_a_failing_check_disables_says_its_first_message_on_the_page() {
             ),
             GIVING_UP,
         );
+        page.evaluate(&format!(
+            "window.drawnButton = {file}.querySelector('button')"
+        ));
         for set in press["set"].as_array().into_iter().flatten() {
             let component = &set["component"];
             let path = components
@@ -4114,6 +4117,14 @@ fn a_button_a_failing_check_disables_says_its_first_message_on_the_page() {
                 !wanted.is_empty()
             ),
             GIVING_UP,
+        );
+        assert_eq!(
+            page.evaluate(&format!(
+                "{file}.querySelector('button') === window.drawnButton"
+            )),
+            true,
+            "the Button is redrawn in place as its message comes and goes, for {}",
+            press["set"]
         );
         assert_eq!(
             page.evaluate(&format!(

@@ -114,14 +114,18 @@ class ButtonSayingWhy extends A2uiButton.element {
     }`,
   ];
 
+  /** The message under the Button, kept from one drawing to the next. */
+  #said = Object.assign(document.createElement("div"), { className: "a2ui-error-message" });
+
+  /**
+   * The renderer's Button and then its message, as a list of two however
+   * many checks fail, so a check that starts or stops failing redraws the
+   * Button in place.
+   */
   render() {
-    const drawn = super.render();
     const [message] = this.controller.props?.validationErrors ?? [];
-    if (message === undefined) return drawn;
-    const said = document.createElement("div");
-    said.className = "a2ui-error-message";
-    said.textContent = message;
-    return [drawn, said];
+    if (message !== undefined) this.#said.textContent = message;
+    return [super.render(), message === undefined ? "" : this.#said];
   }
 }
 
