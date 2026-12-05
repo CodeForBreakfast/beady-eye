@@ -393,10 +393,21 @@ pub(crate) fn draws(text: &str) -> bool {
     text.starts_with(PLACEHOLDER)
 }
 
+/// The id of the placement that draws a picture `columns` wide and `rows`
+/// tall. One picture drawn at two sizes is two placements, and a placeholder
+/// cell names which it draws a piece of, so each id is its size's own.
+pub(crate) fn placement(columns: usize, rows: usize) -> u32 {
+    const APART: usize = MOST_CELLS + 1;
+    let (columns, rows) = (columns.min(MOST_CELLS), rows.clamp(1, MOST_CELLS));
+    u32::try_from(columns * APART + rows).unwrap_or(1)
+}
+
 /// What places the picture `id` as the virtual placement its placeholder
-/// cells draw, `columns` wide and `rows` tall, replacing any it had.
+/// cells draw, `columns` wide and `rows` tall, replacing any it had at that
+/// size.
 pub(crate) fn placed(id: u32, columns: usize, rows: usize) -> String {
-    format!("\x1b_Ga=p,U=1,i={id},p=1,c={columns},r={rows},q=2\x1b\\")
+    let placement = placement(columns, rows);
+    format!("\x1b_Ga=p,U=1,i={id},p={placement},c={columns},r={rows},q=2\x1b\\")
 }
 
 /// The most of a picture's encoding one escape carries, as the protocol
@@ -470,11 +481,38 @@ mod tests {
     }
 
     #[test]
-    fn a_placeholders_colour_is_its_pictures_id() {
-        assert_eq!(
-            palette::picture(CHART.id).fg,
-            Some(Color::Rgb(0x00, 0xBD, 0x01))
+    fn a_placeholders_colours_are_its_pictures_id_and_its_placements() {
+        let style = palette::picture(CHART.id, 0x01_02_03);
+        assert_eq!(style.fg, Some(Color::Rgb(0x00, 0xBD, 0x01)));
+        assert_eq!(style.underline_color, Some(Color::Rgb(0x01, 0x02, 0x03)));
+    }
+
+    /// One picture drawn at two sizes is two placements, and the
+    /// placeholder cells of each name their own.
+    #[test]
+    fn a_picture_drawn_at_two_sizes_is_two_placements() {
+        let (wide, narrow) = (
+            sized(CHART, 80, Cell::UNSAID),
+            sized(CHART, 40, Cell::UNSAID),
         );
+        assert_ne!(placement(wide.0, wide.1), placement(narrow.0, narrow.1));
+        assert_ne!(
+            placed(CHART.id, wide.0, wide.1),
+            placed(CHART.id, narrow.0, narrow.1)
+        );
+        assert!(placed(CHART.id, 40, 10).contains(&format!("p={},", placement(40, 10))));
+    }
+
+    #[test]
+    fn every_size_a_picture_is_drawn_at_has_a_placement_of_its_own() {
+        let mut seen = std::collections::BTreeSet::new();
+        for columns in 1..=MOST_CELLS {
+            for rows in 1..=MOST_CELLS {
+                let placement = placement(columns, rows);
+                assert!(placement > 0 && placement < 1 << 24, "{columns}x{rows}");
+                assert!(seen.insert(placement), "{columns}x{rows}");
+            }
+        }
     }
 
     #[test]

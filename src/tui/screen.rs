@@ -3093,6 +3093,21 @@ mod tests {
             bead_view_sent(&mut shown, 120, 40).contains("\x1b_Ga=p,U=1,"),
             "the terminal is told where the picture goes"
         );
+
+        // Scrolled so that the picture's first row is above the window, the
+        // rows still drawn tell the terminal where the picture goes.
+        let first_row = "\u{10EEEE}\u{0305}\u{0305}";
+        let partway = |page: &[String]| {
+            page.first()
+                .is_some_and(|row| row.contains('\u{10EEEE}') && !row.contains(first_row))
+        };
+        while !partway(&bead_page(&mut shown, 120, 9)) {
+            assert!(shown.scroll(Motion::NextRow), "the picture scrolls partway");
+        }
+        assert!(
+            bead_view_sent(&mut shown, 120, 9).contains("\x1b_Ga=p,U=1,"),
+            "the terminal is told where a picture scrolled partway goes"
+        );
     }
 
     /// A project's line is not a bead, so there is nothing to show: Enter

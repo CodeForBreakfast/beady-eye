@@ -106,9 +106,7 @@ fn begins_a_reply(said: &str) -> bool {
     let Some(body) = said.strip_prefix(OPENS) else {
         return OPENS.starts_with(said);
     };
-    let escaped_last = body
-        .find('\x1b')
-        .is_none_or(|at| at + 1 == body.len());
+    let escaped_last = body.find('\x1b').is_none_or(|at| at + 1 == body.len());
     escaped_last && said.len() <= LONGEST_REPLY
 }
 

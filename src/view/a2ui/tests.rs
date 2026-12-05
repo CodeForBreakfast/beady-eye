@@ -434,8 +434,8 @@ fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
 }
 
 /// Where the terminal holds an Image's picture, the Image draws it above
-/// its description, in cells whose colour is the picture's id, and places
-/// it from its first row. Where the terminal holds none, the Image draws
+/// its description, in cells whose colours are the picture's id and its
+/// placement's, and places it from every row. Where the terminal holds none, the Image draws
 /// its link, and asks for the picture.
 #[test]
 fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not() {
@@ -482,10 +482,12 @@ fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not
     assert!(held.rows[..rows]
         .iter()
         .flatten()
-        .all(|span| span.style == palette::picture(chart.id)));
+        .all(|span| span.style == palette::picture(chart.id, picture::placement(columns, rows))));
     assert_eq!(
         held.placed,
-        [(0, 0, picture::placed(chart.id, columns, rows))]
+        (0..rows)
+            .map(|row| (row, 0, picture::placed(chart.id, columns, rows)))
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         text(&held.rows[rows..]),

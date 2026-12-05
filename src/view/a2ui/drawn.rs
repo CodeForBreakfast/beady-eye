@@ -230,17 +230,18 @@ impl<'a> Drawing<'a> {
             return Vec::new();
         };
         let (columns, rows) = picture::sized(*held, width, self.pictures.cell);
-        let style = palette::picture(held.id);
-        let mut drawn: Vec<Row> = picture::placeholders(columns, rows)
+        let style = palette::picture(held.id, picture::placement(columns, rows));
+        let placed = picture::placed(held.id, columns, rows);
+        // Every row places the picture, so a window scrolled past its first
+        // row still has it placed.
+        picture::placeholders(columns, rows)
             .into_iter()
-            .map(|cells| Row::of(vec![Span::styled(cells, style)]))
-            .collect();
-        if let Some(first) = drawn.first_mut() {
-            first
-                .placed
-                .push((0, picture::placed(held.id, columns, rows)));
-        }
-        drawn
+            .map(|cells| {
+                let mut row = Row::of(vec![Span::styled(cells, style)]);
+                row.placed.push((0, placed.clone()));
+                row
+            })
+            .collect()
     }
 
     fn new(surface: &'a Surface, budget: &'a Budget, pictures: &'a Pictures) -> Self {

@@ -657,7 +657,10 @@ mod tests {
         /// Bursts each arriving long after the one before it.
         fn of(bursts: Vec<Vec<event::Event>>, heard: Receiver<Event>) -> Self {
             Self::arriving(
-                bursts.into_iter().map(|burst| (Arriving::Late, burst)).collect(),
+                bursts
+                    .into_iter()
+                    .map(|burst| (Arriving::Late, burst))
+                    .collect(),
                 heard,
             )
         }
@@ -676,7 +679,11 @@ mod tests {
 
     impl Terminal for Bursts {
         fn read(&mut self) -> Option<event::Event> {
-            while self.bursts.front().is_some_and(|(_, burst)| burst.is_empty()) {
+            while self
+                .bursts
+                .front()
+                .is_some_and(|(_, burst)| burst.is_empty())
+            {
                 self.bursts.pop_front();
                 self.told_before.push(self.heard.try_iter().collect());
             }
@@ -699,10 +706,11 @@ mod tests {
         let mut chars = text.chars();
         while let Some(c) = chars.next() {
             let key = match c {
-                '\x1b' => chars.next().map_or(
-                    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-                    |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT),
-                ),
+                '\x1b' => chars
+                    .next()
+                    .map_or(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), |c| {
+                        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+                    }),
                 c if c.is_ascii_uppercase() => KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT),
                 c => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
             };
