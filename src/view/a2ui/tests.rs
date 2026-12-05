@@ -547,6 +547,27 @@ fn a_button_that_draws_nothing_is_not_pressable() {
     }
 }
 
+/// A Button whose child draws nothing still says why a failing check
+/// disables it, as the page does.
+#[test]
+fn a_button_that_draws_nothing_still_says_its_failing_checks_message() {
+    for variant in ["borderless", "default"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "rule", "variant": variant,
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                                "message": "Name the vessel"}]}),
+            json!({"id": "rule", "component": "Divider", "axis": "vertical"}),
+        ];
+        let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it is drawn");
+        assert_eq!(
+            answering_rows(&surface).last().map(String::as_str),
+            Some("Name the vessel"),
+            "a {variant} Button"
+        );
+    }
+}
+
 /// Each Button and input a press reaches on the fixture `name`, drawn for a
 /// bead that `takes` answers or not, with the text of the spans it is drawn
 /// as. Each is drawn in its own colours, where the terminal greys one no

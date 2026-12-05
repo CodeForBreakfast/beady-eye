@@ -495,18 +495,17 @@ impl<'a> Drawing<'a> {
                 // Resolved as everything drawn is, so a value a press could
                 // not send leaves the surface malformed.
                 sends(action, scope);
-                if label.iter().all(|row| row.width() == 0) {
-                    return label;
-                }
                 let failing = failing(checks, scope);
+                let first = failing
+                    .first()
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default();
+                let why = said(self.budget, first, width, self.does(action));
+                if label.iter().all(|row| row.width() == 0) {
+                    return label.into_iter().chain(why).collect();
+                }
                 if !self.does(action) || !failing.is_empty() {
-                    let first = failing
-                        .first()
-                        .map(std::slice::from_ref)
-                        .unwrap_or_default();
-                    let mut rows = greyed(label);
-                    rows.extend(said(self.budget, first, width, self.does(action)));
-                    return rows;
+                    return greyed(label).into_iter().chain(why).collect();
                 }
                 let button = self.pressable(self.placed(id));
                 label
