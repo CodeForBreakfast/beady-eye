@@ -362,8 +362,9 @@ impl Shown {
             return;
         };
         let surface_key = self.drawing.surface_key.as_deref();
+        let touched = self.show.touched_into(node, surface_key);
         self.pictured
-            .want(|held| show::wanted_pictures(node, surface_key, held));
+            .want(|held| show::wanted_pictures(node, surface_key, touched, held));
     }
 
     /// Say what the collection in flight is reading, or that none is,
@@ -4224,6 +4225,35 @@ mod tests {
                 && !inner.contains(&"Fell the old oak?".to_string()),
             "{inner:#?}"
         );
+    }
+
+    /// The window asks for the picture of an Image it draws only once the
+    /// reader has opened the Modal that holds it.
+    #[test]
+    fn the_window_asks_for_a_picture_inside_a_modal_once_it_is_opened() {
+        const CHART: &str = "https://charts.example.org/north-berth.png";
+        let caption = r#"{"id": "soundings_when", "component": "Text", "variant": "caption", "text": "Taken on the morning tide."}"#;
+        let image = format!(
+            r#"{{"id": "soundings_when", "component": "Image", "url": "{CHART}", "description": "Depth chart of the north berth"}}"#
+        );
+        let stored = fixture("modal").stored;
+        assert!(
+            stored.contains(caption),
+            "the modal fixture has its caption"
+        );
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", stored.replace(caption, &image)));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        shown.pictured = Pictured::new(Box::new(AskedForPictures(asked.clone())));
+        assert!(shown.draws_pictures(true));
+        bead_view(&mut shown, 120, 40);
+        shown.want_pictures(Showing::Bead);
+        assert!(asked.borrow().is_empty(), "the Modal is closed");
+
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        shown.want_pictures(Showing::Bead);
+        assert_eq!(*asked.borrow(), [CHART]);
     }
 
     /// Once the terminal has said it draws pictures, a window over a bead

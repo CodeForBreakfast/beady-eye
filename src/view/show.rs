@@ -529,17 +529,19 @@ pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a s
 }
 
 /// The web address of each Image the bead's surface draws without its
-/// picture, because `pictures` does not hold it. Nothing where the bead has
-/// no surface, or one the window cannot draw.
+/// picture, because `pictures` does not hold it, with what the reader has
+/// done to it, `touched`. Nothing where the bead has no surface, or one the
+/// window cannot draw.
 pub(crate) fn wanted_pictures(
     node: &Node,
     surface_key: Option<&str>,
+    touched: Option<&Touched>,
     pictures: &Pictures,
 ) -> Vec<String> {
     let Some(stored) = surface_of(node, surface_key) else {
         return Vec::new();
     };
-    a2ui::read(stored, &node.id)
+    surface(stored, &node.id, touched)
         .and_then(|surface| surface.drawn_with(WANTED_AT, pictures, Takes::NoAnswer))
         .map(|drawn| drawn.wanted)
         .unwrap_or_default()

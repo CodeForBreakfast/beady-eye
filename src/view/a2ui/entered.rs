@@ -301,7 +301,7 @@ impl Range {
         }
         let step = self.step();
         let held = number.clamp(self.min, self.max);
-        let mut taken = ((held - self.min) / step + 0.5).floor();
+        let mut taken = (decimal((held - self.min) / step) + 0.5).floor();
         if self.min + taken * step > self.max {
             taken -= 1.0;
         }
@@ -344,7 +344,8 @@ impl Range {
 }
 
 /// `number` to the fifteen significant digits a decimal step is exact to, so
-/// a step of a tenth taken three times is 0.3, as a browser takes it. A whole
+/// a step of a tenth taken three times is 0.3, and 0.15 is one and a half
+/// tenths, as a browser takes them. A whole
 /// number is exact already, however many digits it has.
 fn decimal(number: f64) -> f64 {
     if number.fract() == 0.0 {
