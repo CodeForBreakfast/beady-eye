@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 
 #[cfg(target_os = "linux")]
 use terminal::descriptors::{
-    descriptors_held, limit_open_files, lowest_free_descriptor, open_files,
-    past_every_descriptor_held,
+    descriptors_held, limit_open_files, lowest_free_descriptor, open_files, past_its_spare,
+    until_it_holds_its_spare,
 };
 use terminal::driver::{Driven, GIVING_UP as THE_SCREEN_GIVING_UP};
 use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
@@ -702,6 +702,7 @@ fn a_watcher_out_of_descriptors_answers_a_new_watch_once_it_has_one_free() {
     let mut watcher = watching_in(&home, &tracker);
     let _untaken = a_watch_out_of_descriptors(&home, &mut watcher);
 
+    until_it_holds_its_spare(watcher.pid(), GIVING_UP);
     limit_open_files(watcher.pid(), lowest_free_descriptor(watcher.pid()) + 1);
     let answer = a_new_watch_answered(&home);
 
@@ -868,19 +869,18 @@ fn a_watch_out_of_descriptors(home: &Path, watcher: &mut Watcher) -> Untaken {
     }
 }
 
-/// The watches `watcher` answered once its soft limit was lowered past
-/// every descriptor it holds, sent one at a time until it turned one away.
+/// The watches `watcher` answered once its soft limit was lowered past its
+/// spare, sent one at a time until it turned one away.
 ///
 /// A read of the tracker can hold a descriptor for a moment as the limit is
-/// lowered, and a descriptor below the highest it holds can be free, so the
-/// watcher can take a watch past the limit and answer it before it turns one
-/// away.
+/// lowered, and a descriptor below the spare can be free, so the watcher can
+/// take a watch past the limit and answer it before it turns one away.
 #[cfg(target_os = "linux")]
 fn a_watch_past_the_limit(home: &Path, watcher: &Watcher) -> Vec<Consumer> {
     let mut answered = Consumer::connected_to(&watching_at(home));
     answered.sends("watch arkham").hears_an_answer();
 
-    limit_open_files(watcher.pid(), past_every_descriptor_held(watcher.pid()));
+    limit_open_files(watcher.pid(), past_its_spare(watcher.pid()));
     let mut taken_past_the_limit = vec![answered];
     loop {
         let mut consumer = Consumer::connected_to(&watching_at(home));
