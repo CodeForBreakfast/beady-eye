@@ -2357,13 +2357,13 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
 }
 
 /// An input that could lengthen a list a template draws would let the
-/// reader grow the surface past the page's cap, so the page refuses it. One
+/// reader grow the surface past the cap, so both viewers refuse it. One
 /// writing inside an item the list already holds lengthens nothing, as a
 /// CheckBox on each row does, and nor does a single choice writing its one
 /// item over a list that holds one already. A picker the window cannot read
 /// is refused for that before its list is looked at.
 #[test]
-fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused_on_the_page() {
+fn a_surface_whose_input_could_lengthen_a_list_a_template_draws_is_refused() {
     let with_all = |inputs: Vec<Value>, model: &Value| {
         let named: Vec<String> = (0..inputs.len()).map(|at| format!("input{at}")).collect();
         let children: Vec<&str> = ["list"]
@@ -3605,8 +3605,12 @@ fn a_list_that_looks_up_a_long_path_for_every_item_is_too_large() {
         json!({"id": "root", "component": "List", "children": {"componentId": "berth", "path": "/berths"}}),
         json!({"id": "berth", "component": "Text", "text": {"@path": path}}),
     ];
-    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 10_000]}));
-    assert_eq!(drawn_rows(&stored, 60).err(), Some(Refusal::TooLarge));
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 4_000]}));
+    let surface = read(&stored, "ark-7d3").expect("it reads");
+    assert_eq!(
+        surface.drawn(60, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Each item of a list matches a pattern against a value. Each match pays
@@ -3634,8 +3638,12 @@ fn a_list_of_cards_whose_borders_cost_more_than_the_budget_is_too_large() {
         json!({"id": "berth", "component": "Card", "child": "name"}),
         json!({"id": "name", "component": "Text", "text": "N"}),
     ];
-    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 50_000]}));
-    assert_eq!(drawn_rows(&stored, 200).err(), Some(Refusal::TooLarge));
+    let stored = stored_with("ark-7d3", components, json!({"berths": vec![0; 3_000]}));
+    let surface = read(&stored, "ark-7d3").expect("it reads");
+    assert_eq!(
+        surface.drawn(1_000, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// An Icon can be drawn from an SVG path, which the terminal does not draw,

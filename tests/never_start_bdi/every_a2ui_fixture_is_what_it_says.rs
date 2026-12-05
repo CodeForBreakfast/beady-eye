@@ -106,8 +106,8 @@ const COVERED_FUNCTIONS: [&str; 12] = [
 ];
 
 /// Every reason the convention gives a viewer for drawing the description
-/// instead, and the one `bdi` adds, as an expectation's `because` names it.
-const REASONS: [&str; 7] = [
+/// instead, and the two `bdi` adds, as an expectation's `because` names it.
+const REASONS: [&str; 8] = [
     "malformed",
     "surface_id",
     "version",
@@ -115,6 +115,7 @@ const REASONS: [&str; 7] = [
     "component",
     "agent_function",
     "too_large",
+    "grows",
 ];
 
 const CREATE_SURFACE_KEYS: [&str; 6] = [
@@ -319,9 +320,18 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     }
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
     let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
-    let mut left = MOST_DRAWN;
-    if !draws_within(&components, &model, "root", "", &mut left) {
+    let mut walk = Walk {
+        components: &components,
+        model: &model,
+        left: MOST_DRAWN,
+        writes: Vec::new(),
+        lists: Vec::new(),
+    };
+    if !walk.draws_within("root", "", 1) {
         return Err("too_large");
+    }
+    if walk.grows() {
+        return Err("grows");
     }
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
@@ -346,40 +356,110 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
 /// each place it is drawn.
 const MOST_DRAWN: usize = 10_000;
 
-/// Whether the component `id`, and everything drawn inside it, takes no
-/// more than `left` of the components a surface may draw, where relative
-/// paths start from `base`. Counts what it takes from `left`.
-fn draws_within(
-    components: &BTreeMap<String, Map<String, Value>>,
-    model: &Value,
-    id: &str,
-    base: &str,
-    left: &mut usize,
-) -> bool {
-    let Some(rest) = left.checked_sub(1) else {
-        return false;
-    };
-    *left = rest;
-    let mut templates = Vec::new();
-    let listed = children(&components[id], &mut templates);
-    let drawn_from_a_template = |child: &String| templates.iter().any(|(id, _)| id == child);
-    listed
-        .iter()
-        .filter(|child| !drawn_from_a_template(child))
-        .all(|child| draws_within(components, model, child, base, left))
-        && templates.iter().all(|(child, path)| {
-            let list = if path.starts_with('/') {
-                path.clone()
-            } else {
-                format!("{base}/{path}")
-            };
-            let items = model
-                .pointer(&list)
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            (0..items)
-                .all(|item| draws_within(components, model, child, &format!("{list}/{item}"), left))
+/// The most components a surface may nest one inside another, the root
+/// included.
+const MOST_NESTED: usize = 64;
+
+/// The basic catalog's components that write their `value` as the reader
+/// changes it.
+const INPUTS: [&str; 5] = [
+    "TextField",
+    "CheckBox",
+    "ChoicePicker",
+    "Slider",
+    "DateTimeInput",
+];
+
+/// The components a surface draws from its root, with what each input
+/// writes and each list a template draws.
+struct Walk<'a> {
+    components: &'a BTreeMap<String, Map<String, Value>>,
+    model: &'a Value,
+    /// How many more components the surface may draw.
+    left: usize,
+    /// The JSON Pointer each input's value is bound to.
+    writes: Vec<String>,
+    /// The JSON Pointer of each list a template draws, and how many items
+    /// it holds.
+    lists: Vec<(String, usize)>,
+}
+
+impl Walk<'_> {
+    /// Whether the component `id`, `depth` deep, and everything drawn inside
+    /// it, nest no deeper than a surface may and take no more of the
+    /// components it may draw than are left, where relative paths start
+    /// from `base`.
+    fn draws_within(&mut self, id: &str, base: &str, depth: usize) -> bool {
+        let Some(rest) = self.left.checked_sub(1) else {
+            return false;
+        };
+        if depth > MOST_NESTED {
+            return false;
+        }
+        self.left = rest;
+        let component = &self.components[id];
+        let kind = component.get("component").and_then(Value::as_str);
+        let bound = component
+            .get("value")
+            .and_then(|value| value.get("@path"))
+            .and_then(Value::as_str);
+        if let (Some(kind), Some(path)) = (kind, bound) {
+            if INPUTS.contains(&kind) {
+                self.writes.push(pointer(base, path));
+            }
+        }
+        let mut templates = Vec::new();
+        let listed = children(component, &mut templates);
+        let drawn_from_a_template = |child: &String| templates.iter().any(|(id, _)| id == child);
+        listed
+            .iter()
+            .filter(|child| !drawn_from_a_template(child))
+            .all(|child| self.draws_within(child, base, depth + 1))
+            && templates.iter().all(|(child, path)| {
+                let list = pointer(base, path);
+                let items = self
+                    .model
+                    .pointer(&list)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                self.lists.push((list.clone(), items));
+                (0..items)
+                    .all(|item| self.draws_within(child, &format!("{list}/{item}"), depth + 1))
+            })
+    }
+
+    /// Whether an input writes at a list a template draws, or at an item
+    /// past its end, so that the reader could lengthen the list.
+    fn grows(&self) -> bool {
+        self.writes.iter().any(|write| {
+            self.lists.iter().any(|(list, items)| {
+                write == list
+                    || write
+                        .strip_prefix(list.as_str())
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .is_some_and(|rest| {
+                            let item = rest.split('/').next().unwrap_or_default();
+                            item.parse::<usize>().map_or(true, |item| item >= *items)
+                        })
+            })
         })
+    }
+}
+
+/// The JSON Pointer A2UI's renderer reads `path` at from `base`: `path`
+/// itself where it starts with `/`, `base` where it is empty or `.`, and
+/// `path` under `base` otherwise, with every empty segment dropped.
+fn pointer(base: &str, path: &str) -> String {
+    let joined = match path {
+        absolute if absolute.starts_with('/') => absolute.to_owned(),
+        "" | "." => base.to_owned(),
+        relative => format!("{base}/{relative}"),
+    };
+    joined
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
 }
 
 /// Checks a message against one of A2UI v1.0's own schemas, with the basic

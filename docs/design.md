@@ -1913,7 +1913,10 @@ follows. A pattern may compile to four kilobytes, and one that compiles
 larger matches nothing. Each match costs 257, and 256 more for each byte of
 the value, as though the pattern compiled to the most it may. The
 convention sets no limit, and these keep one bead from costing the window
-more than any reader could read. `bdi web` refuses every surface the window
+more than any reader could read. The window refuses a surface, too, where
+one of its inputs could lengthen a list a template draws. Its limits are
+checked as the surface is read, and an edit there could take it past them
+after that. `bdi web` refuses every surface the window
 refuses on reading it, for the same reason, but for the budget, which
 belongs to the window alone. The budget counts the rows the terminal lays
 out, so it changes with the window's width, while the page leaves its
@@ -5270,10 +5273,9 @@ checks a surface as the bead window reads it before it draws the page, and
 the page falls back on what the window refuses, for the same reason. The
 reader's browser draws each component as an element of its own, and a few
 components that name each other many times over can expand into millions,
-which the cap of ten thousand components keeps from it. The page adds one
-reason of its own. A surface is refused where one of its inputs could
-lengthen a list a template draws, because the reader could then grow it
-past that cap. Where the
+which the cap of ten thousand components keeps from it. Both viewers
+refuse a surface where one of its inputs could lengthen a list a template
+draws, because the reader could then grow it past that cap. Where the
 renderer refuses a surface `bdi` let through, fails to draw it, or reports
 a part it could not work out, such as a function's words, the page keeps
 the whole description under a line saying so. That holds for a part

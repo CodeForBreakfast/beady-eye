@@ -324,8 +324,8 @@ pub enum Refusal {
     /// no limit, and these are `bdi`'s own: past them a surface costs a
     /// viewer more to draw than any reader could read.
     TooLarge,
-    /// On the page, holding an input that could lengthen a list a template
-    /// draws, so the reader could grow the surface past `MOST_DRAWN`.
+    /// Holding an input that could lengthen a list a template draws, so the
+    /// reader could grow the surface past `MOST_DRAWN`.
     Grows,
 }
 
@@ -644,18 +644,6 @@ fn an_identifier(name: &str) -> bool {
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
-    let (surface, written) = readable(stored, bead)?;
-    Expanding::new(&written, &surface.model).expand(drawn::ROOT, "")?;
-    Ok(surface)
-}
-
-/// `stored` read as both viewers read it, with each component as its writer
-/// wrote it, by its id, but for the count of what it expands into, which
-/// each viewer makes as it walks the surface.
-fn readable(
-    stored: &str,
-    bead: &str,
-) -> Result<(Surface, BTreeMap<String, Map<String, Value>>), Refusal> {
     let Checked { written, model } = checked(stored, bead)?;
     let weights = written
         .iter()
@@ -676,14 +664,18 @@ fn readable(
         return Err(Refusal::Malformed);
     }
     nested_well(&components)?;
-    let surface = Surface {
+    let mut expanding = Expanding::new(&written, &model);
+    expanding.expand(drawn::ROOT, "")?;
+    if grows(&expanding, &written) {
+        return Err(Refusal::Grows);
+    }
+    Ok(Surface {
         id: bead.to_string(),
         components,
         weights,
         model,
         opened: Opened::default(),
-    };
-    Ok((surface, written))
+    })
 }
 
 /// Whether `bdi web` can draw `stored`, the value a bead's surface key holds,
@@ -692,11 +684,15 @@ fn readable(
 /// refuses, for the same reason, and draws the rest with A2UI's own
 /// renderer, which refuses anything else it finds wrong as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let (Surface { model, .. }, written) = readable(stored, bead)?;
-    let mut expanding = Expanding::new(&written, &model);
-    expanding.expand(drawn::ROOT, "")?;
+    read(stored, bead).map(drop)
+}
+
+/// Whether an input in the surface `expanding` walked, its components
+/// `written` as their writer wrote them, could lengthen a list a template
+/// draws.
+fn grows(expanding: &Expanding, written: &BTreeMap<String, Map<String, Value>>) -> bool {
     let mut what_each_writes = BTreeMap::new();
-    let grows = expanding.writes.iter().any(|(write, input)| {
+    expanding.writes.iter().any(|(write, input)| {
         let alone = what_each_writes
             .entry(*input)
             .or_insert_with(|| what_it_writes(&written[*input]));
@@ -713,18 +709,14 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
                 .get(list)
                 .is_some_and(|now| lengthens(write, writes, list, *now))
         })
-    });
-    if grows {
-        return Err(Refusal::Grows);
-    }
-    Ok(())
+    })
 }
 
 /// The walk that counts the components a surface expands into.
 struct Expanding<'a> {
     written: &'a BTreeMap<String, Map<String, Value>>,
     model: &'a Value,
-    /// How many more components the page may draw.
+    /// How many more components the surface may expand into.
     left: usize,
     /// The components the walk is inside, outermost first.
     on_the_way: Vec<&'a str>,
@@ -839,7 +831,7 @@ fn bindings(value: &Value, base: &str, bound: &mut BTreeSet<String>) {
 /// of the surface `stored` reaches, for the bead `bead`, a list template's
 /// bindings once for each item of the list it draws, as A2UI's renderer
 /// reads them. The first reason the convention gives where the surface
-/// cannot be drawn on the page.
+/// cannot be read.
 fn bound_by(stored: &str, bead: &str) -> Result<BTreeSet<String>, Refusal> {
     let Checked { written, model } = checked(stored, bead)?;
     let mut expanding = Expanding::new(&written, &model).gathering_bindings();
