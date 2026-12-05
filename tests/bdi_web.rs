@@ -2955,6 +2955,57 @@ fn an_a2ui_divider_shows_between_children_a_row_or_column_centres() {
     assert_eq!(rules.as_array().map(Vec::len), Some(2), "{rules}");
 }
 
+/// A horizontal Divider with a weight in a Row that centres its children
+/// draws its rule across the middle of the Row, as the Row aligns it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_divider_across_a_row_keeps_to_the_rows_alignment() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-divider-across",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut divided = a_surface_saying("Two lamps");
+    divided["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "shelf"]);
+    let components = divided["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list");
+    components.extend([
+        serde_json::json!({"id": "shelf", "component": "Row", "align": "center",
+                           "children": ["brass", "level", "tin"]}),
+        serde_json::json!({"id": "level", "component": "Divider", "axis": "horizontal",
+                           "weight": 1}),
+        serde_json::json!({"id": "brass", "component": "Card", "child": "brass_said"}),
+        serde_json::json!({"id": "brass_said", "component": "Text",
+                           "text": "Brass\n\nPolished.\n\nHung by the door.\n\nLit at dusk."}),
+        serde_json::json!({"id": "tin", "component": "Card", "child": "tin_said"}),
+        serde_json::json!({"id": "tin_said", "component": "Text", "text": "Tin"}),
+    ]);
+    let (_web, address, _tracker) = serving(&home, &surfaced("Two lamps", &divided), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1400,
+        900,
+    );
+    page.until(
+        "document.querySelectorAll('aside .a2ui[data-drawn] a2ui-divider hr').length === 1",
+        GIVING_UP,
+    );
+
+    let off_centre = page.evaluate(
+        r#"(() => {
+  const middle = (box) => box.top + box.height / 2;
+  const rule = document.querySelector("aside .a2ui a2ui-divider hr");
+  const row = rule.closest("a2ui-divider").parentElement;
+  return Math.abs(middle(rule.getBoundingClientRect()) - middle(row.getBoundingClientRect()));
+})()"#,
+    );
+    assert!(
+        off_centre.as_f64().expect("a distance") <= 2.0,
+        "the rule sits {off_centre} px from the middle of its Row"
+    );
+}
+
 /// `surfaced`, with the bead beneath labelled `human`, so a writable page
 /// offers it a response.
 fn surfaced_needing_a_human(description: &str, surface: &serde_json::Value) -> String {
