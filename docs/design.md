@@ -1877,7 +1877,8 @@ which every call to a basic catalog function gives the arguments the catalog
 defines for it, as A2UI's reference renderer checks them, whether the call is written as JSON or inside a
 `formatString` template, and every `${` a template does not escape opens an
 expression that reads by the grammar of A2UI's reference renderer, and
-every component and call resolves to a catalog, its own or the surface's
+every component has an id other than the empty one, which that renderer
+takes for a missing id, and every component and call resolves to a catalog, its own or the surface's
 default, as that renderer resolves them, and every extension its metadata
 or a component's names is named by an identifier; its
 version is
@@ -4376,8 +4377,8 @@ its own:
   lies beside it.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
-- **Icon** draws as one glyph. An icon the catalog does not name, or one
-  drawn from an SVG path, draws as `◇`.
+- **Icon** draws as one glyph. A name a binding brings that the catalog
+  does not list, or an icon drawn from an SVG path, draws as `◇`.
 - **Image** draws its picture where the terminal draws pictures, as the
   next paragraph says. Under the picture, or in its place where there is
   none, it draws `▣`, its description whole as one
