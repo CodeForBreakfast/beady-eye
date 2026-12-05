@@ -320,10 +320,16 @@ impl Shown {
         self.pictured.draws(draws)
     }
 
-    /// Take what came of fetching a picture, reporting whether the screen
-    /// has changed.
+    /// Take what came of fetching a picture, reporting whether there is a
+    /// picture to send.
     fn fetched(&mut self, fetched: Fetched) -> bool {
         self.pictured.fetched(fetched)
+    }
+
+    /// Take the terminal's word on whether it holds the picture sent it
+    /// under `id`, reporting whether the screen has changed.
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool {
+        self.pictured.holds(id, holds)
     }
 
     /// Ask for each picture the bead window would draw and the terminal
@@ -1456,6 +1462,10 @@ impl<B: PutBack> View for Screen<B> {
 
     fn fetched(&mut self, fetched: Fetched) -> bool {
         self.shown.fetched(fetched)
+    }
+
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool {
+        self.shown.holds_picture(id, holds)
     }
 
     fn reread(&mut self, now: DateTime<Utc>) {
@@ -3086,6 +3096,17 @@ mod tests {
                 height: 80,
             }),
         }));
+        assert!(
+            shown.pictured.sending().contains("\x1b_Ga=t,"),
+            "the picture is sent"
+        );
+        let page = bead_page(&mut shown, 120, 40);
+        assert!(
+            !pictured(&page),
+            "drawn before the terminal holds it: {page:#?}"
+        );
+
+        assert!(shown.holds_picture(crate::tui::pictured::FIRST_ID, true));
         let page = bead_page(&mut shown, 120, 40);
         assert!(pictured(&page), "{page:#?}");
         assert!(page.iter().any(|row| row.contains(CHART)), "{page:#?}");

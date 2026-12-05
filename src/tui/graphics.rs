@@ -6,9 +6,9 @@
 //! terminal's input, where crossterm reads it as keys, so the keys thread
 //! hears it among the reader's keystrokes, drops it, and tells the loop.
 //! A terminal that never answers costs nothing, and every key typed ahead
-//! of the answer still reaches the loop. Any other reply the terminal makes
-//! to the protocol, such as an error about a picture, is dropped there too,
-//! so none reaches the loop as keys.
+//! of the answer still reaches the loop. The terminal's reply to a picture
+//! sent it, saying whether it holds the picture, is taken out the same way,
+//! and any other reply is dropped, so none reaches the loop as keys.
 //!
 //! crossterm reads an escape as Alt on the character after it, and as Esc
 //! where it is the last of what one read brought. So a reply that reaches
@@ -34,16 +34,16 @@ const OPENS: &str = "\x1b_G";
 /// What every reply to the protocol says last.
 const CLOSES: &str = "\x1b\\";
 
-/// What the answer to the query says, up to where it says whether the
-/// terminal draws.
-const ANSWERED: &str = "\x1b_Gi=31;";
+/// The image id the query asks under, which its answer names.
+const ASKED: u32 = 31;
 
-/// The answer where the terminal draws pictures.
-const DRAWS: &str = "\x1b_Gi=31;OK\x1b\\";
+/// What a reply says where the terminal did what it was asked.
+const DONE: &str = "OK";
 
-/// The longest reply heard. A real one is a few dozen characters, and a
-/// longer run of keys is the reader typing.
-const LONGEST_REPLY: usize = 128;
+/// The longest reply heard. A real one is a few dozen characters, or a
+/// few hundred where an error says why at length, and a longer run of keys
+/// is the reader typing.
+const LONGEST_REPLY: usize = 512;
 
 /// What the keys thread makes of one key.
 #[derive(Debug, PartialEq)]
@@ -52,6 +52,9 @@ pub(super) enum Heard {
     Keys(Vec<KeyEvent>),
     /// The terminal's answer, and whether it draws pictures.
     Answered(bool),
+    /// The terminal's reply to the picture sent it under an id, and whether
+    /// it holds the picture.
+    Holds(u32, bool),
 }
 
 /// The keys heard so far that may be the start of a reply to the
@@ -79,11 +82,9 @@ impl Answer {
         self.said.push_str(&text);
         let said = self.said.as_str();
         if said.len() > OPENS.len() && said.starts_with(OPENS) && said.ends_with(CLOSES) {
-            let answered = said
-                .starts_with(ANSWERED)
-                .then(|| Heard::Answered(said == DRAWS));
+            let replied = replied(said);
             self.waited();
-            return answered;
+            return replied;
         }
         if begins_a_reply(said) {
             return None;
@@ -108,6 +109,23 @@ fn begins_a_reply(said: &str) -> bool {
     };
     let escaped_last = body.find('\x1b').is_none_or(|at| at + 1 == body.len());
     escaped_last && said.len() <= LONGEST_REPLY
+}
+
+/// What the reply `said` tells, where it names the image it is about.
+fn replied(said: &str) -> Option<Heard> {
+    let body = said.strip_prefix(OPENS)?.strip_suffix(CLOSES)?;
+    let (keys, message) = body.split_once(';')?;
+    let id: u32 = keys
+        .split(',')
+        .find_map(|key| key.strip_prefix("i="))?
+        .parse()
+        .ok()?;
+    let done = message == DONE;
+    Some(if id == ASKED {
+        Heard::Answered(done)
+    } else {
+        Heard::Holds(id, done)
+    })
 }
 
 /// What the terminal sent for `key`, where it is a character with no
@@ -150,20 +168,20 @@ mod tests {
     }
 
     /// Everything `keys` are heard as, keys run together, with whatever is
-    /// still held back given up on at the end.
-    fn heard(keys: Vec<KeyEvent>) -> (Vec<KeyEvent>, Vec<bool>) {
+    /// still held back given up on at the end, and what else is heard.
+    fn heard(keys: Vec<KeyEvent>) -> (Vec<KeyEvent>, Vec<Heard>) {
         let mut answer = Answer::default();
         let mut pressed = Vec::new();
-        let mut answered = Vec::new();
+        let mut replies = Vec::new();
         for key in keys {
             match answer.heard(key) {
                 Some(Heard::Keys(keys)) => pressed.extend(keys),
-                Some(Heard::Answered(draws)) => answered.push(draws),
+                Some(reply) => replies.push(reply),
                 None => {}
             }
         }
         pressed.extend(answer.waited());
-        (pressed, answered)
+        (pressed, replies)
     }
 
     /// The terminal's answer among keys typed before and after it is taken
@@ -171,7 +189,10 @@ mod tests {
     #[test]
     fn an_answer_among_keys_says_the_terminal_draws_and_leaves_the_keys() {
         let keys = read_as_keys("jj\x1b_Gi=31;OK\x1b\\k");
-        assert_eq!(heard(keys), (read_as_keys("jjk"), vec![true]));
+        assert_eq!(
+            heard(keys),
+            (read_as_keys("jjk"), vec![Heard::Answered(true)])
+        );
     }
 
     /// A terminal that knows the protocol but cannot draw says so with an
@@ -179,15 +200,41 @@ mod tests {
     #[test]
     fn an_error_for_an_answer_says_the_terminal_does_not_draw() {
         let keys = read_as_keys("\x1b_Gi=31;EINVAL:Zero width/height not allowed\x1b\\");
-        assert_eq!(heard(keys), (Vec::new(), vec![false]));
+        assert_eq!(heard(keys), (Vec::new(), vec![Heard::Answered(false)]));
     }
 
-    /// The terminal's reply to anything else the protocol was sent, such
-    /// as an error about a picture, reaches the loop as nothing at all.
+    /// The terminal's reply to a picture sent it says whether it holds the
+    /// picture, under the id it was sent under, and leaves the keys around
+    /// it.
     #[test]
-    fn a_reply_about_a_picture_is_dropped() {
-        let keys = read_as_keys("j\x1b_Gi=12386305;ENOENT:No such image\x1b\\k");
-        assert_eq!(heard(keys), (read_as_keys("jk"), Vec::new()));
+    fn a_reply_about_a_picture_says_whether_the_terminal_holds_it() {
+        let keys = read_as_keys("j\x1b_Gi=12386305;OK\x1b\\k");
+        assert_eq!(
+            heard(keys),
+            (read_as_keys("jk"), vec![Heard::Holds(12_386_305, true)])
+        );
+        let keys = read_as_keys("j\x1b_Gi=12386305;EBADPNG:Failed to decode PNG\x1b\\k");
+        assert_eq!(
+            heard(keys),
+            (read_as_keys("jk"), vec![Heard::Holds(12_386_305, false)])
+        );
+        let why = "a decoder's word on what is wrong ".repeat(6);
+        let keys = read_as_keys(&format!("j\x1b_Gi=12386305;EINVAL:{why}\x1b\\k"));
+        assert_eq!(
+            heard(keys),
+            (read_as_keys("jk"), vec![Heard::Holds(12_386_305, false)]),
+            "an error that says why at length"
+        );
+    }
+
+    /// A reply that names no picture says nothing `bdi` can use, and
+    /// reaches the loop as nothing at all.
+    #[test]
+    fn a_reply_naming_no_picture_is_dropped() {
+        for reply in ["\x1b_G;EINVAL:Unknown action\x1b\\", "\x1b_Gi=x;OK\x1b\\"] {
+            let keys = read_as_keys(&format!("j{reply}k"));
+            assert_eq!(heard(keys), (read_as_keys("jk"), Vec::new()), "{reply:?}");
+        }
     }
 
     /// Keys that only start the way a reply starts are the reader's, and
@@ -225,7 +272,7 @@ mod tests {
             keys.extend(read_as_keys(rest));
             assert_eq!(
                 heard(keys),
-                (read_as_keys("jk"), vec![true]),
+                (read_as_keys("jk"), vec![Heard::Answered(true)]),
                 "{first:?} then {rest:?}"
             );
         }

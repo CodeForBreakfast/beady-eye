@@ -415,7 +415,8 @@ pub(crate) fn placed(id: u32, columns: usize, rows: usize) -> String {
 const CHUNK: usize = 4096;
 
 /// What sends the PNG `png` to the terminal under the id `id`, to be placed
-/// later, in as many escapes as its encoding takes.
+/// later, in as many escapes as its encoding takes. The terminal answers
+/// whether it holds the picture once it has decoded it.
 pub(crate) fn transmitted(id: u32, png: &[u8]) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(png);
     let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(CHUNK).collect();
@@ -424,11 +425,9 @@ pub(crate) fn transmitted(id: u32, png: &[u8]) -> String {
         let more = u8::from(at + 1 < chunks.len());
         let chunk = std::str::from_utf8(chunk).unwrap_or_default();
         if at == 0 {
-            said.push_str(&format!(
-                "\x1b_Ga=t,f=100,i={id},q=2,m={more};{chunk}\x1b\\"
-            ));
+            said.push_str(&format!("\x1b_Ga=t,f=100,i={id},m={more};{chunk}\x1b\\"));
         } else {
-            said.push_str(&format!("\x1b_Gq=2,m={more};{chunk}\x1b\\"));
+            said.push_str(&format!("\x1b_Gm={more};{chunk}\x1b\\"));
         }
     }
     said
@@ -515,12 +514,14 @@ mod tests {
         }
     }
 
+    /// A picture is sent in chunks, the last of which says it is the last,
+    /// and the terminal is left to answer whether it holds the picture.
     #[test]
     fn a_picture_is_sent_in_chunks_the_last_of_which_says_it_is_the_last() {
         let said = transmitted(7, &vec![0; 6000]);
         let escapes: Vec<&str> = said.split("\x1b\\").filter(|e| !e.is_empty()).collect();
         assert_eq!(escapes.len(), 2, "{escapes:?}");
-        assert!(escapes[0].starts_with("\x1b_Ga=t,f=100,i=7,q=2,m=1;"));
-        assert!(escapes[1].starts_with("\x1b_Gq=2,m=0;"));
+        assert!(escapes[0].starts_with("\x1b_Ga=t,f=100,i=7,m=1;"));
+        assert!(escapes[1].starts_with("\x1b_Gm=0;"));
     }
 }

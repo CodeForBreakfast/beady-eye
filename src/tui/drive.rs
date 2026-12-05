@@ -60,6 +60,9 @@ pub(super) enum Event {
     Wrote(Wrote),
     /// The terminal has answered whether it draws pictures.
     DrawsPictures(bool),
+    /// The terminal has said whether it holds the picture sent it under an
+    /// id.
+    HoldsPicture(u32, bool),
     /// A picture the bead window asked for has been fetched, or given up on.
     Fetched(Fetched),
     /// Something outside has asked `bdi` to stop.
@@ -226,6 +229,10 @@ pub(super) trait View {
     /// Take what came of fetching a picture the bead window asked for,
     /// reporting whether the screen has changed.
     fn fetched(&mut self, fetched: Fetched) -> bool;
+
+    /// Take the terminal's word on whether it holds the picture sent it
+    /// under `id`, reporting whether the screen has changed.
+    fn holds_picture(&mut self, id: u32, holds: bool) -> bool;
 
     /// Ask the provider for the pane the band is showing again, where the band has
     /// been showing it for its interval. Nothing on the screen changes for
@@ -891,6 +898,7 @@ fn answered(
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
         Event::DrawsPictures(draws) => view.draws_pictures(draws),
         Event::Fetched(fetched) => view.fetched(fetched),
+        Event::HoldsPicture(id, holds) => view.holds_picture(id, holds),
         // A write that landed has changed the bead, so its project is read
         // again to draw the bead as it now stands.
         Event::Wrote(wrote) => {
@@ -1195,6 +1203,10 @@ pub(super) mod tests {
         }
 
         fn fetched(&mut self, _fetched: Fetched) -> bool {
+            false
+        }
+
+        fn holds_picture(&mut self, _id: u32, _holds: bool) -> bool {
             false
         }
 

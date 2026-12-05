@@ -4,9 +4,10 @@
 //! Nothing is fetched until the terminal has said it draws pictures and the
 //! reader has opened the window on a bead whose surface names one. A picture
 //! that comes back is sent to the terminal before the next frame, and drawn
-//! in that frame. One that does not leaves its Image drawing its link.
+//! once the terminal says it holds it. One that does not come back, or that
+//! the terminal cannot hold, leaves its Image drawing its link.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::collect::picture::{Fetched, Fetches, Png};
 use crate::view::a2ui::picture::{self, Cell, Picture, Pictures};
@@ -14,7 +15,7 @@ use crate::view::a2ui::picture::{self, Cell, Picture, Pictures};
 /// The first id a picture is sent under. Ids are the terminal's to share
 /// among every program drawing in it, so `bdi`'s start well away from the
 /// small numbers another program counts up from.
-const FIRST_ID: u32 = 0xBD_0001;
+pub(super) const FIRST_ID: u32 = 0xBD_0001;
 
 /// The most pictures one run asks for, however many its surfaces name.
 const MOST_ASKED: usize = 256;
@@ -39,11 +40,16 @@ pub(super) struct Pictured {
     queued: VecDeque<String>,
     /// How many fetches are under way.
     fetching: usize,
-    /// The pictures the terminal holds, or will once `unsent` is sent.
+    /// The pictures the terminal holds.
     held: Pictures,
     /// Each picture fetched and not yet sent, with the id it is sent under.
     unsent: Vec<(u32, Png)>,
-    /// The memory the pictures held take in the terminal.
+    /// Each picture sent, by its id, with its URL, until the terminal says
+    /// whether it holds it.
+    sent: BTreeMap<u32, (String, Picture)>,
+    /// How many ids pictures have been given.
+    ids: u32,
+    /// The memory the pictures sent and held take in the terminal.
     decoded: u64,
 }
 
@@ -57,6 +63,8 @@ impl Pictured {
             fetching: 0,
             held: Pictures::NONE.clone(),
             unsent: Vec::new(),
+            sent: BTreeMap::new(),
+            ids: 0,
             decoded: 0,
         }
     }
@@ -101,33 +109,44 @@ impl Pictured {
         }
     }
 
-    /// Take what came of fetching a picture, reporting whether the screen
-    /// has changed.
+    /// Take what came of fetching a picture, reporting whether there is a
+    /// picture to send, which the next frame sends.
     pub(super) fn fetched(&mut self, fetched: Fetched) -> bool {
         self.fetching = self.fetching.saturating_sub(1);
         self.start();
         let Some(png) = fetched.png else {
             return false;
         };
-        let decoded = self.decoded + u64::from(png.width) * u64::from(png.height) * 4;
+        let decoded = self.decoded + decoded(png.width, png.height);
         if decoded > MOST_DECODED {
             return false;
         }
         self.decoded = decoded;
-        let Ok(count) = u32::try_from(self.held.held.len()) else {
-            return false;
+        let id = FIRST_ID + self.ids;
+        self.ids += 1;
+        let picture = Picture {
+            id,
+            width: png.width,
+            height: png.height,
         };
-        let id = FIRST_ID + count;
-        self.held.held.insert(
-            fetched.url,
-            Picture {
-                id,
-                width: png.width,
-                height: png.height,
-            },
-        );
+        self.sent.insert(id, (fetched.url, picture));
         self.unsent.push((id, png));
         true
+    }
+
+    /// Take the terminal's word on whether it holds the picture sent under
+    /// `id`, reporting whether the screen has changed. A picture it holds is
+    /// drawn from then on, and one it does not frees what it would take.
+    pub(super) fn holds(&mut self, id: u32, holds: bool) -> bool {
+        let Some((url, picture)) = self.sent.remove(&id) else {
+            return false;
+        };
+        if holds {
+            self.held.held.insert(url, picture);
+        } else {
+            self.decoded -= decoded(picture.width, picture.height);
+        }
+        holds
     }
 
     /// Take the size of the terminal's cells, where it says.
@@ -142,6 +161,12 @@ impl Pictured {
             .map(|(id, png)| picture::transmitted(id, &png.bytes))
             .collect()
     }
+}
+
+/// The memory a picture `width` by `height` pixels takes in the terminal
+/// once decoded, at four bytes a pixel.
+fn decoded(width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height) * 4
 }
 
 #[cfg(test)]
@@ -235,8 +260,21 @@ mod tests {
         assert_eq!(*asked.borrow(), [CHART]);
     }
 
+    fn chart(side: u32) -> Fetched {
+        Fetched {
+            url: CHART.to_string(),
+            png: Some(Png {
+                bytes: png_of(side, side),
+                width: side,
+                height: side,
+            }),
+        }
+    }
+
+    /// A fetched picture is sent once, and held once the terminal says it
+    /// holds it, so a picture the terminal never takes draws its link.
     #[test]
-    fn a_fetched_picture_is_held_and_sent_once() {
+    fn a_fetched_picture_is_sent_once_and_held_once_the_terminal_holds_it() {
         let (mut pictured, _) = asking();
         let png = png_of(640, 320);
         assert!(pictured.fetched(Fetched {
@@ -247,10 +285,35 @@ mod tests {
                 height: 320
             }),
         }));
-        let held = pictured.held().held[CHART];
-        assert_eq!((held.width, held.height), (640, 320));
-        assert_eq!(pictured.sending(), picture::transmitted(held.id, &png));
+        assert_eq!(pictured.sending(), picture::transmitted(FIRST_ID, &png));
         assert_eq!(pictured.sending(), "");
+        assert!(pictured.held().held.is_empty());
+
+        assert!(!pictured.holds(FIRST_ID + 1, true));
+        assert!(pictured.holds(FIRST_ID, true));
+        let held = pictured.held().held[CHART];
+        assert_eq!((held.id, held.width, held.height), (FIRST_ID, 640, 320));
+    }
+
+    /// A picture the terminal says it cannot hold, such as a PNG corrupt
+    /// past its header, is never held, so its Image draws its link, and
+    /// the memory kept for it is free for another.
+    #[test]
+    fn a_picture_the_terminal_refuses_is_not_held() {
+        let (mut pictured, _) = asking();
+        let side = 4096;
+        let fits = usize::try_from(MOST_DECODED / (u64::from(side) * u64::from(side) * 4))
+            .expect("a count");
+        for _ in 0..fits {
+            assert!(pictured.fetched(chart(side)));
+        }
+        pictured.sending();
+        assert!(!pictured.holds(FIRST_ID, false));
+        assert!(pictured.held().held.is_empty());
+        assert!(
+            pictured.fetched(chart(side)),
+            "the refused picture's memory is free"
+        );
     }
 
     /// The terminal drops pictures it holds once they take more memory than
@@ -281,8 +344,7 @@ mod tests {
             .collect();
         assert!(held[..fits].iter().all(|held| *held), "{held:?}");
         assert!(!held[fits]);
-        assert_eq!(pictured.held().held.len(), fits);
-        assert!(!pictured.held().held.contains_key(&urls[fits]));
+        assert_eq!(pictured.sending().matches("\x1b_Ga=t,").count(), fits);
     }
 
     #[test]

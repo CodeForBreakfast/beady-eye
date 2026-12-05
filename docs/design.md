@@ -4368,8 +4368,10 @@ its own:
   8 MiB and 4096 pixels across and down, and draws no picture for anything
   else.
   At most four pictures are fetched at once, and at most 256 in a run. The
-  terminal is sent each picture once, and the window draws it in kitty's
-  Unicode placeholder cells, as wide as its pixels fill and no wider than the
+  terminal is sent each picture once, and answers among the keys whether it
+  holds it. Until it says it does, the Image draws its link, so a PNG the
+  terminal cannot decode draws as its link. Once it does, the window draws
+  the picture in kitty's Unicode placeholder cells, as wide as its pixels fill and no wider than the
   window, so it scrolls and is covered as text is. Each size a picture is
   drawn at is a placement of its own, and every row of cells places it. The
   pictures sent take at most 256 MiB once the terminal has decoded them,

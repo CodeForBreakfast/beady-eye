@@ -305,7 +305,7 @@ impl Terminal for Crossterm {
 
 /// Read `terminal` until it has nothing more to say, telling the loop each
 /// thing it reports and taking out the terminal's answer to whether it
-/// draws pictures.
+/// draws pictures and its replies to the pictures sent it.
 ///
 /// An answer can reach `bdi` in parts, over ssh for one, so keys that begin
 /// like one are held back while more follows them within
@@ -329,6 +329,7 @@ fn heard_from(terminal: &mut impl Terminal, to: &Sender<Event>) {
             event::Event::Key(key) if key.kind == KeyEventKind::Press => match answer.heard(key) {
                 Some(graphics::Heard::Keys(keys)) => keys.into_iter().map(Event::Key).collect(),
                 Some(graphics::Heard::Answered(draws)) => vec![Event::DrawsPictures(draws)],
+                Some(graphics::Heard::Holds(id, holds)) => vec![Event::HoldsPicture(id, holds)],
                 None => Vec::new(),
             },
             read => match incoming(read) {
@@ -745,6 +746,28 @@ mod tests {
         drop(to_the_loop);
         let mut wanted = told("jj");
         wanted.push(Event::DrawsPictures(true));
+        wanted.extend(told("k"));
+        assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
+    }
+
+    /// The terminal's reply to a picture sent it is told to the loop as
+    /// whether it holds that picture, apart from the keys around it.
+    #[test]
+    fn the_terminals_reply_to_a_picture_is_told_apart_from_keys() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (_, nothing) = mpsc::channel();
+        let mut terminal = Bursts::of(
+            vec![
+                read_as("j"),
+                read_as("\x1b_Gi=12386305;OK\x1b\\"),
+                read_as("k"),
+            ],
+            nothing,
+        );
+        heard_from(&mut terminal, &to_the_loop);
+        drop(to_the_loop);
+        let mut wanted = told("j");
+        wanted.push(Event::HoldsPicture(12_386_305, true));
         wanted.extend(told("k"));
         assert_eq!(events.iter().collect::<Vec<_>>(), wanted);
     }
