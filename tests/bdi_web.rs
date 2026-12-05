@@ -2134,10 +2134,15 @@ fn a_surface_changing_under_the_reader_keeps_their_focus_and_their_words() {
     const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow many wicks?\n<!-- /a2ui -->";
     let home = a_home_naming_one_project_settled(
         "web-a2ui-changing",
-        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
     );
-    let (_web, address, tracker) =
-        serving(&home, &surfaced(MARKED, &a_surface_counting_wicks()), &[]);
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(MARKED, &a_surface_counting_wicks()),
+        &["--writes"],
+    );
     let mut page = browser::Browser::open(
         &home,
         &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
@@ -2173,7 +2178,7 @@ fn a_surface_changing_under_the_reader_keeps_their_focus_and_their_words() {
         {"id": "even", "component": "Text", "text": "Trim them to an even length"}
     ]);
     trimming["createSurface"]["dataModel"] = serde_json::json!({"note": ""});
-    tracker.holds(&surfaced(MARKED, &trimming));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &trimming));
     page.until(
         "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('even length') \
          && !!document.querySelector('aside .a2ui[data-drawn]')",
@@ -2191,14 +2196,15 @@ fn a_surface_changing_under_the_reader_keeps_their_focus_and_their_words() {
         "the change cost the reader their note or their place, or dropped the count without a word"
     );
 
-    // A surface binding the same path under another id still takes the
-    // words, and the panel takes the focus the gone field held.
+    // A surface binding the same path under another id, and spelling it
+    // relative to the root, still takes the words, and the panel takes the
+    // focus the gone field held.
     let mut remarking = trimming.clone();
     remarking["createSurface"]["components"] = serde_json::json!([
         {"id": "root", "component": "Column", "children": ["remark"]},
-        {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "/note"}}
+        {"id": "remark", "component": "TextField", "label": "Remark", "value": {"@path": "note"}}
     ]);
-    tracker.holds(&surfaced(MARKED, &remarking));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &remarking));
     page.until(
         &format!(
             "!!{} && !!document.querySelector('aside .a2ui[data-drawn]')",
@@ -2213,6 +2219,418 @@ fn a_surface_changing_under_the_reader_keeps_their_focus_and_their_words() {
         )),
         serde_json::json!(["Trim them", true]),
         "the words or the focus went with the field that held them"
+    );
+}
+
+/// A value typed in a List's row carries into a changed surface that draws
+/// the same row, under the row's own data path. A surface that still
+/// defines the List but no longer reaches it from its root draws no row, so
+/// the page says the value was dropped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_value_typed_in_a_list_row_carries_only_into_a_row_the_changed_surface_draws() {
+    a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+        "web-a2ui-rows",
+        &serde_json::json!({"@path": "length"}),
+        &serde_json::json!([{"length": ""}, {"length": ""}]),
+        "/wicks/1/length",
+    );
+}
+
+/// A row's field bound to `.` writes the row itself, and carries under the
+/// row's own path as a field of the row does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_value_typed_in_a_list_row_bound_to_the_row_itself_carries_into_the_changed_surface() {
+    a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+        "web-a2ui-row-itself",
+        &serde_json::json!({"@path": "."}),
+        &serde_json::json!(["", ""]),
+        "/wicks/1",
+    );
+}
+
+/// Serves a surface whose List draws a field bound by `bound` in each row of
+/// `wicks`, types in the second row's field, and changes the surface twice:
+/// once drawing the same rows, which keep the value, and once reaching no
+/// row from its root, beside a stray field bound to `stray`, which says the
+/// value was dropped.
+#[cfg(target_os = "linux")]
+fn a_value_typed_in_the_second_row_carries_only_into_a_drawn_row(
+    project: &str,
+    bound: &serde_json::Value,
+    wicks: &serde_json::Value,
+    stray: &str,
+) {
+    const MARKED: &str =
+        "The lamp is dim.\n\n<!-- a2ui -->\nHow long are the wicks?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        project,
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let measuring = |said: &str, reached: serde_json::Value| {
+        serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "Column", "children": reached},
+                {"id": "said", "component": "Text", "text": said},
+                {"id": "wicks", "component": "List", "children": {"componentId": "wick", "path": "/wicks"}},
+                {"id": "wick", "component": "TextField", "label": "Length", "value": bound}
+            ],
+            "dataModel": {"wicks": wicks}
+        }})
+    };
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(
+            MARKED,
+            &measuring("Measure each wick", serde_json::json!(["said", "wicks"])),
+        ),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let drawn = "!!document.querySelector('aside .a2ui[data-drawn]')";
+    page.until(drawn, GIVING_UP);
+    let second_wick = "document.querySelectorAll('aside .a2ui a2ui-basic-textfield input')[1]";
+    page.evaluate(&format!("{second_wick}.focus()"));
+    page.type_text("Long");
+    page.until(&format!("{second_wick}.value === 'Long'"), GIVING_UP);
+    let dropped = "(() => { const it = document.querySelector('aside .dropped'); \
+                   return !!it && getComputedStyle(it).display !== 'none'; })()";
+
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &measuring(
+            "Measure each wick again",
+            serde_json::json!(["said", "wicks"]),
+        ),
+    ));
+    page.until(
+        &format!(
+            "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('again') && {drawn}"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(&format!(
+            "({{ length: {second_wick}?.value ?? null, typing: document.activeElement === {second_wick}, \
+                dropped: {dropped} }})"
+        )),
+        serde_json::json!({"length": "Long", "typing": true, "dropped": false}),
+        "the row the reader typed in lost their words or their place, or the page said it dropped them"
+    );
+
+    // The root reaches neither the List nor a field binding the row's path.
+    let mut unreached = measuring("Say nothing of wicks", serde_json::json!(["said"]));
+    unreached["createSurface"]["components"]
+        .as_array_mut()
+        .expect("the components are a list")
+        .push(serde_json::json!(
+            {"id": "stray", "component": "TextField", "label": "Stray", "value": {"@path": stray}}
+        ));
+    tracker.holds(&surfaced_needing_a_human(MARKED, &unreached));
+    page.until(
+        &format!(
+            "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('nothing') && {drawn}"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(&format!("[{second_wick}?.value ?? null, {dropped}]")),
+        serde_json::json!([null, true]),
+        "a row no longer drawn took the reader's words without a word"
+    );
+}
+
+/// The focus on one option of a ChoicePicker goes back to that option in a
+/// changed surface that still draws the picker, wherever the option now
+/// sits, so that the reader's next press chooses what they were on.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_option_a_reader_was_on_keeps_the_focus_when_the_surface_changes() {
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nWhich oils?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-option",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let choosing = |said: &str, oils: &[&str]| {
+        let options: Vec<_> = oils
+            .iter()
+            .map(|oil| serde_json::json!({"label": oil, "value": oil}))
+            .collect();
+        serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "Column", "children": ["said", "oils"]},
+                {"id": "said", "component": "Text", "text": said},
+                {"id": "oils", "component": "ChoicePicker", "variant": "multipleSelection",
+                 "options": options, "value": {"@path": "/oils"}}
+            ],
+            "dataModel": {"oils": []}
+        }})
+    };
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(
+            MARKED,
+            &choosing("Choose the oils", &["whale", "colza", "olive"]),
+        ),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let drawn = "!!document.querySelector('aside .a2ui[data-drawn]')";
+    page.until(drawn, GIVING_UP);
+    page.evaluate("document.querySelector('aside .a2ui input[value=\"colza\"]').focus()");
+    page.until("document.activeElement?.value === 'colza'", GIVING_UP);
+
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &choosing("Choose the oils again", &["olive", "whale", "colza"]),
+    ));
+    page.until(
+        &format!(
+            "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('again') && {drawn}"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(
+            "[document.activeElement?.value ?? null, \
+              !!document.querySelector('aside .a2ui')?.contains(document.activeElement)]"
+        ),
+        serde_json::json!(["colza", true]),
+        "the focus left the option the reader was on"
+    );
+}
+
+/// A field's binding is its `@path`, as A2UI's renderer reads it, so a value
+/// given under a path the changed surface names only as a field's `path`
+/// has no place in it, and the page says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_value_carries_only_into_the_path_a_changed_surface_binds() {
+    a_value_typed_in_a_field_meets_its_component_changed(
+        "web-a2ui-binding",
+        &[serde_json::json!(
+            {"id": "wick", "component": "TextField", "label": "Length",
+             "value": {"@path": "/new", "path": "/old"}}
+        )],
+        &serde_json::json!({"value": "", "dropped": true, "focus": "field"}),
+    );
+}
+
+/// A path names an entry of the data model however it is spelt, so a value
+/// carries into a changed surface that spells the same entry differently.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_value_carries_into_the_same_entry_however_the_changed_surface_spells_its_path() {
+    a_value_typed_in_a_field_meets_its_component_changed(
+        "web-a2ui-spelling",
+        &[serde_json::json!(
+            {"id": "wick", "component": "TextField", "label": "Length", "value": {"@path": "/old/"}}
+        )],
+        &serde_json::json!({"value": "Long", "dropped": false, "focus": "field"}),
+    );
+}
+
+/// A component drawn again as another kind of control gives the focus to
+/// the bead's panel, not to its new control, so that the reader's next key
+/// presses nothing they did not mean to.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_focus_goes_to_the_panel_where_its_component_becomes_another_kind_of_control() {
+    a_value_typed_in_a_field_meets_its_component_changed(
+        "web-a2ui-kind",
+        &[
+            serde_json::json!(
+                {"id": "wick", "component": "Button", "child": "wick_label",
+                 "action": {"event": {"name": "trim"}}}
+            ),
+            serde_json::json!({"id": "wick_label", "component": "Text", "text": "Trim it"}),
+        ],
+        &serde_json::json!({"value": null, "dropped": true, "focus": "panel"}),
+    );
+}
+
+/// Serves a surface asking for a wick's length in a field bound to `/old`,
+/// types in it, and changes the surface to draw `wick` in its place, then
+/// checks what the page shows against `expected`: the field's value, whether
+/// the page says something given was dropped, and whether the focus is on
+/// the field, on the bead's panel or elsewhere.
+#[cfg(target_os = "linux")]
+fn a_value_typed_in_a_field_meets_its_component_changed(
+    project: &str,
+    wick: &[serde_json::Value],
+    expected: &serde_json::Value,
+) {
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow long is the wick?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        project,
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let asking = |said: &str, wick: &[serde_json::Value]| {
+        let mut components = vec![
+            serde_json::json!({"id": "root", "component": "Column", "children": ["said", "wick"]}),
+            serde_json::json!({"id": "said", "component": "Text", "text": said}),
+        ];
+        components.extend_from_slice(wick);
+        serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": components
+        }})
+    };
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(
+            MARKED,
+            &asking(
+                "Measure the wick",
+                &[serde_json::json!(
+                    {"id": "wick", "component": "TextField", "label": "Length", "value": {"@path": "/old"}}
+                )],
+            ),
+        ),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let drawn = "!!document.querySelector('aside .a2ui[data-drawn]')";
+    page.until(drawn, GIVING_UP);
+    let field = "document.querySelector('aside .a2ui a2ui-basic-textfield input')";
+    page.evaluate(&format!("{field}.focus()"));
+    page.type_text("Long");
+    page.until(&format!("{field}.value === 'Long'"), GIVING_UP);
+
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &asking("Measure the wick anew", wick),
+    ));
+    page.until(
+        &format!(
+            "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('anew') && {drawn}"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        &page.evaluate(&format!(
+            "(() => {{ const dropped = document.querySelector('aside .dropped'); \
+               const at = document.activeElement; \
+               return {{ value: {field}?.value ?? null, \
+                 dropped: !!dropped && getComputedStyle(dropped).display !== 'none', \
+                 focus: at === {field} ? 'field' : at === document.querySelector('aside') ? 'panel' \
+                   : at?.localName ?? null }}; }})()"
+        )),
+        expected,
+        "the reader's words or their place did not follow the changed component as A2UI's renderer draws it"
+    );
+}
+
+/// A changed surface that kept the reader's words but failed to draw a part
+/// of itself still takes what they type, and that carries into the next
+/// change as well.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_reader_types_in_a_surface_that_failed_in_part_carries_into_the_next_change() {
+    const MARKED: &str = "The lamp is dim.\n\n<!-- a2ui -->\nHow long is the wick?\n<!-- /a2ui -->";
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-faulted",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let asking = |said: &str| {
+        serde_json::json!({"version": "1.0", "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "Column", "children": ["said", "wick", "note"]},
+                {"id": "said", "component": "Text", "text": said},
+                {"id": "wick", "component": "TextField", "label": "Length", "value": {"@path": "/wick"}},
+                {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}}
+            ]
+        }})
+    };
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human(MARKED, &asking("Measure the wick")),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    let drawn = "!!document.querySelector('aside .a2ui[data-drawn]')";
+    page.until(drawn, GIVING_UP);
+    let field = |label: &str| {
+        format!(
+            "[...document.querySelectorAll('aside .a2ui a2ui-basic-textfield')] \
+             .find((it) => it.querySelector('label')?.textContent === '{label}')?.querySelector('input')"
+        )
+    };
+    page.evaluate(&format!("{}.focus()", field("Length")));
+    page.type_text("Long");
+    page.until(&format!("{}.value === 'Long'", field("Length")), GIVING_UP);
+
+    page.evaluate(
+        "const text = customElements.get('a2ui-basic-text').prototype; \
+         window.ink = text.render; text.render = () => { throw new Error('no ink'); }",
+    );
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &asking("Measure the wick anew"),
+    ));
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-faulted]')",
+        GIVING_UP,
+    );
+    page.evaluate(&format!("{}.focus()", field("Note")));
+    page.type_text("Trim");
+    page.until(&format!("{}.value === 'Trim'", field("Note")), GIVING_UP);
+
+    page.evaluate("customElements.get('a2ui-basic-text').prototype.render = window.ink");
+    tracker.holds(&surfaced_needing_a_human(
+        MARKED,
+        &asking("Measure the wick once more"),
+    ));
+    page.until(
+        &format!(
+            "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('once more') && {drawn}"
+        ),
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(&format!(
+            "[{}?.value ?? null, {}?.value ?? null]",
+            field("Length"),
+            field("Note")
+        )),
+        serde_json::json!(["Long", "Trim"]),
+        "what the reader typed in the surface that failed in part did not carry"
     );
 }
 

@@ -247,6 +247,12 @@ renderer the stored `createSurface` message the first time, and a
 When the key is unset, or its new value is one the viewer cannot draw, the
 reader hands its renderer the `deleteSurface` alone and draws the description.
 
+**A replacement keeps what the reader has given.** The viewer carries each
+value the reader changed into the new surface wherever it binds the same data
+path, and says so where the new surface has no place for one. It does not hold
+the old surface until the reader lets it go, because a press would then answer
+a question the asker has already replaced.
+
 A2UI v1.0 calls creating a surface whose id already exists an error unless the
 surface was deleted first, which is what lets a reader replace a surface this
 way. It also says a `surfaceId` is unique for a renderer's lifetime. A renderer
