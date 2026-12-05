@@ -4315,8 +4315,8 @@ fn an_a2ui_surface_takes_nothing_where_a_press_cannot_answer_its_bead() {
 /// Where a press cannot answer the bead, a Button that opens a link stays
 /// live, and a Modal still opens by keyboard and by mouse, even where its
 /// trigger is a Button greyed for sending an answer, and one whose check
-/// fails on a field the reader cannot fill. A Button that answers stays out
-/// of the keyboard's reach.
+/// fails on a field the reader cannot fill, which the trigger says to a
+/// screen reader. A Button that answers stays out of the keyboard's reach.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
@@ -4425,9 +4425,10 @@ fn a_read_only_a2ui_surface_still_opens_its_links_and_modals() {
             "{named}: the Modal's trigger takes the focus"
         );
         assert_eq!(
-            page.evaluate(&format!("{trigger}.ariaLabel")),
-            serde_json::json!("Look inside"),
-            "{named}: the Modal's trigger is named for what it opens"
+            page.evaluate(&format!("[{trigger}.ariaLabel, {trigger}.ariaDescription]")),
+            serde_json::json!(["Look inside", "Say why first"]),
+            "{named}: the Modal's trigger is named for what it opens, \
+             and described by why its Button will not press"
         );
         let opened = "document.querySelector('aside .a2ui-modal-content')\
                       ?.textContent.includes('The wick is trimmed')";

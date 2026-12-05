@@ -206,6 +206,13 @@ const shownWords = (element) => {
   return words.trim();
 };
 
+/** The messages of the checks that fail inside `element`, one after another. */
+const saidWords = (element) =>
+  [...element.querySelectorAll(".a2ui-error-message")]
+    .map((said) => said.textContent.trim())
+    .filter((said) => said !== "")
+    .join(" ");
+
 /** Whether `trigger` holds a control a key presses, which then opens its Modal. */
 const opensByAKey = (trigger) => [...trigger.querySelectorAll(A_KEY_PRESSES)].some((part) => !part.closest("[inert]"));
 
@@ -228,7 +235,9 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
  * which a screen reader still reads out. A click passes through an inert element to the
  * Modal's trigger around it. A trigger that holds no control a key presses,
  * such as one holding a Text, a field, a greyed Button or one its check
- * disables, takes the focus itself.
+ * disables, takes the focus itself. It is named for the words it shows and
+ * described by the messages of the checks that fail inside it, since a screen
+ * reader reads nothing inside a trigger that has the focus.
  */
 const settle = (holder) => {
   const live = answers(holder);
@@ -246,6 +255,8 @@ const settle = (holder) => {
     if (takesTheFocus) {
       const named = shownWords(trigger);
       if (trigger.ariaLabel !== named) trigger.ariaLabel = named;
+      const described = saidWords(trigger) || null;
+      if (trigger.ariaDescription !== described) trigger.ariaDescription = described;
     }
     if (takesTheFocus === trigger.hasAttribute("tabindex")) continue;
     if (takesTheFocus) {
@@ -255,6 +266,7 @@ const settle = (holder) => {
       trigger.removeAttribute("tabindex");
       trigger.removeAttribute("role");
       trigger.removeAttribute("aria-label");
+      trigger.removeAttribute("aria-description");
     }
   }
 };
