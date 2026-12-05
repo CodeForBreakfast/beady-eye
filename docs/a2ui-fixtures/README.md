@@ -46,8 +46,8 @@ Each entry in `presses` holds these keys:
 
 - **`set`** lists the inputs the reader changes, in order. Each `value` is
   what the input writes to the data model: a string for a TextField or a
-  DateTimeInput, a boolean for a CheckBox, and the chosen option values for a
-  ChoicePicker.
+  DateTimeInput, a boolean for a CheckBox, a number for a Slider, and the
+  chosen option values for a ChoicePicker.
 - **`press`** names the Button, and `item` picks its instance inside a list
   template.
 - **`at`** is the time of the press, which the action message carries as its
@@ -84,10 +84,12 @@ timestamp's date and time as they are written, so no time zone changes them.
 The fixtures that draw use these components and functions of A2UI v1.0's
 basic catalog between them:
 
-- **Layout:** `Column`, `Row`, `List` with a template, `Card` and `Divider`.
-- **Display:** `Text` with markdown, `Icon` and `Image`.
-- **Input:** `Button`, `TextField`, `CheckBox`, `ChoicePicker` and
-  `DateTimeInput`.
+- **Layout:** `Column`, `Row`, `List` with a template, `Card`, `Divider`,
+  `Tabs` and `Modal`.
+- **Display:** `Text` with markdown, `Icon`, `Image`, `Video` and
+  `AudioPlayer`.
+- **Input:** `Button`, `TextField`, `CheckBox`, `ChoicePicker`,
+  `DateTimeInput` and `Slider`.
 - **Functions:** `formatString`, `formatNumber`, `formatCurrency`,
   `formatDate`, `pluralize`, `required`, `length`, `regex`, `and`, `or`, `not`
   and `openUrl`.

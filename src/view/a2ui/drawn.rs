@@ -38,6 +38,12 @@ const LEAST_BESIDE: usize = 12;
 /// the terminal holds none.
 const IMAGE: &str = "▣";
 
+/// What marks a video's link, under its poster where the terminal holds one.
+const VIDEO: &str = "▶";
+
+/// What marks an audio player's description and its link.
+const AUDIO: &str = "♪";
+
 /// A ticked and an unticked box, for a `CheckBox` and a choice of several.
 const TICKED: &str = "☑";
 const UNTICKED: &str = "☐";
@@ -60,6 +66,15 @@ const DOWN: &str = "│";
 const CARD_TOP: (&str, &str) = ("┌", "┐");
 const CARD_FOOT: (&str, &str) = ("└", "┘");
 const CARD_SIDES: usize = 4;
+
+/// A `Slider`'s bar: the part of it before the value, the value, and the
+/// part after.
+const SLID: &str = "━";
+const KNOB: &str = "●";
+const UNSLID: &str = "─";
+
+/// The most columns a `Slider`'s bar takes.
+const BAR: usize = 21;
 
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
@@ -443,14 +458,31 @@ impl<'a> Drawing<'a> {
             )])],
             Component::Image { url, description } => {
                 let url = scope.text(url);
-                let description = description
-                    .as_ref()
-                    .map(|description| one_line(&scope.text(description)))
-                    .filter(|description| !description.is_empty());
                 let mut rows = self.pictured(&url, width);
-                rows.extend(image(self.budget, description, &url, width));
+                rows.extend(media(
+                    self.budget,
+                    IMAGE,
+                    described(scope, description.as_ref()),
+                    &url,
+                    width,
+                ));
                 rows
             }
+            Component::Video { url, poster } => {
+                let mut rows = poster
+                    .as_ref()
+                    .map(|poster| self.pictured(&scope.text(poster), width))
+                    .unwrap_or_default();
+                rows.extend(media(self.budget, VIDEO, None, &scope.text(url), width));
+                rows
+            }
+            Component::AudioPlayer { url, description } => media(
+                self.budget,
+                AUDIO,
+                described(scope, description.as_ref()),
+                &scope.text(url),
+                width,
+            ),
             Component::Button {
                 child,
                 variant,
@@ -591,6 +623,20 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let shown = shown_moment(&scope.text(value), *moment);
                 let rows = labelled(self.budget, &label, &shown, width);
+                self.input(id, component, scope, None, rows)
+            }
+            Component::Slider {
+                label,
+                value,
+                range,
+            } => {
+                let label = label
+                    .as_ref()
+                    .map(|label| scope.text(label))
+                    .unwrap_or_default();
+                let now = scope.resolve(value);
+                let mut rows = labelled(self.budget, &label, &text_of(&now), width);
+                rows.push(bar(range.along(&now), width));
                 self.input(id, component, scope, None, rows)
             }
         }
@@ -1169,16 +1215,30 @@ fn affords_padding(budget: &Budget, bytes: usize) -> bool {
     budget.affords(bytes / BYTES_A_UNIT)
 }
 
-/// The stand-in for an image: its description whole, hanging under itself,
-/// then its URL as a link the terminal can open. The link follows the
-/// description on its last row where it fits there, and takes a row of its
-/// own where it does not, cut short where it is wider than the row. A URL
-/// that is no web address has nothing for the terminal to open, and is
-/// left off.
-fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) -> Vec<Row> {
+/// A media component's description on one line, where it gives one that
+/// says anything.
+fn described(scope: &Scope, description: Option<&Value>) -> Option<String> {
+    description
+        .map(|description| one_line(&scope.text(description)))
+        .filter(|description| !description.is_empty())
+}
+
+/// The stand-in for an image, a video or an audio clip: its `mark`, its
+/// description whole, hanging under itself, then its URL as a link the
+/// terminal can open. The link follows the description on its last row
+/// where it fits there, and takes a row of its own where it does not, cut
+/// short where it is wider than the row. A URL that is no web address has
+/// nothing for the terminal to open, and is left off.
+fn media(
+    budget: &Budget,
+    mark: &str,
+    description: Option<String>,
+    url: &str,
+    width: usize,
+) -> Vec<Row> {
     let mut rows = match description {
-        Some(description) => marked(budget, IMAGE, &description, width),
-        None => vec![Row::of(vec![Span::raw(format!("{IMAGE} "))])],
+        Some(description) => marked(budget, mark, &description, width),
+        None => vec![Row::of(vec![Span::raw(format!("{mark} "))])],
     };
     let Some(last) = rows.len().checked_sub(1) else {
         return rows;
@@ -1187,7 +1247,7 @@ fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) 
     let Some(link) = web_address(url) else {
         return rows;
     };
-    let hang = columns_of(&format!("{IMAGE} "));
+    let hang = columns_of(&format!("{mark} "));
     let room = width.saturating_sub(hang);
     let row = &mut rows[last];
     let alone = row.width() == hang;
@@ -1423,6 +1483,24 @@ fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
         .into_iter()
         .map(Row::of)
         .collect()
+}
+
+/// A slider's bar, `BAR` columns wide or `width` where that is fewer, with
+/// its knob `along` the way from one end to the other.
+fn bar(along: f64, width: usize) -> Row {
+    let cells = width.clamp(1, BAR);
+    // Within the bar's cells, since `along` lies between 0 and 1.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let knob = (along * (cells - 1) as f64).round() as usize;
+    Row::of(vec![Span::raw(format!(
+        "{}{KNOB}{}",
+        SLID.repeat(knob),
+        UNSLID.repeat(cells - 1 - knob)
+    ))])
 }
 
 /// `rows` in the grey that says the terminal will not press them.

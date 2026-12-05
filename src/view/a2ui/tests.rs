@@ -5,7 +5,7 @@ use pretty_assertions::assert_eq;
 use serde_json::{json, Value};
 
 use super::drawn::Shown;
-use super::entered::{shown_moment, Operated};
+use super::entered::{shown_moment, NotEntered, Operated};
 use super::fixtures::fixtures;
 use super::picture::{self, Cell, Picture, Pictures};
 use super::press::{Answer, Pressed};
@@ -85,12 +85,6 @@ fn every_fixture_a_viewer_draws_the_page_draws_and_every_other_it_falls_back_on_
 #[test]
 fn the_page_draws_the_basic_components_the_terminal_does_not() {
     for (component, written) in [
-        ("Video", json!({"url": "https://example.com/tide.mp4"})),
-        (
-            "AudioPlayer",
-            json!({"url": "https://example.com/tide.mp3"}),
-        ),
-        ("Slider", json!({"value": 3, "min": 0, "max": 10})),
         (
             "Tabs",
             json!({"tabs": [{"title": "Tide", "child": "gauge"}]}),
@@ -179,8 +173,8 @@ fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_sur
 /// `surface` with the input `component` set to `value` by a reader in the
 /// bead window: a CheckBox pressed where it does not already hold `value`,
 /// each option of a ChoicePicker pressed that takes it to `value`, and a
-/// TextField or a DateTimeInput given `value` in the entry, as the window
-/// shows it.
+/// TextField, a DateTimeInput or a Slider given `value` in the entry, as the
+/// window shows it.
 fn set(surface: Surface, component: &str, value: &Value) -> Surface {
     let input = surface
         .drawn(80, Takes::Answers)
@@ -254,6 +248,14 @@ fn set(surface: Surface, component: &str, value: &Value) -> Surface {
                 .entered(&input, &typed)
                 .expect("the input is edited")
                 .expect("the moment is entered");
+            surface.with_model(model)
+        }
+        Component::Slider { .. } => {
+            let typed = value.as_f64().expect("a slider takes a number").to_string();
+            let model = surface
+                .entered(&input, &typed)
+                .expect("the slider is edited")
+                .expect("the number is entered");
             surface.with_model(model)
         }
         other => panic!("{component} is no input: {other:?}"),
@@ -699,6 +701,188 @@ fn every_layout_and_display_component_draws_as_rows_of_its_own() {
             "[ Noted ]",
         ]
     );
+}
+
+/// A Video and an AudioPlayer draw as an Image without its picture does: a
+/// mark, the AudioPlayer's description, and the URL as a link.
+#[test]
+fn a_video_and_an_audio_player_draw_their_mark_and_their_link() {
+    assert_eq!(
+        drawn_fixture("media", 60),
+        [
+            "The dredger's crew left a briefing and a note on the tides.",
+            "",
+            "▶ https://media.example.org/dredger-briefing.mp4",
+            "",
+            "♪ The harbour master on the spring tides",
+            "  https://media.example.org/tide-note.mp3",
+        ]
+    );
+}
+
+/// A Video draws its poster where the terminal holds the picture, over its
+/// link, and asks for the poster where it does not.
+#[test]
+fn a_video_draws_its_poster_as_an_image_draws_its_picture() {
+    let fixture = super::fixtures::fixture("media");
+    let surface = read(&fixture.stored, fixture.bead()).expect("the fixture is drawn");
+    let poster = "https://media.example.org/dredger-briefing.png";
+    assert_eq!(
+        surface
+            .drawn(60, Takes::NoAnswer)
+            .expect("the fixture is drawn")
+            .wanted,
+        [poster]
+    );
+
+    let still = Picture {
+        id: 0xBD_0002,
+        width: 160,
+        height: 80,
+    };
+    let pictures = Pictures {
+        held: [(poster.to_string(), still)].into(),
+        cell: Cell::UNSAID,
+    };
+    let held = surface
+        .drawn_with(60, &pictures, Takes::NoAnswer)
+        .expect("the fixture is drawn");
+    let (columns, rows) = picture::sized(still, 60, Cell::UNSAID);
+    let text = |row: &Vec<ratatui::text::Span>| -> String {
+        row.iter().map(|span| span.content.as_ref()).collect()
+    };
+    let video = held
+        .rows
+        .iter()
+        .position(|row| text(row).starts_with("▶"))
+        .expect("the Video draws its mark");
+    assert_eq!(
+        held.rows[video - rows..video]
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>(),
+        picture::placeholders(columns, rows)
+    );
+    assert!(held.wanted.is_empty());
+}
+
+/// A Slider shows its label and the value the data model holds, then a bar
+/// with the value's place along it between its min and its max.
+#[test]
+fn a_slider_shows_its_value_and_where_it_lies_along_its_bar() {
+    assert_eq!(
+        drawn_fixture("slider", 60),
+        [
+            "Dredge to depth: 2.5",
+            "━━━━━━━━━━●──────────",
+            "",
+            "[ Dredge it ]",
+        ]
+    );
+}
+
+/// A Slider's knob stands where a browser's range puts it: at 0 held to the
+/// range where nothing is given, and in the middle for a value that is no
+/// number. Its label shows what is given, as the page's does.
+#[test]
+fn a_slider_places_its_knob_as_a_browsers_range_does() {
+    let drawn = |model: Value| {
+        drawn_rows(
+            &stored_with(
+                "ark-7d3",
+                vec![json!({"id": "root", "component": "Slider", "label": "Depth",
+                    "min": 2, "max": 12, "steps": 10, "value": {"@path": "/depth"}})],
+                model,
+            ),
+            60,
+        )
+        .expect("it is drawn")
+    };
+    assert_eq!(
+        drawn(json!({})),
+        ["Depth: —", "●────────────────────"]
+    );
+    assert_eq!(
+        drawn(json!({"depth": "deep"})),
+        ["Depth: deep", "━━━━━━━━━━●──────────"]
+    );
+    assert_eq!(
+        drawn(json!({"depth": "9.6"})),
+        ["Depth: 9.6", "━━━━━━━━━━━━━━━━●────"]
+    );
+    assert_eq!(
+        drawn(json!({"depth": 40})),
+        ["Depth: 40", "━━━━━━━━━━━━━━━━━━━━●"]
+    );
+}
+
+/// On a bead that takes an answer, a press reaches a Slider, and opens the
+/// entry asking for a number between its min and its max. Elsewhere it is
+/// greyed.
+#[test]
+fn a_press_on_a_slider_asks_for_a_number_between_its_ends() {
+    assert_eq!(
+        pressable("slider", Takes::Answers),
+        [
+            (
+                a_press_on("depth", &[0]),
+                "Dredge to depth: 2.5━━━━━━━━━━●──────────".to_string()
+            ),
+            (a_press_on("dredge", &[1]), "[ Dredge it ]".to_string()),
+        ]
+    );
+    assert_eq!(pressable("slider", Takes::NoAnswer), []);
+    let fixture = super::fixtures::fixture("slider");
+    let surface = read(&fixture.stored, fixture.bead()).expect("the fixture is drawn");
+    assert_eq!(
+        surface.operated(&a_press_on("depth", &[0]), "2027-03-03T08:00:00Z"),
+        Operated::Asks {
+            asks: "Dredge to depth (1 to 4): ".to_string(),
+            holding: "2.5".to_string(),
+            obscured: false,
+        }
+    );
+}
+
+/// A Slider takes the number its range would: held between its min and its
+/// max, and moved to the nearest of its steps, the higher of two as near.
+/// Without steps it moves in ones from its min. Anything but a number
+/// changes nothing.
+#[test]
+fn a_slider_takes_a_number_as_its_range_would() {
+    let slider = |steps: Option<u64>, min: f64, max: f64| {
+        let mut depth = json!({"id": "root", "component": "Slider", "label": "Depth",
+            "min": min, "max": max, "value": {"@path": "/depth"}});
+        if let Some(steps) = steps {
+            depth["steps"] = json!(steps);
+        }
+        read(
+            &stored_with("ark-7d3", vec![depth], json!({"depth": min})),
+            "ark-7d3",
+        )
+        .expect("it reads")
+    };
+    let entered = |surface: &Surface, typed: &str| {
+        surface
+            .entered(&a_press_on("root", &[]), typed)
+            .expect("the slider is edited")
+            .map(|model| model["depth"].clone())
+    };
+    let halves = slider(Some(6), 1.0, 4.0);
+    assert_eq!(entered(&halves, "3"), Ok(json!(3)));
+    assert_eq!(entered(&halves, "3.2"), Ok(json!(3)));
+    assert_eq!(entered(&halves, "3.25"), Ok(json!(3.5)));
+    assert_eq!(entered(&halves, "9"), Ok(json!(4)));
+    assert_eq!(entered(&halves, "-2"), Ok(json!(1)));
+    assert_eq!(entered(&halves, "deep"), Err(NotEntered::NotANumber));
+    assert_eq!(entered(&halves, ""), Err(NotEntered::NotANumber));
+
+    let tenths = slider(Some(10), 0.0, 1.0);
+    assert_eq!(entered(&tenths, "0.3"), Ok(json!(0.3)));
+
+    let ones = slider(None, 0.5, 3.0);
+    assert_eq!(entered(&ones, "2"), Ok(json!(2.5)));
+    assert_eq!(entered(&ones, "3"), Ok(json!(2.5)));
 }
 
 /// A list template draws its template once for each item, and a Row whose

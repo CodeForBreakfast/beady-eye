@@ -3697,6 +3697,53 @@ mod tests {
         }
     }
 
+    /// `Tab` reaches the `slider` fixture's Slider, and `Enter` opens the
+    /// entry for its number. What is typed moves the knob to the nearest
+    /// step, and the Button then sends what the fixture says.
+    #[test]
+    fn a_slider_is_set_with_the_windows_keys_and_its_button_sends_its_value() {
+        let presses = fixture("slider").expect["presses"]
+            .as_array()
+            .cloned()
+            .expect("the fixture names presses");
+        let (mut shown, writing, _) = pressing("slider", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("depth", &[0]));
+        assert!(shown.press());
+        let entry = shown.entry.as_ref().expect("the entry is up");
+        assert_eq!(entry.asks(), "Dredge to depth (1 to 4): ");
+        assert_eq!(entry.query.typed(), "2.5");
+        typed_over(&mut shown, "3.1");
+
+        let rows = bead_view(&mut shown, 120, 40);
+        drawn_on(&rows, "Dredge to depth: 3");
+        drawn_on(&rows, "━━━━━━━━━━━━━●───────");
+        ring_on(&mut shown, &on("dredge", &[1]));
+        assert!(shown.press());
+
+        let made = writing.made();
+        let [(_, _, Write::Respond, given)] = made.as_slice() else {
+            panic!("one response, not {made:?}");
+        };
+        let wanted = presses[1]["respond"].as_str().expect("the press responds");
+        assert_eq!(untimed(given), untimed(wanted));
+    }
+
+    /// Text that is no number changes a Slider not at all, and the foot asks
+    /// for a number.
+    #[test]
+    fn a_slider_takes_no_text_that_is_not_a_number() {
+        let (mut shown, ..) = pressing("slider", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("depth", &[0]));
+        assert!(shown.press());
+        typed_over(&mut shown, "deep");
+
+        assert_eq!(
+            shown.said,
+            Some(Said::NotEntered("write it as a number".to_string()))
+        );
+        drawn_on(&bead_view(&mut shown, 120, 40), "Dredge to depth: 2.5");
+    }
+
     /// An edit shows in the window at once, and the ring stays where it was.
     #[test]
     fn an_edit_shows_in_the_window_and_the_ring_stays_on_the_input() {

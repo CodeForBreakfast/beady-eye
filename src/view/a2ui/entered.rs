@@ -8,7 +8,9 @@ use serde_json::{json, Map, Value};
 
 use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
-use super::{Budget, Component, Moment, Pressable, Pressed, Surface, TextVariant, MOST_NESTED};
+use super::{
+    Budget, Component, Moment, Pressable, Pressed, Range, Surface, TextVariant, MOST_NESTED,
+};
 use crate::view::phrase;
 
 /// What a press on a Button or an input does.
@@ -117,6 +119,17 @@ impl Surface {
                 holding: shown_moment(&text_of(&now), *moment),
                 obscured: false,
             },
+            (Component::Slider { label, range, .. }, None) => Operated::Asks {
+                asks: phrase::entering(
+                    &label
+                        .as_ref()
+                        .map(|label| scope.text(label))
+                        .unwrap_or_default(),
+                    Some(&range.form()),
+                ),
+                holding: text_of(&now),
+                obscured: false,
+            },
             _ => Operated::Nothing,
         }
     }
@@ -141,17 +154,21 @@ impl Surface {
             } if !typed.is_empty() && !a_number(typed) => {
                 return Some(Err(NotEntered::NotANumber));
             }
-            Component::TextField { .. } => typed.to_string(),
+            Component::TextField { .. } => Value::String(typed.to_string()),
             Component::DateTimeInput { value, moment, .. } => {
                 match moment.entered(&text_of(&scope.resolve(value)), typed) {
-                    Ok(value) => value,
+                    Ok(value) => Value::String(value),
                     Err(refused) => return Some(Err(refused)),
                 }
             }
+            Component::Slider { range, .. } => match typed.parse::<f64>() {
+                Ok(number) if a_number(typed) => a_javascript_number(range.slid(number)),
+                _ => return Some(Err(NotEntered::NotANumber)),
+            },
             _ => return None,
         };
         let pointer = scope.pointer(path);
-        Some(set(&self.model, &pointer, Value::String(value)))
+        Some(set(&self.model, &pointer, value))
     }
 
     /// The data model with `value` written where the input bound to `path`
@@ -176,7 +193,8 @@ pub(super) fn editable<'c>(component: &'c Component, scope: &Scope) -> Option<&'
         Component::TextField { .. }
         | Component::CheckBox { .. }
         | Component::ChoicePicker { .. }
-        | Component::DateTimeInput { .. } => Some(path),
+        | Component::DateTimeInput { .. }
+        | Component::Slider { .. } => Some(path),
         _ => None,
     }
 }
@@ -188,7 +206,8 @@ fn bound_value(component: &Component) -> &Value {
         Component::TextField { value, .. }
         | Component::CheckBox { value, .. }
         | Component::ChoicePicker { value, .. }
-        | Component::DateTimeInput { value, .. } => value,
+        | Component::DateTimeInput { value, .. }
+        | Component::Slider { value, .. } => value,
         _ => &Value::Null,
     }
 }
@@ -230,6 +249,91 @@ fn chosen(now: &Value, option: &str, several: bool) -> Value {
         None => chosen.push(option),
     }
     Value::Array(chosen)
+}
+
+/// `number` as a JSON value, written as JavaScript's `JSON.stringify` writes
+/// it: a whole number without a fraction.
+fn a_javascript_number(number: f64) -> Value {
+    /// The largest whole number a JavaScript number holds exactly.
+    const MOST_EXACT: f64 = 9_007_199_254_740_991.0;
+    if number.fract() == 0.0 && number.abs() <= MOST_EXACT {
+        // Exact: a whole number within the range an f64 holds exactly.
+        #[allow(clippy::cast_possible_truncation)]
+        return Value::from(number as i64);
+    }
+    serde_json::Number::from_f64(number).map_or(Value::Null, Value::Number)
+}
+
+impl Range {
+    /// How the entry names the numbers the slider takes.
+    fn form(self) -> String {
+        format!(
+            "{} to {}",
+            text_of(&json!(self.min)),
+            text_of(&json!(self.max))
+        )
+    }
+
+    /// The distance between two numbers the slider takes. Without steps a
+    /// browser's range moves in ones.
+    fn step(self) -> f64 {
+        match self.steps {
+            Some(steps) if self.max > self.min => (self.max - self.min) / steps,
+            _ => 1.0,
+        }
+    }
+
+    /// The number the slider takes for `number`, as a browser's range input
+    /// sanitizes its value: held between the min and the max, then moved to
+    /// the nearest step from the min, the higher of two as near, that is no
+    /// further than the max. A max below the min leaves the min alone.
+    pub(super) fn slid(self, number: f64) -> f64 {
+        if self.max < self.min {
+            return self.min;
+        }
+        let step = self.step();
+        let held = number.clamp(self.min, self.max);
+        let mut taken = ((held - self.min) / step + 0.5).floor();
+        if self.min + taken * step > self.max {
+            taken -= 1.0;
+        }
+        decimal(self.min + taken * step)
+    }
+
+    /// The number a browser's range input shows for the value `value` the
+    /// renderer gives it: nothing given as 0, a number or the text of one as
+    /// it is, and anything else as the middle of the range, each then
+    /// sanitized as `slid` says.
+    pub(super) fn shows(self, value: &Value) -> f64 {
+        let given = match value {
+            Value::Null => Some(0.0),
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) if text.is_empty() => Some(0.0),
+            Value::String(text) if a_number(text) => text.parse().ok(),
+            _ => None,
+        };
+        let middle = if self.max < self.min {
+            self.min
+        } else {
+            self.min + (self.max - self.min) / 2.0
+        };
+        self.slid(given.unwrap_or(middle))
+    }
+
+    /// How far along the range `value` shows, from 0 at the min to 1 at the
+    /// max.
+    pub(super) fn along(self, value: &Value) -> f64 {
+        if self.max <= self.min {
+            return 0.0;
+        }
+        (self.shows(value) - self.min) / (self.max - self.min)
+    }
+}
+
+/// `number` to the fifteen significant digits a decimal step is exact to, so
+/// a step of a tenth taken three times is 0.3, as a browser takes it.
+fn decimal(number: f64) -> f64 {
+    format!("{number:.14e}").parse().unwrap_or(number)
 }
 
 impl Moment {

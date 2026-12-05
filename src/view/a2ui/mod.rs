@@ -77,7 +77,7 @@ const CREATE_SURFACE_KEYS: [&str; 6] = [
 /// `docs/design.md` names, and the properties the catalog gives each besides
 /// the ones every component may hold. A surface using any other component is
 /// not drawn.
-const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
+const DRAWN_COMPONENTS: [(&str, &[&str]); 16] = [
     ("Column", &["children", "justify", "align"]),
     ("Row", &["children", "justify", "align"]),
     ("List", &["children", "direction", "align"]),
@@ -86,6 +86,8 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
     ("Text", &["text", "variant"]),
     ("Icon", &["name"]),
     ("Image", &["url", "description", "fit", "variant"]),
+    ("Video", &["url", "posterUrl"]),
+    ("AudioPlayer", &["url", "description"]),
     ("Button", &["child", "variant", "action", "@checks"]),
     (
         "TextField",
@@ -103,6 +105,10 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
             "filterable",
             "@checks",
         ],
+    ),
+    (
+        "Slider",
+        &["label", "min", "max", "value", "steps", "@checks"],
     ),
     (
         "DateTimeInput",
@@ -505,6 +511,14 @@ enum Component {
         url: Value,
         description: Option<Value>,
     },
+    Video {
+        url: Value,
+        poster: Option<Value>,
+    },
+    AudioPlayer {
+        url: Value,
+        description: Option<Value>,
+    },
     Button {
         child: String,
         variant: ButtonVariant,
@@ -533,6 +547,20 @@ enum Component {
         value: Value,
         moment: Moment,
     },
+    Slider {
+        label: Option<Value>,
+        value: Value,
+        range: Range,
+    },
+}
+
+/// The numbers a `Slider` moves between: from `min` to `max`, in `steps`
+/// equal divisions where it gives them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Range {
+    min: f64,
+    max: f64,
+    steps: Option<f64>,
 }
 
 /// How a TextField takes what is typed into it, by its `variant`: as text,
@@ -1322,6 +1350,10 @@ fn keeps_to_the_catalog(kind: &str, written: &Map<String, Value>) -> bool {
     written.iter().all(|(key, value)| {
         (EVERY_COMPONENTS_PROPERTIES.contains(&key.as_str()) || own.contains(&key.as_str()))
             && match key.as_str() {
+                "min" | "max" if kind == "Slider" => value.is_number(),
+                "steps" => value
+                    .as_f64()
+                    .is_some_and(|steps| steps >= 1.0 && steps.fract() == 0.0),
                 "weight" => value.is_number(),
                 "@accessibility" => accessible(value),
                 "@metadata" => metadata_shaped(value),
@@ -1460,6 +1492,14 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             url: dynamic(written, "url", Literal::Text)?,
             description: optional(written, "description", Literal::Text)?,
         },
+        "Video" => Component::Video {
+            url: dynamic(written, "url", Literal::Text)?,
+            poster: optional(written, "posterUrl", Literal::Text)?,
+        },
+        "AudioPlayer" => Component::AudioPlayer {
+            url: dynamic(written, "url", Literal::Text)?,
+            description: optional(written, "description", Literal::Text)?,
+        },
         "Button" => {
             let action = written
                 .get("action")
@@ -1523,6 +1563,18 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 },
             }
         }
+        "Slider" => {
+            let number = |key| written.get(key).and_then(Value::as_f64);
+            Component::Slider {
+                label: optional(written, "label", Literal::Text)?,
+                value: dynamic(written, "value", Literal::Number)?,
+                range: Range {
+                    min: number("min").unwrap_or(0.0),
+                    max: number("max").ok_or(Refusal::Malformed)?,
+                    steps: number("steps"),
+                },
+            }
+        }
         _ => return Err(Refusal::Component(kind)),
     })
 }
@@ -1539,10 +1591,13 @@ impl Component {
             | Component::Text { .. }
             | Component::Icon(_)
             | Component::Image { .. }
+            | Component::Video { .. }
+            | Component::AudioPlayer { .. }
             | Component::TextField { .. }
             | Component::CheckBox { .. }
             | Component::ChoicePicker { .. }
-            | Component::DateTimeInput { .. } => Vec::new(),
+            | Component::DateTimeInput { .. }
+            | Component::Slider { .. } => Vec::new(),
         }
     }
 }
