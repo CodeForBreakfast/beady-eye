@@ -1001,7 +1001,7 @@ fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
         if let Err(why) = until_one_waits(channel) {
             return Accepted::Failed(why);
         }
-        if let Err(why) = hold_a_spare() {
+        if let Some(why) = no_spare_at_the_limit() {
             return Accepted::Failed(why);
         }
         match channel.accept() {
@@ -1046,6 +1046,13 @@ fn a_spare() -> io::Result<fs::File> {
     fs::File::open("/dev/null")
 }
 
+/// Why the run cannot hold the spare, where that is the run holding as many
+/// files as it may. A spare that cannot be opened for any other reason only
+/// leaves the run unable to turn a connection away.
+fn no_spare_at_the_limit() -> Option<io::Error> {
+    hold_a_spare().err().filter(no_descriptor_free)
+}
+
 /// How often a run that holds no spare tries to hold one again while no
 /// connection waits.
 const UNTIL_HOLDING_THE_SPARE_AGAIN: Duration = Duration::from_millis(100);
@@ -1066,9 +1073,11 @@ fn turned_one_away(channel: &UnixListener) -> bool {
 }
 
 /// Wait until a connection is queued on `channel`, without a descriptor.
-/// While the run holds no spare, it tries to hold one again every
-/// [`UNTIL_HOLDING_THE_SPARE_AGAIN`], so the spare takes a descriptor that
-/// frees before the next connection does.
+/// While the run is at its limit and holds no spare, it tries to hold one
+/// again every [`UNTIL_HOLDING_THE_SPARE_AGAIN`], so the spare takes a
+/// descriptor that frees before the next connection does. Only turning a
+/// connection away gives the spare up, so the socket that lost it is the one
+/// that comes back here to try again.
 fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut waiting = libc::pollfd {
@@ -1077,10 +1086,9 @@ fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
         revents: 0,
     };
     loop {
-        let patience = if hold_a_spare().is_ok() {
-            -1
-        } else {
-            UNTIL_HOLDING_THE_SPARE_AGAIN.as_millis() as libc::c_int
+        let patience = match no_spare_at_the_limit() {
+            None => -1,
+            Some(_) => UNTIL_HOLDING_THE_SPARE_AGAIN.as_millis() as libc::c_int,
         };
         match unsafe { libc::poll(&mut waiting, 1, patience) } {
             0 => continue,
