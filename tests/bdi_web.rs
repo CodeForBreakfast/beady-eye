@@ -1451,6 +1451,7 @@ fn a_modal_opened_from_the_keyboard(
 
 /// `a_modal_opened_from_the_keyboard`, on a page that answers its bead when
 /// `answering`, and otherwise on one that is read-only.
+#[cfg(target_os = "linux")]
 fn a_modal_opened_from_the_keyboard_on(
     named: &str,
     inside: &[serde_json::Value],
