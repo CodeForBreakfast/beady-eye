@@ -602,8 +602,9 @@ impl<'a> Drawing<'a> {
                     ),
                     None => labelled(self.budget, &label, &value, width),
                 };
-                let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(id, component, checks, scope, width));
+                let live = self.live(component, scope);
+                let mut rows = self.input(id, live, None, rows);
+                rows.extend(self.failing_said(id, live, checks, scope, width));
                 rows
             }
             Component::CheckBox {
@@ -614,8 +615,9 @@ impl<'a> Drawing<'a> {
                 let ticked = truth_of(&scope.resolve(value));
                 let mark = if ticked { TICKED } else { UNTICKED };
                 let rows = marked(self.budget, mark, &scope.text(label), width);
-                let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(id, component, checks, scope, width));
+                let live = self.live(component, scope);
+                let mut rows = self.input(id, live, None, rows);
+                rows.extend(self.failing_said(id, live, checks, scope, width));
                 rows
             }
             Component::ChoicePicker {
@@ -637,11 +639,8 @@ impl<'a> Drawing<'a> {
                     .map(|label| wrapped(self.budget, &scope.text(label), width))
                     .unwrap_or_default();
                 let indent = if rows.is_empty() { 0 } else { BESIDE };
-                let mut rows = if self.live(component, scope) {
-                    rows
-                } else {
-                    greyed(rows)
-                };
+                let live = self.live(component, scope);
+                let mut rows = if live { rows } else { greyed(rows) };
                 for (choice, Choice { label, value }) in options.iter().enumerate() {
                     if !self.budget.affords(rows.len()) || !self.budget.spend_on(value) {
                         return Vec::new();
@@ -655,12 +654,12 @@ impl<'a> Drawing<'a> {
                     let room = width.saturating_sub(indent).max(1);
                     let option = marked(self.budget, mark, &scope.text(label), room);
                     rows.extend(
-                        self.input(id, component, scope, Some(choice), option)
+                        self.input(id, live, Some(choice), option)
                             .into_iter()
                             .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
                     );
                 }
-                rows.extend(self.failing_said(id, component, checks, scope, width));
+                rows.extend(self.failing_said(id, live, checks, scope, width));
                 rows
             }
             Component::DateTimeInput {
@@ -675,8 +674,9 @@ impl<'a> Drawing<'a> {
                     .unwrap_or_default();
                 let shown = shown_moment(&scope.text(value), *moment);
                 let rows = labelled(self.budget, &label, &shown, width);
-                let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(id, component, checks, scope, width));
+                let live = self.live(component, scope);
+                let mut rows = self.input(id, live, None, rows);
+                rows.extend(self.failing_said(id, live, checks, scope, width));
                 rows
             }
             Component::Slider {
@@ -692,8 +692,9 @@ impl<'a> Drawing<'a> {
                 let now = scope.resolve(value);
                 let mut rows = labelled(self.budget, &label, &text_of(&now), width);
                 rows.push(bar(range.along(&now), width));
-                let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(id, component, checks, scope, width));
+                let live = self.live(component, scope);
+                let mut rows = self.input(id, live, None, rows);
+                rows.extend(self.failing_said(id, live, checks, scope, width));
                 rows
             }
             Component::Tabs(tabs) => {
@@ -797,19 +798,11 @@ impl<'a> Drawing<'a> {
         rows
     }
 
-    /// `rows`, drawn for the input `component`, whose id is `id`, or for its
-    /// option `choice` of a ChoicePicker, as a press reaches them where the
-    /// bead takes an answer and the window can edit the input, and greyed
-    /// where not.
-    fn input(
-        &mut self,
-        id: &str,
-        component: &Component,
-        scope: &Scope,
-        choice: Option<usize>,
-        rows: Vec<Row>,
-    ) -> Vec<Row> {
-        if !self.live(component, scope) || rows.iter().all(|row| row.width() == 0) {
+    /// `rows`, drawn for the input `id`, or for its option `choice` of a
+    /// ChoicePicker, as a press reaches them where `live` says one does,
+    /// and greyed where not.
+    fn input(&mut self, id: &str, live: bool, choice: Option<usize>, rows: Vec<Row>) -> Vec<Row> {
+        if !live || rows.iter().all(|row| row.width() == 0) {
             return greyed(rows);
         }
         let pressable = self.pressable(Pressable {
@@ -822,20 +815,18 @@ impl<'a> Drawing<'a> {
     }
 
     /// The message of each of `checks` that fails in `scope`, to draw under
-    /// the input `component` they check, as the page draws them.
+    /// the input `id` they check, as the page draws them, greyed unless a
+    /// press reaches the input, as `live` says.
     fn failing_said(
         &mut self,
         id: &str,
-        component: &Component,
+        live: bool,
         checks: &[Check],
         scope: &Scope,
         width: usize,
     ) -> Vec<Row> {
         let failing = self.failing(id, checks, scope);
-        if failing.is_empty() {
-            return Vec::new();
-        }
-        said(self.budget, &failing, width, self.live(component, scope))
+        said(self.budget, &failing, width, live)
     }
 
     /// The message of each of the component `id`'s `checks` that fails in
@@ -1998,35 +1989,40 @@ mod tests {
         );
     }
 
-    /// An input with no failing check reads its value once to draw it and
-    /// once more to learn whether a press reaches it, and no more to say
-    /// its messages, since it has none.
+    /// An input reads its value once to draw it and once more to learn
+    /// whether a press reaches it, and no more to say its failing checks'
+    /// messages, whether it has any or not.
     #[test]
-    fn an_input_with_no_failing_check_reads_its_value_no_more_for_its_messages() {
+    fn an_input_reads_whether_a_press_reaches_it_once() {
         let log = "a".repeat(160_000);
-        let stored = json!({"version": "1.0", "createSurface": {
-            "surfaceId": "ark-7d3",
-            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-            "components": [
-                {"id": "root", "component": "TextField", "label": "Log", "value": {"@path": "/log"}},
-            ],
-            "dataModel": {"log": log},
-        }})
-        .to_string();
-        let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
-        let spent = |takes| {
-            let budget = Budget::new();
-            let scope = Scope::root(&surface.model, &budget);
-            let left = budget.left.get();
-            Drawing::new(&surface, &budget, Pictures::NONE, takes).component(ROOT, &scope, 60);
-            left - budget.left.get()
-        };
-        let reading_the_value = log.len() / BYTES_A_UNIT;
-        let read_to_answer = spent(Takes::Answers) - spent(Takes::NoAnswer);
-        assert!(
-            read_to_answer < 2 * reading_the_value,
-            "{read_to_answer} spent to learn a press reaches it"
-        );
+        let short = json!([{"condition": {"@call": "length", "args": {"value": {"@path": "/log"}, "max": 3}},
+                            "message": "Keep the log short"}]);
+        for checks in [json!([]), short] {
+            let stored = json!({"version": "1.0", "createSurface": {
+                "surfaceId": "ark-7d3",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                    {"id": "root", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+                     "@checks": checks},
+                ],
+                "dataModel": {"log": log},
+            }})
+            .to_string();
+            let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
+            let spent = |takes| {
+                let budget = Budget::new();
+                let scope = Scope::root(&surface.model, &budget);
+                let left = budget.left.get();
+                Drawing::new(&surface, &budget, Pictures::NONE, takes).component(ROOT, &scope, 60);
+                left - budget.left.get()
+            };
+            let reading_the_value = log.len() / BYTES_A_UNIT;
+            let read_to_answer = spent(Takes::Answers) - spent(Takes::NoAnswer);
+            assert!(
+                read_to_answer < 2 * reading_the_value,
+                "with checks {checks}, {read_to_answer} spent to learn a press reaches it"
+            );
+        }
     }
 
     /// Once the drawing has nothing left to spend, a component's checks say
