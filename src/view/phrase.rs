@@ -23,7 +23,7 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
-use crate::view::a2ui::Refusal;
+use crate::view::a2ui::{NotEntered, Refusal};
 use crate::view::fitted::CUT;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
@@ -1054,6 +1054,7 @@ pub fn said(said: &Said) -> String {
         }
         Said::Opening(url) => format!("opening {url}"),
         Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
+        Said::NotEntered(why) => format!("not entered: {why}"),
         Said::CommentsNotRead(bead) => {
             format!("{} · its comments could not be read", bead_key(bead))
         }
@@ -1086,6 +1087,37 @@ pub fn asks(write: Write) -> &'static str {
         Write::Release => "release: ",
         Write::Priority => "priority: ",
     }
+}
+
+/// What the entry asks for the value of an A2UI input labelled `label`,
+/// with the form a date or a time is written in where the input takes one.
+pub fn entering(label: &str, form: Option<&str>) -> String {
+    match (label.trim(), form) {
+        ("", Some(form)) => format!("{form}: "),
+        ("", None) => "value: ".to_string(),
+        (label, Some(form)) => format!("{label} ({form}): "),
+        (label, None) if label.ends_with(|last: char| last.is_ascii_punctuation()) => {
+            format!("{label} ")
+        }
+        (label, None) => format!("{label}: "),
+    }
+}
+
+/// Why a value the reader entered into an A2UI input did not change it.
+pub(crate) fn not_entered(why: &NotEntered) -> String {
+    match why {
+        NotEntered::NotAMoment(form) => format!("write it as {form}"),
+        NotEntered::NotANumber => "write it as a number".to_string(),
+        NotEntered::NoPlace(pointer) => {
+            format!("the surface's data model has no place at {pointer}")
+        }
+    }
+}
+
+/// Why a value typed into an input's entry was not entered: the bead's
+/// surface was stored afresh while the entry was open.
+pub fn surface_changed() -> &'static str {
+    "the bead's surface changed while the entry was open"
 }
 
 /// Why a write had no tracker to go to: the config in force names no project

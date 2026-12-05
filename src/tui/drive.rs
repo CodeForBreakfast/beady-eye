@@ -365,13 +365,18 @@ pub(super) trait View {
     /// trees the screen draws.
     fn focused_on(&self) -> BTreeSet<BeadKey>;
 
-    /// Press the Button the bead view's ring is on, or go to the bead it is
-    /// on, reporting whether it did either.
+    /// Press the Button or input the bead view's ring is on, or go to the
+    /// bead it is on, reporting whether it did either.
     ///
     /// Nothing where the ring is on neither, or on a bead the forest draws
     /// nowhere — the loop leaves the key to mean what it meant before, which
     /// is to focus the pane.
     fn follow(&mut self) -> bool;
+
+    /// Whether the entry is up over the bead view. A press on an input of
+    /// the bead's A2UI surface that takes typing opens it, and the loop asks
+    /// after a press so the keys go to it.
+    fn entering(&self) -> bool;
 
     /// Go back to the bead a reference was followed from, reporting whether
     /// there was one. Nothing on the bead the view was opened on, which is
@@ -727,7 +732,13 @@ fn answered(
             }
             Some(Action::Move(motion)) => view.scroll(motion),
             Some(Action::NextRelated) => view.apply(Action::NextRelated),
-            Some(Action::ShowBead) => view.follow() || view.apply(Action::Focus),
+            Some(Action::ShowBead) => {
+                let changed = view.follow() || view.apply(Action::Focus);
+                if view.entering() {
+                    *showing = Showing::Writing;
+                }
+                changed
+            }
             Some(Action::Focus) => view.apply(Action::Focus),
             Some(Action::CopyId) => view.apply(Action::CopyId),
             Some(Action::ShowBindings) => {
@@ -875,6 +886,10 @@ fn answered(
         // on that screen a pointer could otherwise not reach.
         Event::Clicked { column, row } if *showing == Showing::Bead => {
             match view.clicked_bead(column, row) {
+                Landed::Pressed if view.entering() => {
+                    *showing = Showing::Writing;
+                    true
+                }
                 Landed::Followed | Landed::Pressed => true,
                 Landed::Nothing => false,
                 Landed::Away => {
@@ -1076,6 +1091,9 @@ pub(super) mod tests {
         /// says nothing about references gets Enter meaning what it meant
         /// before there were any.
         on_a_reference: bool,
+        /// Whether Enter, or a click over the bead window, opens the entry,
+        /// as a press on an input that takes typing does.
+        opens_the_entry: bool,
         /// Whether a reference has been followed and there is a bead to go
         /// back to, for the tests about the way back.
         somewhere_to_go_back_to: bool,
@@ -1327,6 +1345,10 @@ pub(super) mod tests {
         fn follow(&mut self) -> bool {
             self.followed += 1;
             self.on_a_reference
+        }
+
+        fn entering(&self) -> bool {
+            self.opens_the_entry && self.followed + self.clicked_bead.len() > 0
         }
 
         fn retrace(&mut self) -> bool {
@@ -2233,6 +2255,75 @@ pub(super) mod tests {
 
         assert_eq!(view.followed, 1, "the follow was not tried");
         assert_eq!(view.applied, [Action::ShowBead, Action::Focus]);
+    }
+
+    /// `Enter` on an input that takes typing opens the entry, so the keys
+    /// after it are characters of the value, and `Esc` leaves the entry for
+    /// the bead window.
+    #[test]
+    fn enter_on_an_input_that_takes_typing_hands_the_keys_to_the_entry() {
+        let mut view = Recorder {
+            on_a_reference: true,
+            opens_the_entry: true,
+            ..Recorder::default()
+        };
+        driven(
+            &mut view,
+            pressing([
+                key(KeyCode::Enter),
+                key(KeyCode::Enter),
+                key(KeyCode::Char('q')),
+                key(KeyCode::Esc),
+                key(KeyCode::Char('q')),
+                key(KeyCode::Char('q')),
+            ]),
+        );
+
+        assert_eq!(
+            view.typed,
+            [Typing::Edit(Edit::Character('q')), Typing::Abandoned]
+        );
+        assert_eq!(
+            view.showing,
+            [
+                Showing::Forest,
+                Showing::Bead,
+                Showing::Writing,
+                Showing::Writing,
+                Showing::Bead,
+                Showing::Forest,
+            ]
+        );
+    }
+
+    /// A click on an input that takes typing opens the entry, as `Enter` on
+    /// it does, and a notch of the wheel then leaves it.
+    #[test]
+    fn a_click_on_an_input_that_takes_typing_opens_the_entry() {
+        let mut view = Recorder {
+            lands_on: Some(Landed::Pressed),
+            opens_the_entry: true,
+            ..Recorder::default()
+        };
+        driven(
+            &mut view,
+            waiting(vec![
+                Event::Key(key(KeyCode::Enter)),
+                Event::Clicked { column: 0, row: 3 },
+                Event::Scrolled(Notch::Down),
+            ]),
+        );
+
+        assert_eq!(
+            view.showing,
+            [
+                Showing::Forest,
+                Showing::Bead,
+                Showing::Writing,
+                Showing::Bead
+            ]
+        );
+        assert_eq!(view.typed, [Typing::Abandoned]);
     }
 
     #[test]

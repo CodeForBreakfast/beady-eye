@@ -9,13 +9,16 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Padding};
 use ratatui::Frame;
+use serde_json::Value;
 
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui::{self, picture::Pictures, DrawnButton, Pressable, Takes};
+use crate::view::a2ui::{
+    self, picture::Pictures, DrawnPressable, Pressable, Refusal, Surface, Takes,
+};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
@@ -134,15 +137,29 @@ pub struct Show {
     /// Or the Button of the bead's A2UI surface the window is on, by its id
     /// and instance, for the same reason.
     on: Option<On>,
-    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// Each Button or input of the bead's A2UI surface a press reached on the last
     /// frame, in the order the surface draws them.
-    buttons: Vec<Pressable>,
+    pressable: Vec<Pressable>,
     /// Whether the ring has moved since the last frame, which brings what it
     /// is on into view. Only a move does, so the reader can scroll away.
     moved: bool,
     /// The first and last row of the page the last frame drew what the ring
     /// is on across.
     ring_rows: Option<(usize, usize)>,
+    /// The values the reader has entered into the inputs of a bead's A2UI
+    /// surface, where they have entered any.
+    entered: Option<Entered>,
+}
+
+/// The data model of one bead's A2UI surface, with the values the reader
+/// has entered into its inputs. It holds only while the bead's surface key
+/// holds the surface it was entered into, as A2UI's renderer starts again
+/// from a surface written afresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entered {
+    bead: BeadKey,
+    stored: String,
+    model: Value,
 }
 
 /// What the window's ring is on.
@@ -150,8 +167,8 @@ pub struct Show {
 pub enum On {
     /// One of the beads this one names, by its id.
     Bead(String),
-    /// A Button of the bead's A2UI surface that a press reaches.
-    Button(Pressable),
+    /// A Button or input of the bead's A2UI surface that a press reaches.
+    Pressable(Pressable),
 }
 
 impl Show {
@@ -207,18 +224,18 @@ impl Show {
         }
     }
 
-    /// The Button of the bead's A2UI surface the window is on.
-    pub fn on_button(&self) -> Option<&Pressable> {
+    /// The Button or input of the bead's A2UI surface the window is on.
+    pub fn on_pressable(&self) -> Option<&Pressable> {
         match &self.on {
-            Some(On::Button(button)) => Some(button),
+            Some(On::Pressable(button)) => Some(button),
             _ => None,
         }
     }
 
-    /// Each Button of the bead's A2UI surface a press reached on the last
+    /// Each Button or input of the bead's A2UI surface a press reached on the last
     /// frame, in the order the surface draws them.
-    pub fn buttons(&self) -> &[Pressable] {
-        &self.buttons
+    pub fn pressable(&self) -> &[Pressable] {
+        &self.pressable
     }
 
     /// Put the window on one of the beads this one names.
@@ -227,9 +244,9 @@ impl Show {
         self.moved = true;
     }
 
-    /// Put the window on a Button of the bead's A2UI surface.
+    /// Put the window on a Button or input of the bead's A2UI surface.
     pub fn press_on(&mut self, button: Pressable) {
-        self.on = Some(On::Button(button));
+        self.on = Some(On::Pressable(button));
         self.moved = true;
     }
 
@@ -242,6 +259,31 @@ impl Show {
             .is_some_and(|(first, last)| last < self.from || first >= self.from + self.room);
         self.moved |= out_of_view;
         out_of_view
+    }
+
+    /// Keep `model` as the data model of `node`'s A2UI surface, stored as
+    /// `stored`, with the values the reader has entered.
+    pub fn enter(&mut self, node: &Node, stored: &str, model: Value) {
+        self.entered = Some(Entered {
+            bead: node.key(),
+            stored: stored.to_string(),
+            model,
+        });
+    }
+
+    /// The data model of `node`'s A2UI surface, stored under `surface_key`,
+    /// with the values the reader has entered, where they have entered any.
+    pub fn entered_into(&self, node: &Node, surface_key: Option<&str>) -> Option<&Value> {
+        self.entered(node, surface_of(node, surface_key)?)
+    }
+
+    /// The data model of `node`'s A2UI surface, stored as `stored`, with the
+    /// values the reader has entered, where they have entered any.
+    pub fn entered(&self, node: &Node, stored: &str) -> Option<&Value> {
+        self.entered
+            .as_ref()
+            .filter(|entered| entered.bead == node.key() && entered.stored == stored)
+            .map(|entered| &entered.model)
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -438,9 +480,9 @@ pub struct Page {
     pub sections: usize,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
-    /// Each Button of the bead's A2UI surface a press reaches, in the order
+    /// Each Button or input of the bead's A2UI surface a press reaches, in the order
     /// the surface draws them, with the spans of the page it is drawn as.
-    pub(crate) buttons: Vec<DrawnButton>,
+    pub(crate) pressable: Vec<DrawnPressable>,
     /// The sections that name beads, in the order they are drawn.
     pub tied: Vec<Tied>,
     /// The rows the description's and the notes' sections each take, from
@@ -511,22 +553,44 @@ pub(crate) enum Describing<'a> {
     /// with A2UI's own renderer: the section is there even where the
     /// description is empty.
     SurfaceOnThePage,
-    /// The bead's A2UI surface, as its surface key stores it, and the
-    /// pictures the terminal holds for its Images: drawn under the
+    /// The bead's A2UI surface, as its surface key stores it, the pictures
+    /// the terminal holds for its Images, and its data model with the values
+    /// the reader has entered, where they have entered any: drawn under the
     /// description where it can be, and the description with a line saying
     /// why where not.
-    Surface(&'a str, &'a Pictures),
+    Surface(&'a str, &'a Pictures, Option<&'a Value>),
 }
 
 impl<'a> Describing<'a> {
-    /// What the window draws under `DESCRIPTION` for a bead whose surface
-    /// key holds `stored`, which is nothing where the bead has no surface or
-    /// the configuration names no key, with `pictures` drawn in it.
-    pub(crate) fn of(stored: Option<&'a str>, pictures: &'a Pictures) -> Self {
-        stored.map_or(Describing::Description, |stored| {
-            Describing::Surface(stored, pictures)
+    /// What the window draws under `DESCRIPTION` for `node`, whose A2UI
+    /// surface is stored under `surface_key`, with `pictures` drawn in it and
+    /// `entered` as its data model where the reader has entered values into
+    /// it. The description alone where the bead has no surface or the
+    /// configuration names no key.
+    pub(crate) fn of(
+        node: &'a Node,
+        surface_key: Option<&str>,
+        pictures: &'a Pictures,
+        entered: Option<&'a Value>,
+    ) -> Self {
+        surface_of(node, surface_key).map_or(Describing::Description, |stored| {
+            Describing::Surface(stored, pictures, entered)
         })
     }
+}
+
+/// The A2UI surface `stored` for the bead `bead`, with `entered` as its data
+/// model where the reader has entered values into it.
+pub(crate) fn surface(
+    stored: &str,
+    bead: &str,
+    entered: Option<&Value>,
+) -> Result<Surface, Refusal> {
+    let surface = a2ui::read(stored, bead)?;
+    Ok(match entered {
+        Some(model) => surface.with_model(model.clone()),
+        None => surface,
+    })
 }
 
 /// Which of a bead's two pieces of prose a run of the page's rows draws.
@@ -646,8 +710,8 @@ fn lay_out(
 /// the window is on, is not something this can tell from the page.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Drawn<'a> {
-    /// A Button of the bead's A2UI surface that a press reaches.
-    Button(Pressable),
+    /// A Button or input of the bead's A2UI surface that a press reaches.
+    Pressable(Pressable),
     /// One of the beads this one names, by its id.
     Related(&'a str),
     /// A row of the page that names none: the bead's own facts, its prose, a
@@ -687,7 +751,7 @@ pub(crate) fn drawn_at<'a>(
     }
     let at = view.from + usize::from(row - inner.y);
     let across = usize::from(column.saturating_sub(inner.x));
-    let pressed = page.buttons.iter().find(|button| {
+    let pressed = page.pressable.iter().find(|button| {
         button
             .spans
             .iter()
@@ -698,7 +762,7 @@ pub(crate) fn drawn_at<'a>(
             })
     });
     if let Some(button) = pressed {
-        return Drawn::Button(button.pressable.clone());
+        return Drawn::Pressable(button.pressable.clone());
     }
     related(node, mentioned)
         .into_iter()
@@ -884,9 +948,9 @@ pub(crate) fn said(
     let Described {
         rows: described,
         links: mut surface_links,
-        buttons: mut surface_buttons,
+        pressable: mut surface_pressable,
     } = described(node, describing, room, &prose);
-    let mut buttons = Vec::new();
+    let mut pressable = Vec::new();
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -937,8 +1001,8 @@ pub(crate) fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
-                    buttons.extend(surface_buttons.drain(..).map(|button| {
-                        DrawnButton {
+                    pressable.extend(surface_pressable.drain(..).map(|button| {
+                        DrawnPressable {
                             spans: button
                                 .spans
                                 .into_iter()
@@ -969,7 +1033,7 @@ pub(crate) fn said(
         badges: badged,
         sections,
         related,
-        buttons,
+        pressable,
         tied: lists,
         prose: written,
         marks,
@@ -1005,7 +1069,7 @@ fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
-    buttons: Vec<DrawnButton>,
+    pressable: Vec<DrawnPressable>,
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -1038,9 +1102,9 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
-        buttons: Vec::new(),
+        pressable: Vec::new(),
     };
-    let (stored, pictures) = match describing {
+    let (stored, pictures, entered) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -1050,14 +1114,14 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored, pictures) => (stored, pictures),
+        Describing::Surface(stored, pictures, entered) => (stored, pictures, entered),
     };
     let takes = if node.awaits_a_human() {
         Takes::Answers
     } else {
         Takes::NoAnswer
     };
-    let drawn = match a2ui::read(stored, &node.id)
+    let drawn = match surface(stored, &node.id, entered)
         .and_then(|surface| surface.drawn_with(room, pictures, takes))
     {
         Ok(drawn) => drawn,
@@ -1094,10 +1158,10 @@ fn described(
             (first + row, mark)
         })
         .collect();
-    let buttons = drawn
-        .buttons
+    let pressable = drawn
+        .pressable
         .into_iter()
-        .map(|button| DrawnButton {
+        .map(|button| DrawnPressable {
             spans: button
                 .spans
                 .into_iter()
@@ -1110,7 +1174,7 @@ fn described(
     Described {
         rows,
         links,
-        buttons,
+        pressable,
     }
 }
 
@@ -1310,8 +1374,8 @@ pub(crate) fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
-    view.buttons = page
-        .buttons
+    view.pressable = page
+        .pressable
         .iter()
         .map(|button| button.pressable.clone())
         .collect();
@@ -1325,8 +1389,12 @@ pub(crate) fn show(
     }
     view.ring_rows = on.map(|row| (row, row));
     let mut rows = page.rows;
-    if let Some(button) = view.on_button().cloned() {
-        match page.buttons.iter().find(|drawn| drawn.pressable == button) {
+    if let Some(button) = view.on_pressable().cloned() {
+        match page
+            .pressable
+            .iter()
+            .find(|drawn| drawn.pressable == button)
+        {
             Some(drawn) => {
                 for &(row, span) in &drawn.spans {
                     let span = &mut rows[row][span];
@@ -3729,7 +3797,7 @@ mod tests {
         ];
         wanted.extend(SURFACE_ROWS);
         assert_eq!(
-            section_describing(Describing::Surface(SURFACE, Pictures::NONE)),
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE, None)),
             wanted
         );
     }
@@ -3750,7 +3818,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(SURFACE, Pictures::NONE)
+                Describing::Surface(SURFACE, Pictures::NONE, None)
             ),
             wanted
         );
@@ -3768,7 +3836,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(whole),
-                Describing::Surface(SURFACE, Pictures::NONE)
+                Describing::Surface(SURFACE, Pictures::NONE, None)
             ),
             wanted
         );
@@ -3790,7 +3858,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(empty, Pictures::NONE)
+                Describing::Surface(empty, Pictures::NONE, None)
             ),
             [
                 "│ DESCRIPTION",
@@ -3809,7 +3877,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged, Pictures::NONE)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE, None)),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -3826,7 +3894,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere, Pictures::NONE))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE, None))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -3838,7 +3906,7 @@ mod tests {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         for describing in [
             Describing::Description,
-            Describing::Surface(&elsewhere, Pictures::NONE),
+            Describing::Surface(&elsewhere, Pictures::NONE, None),
         ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
@@ -3860,7 +3928,7 @@ mod tests {
     fn an_images_url_is_a_link_in_the_window() {
         let said = symbols_describing(
             &a_bead(),
-            Describing::Surface(SURFACE, Pictures::NONE),
+            Describing::Surface(SURFACE, Pictures::NONE, None),
             90,
             40,
         );

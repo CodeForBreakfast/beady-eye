@@ -36,16 +36,23 @@ const ADDRESS: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
 /// A2UI allows.
 const LONGEST_MATCHED_VALUE: usize = 4_096;
 
-/// The JSON Pointer `path` names from `base`: itself where it is absolute,
-/// and under `base` where it is relative.
+/// The JSON Pointer A2UI's renderer reads and writes `path` at from `base`:
+/// itself where it is absolute, and under `base` where it is relative. `.`
+/// names `base` itself, and an empty segment names nothing, so `/rows/` is
+/// `/rows`.
 pub(super) fn pointer(base: &str, path: &str) -> String {
-    if path.starts_with('/') {
+    let joined = if path.starts_with('/') {
         path.to_string()
-    } else if path.is_empty() {
+    } else if path.is_empty() || path == "." {
         base.to_string()
     } else {
         format!("{base}/{path}")
-    }
+    };
+    joined
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
 }
 
 /// Where a value is resolved: the surface's data model, and the item of a
