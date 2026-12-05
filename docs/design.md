@@ -4378,7 +4378,8 @@ its own:
   fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
   names, and gives up after ten seconds. As a browser does for an image, it
   fetches from any address, private and loopback ones included, follows at
-  most ten redirects, and sends no cookies or credentials. It draws only a PNG of at most
+  most ten redirects, sends no cookies, and refuses a URL that names a user
+  or password, whether the surface gives it or a redirect does. It draws only a PNG of at most
   8 MiB and 4096 pixels across and down, and draws no picture for anything
   else.
   At most four pictures are fetched at once, and at most 256 in a run. The

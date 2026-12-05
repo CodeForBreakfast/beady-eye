@@ -3,15 +3,19 @@
 //! `bdi` fetches it the way a browser fetches an image for the page: from
 //! the URL the surface gives, whatever address it names, over HTTP or HTTPS,
 //! through the proxy the environment names, following at most ten redirects
-//! and sending no cookies or credentials. What comes back is drawn only where it is a PNG no
-//! larger than `MOST_BYTES`, and a fetch that fails, takes longer than
-//! `PATIENCE` or brings back anything else leaves the window drawing the
-//! link.
+//! and sending no cookies. As a browser does for an image, it refuses a URL
+//! that names a user or password, whether the surface gives it or a redirect
+//! does. What comes back is drawn only where it is a PNG no larger than
+//! `MOST_BYTES`, and a fetch that fails, takes longer than `PATIENCE` or
+//! brings back anything else leaves the window drawing the link.
 
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+use ureq::http::header::LOCATION;
+use ureq::http::uri::Scheme;
+use ureq::http::Uri;
 use ureq::{Agent, Proxy};
 
 /// The most a picture may be, in bytes, before the window gives up on it.
@@ -76,34 +80,83 @@ impl<A: From<Fetched> + Send + 'static> Fetches for Fetcher<A> {
 }
 
 /// What fetches a picture: one that gives up after `patience`, through
-/// `proxy` where there is one.
+/// `proxy` where there is one. It follows no redirect itself, so that
+/// `fetched` can refuse a hop before it is made.
 fn agent(proxy: Option<Proxy>, patience: Duration) -> Agent {
     Agent::config_builder()
         .timeout_global(Some(patience))
-        .max_redirects(MOST_REDIRECTS)
+        .max_redirects(0)
         .proxy(proxy)
         .build()
         .into()
 }
 
-/// The PNG at `url`, where it is an HTTP or HTTPS URL, `agent` fetches it,
-/// and what comes back is a PNG of no more than `most` bytes.
+/// The PNG at `url`, where `agent` fetches it through at most
+/// `MOST_REDIRECTS` redirects, every hop is `fetchable`, and what comes back
+/// is a PNG of no more than `most` bytes.
 fn fetched(agent: &Agent, url: &str, most: u64) -> Option<Png> {
-    let web = ["http://", "https://"].into_iter().any(|scheme| {
-        url.get(..scheme.len())
-            .is_some_and(|written| written.eq_ignore_ascii_case(scheme))
-    });
-    if !web {
-        return None;
+    let mut at: Uri = url.parse().ok()?;
+    for _ in 0..=MOST_REDIRECTS {
+        if !fetchable(&at) {
+            return None;
+        }
+        let mut response = agent.get(at.clone()).call().ok()?;
+        if !response.status().is_redirection() {
+            let bytes = response
+                .body_mut()
+                .with_config()
+                .limit(most)
+                .read_to_vec()
+                .ok()?;
+            return png(bytes);
+        }
+        let location = response.headers().get(LOCATION)?.to_str().ok()?;
+        at = redirected(&at, location)?;
     }
-    let mut response = agent.get(url).call().ok()?;
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(most)
-        .read_to_vec()
-        .ok()?;
-    png(bytes)
+    None
+}
+
+/// Whether `at` is an HTTP or HTTPS URL that names no user or password.
+fn fetchable(at: &Uri) -> bool {
+    let web = at.scheme() == Some(&Scheme::HTTP) || at.scheme() == Some(&Scheme::HTTPS);
+    let credentials = at
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'));
+    web && !credentials
+}
+
+/// Where a redirect from `from` to `location` leads: `location` itself where
+/// it names a scheme, and otherwise `location` taken on `from`'s scheme, its
+/// server too unless `location` names one, and the directory of its path
+/// unless `location` is a path from the root.
+fn redirected(from: &Uri, location: &str) -> Option<Uri> {
+    let scheme = from.scheme_str()?;
+    let joined = if names_a_scheme(location) {
+        location.to_string()
+    } else if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else {
+        let server = from.authority()?;
+        if location.starts_with('/') {
+            format!("{scheme}://{server}{location}")
+        } else {
+            let path = from.path();
+            let directory = &path[..=path.rfind('/')?];
+            format!("{scheme}://{server}{directory}{location}")
+        }
+    };
+    joined.parse().ok()
+}
+
+/// Whether `reference` begins with a scheme, as RFC 3986 reads one: a
+/// letter, then letters, digits, `+`, `-` or `.`, up to a colon.
+fn names_a_scheme(reference: &str) -> bool {
+    reference.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// `bytes` as a PNG, with the size its header gives, where they are one of
@@ -238,6 +291,89 @@ mod tests {
         let url = redirecting(MOST_REDIRECTS as usize, png.clone());
         assert_eq!(fetched_here(&url).map(|png| png.bytes), Some(png.clone()));
         let url = redirecting(MOST_REDIRECTS as usize + 1, png);
+        assert_eq!(fetched_here(&url), None);
+    }
+
+    /// A server on this machine that redirects its first request to where
+    /// `location` says, given the URL it answers at, and answers any later
+    /// one with `png`. Also the URL it answers at.
+    fn redirecting_to(location: impl Fn(&str) -> String, png: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port to listen on");
+        let url = format!(
+            "http://{}/charts/north-berth.png",
+            listener.local_addr().expect("its port")
+        );
+        let to = location(&url);
+        thread::spawn(move || {
+            for hop in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut asked = [0; 4096];
+                let _ = stream.read(&mut asked);
+                let head = if hop == 0 {
+                    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    )
+                };
+                let _ = stream.write_all(head.as_bytes());
+                if hop == 1 {
+                    let _ = stream.write_all(&png);
+                }
+            }
+        });
+        url
+    }
+
+    /// A redirect to a path, or to a name beside the picture, leads to the
+    /// same server.
+    #[test]
+    fn a_redirect_to_a_path_is_followed_on_the_same_server() {
+        let png = png_of(640, 480);
+        for location in [
+            |_: &str| "/moorings/north-berth.png".to_string(),
+            |_: &str| "north-berth.png?hop=1".to_string(),
+        ] {
+            let url = redirecting_to(location, png.clone());
+            assert_eq!(
+                fetched_here(&url).map(|png| png.bytes),
+                Some(png.clone()),
+                "{}",
+                location("")
+            );
+        }
+    }
+
+    /// A browser refuses an image whose URL names a user or password, so
+    /// `bdi` sends no request for one.
+    #[test]
+    fn a_url_naming_a_user_or_password_is_not_fetched() {
+        for userinfo in ["harbour:master", "harbour"] {
+            let url = serving("200 OK", png_of(640, 480)).replacen(
+                "http://",
+                &format!("http://{userinfo}@"),
+                1,
+            );
+            assert_eq!(fetched_here(&url), None, "{url}");
+        }
+    }
+
+    /// Nor does it follow a redirect to such a URL.
+    #[test]
+    fn a_redirect_to_a_url_naming_a_user_or_password_is_not_followed() {
+        let url = redirecting_to(
+            |url| url.replacen("http://", "http://harbour:master@", 1),
+            png_of(640, 480),
+        );
+        assert_eq!(fetched_here(&url), None);
+    }
+
+    #[test]
+    fn a_redirect_to_anything_but_the_web_is_not_followed() {
+        let url = redirecting_to(|_| "file:///etc/passwd".to_string(), png_of(640, 480));
         assert_eq!(fetched_here(&url), None);
     }
 
