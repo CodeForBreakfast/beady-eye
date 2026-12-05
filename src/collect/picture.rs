@@ -1,8 +1,9 @@
 //! Fetching the picture an A2UI Image names, for the bead window to draw.
 //!
-//! The terminal fetches it the way a browser would fetch it for the page:
-//! from the URL the surface gives, over HTTP or HTTPS, through the proxy the
-//! environment names. What comes back is drawn only where it is a PNG no
+//! `bdi` fetches it the way a browser fetches an image for the page: from
+//! the URL the surface gives, whatever address it names, over HTTP or HTTPS,
+//! through the proxy the environment names, following at most ten redirects
+//! and sending no cookies or credentials. What comes back is drawn only where it is a PNG no
 //! larger than `MOST_BYTES`, and a fetch that fails, takes longer than
 //! `PATIENCE` or brings back anything else leaves the window drawing the
 //! link.
@@ -22,6 +23,9 @@ const MOST_PIXELS: u32 = 4096;
 
 /// How long a fetch may take, from asking to the last byte.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The most redirects a fetch follows before it gives up.
+const MOST_REDIRECTS: u32 = 10;
 
 /// What every PNG begins with.
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -76,6 +80,7 @@ impl<A: From<Fetched> + Send + 'static> Fetches for Fetcher<A> {
 fn agent(proxy: Option<Proxy>, patience: Duration) -> Agent {
     Agent::config_builder()
         .timeout_global(Some(patience))
+        .max_redirects(MOST_REDIRECTS)
         .proxy(proxy)
         .build()
         .into()
@@ -190,6 +195,50 @@ mod tests {
             let url = serving("200 OK", body.clone());
             assert_eq!(fetched_here(&url), None, "{body:?}");
         }
+    }
+
+    /// A server on this machine that sends each request on to itself
+    /// `hops` times, then answers with `png`, and the URL it answers at.
+    fn redirecting(hops: usize, png: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port to listen on");
+        let url = format!(
+            "http://{}/north-berth.png",
+            listener.local_addr().expect("its port")
+        );
+        let to = url.clone();
+        thread::spawn(move || {
+            for hop in 0..=hops {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut asked = [0; 4096];
+                let _ = stream.read(&mut asked);
+                let head = if hop < hops {
+                    format!("HTTP/1.1 302 Found\r\nLocation: {to}?hop={hop}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    )
+                };
+                let _ = stream.write_all(head.as_bytes());
+                if hop == hops {
+                    let _ = stream.write_all(&png);
+                }
+            }
+        });
+        url
+    }
+
+    /// A picture is followed through redirects, as a browser follows them
+    /// for an image, but only so many.
+    #[test]
+    fn a_picture_is_followed_through_so_many_redirects() {
+        let png = png_of(640, 480);
+        let url = redirecting(MOST_REDIRECTS as usize, png.clone());
+        assert_eq!(fetched_here(&url).map(|png| png.bytes), Some(png.clone()));
+        let url = redirecting(MOST_REDIRECTS as usize + 1, png);
+        assert_eq!(fetched_here(&url), None);
     }
 
     #[test]
