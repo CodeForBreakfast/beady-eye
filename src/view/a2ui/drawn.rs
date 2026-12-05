@@ -1976,4 +1976,23 @@ mod tests {
                 .is_empty()
         );
     }
+
+    /// Once the drawing has nothing left to spend, a component's checks say
+    /// nothing instead of reading each check that is left as failing.
+    #[test]
+    fn checks_say_nothing_once_the_budget_is_spent() {
+        let checks = vec![
+            Check {
+                condition: json!({"@path": "/unset"}),
+                message: Some("Name the vessel".to_string()),
+            };
+            3
+        ];
+        let model = json!({});
+        let budget = Budget::new();
+        let scope = Scope::root(&model, &budget);
+        assert_eq!(failing(&checks, &scope).len(), 3);
+        budget.refuse(Refusal::TooLarge);
+        assert!(failing(&checks, &scope).is_empty());
+    }
 }

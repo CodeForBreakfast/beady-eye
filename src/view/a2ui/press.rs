@@ -128,13 +128,15 @@ pub(super) fn sends(action: &Value, scope: &Scope) -> Sends {
 /// The message of each of `checks` that fails in `scope`, in their order,
 /// as A2UI's renderer picks it. A check whose result is only a warning or a
 /// note does not fail. A check that says nothing fails with an empty
-/// message.
+/// message. Once the drawing has nothing left to spend, no check is read.
 pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
     checks
         .iter()
+        .take_while(|_| !scope.budget.spent())
         .filter_map(|check| {
             let result = scope.resolve(&check.condition);
-            (!holds(&result) && !only_advises(&result)).then(|| said_for(check, &result))
+            let fails = !holds(&result) && !only_advises(&result) && !scope.budget.spent();
+            fails.then(|| said_for(check, &result, scope.budget))
         })
         .collect()
 }
@@ -172,21 +174,52 @@ fn only_advises(result: &Value) -> bool {
 /// What `check` says where it fails with `result`. A check that reads a
 /// result from the data model says that result's message before its own,
 /// since the result carries the finding. A check that calls a function says
-/// its own message before the function's.
-fn said_for(check: &Check, result: &Value) -> String {
-    let found = validation_result(result)
-        .and_then(|result| result.get("message"))
-        .filter(|message| !message.is_null())
-        .map(text_of);
+/// its own message before the function's. The check's own message is paid
+/// for from `budget`, and the result's was paid for as it was resolved.
+fn said_for(check: &Check, result: &Value, budget: &Budget) -> String {
+    let found = || {
+        validation_result(result)
+            .and_then(|result| result.get("message"))
+            .filter(|message| !message.is_null())
+            .map(string_of)
+    };
+    let own = || {
+        check
+            .message
+            .as_deref()
+            .filter(|message| budget.spend_on(message))
+            .map(str::to_string)
+    };
     let reads_a_result = check.condition.get("@path").is_some_and(Value::is_string)
         && check.condition.get("@call").is_none();
-    let own = check.message.clone();
     if reads_a_result {
-        found.or(own)
+        found().or_else(own)
     } else {
-        own.or(found)
+        own().or_else(found)
     }
     .unwrap_or_default()
+}
+
+/// `value` as JavaScript's `String` writes it, which is what A2UI's renderer
+/// makes of a result's message that is not text: a list's items joined by
+/// commas, with nothing for a null.
+fn string_of(value: &Value) -> String {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if item.is_null() {
+                    String::new()
+                } else {
+                    string_of(item)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+        Value::Null => "null".to_string(),
+        _ => text_of(value),
+    }
 }
 
 impl Surface {

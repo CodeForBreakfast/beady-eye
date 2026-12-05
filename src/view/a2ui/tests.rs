@@ -1662,7 +1662,7 @@ fn a_failing_check_says_the_message_the_page_does() {
                "@checks": [check]})
     };
     let components = vec![
-        json!({"id": "root", "component": "Column", "children": ["called", "named", "found", "unfound"]}),
+        json!({"id": "root", "component": "Column", "children": ["called", "named", "found", "unfound", "listed"]}),
         field(
             "called",
             json!({"condition": {"@call": "required", "args": {"value": {"@path": "/unset"}}}}),
@@ -1680,12 +1680,14 @@ fn a_failing_check_says_the_message_the_page_does() {
             "unfound",
             json!({"condition": {"@path": "/survey"}, "message": "Book a survey"}),
         ),
+        field("listed", json!({"condition": {"@path": "/crew"}})),
     ];
     let stored = stored_with(
         "ark-7d3",
         components,
         json!({"unset": "", "permit": {"valid": false, "message": "Permit expired"},
-               "survey": {"valid": false}}),
+               "survey": {"valid": false},
+               "crew": {"valid": false, "message": ["Name the skipper", null, 2.5]}}),
     );
     assert_eq!(
         drawn_rows(&stored, 60),
@@ -1701,6 +1703,9 @@ fn a_failing_check_says_the_message_the_page_does() {
             "",
             "unfound: —",
             "Book a survey",
+            "",
+            "listed: —",
+            "Name the skipper,,2.5",
         ]
         .map(str::to_string)
         .to_vec())
