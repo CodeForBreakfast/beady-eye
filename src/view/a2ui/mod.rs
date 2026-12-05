@@ -723,7 +723,7 @@ impl<'a> Expanding<'a> {
             .and_then(Value::as_str);
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
-                let write = where_the_renderer_reads(base, path);
+                let write = bound::pointer(base, path);
                 self.writes.insert((write, id));
             }
         }
@@ -731,7 +731,7 @@ impl<'a> Expanding<'a> {
             match child {
                 Inside::One(child) => self.expand(child, base)?,
                 Inside::Template { component, path } => {
-                    let list = where_the_renderer_reads(base, path);
+                    let list = bound::pointer(base, path);
                     let now = self.model.pointer(&list);
                     self.lists.insert(list.clone(), now);
                     let items = now.and_then(Value::as_array).map_or(0, Vec::len);
@@ -851,18 +851,6 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         Some(Value::Array(items)) => index >= items.len(),
         Some(_) => false,
     }
-}
-
-/// The JSON Pointer A2UI's renderer reads a template's list at, for the item
-/// at `base`: `.` names the item itself, and an empty segment names nothing,
-/// so `/rows/` is `/rows`.
-fn where_the_renderer_reads(base: &str, path: &str) -> String {
-    let path = if path == "." { "" } else { path };
-    bound::pointer(base, path)
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| format!("/{segment}"))
-        .collect()
 }
 
 /// A child a component draws inside itself.

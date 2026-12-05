@@ -27,7 +27,7 @@ use ratatui::Frame;
 use crate::app::Awaited;
 use crate::model::snapshot::FailedProject;
 use crate::model::types::{PaneStatus, Status};
-use crate::view::fitted::{indent, Fitted, GAP};
+use crate::view::fitted::{columns, indent, Fitted, GAP};
 use crate::view::forest::Forest;
 use crate::view::lines::{self, Content, Note, ProjectLine, Waiting};
 use crate::view::palette;
@@ -232,7 +232,7 @@ pub fn draw(
 /// Where the terminal's cursor goes while the prompt is up: in the query where
 /// the reader is typing, and never past the last column of the row.
 fn prompt_cursor(prompt: Prompt<'_>, row: Rect) -> Position {
-    let into = prompt.asks.chars().count() + prompt.columns_before_cursor();
+    let into = columns(&[Span::raw(prompt.asks.to_string())]) + prompt.columns_before_cursor();
     let last = row.width.saturating_sub(1);
     Position {
         x: row.x + u16::try_from(into).unwrap_or(u16::MAX).min(last),
@@ -390,6 +390,23 @@ mod tests {
 
     pub(super) use crate::view::painted::Painted;
     pub(super) use crate::view::tests::{does_not_say, says};
+
+    /// The cursor is drawn after the label the prompt asks by in the
+    /// columns the label takes up, which a wide character fills two of.
+    #[test]
+    fn the_cursor_follows_a_label_of_wide_characters() {
+        let query = Query::holding("Ψ4");
+        let prompt = Prompt {
+            asks: "名前: ",
+            query: &query,
+            obscured: false,
+        };
+
+        assert_eq!(
+            prompt_cursor(prompt, Rect::new(0, 0, 40, 1)),
+            Position { x: 8, y: 0 }
+        );
+    }
 
     /// An obscured prompt draws a dot for each character typed, and puts the
     /// cursor after the dot of the character before it.

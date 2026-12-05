@@ -8,10 +8,7 @@ use serde_json::{json, Map, Value};
 
 use super::bound::{text_of, truth_of, Scope};
 use super::drawn::ROOT;
-use super::{
-    where_the_renderer_reads, Budget, Component, Moment, Pressable, Pressed, Surface, TextVariant,
-    MOST_NESTED,
-};
+use super::{Budget, Component, Moment, Pressable, Pressed, Surface, TextVariant, MOST_NESTED};
 use crate::view::phrase;
 
 /// What a press on a Button or an input does.
@@ -153,14 +150,14 @@ impl Surface {
             }
             _ => return None,
         };
-        let pointer = where_the_renderer_reads(&scope.base, path);
+        let pointer = scope.pointer(path);
         Some(set(&self.model, &pointer, Value::String(value)))
     }
 
     /// The data model with `value` written where the input bound to `path`
     /// in `scope` writes it.
     fn written(&self, scope: &Scope, path: &str, value: Value) -> Operated {
-        let pointer = where_the_renderer_reads(&scope.base, path);
+        let pointer = scope.pointer(path);
         match set(&self.model, &pointer, value) {
             Ok(model) => Operated::Changed(model),
             Err(refused) => Operated::Unchanged(refused),
@@ -716,6 +713,34 @@ mod tests {
             changed(&list, &at("pick", &[1], None)),
             json!({"tenders": [{"chosen": false}, {"chosen": true}]})
         );
+    }
+
+    /// An input inside a list template bound to `.` reads and writes its
+    /// own item, as the renderer resolves it, and one bound through an
+    /// empty segment reads where the renderer reads it, so a press on a
+    /// ticked box takes the tick off.
+    #[test]
+    fn an_input_bound_to_its_own_item_reads_where_it_writes() {
+        for (bound, model, ticked) in [
+            (
+                ".",
+                json!({"awards": [false, true]}),
+                json!({"awards": [false, false]}),
+            ),
+            (
+                "/awards//1",
+                json!({"awards": [false, true]}),
+                json!({"awards": [false, false]}),
+            ),
+        ] {
+            let components = vec![
+                json!({"id": "root", "component": "List", "children": {"componentId": "pick", "path": "/awards"}}),
+                json!({"id": "pick", "component": "CheckBox", "label": "Award", "value": {"@path": bound}}),
+            ];
+            let list = surface(components, model);
+
+            assert_eq!(changed(&list, &at("pick", &[1], None)), ticked, "{bound}");
+        }
     }
 
     /// The renderer makes an object, or an array where the next segment is
