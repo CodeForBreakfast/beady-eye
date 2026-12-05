@@ -609,8 +609,8 @@ Verified against a live herdr session, 2026-08-30.
 ### bd
 
 Every call `bdi` makes to bd is spelled in one place, `collect::bd::asked`, and
-the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked` and one
-`bd sql` probe. `bd dep tree` is not among them. An earlier draft of
+the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked`, one
+`bd sql` probe, and `bd comments` for the bead window. `bd dep tree` is not among them. An earlier draft of
 this section described a per-root `bd dep tree <root> --direction=up --json`
 walk as the tree source; that call was replaced and its row shape survives
 nowhere in `bdi` (`bdi-r95`, `bdi-7ao.12`).
@@ -642,6 +642,7 @@ A row carries:
 | `metadata` | the whole map, inline |
 | `updated_at`, `started_at`, `closed_at`, `assignee` | the age rules, and the bead window's head |
 | `created_at`, `created_by`, `labels` | the head alone. `created_by` is the row's own field; the row's `owner` is an address and nothing reads it |
+| `comment_count` | whether the bead window reads the bead's comments, and with `updated_at`, when it reads them again |
 
 **A `depends_on_id` can name another project's bead.** bd stores a `bd dep
 add` whose target has a different prefix as an external dependency, and writes
@@ -4252,9 +4253,9 @@ The head is built from the cells the forest row is built from, so the two
 cannot disagree about a bead: one place decides a cell's words, and the row and
 the head are two widths of it rather than two renderings.
 
-**The beads a description names get a section of their own,** `MENTIONS`, last
-of the sections, and `Tab`, `Enter` and a click follow them as they follow the
-others. A candidate is a whole token shaped like an id: a lower-case prefix, one
+**The beads a description names get a section of their own,** `MENTIONS`, after
+the sections `bd show` gives the beads a bead is tied to, and `Tab`, `Enter` and
+a click follow them as they follow the others. A candidate is a whole token shaped like an id: a lower-case prefix, one
 hyphen, a base, and an optional dotted tail of digits. A second hyphen refuses
 the token, so `read-ci-verdict` is not an id, and a full stop that ends a
 sentence is not part of it. What decides is existence: a candidate gets a row
@@ -4263,6 +4264,17 @@ project, so a hyphenated word and an id from another tracker get none. A bead
 the window already lists as parent, dependency or waiter keeps its one row
 there, and the bead itself is not listed. Only the description is read, not the
 notes, and the prose is not marked.
+
+**A bead's comments come last, under `COMMENTS`,** as `bd show` prints them:
+each under the time it was written and who wrote it, oldest first, with its
+text a step further in. A listing carries a bead's comment count and not its
+comments, so the window reads them with `bd comments <id> --json`, once when it
+opens on a bead whose count is above nought, and again when a collection moves
+that count or the bead's last update. The comments already read stay drawn
+until the new ones land. A read bd refuses is said at the foot, where it takes
+the keys' place as a refused write does, and asked for again on the next
+collection. The read is in `collect/bd.rs`, beside the other reads, so `bdi
+web` can make it as it draws a bead.
 
 **Every row sits one column in from each side of the border.** The floor is
 eighty-two rather than eighty so that the margin is paid for by the frame: the
