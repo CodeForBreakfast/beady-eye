@@ -1686,6 +1686,36 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
     );
 }
 
+/// A Modal's close button keeps the size the renderer gives its ×, and the
+/// click target that size makes, where the page sets every form control to
+/// the type around it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modals_close_button_keeps_its_own_size() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-close-size",
+        &[
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+
+    assert_eq!(
+        page.evaluate(
+            "getComputedStyle(document.querySelector('aside .a2ui-modal-close')).fontSize"
+        ),
+        "24px",
+        "the close button's ×"
+    );
+    assert_eq!(
+        page.evaluate(
+            "document.querySelector('aside .a2ui-modal-close').getBoundingClientRect().height >= 24"
+        ),
+        true,
+        "the close button's click target"
+    );
+}
+
 /// On a read-only page the surface's inputs are inert, so a Modal that ends
 /// in one still wraps Shift+Tab from its first control to the last control
 /// the keyboard reaches.
@@ -2478,6 +2508,140 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
         })
     );
 }
+
+/// Markdown drawing a paragraph, a code span, a heading, a code block, a
+/// table and a quote of two paragraphs.
+#[cfg(target_os = "linux")]
+const KEEPERS_NOTES: &str = "The lamp needs **oil** and a `wick`.\n\n# Trimming\n\n\
+    ```\ntrim --wick 3mm\n```\n\n| lamp | burns |\n|---|---|\n| brass | bright |\n\n\
+    > Mind the flame.\n>\n> Keep it low.";
+
+/// How the page draws each kind of block in the first piece of markdown
+/// under each of `description` and `surface`, by the computed styles that
+/// set its type and the rules, grounds and gaps around it.
+#[cfg(target_os = "linux")]
+const MARKDOWN_STYLED: &str = r#"((description, surface) => {
+  const type = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "color"];
+  const block = [...type, "marginTop", "marginBottom"];
+  const kinds = {
+    paragraph: ["p", block],
+    "code span": [":not(pre)>code", [...type, "backgroundColor", "paddingLeft", "borderTopWidth",
+      "borderTopStyle", "borderTopColor", "borderTopLeftRadius"]],
+    heading: [":is(h1,h2,h3,h4,h5,h6)", block],
+    "code block": ["pre", [...block, "whiteSpace", "backgroundColor", "paddingTop", "paddingLeft",
+      "borderTopWidth", "borderTopStyle", "borderTopColor", "borderTopLeftRadius"]],
+    table: ["table", [...block, "borderCollapse"]],
+    "table cell": ["td", ["paddingTop", "paddingRight", "paddingLeft", "textAlign",
+      "borderBottomWidth", "borderBottomStyle", "borderBottomColor"]],
+    quote: ["blockquote", [...block, "marginLeft", "paddingLeft",
+      "borderLeftWidth", "borderLeftStyle", "borderLeftColor"]],
+    "quoted paragraph": ["blockquote p", block],
+  };
+  const styled = (under) => Object.fromEntries(Object.entries(kinds).map(([kind, [at, properties]]) => {
+    const it = document.querySelector(`${under} ${at}`);
+    if (!it) return [kind, null];
+    const style = getComputedStyle(it);
+    return [kind, Object.fromEntries(properties.map((property) => [property, style[property]]))];
+  }));
+  return { description: styled(description), surface: styled(surface) };
+})"#;
+
+/// A bead's A2UI surface reads in the page's own type: a Text's markdown is
+/// styled as the same markdown is in the bead's description, and the
+/// surface's Button and input are set in the description's face and size.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_beads_a2ui_surface_reads_in_the_pages_own_type() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-type",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let mut noted = a_surface_saying(KEEPERS_NOTES);
+    noted["createSurface"]["components"][0]["children"] = serde_json::json!(["said", "go", "note"]);
+    noted["createSurface"]["components"][2]["variant"] = serde_json::json!("primary");
+    noted["createSurface"]["components"][3]["text"] = serde_json::json!("Re-silver the `wick`");
+    noted["createSurface"]["components"]
+        .as_array_mut()
+        .expect("a list")
+        .push(
+            serde_json::json!({"id": "note", "component": "TextField", "label": "Note",
+                                 "value": {"@path": "/note"}}),
+        );
+    let (_web, address, _tracker) = serving(&home, &surfaced(KEEPERS_NOTES, &noted), &[]);
+    let opened = |width| {
+        let mut page = browser::Browser::open(
+            &home,
+            &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+            width,
+            900,
+        );
+        page.until(
+            "!!document.querySelector('aside .a2ui[data-drawn]')",
+            GIVING_UP,
+        );
+        page
+    };
+
+    let mut wide = opened(1400);
+    assert_markdown_styled_alike(&mut wide);
+    let faces = wide.evaluate(FACES);
+    for control in ["button", "label", "input"] {
+        assert_eq!(faces[control], faces["paragraph"], "the {control}'s face");
+    }
+    // The two browsers would share a profile.
+    drop(wide);
+
+    // A phone sets the description a size up, and a field at the size iOS
+    // takes without zooming the page into it.
+    let mut phone = opened(390);
+    assert_markdown_styled_alike(&mut phone);
+    let faces = phone.evaluate(FACES);
+    for control in ["button", "label"] {
+        assert_eq!(faces[control], faces["paragraph"], "the {control}'s face");
+    }
+    assert_eq!(
+        faces["input"],
+        serde_json::json!({"fontFamily": faces["paragraph"]["fontFamily"], "fontSize": "16px"}),
+    );
+}
+
+/// Asserts a Text's markdown in the bead's A2UI surface is styled as the
+/// same markdown is in the bead's description, and that a code span on the
+/// surface's primary Button is drawn as the description draws one.
+#[cfg(target_os = "linux")]
+fn assert_markdown_styled_alike(page: &mut browser::Browser) {
+    let styled = page.evaluate(&format!(
+        "{MARKDOWN_STYLED}('aside .written > .prose', 'aside .a2ui .a2ui-text')"
+    ));
+    for (kind, block) in styled["description"].as_object().expect("the kinds") {
+        assert!(block.is_object(), "the description draws no {kind}");
+    }
+    assert_eq!(styled["surface"], styled["description"]);
+
+    let on_the_button = page.evaluate(&format!(
+        "{MARKDOWN_STYLED}('aside .written > .prose', 'aside .a2ui button.a2ui-button-primary')"
+    ));
+    assert_eq!(
+        on_the_button["surface"]["code span"], on_the_button["description"]["code span"],
+        "a code span on a primary Button",
+    );
+}
+
+/// The face and size of the description's first paragraph, and of the
+/// surface's first Button, its label and its first input.
+#[cfg(target_os = "linux")]
+const FACES: &str = r#"(() => {
+  const face = (at) => {
+    const style = getComputedStyle(document.querySelector(at));
+    return { fontFamily: style.fontFamily, fontSize: style.fontSize };
+  };
+  return {
+    paragraph: face("aside .written > .prose p"),
+    button: face("aside .a2ui button"),
+    label: face("aside .a2ui button .a2ui-text > *"),
+    input: face("aside .a2ui input"),
+  };
+})()"#;
 
 /// What the surface's Slider says its value is, and each of its elements
 /// that reaches past a side of the surface's container, by how far.
