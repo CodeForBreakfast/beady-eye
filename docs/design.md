@@ -5382,9 +5382,16 @@ page says it only where the receipt is one the run serving it gave, so an
 address made by hand, or opened on another run or a read-only one, says
 nothing.
 No link on the page carries `wrote` on, so the words go once the reader moves
-on. A
-refused one says what bdi made of bd's failure, as a read's failure is said,
-and never shows bd's own stderr, which can name the tracker's credentials.
+on. A write bd refuses is answered with the bead's page, which says at the
+top of the bead's panel what bdi made of bd's failure, as a read's failure is
+said, and never shows bd's own stderr, which can name the tracker's
+credentials. The write's entry is open with the words the reader typed, and
+the page's script puts the bead's own address in place of the write's. The
+reason and the write's entry, words and all, stay through every change the
+page is sent, until the reader shuts the entry or follows a link, as the
+terminal's foot keeps a refusal until the next key. A link followed loads a
+new page, which holds neither, as it holds no words typed on the page before
+it.
 
 **A press on a Button in the bead's A2UI surface answers through the same
 forms.** Where the page offers the response, a press whose event is

@@ -12,4 +12,6 @@ Minor release, **0.49.0 → 0.50.0**.
 
 **A bead's page in `bdi web` says when a write from it lands.** After a comment, a close or any other write the page offers, the top of the bead's panel says what was made, in the words the terminal's foot uses, such as `arkham · ark-7 · commented on`.
 
+**A write bd refuses from a bead's page in `bdi web` leaves you on that page.** The top of the bead's panel says why, and the write's entry stays open with the words you typed, until you shut it.
+
 **A bead's window in the terminal lists the bead's comments.** They come last, as `bd show` prints them, each with who wrote it and when, so a closed question shows the answer it was given. The window reads them when it opens on a bead that has any, and again when the bead's comment count or last update moves.
