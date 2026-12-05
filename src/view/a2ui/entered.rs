@@ -344,8 +344,12 @@ impl Range {
 }
 
 /// `number` to the fifteen significant digits a decimal step is exact to, so
-/// a step of a tenth taken three times is 0.3, as a browser takes it.
+/// a step of a tenth taken three times is 0.3, as a browser takes it. A whole
+/// number is exact already, however many digits it has.
 fn decimal(number: f64) -> f64 {
+    if number.fract() == 0.0 {
+        return number;
+    }
     format!("{number:.14e}").parse().unwrap_or(number)
 }
 

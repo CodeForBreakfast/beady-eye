@@ -899,6 +899,12 @@ fn a_slider_takes_a_number_as_its_range_would() {
     let ones = slider(None, 0.5, 3.0);
     assert_eq!(entered(&ones, "2"), Ok(json!(2.5)));
     assert_eq!(entered(&ones, "3"), Ok(json!(2.5)));
+
+    let wide = slider(None, 1e15, 1e15 + 10.0);
+    assert_eq!(
+        entered(&wide, "1000000000000001"),
+        Ok(json!(1_000_000_000_000_001_i64))
+    );
 }
 
 /// A range too wide for a number to measure stays at its min, and its bar
@@ -1034,6 +1040,38 @@ fn a_button_on_a_tab_is_pressed_where_the_tab_draws_it() {
         surface.press(&award, "2027-03-04T10:00:00Z"),
         Pressed::Answers(_)
     ));
+}
+
+/// A Row lays out a Tabs and a Modal at the width of what they show,
+/// whatever tab the reader chose and however the Modal stands.
+#[test]
+fn a_row_lays_out_tabs_and_a_modal_as_they_are_opened() {
+    let text = |id: &str, text: &str| json!({"id": id, "component": "Text", "text": text});
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tenders", "berth"]}),
+        json!({"id": "tenders", "component": "Tabs", "tabs": [
+            {"title": "Short", "child": "brief"},
+            {"title": "Long", "child": "full"},
+        ]}),
+        text("brief", "Yes."),
+        text("full", "Four days on site and a crane hire."),
+        json!({"id": "berth", "component": "Modal", "trigger": "north", "content": "depth"}),
+        text("north", "North"),
+        text("depth", "Silt at two metres."),
+    ];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let tab = Pressable {
+        choice: Some(1),
+        ..a_press_on("tenders", &[0])
+    };
+    let opened = opened_by(opened_by(surface, &tab), &a_press_on("berth", &[1]));
+    let rows = rows_of(&opened, 60);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Four days on site and a crane hire.")
+                && row.contains("Silt at two metres.")),
+        "{rows:#?}"
+    );
 }
 
 /// A Modal draws its trigger, which a press reaches on any bead. A press

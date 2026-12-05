@@ -4516,8 +4516,8 @@ not with a message saying why. Text shows that result as JSON, with its keys
 in alphabetical order where that renderer keeps the order it wrote them in.
 A press on a tab's title shows its tab. A press on a Modal's trigger opens
 the Modal, or closes it where it is open. `Esc` closes the Modal opened last
-before it leaves the window, and a ring inside it goes back to what opened
-it. Unlike the page, the window keeps neither `Tab` inside an open Modal nor
+before it leaves the window, and a ring inside it goes back to the Modal's
+trigger. Unlike the page, the window keeps neither `Tab` inside an open Modal nor
 its write keys from acting while one is open. The window keeps the tab each
 Tabs shows and the Modals open as it keeps what the reader entered.
 

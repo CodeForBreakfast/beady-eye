@@ -865,7 +865,7 @@ impl<'a> Drawing<'a> {
         let room = width - gaps;
         let along: Vec<Along> = laid
             .iter()
-            .map(|(_, id, scope)| self.along(id, scope, room))
+            .map(|(child, id, scope)| self.as_child(*child, |d| d.along(id, scope, room)))
             .collect();
         let Some(widths) = flex::widths(&along, room) else {
             return self.under(&laid, width);
@@ -1042,7 +1042,9 @@ impl<'a> Drawing<'a> {
             } => {
                 let laid: Vec<(usize, &str, Scope)> = each(children, scope).collect();
                 laid.iter()
-                    .map(|(_, id, scope)| self.own_width(id, scope, width))
+                    .map(|(child, id, scope)| {
+                        self.as_child(*child, |d| d.own_width(id, scope, width))
+                    })
                     .max()
                     .unwrap_or(0)
             }
@@ -1068,9 +1070,24 @@ impl<'a> Drawing<'a> {
                 let room = width.saturating_sub(gaps);
                 // A Row gives each child a column at least, as `along` says.
                 laid.iter()
-                    .map(|(_, id, scope)| self.own_width(id, scope, room).max(1))
+                    .map(|(child, id, scope)| {
+                        self.as_child(*child, |d| d.own_width(id, scope, room).max(1))
+                    })
                     .sum::<usize>()
                     + gaps
+            }
+            // An open Modal's content is boxed as a Card's child is.
+            Component::Modal { trigger, content } => {
+                let trigger = self.as_child(0, |d| d.own_width(trigger, scope, width));
+                if !self.surface.opened.open(id, &self.at) {
+                    trigger
+                } else if width > CARD_SIDES {
+                    let inner = width - CARD_SIDES;
+                    let content = self.as_child(1, |d| d.own_width(content, scope, inner));
+                    trigger.max(content.max(1) + CARD_SIDES)
+                } else {
+                    trigger.max(self.as_child(1, |d| d.own_width(content, scope, width)))
+                }
             }
             // Drawn in twice the columns, a component whose own width is more
             // than `width` either fits on a row wider than `width` or wraps
