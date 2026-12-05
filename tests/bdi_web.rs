@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use terminal::descriptors::{
-    a_new_report_answered, a_report_turned_away, limit_open_files, lowest_free_descriptor,
-    open_files, Answered,
+    a_new_report_answered, a_report_turned_away, limit_open_files, open_files, past_its_spare,
+    Answered,
 };
 use terminal::shims::ShimmedTracker;
 use terminal::web::{bdi_web, bdi_web_saying_into, fetched, get, get_from, until_it_has_read, Web};
@@ -131,7 +131,7 @@ fn a_report_waiting_on_stderr_leaves_the_web_reading_on() {
         report.len() > ROOM_FOR_THE_NOTICES,
         "the report waits on the pipe"
     );
-    limit_open_files(pid, lowest_free_descriptor(pid));
+    limit_open_files(pid, past_its_spare(pid));
     let _taken_past_the_limit = a_report_turned_away(&socket);
     limit_open_files(pid, room);
     assert!(

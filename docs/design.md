@@ -2431,8 +2431,15 @@ queue does not fill. A full queue would leave every connect waiting, and on
 macOS refused as a dead socket's is, so another `bdi` would take the name of
 a live one. Where even the spare cannot be had, the connection stays queued
 and the next try would fail at once, so the accept loop waits a tenth of a
-second between tries rather than spin a core. The socket serves connections
-again once the run has a descriptor free. A connection is read, answered and
+second between tries rather than spin a core. Another thread can take the
+spare's descriptor in the moment it is given up. The run then holds the
+spare again on the next descriptor to free, before it takes any connection,
+and tries for one every tenth of a second while nothing waits. That leaves
+it where it was before it lost the spare, turning connections away at its
+limit. Serving that descriptor to a connection instead would leave the run
+holding no spare, and the next connection would wait with nothing to turn
+it away. The socket serves connections again once the run has a descriptor
+free beyond the spare. A connection is read, answered and
 hung up on through the one descriptor it was taken on, so one free is room
 enough to serve it. A socket accepts only once a connection waits on it, so
 a socket with nothing waiting holds no descriptor back from one that has. It
