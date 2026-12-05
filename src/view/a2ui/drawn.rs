@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv6Addr;
+use std::rc::Rc;
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -341,7 +342,7 @@ struct Drawing<'a> {
     wanted: BTreeSet<String>,
     /// The message of each check that fails on the component drawn at each
     /// place, keyed by its id and place as `Pressable` gives them.
-    failed: BTreeMap<(String, Vec<usize>), Vec<String>>,
+    failed: BTreeMap<(String, Vec<usize>), Rc<[String]>>,
     #[cfg(test)]
     shown: Vec<Shown>,
     #[cfg(test)]
@@ -832,14 +833,15 @@ impl<'a> Drawing<'a> {
     /// The message of each of the component `id`'s `checks` that fails in
     /// `scope`. A Row can size and draw a component more than once, and its
     /// checks are read the first time only, since reading one can cost much
-    /// of what the drawing may spend.
-    fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope) -> Vec<String> {
+    /// of what the drawing may spend. Each later time shares the messages
+    /// read the first, copying none of them.
+    fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope) -> Rc<[String]> {
         let place = (id.to_string(), self.at.clone());
         if let Some(failing) = self.failed.get(&place) {
-            return failing.clone();
+            return Rc::clone(failing);
         }
-        let failing = failing(checks, scope);
-        self.failed.insert(place, failing.clone());
+        let failing: Rc<[String]> = failing(checks, scope).into();
+        self.failed.insert(place, Rc::clone(&failing));
         failing
     }
 
@@ -2023,6 +2025,30 @@ mod tests {
                 "with checks {checks}, {read_to_answer} spent to learn a press reaches it"
             );
         }
+    }
+
+    /// A component's failing checks, asked for again at the same place,
+    /// are the messages read the first time, not a copy of them.
+    #[test]
+    fn checks_asked_for_again_share_their_messages() {
+        let stored = json!({"version": "1.0", "createSurface": {
+            "surfaceId": "ark-7d3",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [{"id": "root", "component": "Divider"}],
+        }})
+        .to_string();
+        let surface = super::super::read(&stored, "ark-7d3").expect("it reads");
+        let checks = vec![Check {
+            condition: json!({"@path": "/unset"}),
+            message: Some("Name the vessel".to_string()),
+        }];
+        let budget = Budget::new();
+        let scope = Scope::root(&surface.model, &budget);
+        let mut drawing = Drawing::new(&surface, &budget, Pictures::NONE, Takes::NoAnswer);
+        let first = drawing.failing("moor", &checks, &scope);
+        let again = drawing.failing("moor", &checks, &scope);
+        assert_eq!(*first, ["Name the vessel".to_string()]);
+        assert!(Rc::ptr_eq(&first, &again));
     }
 
     /// Once the drawing has nothing left to spend, a component's checks say
