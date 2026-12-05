@@ -1404,6 +1404,13 @@ pub fn surface_drawn_in_part() -> &'static str {
     "part of the A2UI surface below is not drawn: A2UI's renderer could not work it out"
 }
 
+/// The line over a bead's A2UI surface on the page where the stored surface
+/// changed while the reader was filling it in, and the new one binds no
+/// place for some of what they gave.
+pub fn surface_changed_dropping_words() -> &'static str {
+    "some of what was given in the A2UI surface is gone: the surface changed and no longer asks for it"
+}
+
 /// The line over a bead's description on the page where the reader's
 /// browser runs no script, which A2UI's renderer is.
 pub fn surface_needs_script() -> &'static str {

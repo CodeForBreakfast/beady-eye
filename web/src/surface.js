@@ -23,6 +23,16 @@
 // such as a number field cleared on the way to another number, the renderer
 // draws empty until the value works, and the page leaves it to the renderer.
 //
+// A change to the stored surface while the reader is filling it in carries
+// each value they gave into the new surface wherever a component its root
+// reaches binds the same data path, a List's rows each under their own item.
+// Where none does, the element is marked `data-dropped`,
+// and the page shows its line saying so until the reader next changes
+// something. A control that held the focus gives it to the same control of
+// the same component in the new surface, the same option of a picker
+// wherever it now sits, or to the bead's panel where the new surface draws
+// no such control.
+//
 // A Button answers the bead only while the bead's panel offers its response,
 // which it does under `--writes` on an open bead labelled `human`. A press
 // then posts the convention's answer through the panel's own form for the
@@ -35,7 +45,7 @@
 // trigger itself takes the focus, and Enter or Space opens the Modal.
 
 import "@a2ui/lit";
-import { MessageProcessor } from "@a2ui/web_core";
+import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
 import { basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
@@ -57,6 +67,9 @@ const drawnIn = new Map();
 
 /** What each element does when a part of its surface fails to draw. */
 const failing = new WeakMap();
+
+/** The bead each element draws, and the data paths the reader gave values at in its surface. */
+const givenIn = new WeakMap();
 
 // Lit hands an element's failure to draw, once nothing waits on it, to the
 // window as a promise nothing handled. Each surface drawn then looks for
@@ -244,8 +257,142 @@ const rendered = async (shown) => {
   }
 };
 
+/**
+ * The entry of `model` that `path` names, as `entryOf` gives it for every
+ * spelling of the same path, or null for a path the model refuses.
+ */
+const entryOf = (model, path) => {
+  try {
+    return JSON.stringify(model.parsePath(path));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Every entry of `surface`'s data model bound by a component that `root`,
+ * the surface's resolved root, reaches, each binding read and resolved as
+ * the renderer reads and writes it, under the data path its component is
+ * drawn at, so that a List's rows bind under their own items. A List's
+ * template names the list it repeats over, which is not a binding.
+ */
+const boundFrom = (root, surface) => {
+  const bound = new Set();
+  const bindings = (value, under) => {
+    if (Array.isArray(value)) return value.forEach((item) => bindings(item, under));
+    if (!value || typeof value !== "object") return;
+    if (under.isDataBindingObject(value)) {
+      const entry = entryOf(surface.dataModel, under.resolvePath(value["@path"] ?? value.path));
+      if (entry !== null) bound.add(entry);
+      return;
+    }
+    if ("componentId" in value) return;
+    for (const held of Object.values(value)) bindings(held, under);
+  };
+  const reached = new Set();
+  const reach = (value) => {
+    if (isComponentNode(value)) {
+      if (reached.has(value)) return;
+      reached.add(value);
+      const drawnAt = new DataContext(surface, value.dataPath || "/");
+      bindings(surface.componentsModel.get(value.componentId)?.properties, drawnAt);
+      return reach(value.props.value);
+    }
+    if (Array.isArray(value)) return value.forEach(reach);
+    if (value && Object.getPrototypeOf(value) === Object.prototype) Object.values(value).forEach(reach);
+  };
+  reach(root);
+  return bound;
+};
+
+/**
+ * The values the reader gave in the surface `holder` draws for `bead`, by
+ * data path, as they stand in the surface the renderer holds.
+ */
+const given = (holder, bead) => {
+  const gave = givenIn.get(holder);
+  const surface = processor.getSurface(bead);
+  if (gave?.bead !== bead || !surface) return new Map();
+  return new Map([...gave.paths].map((path) => [path, surface.dataModel.get(path)]));
+};
+
+/** The element of a drawn surface that draws the component `element` is part of. */
+const drawingOf = (element) => {
+  for (let at = element; at; at = at.parentElement) {
+    if (at.node?.componentId) return at;
+  }
+  return null;
+};
+
+/** The controls `drawing` draws for its own component, without those of the components inside it. */
+const controlsOf = (drawing) =>
+  [drawing, ...drawing.querySelectorAll(FOCUSABLE)].filter(
+    (control) => control.matches(FOCUSABLE) && drawingOf(control) === drawing,
+  );
+
+/** The kind of control `control` is, such as a text input or a button. */
+const kindOf = (control) => `${control.localName}:${control.type ?? ""}`;
+
+/**
+ * The component `focused` is part of, where in the data model, and which of
+ * its controls `focused` is: its kind, and the option it chooses where it
+ * chooses one, or otherwise its place among the component's controls.
+ */
+const componentOf = (focused) => {
+  const drawing = drawingOf(focused);
+  return (
+    drawing && {
+      id: drawing.node.componentId,
+      path: drawing.node.dataPath,
+      kind: kindOf(focused),
+      option: focused.getAttribute("value"),
+      at: controlsOf(drawing).indexOf(focused),
+    }
+  );
+};
+
+/**
+ * Gives the focus `held` describes to the same control of the same
+ * component in `shown`, with the cursor where it was in a field, or to the
+ * bead's panel where `shown` draws no such control. Focus the reader has
+ * since put elsewhere stays where it is.
+ */
+const focusAgain = (held, shown, holder) => {
+  if (!held || (document.activeElement && document.activeElement !== document.body)) return;
+  const was = held.component;
+  const same =
+    was &&
+    [...shown.querySelectorAll("*")].find(
+      (element) => element.node?.componentId === was.id && element.node?.dataPath === was.path,
+    );
+  const controls = same ? controlsOf(same) : [];
+  const control =
+    was?.option == null
+      ? controls[was?.at]
+      : controls.find((choosing) => choosing.getAttribute("value") === was.option);
+  if (!control || kindOf(control) !== was.kind) return holder.closest("aside")?.focus({ preventScroll: true });
+  control.focus({ preventScroll: true });
+  if (held.selection && control.matches("input,textarea")) {
+    try {
+      control.setSelectionRange(...held.selection);
+    } catch {
+      // A field of a kind that has no cursor, such as a number field.
+    }
+  }
+};
+
 const draw = (holder) => {
   const { bead, stored } = holder.dataset;
+  const giving = given(holder, bead);
+  const focused = holder.contains(document.activeElement) ? document.activeElement : null;
+  let held = focused && {
+    component: componentOf(focused),
+    selection: focused.matches("input,textarea") ? [focused.selectionStart, focused.selectionEnd] : null,
+  };
+  const refocus = (within) => {
+    focusAgain(held, within, holder);
+    held = null;
+  };
   drawnFrom.set(holder, stored);
   failing.delete(holder);
   forget(bead);
@@ -263,18 +410,27 @@ const draw = (holder) => {
     delete holder.dataset.faulted;
     holder.dataset.refused = "";
     forget(bead);
+    refocus(holder);
   };
   const { surface, refused } = created(stored);
-  if (refused) return refuse(refused);
+  if (refused) {
+    givenIn.delete(holder);
+    if (giving.size > 0) holder.dataset.dropped = "";
+    return refuse(refused);
+  }
   const shown = document.createElement("a2ui-surface");
   const stillShown = () => drawnFrom.get(holder) === stored && shown.isConnected;
+  const write = surface.dataModel.set;
+  const gave = new Set();
+  givenIn.set(holder, { bead, paths: gave });
   // Every input writes the reader's change into the data model, which works
   // out at once whatever reads what changed.
   let changing = false;
   let changed = false;
-  const write = surface.dataModel.set;
   surface.dataModel.set = function (...written) {
-    if (!("drawn" in holder.dataset)) return write.apply(this, written);
+    if (!("drawn" in holder.dataset || "faulted" in holder.dataset)) return write.apply(this, written);
+    gave.add(written[0]);
+    delete holder.dataset.dropped;
     changing = true;
     try {
       return write.apply(this, written);
@@ -288,6 +444,7 @@ const draw = (holder) => {
     if (!changed) return refuse([failure]);
     console.warn("bdi: A2UI's renderer could not draw part of the surface of", bead, failure);
     holder.dataset.faulted = "";
+    refocus(shown);
   };
   // The renderer reports here what it could not work out as it draws, such
   // as a function's words, and draws nothing in their place. It works out a
@@ -316,10 +473,28 @@ const draw = (holder) => {
   });
   shown.surface = surface;
   holder.append(shown);
+  // The surface's element resolves its components as it is attached, before
+  // it draws, which is when the values the reader gave go in.
+  const bound = boundFrom(shown.rootNode, surface);
+  changing = true;
+  for (const [path, value] of giving) {
+    if (!bound.has(entryOf(surface.dataModel, path)) || value === undefined) continue;
+    try {
+      write.call(surface.dataModel, path, value);
+      gave.add(path);
+    } catch {
+      // The new surface's data model holds something else on the way to the path.
+    }
+  }
+  changing = false;
+  if (gave.size < giving.size) holder.dataset.dropped = "";
+  changed = gave.size > 0;
   drawnIn.set(bead, holder);
   failing.set(holder, failed);
   rendered(shown).then(() => {
-    if (stillShown()) holder.dataset.drawn = "";
+    if (!stillShown()) return;
+    holder.dataset.drawn = "";
+    refocus(shown);
   }, failed);
 };
 
