@@ -2131,6 +2131,59 @@ fn the_keyboard_opens_an_a2ui_modal_whose_trigger_holds_only_a_field() {
     page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
 }
 
+/// A Modal whose trigger holds a Button that its check disables opens from
+/// the keyboard too, by the trigger. Once the reader's words in the Modal
+/// pass the check, the Button is a stop again, and the trigger gives up its
+/// own stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keyboard_opens_an_a2ui_modal_whose_trigger_holds_a_button_its_check_disables() {
+    let (mut page, _web, _tracker) = a_page_holding_a_modal(
+        "web-a2ui-modal-checked-trigger",
+        "trim",
+        &[
+            serde_json::json!({"id": "peek_wick", "component": "TextField", "label": "Wick",
+                               "value": {"@path": "/wick"}}),
+            serde_json::json!({"id": "trim", "component": "Button", "child": "trim_label",
+                               "@checks": [{"condition": {"@call": "required",
+                                                          "args": {"value": {"@path": "/wick"}}},
+                                            "message": "Say what the wick is"}],
+                               "action": {"functionCall": {"@call": "openUrl",
+                                                           "args": {"url": "ftp://lamp.invalid/trim"}}}}),
+            serde_json::json!({"id": "trim_label", "component": "Text", "text": "Trim the wick"}),
+        ],
+        true,
+    );
+    let the_button = format!("{THE_MODALS_TRIGGER}.querySelector('button')");
+
+    page.evaluate(&format!("{THE_MODALS_TRIGGER}.focus()"));
+    assert_eq!(
+        page.evaluate(&format!(
+            "[document.activeElement === {THE_MODALS_TRIGGER}, {the_button}.disabled]"
+        )),
+        serde_json::json!([true, true]),
+        "the trigger takes the focus while its Button is disabled"
+    );
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    page.press("Tab", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'text'"), GIVING_UP);
+    page.type_text("cotton");
+    page.press("Escape", false);
+    page.until(
+        "!document.querySelector('aside .a2ui-modal-content')",
+        GIVING_UP,
+    );
+
+    page.until(
+        &format!("!{the_button}.disabled && !{THE_MODALS_TRIGGER}.hasAttribute('tabindex')"),
+        GIVING_UP,
+    );
+    page.evaluate(&format!("{the_button}.focus()"));
+    page.press("Enter", false);
+    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+}
+
 /// A surface for `A_BEAD_BENEATH` asking how many wicks, with a Text
 /// saying the number as `formatNumber` writes it, and a note.
 fn a_surface_counting_wicks() -> serde_json::Value {
@@ -3591,9 +3644,10 @@ fn the_conventions_example_surface_draws_on_the_page() {
 }
 
 /// A check that reads a path the data model leaves out works out as the
-/// bead window works it out. `required` on the unset path fails, without
-/// failing an `or` whose other value holds, so a Button checked by that
-/// `or` takes a press and one checked by the `required` alone does not.
+/// bead window works it out. `required` on the unset path fails, and the
+/// unset path read as a truth is false, without failing an `or` whose other
+/// value holds. So a Button checked by either `or` takes a press, and one
+/// checked by the `required` alone does not.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
@@ -3602,7 +3656,17 @@ fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
         "surfaceId": A_BEAD_BENEATH.0,
         "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
         "components": [
-            {"id": "root", "component": "Column", "children": ["either", "only"]},
+            {"id": "root", "component": "Column", "children": ["either", "towed", "neither", "only"]},
+            {"id": "neither", "component": "Button", "child": "neither_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/engine"}, {"@path": "/moored"}]}},
+                          "message": "Say she is under way or moored"}],
+             "action": {"event": {"name": "neither"}}},
+            {"id": "neither_label", "component": "Text", "text": "Neither"},
+            {"id": "towed", "component": "Button", "child": "towed_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/engine"}, {"@path": "/towed"}]}},
+                          "message": "Say she is under way or towed in"}],
+             "action": {"event": {"name": "towed"}}},
+            {"id": "towed_label", "component": "Text", "text": "Towed"},
             {"id": "either", "component": "Button", "child": "either_label",
              "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/towed"}, engine]}},
                           "message": "Give the engine, or say she is towed in"}],
@@ -3613,7 +3677,7 @@ fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
              "action": {"event": {"name": "only"}}},
             {"id": "only_label", "component": "Text", "text": "Only"}
         ],
-        "dataModel": {"towed": true}
+        "dataModel": {"towed": true, "moored": false}
     }});
     let home = a_home_naming_one_project_settled(
         "web-a2ui-unset-check",
@@ -3649,7 +3713,12 @@ fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
             "[...document.querySelectorAll('aside .a2ui a2ui-basic-button button')]\
              .map((button) => [button.textContent.trim(), button.disabled])"
         ),
-        serde_json::json!([["Either", false], ["Only", true]])
+        serde_json::json!([
+            ["Either", false],
+            ["Towed", false],
+            ["Neither", true],
+            ["Only", true]
+        ])
     );
 }
 

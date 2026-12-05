@@ -43,9 +43,9 @@
 // Tab or a Modal opens as ever, by mouse or keyboard.
 //
 // The renderer opens a Modal only on a click in its trigger. Where the
-// trigger holds no control a key presses, such as a Text, a field or a
-// greyed Button, the trigger itself takes the focus, and Enter or Space
-// opens the Modal.
+// trigger holds no control a key presses, such as a Text, a field, a greyed
+// Button or one its check disables, the trigger itself takes the focus, and
+// Enter or Space opens the Modal.
 
 import "@a2ui/lit";
 import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
@@ -150,7 +150,7 @@ const FOCUSABLE =
   "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]";
 
 /** The elements a key presses, as a click does. */
-const A_KEY_PRESSES = "a[href],button,input:is([type=checkbox],[type=radio])";
+const A_KEY_PRESSES = "a[href],button:not(:disabled),input:is([type=checkbox],[type=radio]):not(:disabled)";
 
 /** Whether `trigger` holds a control a key presses, which then opens its Modal. */
 const opensByAKey = (trigger) => [...trigger.querySelectorAll(A_KEY_PRESSES)].some((part) => !part.closest("[inert]"));
@@ -172,8 +172,8 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
  * sets `inert` on its own elements as it draws them, so `inert` goes on what
  * each draws instead. A click passes through an inert element to the
  * Modal's trigger around it. A trigger that holds no control a key presses,
- * such as one holding a Text, a field or a greyed Button, takes the focus
- * itself.
+ * such as one holding a Text, a field, a greyed Button or one its check
+ * disables, takes the focus itself.
  */
 const settle = (holder) => {
   const live = answers(holder);
@@ -574,6 +574,6 @@ new MutationObserver(sweep).observe(document.body, {
   subtree: true,
   childList: true,
   attributes: true,
-  attributeFilter: ["data-stored"],
+  attributeFilter: ["data-stored", "disabled"],
 });
 sweep();
