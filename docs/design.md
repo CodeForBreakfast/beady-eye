@@ -4440,7 +4440,8 @@ on a TextField or a DateTimeInput opens the entry, asking by the input's label
 and holding its value, which `Enter` sets and `Esc` leaves as it was. A
 DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
 the input takes, and a value that does not read in that form changes nothing
-while the foot names the form. An obscured field's entry draws a dot for each
+while the foot names the form. An empty entry clears an input that takes only
+a date or only a time. An obscured field's entry draws a dot for each
 character. A number field's entry takes a number as HTML writes one, or
 nothing, and other text changes nothing while the foot asks for a number.
 What is typed into an entry left open while the bead's surface key comes to

@@ -246,8 +246,12 @@ impl Moment {
     /// `typed`. Each of the date and the time that the reader changed is
     /// written as the renderer writes a change to its own field, the date
     /// first: the date over the time already held, and the time over the
-    /// date already held.
+    /// date already held. Nothing typed into an input taking one part
+    /// writes nothing, as emptying the renderer's one field does.
     fn entered(self, now: &str, typed: &str) -> Result<String, NotEntered> {
+        if self.date != self.time && typed.trim().is_empty() {
+            return Ok(String::new());
+        }
         let refused = || NotEntered::NotAMoment(self.form());
         let mut parts = typed.split_whitespace();
         let date = self.date.then(|| parts.next()).flatten();
@@ -665,6 +669,17 @@ mod tests {
 
         assert_eq!(entered(&date, "2027-03-16"), Ok(json!("2027-03-16")));
         assert_eq!(entered(&time, "05:45"), Ok(json!("05:45")));
+    }
+
+    /// An empty entry on an input taking only a date, or only a time,
+    /// clears it, as emptying the page's one field does.
+    #[test]
+    fn an_empty_entry_clears_a_date_alone_or_a_time_alone() {
+        let date = moment(json!({}), "2027-03-15");
+        let time = moment(json!({"enableTime": true}), "06:30");
+
+        assert_eq!(entered(&date, ""), Ok(json!("")));
+        assert_eq!(entered(&time, ""), Ok(json!("")));
     }
 
     /// What does not read as the date and time the input takes changes
