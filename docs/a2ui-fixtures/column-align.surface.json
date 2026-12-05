@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "align": "center", "children": ["office", "hours", "notice"]},
+      {"id": "office", "component": "Text", "text": "**Harbour office**"},
+      {"id": "hours", "component": "Text", "variant": "caption", "text": "Open from dawn to dusk"},
+      {"id": "notice", "component": "Card", "child": "notice_text"},
+      {"id": "notice_text", "component": "Text", "text": "Moorings are due on the first of the month."}
+    ]
+  }
+}

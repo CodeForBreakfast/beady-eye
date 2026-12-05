@@ -227,6 +227,8 @@ pub enum Said {
         write: Write,
         why: String,
     },
+    /// The bead whose comments bd would not read for the bead window.
+    CommentsNotRead(BeadKey),
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -623,7 +625,8 @@ mod tests {
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => None,
+            Said::NotWritten { bead, .. } => Some(Said::CommentsNotRead(bead.clone())),
+            Said::CommentsNotRead(_) => None,
         })
     }
 

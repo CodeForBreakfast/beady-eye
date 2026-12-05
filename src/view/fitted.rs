@@ -121,6 +121,8 @@ pub(crate) enum Marked {
     Literal,
     /// It is a badge, which a page draws as a pill.
     Badge,
+    /// It starts a picture, which the escape it carries places.
+    Placed(String),
 }
 
 impl Mark {
@@ -128,6 +130,17 @@ impl Mark {
     pub(crate) fn link(&self) -> Option<&str> {
         match &self.is {
             Marked::Link(to) => Some(to),
+            Marked::Literal | Marked::Badge | Marked::Placed(_) => None,
+        }
+    }
+
+    /// What the terminal is sent for the span, which says `said`, where the
+    /// mark makes it more than its words: a link wrapped round them, or a
+    /// picture placed in front of them.
+    fn told(&self, said: &str) -> Option<String> {
+        match &self.is {
+            Marked::Link(to) => hyperlink(said, to),
+            Marked::Placed(how) => Some(format!("{how}{said}")),
             Marked::Literal | Marked::Badge => None,
         }
     }
@@ -430,22 +443,23 @@ impl Widget for Fitted {
     }
 }
 
-/// A link the row kept whole, at the column it starts on.
+/// A link or a picture the row kept whole, at the column it starts on, as
+/// the terminal is told it.
 struct Kept {
     at: usize,
     width: usize,
-    said: String,
-    to: String,
+    told: String,
 }
 
 impl Kept {
-    /// The link, told to the terminal in the cell it starts on.
+    /// The span, told to the terminal in the cell it starts on.
     ///
-    /// Everything the link says goes in that one cell, wrapped in the escape
+    /// Everything the span says goes in that one cell, with its escape
     /// sequences, and the cell reports the width the words alone take. The
-    /// diff then skips the columns behind it, so the opening sequence and its
-    /// closer are one thing to send or to leave: a redraw carries both or
-    /// neither, whatever else on the row changed.
+    /// diff then skips the columns behind it, so a link's opening sequence
+    /// and its closer, or a picture's placement and its first row, are one
+    /// thing to send or to leave: a redraw carries all of it or none,
+    /// whatever else on the row changed.
     fn told_to(self, area: Rect, buf: &mut Buffer) {
         let (Ok(at), Some(width)) = (
             u16::try_from(self.at),
@@ -453,11 +467,8 @@ impl Kept {
         ) else {
             return;
         };
-        let Some(said) = hyperlink(&self.said, &self.to) else {
-            return;
-        };
         if let Some(cell) = buf.cell_mut((area.x + at, area.y)) {
-            cell.set_symbol(&said)
+            cell.set_symbol(&self.told)
                 .set_diff_option(CellDiffOption::ForcedWidth(width));
         }
     }
@@ -483,8 +494,7 @@ fn surviving(
             Some(Kept {
                 at: starts + columns(&spans[..mark.at]),
                 width: spans[mark.at].width(),
-                said: spans[mark.at].content.to_string(),
-                to: mark.link()?.to_string(),
+                told: mark.told(&spans[mark.at].content)?,
             })
         })
         .collect()

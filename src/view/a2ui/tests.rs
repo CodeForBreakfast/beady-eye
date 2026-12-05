@@ -6,9 +6,11 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::fixtures::fixtures;
+use super::picture::{self, Cell, Picture, Pictures};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
 };
+use crate::view::palette;
 
 /// The word the fixtures' `because` uses for a refusal.
 fn because(refusal: &Refusal) -> &'static str {
@@ -190,8 +192,8 @@ fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
 
 /// Each component draws as rows of its own: a Column holds its children a
 /// blank row apart, a Row lays them side by side, a Card boxes its child, a
-/// Divider rules across, Text is markdown, and an Image is one line holding
-/// its description and its URL. A Button is drawn between brackets.
+/// Divider rules across, Text is markdown, and an Image is its description
+/// and its URL. A Button is drawn between brackets.
 #[test]
 fn every_layout_and_display_component_draws_as_rows_of_its_own() {
     assert_eq!(
@@ -214,7 +216,8 @@ fn every_layout_and_display_component_draws_as_rows_of_its_own() {
             "│ Soundings taken at low water.                            │",
             "└──────────────────────────────────────────────────────────┘",
             "",
-            "▣ Depth chart of… https://charts.example.org/north-berth.png",
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/north-berth.png",
             "",
             "[ Noted ]",
         ]
@@ -319,12 +322,14 @@ fn a_vertical_divider_stands_between_children_side_by_side() {
             json!({"id": "slack", "component": "Text", "text": "Slack"}),
         ]
     };
+    // A Column takes the whole width the Row gives it, as on the page, and
+    // gives up what the others need.
     assert_eq!(
         drawn_rows(&stored("ark-7d3", components("Row")), 40),
         Ok(vec![
-            "Ebb    │  Slack".to_string(),
-            "       │  ".to_string(),
-            "Flood  │  ".to_string(),
+            format!("{:30}  │  Slack", "Ebb"),
+            format!("{:30}  │  ", ""),
+            format!("{:30}  │  ", "Flood"),
         ])
     );
     let under = ["Ebb", "", "Flood", "Slack"].map(String::from).to_vec();
@@ -335,6 +340,334 @@ fn a_vertical_divider_stands_between_children_side_by_side() {
     assert_eq!(
         drawn_rows(&stored("ark-7d3", components("Column")), 40),
         Ok(["Ebb", "", "Flood", "", "Slack"].map(String::from).to_vec())
+    );
+}
+
+/// Two Cards in a Row lie side by side, each as wide as what it holds, with
+/// the vertical Divider between them, as the page draws them.
+#[test]
+fn cards_in_a_row_lie_side_by_side() {
+    assert_eq!(
+        drawn_fixture("row-cards", 60),
+        [
+            "┌─────────────────┐  │  ┌────────────────┐",
+            "│ North berth     │  │  │ South berth    │",
+            "│                 │  │  │                │",
+            "│ Silted to 1.8 m │  │  │ Clear to 3.2 m │",
+            "└─────────────────┘  │  └────────────────┘",
+        ]
+    );
+}
+
+/// Cards that cannot each have the least room a child beside others takes
+/// are drawn one under another, the whole width, with no Divider between.
+#[test]
+fn cards_in_a_row_too_narrow_for_them_lie_one_under_another() {
+    let drawn = drawn_fixture("row-cards", 24);
+    assert_eq!(drawn.len(), 10);
+    assert_eq!(drawn[0], format!("┌{}┐", "─".repeat(22)));
+    assert_eq!(drawn[6], format!("│ {:20} │", "South berth"));
+}
+
+/// Children weighted 1 and 3 share a Row's width a quarter and three
+/// quarters, each wrapping inside its own share.
+#[test]
+fn weighted_children_share_a_row_by_their_weights() {
+    let drawn = drawn_fixture("row-weights", 62);
+    let (left, right): (Vec<&str>, Vec<&str>) = drawn
+        .iter()
+        .map(|row| {
+            let at = row.char_indices().nth(17).map_or(row.len(), |(at, _)| at);
+            (row[..at].trim_end(), &row[at.min(row.len())..])
+        })
+        .unzip();
+    assert_eq!(
+        left.into_iter()
+            .filter(|said| !said.is_empty())
+            .collect::<Vec<_>>(),
+        [
+            "High water at",
+            "06:12 and",
+            "18:40, low",
+            "water at 00:05",
+            "and 12:27.",
+        ]
+    );
+    assert!(right.iter().all(|said| said.chars().count() <= 45));
+    assert!(right[0].starts_with("A westerly wind backs south-westerly through"));
+}
+
+/// A Row justified spaceBetween draws its children at its two ends, and one
+/// justified end draws them at its right.
+#[test]
+fn a_justified_row_lays_its_spare_room_where_the_page_does() {
+    assert_eq!(
+        drawn_fixture("row-justify", 40),
+        [
+            format!("Ebb{}Flood", " ".repeat(32)),
+            String::new(),
+            format!("{}Slack  water", " ".repeat(28)),
+        ]
+    );
+}
+
+/// A Column aligned center draws each child at its own width, in the
+/// middle of the Column.
+#[test]
+fn a_column_aligned_center_draws_its_children_in_the_middle() {
+    let note = "Moorings are due on the first of the month.";
+    assert_eq!(
+        drawn_fixture("column-align", 60),
+        [
+            format!("{}Harbour office", " ".repeat(23)),
+            String::new(),
+            format!("{}Open from dawn to dusk", " ".repeat(19)),
+            String::new(),
+            format!("      ┌{}┐", "─".repeat(45)),
+            format!("      │ {note} │"),
+            format!("      └{}┘", "─".repeat(45)),
+        ]
+    );
+}
+
+/// The paragraphs a Text beside other children draws, five rows of them.
+const FIVE_ROWS: &str = "one\n\ntwo\n\nthree";
+
+/// A Column stretched down by a taller child beside it in a Row spreads
+/// its children down as it justifies them.
+#[test]
+fn a_column_stretched_by_a_taller_sibling_spreads_its_children() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tides", "count"]}),
+        json!({"id": "tides", "component": "Column", "justify": "spaceBetween", "children": ["ebb", "flood"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+        json!({"id": "count", "component": "Text", "weight": 1, "text": FIVE_ROWS}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    let left: Vec<&str> = drawn
+        .iter()
+        .map(|row| row.split("  ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(left, ["Ebb", "", "", "", "Flood"]);
+}
+
+/// A Row aligned center or end places a shorter child down beside a taller
+/// one, in the middle or at the bottom.
+#[test]
+fn a_row_aligned_center_or_end_places_a_shorter_child_down() {
+    let row = |align: &str| {
+        let components = vec![
+            json!({"id": "root", "component": "Row", "align": align, "children": ["ebb", "count"]}),
+            json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+            json!({"id": "count", "component": "Text", "text": FIVE_ROWS}),
+        ];
+        drawn_rows(&stored("ark-7d3", components), 40)
+            .expect("it draws")
+            .iter()
+            .map(|row| row.trim_end().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        row("center"),
+        ["     one", "", "Ebb  two", "", "     three"]
+    );
+    assert_eq!(row("end"), ["     one", "", "     two", "", "Ebb  three"]);
+    assert_eq!(row("start"), ["Ebb  one", "", "     two", "", "     three"]);
+}
+
+/// A Text is as wide as it is written, not as wide as it wraps to, so two
+/// Texts that each take more columns than a Row leaves them stack.
+#[test]
+fn texts_that_would_wrap_beside_each_other_lie_one_under_another() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["west", "east"]}),
+        json!({"id": "west", "component": "Text", "text": "Breakwater lighthouse"}),
+        json!({"id": "east", "component": "Text", "text": "Harbourage boathouses"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 22).expect("it draws");
+    assert_eq!(drawn, ["Breakwater lighthouse", "Harbourage boathouses"]);
+}
+
+/// A Row whose gaps alone fill the window draws its children one under
+/// another without measuring them first, so it draws whatever the same
+/// children draw in a Column. A Column leaves a blank row between them and
+/// the Row does not.
+#[test]
+fn a_row_whose_gaps_fill_the_window_draws_whatever_a_column_of_its_children_draws() {
+    const CHILDREN: usize = 21;
+    let surface = |stacking: &str| {
+        vec![
+            json!({"id": "root", "component": stacking, "children": vec!["tide"; CHILDREN]}),
+            json!({"id": "tide", "component": "Text", "text": "ebb ".repeat(40_000)}),
+        ]
+    };
+    let column = drawn_rows(&stored("ark-7d3", surface("Column")), 40).expect("it draws");
+    let row = drawn_rows(&stored("ark-7d3", surface("Row")), 40).expect("it draws");
+    let written = |rows: &[String]| -> Vec<String> {
+        rows.iter().filter(|row| !row.is_empty()).cloned().collect()
+    };
+    assert!(written(&row) == written(&column));
+}
+
+/// A Card in a Row keeps its box however little it holds.
+#[test]
+fn a_card_holding_only_a_rule_across_keeps_its_box_in_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ruled", "ebb"]}),
+        json!({"id": "ruled", "component": "Card", "child": "rule"}),
+        json!({"id": "rule", "component": "Divider"}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    assert!(drawn[0].starts_with('┌'), "{drawn:#?}");
+}
+
+/// A child that draws wider than the columns its Row gives it sends the
+/// Row's children one under another, so nothing is drawn past the width.
+#[test]
+fn a_child_drawn_wider_than_its_share_stacks_the_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["quoted", "dock"]}),
+        json!({"id": "quoted", "component": "Text", "text": "> > > > > > > > a"}),
+        json!({"id": "dock", "component": "Text", "text": "Dock"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 20).expect("it draws");
+    assert!(
+        drawn.iter().all(|row| row.chars().count() <= 20),
+        "{drawn:#?}"
+    );
+    assert!(drawn.iter().any(|row| row.trim() == "Dock"), "{drawn:#?}");
+}
+
+/// A child that draws nothing takes no more than a column of a Row, so
+/// the children that do draw still fit beside one another.
+#[test]
+fn a_child_that_draws_nothing_leaves_its_row_the_room() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["moorings", "ebb", "flood"]}),
+        json!({"id": "moorings", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 20).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["Ebb  Flood"]);
+}
+
+/// Children that draw nothing take no room in a Row, not even the columns
+/// between children.
+#[test]
+fn children_that_draw_nothing_take_no_gap_in_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row",
+            "children": ["moorings", "ebb", "berths", "flood"]}),
+        json!({"id": "moorings", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "berths", "component": "Column",
+            "children": {"componentId": "ebb", "path": "/none"}}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 12).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["Ebb  Flood"]);
+}
+
+/// A Row inside a Row is measured with a column for each child, so one
+/// holding a rule across still lies across where there is room.
+#[test]
+fn a_row_holding_a_rule_across_lies_across_inside_a_row() {
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["ruled", "flood"]}),
+        json!({"id": "ruled", "component": "Row", "children": ["rule", "ebb"]}),
+        json!({"id": "rule", "component": "Divider"}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    let drawn: Vec<&str> = drawn.iter().map(|row| row.trim_end()).collect();
+    assert_eq!(drawn, ["─  Ebb  Flood"]);
+}
+
+/// A child stretched to a height it draws short of, as a centred Column
+/// does, is not drawn again at that height, however deep it nests.
+#[test]
+fn a_child_drawn_short_of_its_stretch_is_not_drawn_again() {
+    const DEEP: usize = 30;
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tall", "row_1"]}),
+        json!({"id": "tall", "component": "Text", "text": FIVE_ROWS}),
+        json!({"id": format!("row_{DEEP}"), "component": "Column", "justify": "center",
+            "children": ["ebb"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    for at in 1..DEEP {
+        components.push(json!({"id": format!("row_{at}"), "component": "Row",
+            "children": [format!("row_{}", at + 1)]}));
+    }
+    let drawn = drawn_rows(&stored("ark-7d3", components), 40).expect("it draws");
+    assert_eq!(drawn[2].trim_end(), "two    Ebb");
+}
+
+/// Rows stretched inside Rows each draw what they hold once, however deep
+/// they nest.
+#[test]
+fn rows_stretched_inside_rows_draw_their_children_once() {
+    const DEEP: usize = 24;
+    let mut components = vec![
+        json!({"id": format!("row_{DEEP}"), "component": "Column", "justify": "spaceBetween",
+            "children": ["ebb", "flood"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+        json!({"id": "flood", "component": "Text", "text": "Flood"}),
+    ];
+    for at in 0..DEEP {
+        let name = if at == 0 {
+            "root".to_string()
+        } else {
+            format!("row_{at}")
+        };
+        components.push(json!({"id": name, "component": "Row",
+            "children": [format!("tide_{at}"), format!("row_{}", at + 1)]}));
+        components.push(json!({"id": format!("tide_{at}"), "component": "Text",
+            "text": vec!["x"; DEEP + 2 - at].join("\n\n")}));
+    }
+    let drawn = drawn_rows(&stored("ark-7d3", components), 200).expect("it draws");
+    assert!(
+        drawn
+            .last()
+            .is_some_and(|row| row.trim_end().ends_with("Flood")),
+        "{drawn:#?}"
+    );
+}
+
+/// Asking whether a Row beside a taller child draws differently stretched
+/// is paid for, so a surface that names the same Row many times over, deep
+/// down, is too large to draw rather than asked about without end.
+#[test]
+fn asking_whether_a_row_stretches_is_paid_for() {
+    const PAIRS: usize = 28;
+    let mut components = vec![
+        json!({"id": "root", "component": "Row", "children": ["tall", "short"]}),
+        json!({"id": "tall", "component": "Text", "text": FIVE_ROWS}),
+        json!({"id": "short", "component": "Row", "children": ["ebb", "named_0"]}),
+        json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+    ];
+    for at in 0..PAIRS {
+        let next = if at + 1 < PAIRS {
+            format!("named_{}", at + 1)
+        } else {
+            "ebb".to_string()
+        };
+        components.push(json!({"id": format!("named_{at}"), "component": "Row",
+            "children": [format!("each_{at}"), format!("each_{at}")]}));
+        components.push(json!({"id": format!("each_{at}"), "component": "Row",
+            "children": {"componentId": next, "path": "/none"}}));
+    }
+    assert_eq!(
+        drawn_rows(&stored("ark-7d3", components), 40).err(),
+        Some(Refusal::TooLarge)
     );
 }
 
@@ -391,29 +724,169 @@ fn a_template_draws_a_literal_it_holds() {
     assert_eq!(drawn_rows(&held, 40), shown);
 }
 
-/// An image's description too long for the row is cut short, so the row
-/// still reaches the URL the terminal opens the image at.
+/// An image's description wider than the window is drawn whole, hanging
+/// under itself, and the URL the terminal opens the image at follows it on
+/// a row of its own.
 #[test]
-fn an_image_whose_description_fills_the_row_still_shows_its_link() {
+fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
+    let description = "Depth chart of the north berth at low water springs";
     let components = vec![json!({
         "id": "root",
         "component": "Image",
         "url": "https://charts.example.org/n.png",
-        "description": "Depth chart of the north berth at low water springs",
+        "description": description,
     })];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(50))
+        .and_then(|surface| surface.drawn(40))
         .expect("it is drawn");
-    let row: String = drawn.rows[0]
+    let rows: Vec<String> = drawn
+        .rows
         .iter()
-        .map(|span| span.content.as_ref())
+        .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
         .collect();
 
-    assert_eq!(row, "▣ Depth chart of… https://charts.example.org/n.png");
+    assert_eq!(
+        rows,
+        [
+            "▣ Depth chart of the north berth at low",
+            "  water springs",
+            "  https://charts.example.org/n.png",
+        ]
+    );
+    let said: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+    for word in description.split_whitespace() {
+        assert!(said.contains(&word), "{word}");
+    }
     assert_eq!(
         drawn.links,
-        [(0, 2, "https://charts.example.org/n.png".to_string())]
+        [(2, 1, "https://charts.example.org/n.png".to_string())]
     );
+}
+
+/// Where the terminal holds an Image's picture, the Image draws it above
+/// its description, in cells whose colours are the picture's id and its
+/// placement's, and places it from every row. Where the terminal holds
+/// none, the Image draws its link, and asks for the picture.
+#[test]
+fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not() {
+    const CHART: &str = "https://charts.example.org/n.png";
+    let components = vec![json!({
+        "id": "root",
+        "component": "Image",
+        "url": CHART,
+        "description": "Depth chart of the north berth",
+    })];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let text = |rows: &[Vec<ratatui::text::Span>]| -> Vec<String> {
+        rows.iter()
+            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+            .collect()
+    };
+
+    let unheld = surface.drawn_with(40, Pictures::NONE).expect("it is drawn");
+    assert_eq!(
+        text(&unheld.rows),
+        [
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/n.png"
+        ]
+    );
+    assert_eq!(unheld.links, [(1, 1, CHART.to_string())]);
+    assert!(unheld.placed.is_empty());
+    assert_eq!(unheld.wanted, [CHART]);
+
+    let chart = Picture {
+        id: 0xBD_0001,
+        width: 160,
+        height: 80,
+    };
+    let pictures = Pictures {
+        held: [(CHART.to_string(), chart)].into(),
+        cell: Cell::UNSAID,
+    };
+    let held = surface.drawn_with(40, &pictures).expect("it is drawn");
+    let (columns, rows) = picture::sized(chart, 40, Cell::UNSAID);
+    assert_eq!((columns, rows), (20, 5));
+    let cells = picture::placeholders(columns, rows);
+    assert_eq!(text(&held.rows[..rows]), cells);
+    assert!(held.rows[..rows]
+        .iter()
+        .flatten()
+        .all(|span| span.style == palette::picture(chart.id, picture::placement(columns, rows))));
+    assert_eq!(
+        held.placed,
+        (0..rows)
+            .map(|row| (row, 0, picture::placed(chart.id, columns, rows)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        text(&held.rows[rows..]),
+        [
+            "▣ Depth chart of the north berth",
+            "  https://charts.example.org/n.png"
+        ]
+    );
+    assert!(held.wanted.is_empty());
+}
+
+/// An Image laid beside its siblings places its picture from every row it
+/// draws, at the span its cells start.
+#[test]
+fn an_image_beside_its_siblings_places_its_picture() {
+    const CHART: &str = "https://charts.example.org/n.png";
+    let components = vec![
+        json!({"id": "root", "component": "Row", "children": ["berth", "chart"]}),
+        json!({"id": "berth", "component": "Text", "text": "North"}),
+        json!({
+            "id": "chart",
+            "component": "Image",
+            "url": CHART,
+            "description": "Depth chart",
+        }),
+    ];
+    let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
+    let chart = Picture {
+        id: 0xBD_0001,
+        width: 40,
+        height: 40,
+    };
+    let pictures = Pictures {
+        held: [(CHART.to_string(), chart)].into(),
+        cell: Cell::UNSAID,
+    };
+    let drawn = surface.drawn_with(80, &pictures).expect("it is drawn");
+    assert!(
+        drawn.rows[0].iter().any(|span| span.content == "North"),
+        "{:?}",
+        drawn.rows
+    );
+    let pictured: Vec<usize> = drawn
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, spans)| {
+            spans
+                .iter()
+                .any(|span| span.content.starts_with('\u{10EEEE}'))
+        })
+        .map(|(row, _)| row)
+        .collect();
+    assert!(!pictured.is_empty(), "{:?}", drawn.rows);
+    assert_eq!(
+        drawn
+            .placed
+            .iter()
+            .map(|(row, _, _)| *row)
+            .collect::<Vec<_>>(),
+        pictured
+    );
+    for (row, span, _) in &drawn.placed {
+        assert!(
+            drawn.rows[*row][*span].content.starts_with('\u{10EEEE}'),
+            "{:?}",
+            drawn.rows[*row]
+        );
+    }
 }
 
 /// An image links only to a web address with a host. A local file, a
@@ -1052,10 +1525,11 @@ fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
     }
 }
 
-/// An image's stand-in is one line, so its description is drawn on one,
-/// and stays a link the terminal can open where it is the link.
+/// An image's description is drawn as one paragraph, each run of white
+/// space and control characters in it a single space, so nothing in it
+/// reaches the terminal as a command.
 #[test]
-fn an_image_description_of_several_lines_is_drawn_on_one() {
+fn an_image_description_of_several_lines_is_drawn_as_one_paragraph() {
     let drawn = |url: &str, width: usize| {
         let components = vec![json!({
             "id": "root",
@@ -1431,10 +1905,10 @@ fn text_shows_a_validation_functions_result() {
     }
 }
 
-/// An image whose URL is too wide to leave its description room shows the
-/// description, and the description is the link.
+/// An image whose URL is too wide for the window shows the URL cut short,
+/// and the cut URL is still a link to the whole of it.
 #[test]
-fn an_image_whose_url_fills_the_row_links_from_its_description() {
+fn an_image_whose_url_is_wider_than_the_window_links_from_it_cut_short() {
     let url = "https://charts.example.org/depths/north-berth/low-water-springs.png";
     let drawn = |description: Option<&str>| {
         let mut image = json!({"id": "root", "component": "Image", "url": url});
@@ -1444,25 +1918,42 @@ fn an_image_whose_url_fills_the_row_links_from_its_description() {
         let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
             .and_then(|surface| surface.drawn(30))
             .expect("it is drawn");
-        let row: String = drawn.rows[0]
+        let rows: Vec<String> = drawn
+            .rows
             .iter()
-            .map(|span| span.content.as_ref())
+            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
             .collect();
-        (row, drawn.links)
+        (rows, drawn.links)
     };
-    let linked = |span| vec![(0, span, url.to_string())];
+    let linked = |row| vec![(row, 1, url.to_string())];
 
     assert_eq!(
         drawn(Some("North berth")),
-        ("▣ North berth".to_string(), linked(1))
+        (
+            vec![
+                "▣ North berth".to_string(),
+                "  https://charts.example.org/…".to_string()
+            ],
+            linked(1)
+        )
     );
     assert_eq!(
         drawn(Some("Depth chart of the north berth at low water springs")),
-        ("▣ Depth chart of the north be…".to_string(), linked(1))
+        (
+            vec![
+                "▣ Depth chart of the north".to_string(),
+                "  berth at low water springs".to_string(),
+                "  https://charts.example.org/…".to_string()
+            ],
+            linked(2)
+        )
     );
     assert_eq!(
         drawn(None),
-        ("▣ https://charts.example.org/…".to_string(), linked(1))
+        (
+            vec!["▣ https://charts.example.org/…".to_string()],
+            linked(0)
+        )
     );
 }
 

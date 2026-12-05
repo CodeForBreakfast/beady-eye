@@ -1052,6 +1052,9 @@ pub fn said(said: &Said) -> String {
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
         }
+        Said::CommentsNotRead(bead) => {
+            format!("{} · its comments could not be read", bead_key(bead))
+        }
     }
 }
 

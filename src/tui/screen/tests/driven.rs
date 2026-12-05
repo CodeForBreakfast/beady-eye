@@ -12,6 +12,10 @@
 
 use super::fold_keys::collected;
 use super::*;
+use crate::collect::comments::Commented;
+use crate::collect::run::{FailureKind, RunFailure};
+use crate::collect::tracker::OpenFailure;
+use crate::model::types::Comment;
 use crate::tui::drive::tests::{
     a_run_reading, at_once, nothing_armed, nothing_watched, polling_every_interval, waiting,
 };
@@ -25,6 +29,10 @@ use std::time::Instant;
 
 impl PutBack for TestBackend {
     fn put_back(&mut self) {}
+
+    fn send(&mut self, _said: &str) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 const ROWS: u16 = 40;
@@ -54,6 +62,8 @@ struct Run {
     rows: u16,
     /// Every write the screen handed on, which no frame shows.
     writing: Writing,
+    /// Every bead whose comments the screen asked for.
+    commenting: Asked,
 }
 
 impl Run {
@@ -64,6 +74,7 @@ impl Run {
             cfg: the_config_in_force(),
             rows: ROWS,
             writing: Writing::default(),
+            commenting: Asked::default(),
         }
     }
 
@@ -124,10 +135,12 @@ impl Run {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(self.writing.clone()),
+                Box::new(self.commenting.clone()),
                 self.cfg.projects.clone(),
                 Drawing::to(&self.cfg),
                 nothing_said(),
                 an_instant(),
+                Box::new(crate::tui::pictured::testing::Unfetched),
             ),
         };
         (screen, panes)
@@ -487,6 +500,323 @@ fn a_write_with_no_project_to_go_to_says_so() {
     assert!(
         said.last()
             .is_some_and(|foot| foot.contains("not closed: the config names no project arkham")),
+        "{said:#?}"
+    );
+}
+
+// ---- the comments the bead window reads -----------------------------------
+
+/// The tree with `count` comments on it, as bd lists it.
+fn commented_on(count: u64) -> String {
+    the_tree_changed(|tree| tree["comment_count"] = count.into())
+}
+
+/// A collection of `tracker`, with no pane working in it.
+fn collected_again(tracker: &str) -> Event {
+    Event::Collected(Box::new(collected(tracker, &[])))
+}
+
+fn the_comments() -> Vec<Comment> {
+    vec![
+        Comment {
+            author: "Rowan Ash".to_string(),
+            text: "the harbour chart is half drawn".to_string(),
+            created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+        },
+        Comment {
+            author: "kim".to_string(),
+            text: "The crane is booked.".to_string(),
+            created_at: "2026-10-07T14:05:00Z".parse().expect("a time"),
+        },
+    ]
+}
+
+/// What bd says when its server is not answering.
+fn unavailable() -> OpenFailure {
+    OpenFailure::Refused(RunFailure {
+        kind: FailureKind::Unavailable,
+        program: "bd".to_string(),
+        detail: "the server is not answering".to_string(),
+        unreadable: None,
+        ran: None,
+    })
+}
+
+fn read_for(bead: BeadKey, read: Result<Vec<Comment>, OpenFailure>) -> Vec<Event> {
+    vec![Event::Commented(Commented { bead, read })]
+}
+
+/// Opening the window on a bead with comments reads them from its tracker,
+/// and the window shows each with its author and time once they are read,
+/// at the end of the bead.
+#[test]
+fn a_window_on_a_bead_with_comments_shows_them_once_they_are_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Ok(the_comments())),
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [("arkham".to_string(), the_tree())]
+    );
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    for said in [
+        "COMMENTS",
+        "2026-10-06 09:20 Rowan Ash",
+        "the harbour chart is half drawn",
+        "2026-10-07 14:05 kim",
+        "The crane is booked.",
+    ] {
+        assert!(says(&screen, said), "{said} in {screen:#?}");
+    }
+}
+
+/// A bead with no comments has none to read, and its window asks for none.
+#[test]
+fn a_window_on_a_bead_without_comments_reads_none() {
+    let run = Run::over(&commented_on(0)).naming_its_project();
+
+    let (screen, _) = run.after([walked(), pressed([KeyCode::Enter])]);
+
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert_eq!(run.commenting.for_comments(), []);
+    assert!(!says(&screen, "COMMENTS"), "{screen:#?}");
+}
+
+/// A collection that leaves the bead as it was reads nothing again, and one
+/// that moves its comment count reads its comments again.
+#[test]
+fn a_collection_that_moves_the_comment_count_reads_the_comments_again() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![
+            collected_again(&commented_on(1)),
+            collected_again(&commented_on(2)),
+        ],
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [
+            ("arkham".to_string(), the_tree()),
+            ("arkham".to_string(), the_tree())
+        ]
+    );
+}
+
+/// A bead whose comments could not be read says so at the foot rather than
+/// showing a bead with none.
+#[test]
+fn comments_that_could_not_be_read_are_said_at_the_foot() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        screen
+            .last()
+            .is_some_and(|foot| foot.contains("dun-0tp · its comments could not be read")),
+        "{screen:#?}"
+    );
+}
+
+/// Comments read for a bead the window has since left are not shown over
+/// the bead it is on now.
+#[test]
+fn comments_read_for_another_bead_are_not_shown() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let elsewhere = BeadKey {
+        project: "arkham".to_string(),
+        id: THE_FIRST_BEAD.to_string(),
+    };
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(elsewhere, Ok(the_comments())),
+    ]);
+
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(!says(&screen, "COMMENTS"), "{screen:#?}");
+}
+
+/// A window that has closed asks for no more comments, however a collection
+/// moves the bead it was on.
+#[test]
+fn a_closed_window_reads_no_more_comments() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        pressed([KeyCode::Esc]),
+        vec![collected_again(&commented_on(2))],
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [("arkham".to_string(), the_tree())]
+    );
+}
+
+/// Comments asked for again while an earlier read is under way are shown
+/// once they come back, whatever came of the earlier read.
+#[test]
+fn comments_read_again_are_shown_though_the_read_before_failed() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![collected_again(&commented_on(2))],
+        read_for(the_tree(), Err(unavailable())),
+        read_for(the_tree(), Ok(the_comments())),
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(run.commenting.for_comments().len(), 2);
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// Comments read after a read that failed take the failure off the foot.
+#[test]
+fn comments_read_after_a_failure_take_it_off_the_foot() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(3))],
+        read_for(the_tree(), Ok(the_comments())),
+    ]);
+
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A bead whose comments could not be read and that a collection then finds
+/// with none has nothing left unread, and the foot stops saying it has.
+#[test]
+fn a_bead_found_with_no_comments_has_none_left_unread() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(0))],
+    ]);
+
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A window a collection takes down takes what it said of the bead's
+/// comments with it.
+#[test]
+fn a_window_taken_down_stops_saying_its_comments_were_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again("[]")],
+    ]);
+
+    assert_eq!(window_over(&screen), None);
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A write that landed stays said at the foot over comments not read, since
+/// the write is what the reader did.
+#[test]
+fn a_landed_write_stays_at_the_foot_over_comments_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let landed = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Defer,
+        refused: None,
+    });
+
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![landed],
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        said.last()
+            .is_some_and(|foot| foot.contains("arkham · dun-0tp · deferred")),
+        "{said:#?}"
+    );
+}
+
+/// Comments already shown stay shown when a read of them again fails, and
+/// the next collection asks for them again.
+#[test]
+fn comments_shown_stay_when_reading_them_again_fails() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Ok(the_comments())),
+        vec![collected_again(&commented_on(2))],
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(2))],
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(run.commenting.for_comments().len(), 3);
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// A write bd refused stays at the foot over comments that could not be
+/// read, since the write is what the reader did.
+#[test]
+fn a_refused_write_stays_at_the_foot_over_comments_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let refused = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Defer,
+        refused: Some("invalid date \"someday\"".to_string()),
+    });
+
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![refused],
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        said.last().is_some_and(
+            |foot| foot.contains("arkham · dun-0tp · not deferred: invalid date \"someday\"")
+        ),
         "{said:#?}"
     );
 }
