@@ -4441,8 +4441,9 @@ its own:
   reads a result from the data model says the result's message before its
   own, and a check that calls a function says its own message first.
 
-A check whose result is only a warning or a note holds, as it does on the
-page. A press reaches a Button whose checks all hold and whose action either calls
+A check holds where its condition gives what JavaScript reads as true, such
+as any text but the empty, and where its result is only a warning or a
+note, as it does on the page. A press reaches a Button whose checks all hold and whose action either calls
 `openUrl` or sends an event the bead takes. A bead takes an event where it is
 open and labelled `human`, because bd's `human` commands answer no other. On
 such a bead a press reaches each input bound to a path in the data model, and

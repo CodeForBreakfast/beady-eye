@@ -10,7 +10,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::bound::{text_of, truth_of, Scope};
+use super::bound::{text_of, Scope};
 use super::drawn::ROOT;
 use super::{Budget, Check, Children, Component, Pressable, Surface, VERSION};
 use crate::collect::bd::Write;
@@ -134,7 +134,7 @@ pub(super) fn failing(checks: &[Check], scope: &Scope) -> Vec<String> {
         .iter()
         .filter_map(|check| {
             let result = scope.resolve(&check.condition);
-            (!truth_of(&result) && !only_advises(&result)).then(|| said_for(check, &result))
+            (!holds(&result) && !only_advises(&result)).then(|| said_for(check, &result))
         })
         .collect()
 }
@@ -145,6 +145,20 @@ fn validation_result(result: &Value) -> Option<&Map<String, Value>> {
     result
         .as_object()
         .filter(|result| result.contains_key("valid"))
+}
+
+/// Whether a check whose condition gave `result` holds, as A2UI's renderer
+/// reads one: by the truth JavaScript gives a value, which for a validation
+/// result is the truth of its `valid`.
+fn holds(result: &Value) -> bool {
+    let given = validation_result(result).map_or(result, |result| &result["valid"]);
+    match given {
+        Value::Null => false,
+        Value::Bool(truth) => *truth,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
 }
 
 /// Whether a check's `result` is a warning or a note, which A2UI's renderer

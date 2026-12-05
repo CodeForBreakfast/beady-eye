@@ -1707,6 +1707,40 @@ fn a_failing_check_says_the_message_the_page_does() {
     );
 }
 
+/// A check holds where the page reads what its condition gives as true, as
+/// JavaScript does: any text but the empty, any list, and a result whose
+/// `valid` is any such value.
+#[test]
+fn a_check_holds_where_the_page_reads_its_condition_as_true() {
+    for (given, holds) in [
+        (json!("no"), true),
+        (json!([]), true),
+        (json!({"valid": 1}), true),
+        (json!({"valid": "false"}), true),
+        (json!(""), false),
+        (json!(0), false),
+        (json!(null), false),
+        (json!({"valid": 0}), false),
+    ] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "go_label",
+                   "action": {"event": {"name": "moor"}},
+                   "@checks": [{"condition": {"@path": "/given"}, "message": "Not yet"}]}),
+            json!({"id": "go_label", "component": "Text", "text": "Moor her"}),
+        ];
+        let stored = stored_with("ark-7d3", components, json!({"given": given}));
+        let surface = read(&stored, "ark-7d3").expect("it is drawn");
+        assert_eq!(
+            matches!(
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                Pressed::Answers(_)
+            ),
+            holds,
+            "{given}"
+        );
+    }
+}
+
 /// A check whose result is only a warning or a note neither disables its
 /// Button nor says anything, as on the page: the press sends.
 #[test]

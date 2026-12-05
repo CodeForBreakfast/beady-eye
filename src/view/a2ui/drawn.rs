@@ -1674,7 +1674,13 @@ fn marked(budget: &Budget, mark: &str, text: &str, width: usize) -> Vec<Row> {
 /// are drawn, and the wrapping stops at the first row the drawing could
 /// not pay for.
 fn wrapped(budget: &Budget, text: &str, width: usize) -> Vec<Row> {
-    let affords = |rows: usize, bytes: usize| budget.affords(rows + bytes / BYTES_A_UNIT);
+    wrapped_after(budget, 0, text, width)
+}
+
+/// `text` wrapped as `wrapped` wraps it, under `drawn` rows the drawing has
+/// yet to pay for.
+fn wrapped_after(budget: &Budget, drawn: usize, text: &str, width: usize) -> Vec<Row> {
+    let affords = |rows: usize, bytes: usize| budget.affords(drawn + rows + bytes / BYTES_A_UNIT);
     markdown::plain_rows_within(text, width, &affords)
         .unwrap_or_default()
         .into_iter()
@@ -1691,12 +1697,12 @@ fn said(budget: &Budget, messages: &[String], width: usize, live: bool) -> Vec<R
     } else {
         palette::QUIET
     };
-    messages
-        .iter()
-        .filter(|message| !message.is_empty())
-        .flat_map(|message| wrapped(budget, message, width))
-        .map(|row| row.toned(tone))
-        .collect()
+    let mut rows = Vec::new();
+    for message in messages.iter().filter(|message| !message.is_empty()) {
+        let said = wrapped_after(budget, rows.len(), message, width);
+        rows.extend(said.into_iter().map(|row| row.toned(tone)));
+    }
+    rows
 }
 
 /// A slider's bar, `BAR` columns wide or `width` where that is fewer, with
