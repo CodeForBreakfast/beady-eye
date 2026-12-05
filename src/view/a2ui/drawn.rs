@@ -2,7 +2,7 @@
 //! own, laid out by the layout components around it. Every Button and input
 //! no press reaches is greyed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv6Addr;
 
 use ratatui::style::Style;
@@ -339,6 +339,9 @@ struct Drawing<'a> {
     pictures: &'a Pictures,
     /// The web address of each Image drawn without its picture.
     wanted: BTreeSet<String>,
+    /// The message of each check that fails on the component drawn at each
+    /// place, keyed by its id and place as `Pressable` gives them.
+    failed: BTreeMap<(String, Vec<usize>), Vec<String>>,
     #[cfg(test)]
     shown: Vec<Shown>,
     #[cfg(test)]
@@ -381,6 +384,7 @@ impl<'a> Drawing<'a> {
             at: Vec::new(),
             pictures,
             wanted: BTreeSet::new(),
+            failed: BTreeMap::new(),
             #[cfg(test)]
             shown: Vec::new(),
             #[cfg(test)]
@@ -557,7 +561,7 @@ impl<'a> Drawing<'a> {
                 // Resolved as everything drawn is, so a value a press could
                 // not send leaves the surface malformed.
                 sends(action, scope);
-                let failing = failing(checks, scope);
+                let failing = self.failing(id, checks, scope);
                 let first = failing
                     .first()
                     .map(std::slice::from_ref)
@@ -599,7 +603,7 @@ impl<'a> Drawing<'a> {
                     None => labelled(self.budget, &label, &value, width),
                 };
                 let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(component, checks, scope, width));
+                rows.extend(self.failing_said(id, component, checks, scope, width));
                 rows
             }
             Component::CheckBox {
@@ -611,7 +615,7 @@ impl<'a> Drawing<'a> {
                 let mark = if ticked { TICKED } else { UNTICKED };
                 let rows = marked(self.budget, mark, &scope.text(label), width);
                 let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(component, checks, scope, width));
+                rows.extend(self.failing_said(id, component, checks, scope, width));
                 rows
             }
             Component::ChoicePicker {
@@ -656,7 +660,7 @@ impl<'a> Drawing<'a> {
                             .map(|row| row.behind(vec![Span::raw(" ".repeat(indent))])),
                     );
                 }
-                rows.extend(self.failing_said(component, checks, scope, width));
+                rows.extend(self.failing_said(id, component, checks, scope, width));
                 rows
             }
             Component::DateTimeInput {
@@ -672,7 +676,7 @@ impl<'a> Drawing<'a> {
                 let shown = shown_moment(&scope.text(value), *moment);
                 let rows = labelled(self.budget, &label, &shown, width);
                 let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(component, checks, scope, width));
+                rows.extend(self.failing_said(id, component, checks, scope, width));
                 rows
             }
             Component::Slider {
@@ -689,7 +693,7 @@ impl<'a> Drawing<'a> {
                 let mut rows = labelled(self.budget, &label, &text_of(&now), width);
                 rows.push(bar(range.along(&now), width));
                 let mut rows = self.input(id, component, scope, None, rows);
-                rows.extend(self.failing_said(component, checks, scope, width));
+                rows.extend(self.failing_said(id, component, checks, scope, width));
                 rows
             }
             Component::Tabs(tabs) => {
@@ -820,18 +824,29 @@ impl<'a> Drawing<'a> {
     /// The message of each of `checks` that fails in `scope`, to draw under
     /// the input `component` they check, as the page draws them.
     fn failing_said(
-        &self,
+        &mut self,
+        id: &str,
         component: &Component,
         checks: &[Check],
         scope: &Scope,
         width: usize,
     ) -> Vec<Row> {
-        said(
-            self.budget,
-            &failing(checks, scope),
-            width,
-            self.live(component, scope),
-        )
+        let failing = self.failing(id, checks, scope);
+        said(self.budget, &failing, width, self.live(component, scope))
+    }
+
+    /// The message of each of the component `id`'s `checks` that fails in
+    /// `scope`. A Row can size and draw a component more than once, and its
+    /// checks are read the first time only, since reading one can cost much
+    /// of what the drawing may spend.
+    fn failing(&mut self, id: &str, checks: &[Check], scope: &Scope) -> Vec<String> {
+        let place = (id.to_string(), self.at.clone());
+        if let Some(failing) = self.failed.get(&place) {
+            return failing.clone();
+        }
+        let failing = failing(checks, scope);
+        self.failed.insert(place, failing.clone());
+        failing
     }
 
     /// Whether a press reaches the input `component` drawn in `scope`: the
@@ -1130,7 +1145,7 @@ impl<'a> Drawing<'a> {
                     let sides = open.len() + close.len();
                     self.own_width(child, scope, width.saturating_sub(sides).max(1)) + sides
                 };
-                let failing = failing(checks, scope);
+                let failing = self.failing(id, checks, scope);
                 let first = failing
                     .first()
                     .map(std::slice::from_ref)
