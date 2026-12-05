@@ -25,6 +25,10 @@ use crate::terminal::die_with;
 /// rather than hangs.
 const ANSWERING: Duration = Duration::from_secs(60);
 
+/// What the browser says in refusing an evaluation because the page it ran
+/// in navigated before it finished.
+const NAVIGATED_UNDER: &str = "Inspected target navigated or closed";
+
 /// One page open in a headless Chromium, killed and reaped when it is
 /// dropped.
 pub struct Browser {
@@ -195,10 +199,11 @@ impl Browser {
     }
 
     /// Wait until `expression` comes to true on the page, failing once
-    /// `giving_up` passes.
+    /// `giving_up` passes. An evaluation the browser refuses because the
+    /// page navigated under it has not come to true yet.
     pub fn until(&mut self, expression: &str, giving_up: Duration) {
         let giving_up = Instant::now() + giving_up;
-        while self.evaluate(&format!("!!({expression})")) != Value::Bool(true) {
+        while !self.comes_to_true(&format!("!!({expression})")) {
             assert!(
                 Instant::now() < giving_up,
                 "the page never came to {expression}"
@@ -208,11 +213,44 @@ impl Browser {
     }
 
     /// Reload the page, and wait until what is evaluated is the new page,
-    /// failing once `giving_up` passes. The old page answers until the new
-    /// one arrives, which can be long after the reload on a loaded machine.
+    /// failing once `giving_up` passes.
     pub fn reload(&mut self, giving_up: Duration) {
-        self.evaluate("window.reloading = true; location.reload()");
-        self.until("!window.reloading", giving_up);
+        self.leave("location.reload()", giving_up);
+    }
+
+    /// Open `url` in the page, and wait until what is evaluated is the new
+    /// page, failing once `giving_up` passes.
+    pub fn go_to(&mut self, url: &str, giving_up: Duration) {
+        self.leave(&format!("location.href = {}", json!(url)), giving_up);
+    }
+
+    /// Leave the page by `navigating`, and wait until what is evaluated is
+    /// the page it leads to. The old page answers until the new one arrives,
+    /// which can be long after the navigation on a loaded machine.
+    fn leave(&mut self, navigating: &str, giving_up: Duration) {
+        self.evaluate(&format!("window.leaving = true; {navigating}"));
+        self.until("!window.leaving", giving_up);
+    }
+
+    /// Whether `expression` comes to true on the page. An evaluation the
+    /// browser refuses because the page navigated under it comes to false.
+    fn comes_to_true(&mut self, expression: &str) -> bool {
+        let page = self.page.clone();
+        match self.answered(json!({
+            "method": "Runtime.evaluate",
+            "params": { "expression": expression, "awaitPromise": true, "returnByValue": true },
+            "sessionId": page,
+        })) {
+            Ok(answer) => {
+                assert!(
+                    answer.get("exceptionDetails").is_none(),
+                    "{expression} threw: {answer}"
+                );
+                answer["result"]["value"] == Value::Bool(true)
+            }
+            Err(refusal) if refusal["message"] == NAVIGATED_UNDER => false,
+            Err(refusal) => panic!("{expression} was refused: {refusal}"),
+        }
     }
 
     fn on_page(&mut self, method: &str, params: Value) -> Value {
@@ -224,10 +262,18 @@ impl Browser {
         self.sent(json!({ "method": method, "params": params }))
     }
 
+    /// The browser's answer to `message`, which it must not refuse.
+    fn sent(&mut self, message: Value) -> Value {
+        let shown = message.to_string();
+        self.answered(message)
+            .unwrap_or_else(|refusal| panic!("{shown} was refused: {refusal}"))
+    }
+
     /// Send `message` numbered, and read what comes back until the answer
-    /// bearing its number, passing over the events between. The answer has
-    /// `ANSWERING` to come.
-    fn sent(&mut self, mut message: Value) -> Value {
+    /// bearing its number, passing over the events between: its result, or
+    /// the error the browser refused it with. The answer has `ANSWERING` to
+    /// come.
+    fn answered(&mut self, mut message: Value) -> Result<Value, Value> {
         self.asked += 1;
         message["id"] = json!(self.asked);
         let mut sending = serde_json::to_vec(&message).expect("a message serialises");
@@ -242,11 +288,10 @@ impl Browser {
                 let heard: Value =
                     serde_json::from_slice(&heard[..end]).expect("the browser says JSON");
                 if heard["id"] == message["id"] {
-                    assert!(
-                        heard.get("error").is_none(),
-                        "{message} was refused: {heard}"
-                    );
-                    return heard["result"].clone();
+                    return match heard.get("error") {
+                        Some(refusal) => Err(refusal.clone()),
+                        None => Ok(heard["result"].clone()),
+                    };
                 }
             }
             if !self.answers_within(giving_up.saturating_duration_since(Instant::now())) {

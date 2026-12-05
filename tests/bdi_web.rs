@@ -3636,7 +3636,7 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
             .as_array()
             .expect("a surface lists its components");
         for press in presses {
-            page.evaluate(&format!("location.href = {}", serde_json::json!(opened)));
+            page.go_to(&opened, GIVING_UP);
             page.until(
                 &format!(
                     "document.readyState === 'complete' \
