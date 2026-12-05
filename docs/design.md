@@ -5203,7 +5203,18 @@ surface or what they changed. The page keeps both, and shows the whole
 description over the surface under a line saying part of it is not drawn.
 A value the reader's own change brings that a function cannot work out,
 such as a number field cleared on the way to another number, is left to
-the renderer, which draws that part empty until the value works. An Image, a Video or an
+the renderer, which draws that part empty until the value works.
+
+A function's argument bound to a data path nobody has given a value yet is
+handed to the function unset, as the window hands it. The renderer checks
+an argument after resolving it, so on its own it refuses such a call, even
+a `required` check, whose job is to find the value missing. The page's
+script gives the renderer a copy of the basic catalog whose functions pass
+a call whose only fault is an unset argument, and checks every other
+argument as the renderer does. A check or a format function then works out
+as the window works it out, and the surface is drawn.
+
+An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.
 

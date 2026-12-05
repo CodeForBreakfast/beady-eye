@@ -54,11 +54,53 @@ import { renderMarkdown } from "@a2ui/markdown-it";
 
 setMarkdownRenderer(renderMarkdown);
 
+/**
+ * Whether the arguments of a call failed their schema only where an
+ * argument bound to a data path resolved to nothing.
+ */
+const failedOnlyWhereUnset = (issues, args) =>
+  issues.every((issue) => {
+    const [argument] = issue.path;
+    return argument !== undefined && Object.hasOwn(args, argument) && args[argument] === undefined;
+  });
+
+/**
+ * `schema`, which also passes a call whose only fault is an argument bound
+ * to a data path that holds nothing. The call then runs with that argument
+ * unset, as the bead window runs it.
+ */
+const passingUnset = (schema) =>
+  Object.assign(Object.create(schema), {
+    safeParse(args) {
+      const parsed = schema.safeParse(args);
+      if (parsed.success || !failedOnlyWhereUnset(parsed.error.issues, args)) return parsed;
+      return { success: true, data: args };
+    },
+    parse(args) {
+      const parsed = this.safeParse(args);
+      if (parsed.success) return parsed.data;
+      throw parsed.error;
+    },
+  });
+
+/**
+ * A copy of `catalog` whose functions run on an argument bound to a data
+ * path nobody has given a value yet. A2UI's renderer, as late as 0.17.0,
+ * checks a call's arguments after resolving them, so such an argument
+ * fails its schema. `required` then reports an error rather than that the
+ * value is missing, and the page would refuse the whole surface.
+ */
+function takingUnsetArguments(catalog) {
+  return catalog.copyWith({
+    functions: [...catalog.functions.values()].map((fn) => ({ ...fn, schema: passingUnset(fn.schema) })),
+  });
+}
+
 // The renderer holds a surface's components to their graph only when given
 // a validation config. This one refuses a missing root or a child no
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
-const processor = new MessageProcessor([basicCatalog], (action) => answer(action), {
+const processor = new MessageProcessor([takingUnsetArguments(basicCatalog)], (action) => answer(action), {
   validationConfig: { allowOrphanComponents: true },
 });
 

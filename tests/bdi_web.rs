@@ -3530,6 +3530,113 @@ fn every_fixture_a_viewer_draws_shows_its_texts_on_the_page() {
     }
 }
 
+/// The example surface in section 1 of the convention draws on the page,
+/// though its Button's check reads a choice the data model leaves out.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_conventions_example_surface_draws_on_the_page() {
+    let convention =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-surfaces.md"))
+            .expect("the convention is there");
+    let section = &convention[convention
+        .find("## 1. The stored surface")
+        .expect("a section 1")..];
+    let example = &section[section.find("```json\n").expect("an example") + "```json\n".len()..];
+    let example = &example[..example.find("```").expect("the example ends")];
+    let mut surface: serde_json::Value = serde_json::from_str(example).expect("JSON");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-convention-example",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let (_web, address, _tracker) = serving(&home, &surfaced("Described.", &surface), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+
+    page.until(
+        "!!document.querySelector('aside .a2ui:is([data-drawn],[data-refused])')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui[data-refused]')"),
+        false,
+        "the page says {}",
+        page.evaluate("document.querySelector('aside .a2ui').textContent")
+    );
+    page.until(
+        "document.querySelector('aside .a2ui a2ui-surface')?.textContent.includes('Gull Rock Dredging')",
+        GIVING_UP,
+    );
+}
+
+/// A check that reads a path the data model leaves out works out as the
+/// bead window works it out. `required` on the unset path fails, without
+/// failing an `or` whose other value holds, so a Button checked by that
+/// `or` takes a press and one checked by the `required` alone does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_on_an_unset_path_works_out_on_the_page_as_in_the_window() {
+    let engine = serde_json::json!({"@call": "required", "args": {"value": {"@path": "/engine"}}});
+    let surface = serde_json::json!({"version": "1.0", "createSurface": {
+        "surfaceId": A_BEAD_BENEATH.0,
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+            {"id": "root", "component": "Column", "children": ["either", "only"]},
+            {"id": "either", "component": "Button", "child": "either_label",
+             "@checks": [{"condition": {"@call": "or", "args": {"values": [{"@path": "/towed"}, engine]}},
+                          "message": "Give the engine, or say she is towed in"}],
+             "action": {"event": {"name": "either"}}},
+            {"id": "either_label", "component": "Text", "text": "Either"},
+            {"id": "only", "component": "Button", "child": "only_label",
+             "@checks": [{"condition": engine, "message": "Give the engine"}],
+             "action": {"event": {"name": "only"}}},
+            {"id": "only_label", "component": "Text", "text": "Only"}
+        ],
+        "dataModel": {"towed": true}
+    }});
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-unset-check",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+
+    page.until(
+        "!!document.querySelector('aside .a2ui:is([data-drawn],[data-refused])')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate("!!document.querySelector('aside .a2ui[data-refused]')"),
+        false,
+        "the page says {}",
+        page.evaluate("document.querySelector('aside .a2ui').textContent")
+    );
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('aside .a2ui a2ui-basic-button button')]\
+             .map((button) => [button.textContent.trim(), button.disabled])"
+        ),
+        serde_json::json!([["Either", false], ["Only", true]])
+    );
+}
+
 /// For each Divider on the surface, its axis, its length along that axis
 /// as drawn, and the length of the shorter Card beside it along the same
 /// axis.
