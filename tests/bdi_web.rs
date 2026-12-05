@@ -2610,17 +2610,16 @@ fn the_option_a_reader_was_on_keeps_the_focus_when_the_surface_changes() {
     );
 }
 
-/// A field's binding is its `@path`, as A2UI's renderer reads it, so a value
-/// given under a path the changed surface names only as a field's `path`
-/// has no place in it, and the page says so.
+/// A value given under a path the changed surface no longer binds has no
+/// place in it, even where the same field now binds another path, and the
+/// page says so.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_value_carries_only_into_the_path_a_changed_surface_binds() {
     a_value_typed_in_a_field_meets_its_component_changed(
         "web-a2ui-binding",
         &[serde_json::json!(
-            {"id": "wick", "component": "TextField", "label": "Length",
-             "value": {"@path": "/new", "path": "/old"}}
+            {"id": "wick", "component": "TextField", "label": "Length", "value": {"@path": "/new"}}
         )],
         &serde_json::json!({"value": "", "dropped": true, "focus": "field"}),
     );

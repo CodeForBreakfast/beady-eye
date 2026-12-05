@@ -106,14 +106,15 @@ const COVERED_FUNCTIONS: [&str; 12] = [
 ];
 
 /// Every reason the convention gives a viewer for drawing the description
-/// instead, as an expectation's `because` names it.
-const REASONS: [&str; 6] = [
+/// instead, and the one `bdi` adds, as an expectation's `because` names it.
+const REASONS: [&str; 7] = [
     "malformed",
     "surface_id",
     "version",
     "catalog",
     "component",
     "agent_function",
+    "too_large",
 ];
 
 const CREATE_SURFACE_KEYS: [&str; 6] = [
@@ -317,6 +318,11 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         return Err("agent_function");
     }
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
+    let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
+    let mut left = MOST_DRAWN;
+    if !draws_within(&components, &model, "root", "", &mut left) {
+        return Err("too_large");
+    }
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
     let mut templates = Vec::new();
@@ -332,8 +338,46 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     Ok(Surface {
         components,
         templated,
-        model: create.get("dataModel").cloned().unwrap_or(Value::Null),
+        model,
     })
+}
+
+/// The most components a surface may draw, counting a component once for
+/// each place it is drawn.
+const MOST_DRAWN: usize = 10_000;
+
+/// Whether the component `id`, and everything drawn inside it, takes no
+/// more than `left` of the components a surface may draw, where relative
+/// paths start from `base`. Counts what it takes from `left`.
+fn draws_within(
+    components: &BTreeMap<String, Map<String, Value>>,
+    model: &Value,
+    id: &str,
+    base: &str,
+    left: &mut usize,
+) -> bool {
+    let Some(rest) = left.checked_sub(1) else {
+        return false;
+    };
+    *left = rest;
+    let mut templates = Vec::new();
+    let listed = children(&components[id], &mut templates);
+    let drawn_from_a_template = |child: &String| templates.iter().any(|(id, _)| id == child);
+    listed
+        .iter()
+        .filter(|child| !drawn_from_a_template(child))
+        .all(|child| draws_within(components, model, child, base, left))
+        && templates.iter().all(|(child, path)| {
+            let list = if path.starts_with('/') {
+                path.clone()
+            } else {
+                format!("{base}/{path}")
+            };
+            let items = model.pointer(&list).and_then(Value::as_array).map_or(0, Vec::len);
+            (0..items).all(|item| {
+                draws_within(components, model, child, &format!("{list}/{item}"), left)
+            })
+        })
 }
 
 /// Checks a message against one of A2UI v1.0's own schemas, with the basic

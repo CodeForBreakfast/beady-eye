@@ -27,7 +27,8 @@ Every fixture is two files:
 | `above_surface` | What a viewer draws of the description above the surface, only where `draws` is `true`. |
 | `without_surface` | What a viewer draws of the description where it draws the description alone. |
 
-`because` names one of the reasons in section 2 of the convention:
+`because` names one of the reasons in section 2 of the convention, or
+`too_large`, which is `bdi`'s own:
 
 | `because` | The surface |
 |---|---|
@@ -37,6 +38,7 @@ Every fixture is two files:
 | `catalog` | names a catalog other than A2UI v1.0's basic catalog. |
 | `component` | uses a component that is not in the basic catalog. |
 | `agent_function` | calls a function that the basic catalog does not define, so A2UI would send the call to an agent. |
+| `too_large` | nests its components more than sixty-four deep, or draws more than ten thousand of them, counting a component once for each place it is drawn. The convention sets no limit, so a renderer elsewhere may draw it. |
 
 Each entry in `texts` names a Text by its `component` id and gives the
 `text` it resolves to. Inside a list template, `item` is the index of the

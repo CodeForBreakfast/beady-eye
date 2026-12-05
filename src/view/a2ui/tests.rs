@@ -11,7 +11,7 @@ use super::picture::{self, Cell, Picture, Pictures};
 use super::press::{Answer, Pressed};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Component, Opened, Pressable,
-    Refusal, Surface, Takes, MOST_ON_THE_PAGE, MOST_WORK,
+    Refusal, Surface, Takes, MOST_DRAWN, MOST_WORK,
 };
 use crate::collect::bd::Write;
 use crate::view::palette;
@@ -2301,11 +2301,11 @@ fn the_page_draws_as_many_components_as_its_cap_and_no_more() {
     };
     // The List, then a Divider for each item.
     assert_eq!(
-        on_the_page(&divided(MOST_ON_THE_PAGE - 1), "ark-7d3"),
+        on_the_page(&divided(MOST_DRAWN - 1), "ark-7d3"),
         Ok(())
     );
     assert_eq!(
-        on_the_page(&divided(MOST_ON_THE_PAGE), "ark-7d3"),
+        on_the_page(&divided(MOST_DRAWN), "ark-7d3"),
         Err(Refusal::TooLarge)
     );
 }
@@ -2324,7 +2324,7 @@ fn the_page_counts_a_nested_templates_items_from_the_item_it_is_drawn_for() {
         )
     };
     // The List, then a Row and its three marks for each item.
-    let most = (MOST_ON_THE_PAGE - 1) / 4;
+    let most = (MOST_DRAWN - 1) / 4;
     assert_eq!(on_the_page(&marked(most), "ark-7d3"), Ok(()));
     assert_eq!(
         on_the_page(&marked(most + 1), "ark-7d3"),
@@ -2339,7 +2339,7 @@ fn the_page_counts_a_nested_templates_items_from_the_item_it_is_drawn_for() {
 fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
     for path in ["/rows/", "//rows"] {
         let mut surface: Value = serde_json::from_str(&listed(
-            vec![json!(0); MOST_ON_THE_PAGE],
+            vec![json!(0); MOST_DRAWN],
             vec![json!({"id": "row", "component": "Divider"})],
         ))
         .expect("JSON");
@@ -2351,7 +2351,7 @@ fn the_page_reads_a_templates_list_where_a2uis_renderer_reads_it() {
         );
     }
     let dotted = listed(
-        vec![json!([0, 0, 0]); MOST_ON_THE_PAGE / 4 + 1],
+        vec![json!([0, 0, 0]); MOST_DRAWN / 4 + 1],
         vec![
             json!({"id": "row", "component": "Row", "children": {"componentId": "mark", "path": "."}}),
             json!({"id": "mark", "component": "Divider"}),
@@ -3667,6 +3667,29 @@ fn an_icon_drawn_from_an_svg_path_stands_in_as_one_glyph() {
             "{refused}"
         );
     }
+}
+
+/// The basic catalog lists every name an Icon may be written with, so a
+/// name it does not list is malformed. A binding can still bring one, which
+/// the terminal draws as it draws an SVG path.
+#[test]
+fn an_icon_is_written_with_a_name_the_catalog_lists() {
+    let icon = |name: Value| {
+        stored_with(
+            "ark-7d3",
+            vec![json!({"id": "root", "component": "Icon", "name": name})],
+            json!({"mark": "anchor"}),
+        )
+    };
+    assert_eq!(drawn_rows(&icon(json!("home")), 60), Ok(vec!["⌂".to_string()]));
+    assert_eq!(
+        drawn_rows(&icon(json!("anchor")), 60).err(),
+        Some(Refusal::Malformed)
+    );
+    assert_eq!(
+        drawn_rows(&icon(json!({"@path": "/mark"})), 60),
+        Ok(vec!["◇".to_string()])
+    );
 }
 
 /// `stored`, its surface naming no default catalog.

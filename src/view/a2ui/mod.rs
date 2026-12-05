@@ -319,24 +319,24 @@ pub enum Refusal {
     AgentFunction(String),
     /// Nesting its components deeper than `MOST_NESTED`, nesting templates
     /// read from its data model deeper than `bound::MOST_EXPANDED`, or
-    /// costing more than a `Budget` holds to draw. On the page, expanding
-    /// into more than `MOST_ON_THE_PAGE` components. The convention sets no
-    /// limit, and these are `bdi`'s own: past them a surface costs a viewer
-    /// more to draw than any reader could read.
+    /// expanding into more than `MOST_DRAWN` components. In the bead window,
+    /// also costing more than a `Budget` holds to draw. The convention sets
+    /// no limit, and these are `bdi`'s own: past them a surface costs a
+    /// viewer more to draw than any reader could read.
     TooLarge,
     /// On the page, holding an input that could lengthen a list a template
-    /// draws, so the reader could grow the surface past `MOST_ON_THE_PAGE`.
+    /// draws, so the reader could grow the surface past `MOST_DRAWN`.
     Grows,
 }
 
 /// The deepest components may nest, from the root down.
 const MOST_NESTED: usize = 64;
 
-/// The most components a surface may expand into on the page, counting a
-/// template's component once for each item it is drawn for. The reader's
-/// browser draws each as an element of its own, and a few components that
-/// name each other many times over can expand into millions.
-const MOST_ON_THE_PAGE: usize = 10_000;
+/// The most components a surface may expand into, counting a template's
+/// component once for each item it is drawn for. A few components that name
+/// each other many times over can expand into millions, which the reader's
+/// browser would draw as an element each.
+const MOST_DRAWN: usize = 10_000;
 
 /// The most work one drawing of a surface may cost, as `Budget` counts it.
 const MOST_WORK: usize = 1_000_000;
@@ -644,14 +644,26 @@ fn an_identifier(name: &str) -> bool {
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
+    let (surface, written) = readable(stored, bead)?;
+    Expanding::new(&written, &surface.model).expand(drawn::ROOT, "")?;
+    Ok(surface)
+}
+
+/// `stored` read as both viewers read it, with each component as its writer
+/// wrote it, by its id, but for the count of what it expands into, which
+/// each viewer makes as it walks the surface.
+fn readable(
+    stored: &str,
+    bead: &str,
+) -> Result<(Surface, BTreeMap<String, Map<String, Value>>), Refusal> {
     let Checked { written, model } = checked(stored, bead)?;
     let weights = written
         .iter()
         .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
         .collect();
     let components = written
-        .into_iter()
-        .map(|(id, written)| Ok((id, component(&written)?)))
+        .iter()
+        .map(|(id, written)| Ok((id.clone(), component(written)?)))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
     if !components.contains_key(drawn::ROOT) {
         return Err(Refusal::Malformed);
@@ -664,22 +676,23 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         return Err(Refusal::Malformed);
     }
     nested_well(&components)?;
-    Ok(Surface {
+    let surface = Surface {
         id: bead.to_string(),
         components,
         weights,
         model,
         opened: Opened::default(),
-    })
+    };
+    Ok((surface, written))
 }
 
 /// Whether `bdi web` can draw `stored`, the value a bead's surface key holds,
 /// for the bead `bead`, or the first reason the convention gives for drawing
-/// the description instead. The page draws with A2UI's own renderer, which
-/// draws the whole basic catalog, and refuses anything else it finds wrong
-/// as the page runs.
+/// the description instead. The page refuses whatever the bead window
+/// refuses, for the same reason, and draws the rest with A2UI's own
+/// renderer, which refuses anything else it finds wrong as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let Checked { written, model } = checked(stored, bead)?;
+    let (Surface { model, .. }, written) = readable(stored, bead)?;
     let mut expanding = Expanding::new(&written, &model);
     expanding.expand(drawn::ROOT, "")?;
     let mut what_each_writes = BTreeMap::new();
@@ -707,7 +720,7 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The walk that counts the components a surface expands into on the page.
+/// The walk that counts the components a surface expands into.
 struct Expanding<'a> {
     written: &'a BTreeMap<String, Map<String, Value>>,
     model: &'a Value,
@@ -729,7 +742,7 @@ impl<'a> Expanding<'a> {
         Expanding {
             written,
             model,
-            left: MOST_ON_THE_PAGE,
+            left: MOST_DRAWN,
             on_the_way: Vec::new(),
             lists: BTreeMap::new(),
             writes: BTreeSet::new(),
@@ -749,7 +762,7 @@ impl<'a> Expanding<'a> {
     /// Count the component `id` and every component drawn inside it, where
     /// relative paths start from `base`. `Malformed` where `id` is missing
     /// or drawn inside itself, and `TooLarge` past `MOST_NESTED` deep or
-    /// past `MOST_ON_THE_PAGE` in all.
+    /// past `MOST_DRAWN` in all.
     fn expand(&mut self, id: &'a str, base: &str) -> Result<(), Refusal> {
         let written = self.written.get(id).ok_or(Refusal::Malformed)?;
         if self.on_the_way.contains(&id) {
@@ -1213,7 +1226,8 @@ enum Literal {
     Number,
     Truth,
     Texts,
-    /// An icon's name, or the SVG path it is drawn from.
+    /// An icon's name, one the basic catalog lists, or the SVG path it is
+    /// drawn from.
     Icon,
     /// An address to open, which A2UI's reference renderer takes as text
     /// holding no white space once trimmed.
@@ -1241,9 +1255,10 @@ fn optional(
 /// binding to a path, or a call.
 fn well_shaped(value: &Value, literal: Literal) -> bool {
     match (value, literal) {
-        (Value::String(_), Literal::Text | Literal::Icon)
+        (Value::String(_), Literal::Text)
         | (Value::Number(_), Literal::Number)
         | (Value::Bool(_), Literal::Truth) => true,
+        (Value::String(name), Literal::Icon) => drawn::glyph(name).is_some(),
         (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
         (Value::String(address), Literal::Address) => {
             let address = address.trim_matches(bound::a_javascript_space);
