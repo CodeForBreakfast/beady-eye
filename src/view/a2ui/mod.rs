@@ -351,7 +351,10 @@ pub(super) const BYTES_A_UNIT: usize = 16;
 /// surface cannot spend it twice by spreading the cost across them. It also
 /// holds why the drawing stopped, where a value resolved on the way showed
 /// the surface cannot be drawn, and the patterns `regex` has compiled, so a
-/// list compiles each one once however many items match it.
+/// list compiles each one once however many items match it. Work the
+/// drawing can go on without, such as a check's message, spends an
+/// allowance of the same size kept apart, so it never leaves the rest of the
+/// surface too little.
 #[derive(Debug)]
 pub(super) struct Budget {
     left: std::cell::Cell<usize>,
@@ -359,6 +362,9 @@ pub(super) struct Budget {
     ran_out: std::cell::Cell<bool>,
     /// What was left when the drawing ran out.
     left_when_out: std::cell::Cell<usize>,
+    /// What is left of the allowance for work the drawing can go on
+    /// without, while that work is not running.
+    left_to_try: std::cell::Cell<usize>,
     refused: std::cell::RefCell<Option<Refusal>>,
     /// Each pattern compiled so far by its text, and nothing for one that
     /// would not compile.
@@ -371,6 +377,7 @@ impl Budget {
             left: std::cell::Cell::new(MOST_WORK),
             ran_out: std::cell::Cell::new(false),
             left_when_out: std::cell::Cell::new(0),
+            left_to_try: std::cell::Cell::new(MOST_WORK),
             refused: std::cell::RefCell::new(None),
             patterns: std::cell::RefCell::new(BTreeMap::new()),
         }
@@ -439,23 +446,27 @@ impl Budget {
     }
 
     /// What `work` gives, where it did not run out, for work the drawing can
-    /// go on without. Where it ran out, the drawing keeps what was left
-    /// when it did, having spent what `work` spent until then, unless `work`
-    /// found the surface cannot be drawn. Nothing is left for `work` once
-    /// the drawing has run out.
+    /// go on without. It spends the allowance kept for such work, leaving
+    /// what the drawing has left as it was, and gives nothing where the
+    /// allowance runs out. Work that finds the surface cannot be drawn still
+    /// stops the drawing, and nothing is tried once the drawing has run out.
     pub(super) fn trying<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
         if self.spent() {
             return None;
         }
+        let drawing_left = self.left.replace(self.left_to_try.get());
         let given = work();
-        if !self.spent() {
-            return Some(given);
+        if self.refused.borrow().is_some() {
+            return None;
         }
-        if self.refused.borrow().is_none() {
-            self.left.set(self.left_when_out.get());
-            self.ran_out.set(false);
-        }
-        None
+        let ran_out = self.ran_out.replace(false);
+        self.left_to_try.set(if ran_out {
+            self.left_when_out.get()
+        } else {
+            self.left.get()
+        });
+        self.left.set(drawing_left);
+        (!ran_out).then_some(given)
     }
 
     /// Why the drawing stopped short, if it did.

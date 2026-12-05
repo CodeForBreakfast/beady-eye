@@ -1910,11 +1910,12 @@ data model costs one, and one more for every sixteen bytes of the pointer it
 follows. A pattern may compile to four kilobytes, and one that compiles
 larger matches nothing. Each match costs 257, and 256 more for each byte of
 the value, as though the pattern compiled to the most it may. A check's message
-only adds to the drawing. Where reading the checks of an input, or of a
-Button whose press does nothing in the window, would cost more than is left
-or expand a template too deep, it says none of their messages. A message
-that would cost more than is left to lay out says nothing either. Either way
-the window draws the rest of the surface. The
+only adds to the drawing, so a second budget of a million pays for the
+messages and for reading the checks of each input, and of each Button whose
+press does nothing in the window. A component whose checks would cost more
+than that budget has left, or expand a template too deep, says none of their
+messages, and so does a message that would cost more than is left to lay
+out. Either way the window draws the rest of the surface on its own budget. The
 convention sets no limit, and these keep one bead from costing the window
 more than any reader could read.
 

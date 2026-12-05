@@ -1738,6 +1738,27 @@ fn a_button_that_cannot_answer_is_drawn_without_a_check_that_costs_too_much() {
     );
 }
 
+/// An input's checks are read on an allowance of their own, so a check that
+/// costs most of what the drawing may spend still leaves the drawing all of
+/// it for the rest of the surface.
+#[test]
+fn an_input_check_leaves_the_drawing_its_budget() {
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["log", "after"]}),
+        json!({"id": "log", "component": "TextField", "label": "Log", "value": {"@path": "/log"},
+               "@checks": [{"condition": {"@call": "regex",
+                                          "args": {"value": {"@path": "/log"}, "pattern": "^Moored"}},
+                            "message": "Log the mooring"}]}),
+        json!({"id": "after", "component": "Text", "text": {"@path": "/after"}}),
+    ];
+    let model =
+        json!({"log": "a".repeat(3_500), "after": format!("{}Moor her", "ab ".repeat(400_000))});
+    let rows = drawn_rows(&stored_with("ark-7d3", components, model), 60)
+        .unwrap_or_else(|refusal| panic!("the surface is not drawn: {refusal:?}"));
+    assert!(rows.iter().any(|row| row == "Log the mooring"));
+    assert!(rows.last().is_some_and(|row| row.ends_with("Moor her")));
+}
+
 /// A failing check's message that would cost more than the drawing may
 /// spend to lay out says nothing, and the rest of the surface is drawn.
 #[test]

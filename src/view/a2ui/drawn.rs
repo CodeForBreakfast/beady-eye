@@ -1872,17 +1872,19 @@ mod tests {
         assert_eq!(wrapped(&budget, &words, 79).len(), 100);
     }
 
-    /// Work tried that runs out gives nothing, and the drawing goes on with
-    /// what was left once it has paid for what the work did. Work that finds
-    /// the surface cannot be drawn still stops the drawing.
+    /// Work tried spends an allowance of its own, and gives nothing where it
+    /// runs out of it, leaving the drawing all it had. Work that finds the
+    /// surface cannot be drawn still stops the drawing.
     #[test]
-    fn work_tried_that_runs_out_leaves_the_drawing_what_it_did_not_spend() {
+    fn work_tried_spends_an_allowance_of_its_own() {
         let budget = Budget::new();
         assert_eq!(budget.trying(|| budget.spend(100)), Some(true));
         let tried = budget.trying(|| budget.spend(300) && budget.spend(MOST_WORK));
         assert_eq!(tried, None);
         assert!(!budget.spent());
-        assert!(budget.spend(MOST_WORK - 400));
+        assert_eq!(budget.trying(|| budget.spend(MOST_WORK - 400)), Some(true));
+        assert_eq!(budget.trying(|| budget.spend(1)), None);
+        assert!(budget.spend(MOST_WORK));
         assert!(!budget.spend(1));
         assert_eq!(budget.trying(|| ()), None);
 
