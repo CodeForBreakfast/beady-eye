@@ -173,7 +173,7 @@ light-touch write is one bd command:
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
 | respond to a human-needed bead | `bd human respond --response` | `R` | yes |
-| dismiss a human-needed bead | `bd human dismiss` | `X` | yes |
+| dismiss a human-needed bead, with a reason or none | `bd human dismiss`, with the reason after the bead where one is given | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
@@ -598,9 +598,9 @@ it rather than defining the format.
 surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
 *Degradation is the rule either way* says. `bdi web` draws the surface
-under the description with A2UI's own renderer, as *The web page* says. `bdi`
-never presses a surface's Buttons, and the description stays the bead's
-record.
+under the description with A2UI's own renderer, as *The web page* says. A
+reader's press on a surface's Button answers the bead only on a writable
+page, as *The web page* says, and the description stays the bead's record.
 
 ## Data sources
 
@@ -5108,9 +5108,23 @@ drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
 The surface sits under the description in a container the page's line
 patching leaves alone. When a redraw brings another stored surface, the
 page's script hands the renderer a `deleteSurface` and then the new
-`createSurface`. A Button whose action is an event sends it nowhere, and one
-that calls a local function, such as `openUrl`, runs it, as the convention
-says.
+`createSurface`. A surface's inputs, and its Buttons whose action is an
+event, take the reader's press and words only where the bead's panel offers
+its response, which a writable page does for an open bead labelled `human`.
+There such a Button answers the bead. Everywhere else the page greys them,
+and they take nothing from the mouse or the keyboard. A Button that calls a
+local function, such as `openUrl`, writes nothing, so it stays live
+everywhere, as the convention says. A Tab or a Modal still opens by mouse or
+keyboard. A click passes through a greyed Button to the Modal's trigger
+around it, and a trigger that then holds nothing the keyboard can reach
+takes the focus itself, so Enter or Space opens the Modal.
+
+The renderer's Modal answers only to a pointer, so the page's script gives
+it its keys. An open Modal takes the focus as it opens and keeps Tab and
+Shift+Tab inside itself, among the controls the keyboard reaches, which on a
+read-only page leave out the greyed ones. Escape dismisses it before it closes the bead, and
+the focus returns to the control that opened it. The page's write keys act
+on nothing while a Modal is open.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
@@ -5358,6 +5372,20 @@ No link on the page carries `wrote` on, so the words go once the reader moves
 on. A
 refused one says what bdi made of bd's failure, as a read's failure is said,
 and never shows bd's own stderr, which can name the tracker's credentials.
+
+**A press on a Button in the bead's A2UI surface answers through the same
+forms.** Where the page offers the response, a press whose event is
+`beads.dismiss` posts the dismissal, with the action's resolved
+`userMessage` as the reason or with none. Any other press posts the
+response the convention's section 3 gives: the `userMessage`, or the event's
+name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
+message on one line. Each goes through a form of its own with the panel's
+token, and leaves the panel's own forms as the reader had them. Like any
+write, the press lands the reader on a page drawn afresh, so words typed into
+the panel and not sent are gone. Once a press has posted, the surface takes
+no second one. A browser
+posts each line break as CRLF, and the server keeps the line feed alone, as
+the terminal's words have it.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's
