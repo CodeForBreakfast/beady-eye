@@ -729,8 +729,11 @@ fn evaluate(value: &Value, model: &Value, scope: &str) -> Result<Value, String> 
             .as_bool()
             .ok_or(format!("{name} is given {given}, not a boolean"))
     };
+    // A path nothing has written is read as empty text, as the bead window
+    // and A2UI's renderer read it.
     let text = |given: Value| match given {
         Value::String(text) => Ok(text),
+        Value::Null => Ok(String::new()),
         other => Err(format!("{name} is given {other}, not text")),
     };
     let result = match name {

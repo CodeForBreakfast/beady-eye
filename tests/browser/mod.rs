@@ -133,8 +133,8 @@ impl Browser {
 
     /// Press `key` as a keyboard does, down then up, to whatever has the
     /// focus, holding Ctrl where `with_ctrl`. `key` is a letter, which a
-    /// capital names with Shift held, or `Enter`, `Escape`, `Tab` or
-    /// `Shift+Tab`.
+    /// capital names with Shift held, or a space, `Enter`, `Escape`, `Tab`
+    /// or `Shift+Tab`.
     pub fn press(&mut self, key: &str, with_ctrl: bool) {
         self.stroke(key, with_ctrl, 0);
     }
@@ -155,6 +155,7 @@ impl Browser {
             "Enter" => ("Enter".to_string(), 13, "\r".to_string()),
             "Escape" => ("Escape".to_string(), 27, String::new()),
             "Tab" => ("Tab".to_string(), 9, "\t".to_string()),
+            " " => ("Space".to_string(), 32, " ".to_string()),
             letter => {
                 let upper = letter.to_ascii_uppercase();
                 let keycode = upper.chars().next().expect("a letter") as u32;

@@ -5198,15 +5198,20 @@ and they take nothing from the mouse or the keyboard. A Button that calls a
 local function, such as `openUrl`, writes nothing, so it stays live
 everywhere, as the convention says. A Tab or a Modal still opens by mouse or
 keyboard. A click passes through a greyed Button to the Modal's trigger
-around it, and a trigger that then holds nothing the keyboard can reach
-takes the focus itself, so Enter or Space opens the Modal.
+around it.
 
 The renderer's Modal answers only to a pointer, so the page's script gives
-it its keys. An open Modal takes the focus as it opens and keeps Tab and
-Shift+Tab inside itself, among the controls the keyboard reaches, which on a
-read-only page leave out the greyed ones. Escape dismisses it before it closes the bead, and
-the focus returns to the control that opened it. The page's write keys act
-on nothing while a Modal is open.
+it its keys. A trigger that holds no control a key presses, such as one
+holding a Text, a field, a greyed Button or a Button its check disables, is
+a stop for Tab that says it is a button. Enter on it opens the Modal as the
+key goes down, and Space as it is let go, as each presses a button. A
+trigger holding a live Button, a link, a checkbox or a radio button opens
+by that control's own key. An open Modal takes the focus as it opens and
+keeps Tab and Shift+Tab inside itself, among the controls the keyboard
+reaches, which on a read-only page leave out the greyed ones. Escape
+dismisses it before it closes the bead, and the focus returns to the
+control that opened it. The page's write keys act on nothing while a Modal
+is open.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
@@ -5232,7 +5237,18 @@ surface or what they changed. The page keeps both, and shows the whole
 description over the surface under a line saying part of it is not drawn.
 A value the reader's own change brings that a function cannot work out,
 such as a number field cleared on the way to another number, is left to
-the renderer, which draws that part empty until the value works. An Image, a Video or an
+the renderer, which draws that part empty until the value works.
+
+A function's argument bound to a data path nobody has given a value yet is
+handed to the function unset, as the window hands it. The renderer checks
+an argument after resolving it, so on its own it refuses such a call, even
+a `required` check, whose job is to find the value missing. The page's
+script gives the renderer a copy of the basic catalog whose functions pass
+a call whose only fault is an unset argument, and checks every other
+argument as the renderer does. A check or a format function then works out
+as the window works it out, and the surface is drawn.
+
+An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.
 
