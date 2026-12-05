@@ -545,7 +545,7 @@ fn listening<F: Fn(UnixStream) + Send + Sync + 'static>(
     // which is a different device from the directory entry the name is.
     let bound = file_at(&at);
     // A run with no descriptor free holds the spare once one frees.
-    let _ = hold_a_spare();
+    let _ = hold_a_spare(&mut locked(&SPARE));
 
     thread::spawn(move || accept(queued(&channel), &each, &*taking));
 
@@ -1001,7 +1001,8 @@ fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
         if let Err(why) = until_one_waits(channel) {
             return Accepted::Failed(why);
         }
-        if let Some(why) = no_spare_at_the_limit() {
+        let mut spare = locked(&SPARE);
+        if let Some(why) = no_spare_at_the_limit(&mut spare) {
             return Accepted::Failed(why);
         }
         match channel.accept() {
@@ -1014,7 +1015,7 @@ fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
                 };
             }
             Err(why) if why.kind() == ErrorKind::WouldBlock => continue,
-            Err(why) if no_descriptor_free(&why) && turned_one_away(channel) => {
+            Err(why) if no_descriptor_free(&why) && turned_one_away(channel, &mut spare) => {
                 return Accepted::TurnedAway(why)
             }
             Err(why) => return Accepted::Failed(why),
@@ -1029,13 +1030,14 @@ fn no_descriptor_free(why: &io::Error) -> bool {
 
 /// A descriptor held for the whole run, so that a run with no other free
 /// can still take a connection to close it. One serves every socket the run
-/// listens on.
+/// listens on. Each socket holds it locked from before its accept until
+/// after, so one cannot take the descriptor another gives up to turn a
+/// connection away.
 static SPARE: Mutex<Option<fs::File>> = Mutex::new(None);
 
 /// Hold the spare, where the run does not hold it already, or say why it
 /// cannot.
-fn hold_a_spare() -> io::Result<()> {
-    let mut spare = locked(&SPARE);
+fn hold_a_spare(spare: &mut Option<fs::File>) -> io::Result<()> {
     if spare.is_none() {
         *spare = Some(a_spare()?);
     }
@@ -1049,8 +1051,8 @@ fn a_spare() -> io::Result<fs::File> {
 /// Why the run cannot hold the spare, where that is the run holding as many
 /// files as it may. A spare that cannot be opened for any other reason only
 /// leaves the run unable to turn a connection away.
-fn no_spare_at_the_limit() -> Option<io::Error> {
-    hold_a_spare().err().filter(no_descriptor_free)
+fn no_spare_at_the_limit(spare: &mut Option<fs::File>) -> Option<io::Error> {
+    hold_a_spare(spare).err().filter(no_descriptor_free)
 }
 
 /// How often a run that holds no spare tries to hold one again while no
@@ -1061,8 +1063,7 @@ const UNTIL_HOLDING_THE_SPARE_AGAIN: Duration = Duration::from_millis(100);
 /// closed. Another thread can take the descriptor the spare gives up before
 /// the accept does, or after the connection is closed and before the spare
 /// is opened again. The run then holds no spare until a descriptor frees.
-fn turned_one_away(channel: &UnixListener) -> bool {
-    let mut spare = locked(&SPARE);
+fn turned_one_away(channel: &UnixListener, spare: &mut Option<fs::File>) -> bool {
     let Some(given_up) = spare.take().or_else(|| a_spare().ok()) else {
         return false;
     };
@@ -1086,7 +1087,7 @@ fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
         revents: 0,
     };
     loop {
-        let patience = match no_spare_at_the_limit() {
+        let patience = match no_spare_at_the_limit(&mut locked(&SPARE)) {
             None => -1,
             Some(_) => UNTIL_HOLDING_THE_SPARE_AGAIN.as_millis() as libc::c_int,
         };
