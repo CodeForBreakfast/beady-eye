@@ -60,6 +60,14 @@ pub enum Edge {
     Other(String),
 }
 
+/// One comment on a bead: who wrote it, when, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub text: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// One bead this bead depends on, and the kind of that dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dependency {

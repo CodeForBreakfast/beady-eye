@@ -756,7 +756,7 @@ fn said(
                 }
             };
             let held = latest.now();
-            Some(taken(&head, &form, &held, writer))
+            Some(taken(&head, &form, &held, writer, start))
         }
         _ => {
             let tokens = writes.map(|writer| writer.tokens);
@@ -780,12 +780,14 @@ fn from_its_own_page(head: &Head) -> bool {
 
 /// The write a post to an address ending in `named` asks for with the form
 /// `form`, and the words it posted, trimmed as the terminal trims what is
-/// typed. Nothing where it asks for no write a page offers, or posts no words
-/// for one made only with words.
+/// typed. A browser posts each line break as CRLF, and the words keep the
+/// line feed alone, as the terminal's do. Nothing where it asks for no write
+/// a page offers, or posts no words for one made only with words.
 fn asked(named: &str, form: &str) -> Option<(Write, String)> {
     let write = address::offered(named)?;
     let given = address::field(form, TEXT_FIELD)
         .unwrap_or_default()
+        .replace("\r\n", "\n")
         .trim()
         .to_string();
     (!(given.is_empty() && write.needs_words())).then_some((write, given))
@@ -811,9 +813,10 @@ fn not_issued(head: &Head, form: &[u8], tokens: &Tokens) -> Option<Reply> {
 
 /// What a post whose head is `head` and whose form is `form` comes to: the
 /// write it asks for made through `bdi bd` by `writer` to a bead `held`
-/// draws, and the reader sent back to the bead's page. Otherwise, why the
-/// write was not made.
-fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
+/// draws, and the reader sent back to the bead's page. Where bd refuses it,
+/// the bead's page as `start` draws it, saying why and holding the words
+/// posted. Otherwise, why the write was not made.
+fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer, start: &Start) -> Reply {
     let Some((bead, named)) = address::written(head.path()) else {
         return (NOT_FOUND, HTML, html::saying(phrase::no_page_here())).into();
     };
@@ -873,12 +876,29 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
                 kept_for_good: false,
             }
         }
-        Err(why) => (
-            "502 Bad Gateway",
-            HTML,
-            html::saying(&phrase::not_written(&format!("{why:#}"))),
-        )
-            .into(),
+        Err(why) => {
+            let why = phrase::not_written(&format!("{why:#}"));
+            let back = address::written_back(&bead, &head.target);
+            let (target, _) = back.split_once('#').unwrap_or((&back, ""));
+            let page = Asked::started_on(target, start).map(|asked| {
+                let refused = html::Refused {
+                    bead: bead.clone(),
+                    write,
+                    words: form
+                        .and_then(|form| address::field(form, TEXT_FIELD))
+                        .unwrap_or(given),
+                    why: why.clone(),
+                    back: back.clone(),
+                };
+                drawn(&asked, held, Some(writer.tokens), Some(refused)).1
+            });
+            (
+                "502 Bad Gateway",
+                HTML,
+                page.unwrap_or_else(|| html::saying(&why)),
+            )
+                .into()
+        }
     }
 }
 
@@ -919,15 +939,21 @@ fn answered(
     let Some(asked) = Asked::started_on(&head.target, start) else {
         return (NOT_FOUND, HTML, html::saying(phrase::no_page_here())).into();
     };
-    let (status, page) = drawn(&asked, &held, writes);
+    let (status, page) = drawn(&asked, &held, writes, None);
     (status, HTML, page).into()
 }
 
 /// The page `asked` names, drawn from `held`, and its status, offering
-/// writes with the tokens `writes` issues, where it issues any. A page
+/// writes with the tokens `writes` issues, where it issues any, and saying
+/// the write bd `refused`, where it refused one. A page
 /// started on the command line's roots is drawn at them as the held config
 /// places them, since an edit can move them after the page was asked for.
-fn drawn(asked: &Asked, held: &Held, writes: Option<Tokens>) -> (&'static str, String) {
+fn drawn(
+    asked: &Asked,
+    held: &Held,
+    writes: Option<Tokens>,
+    refused: Option<html::Refused>,
+) -> (&'static str, String) {
     let cfg = &held.cfg;
     let asked = &Asked {
         start: Start {
@@ -943,6 +969,7 @@ fn drawn(asked: &Asked, held: &Held, writes: Option<Tokens>) -> (&'static str, S
         lapsed: held.lapsed.clone(),
         writes,
         surface_key: cfg.a2ui.surface_key.clone(),
+        refused,
     };
     let Some(snapshot) = held.snapshot.clone() else {
         // Until the first read answers, the forest is each project's line
@@ -1469,7 +1496,13 @@ mod tests {
         assert!(latest.now().lapsed.is_empty(), "not yet");
         at(62);
         assert_eq!(latest.now().lapsed, ["arkham"]);
-        let page = drawn(&Asked::of("/").expect("the forest"), &latest.now(), None).1;
+        let page = drawn(
+            &Asked::of("/").expect("the forest"),
+            &latest.now(),
+            None,
+            None,
+        )
+        .1;
         assert!(
             page.contains("<span class=\"mark warn\">?</span>"),
             "{page}"
@@ -1599,7 +1632,9 @@ mod tests {
         };
         let first = held_once(&latest, None, reads("arkham"));
         let forest = Asked::of("/").expect("the forest");
-        assert!(!drawn(&forest, &latest.now(), None).1.contains(">dunwich"));
+        assert!(!drawn(&forest, &latest.now(), None, None)
+            .1
+            .contains(">dunwich"));
 
         std::fs::write(
             &path,
@@ -1608,7 +1643,7 @@ mod tests {
         .expect("the config is ours to write");
 
         held_once(&latest, Some(first), reads("dunwich"));
-        let page = drawn(&forest, &latest.now(), None).1;
+        let page = drawn(&forest, &latest.now(), None, None).1;
         assert!(page.contains(">dunwich"), "{page}");
         assert!(page.contains("lay the feeder cable"), "{page}");
         drop(told);
@@ -1700,7 +1735,7 @@ mod tests {
             }],
         };
         let asked = Asked::started_on("/", &as_launched).expect("the forest");
-        let page = drawn(&asked, &held, None).1;
+        let page = drawn(&asked, &held, None, None).1;
         assert!(page.contains("lay the feeder cable"), "{page}");
         assert!(!page.contains("open the gate"), "{page}");
     }
@@ -2133,7 +2168,7 @@ mod tests {
         });
         assert_eq!(said, "arkham · ark-1 · commented on");
         let written = format!(
-            "<div class=\"page\"><div class=\"head\">\
+            "<div class=\"page\"><div class=\"head\" id=\"head\">\
              <p class=\"landed\" role=\"status\">{said}</p>"
         );
         assert!(page.body.contains(&written), "{}", page.body);
@@ -2171,7 +2206,9 @@ mod tests {
             ("close", "", Write::Close, ""),
             ("reopen", "", Write::Reopen, ""),
             ("respond", "text=open+it", Write::Respond, "open it"),
+            ("respond", "text=open%0D%0Ait", Write::Respond, "open\nit"),
             ("dismiss", "", Write::Dismiss, ""),
+            ("dismiss", "text=not+ours", Write::Dismiss, "not ours"),
             ("defer", "text=tomorrow", Write::Defer, "tomorrow"),
             ("priority", "text=0", Write::Priority, "0"),
         ] {
@@ -2292,21 +2329,46 @@ mod tests {
         runner.call(flagged);
     }
 
+    /// A write bd refuses leaves the reader on the bead's page, with the
+    /// reason at the top of the bead's panel and the write's entry open on
+    /// the words they typed. The reason names the bead's own address, which
+    /// the page's script puts in place of the write's.
     #[test]
-    fn a_write_bd_refuses_says_why_and_sends_the_reader_nowhere() {
+    fn a_write_bd_refuses_leaves_the_reader_on_the_bead_with_why_and_their_words() {
         let latest = arkham_held();
         let refusal = RunFailure::from_exit("bd", Some(1), "Error: connection refused");
         let runner = FakeRunner::default().failing(COMMENTED, refusal.clone());
         let reply = replied(
-            &posted("/arkham/ark-1/comment", "text=the+gate+is+shut%2C+again"),
+            &posted(
+                "/arkham/ark-1/comment?shut=gate",
+                "text=the+gate+is+shut%2C+again%0A",
+            ),
             &latest,
             Some(&runner),
         );
         assert_eq!(reply.status, "502 Bad Gateway");
         assert_eq!(reply.sent_to, None);
-        assert_eq!(
-            reply.body,
-            html::saying(&phrase::not_written(&refusal.to_string()))
+        let why = phrase::not_written(&refusal.to_string());
+        assert!(
+            reply.body.contains(&format!(
+                "<div class=\"page\"><div class=\"head\" id=\"head\">\
+                 <p id=\"unwritten\" class=\"alert\" role=\"alert\" \
+                 data-address=\"/arkham/ark-1?shut=gate#shown\" data-write=\"comment\">{why}</p>"
+            )),
+            "{}",
+            reply.body
+        );
+        assert!(
+            reply
+                .body
+                .contains("<details id=\"write-comment\" name=\"write\" data-key=\"m\" open>"),
+            "{}",
+            reply.body
+        );
+        assert!(
+            reply.body.contains(">the gate is shut, again\n</textarea>"),
+            "{}",
+            reply.body
         );
     }
 

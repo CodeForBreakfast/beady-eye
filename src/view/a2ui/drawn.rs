@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::bound::{text_of, truth_of, Scope};
 use super::flex::{self, Align, Along, Justify, Placing};
+use super::picture::{self, Pictures};
 use super::{Budget, Children, Choice, Component, Refusal, Surface, BYTES_A_UNIT};
 use crate::view::fitted::{columns, head_of, openable, CUT};
 use crate::view::markdown::{self, columns_of};
@@ -28,7 +29,8 @@ const BESIDE: usize = 2;
 /// words it holds, so the window lays the children one under another first.
 const LEAST_BESIDE: usize = 12;
 
-/// What stands in for an image, which the terminal does not decode.
+/// What marks an image's description, and stands in for the picture where
+/// the terminal holds none.
 const IMAGE: &str = "▣";
 
 /// A ticked and an unticked box, for a `CheckBox` and a choice of several.
@@ -57,26 +59,35 @@ const CARD_SIDES: usize = 4;
 /// The brackets a bordered `Button` is drawn between.
 const BUTTON: (&str, &str) = ("[ ", " ]");
 
-/// The rows a surface draws, with the URL each linked span goes to.
+/// The rows a surface draws, with the URL each linked span goes to and
+/// what places each picture it draws.
 #[derive(Debug, Default)]
 pub(crate) struct Drawn {
     pub(crate) rows: Vec<Vec<Span<'static>>>,
     /// Which span of which row is a link, and where it goes.
     pub(crate) links: Vec<(usize, usize, String)>,
+    /// Which span of which row starts a picture, and what tells the terminal
+    /// to place it there.
+    pub(crate) placed: Vec<(usize, usize, String)>,
+    /// The web address of each Image drawn as its link because the terminal
+    /// holds no picture for it.
+    pub(crate) wanted: Vec<String>,
 }
 
-/// One row while it is being laid out: its spans and the links among them.
+/// One row while it is being laid out: its spans, the links among them,
+/// and the span that starts a picture, with what places it.
 #[derive(Debug, Clone, Default)]
 struct Row {
     spans: Vec<Span<'static>>,
     links: Vec<(usize, String)>,
+    placed: Vec<(usize, String)>,
 }
 
 impl Row {
     fn of(spans: Vec<Span<'static>>) -> Self {
         Row {
             spans,
-            links: Vec::new(),
+            ..Row::default()
         }
     }
 
@@ -105,7 +116,7 @@ impl Row {
     /// The row with `spans` in front of it.
     fn behind(mut self, spans: Vec<Span<'static>>) -> Self {
         let shift = spans.len();
-        for (at, _) in &mut self.links {
+        for (at, _) in self.links.iter_mut().chain(&mut self.placed) {
             *at += shift;
         }
         let mut row = spans;
@@ -130,10 +141,13 @@ impl Row {
         }
     }
 
-    /// The row with `tone` laid over every span.
+    /// The row with `tone` laid over every span but a picture's, whose
+    /// colour says which picture it is.
     fn toned(mut self, tone: Style) -> Self {
         for span in &mut self.spans {
-            span.style = span.style.patch(tone);
+            if !picture::draws(&span.content) {
+                span.style = span.style.patch(tone);
+            }
         }
         self
     }
@@ -155,19 +169,32 @@ pub(super) struct Shown {
 }
 
 impl Surface {
-    /// The surface drawn in `width` columns.
+    /// The surface drawn in `width` columns, with no pictures.
+    #[cfg(test)]
     pub(crate) fn drawn(&self, width: usize) -> Result<Drawn, Refusal> {
+        self.drawn_with(width, Pictures::NONE)
+    }
+
+    /// The surface drawn in `width` columns, each Image whose picture is
+    /// among `pictures` drawn with it.
+    pub(crate) fn drawn_with(&self, width: usize, pictures: &Pictures) -> Result<Drawn, Refusal> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, pictures);
         let rows = drawing.component(ROOT, &Scope::root(&self.model, &budget), width.max(1));
         if let Some(refusal) = budget.refusal() {
             return Err(refusal);
         }
-        let mut drawn = Drawn::default();
+        let mut drawn = Drawn {
+            wanted: drawing.wanted.into_iter().collect(),
+            ..Drawn::default()
+        };
         for (at, row) in rows.into_iter().enumerate() {
             drawn
                 .links
                 .extend(row.links.into_iter().map(|(span, to)| (at, span, to)));
+            drawn
+                .placed
+                .extend(row.placed.into_iter().map(|(span, how)| (at, span, how)));
             drawn.rows.push(row.spans);
         }
         Ok(drawn)
@@ -177,7 +204,7 @@ impl Surface {
     #[cfg(test)]
     pub(super) fn shown(&self) -> Vec<Shown> {
         let budget = Budget::new();
-        let mut drawing = Drawing::new(self, &budget);
+        let mut drawing = Drawing::new(self, &budget, Pictures::NONE);
         drawing.component(ROOT, &Scope::root(&self.model, &budget), 80);
         drawing.shown
     }
@@ -189,15 +216,47 @@ struct Drawing<'a> {
     /// What the drawing has left to spend, which every component, every row
     /// and every text it draws spends.
     budget: &'a Budget,
+    /// The pictures the terminal holds, which the Images naming them draw.
+    pictures: &'a Pictures,
+    /// The web address of each Image drawn without its picture.
+    wanted: BTreeSet<String>,
     #[cfg(test)]
     shown: Vec<Shown>,
 }
 
 impl<'a> Drawing<'a> {
-    fn new(surface: &'a Surface, budget: &'a Budget) -> Self {
+    /// The picture at `url`, as rows of `width` columns at most, where the
+    /// terminal holds it. Where it does not, the URL is noted as wanted and
+    /// nothing is drawn for it.
+    fn pictured(&mut self, url: &str, width: usize) -> Vec<Row> {
+        let Some(address) = web_address(url) else {
+            return Vec::new();
+        };
+        let Some(held) = self.pictures.held.get(address) else {
+            self.wanted.insert(address.to_string());
+            return Vec::new();
+        };
+        let (columns, rows) = picture::sized(*held, width, self.pictures.cell);
+        let style = palette::picture(held.id, picture::placement(columns, rows));
+        let placed = picture::placed(held.id, columns, rows);
+        // Every row places the picture, so a window scrolled past its first
+        // row still has it placed.
+        picture::placeholders(columns, rows)
+            .into_iter()
+            .map(|cells| {
+                let mut row = Row::of(vec![Span::styled(cells, style)]);
+                row.placed.push((0, placed.clone()));
+                row
+            })
+            .collect()
+    }
+
+    fn new(surface: &'a Surface, budget: &'a Budget, pictures: &'a Pictures) -> Self {
         Drawing {
             surface,
             budget,
+            pictures,
+            wanted: BTreeSet::new(),
             #[cfg(test)]
             shown: Vec::new(),
         }
@@ -296,7 +355,9 @@ impl<'a> Drawing<'a> {
                     .as_ref()
                     .map(|description| one_line(&scope.text(description)))
                     .filter(|description| !description.is_empty());
-                vec![image(description, &url, width)]
+                let mut rows = self.pictured(&url, width);
+                rows.extend(image(self.budget, description, &url, width));
+                rows
             }
             Component::Button { child, borderless } => {
                 let (open, close) = BUTTON;
@@ -851,6 +912,11 @@ fn side_by_side(budget: &Budget, children: Vec<Placed>) -> Vec<Row> {
                 let shift = row.spans.len();
                 row.links
                     .extend(cell.links.into_iter().map(|(span, to)| (span + shift, to)));
+                row.placed.extend(
+                    cell.placed
+                        .into_iter()
+                        .map(|(span, how)| (span + shift, how)),
+                );
                 row.spans.extend(cell.spans);
             }
             row
@@ -891,37 +957,39 @@ fn affords_padding(budget: &Budget, bytes: usize) -> bool {
     budget.affords(bytes / BYTES_A_UNIT)
 }
 
-/// The stand-in line for an image: its description, then its URL as a link
-/// the terminal can open. A description too long for `width` is cut short
-/// so that the link stays on the row. Where the URL is too wide to leave the
-/// description room, the description alone is the link, and an image with
-/// no description shows its URL cut short. A URL that is no web address has
-/// nothing for the terminal to open, and is left off the line.
-fn image(description: Option<String>, url: &str, width: usize) -> Row {
-    let mut row = Row::of(vec![Span::styled(format!("{IMAGE} "), palette::QUIET)]);
-    let room = width.saturating_sub(columns(&row.spans));
-    let link = web_address(url);
-    let beside = |link: &str| columns_of(link) + 1;
-    match (description, link) {
-        (Some(description), Some(link)) if beside(link) + 1 >= room => {
-            row.linked(link, cut_to(description, room));
+/// The stand-in for an image: its description whole, hanging under itself,
+/// then its URL as a link the terminal can open. The link follows the
+/// description on its last row where it fits there, and takes a row of its
+/// own where it does not, cut short where it is wider than the row. A URL
+/// that is no web address has nothing for the terminal to open, and is
+/// left off.
+fn image(budget: &Budget, description: Option<String>, url: &str, width: usize) -> Vec<Row> {
+    let mut rows = match description {
+        Some(description) => marked(budget, IMAGE, &description, width),
+        None => vec![Row::of(vec![Span::raw(format!("{IMAGE} "))])],
+    };
+    let Some(last) = rows.len().checked_sub(1) else {
+        return rows;
+    };
+    rows[0].spans[0].style = palette::QUIET;
+    let Some(link) = web_address(url) else {
+        return rows;
+    };
+    let hang = columns_of(&format!("{IMAGE} "));
+    let room = width.saturating_sub(hang);
+    let row = &mut rows[last];
+    let alone = row.width() == hang;
+    if alone || row.width() + 1 + columns_of(link) <= width {
+        if !alone {
+            row.spans.push(Span::raw(" "));
         }
-        (description, Some(link)) => {
-            if let Some(said) =
-                description.and_then(|description| cut_to(description, room - beside(link)))
-            {
-                row.spans.push(Span::raw(format!("{said} ")));
-            }
-            row.linked(link, cut_to(link.to_string(), room));
-        }
-        (Some(description), None) => {
-            if let Some(said) = cut_to(description, room) {
-                row.spans.push(Span::raw(said));
-            }
-        }
-        (None, None) => {}
+        row.linked(link, cut_to(link.to_string(), room));
+    } else {
+        let mut own = Row::of(vec![Span::raw(" ".repeat(hang))]);
+        own.linked(link, cut_to(link.to_string(), room));
+        rows.push(own);
     }
-    row
+    rows
 }
 
 /// `text` on one line: each run of white space and control characters in it
@@ -1331,13 +1399,13 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         assert_eq!(
-            Drawing::new(&surface, &budget)
+            Drawing::new(&surface, &budget, Pictures::NONE)
                 .children(children, &scope, 60)
                 .len(),
             3
         );
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Pictures::NONE)
             .children(children, &scope, 60)
             .is_empty());
     }
@@ -1362,7 +1430,7 @@ mod tests {
         let budget = Budget::new();
         let scope = Scope::root(&surface.model, &budget);
         budget.refuse(Refusal::TooLarge);
-        assert!(Drawing::new(&surface, &budget)
+        assert!(Drawing::new(&surface, &budget, Pictures::NONE)
             .children(children, &scope, 60)
             .is_empty());
     }
