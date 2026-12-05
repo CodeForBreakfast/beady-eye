@@ -10,7 +10,7 @@ use std::io::{self, Stdout};
 use std::mem::ManuallyDrop;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -32,6 +32,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::{Node, Snapshot};
 use crate::model::types::{Comment, PaneKey};
 use crate::view::a2ui::picture::{Cell, Pictures};
+use crate::view::a2ui::{self, Pressed};
 use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
@@ -49,6 +50,7 @@ use super::drive::{Landed, Showing, View};
 use super::graphics;
 use super::keys::{bead_key_rows, bindings, forest_key_rows};
 use super::leaving;
+use super::opener::{Opens, SystemOpener};
 use super::pictured::Pictured;
 use crate::app::due_after;
 use crate::app::Reloaded;
@@ -193,6 +195,9 @@ struct Shown {
     entry: Option<Entry>,
     /// Where a write from the bead window is handed to be made.
     writes: Box<dyn Writes>,
+    /// Where a link a press on a Button in the bead window gives is handed
+    /// to be opened.
+    opener: Box<dyn Opens>,
     /// Where the comments of the bead the window is on are asked for.
     comments: Box<dyn Comments>,
     /// The comments last read for the bead the window is on.
@@ -280,6 +285,7 @@ impl Shown {
         panes: Box<dyn Panes>,
         clipboard: Box<dyn io::Write>,
         writes: Box<dyn Writes>,
+        opener: Box<dyn Opens>,
         comments: Box<dyn Comments>,
         projects: Vec<Project>,
         drawing: Drawing,
@@ -304,6 +310,7 @@ impl Shown {
             sought: None,
             entry: None,
             writes,
+            opener,
             comments,
             read: None,
             unanswered: 0,
@@ -688,8 +695,10 @@ impl Shown {
         }
     }
 
-    /// Go to the bead named by the reference the bead window drew on one row
-    /// of `screen`, saying what the click came to.
+    /// Press the Button of the bead's A2UI surface the bead window drew at
+    /// one point of `screen`, or go to the bead named by the reference it
+    /// drew on that row, saying what the click came to. A press is `Enter`
+    /// with the ring put on the Button, as a follow is.
     ///
     /// A click that follows is `Enter` on the ring with the ring put where
     /// the pointer is, rather than a second way to the same bead: what the
@@ -698,7 +707,7 @@ impl Shown {
     /// it was when the bead turns out not to be one the forest can reach —
     /// the reader pointed at it and arrived nowhere, and a ring left sitting
     /// on it would be a move they never asked for.
-    fn clicked_bead(&mut self, screen: Rect, row: u16) -> Landed {
+    fn clicked_bead(&mut self, screen: Rect, column: u16, row: u16) -> Landed {
         let mentioned = show::selected(&self.forest)
             .map(|node| show::mentioned(&self.forest, node))
             .unwrap_or_default();
@@ -714,11 +723,16 @@ impl Shown {
                 comments_on(self.read.as_ref(), node),
                 show::fraction(&self.forest),
                 &self.show,
-                row,
+                (column, row),
                 &|related| show::followable(&self.forest, related),
             )
         });
         let on = match landed {
+            Some(show::Drawn::Button(button)) => {
+                self.show.press_on(button);
+                self.press();
+                return Landed::Pressed;
+            }
             Some(show::Drawn::Related(id)) => id.to_string(),
             Some(show::Drawn::Page) => return Landed::Nothing,
             // A selection on no bead has no page either, and the window is
@@ -1142,8 +1156,11 @@ impl Shown {
         true
     }
 
-    /// Move the window on to the next bead the shown bead names, reporting
-    /// whether it moved.
+    /// Move the window on to the next Button of the bead's A2UI surface that
+    /// a press reaches, or past the last of them to the next bead the shown
+    /// bead names, reporting whether it moved. The Buttons come first because
+    /// the description they are drawn in comes before every section naming a
+    /// bead.
     ///
     /// Only beads the forest can take the reader to are stepped on to. A
     /// reference the forest draws nowhere is still on the page and still says
@@ -1155,15 +1172,82 @@ impl Shown {
         };
         let mentioned = show::mentioned(&self.forest, node);
         let related = show::related(node, &mentioned);
-        let from = self.show.on().and_then(|id| show::at(node, &mentioned, id));
-        let to = show::stepped(from, related.len(), |at| {
+        let buttons = self.show.buttons().to_vec();
+        let from = match self.show.on_button() {
+            Some(on) => buttons.iter().position(|button| button == on),
+            None => self
+                .show
+                .on()
+                .and_then(|id| show::at(node, &mentioned, id))
+                .map(|at| buttons.len() + at),
+        };
+        let to = show::stepped(from, buttons.len() + related.len(), |at| {
+            let Some(at) = at.checked_sub(buttons.len()) else {
+                return true;
+            };
             show::first_naming(&related, at) && show::followable(&self.forest, related[at])
         });
         let Some(to) = to else {
             return false;
         };
-        let to = related[to].id.clone();
-        self.show.go_to(&to);
+        match to.checked_sub(buttons.len()) {
+            Some(at) => self.show.go_to(&related[at].id.clone()),
+            None => self.show.press_on(buttons[to].clone()),
+        }
+        true
+    }
+
+    /// What `Enter` does in the bead window, reporting whether it did
+    /// anything: press the Button the ring is on, or follow the bead it is
+    /// on. Where the reader has scrolled the ring out of view, `Enter` only
+    /// brings it back, for the next `Enter` to act on.
+    fn enter(&mut self) -> bool {
+        self.show.bring_back_the_ring() || self.press() || self.follow_related()
+    }
+
+    /// Press the Button of the bead's A2UI surface the window's ring is on,
+    /// reporting whether it is on one.
+    ///
+    /// A press that answers the bead hands its write to the bead's tracker
+    /// the way every write from the window goes, and one that opens a link
+    /// hands it to the opener. A Button is pressed as the frame drew it, so
+    /// the bead is asked again whether it takes an answer, and the press
+    /// works out its checks again, in case a collection has landed since.
+    fn press(&mut self) -> bool {
+        let Some(button) = self.show.on_button().cloned() else {
+            return false;
+        };
+        let Some(node) = show::selected(&self.forest) else {
+            return false;
+        };
+        let surface = show::surface_of(node, self.drawing.surface_key.as_deref())
+            .and_then(|stored| a2ui::read(stored, &node.id).ok());
+        let Some(surface) = surface else {
+            return false;
+        };
+        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let (bead, answerable) = (node.key(), node.awaits_a_human());
+        match surface.press(&button, &at) {
+            Pressed::Answers(a2ui::Answer { write, given }) if answerable => {
+                self.make(bead, write, given);
+            }
+            Pressed::Opens(url) => {
+                self.said = Some(match a2ui::web_address(&url) {
+                    Some(url) => match self.opener.open(url) {
+                        Ok(()) => Said::Opening(url.to_string()),
+                        Err(why) => Said::NotOpened {
+                            url: url.to_string(),
+                            why: why.to_string(),
+                        },
+                    },
+                    None => Said::NotOpened {
+                        url,
+                        why: phrase::NOT_A_WEB_ADDRESS.to_string(),
+                    },
+                });
+            }
+            Pressed::Answers(_) | Pressed::Disabled(_) | Pressed::Nothing => {}
+        }
         true
     }
 
@@ -1309,6 +1393,7 @@ impl Screen {
                 panes,
                 Box::new(io::stdout()),
                 writes,
+                Box::new(SystemOpener),
                 comments,
                 projects,
                 drawing,
@@ -1674,7 +1759,7 @@ impl<B: PutBack> View for Screen<B> {
     }
 
     fn follow(&mut self) -> bool {
-        self.shown.follow_related()
+        self.shown.enter()
     }
 
     fn retrace(&mut self) -> bool {
@@ -1686,9 +1771,9 @@ impl<B: PutBack> View for Screen<B> {
         self.shown.clicked(screen, row)
     }
 
-    fn clicked_bead(&mut self, row: u16) -> Landed {
+    fn clicked_bead(&mut self, column: u16, row: u16) -> Landed {
         let screen = self.terminal.get_frame().area();
-        self.shown.clicked_bead(screen, row)
+        self.shown.clicked_bead(screen, column, row)
     }
 
     fn draw(&mut self, showing: Showing, now: DateTime<Utc>) -> anyhow::Result<()> {
@@ -1781,6 +1866,7 @@ mod tests {
 
     use super::*;
     use crate::app::Wanted;
+    use crate::collect::bd::NEEDS_A_HUMAN;
     use crate::collect::picture::testing::png_of;
     use crate::collect::picture::Png;
     use crate::collect::run::{FailureKind, RunFailure};
@@ -1799,6 +1885,7 @@ mod tests {
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
     use crate::tui::pictured::testing::{Asked as AskedForPictures, Unfetched};
     use crate::view::a2ui::fixtures::{fixture, fixtures, Fixture};
+    use crate::view::a2ui::Pressable;
     use crate::view::bindings::{bindings_block, bindings_window};
     use crate::view::forest::Spine;
     use crate::view::lines::{Content, GroupKind};
@@ -1830,6 +1917,24 @@ mod tests {
     impl Writing {
         pub(super) fn made(&self) -> Vec<Made> {
             self.0.lock().expect("the writes").clone()
+        }
+    }
+
+    /// Where a test's links are handed to be opened: each one, in the order
+    /// the screen opened them.
+    #[derive(Clone, Default)]
+    pub(super) struct Opening(Arc<Mutex<Vec<String>>>);
+
+    impl Opening {
+        fn opened(&self) -> Vec<String> {
+            self.0.lock().expect("the links").clone()
+        }
+    }
+
+    impl Opens for Opening {
+        fn open(&self, url: &str) -> io::Result<()> {
+            self.0.lock().expect("the links").push(url.to_string());
+            Ok(())
         }
     }
 
@@ -2020,7 +2125,7 @@ mod tests {
                 "  N, ^T     go to the one before it",
                 "  q, ^C     quit",
                 "  Esc       go back to the forest from the bead view",
-                "  Tab       move to the next bead the shown bead names; Enter follows it",
+                "  Tab       move to a Button or named bead; Enter presses or follows it",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -2691,6 +2796,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(io::sink()),
             Box::new(Writing::default()),
+            Box::new(Opening::default()),
             Box::new(Asked::default()),
             Vec::new(),
             drawing(),
@@ -2711,6 +2817,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(io::sink()),
             Box::new(Writing::default()),
+            Box::new(Opening::default()),
             Box::new(Asked::default()),
             Vec::new(),
             drawing(),
@@ -2735,6 +2842,7 @@ mod tests {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(Writing::default()),
+                Box::new(Opening::default()),
                 Box::new(Asked::default()),
                 Vec::new(),
                 Drawing {
@@ -3088,6 +3196,268 @@ mod tests {
         }
         snapshot.trees = snapshot.collected.clone();
         snapshot
+    }
+
+    /// The bead window opened over the bead the fixture `name` names, with
+    /// a frame drawn, on a screen whose config names the grove, so a write
+    /// finds its tracker. The bead awaits a human where `labels` says so.
+    /// What the screen writes and opens is kept beside it.
+    fn pressing(name: &str, labels: &[&str]) -> (Shown, Writing, Opening) {
+        let snapshot = labelled_grove(name, labels);
+        let grove: Project =
+            toml::from_str("name = \"grove\"\npath = \"/srv/work/grove\"").expect("a project");
+        let (writing, opening) = (Writing::default(), Opening::default());
+        let mut shown = Shown::of(
+            snapshot,
+            Box::new(Asking::default()),
+            Box::new(io::sink()),
+            Box::new(writing.clone()),
+            Box::new(opening.clone()),
+            Box::new(Asked::default()),
+            vec![grove],
+            drawing(),
+            nothing_said(),
+            an_instant(),
+            Box::new(Unfetched),
+        );
+        assert!(shown.apply(Action::ShowBead));
+        bead_view(&mut shown, 120, 40);
+        (shown, writing, opening)
+    }
+
+    /// The grove holding the fixture `name`'s bead, labelled `labels`.
+    fn labelled_grove(name: &str, labels: &[&str]) -> Snapshot {
+        let mut snapshot = a_grove_holding(&fixture(name), "");
+        for tree in &mut snapshot.collected {
+            Arc::make_mut(tree).beads[0].labels = labels.iter().map(|l| l.to_string()).collect();
+        }
+        snapshot.trees = snapshot.collected.clone();
+        snapshot
+    }
+
+    const AWAITING_A_HUMAN: &[&str] = &[NEEDS_A_HUMAN];
+
+    fn on(id: &str, at: &[usize]) -> Pressable {
+        Pressable {
+            id: id.to_string(),
+            at: at.to_vec(),
+        }
+    }
+
+    /// `Tab` steps through each Button a press reaches, in the order the
+    /// surface draws them, and comes round to the first past the last.
+    #[test]
+    fn tab_steps_through_each_button_a_press_reaches() {
+        let (mut shown, ..) = pressing("list-template", AWAITING_A_HUMAN);
+
+        let mut stops = Vec::new();
+        for _ in 0..3 {
+            assert!(shown.apply(Action::NextRelated));
+            stops.push(shown.show.on_button().cloned());
+        }
+
+        assert_eq!(
+            stops,
+            [
+                Some(on("award", &[1, 0, 3])),
+                Some(on("award", &[1, 1, 3])),
+                Some(on("award", &[1, 0, 3])),
+            ]
+        );
+    }
+
+    /// The ring on a Button is drawn as the selection is, on the Button's
+    /// own columns and no others.
+    #[test]
+    fn the_ring_on_a_button_reverses_the_button_alone() {
+        let (mut shown, ..) = pressing("layout", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+
+        let painted = {
+            let (forest, tail, show) = (&mut shown.forest, &shown.tail, &mut shown.show);
+            let surface_key = shown.drawing.surface_key.as_deref();
+            screen_of(
+                forest,
+                tail,
+                120,
+                40,
+                Over::Bead(show, surface_key, None, Pictures::NONE),
+            )
+        };
+        let y = painted
+            .rows()
+            .iter()
+            .position(|row| row.contains("[ Noted ]"))
+            .expect("the Button is drawn");
+        let reversed: String = painted
+            .row(y)
+            .into_iter()
+            .filter(|run| run.style.add_modifier.contains(Modifier::REVERSED))
+            .map(|run| run.said)
+            .collect();
+
+        assert_eq!(reversed, "[ Noted ]");
+    }
+
+    /// `Enter` on a Button that sends an event responds to the bead, through
+    /// the write path every write from the window takes, with the answer the
+    /// shared fixture gives, but for the time of the press.
+    #[test]
+    fn enter_on_a_button_responds_to_the_bead_with_the_fixtures_answer() {
+        let (mut shown, writing, _) = pressing("layout", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+
+        assert!(shown.press());
+
+        let made = writing.made();
+        let [(project, bead, Write::Respond, given)] = made.as_slice() else {
+            panic!("one response, not {made:?}");
+        };
+        assert_eq!((project.as_str(), bead.id.as_str()), ("grove", "ark-7d3"));
+        let untimed = |answer: &str| {
+            let (said, typed) = answer.rsplit_once("\na2ui-action: ").expect("two lines");
+            let mut message: serde_json::Value = serde_json::from_str(typed).expect("JSON");
+            message["action"]["timestamp"].take();
+            (said.to_string(), message)
+        };
+        let wanted = fixture("layout").expect["presses"][0]["respond"]
+            .as_str()
+            .expect("the fixture responds")
+            .to_string();
+        assert_eq!(untimed(given), untimed(&wanted));
+    }
+
+    /// `Enter` on a Button whose event is `beads.dismiss` dismisses the bead,
+    /// with no reason where the Button's event gives no message.
+    #[test]
+    fn enter_on_a_dismissing_button_dismisses_the_bead() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+
+        assert!(shown.press());
+
+        assert_eq!(
+            writing.made(),
+            [(
+                "grove".to_string(),
+                bead("grove", "ark-7d8"),
+                Write::Dismiss,
+                String::new()
+            )]
+        );
+    }
+
+    /// A collection that lands between the frame and the press can leave the
+    /// bead awaiting no human, and then the press writes nothing.
+    #[test]
+    fn a_press_on_a_bead_that_has_stopped_awaiting_a_human_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+
+        shown.collected(labelled_grove("dismiss", &[]));
+
+        assert!(shown.press());
+        assert_eq!(writing.made(), []);
+    }
+
+    /// A click on a Button presses it, and the column it landed in decides
+    /// which of two Buttons drawn side by side on one row that is.
+    #[test]
+    fn a_click_presses_the_button_under_it() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "Drop the question");
+        let column = |said: &str| {
+            let before = rows[usize::from(row)]
+                .find(said)
+                .expect("the Button is on the row");
+            u16::try_from(rows[usize::from(row)][..before].chars().count()).expect("a narrow row")
+        };
+        assert!(
+            rows[usize::from(row)].contains("[ Not ours to dredge ]"),
+            "the two Buttons share a row: {rows:#?}"
+        );
+
+        let landed = shown.clicked_bead(Rect::new(0, 0, 120, 40), column("Drop"), row);
+
+        assert_eq!(landed, Landed::Pressed);
+        assert_eq!(shown.show.on_button(), Some(&on("drop", &[2, 1])));
+        assert_eq!(
+            writing.made(),
+            [(
+                "grove".to_string(),
+                bead("grove", "ark-7d8"),
+                Write::Dismiss,
+                String::new()
+            )]
+        );
+    }
+
+    /// A click beside a Button, on the same row, presses nothing.
+    #[test]
+    fn a_click_beside_a_button_presses_nothing() {
+        let (mut shown, writing, _) = pressing("layout", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 120, 40);
+        let row = drawn_on(&rows, "[ Noted ]");
+        let after = rows[usize::from(row)]
+            .find("[ Noted ]")
+            .map(|at| rows[usize::from(row)][..at].chars().count() + "[ Noted ]".len())
+            .expect("the Button is on the row");
+
+        let landed = shown.clicked_bead(
+            Rect::new(0, 0, 120, 40),
+            u16::try_from(after).expect("a narrow row"),
+            row,
+        );
+
+        assert_eq!(landed, Landed::Nothing);
+        assert_eq!(writing.made(), []);
+    }
+
+    /// A click on the window's border presses nothing, though a Button too
+    /// wide for a narrow window is cut off against it.
+    #[test]
+    fn a_click_on_the_windows_border_presses_nothing() {
+        let (mut shown, writing, _) = pressing("layout", AWAITING_A_HUMAN);
+        let rows = bead_view(&mut shown, 9, 200);
+        let row = drawn_on(&rows, "│   [ N │");
+        let border = u16::try_from(rows[usize::from(row)].chars().count() - 1).expect("narrow");
+
+        let landed = shown.clicked_bead(Rect::new(0, 0, 9, 200), border, row);
+
+        assert_eq!(landed, Landed::Nothing);
+        assert_eq!(writing.made(), []);
+    }
+
+    /// On a bead no `human` command answers, no Button that sends an event
+    /// is one the ring stops at, so `Enter` keeps its old meaning and writes
+    /// nothing.
+    #[test]
+    fn on_a_bead_awaiting_no_human_the_ring_passes_every_answering_button() {
+        let (mut shown, writing, _) = pressing("layout", &[]);
+
+        assert!(!shown.apply(Action::NextRelated));
+        assert!(!shown.press());
+        assert_eq!(writing.made(), []);
+    }
+
+    /// A Button calling `openUrl` writes nothing, so it is pressed on any
+    /// bead, and `Enter` hands its link to the opener and says so.
+    #[test]
+    fn enter_on_a_button_opening_a_link_opens_it_on_any_bead() {
+        let (mut shown, writing, opening) = pressing("open-url", &[]);
+        assert!(shown.apply(Action::NextRelated));
+
+        assert!(shown.press());
+
+        let url = "https://charts.example.org/berths/north";
+        assert_eq!(opening.opened(), [url]);
+        assert_eq!(shown.said, Some(Said::Opening(url.to_string())));
+        assert_eq!(writing.made(), []);
     }
 
     /// The bead window opened over the bead `fixture` names, at a width
@@ -3508,6 +3878,122 @@ mod tests {
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
         assert!(shown.apply(Action::ShowBead));
         shown
+    }
+
+    /// The window brings what the ring moved to into view, and then leaves
+    /// the reader to scroll away from it: `title` is the first row of the
+    /// page, which only a window scrolled to the top draws.
+    fn scrolls_away_from_the_ring(shown: &mut Shown, title: &str) {
+        let reached = bead_page(shown, 120, 8);
+        assert_ne!(reached[0], title, "the ring was brought into view");
+
+        assert!(shown.scroll(Motion::FirstRow));
+        let scrolled = bead_page(shown, 120, 8);
+
+        assert_eq!(
+            scrolled[0], title,
+            "the window stayed where it was scrolled"
+        );
+    }
+
+    /// A reader on a bead the window names can scroll the window off it.
+    #[test]
+    fn the_window_scrolls_away_from_a_named_bead_the_ring_is_on() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        bead_page(&mut shown, 120, 8);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+
+        scrolls_away_from_the_ring(&mut shown, "◐ grv-1.1  a bead in the grove");
+    }
+
+    /// A reader on a Button can scroll the window off it.
+    #[test]
+    fn the_window_scrolls_away_from_a_button_the_ring_is_on() {
+        let (mut shown, ..) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+
+        scrolls_away_from_the_ring(
+            &mut shown,
+            &format!("◐ {}  a bead in the grove", fixture("dismiss").bead()),
+        );
+    }
+
+    /// `Enter` on a Button the reader has scrolled out of view presses
+    /// nothing and brings the Button back, and the next `Enter` presses it.
+    #[test]
+    fn enter_on_a_button_scrolled_out_of_view_brings_it_back_before_pressing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        let title = format!("◐ {}  a bead in the grove", fixture("dismiss").bead());
+        scrolls_away_from_the_ring(&mut shown, &title);
+
+        assert!(shown.enter());
+        assert_eq!(writing.made(), [], "nothing is pressed out of view");
+        assert_ne!(
+            bead_page(&mut shown, 120, 8)[0],
+            title,
+            "the Button is back"
+        );
+
+        assert!(shown.enter());
+        assert_eq!(writing.made().len(), 1, "the Button in view is pressed");
+    }
+
+    /// `Enter` on a named bead the reader has scrolled out of view follows
+    /// nothing and brings the bead back, and the next `Enter` follows it.
+    #[test]
+    fn enter_on_a_named_bead_scrolled_out_of_view_brings_it_back_before_following() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        bead_page(&mut shown, 120, 8);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::NextRelated));
+        let title = "◐ grv-1.1  a bead in the grove";
+        scrolls_away_from_the_ring(&mut shown, title);
+
+        assert!(shown.enter());
+        assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
+        assert_ne!(bead_page(&mut shown, 120, 8)[0], title, "the bead is back");
+
+        assert!(shown.enter());
+        assert_ne!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
+    }
+
+    /// The ring stands on the surface's Buttons before the beads this one
+    /// names, as the page draws the description above the sections naming
+    /// them, and `Tab` from the last Button goes on to the first bead.
+    #[test]
+    fn tab_goes_from_the_last_button_on_to_the_beads_named() {
+        let surface = r#"{"version":"1.0","createSurface":{"surfaceId":"grv-1.1",
+            "catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components":[{"id":"root","component":"Button","child":"label",
+                "action":{"event":{"name":"felled"}}},
+                {"id":"label","component":"Text","text":"Felled"}]}}"#;
+        let mut snapshot = a_grove_that_names_its_beads();
+        for tree in &mut snapshot.collected {
+            for node in &mut Arc::make_mut(tree).beads {
+                if node.id == "grv-1.1" {
+                    node.labels = vec![NEEDS_A_HUMAN.to_string()];
+                    node.metadata
+                        .insert(SURFACE_KEY.to_string(), surface.to_string());
+                }
+            }
+        }
+        snapshot.trees = snapshot.collected.clone();
+        let mut shown = shown(snapshot);
+        shown.apply(Action::ExpandOrChild);
+        assert!(shown.apply(Action::ShowBead));
+        bead_view(&mut shown, 120, 40);
+
+        assert!(shown.apply(Action::NextRelated));
+        assert_eq!(shown.show.on_button(), Some(&on("root", &[])));
+        assert!(shown.apply(Action::NextRelated));
+        assert_eq!(
+            (shown.show.on_button(), shown.show.on()),
+            (None, Some("grv-1"))
+        );
     }
 
     /// The same grove, with `grv-1.1` saying in its description which beads
@@ -4024,7 +4510,7 @@ mod tests {
         let rows = bead_view(&mut shown, WIDE, TALL);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "↑ ")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "↑ ")),
             Landed::Followed
         );
 
@@ -4050,7 +4536,7 @@ mod tests {
         let was = shown.show.on().map(str::to_string);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "grv-404")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "grv-404")),
             Landed::Nothing
         );
 
@@ -4066,7 +4552,7 @@ mod tests {
         let rows = bead_view(&mut shown, WIDE, TALL);
 
         assert_eq!(
-            shown.clicked_bead(over(WIDE, TALL), drawn_on(&rows, "PARENT")),
+            shown.clicked_bead(over(WIDE, TALL), 0, drawn_on(&rows, "PARENT")),
             Landed::Nothing
         );
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
@@ -4083,7 +4569,7 @@ mod tests {
 
         for row in [window.y, window.bottom() - 1, window.bottom()] {
             assert_eq!(
-                shown.clicked_bead(over(WIDE, TALL), row),
+                shown.clicked_bead(over(WIDE, TALL), 0, row),
                 Landed::Away,
                 "the click at row {row} did not take the window away: {rows:#?}"
             );
@@ -4205,6 +4691,7 @@ mod tests {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(Writing::default()),
+                Box::new(Opening::default()),
                 Box::new(Asked::default()),
                 Vec::new(),
                 Drawing { crops, ..drawing() },
@@ -5050,6 +5537,7 @@ mod tests {
                 Box::new(Asking::default()),
                 Box::new(clipboard.clone()),
                 Box::new(Writing::default()),
+                Box::new(Opening::default()),
                 Box::new(Asked::default()),
                 Vec::new(),
                 drawing(),
@@ -5649,6 +6137,7 @@ mod tests {
             Box::new(Asking::default()),
             Box::new(Refusing),
             Box::new(Writing::default()),
+            Box::new(Opening::default()),
             Box::new(Asked::default()),
             Vec::new(),
             drawing(),

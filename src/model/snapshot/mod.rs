@@ -481,6 +481,16 @@ impl Node {
     pub fn is(&self, key: &BeadKey) -> bool {
         self.id == key.id && self.project == key.project
     }
+
+    /// Whether bd's `human` commands answer the bead: it is labelled as
+    /// needing a human, and it is not closed.
+    pub fn awaits_a_human(&self) -> bool {
+        self.status != Status::Closed
+            && self
+                .labels
+                .iter()
+                .any(|label| label == crate::collect::bd::NEEDS_A_HUMAN)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

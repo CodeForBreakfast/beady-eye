@@ -135,6 +135,7 @@ impl Run {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(self.writing.clone()),
+                Box::new(Opening::default()),
                 Box::new(self.commenting.clone()),
                 self.cfg.projects.clone(),
                 Drawing::to(&self.cfg),
@@ -917,7 +918,7 @@ fn a_click_on_a_reference_goes_to_the_bead_it_names() {
         walked(),
         the_first_bead_shown(),
         typed("G"),
-        vec![Event::Clicked(on)],
+        vec![Event::Clicked { column: 0, row: on }],
     ]);
     assert_eq!(
         window_over(&after).as_deref(),
@@ -944,7 +945,7 @@ fn the_window_a_click_opens(said: &str) -> Option<String> {
     let on = the_one_row(&forest, said);
     let (opened, _) = run.after([
         walked(),
-        vec![Event::Clicked(on)],
+        vec![Event::Clicked { column: 0, row: on }],
         pressed([KeyCode::Enter]),
     ]);
     window_over(&opened)

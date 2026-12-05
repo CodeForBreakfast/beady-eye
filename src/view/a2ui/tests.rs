@@ -7,9 +7,12 @@ use serde_json::{json, Value};
 use super::drawn::Shown;
 use super::fixtures::fixtures;
 use super::picture::{self, Cell, Picture, Pictures};
+use super::press::{Answer, Pressed};
 use super::{
-    above_surface, on_the_page, read, without_surface, Budget, Refusal, MOST_ON_THE_PAGE, MOST_WORK,
+    above_surface, on_the_page, read, without_surface, Budget, Component, Pressable, Refusal,
+    Surface, Takes, MOST_ON_THE_PAGE, MOST_WORK,
 };
+use crate::collect::bd::Write;
 use crate::view::palette;
 
 /// The word the fixtures' `because` uses for a refusal.
@@ -38,7 +41,7 @@ fn every_fixture_a_viewer_draws_is_drawn_and_every_other_falls_back_for_its_reas
                 read.unwrap_or_else(|refusal| panic!("{} is not drawn: {refusal:?}", fixture.name));
             assert!(
                 !surface
-                    .drawn(80)
+                    .drawn(80, Takes::NoAnswer)
                     .expect("a fixture is not too large")
                     .rows
                     .is_empty(),
@@ -172,6 +175,393 @@ fn every_description_a_fixture_gives_shows_what_it_says_with_and_without_the_sur
     assert!(described > 0, "no fixture gives a description");
 }
 
+/// `surface` with the input `component` set to `value`, as a reader setting
+/// it writes it into the data model at the path its value is bound to, which
+/// the writing makes where the data model holds nothing there yet.
+fn set(surface: &mut Surface, component: &str, value: Value) {
+    let bound = match &surface.components[component] {
+        Component::TextField { value, .. }
+        | Component::CheckBox { value, .. }
+        | Component::ChoicePicker { value, .. }
+        | Component::DateTimeInput { value, .. } => value,
+        other => panic!("{component} is no input: {other:?}"),
+    };
+    let path = bound["@path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{component} is bound to a path"));
+    let mut at = &mut surface.model;
+    for key in path.split('/').skip(1) {
+        at = at
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("{path} runs through objects"))
+            .entry(key)
+            .or_insert_with(|| json!({}));
+    }
+    *at = value;
+}
+
+/// The answer `wanted` gives and `found` as the same: every line before the
+/// last as text, and the last line's action message as JSON, by value.
+fn assert_same_answer(found: &str, wanted: &str, name: &str) {
+    let split = |answer: &str| {
+        let (said, typed) = answer
+            .rsplit_once('\n')
+            .unwrap_or_else(|| panic!("{name}'s answer {answer:?} has two lines"));
+        let message = typed
+            .strip_prefix("a2ui-action: ")
+            .unwrap_or_else(|| panic!("{name}'s answer ends with its action: {typed:?}"));
+        let message: Value = serde_json::from_str(message).expect("the action message is JSON");
+        (said.to_string(), message)
+    };
+    assert_eq!(split(found), split(wanted), "{name}'s answer");
+}
+
+/// Each press a fixture names, made on the surface as stored with the inputs
+/// it sets, does what the fixture says: answers the bead with the respond or
+/// the dismiss write, opens a link, or is disabled by the checks that fail.
+#[test]
+fn every_press_a_fixture_names_does_what_it_says() {
+    let mut pressed = 0;
+    for fixture in fixtures() {
+        let Some(presses) = fixture.expect["presses"].as_array() else {
+            continue;
+        };
+        for press in presses {
+            pressed += 1;
+            let mut surface = read(&fixture.stored, fixture.bead()).expect("a fixture is drawn");
+            for setting in press["set"].as_array().into_iter().flatten() {
+                let component = setting["component"].as_str().expect("names an input");
+                set(&mut surface, component, setting["value"].clone());
+            }
+            let button = press["press"].as_str().expect("names a Button");
+            let at = press["at"].as_str().expect("gives its time");
+            let name = format!("{} pressing {button} at {at}", fixture.name);
+            match surface.press(&instance(&surface, button, &press["item"]), at) {
+                Pressed::Answers(Answer {
+                    write: Write::Respond,
+                    given,
+                }) => assert_same_answer(
+                    &given,
+                    press["respond"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name} responds, against {press}")),
+                    &name,
+                ),
+                Pressed::Answers(Answer {
+                    write: Write::Dismiss,
+                    given,
+                }) => assert_eq!(
+                    Some(given.as_str()).filter(|given| !given.is_empty()),
+                    press["dismiss"]
+                        .as_object()
+                        .unwrap_or_else(|| panic!("{name} dismisses, against {press}"))
+                        .get("reason")
+                        .map(|reason| reason.as_str().expect("a reason is text")),
+                    "{name}'s reason"
+                ),
+                Pressed::Opens(url) => assert_eq!(url, press["opens"], "{name}"),
+                Pressed::Disabled(failing) => {
+                    assert_eq!(json!(failing), press["disabled"], "{name}");
+                }
+                other => panic!("{name} gave {other:?}, against {press}"),
+            }
+        }
+    }
+    assert!(pressed > 0, "no fixture names a press");
+}
+
+/// The instance of the Button `button` a fixture's press names by `item`,
+/// its item in the list template around it, or its only instance where it
+/// names none. A fixture draws a Button in one list template at most, so its
+/// item counts its instances in the order they are drawn.
+fn instance(surface: &Surface, button: &str, item: &Value) -> Pressable {
+    let nth = item.as_u64().map_or(0, |item| item as usize);
+    surface
+        .buttons()
+        .into_iter()
+        .filter(|drawn| drawn.id == button)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("{button} is drawn {} times", nth + 1))
+}
+
+/// A Button inside a list template inside another is pressed as the
+/// instance the frame drew, with the context of its own item, though the
+/// same place in the inner list draws it in each outer item.
+#[test]
+fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "List", "children": {"componentId": "harbour", "path": "/harbours"}}),
+            json!({"id": "harbour", "component": "Column", "children": {"componentId": "berth", "path": "berths"}}),
+            json!({"id": "berth", "component": "Button", "child": "named",
+                   "action": {"event": {"name": "moor", "context": {"berth": {"@path": "name"}}}}}),
+            json!({"id": "named", "component": "Text", "text": {"@path": "name"}}),
+        ],
+        json!({"harbours": [{"berths": [{"name": "North"}]}, {"berths": [{"name": "South"}]}]}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
+
+    let moored: Vec<String> = drawn
+        .buttons
+        .iter()
+        .map(|button| {
+            let pressable = &button.pressable;
+            match surface.press(pressable, "2026-03-02T09:00:00.000Z") {
+                Pressed::Answers(Answer { given, .. }) => given,
+                other => panic!("{pressable:?} gave {other:?}"),
+            }
+        })
+        .collect();
+
+    assert_eq!(moored.len(), 2, "each harbour draws its berth's Button");
+    assert!(moored[0].contains(r#""berth":"North""#), "{}", moored[0]);
+    assert!(moored[1].contains(r#""berth":"South""#), "{}", moored[1]);
+}
+
+/// A Row draws a stretched child again where one drawn after it reaches
+/// further, and a Button it holds is still one Button a press reaches.
+#[test]
+fn a_button_a_row_draws_twice_is_one_button() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Row", "align": "stretch", "children": ["moor", "tides"]}),
+            json!({"id": "moor", "component": "Column", "justify": "center", "children": ["berth"]}),
+            json!({"id": "tides", "component": "Column", "justify": "center", "children": ["ebb", "flood"]}),
+            json!({"id": "berth", "component": "Button", "child": "named",
+                   "action": {"event": {"name": "moor"}}}),
+            json!({"id": "named", "component": "Text", "text": "Moor"}),
+            json!({"id": "ebb", "component": "Text", "text": "Ebb"}),
+            json!({"id": "flood", "component": "Text", "text": "Flood"}),
+        ],
+        json!({}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
+
+    let buttons: Vec<&Pressable> = drawn
+        .buttons
+        .iter()
+        .map(|button| &button.pressable)
+        .collect();
+    assert_eq!(
+        buttons,
+        [&Pressable {
+            id: "berth".to_string(),
+            at: vec![0, 0],
+        }]
+    );
+    assert!(!drawn.buttons[0].spans.is_empty(), "the Button is drawn");
+}
+
+/// Two lists can draw one Button component over different data, and a
+/// press on each sends its own list's item, because each place it is drawn
+/// at is an instance of its own.
+#[test]
+fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["north", "south"]}),
+            json!({"id": "north", "component": "List", "children": {"componentId": "berth", "path": "/north"}}),
+            json!({"id": "south", "component": "List", "children": {"componentId": "berth", "path": "/south"}}),
+            json!({"id": "berth", "component": "Button", "child": "named",
+                   "action": {"event": {"name": "moor", "context": {"berth": {"@path": "name"}}}}}),
+            json!({"id": "named", "component": "Text", "text": {"@path": "name"}}),
+        ],
+        json!({"north": [{"name": "Gull Rock"}], "south": [{"name": "Saltpan"}]}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let drawn = surface.drawn(40, Takes::Answers).expect("it is drawn");
+
+    let moored: Vec<String> = drawn
+        .buttons
+        .iter()
+        .map(
+            |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z") {
+                Pressed::Answers(Answer { given, .. }) => given,
+                other => panic!("{:?} gave {other:?}", button.pressable),
+            },
+        )
+        .collect();
+
+    assert_eq!(moored.len(), 2, "each list draws its berth's Button");
+    assert!(
+        moored[0].contains(r#""berth":"Gull Rock""#),
+        "{}",
+        moored[0]
+    );
+    assert!(moored[1].contains(r#""berth":"Saltpan""#), "{}", moored[1]);
+}
+
+/// A press names a Button by the place it was drawn at, so a press whose
+/// place no longer draws that Button, as after the surface changed under the
+/// frame, presses nothing.
+#[test]
+fn a_press_on_a_place_that_draws_another_button_presses_nothing() {
+    let surface = stored(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["moor", "cast_off"]}),
+            json!({"id": "moor", "component": "Button", "child": "moor_said",
+                   "action": {"event": {"name": "moor"}}}),
+            json!({"id": "moor_said", "component": "Text", "text": "Moor"}),
+            json!({"id": "cast_off", "component": "Button", "child": "cast_off_said",
+                   "action": {"event": {"name": "cast_off"}}}),
+            json!({"id": "cast_off_said", "component": "Text", "text": "Cast off"}),
+        ],
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+    let pressing =
+        |at: &[usize]| surface.press(&a_press_on("moor", at), "2026-03-02T09:00:00.000Z");
+
+    assert!(
+        matches!(pressing(&[0]), Pressed::Answers(_)),
+        "the place it is drawn at"
+    );
+    assert_eq!(
+        pressing(&[1]),
+        Pressed::Nothing,
+        "where another Button is drawn"
+    );
+    assert_eq!(
+        pressing(&[0, 0]),
+        Pressed::Nothing,
+        "below where it is drawn"
+    );
+}
+
+/// What a Button's action sends is resolved as everything else drawn is, so
+/// a value in it that does not resolve leaves the surface malformed, and a
+/// press on it sends nothing.
+#[test]
+fn a_button_whose_action_does_not_resolve_is_malformed_and_sends_nothing() {
+    let sending = |event: Value| {
+        stored(
+            "ark-7d3",
+            vec![
+                json!({"id": "root", "component": "Button", "child": "said", "action": {"event": event}}),
+                json!({"id": "said", "component": "Text", "text": "Moor"}),
+            ],
+        )
+    };
+    let unplaced = json!({"@call": "@index"});
+    for event in [
+        json!({"name": "moor", "context": {"berth": unplaced}}),
+        json!({"name": "moor", "userMessage": unplaced}),
+    ] {
+        let stored = sending(event.clone());
+        assert_eq!(
+            read(&stored, "ark-7d3")
+                .and_then(|surface| surface.drawn(40, Takes::Answers))
+                .err(),
+            Some(Refusal::Malformed),
+            "{event}"
+        );
+        let surface = read(&stored, "ark-7d3").expect("it is read");
+        assert_eq!(
+            surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+            Pressed::Nothing,
+            "{event}"
+        );
+    }
+}
+
+/// A Button whose child draws nothing has nowhere for the reader to see it,
+/// so no press reaches it.
+#[test]
+fn a_button_that_draws_nothing_is_not_pressable() {
+    for variant in ["borderless", "default"] {
+        let components = vec![
+            json!({"id": "root", "component": "Button", "child": "rule", "variant": variant,
+                   "action": {"event": {"name": "moor"}}}),
+            json!({"id": "rule", "component": "Divider", "axis": "vertical"}),
+        ];
+        let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+            .and_then(|surface| surface.drawn(40, Takes::Answers))
+            .expect("it is drawn");
+        assert!(drawn.buttons.is_empty(), "a {variant} Button");
+    }
+}
+
+/// Each Button a press reaches on the fixture `name`, drawn for a bead that
+/// `takes` answers or not, with the text of the spans it is drawn as. Each
+/// span is drawn in its own colours, where the terminal greys a Button no
+/// press reaches.
+fn pressable(name: &str, takes: Takes) -> Vec<(Pressable, String)> {
+    let fixture = super::fixtures::fixture(name);
+    let drawn = read(&fixture.stored, fixture.bead())
+        .and_then(|surface| surface.drawn(60, takes))
+        .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"));
+    drawn
+        .buttons
+        .into_iter()
+        .map(|button| {
+            let text = button
+                .spans
+                .iter()
+                .map(|&(row, span)| {
+                    let span = &drawn.rows[row][span];
+                    assert_ne!(span.style, span.style.patch(palette::QUIET), "{name}");
+                    span.content.to_string()
+                })
+                .collect();
+            (button.pressable, text)
+        })
+        .collect()
+}
+
+/// The Button `id` drawn at the place `at`.
+fn a_press_on(id: &str, at: &[usize]) -> Pressable {
+    Pressable {
+        id: id.to_string(),
+        at: at.to_vec(),
+    }
+}
+
+/// On a bead that takes an answer, every Button whose checks hold is one a
+/// press reaches, in the order the surface draws them, and each instance a
+/// list template draws is one of its own.
+#[test]
+fn on_a_bead_taking_an_answer_each_button_whose_checks_hold_is_pressable() {
+    assert_eq!(
+        pressable("layout", Takes::Answers),
+        [(a_press_on("noted", &[5]), "[ Noted ]".to_string())]
+    );
+    assert_eq!(
+        pressable("list-template", Takes::Answers),
+        [
+            (a_press_on("award", &[1, 0, 3]), "[ Award ]".to_string()),
+            (a_press_on("award", &[1, 1, 3]), "[ Award ]".to_string()),
+        ]
+    );
+    assert_eq!(
+        pressable("dismiss", Takes::Answers),
+        [
+            (
+                a_press_on("not_ours", &[2, 0]),
+                "[ Not ours to dredge ]".to_string()
+            ),
+            (a_press_on("drop", &[2, 1]), "Drop the question".to_string()),
+        ]
+    );
+    assert_eq!(pressable("checks", Takes::Answers), []);
+}
+
+/// A Button that opens a link writes nothing, so a press reaches it on a
+/// bead that takes no answer, where every other Button is greyed.
+#[test]
+fn on_a_bead_taking_no_answer_only_a_button_opening_a_link_is_pressable() {
+    assert_eq!(pressable("layout", Takes::NoAnswer), []);
+    assert_eq!(pressable("dismiss", Takes::NoAnswer), []);
+    assert_eq!(
+        pressable("open-url", Takes::NoAnswer),
+        [(a_press_on("chart_link", &[1]), "Open the chart".to_string())]
+    );
+}
+
 /// The fixture `name`, drawn in `width` columns, a row of text at a time.
 fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
     let fixture = fixtures()
@@ -182,7 +572,7 @@ fn drawn_fixture(name: &str, width: usize) -> Vec<String> {
         .as_str()
         .expect("a fixture names its bead");
     read(&fixture.stored, bead)
-        .and_then(|surface| surface.drawn(width))
+        .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
         .unwrap_or_else(|refusal| panic!("{name} is not drawn: {refusal:?}"))
         .rows
         .into_iter()
@@ -737,7 +1127,7 @@ fn an_image_whose_description_is_wider_than_the_window_shows_every_word() {
         "description": description,
     })];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(40))
+        .and_then(|surface| surface.drawn(40, Takes::NoAnswer))
         .expect("it is drawn");
     let rows: Vec<String> = drawn
         .rows
@@ -783,7 +1173,9 @@ fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not
             .collect()
     };
 
-    let unheld = surface.drawn_with(40, Pictures::NONE).expect("it is drawn");
+    let unheld = surface
+        .drawn_with(40, Pictures::NONE, Takes::NoAnswer)
+        .expect("it is drawn");
     assert_eq!(
         text(&unheld.rows),
         [
@@ -804,7 +1196,9 @@ fn an_image_draws_its_picture_where_the_terminal_holds_it_and_its_link_where_not
         held: [(CHART.to_string(), chart)].into(),
         cell: Cell::UNSAID,
     };
-    let held = surface.drawn_with(40, &pictures).expect("it is drawn");
+    let held = surface
+        .drawn_with(40, &pictures, Takes::NoAnswer)
+        .expect("it is drawn");
     let (columns, rows) = picture::sized(chart, 40, Cell::UNSAID);
     assert_eq!((columns, rows), (20, 5));
     let cells = picture::placeholders(columns, rows);
@@ -854,7 +1248,9 @@ fn an_image_beside_its_siblings_places_its_picture() {
         held: [(CHART.to_string(), chart)].into(),
         cell: Cell::UNSAID,
     };
-    let drawn = surface.drawn_with(80, &pictures).expect("it is drawn");
+    let drawn = surface
+        .drawn_with(80, &pictures, Takes::NoAnswer)
+        .expect("it is drawn");
     assert!(
         drawn.rows[0].iter().any(|span| span.content == "North"),
         "{:?}",
@@ -902,7 +1298,7 @@ fn an_image_links_only_to_a_web_address_with_a_host() {
             "description": "North berth",
         })];
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-            .and_then(|surface| surface.drawn(60))
+            .and_then(|surface| surface.drawn(60, Takes::NoAnswer))
             .expect("it is drawn");
         let row: String = drawn.rows[0]
             .iter()
@@ -990,7 +1386,9 @@ fn a_text_is_charged_for_the_rows_it_draws_not_the_lines_of_its_source() {
     let text = format!("Fell.\n\n{definitions}");
     let components = vec![json!({"id": "root", "component": "Text", "text": text})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    let drawn = surface.drawn(1).expect("it is not too large");
+    let drawn = surface
+        .drawn(1, Takes::NoAnswer)
+        .expect("it is not too large");
     assert_eq!(drawn.rows.len(), "Fell.".len());
 }
 
@@ -1023,7 +1421,10 @@ fn a_surface_that_multiplies_its_components_past_the_budget_is_too_large() {
         "ark-7d3",
     )
     .expect("it reads");
-    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(60, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// The page refuses the same surface before the reader's browser tries to
@@ -1276,7 +1677,10 @@ fn a_surface_that_copies_a_large_value_for_every_item_is_too_large() {
         "dataModel": {"items": vec![0; 1000], "silt": "x".repeat(100_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(60).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(60, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// `@index` is the item's place in the list a template draws, and there
@@ -1352,7 +1756,7 @@ fn a_template_from_the_data_model_calling_an_undocumented_function_falls_back() 
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
     assert_eq!(
-        surface.drawn(60).err(),
+        surface.drawn(60, Takes::NoAnswer).err(),
         Some(Refusal::AgentFunction("tideAt".to_string()))
     );
 }
@@ -1375,7 +1779,7 @@ fn a_long_text_within_the_budget_is_drawn() {
     let components =
         vec![json!({"id": "root", "component": "Text", "text": "silt ".repeat(200_000)})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    let drawn = surface.drawn(200).expect("it is drawn");
+    let drawn = surface.drawn(200, Takes::NoAnswer).expect("it is drawn");
     assert_eq!(drawn.rows.len(), 5_000);
 }
 
@@ -1386,7 +1790,10 @@ fn a_text_that_would_wrap_past_the_budget_is_too_large() {
     let components =
         vec![json!({"id": "root", "component": "Text", "text": "silt".repeat(300_000)})];
     let surface = read(&stored("ark-7d3", components), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(1).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(1, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Each option of a choice fits the budget on its own, but together they
@@ -1406,7 +1813,10 @@ fn a_choice_whose_options_together_wrap_past_the_budget_is_too_large() {
         "dataModel": {"berth": "x".repeat(2_000)},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(4).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(4, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// Each option's value is read to look it up among the values chosen, so
@@ -1452,7 +1862,10 @@ fn a_row_whose_cells_cost_more_than_the_budget_is_too_large() {
         "dataModel": {"items": vec![0; 15_000]},
     }});
     let surface = read(&message.to_string(), "ark-7d3").expect("it reads");
-    assert_eq!(surface.drawn(300).err(), Some(Refusal::TooLarge));
+    assert_eq!(
+        surface.drawn(300, Takes::NoAnswer).err(),
+        Some(Refusal::TooLarge)
+    );
 }
 
 /// A property the catalog gives a fixed set of choices takes one of them,
@@ -1495,8 +1908,7 @@ fn a_property_given_a_literal_of_the_wrong_type_is_malformed() {
     }
 }
 
-/// A Button's action is an event with a name, or a call, and nothing else,
-/// although the window never presses it.
+/// A Button's action is an event with a name, or a call, and nothing else.
 #[test]
 fn a_button_whose_action_is_neither_an_event_nor_a_call_is_malformed() {
     let label = json!({"id": "said", "component": "Text", "text": "Noted"});
@@ -1538,7 +1950,7 @@ fn an_image_description_of_several_lines_is_drawn_as_one_paragraph() {
             "description": "North\n\tberth\u{7}",
         })];
         let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-            .and_then(|surface| surface.drawn(width))
+            .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
             .expect("it is drawn");
         let row: String = drawn.rows[0]
             .iter()
@@ -1607,6 +2019,26 @@ fn a_surface_whose_components_loop_is_malformed() {
     );
 }
 
+/// A Button calling a function other than `openUrl` does nothing a reader
+/// can see, so no press reaches it, even on a bead that takes an answer.
+#[test]
+fn a_button_calling_any_other_function_is_greyed() {
+    let components = vec![
+        json!({"id": "root", "component": "Button", "child": "said",
+               "action": {"functionCall": {"@call": "formatString", "args": {"value": "north"}}}}),
+        json!({"id": "said", "component": "Text", "text": "Chart"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(40, Takes::Answers))
+        .expect("it is drawn");
+    assert!(drawn.buttons.is_empty(), "no press reaches the Button");
+    let tones: Vec<_> = drawn.rows[0].iter().map(|span| span.style).collect();
+    assert!(
+        tones.iter().all(|tone| *tone == palette::QUIET),
+        "{tones:?}"
+    );
+}
+
 /// A bordered Button whose label wraps keeps its brackets: the first row
 /// opens them and the last closes them.
 #[test]
@@ -1616,7 +2048,7 @@ fn a_button_whose_label_wraps_keeps_its_brackets() {
         json!({"id": "said", "component": "Text", "text": "Dredge the north berth"}),
     ];
     let drawn = read(&stored("ark-7d3", components), "ark-7d3")
-        .and_then(|surface| surface.drawn(14))
+        .and_then(|surface| surface.drawn(14, Takes::NoAnswer))
         .expect("it is drawn");
     let rows: Vec<String> = drawn
         .rows
@@ -1624,6 +2056,47 @@ fn a_button_whose_label_wraps_keeps_its_brackets() {
         .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
         .collect();
     assert_eq!(rows, ["[ Dredge the", "  north", "  berth ]"]);
+}
+
+/// A primary Button is drawn in the tone the page fills one with, and a
+/// default Button beside it in the window's own.
+#[test]
+fn a_primary_button_stands_out_from_a_default_one() {
+    let button = |id: &str, variant: &str| {
+        json!({"id": id, "component": "Button", "child": format!("{id}-said"),
+               "variant": variant, "action": {"event": {"name": id}}})
+    };
+    let components = vec![
+        json!({"id": "root", "component": "Column", "children": ["moor", "cast-off"]}),
+        button("moor", "primary"),
+        json!({"id": "moor-said", "component": "Text", "text": "Moor"}),
+        button("cast-off", "default"),
+        json!({"id": "cast-off-said", "component": "Text", "text": "Cast off"}),
+    ];
+    let drawn = read(&stored("ark-7d3", components), "ark-7d3")
+        .and_then(|surface| surface.drawn(40, Takes::Answers))
+        .expect("it is drawn");
+    let toned: Vec<(String, Vec<_>)> = drawn
+        .rows
+        .iter()
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            let text = row.iter().map(|span| span.content.as_ref()).collect();
+            let mut tones: Vec<_> = row.iter().map(|span| span.style).collect();
+            tones.dedup();
+            (text, tones)
+        })
+        .collect();
+    assert_eq!(
+        toned,
+        [
+            ("[ Moor ]".to_string(), vec![palette::PRIMARY]),
+            (
+                "[ Cast off ]".to_string(),
+                vec![ratatui::style::Style::default()]
+            ),
+        ]
+    );
 }
 
 /// The options a `createSurface` message may carry must have the types A2UI
@@ -1665,7 +2138,7 @@ fn stored_with(bead: &str, components: Vec<Value>, model: Value) -> String {
 /// The rows `stored` draws for `ark-7d3` in `width` columns, as text.
 fn drawn_rows(stored: &str, width: usize) -> Result<Vec<String>, Refusal> {
     read(stored, "ark-7d3")
-        .and_then(|surface| surface.drawn(width))
+        .and_then(|surface| surface.drawn(width, Takes::NoAnswer))
         .map(|drawn| {
             drawn
                 .rows
@@ -1916,7 +2389,7 @@ fn an_image_whose_url_is_wider_than_the_window_links_from_it_cut_short() {
             image["description"] = json!(description);
         }
         let drawn = read(&stored("ark-7d3", vec![image]), "ark-7d3")
-            .and_then(|surface| surface.drawn(30))
+            .and_then(|surface| surface.drawn(30, Takes::NoAnswer))
             .expect("it is drawn");
         let rows: Vec<String> = drawn
             .rows

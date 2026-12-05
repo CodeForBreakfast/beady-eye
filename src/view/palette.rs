@@ -40,6 +40,10 @@ pub(crate) const STATUS_OPEN: Style = Style::new();
 /// reason the statuses are.
 pub(crate) const IDENTITY: Style = Style::new().fg(Color::Rgb(89, 194, 255));
 
+/// An A2UI surface's primary Button, its main action: the page's accent,
+/// which the page fills such a Button with, and a weight.
+pub(crate) const PRIMARY: Style = IDENTITY.add_modifier(Modifier::BOLD);
+
 // ---- the two axes `bd` cannot draw -------------------------------------
 
 /// A live agent is here.
