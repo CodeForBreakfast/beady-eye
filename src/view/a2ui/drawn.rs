@@ -98,13 +98,13 @@ pub(crate) struct Drawn {
     /// The web address of each Image drawn as its link because the terminal
     /// holds no picture for it.
     pub(crate) wanted: Vec<String>,
-    /// Each Button or input a press reaches, in the order the surface
-    /// draws them.
+    /// Each Button, input, tab's title or Modal a press reaches, in the
+    /// order the surface draws them.
     pub(crate) pressable: Vec<DrawnPressable>,
 }
 
-/// A Button or input a press reaches, and which span of which row it is
-/// drawn as.
+/// A Button, input, tab's title or Modal a press reaches, and which span
+/// of which row it is drawn as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DrawnPressable {
     pub(crate) pressable: Pressable,
@@ -306,7 +306,8 @@ struct Drawing<'a> {
     budget: &'a Budget,
     /// Whether the bead takes an answer from a press.
     takes: Takes,
-    /// Each Button or input a press reaches, in the order it is drawn.
+    /// Each Button, input, tab's title or Modal a press reaches, in the order
+    /// it is drawn.
     pressable: Vec<Pressable>,
     /// The place of the component being drawn, as `Pressable::at` gives it.
     at: Vec<usize>,

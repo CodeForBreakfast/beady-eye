@@ -1,6 +1,7 @@
 //! What a press on a surface's input does in the bead window: change the
 //! surface's data model at once, for a CheckBox or an option of a
-//! ChoicePicker, or ask for the text a TextField or a DateTimeInput takes.
+//! ChoicePicker, or ask for the text a TextField, a DateTimeInput or a
+//! Slider takes.
 //! Each input writes its value as A2UI's renderer writes it, so a Button
 //! pressed afterwards sends what `bdi web` sends for the same edits.
 
@@ -13,7 +14,7 @@ use super::{
 };
 use crate::view::phrase;
 
-/// What a press on a Button or an input does.
+/// What a press on a Button, an input, a tab's title or a Modal does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Operated {
     /// What pressing the Button does.

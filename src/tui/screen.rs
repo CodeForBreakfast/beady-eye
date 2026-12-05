@@ -2300,7 +2300,7 @@ mod tests {
                 "  n, ^G     go to the next bead matching the search",
                 "  N, ^T     go to the one before it",
                 "  q, ^C     quit",
-                "  Esc       go back to the forest from the bead view",
+                "  Esc       close a Modal, or go back to the forest from the bead view",
                 "  Tab       move to a Button, input or named bead; Enter acts on it",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
