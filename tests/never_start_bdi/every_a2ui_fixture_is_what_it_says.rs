@@ -906,8 +906,10 @@ fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
     }
 }
 
-/// The answer is the resolved `userMessage`, or the event's name, then one
-/// line holding the action message for this press.
+/// The answer is the resolved `userMessage`, or the event's name where that
+/// is blank, then one line holding the action message for this press. The
+/// action leaves out a `userMessage` that resolves to nothing, as A2UI's
+/// renderer does.
 fn check_respond(
     bead: &str,
     id: &str,
@@ -966,16 +968,25 @@ fn check_respond(
         }
     }
     let user_message = field("userMessage");
-    if user_message.is_some() != event.contains_key("userMessage") {
-        return Err("the action's userMessage does not match the event's".into());
+    let resolved = match event.get("userMessage") {
+        Some(bound) => self::message(bound, model, scope)?,
+        None => Some(String::new()),
+    };
+    match (resolved.as_deref(), user_message) {
+        (Some(""), None) => {}
+        (Some(""), Some(_)) | (Some(_), None) => {
+            return Err("the action's userMessage does not match the event's".into())
+        }
+        (Some(resolved), Some(sent)) if resolved != sent => {
+            return Err(format!("the surface gives {resolved:?}, not {sent:?}"))
+        }
+        _ => {}
     }
-    if words != user_message.unwrap_or(name) {
+    let opening = user_message.filter(|said| !said.trim().is_empty());
+    if words != opening.unwrap_or(name) {
         return Err(format!(
             "the answer opens {words:?}, not the userMessage or the name"
         ));
-    }
-    if let (Some(bound), Some(sent)) = (event.get("userMessage"), user_message) {
-        check_message(bound, sent, model, scope)?;
     }
     let sent = action
         .get("context")
