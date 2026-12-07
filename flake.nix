@@ -4416,7 +4416,7 @@ and a second line"
           dontFixup = true;
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-fgL4sw/ouHji249ebBTQRs7JGTy4RApHjVjgHb/zMTw=";
+          outputHash = "sha256-hqTpK/t/SO9mAgX3Fw5kb9wH+xf9++/BtvNYE24tczs=";
         };
 
         # Writes plugin/dist/server.js, the bundle the plugin starts its server
@@ -4467,7 +4467,7 @@ and a second line"
           dontFixup = true;
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-0YN309fSjohfMxTeQQ3dYZ0THqoCYoppGxYhhwO+4Ic=";
+          outputHash = "sha256-46T4GbDv8wfAVpgfncIZLsIg78Jliyuu7TL6awOA57o=";
         };
 
         # Writes src/view/draw/html/surface.js, the script `bdi web` serves,
