@@ -5423,13 +5423,20 @@ mod tests {
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.4")));
     }
 
+    /// The window open on `grv-1.1` in the grove whose description names
+    /// beads, so the ring has several stops.
+    fn shown_on_a_ring_of_several() -> Shown {
+        let mut shown = shown(a_grove_whose_description_names_beads());
+        shown.apply(Action::ExpandOrChild);
+        assert!(shown.apply(Action::ShowBead));
+        shown
+    }
+
     /// `Shift+Tab` steps the ring back the way `Tab` brought it, so a reader
     /// who went one too far lands where they meant to be.
     #[test]
     fn shift_tab_steps_the_ring_back_to_where_tab_had_it() {
-        let mut shown = shown(a_grove_whose_description_names_beads());
-        shown.apply(Action::ExpandOrChild);
-        assert!(shown.apply(Action::ShowBead));
+        let mut shown = shown_on_a_ring_of_several();
         assert!(shown.apply(Action::NextRelated));
         let first = shown.related_key();
         assert!(shown.apply(Action::NextRelated));
@@ -5444,21 +5451,23 @@ mod tests {
     /// the one `Tab` reaches just before it comes round to the first.
     #[test]
     fn shift_tab_on_the_first_stop_comes_round_to_the_last() {
-        let mut shown = shown(a_grove_whose_description_names_beads());
-        shown.apply(Action::ExpandOrChild);
-        assert!(shown.apply(Action::ShowBead));
-        assert!(shown.apply(Action::NextRelated));
-        let first = shown.related_key();
-        let mut last = first.clone();
-        loop {
-            assert!(shown.apply(Action::NextRelated));
-            if shown.related_key() == first {
-                break;
-            }
-            last = shown.related_key();
-        }
-        assert_ne!(last, first, "the ring has more than one stop");
+        let mut walked = shown_on_a_ring_of_several();
+        let stops: Vec<_> = (0..20)
+            .map(|_| {
+                assert!(walked.apply(Action::NextRelated));
+                walked.related_key()
+            })
+            .collect();
+        let round = stops
+            .iter()
+            .skip(1)
+            .position(|stop| *stop == stops[0])
+            .expect("Tab comes round to the first stop");
+        let last = stops[round].clone();
+        assert_ne!(last, stops[0], "the ring has more than one stop");
 
+        let mut shown = shown_on_a_ring_of_several();
+        assert!(shown.apply(Action::NextRelated));
         assert!(shown.apply(Action::PreviousRelated));
 
         assert_eq!(shown.related_key(), last);
