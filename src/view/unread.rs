@@ -364,6 +364,19 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_bead_offers_no_release_of_its_claim() {
+        let mut node = a_node("ark-1");
+        node.status = Status::InProgress;
+        node.assignee = Some("deckhand".to_string());
+        node.anomalies = vec![Anomaly::OrphanClaim { refused: None }];
+        let mut unread = UnreadWrites::default();
+        unread.handed(node.key(), Write::Defer);
+        unread.answered(&node.key(), Write::Defer, false, at(1));
+
+        assert!(!unread.of(&node).takes(Write::Release, &node));
+    }
+
+    #[test]
     fn a_write_to_another_bead_leaves_this_one_alone() {
         let node = awaiting_a_human();
         let other = a_node("ark-2");

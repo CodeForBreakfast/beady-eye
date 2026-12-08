@@ -131,6 +131,7 @@ pub(super) fn refused_while_leaving(events: &Receiver<Event>) -> Vec<String> {
                 bead,
                 write,
                 refused: Some(why),
+                ..
             }) => Some(phrase::said(&Said::NotWritten { bead, write, why })),
             _ => None,
         })
@@ -2105,6 +2106,7 @@ pub(super) mod tests {
             },
             write: Write::Close,
             refused: refused.map(String::from),
+            at: DateTime::<Utc>::UNIX_EPOCH,
         }
     }
 

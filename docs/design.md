@@ -4639,11 +4639,11 @@ write, its A2UI surface's Buttons included. A write bd refuses changed nothing,
 so the bead offers what it offered before. Once bd takes a write, the window
 offers what the write leaves the bead taking, changing only what the write
 changes of the bead as last read, so a responded bead offers no second
-response, and a closed bead offers no release. Each write holds until a read
-of its project begun after bd took it lands, or a read no longer holds the
-bead. Nothing a read shows of the bead can stand in for when the read began,
-because a read begun before the write shows the bead as it stood, and that
-may be any standing at all.
+response, and a closed or deferred bead offers no release. Each write holds
+until a read of its project begun after bd took it lands, or a read no longer
+holds the bead. Nothing a read shows of the bead can stand in for when the
+read began, because a read begun before the write shows the bead as it stood,
+and that may be any standing at all.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the

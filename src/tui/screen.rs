@@ -1028,7 +1028,8 @@ impl Shown {
     fn wrote(&mut self, wrote: &Wrote) -> bool {
         let (bead, write) = (wrote.bead.clone(), wrote.write);
         self.unread
-            .answered(&bead, write, wrote.refused.is_some(), Utc::now());
+            .answered(&bead, write, wrote.refused.is_some(), wrote.at);
+        self.caught_up();
         self.said = Some(match &wrote.refused {
             None => Said::Written { bead, write },
             Some(why) => Said::NotWritten {
@@ -1038,6 +1039,16 @@ impl Shown {
             },
         });
         true
+    }
+
+    /// Forget the writes the read on screen has caught up with, which may
+    /// have landed before bd's answer to one of them did.
+    fn caught_up(&mut self) {
+        let read = self.forest.snapshot();
+        self.unread.read(
+            |bead| read.node(bead),
+            |project| read.read_at.get(project).copied(),
+        );
     }
 
     /// Go to a bead matching what has been typed into the prompt, counting
@@ -1091,11 +1102,7 @@ impl Shown {
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
         self.forest.refresh(snapshot);
-        let read = self.forest.snapshot();
-        self.unread.read(
-            |bead| read.node(bead),
-            |project| read.read_at.get(project).copied(),
-        );
+        self.caught_up();
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -3729,6 +3736,7 @@ mod tests {
             bead: bead("grove", "ark-7d8"),
             write: Write::Dismiss,
             refused: None,
+            at: Utc::now(),
         });
         shown.collected(labelled_grove("dismiss", AWAITING_A_HUMAN));
         bead_view(&mut shown, 120, 40);
@@ -3736,6 +3744,33 @@ mod tests {
         shown.press();
 
         assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
+    }
+
+    /// A read begun once bd had taken a write may land before bd's answer
+    /// does, and it has caught up with the write when the answer comes.
+    #[test]
+    fn a_read_begun_once_bd_took_a_write_catches_up_with_it_though_it_landed_first() {
+        let (mut shown, _, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+        let taken: DateTime<Utc> = "2027-03-01T09:01:00Z".parse().expect("a time");
+        let mut read = labelled_grove("dismiss", &[]);
+        read.read_at.insert("grove".to_string(), taken);
+        shown.collected(read);
+
+        shown.wrote(&Wrote {
+            bead: bead("grove", "ark-7d8"),
+            write: Write::Dismiss,
+            refused: None,
+            at: taken,
+        });
+
+        let node = shown
+            .forest
+            .snapshot()
+            .node(&bead("grove", "ark-7d8"))
+            .expect("the bead is read");
+        assert_eq!(shown.unread.of(node), crate::view::unread::Unread::Nothing);
     }
 
     /// A click on a Button presses it, and the column it landed in decides

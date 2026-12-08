@@ -398,6 +398,7 @@ fn a_refused_response_is_offered_again() {
         bead: the_tree(),
         write: Write::Respond,
         refused: Some("dun-0tp is already closed".to_string()),
+        at: Utc::now(),
     });
 
     let (shown, _) = run.after([
@@ -465,6 +466,7 @@ fn a_write_bd_refused_says_why_at_the_foot() {
         bead: the_tree(),
         write: Write::Defer,
         refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([walked(), pressed([KeyCode::Enter]), vec![refused]]);
@@ -814,6 +816,7 @@ fn a_landed_write_stays_at_the_foot_over_comments_not_read() {
         bead: the_tree(),
         write: Write::Defer,
         refused: None,
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([
@@ -860,6 +863,7 @@ fn a_refused_write_stays_at_the_foot_over_comments_not_read() {
         bead: the_tree(),
         write: Write::Defer,
         refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([
