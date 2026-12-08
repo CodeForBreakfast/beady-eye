@@ -1866,14 +1866,17 @@ fn the_response(words: &[String]) -> Option<(std::ops::Range<usize>, &str)> {
     }
 }
 
+/// How long bd has to say whether it takes a response from a file. bd
+/// answers for help before it opens its store, so this is time to start.
+const ASKING_WHAT_BD_TAKES: Duration = Duration::from_secs(3);
+
 /// Whether `project`'s bd takes a response from a file, as its own help for
-/// `human respond` lists the flags it takes. bd answers for help before it
-/// opens its store.
+/// `human respond` lists the flags it takes.
 fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> bool {
     let path = project.path.to_string_lossy();
     let help = ["-C", path.as_ref(), RESPOND[0], RESPOND[1], "--help"];
     runner
-        .run("bd", &help, Some(&project.path), env)
+        .run_within("bd", &help, Some(&project.path), env, ASKING_WHAT_BD_TAKES)
         .is_ok_and(|help| {
             help.lines()
                 .any(|line| line.trim_start().starts_with("--file "))
@@ -5117,6 +5120,38 @@ Flags:
         assert_eq!(inline, Vec::<String>::new());
     }
 
+    /// Linux lets one argument be no longer than 32 pages of 4 KiB, so a
+    /// response longer than that cannot start a program inline, and does
+    /// through a file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_response_longer_than_one_argument_may_be_starts_bd_through_a_file() {
+        let answer = "x".repeat(200_000);
+        let inline = std::process::Command::new("true")
+            .arg(format!("--response={answer}"))
+            .status();
+        assert!(inline.is_err(), "the answer fits in one argument after all");
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let (started, file) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", &answer),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let started = std::process::Command::new("true").args(argv).status()?;
+                Ok((started.success(), read_from_its_file(argv).0))
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert!(started);
+        assert_eq!(file.as_deref(), Some(answer.as_str()));
+    }
+
     /// `bdi bd` is given the response by `-r` or `--response`, joined to its
     /// flag or not.
     #[test]
@@ -5253,6 +5288,28 @@ Flags:
     #[test]
     fn a_bd_without_a_file_flag_is_given_the_response_inline() {
         let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_ONLY_THE_RESPONSE);
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// A bd that never says what it takes is asked no longer than
+    /// `ASKING_WHAT_BD_TAKES`, and then given the response inline.
+    #[test]
+    fn a_response_goes_inline_where_bd_stalls_saying_whether_it_takes_a_file() {
+        let runner = FakeRunner::default().stalling(&asking_for_help());
 
         let (file, inline) = make(
             &runner,
