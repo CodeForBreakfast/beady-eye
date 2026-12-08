@@ -5,7 +5,7 @@
 //! before any read can say so. So from the press until bd answers, the bead
 //! takes no further write and the window says one is under way. Once bd has
 //! taken a write that changes what the bead takes, the window offers what bd
-//! left the bead taking, until a read shows the bead changed.
+//! left the bead taking, until a read shows the bead updated since.
 
 use chrono::{DateTime, Utc};
 
@@ -150,13 +150,13 @@ impl UnreadWrites {
     /// Where in `made` the last write to `bead` sits that a read finding
     /// `node` has caught up with, if any.
     ///
-    /// A read has caught up with every write bd took to the bead once it no
-    /// longer holds the bead or shows it taking what the last of them left
-    /// it taking. Otherwise a read showing the bead updated since that
-    /// write's press has caught up with the writes up to the last that left
-    /// the bead as the read shows it. Where none did, something besides
-    /// these writes changed the bead, and the read has caught up with all
-    /// of them.
+    /// A read that no longer holds the bead has caught up with every write
+    /// bd took to it. A read showing the bead not updated since the last of
+    /// those writes' press may predate them all, whatever it shows, so it
+    /// has caught up with none. A read showing it updated since has caught
+    /// up with the writes up to the last that left the bead as the read
+    /// shows it. Where none did, something besides these writes changed the
+    /// bead, and the read has caught up with all of them.
     fn caught_up_to(&self, bead: &BeadKey, node: Option<&Node>) -> Option<usize> {
         let taken: Vec<usize> = (0..self.made.len())
             .filter(|&at| self.made[at].bead == *bead && self.made[at].left.is_some())
@@ -165,13 +165,10 @@ impl UnreadWrites {
         let Some(node) = node else {
             return Some(last);
         };
-        let shown = Some(Standing::of(node));
-        if self.made[last].left == shown {
-            return Some(last);
-        }
         if node.updated_at == self.made[last].read_at {
             return None;
         }
+        let shown = Some(Standing::of(node));
         taken
             .into_iter()
             .rev()
@@ -257,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_response_is_forgotten_once_a_read_shows_the_bead_closed() {
+    fn a_read_not_updated_since_the_press_may_predate_the_write_whatever_it_shows() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
         unread.handed(&node, Write::Respond);
@@ -267,11 +264,10 @@ mod tests {
         closed.status = Status::Closed;
         unread.read(|_| Some(&closed));
 
-        assert_eq!(
+        assert!(matches!(
             unread.of(&closed),
-            Unread::Nothing,
-            "updated in the same instant"
-        );
+            Unread::Taken(Write::Respond, _)
+        ));
     }
 
     #[test]
@@ -324,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_caught_up_with_a_reopen_forgets_the_close_before_it() {
+    fn a_read_from_before_a_close_and_a_reopen_leaves_the_bead_reopened() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
         unread.handed(&node, Write::Close);
@@ -334,7 +330,23 @@ mod tests {
 
         unread.read(|_| Some(&node));
 
-        assert_eq!(unread.of(&node), Unread::Nothing);
+        assert!(matches!(unread.of(&node), Unread::Taken(Write::Reopen, _)));
+        assert!(unread.of(&node).takes(Write::Close, &node));
+
+        let mut closed = node.clone();
+        closed.status = Status::Closed;
+        closed.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
+        unread.read(|_| Some(&closed));
+        assert!(
+            unread.of(&closed).takes(Write::Close, &closed),
+            "a read from between the two"
+        );
+
+        let mut reopened = closed.clone();
+        reopened.status = Status::Open;
+        reopened.updated_at = Some("2027-03-01T09:06:00Z".parse().expect("a time"));
+        unread.read(|_| Some(&reopened));
+        assert_eq!(unread.of(&reopened), Unread::Nothing);
     }
 
     #[test]
