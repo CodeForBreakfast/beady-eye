@@ -761,6 +761,7 @@ fn window_block() -> Block<'static> {
     Block::bordered().padding(Padding::new(MARGIN, MARGIN, BLANK_ROW, 0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lay_out(
     area: Rect,
     node: &Node,
