@@ -1629,13 +1629,17 @@ fn every_command_passed() -> String {
     }
 }
 
-/// The value joined onto `flag` in `word`, as `x` in `--until=x` or `-rx`.
+/// The value joined onto `flag` in `word`, as `x` in `--until=x`, `-rx` or
+/// `-r=x`. bd's flag parser takes the `=` after a short flag as the
+/// separator wherever a value follows it.
 fn joined<'a>(word: &'a str, flag: &str) -> Option<&'a str> {
     let rest = word.strip_prefix(flag)?;
     if flag.starts_with("--") {
-        rest.strip_prefix('=')
-    } else {
-        (!rest.is_empty()).then_some(rest)
+        return rest.strip_prefix('=');
+    }
+    match rest.strip_prefix('=') {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => (!rest.is_empty()).then_some(rest),
     }
 }
 
@@ -1826,7 +1830,7 @@ fn with_the_response_in_a_file(
     if !takes_a_response_file(runner, project, env) {
         return (argv, None);
     }
-    let Ok(file) = ResponseFile::holding(response) else {
+    let Ok(file) = ResponseFile::holding(&std::env::temp_dir(), response) else {
         return (argv, None);
     };
     let given = given.start + after_the_command..given.end + after_the_command;
@@ -1881,11 +1885,12 @@ fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> b
 struct ResponseFile(PathBuf);
 
 impl ResponseFile {
-    fn holding(response: &str) -> std::io::Result<Self> {
+    /// `response` written to a new file in `directory`.
+    fn holding(directory: &Path, response: &str) -> std::io::Result<Self> {
         use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = std::path::absolute(directory)?.join(format!(
             "bdi-response-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -5116,6 +5121,7 @@ Flags:
             &["--response", "yes"],
             &["--response=yes"],
             &["-ryes"],
+            &["-r=yes"],
         ] {
             let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
             let asked: Vec<String> = ["human", "respond"]
@@ -5166,6 +5172,28 @@ Flags:
         .expect("the response is made");
 
         assert!(!handed.exists(), "{} is still there", handed.display());
+    }
+
+    /// bd reads the file from the tracker's directory rather than from
+    /// `bdi`'s, so a temporary directory given relative to `bdi`'s is named
+    /// to bd in full.
+    #[test]
+    fn a_response_file_made_in_a_relative_directory_is_named_in_full() {
+        let here = std::env::current_dir().expect("the test runs somewhere");
+        let up_to_the_root: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up_to_the_root.join(
+            std::env::temp_dir()
+                .strip_prefix("/")
+                .expect("the temporary directory is named from the root"),
+        );
+
+        let file = ResponseFile::holding(&relative, "yes").expect("the file is written");
+
+        assert!(file.0.is_absolute(), "{}", file.0.display());
+        assert_eq!(
+            std::fs::read_to_string(&file.0).expect("bd can read it"),
+            "yes"
+        );
     }
 
     /// Only whoever runs `bdi` reads what was typed.
