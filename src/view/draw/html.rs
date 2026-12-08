@@ -2177,8 +2177,12 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
 .a2ui :is(button,select,[tabindex],input:is([type=checkbox],[type=radio],[type=range])):focus-visible{\
 outline:2px solid var(--accent);outline-offset:1px}\
+.a2ui input[aria-invalid=true]:is([type=checkbox],[type=radio]):focus-visible{\
+outline-color:var(--a2ui-checkbox-color-error,red)}\
 .a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{\
-outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}\
+outline:0;box-shadow:0 0 0 3px var(--accent-soft)}\
+.a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):not([aria-invalid=true]):focus-visible{\
+border-color:var(--accent)}\
 @media (forced-colors:active){\
 .a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{outline:2px solid CanvasText}}\
 .a2ui .a2ui-chip{transition-property:background-color,color,border-color}\

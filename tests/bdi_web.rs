@@ -2997,6 +2997,75 @@ fn keyboard_focus_on_an_a2ui_field_is_outlined_in_forced_colours() {
     assert_eq!(start["outlined"], serde_json::json!(true), "{start}");
 }
 
+/// A TextField and a CheckBox whose checks fail keep their error colour
+/// when Tab brings the focus to them, beside the page's focus mark: the
+/// field its error border inside the accent ring, the box an error outline
+/// as thick as the page's.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_on_an_a2ui_input_failing_its_check_keeps_its_error_colour() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-focus-invalid",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut failing = a_surface_saying("The tug is late.");
+    failing["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["vessel", "towed"]},
+        {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/vessel"},
+         "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                      "message": "Name the vessel"}]},
+        {"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
+         "@checks": [{"condition": {"@path": "/towed"}, "message": "Say she is towed in"}]}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &failing),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' \
+         && !!document.querySelector('aside .a2ui [aria-invalid=true][type=checkbox]')",
+        GIVING_UP,
+    );
+    let focused_on = |component: &str| {
+        format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input')",
+            drawing(component, 0)
+        )
+    };
+
+    let unfocused = |component: &str, property: &str| {
+        format!(
+            "getComputedStyle({}.querySelector('input')).{property}",
+            drawing(component, 0)
+        )
+    };
+    let vessels_error = page.evaluate(&unfocused("vessel", "borderTopColor"));
+    let towed_error = page.evaluate(&unfocused("towed", "outlineColor"));
+
+    let vessel = tabbed_to(&mut page, &focused_on("vessel"));
+    let towed = tabbed_to(&mut page, &focused_on("towed"));
+
+    assert_eq!(vessel["border"], vessels_error, "{vessel}");
+    assert_ne!(vessel["shadow"], serde_json::json!("none"), "{vessel}");
+    assert_eq!(
+        towed["outline"],
+        serde_json::json!(format!(
+            "2px solid {}",
+            towed_error.as_str().expect("a colour")
+        )),
+        "{towed}"
+    );
+}
+
 /// A link written in a surface's Text opens as a link in a description
 /// does: in a new tab, telling the site nothing of the page it came from.
 #[cfg(target_os = "linux")]
