@@ -194,6 +194,14 @@ impl Browser {
         }
     }
 
+    /// Draw the page in forced colours, as a high-contrast theme does.
+    pub fn force_colours(&mut self) {
+        self.on_page(
+            "Emulation.setEmulatedMedia",
+            json!({ "features": [{ "name": "forced-colors", "value": "active" }] }),
+        );
+    }
+
     /// Type `text` into whatever has the focus, as a keyboard would.
     pub fn type_text(&mut self, text: &str) {
         self.on_page("Input.insertText", json!({ "text": text }));

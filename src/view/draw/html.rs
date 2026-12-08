@@ -2179,6 +2179,8 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 outline:2px solid var(--accent);outline-offset:1px}\
 .a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{\
 outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}\
+@media (forced-colors:active){\
+.a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{outline:2px solid CanvasText}}\
 .a2ui .a2ui-chip{transition-property:background-color,color,border-color}\
 .a2ui [data-greyed]{opacity:.5}\
 .a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\

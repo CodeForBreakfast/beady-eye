@@ -2826,6 +2826,7 @@ fn what_a_reader_types_in_a_surface_that_failed_in_part_carries_into_the_next_ch
 
 /// How the element holding the focus is marked: its outline, and its
 /// border's colour and its shadow.
+#[cfg(target_os = "linux")]
 const THE_FOCUS_MARK: &str = r#"(() => {
   const style = getComputedStyle(document.activeElement);
   return {
@@ -2836,6 +2837,7 @@ const THE_FOCUS_MARK: &str = r#"(() => {
 
 /// Press Tab until `focused` holds, as a reader moving through the page by
 /// keyboard does, and say how what then holds the focus is marked.
+#[cfg(target_os = "linux")]
 fn tabbed_to(page: &mut browser::Browser, focused: &str) -> serde_json::Value {
     let mut passed = Vec::new();
     for _ in 0..60 {
@@ -2947,6 +2949,52 @@ fn keyboard_focus_in_an_a2ui_surface_is_marked_as_the_page_marks_its_own() {
             );
         }
     }
+}
+
+/// In forced colours, which draw no shadow and one colour for every border,
+/// a field in a surface that Tab brings the focus to is outlined, as the
+/// page's own find field is.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_on_an_a2ui_field_is_outlined_in_forced_colours() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-forced-focus",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut booking = a_surface_saying("The dredger is free.");
+    booking["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["start"]},
+        {"id": "start", "component": "DateTimeInput", "label": "Start",
+         "enableDate": true, "enableTime": true, "value": {"@path": "/start"}}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &booking),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.force_colours();
+
+    let start = tabbed_to(
+        &mut page,
+        &format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input')",
+            drawing("start", 0)
+        ),
+    );
+
+    assert_eq!(start["outlined"], serde_json::json!(true), "{start}");
 }
 
 /// A link written in a surface's Text opens as a link in a description
