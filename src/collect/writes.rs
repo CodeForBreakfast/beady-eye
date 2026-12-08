@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
+use chrono::{DateTime, Utc};
+
 use crate::collect::bd::{self, Write};
 use crate::collect::run::{self, Env, RealRunner, RunFailure};
 use crate::config::Project;
@@ -18,13 +20,15 @@ pub trait Writes {
     fn write(&self, project: &Project, bead: BeadKey, write: Write, given: String);
 }
 
-/// How a write went: the bead it was made to, and why it was not made where
-/// it was not.
+/// How a write went: the bead it was made to, why it was not made where it
+/// was not, and when bd answered, which for a write bd took is before the
+/// watcher was told of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wrote {
     pub bead: BeadKey,
     pub write: Write,
     pub refused: Option<String>,
+    pub at: DateTime<Utc>,
 }
 
 /// Writes through `bdi bd`'s own path, one at a time in the order they were
@@ -57,7 +61,7 @@ impl Writer {
 
     fn making<A: From<Wrote> + Send + 'static>(
         answers: Sender<A>,
-        make: impl Fn(&Project, &[String]) -> anyhow::Result<()> + Send + 'static,
+        make: impl Fn(&Project, &[String]) -> anyhow::Result<DateTime<Utc>> + Send + 'static,
     ) -> Self {
         let (queue, queued) = mpsc::channel::<Queued>();
         let making = thread::spawn(move || {
@@ -68,13 +72,15 @@ impl Writer {
                 given,
             } in queued
             {
-                let refused = make(&project, &write.asked(&bead.id, &given))
-                    .err()
-                    .map(|why| format!("{why:#}"));
+                let (refused, at) = match make(&project, &write.asked(&bead.id, &given)) {
+                    Ok(at) => (None, at),
+                    Err(why) => (Some(format!("{why:#}")), Utc::now()),
+                };
                 let wrote = Wrote {
                     bead,
                     write,
                     refused,
+                    at,
                 };
                 let _ = answers.send(wrote.into());
             }
@@ -111,7 +117,11 @@ impl Drop for Writer {
 /// Make a write with the environment the terminal reads the project with,
 /// the caller's choice of tracker included, so that it reaches the tracker
 /// the bead on the screen was read from.
-fn written(project: &Project, asked: &[String], watcher: Option<&Path>) -> anyhow::Result<()> {
+fn written(
+    project: &Project,
+    asked: &[String],
+    watcher: Option<&Path>,
+) -> anyhow::Result<DateTime<Utc>> {
     bd::make(
         &RealRunner,
         project,
@@ -119,8 +129,8 @@ fn written(project: &Project, asked: &[String], watcher: Option<&Path>) -> anyho
         None,
         None,
         watcher,
-        |argv, env| made("bd", argv, Some(&project.path), env),
-        |()| true,
+        |argv, env| made("bd", argv, Some(&project.path), env).map(|()| Utc::now()),
+        |_| true,
     )
 }
 
@@ -171,7 +181,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
             }
             seen.lock().expect("the writes").push(asked.to_vec());
-            Ok(())
+            Ok(Utc::now())
         });
 
         writer.write(&arkham(), bead(), Write::Priority, "1".to_string());
@@ -234,7 +244,7 @@ mod tests {
         let writer = Writer::making(answers, move |_: &Project, _: &[String]| {
             thread::sleep(Duration::from_millis(20));
             *seen.lock().expect("the writes") += 1;
-            Ok(())
+            Ok(Utc::now())
         });
 
         writer.write(&arkham(), bead(), Write::Reopen, String::new());
