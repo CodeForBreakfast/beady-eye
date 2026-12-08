@@ -1528,8 +1528,8 @@ struct Passed {
 /// `bdi` writes.
 const PASSED_THROUGH: [Passed; 8] = [
     Passed {
-        command: &["human", "respond"],
-        flags: &["-r", "--response"],
+        command: &RESPOND,
+        flags: &RESPONSE_FLAGS,
         flag_required: false,
     },
     Passed {
@@ -1570,6 +1570,12 @@ const PASSED_THROUGH: [Passed; 8] = [
         flag_required: true,
     },
 ];
+
+/// The bd command that answers a human-needed bead.
+const RESPOND: [&str; 2] = ["human", "respond"];
+
+/// The flags `bd human respond` takes its answer by on the command line.
+const RESPONSE_FLAGS: [&str; 2] = ["-r", "--response"];
 
 /// bd's flag setting one metadata key, given as `<key>=<value>`.
 const SET_METADATA: &str = "--set-metadata";
@@ -1623,13 +1629,17 @@ fn every_command_passed() -> String {
     }
 }
 
-/// The value joined onto `flag` in `word`, as `x` in `--until=x` or `-rx`.
+/// The value joined onto `flag` in `word`, as `x` in `--until=x`, `-rx` or
+/// `-r=x`. bd's flag parser takes the `=` after a short flag as the
+/// separator wherever a value follows it.
 fn joined<'a>(word: &'a str, flag: &str) -> Option<&'a str> {
     let rest = word.strip_prefix(flag)?;
     if flag.starts_with("--") {
-        rest.strip_prefix('=')
-    } else {
-        (!rest.is_empty()).then_some(rest)
+        return rest.strip_prefix('=');
+    }
+    match rest.strip_prefix('=') {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => (!rest.is_empty()).then_some(rest),
     }
 }
 
@@ -1746,8 +1756,10 @@ pub fn make<T>(
     took: impl FnOnce(&T) -> bool,
 ) -> anyhow::Result<T> {
     let (argv, env) = writing(runner, project, asked, surface_key, actor)?;
+    let (argv, handed) =
+        with_the_response_in_a_file(runner, project, &env, asked, argv, &std::env::temp_dir());
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let made = run(&argv, &env)?;
+    let made = run(&argv, &env).map_err(|failure| handed.explaining(failure))?;
     if took(&made) {
         watched::tell_of_a_change(watcher, &project.name);
     }
@@ -1787,6 +1799,179 @@ fn writing(
         OpenFailure::Refused(failure) => failure.into(),
     })?;
     Ok((argv, env))
+}
+
+/// `argv` with the answer a response gives on the command line handed to bd
+/// in a file instead, where `asked` is a response and `project`'s bd takes
+/// one, so that an answer longer than the system lets one argument be still
+/// reaches bd whole. The file is made in `directory`, and bd reads it while
+/// the [`Handed`] is held.
+///
+/// Everywhere else the answer stays on the command line, which every bd
+/// takes: where bd does not take a file, where it cannot say whether it
+/// does, and where the file cannot be written.
+fn with_the_response_in_a_file(
+    runner: &dyn Runner,
+    project: &Project,
+    env: &Env,
+    asked: &[String],
+    argv: Vec<String>,
+    directory: &Path,
+) -> (Vec<String>, Handed) {
+    if !asked
+        .iter()
+        .map(String::as_str)
+        .take(RESPOND.len())
+        .eq(RESPOND)
+    {
+        return (argv, Handed::AsAsked);
+    }
+    let after_the_command = argv.len() - asked.len() + RESPOND.len();
+    let Some((given, response)) = the_response(&argv[after_the_command..]) else {
+        return (argv, Handed::AsAsked);
+    };
+    if !takes_a_response_file(runner, project, env) {
+        return (argv, Handed::AsAsked);
+    }
+    let file = match ResponseFile::holding(directory, response) {
+        Ok(file) => file,
+        Err(unwritten) => return (argv, Handed::Unwritten(unwritten)),
+    };
+    let given = given.start + after_the_command..given.end + after_the_command;
+    let mut argv = argv;
+    argv.splice(given, [format!("--file={}", file.0)]);
+    (argv, Handed::InAFile { _held: file })
+}
+
+/// How a write's answer reaches bd.
+enum Handed {
+    /// As it was asked: on the command line, or with no answer at all.
+    AsAsked,
+    /// In a file bd reads while this is held.
+    InAFile { _held: ResponseFile },
+    /// On the command line, because the file bd takes could not be written.
+    Unwritten(std::io::Error),
+}
+
+impl Handed {
+    /// `failure` to make the write, saying why the answer was not in a file
+    /// where bd took one and it could not be written.
+    fn explaining(&self, failure: anyhow::Error) -> anyhow::Error {
+        match self {
+            Self::Unwritten(cause) => failure.context(format!(
+                "the response went to bd on its command line, \
+                 because the file for it could not be written: {cause}"
+            )),
+            Self::AsAsked | Self::InAFile { .. } => failure,
+        }
+    }
+}
+
+/// Where among `words`, the words after `human respond`, the answer is given
+/// by its flag, and the answer. Nothing where no flag gives it, or where more
+/// than one does, since bd takes no file beside one.
+fn the_response(words: &[String]) -> Option<(std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].as_str();
+        if word == "--" {
+            break;
+        }
+        if RESPONSE_FLAGS.contains(&word) {
+            found.push((at..at + 2, words.get(at + 1)?.as_str()));
+            at += 2;
+            continue;
+        }
+        if let Some(response) = RESPONSE_FLAGS.iter().find_map(|flag| joined(word, flag)) {
+            found.push((at..at + 1, response));
+        }
+        at += 1;
+    }
+    match <[_; 1]>::try_from(found) {
+        Ok([one]) => Some(one),
+        Err(_) => None,
+    }
+}
+
+/// How long bd has to say whether it takes a response from a file. bd
+/// answers for help before it opens its store, so this is time to start.
+const ASKING_WHAT_BD_TAKES: Duration = Duration::from_secs(3);
+
+/// Whether `project`'s bd takes a response from a file, as its own help for
+/// `human respond` lists the flags it takes.
+fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> bool {
+    let path = project.path.to_string_lossy();
+    let help = ["-C", path.as_ref(), RESPOND[0], RESPOND[1], "--help"];
+    runner
+        .run_within("bd", &help, Some(&project.path), env, ASKING_WHAT_BD_TAKES)
+        .is_ok_and(|help| {
+            help.lines()
+                .any(|line| line.trim_start().starts_with("--file "))
+        })
+}
+
+/// An answer written out for bd to read, readable only by whoever runs
+/// `bdi`, and removed once let go. Its path is text, as bd's argv is.
+struct ResponseFile(String);
+
+impl ResponseFile {
+    /// How many names a response file tries before the answer goes inline.
+    const NAMES_TRIED: usize = 8;
+
+    /// `response` written to a new file in `directory`, where the file's
+    /// whole path is text.
+    fn holding(directory: &Path, response: &str) -> std::io::Result<Self> {
+        let names = std::iter::repeat_with(Self::unguessable_name).take(Self::NAMES_TRIED);
+        Self::holding_one_of(directory, response, names)
+    }
+
+    /// `response` written under the first of `names` that is free in
+    /// `directory`.
+    fn holding_one_of(
+        directory: &Path,
+        response: &str,
+        names: impl IntoIterator<Item = String>,
+    ) -> std::io::Result<Self> {
+        use std::io::Write as _;
+        let directory = std::path::absolute(directory)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for name in names {
+            let path = directory
+                .join(name)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidFilename))?;
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let held = Self(path);
+                    file.write_all(response.as_bytes())?;
+                    return Ok(held);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A name no other user of the temporary directory can foresee, drawn
+    /// from the keys the standard library seeds at random for each thread.
+    fn unguessable_name() -> String {
+        use std::hash::BuildHasher as _;
+        let drawn = std::hash::RandomState::new().build_hasher();
+        format!("bdi-response-{:016x}", std::hash::Hasher::finish(&drawn))
+    }
+}
+
+impl Drop for ResponseFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The label bd gives a bead that needs a human: the beads `bd human list`
@@ -4915,6 +5100,389 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// What bd asks its own `human respond` with, where bd's flags are
+    /// listed as cobra lists them.
+    fn asking_for_help() -> String {
+        format!("bd -C {} human respond --help", project_dir().display())
+    }
+
+    const HELP_TAKING_A_FILE: &str = "\
+Usage:
+  bd human respond <issue-id> [response...] [flags]
+
+Flags:
+      --file string       Read response text from file
+  -h, --help              help for respond
+  -r, --response string   Response text
+      --stdin             Read response text from stdin
+";
+
+    const HELP_TAKING_ONLY_THE_RESPONSE: &str = "\
+Usage:
+  bd human respond <issue-id> [flags]
+
+Flags:
+  -h, --help              help for respond
+  -r, --response string   Response text (required)
+";
+
+    /// An answer as long as `bdi web`'s form takes, with a line break and
+    /// letters outside ASCII in it, as an A2UI surface's answer has.
+    fn as_long_as_the_form_takes() -> String {
+        let mut answer = String::from("Award the tender I picked — gullrock\na2ui-action: ");
+        while answer.len() < crate::view::address::LARGEST_COMMENT_FORM {
+            answer.push('x');
+        }
+        answer
+    }
+
+    /// The response bd reads from the file `argv` names, where it names one,
+    /// with what else `argv` says of the response.
+    fn read_from_its_file(argv: &[&str]) -> (Option<String>, Vec<String>) {
+        let file = argv
+            .iter()
+            .find_map(|word| word.strip_prefix("--file="))
+            .map(|path| std::fs::read_to_string(path).expect("the file bd is handed is there"));
+        let inline = argv
+            .iter()
+            .filter(|word| word.starts_with("-r") || word.starts_with("--response"))
+            .map(|word| word.to_string())
+            .collect();
+        (file, inline)
+    }
+
+    #[test]
+    fn a_long_response_reaches_a_bd_that_takes_a_file_whole() {
+        let answer = as_long_as_the_form_takes();
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", &answer),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file.as_deref(), Some(answer.as_str()));
+        assert_eq!(inline, Vec::<String>::new());
+    }
+
+    /// A response whose file cannot be written goes inline, and where bd
+    /// then fails, the failure says why the file was not used.
+    #[test]
+    fn a_response_whose_file_cannot_be_written_goes_inline_and_says_why() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+        let asked = Write::Respond.asked("ark-1", "yes");
+        let (argv, env) =
+            writing(&runner, &arkham(), &asked, None, None).expect("the write is spelled");
+        let nowhere = std::env::temp_dir().join(format!("bdi-nowhere-{}", std::process::id()));
+
+        let (argv, handed) =
+            with_the_response_in_a_file(&runner, &arkham(), &env, &asked, argv, &nowhere);
+
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        assert_eq!(
+            read_from_its_file(&argv),
+            (None, vec!["--response=yes".to_string()])
+        );
+        let failure = handed.explaining(anyhow::anyhow!("bd could not be started"));
+        let said = format!("{failure:#}");
+        assert!(said.contains("could not be written"), "{said}");
+        assert!(said.contains("No such file or directory"), "{said}");
+        assert!(said.contains("bd could not be started"), "{said}");
+    }
+
+    /// Linux lets one argument be no longer than 32 pages, so a response
+    /// longer than that cannot start a program inline, and does through a
+    /// file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_response_longer_than_one_argument_may_be_starts_bd_through_a_file() {
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .expect("the system names its page size");
+        let answer = "x".repeat(32 * page + 1);
+        let inline = std::process::Command::new("true")
+            .arg(format!("--response={answer}"))
+            .status()
+            .expect_err("the answer fits in one argument after all");
+        assert_eq!(inline.raw_os_error(), Some(libc::E2BIG), "{inline}");
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let (started, file) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", &answer),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let started = std::process::Command::new("true").args(argv).status()?;
+                Ok((started.success(), read_from_its_file(argv).0))
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert!(started);
+        assert_eq!(file.as_deref(), Some(answer.as_str()));
+    }
+
+    /// `bdi bd` is given the response by `-r` or `--response`, joined to its
+    /// flag or not.
+    #[test]
+    fn a_response_however_its_flag_is_given_reaches_bd_through_a_file() {
+        for given in [
+            &["-r", "yes"][..],
+            &["--response", "yes"],
+            &["--response=yes"],
+            &["-ryes"],
+            &["-r=yes"],
+        ] {
+            let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+            let asked: Vec<String> = ["human", "respond"]
+                .into_iter()
+                .chain(given.iter().copied())
+                .chain(["--", "ark-1"])
+                .map(String::from)
+                .collect();
+
+            let (file, inline) = make(
+                &runner,
+                &arkham(),
+                &asked,
+                None,
+                None,
+                None,
+                |argv, _| Ok(read_from_its_file(argv)),
+                |_| true,
+            )
+            .expect("the response is made");
+
+            assert_eq!(file.as_deref(), Some("yes"), "{given:?}");
+            assert_eq!(inline, Vec::<String>::new(), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn the_file_a_response_is_handed_to_bd_in_is_gone_once_bd_has_read_it() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let handed = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "yes"),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let path = argv
+                    .iter()
+                    .find_map(|word| word.strip_prefix("--file="))
+                    .map(PathBuf::from)
+                    .expect("bd is handed a file");
+                Ok(path)
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert!(!handed.exists(), "{} is still there", handed.display());
+    }
+
+    /// bd reads the file from the tracker's directory rather than from
+    /// `bdi`'s, so a temporary directory given relative to `bdi`'s is named
+    /// to bd in full.
+    #[test]
+    fn a_response_file_made_in_a_relative_directory_is_named_in_full() {
+        let here = std::env::current_dir().expect("the test runs somewhere");
+        let up_to_the_root: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up_to_the_root.join(
+            std::path::absolute(std::env::temp_dir())
+                .expect("the temporary directory can be named in full")
+                .strip_prefix("/")
+                .expect("the temporary directory is named from the root"),
+        );
+
+        let file = ResponseFile::holding(&relative, "yes").expect("the file is written");
+
+        assert!(Path::new(&file.0).is_absolute(), "{}", file.0);
+        assert_eq!(
+            std::fs::read_to_string(&file.0).expect("bd can read it"),
+            "yes"
+        );
+    }
+
+    /// A name already taken in the temporary directory, by another user or
+    /// by a run that was killed, leaves the response to the next free name.
+    #[test]
+    fn a_response_file_takes_the_next_name_where_one_is_taken() {
+        let directory = std::env::temp_dir().join(format!("bdi-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+        std::fs::write(directory.join("taken"), "someone else's").expect("the name is taken");
+
+        let file =
+            ResponseFile::holding_one_of(&directory, "yes", ["taken", "free"].map(String::from))
+                .expect("the file is written");
+
+        let free = directory.join("free");
+        let read = std::fs::read_to_string(&free);
+        let kept = std::fs::read_to_string(directory.join("taken"));
+        drop(file);
+        std::fs::remove_dir_all(&directory).expect("the directory is ours to remove");
+        assert_eq!(read.expect("the response is under the free name"), "yes");
+        assert_eq!(kept.expect("the taken file stays"), "someone else's");
+    }
+
+    /// Two response files made one after the other are named apart.
+    #[test]
+    fn response_files_are_named_apart() {
+        assert_ne!(
+            ResponseFile::unguessable_name(),
+            ResponseFile::unguessable_name()
+        );
+    }
+
+    /// bd is told the file's path as text, so a directory whose name is not
+    /// text gets no file, and the response goes inline.
+    #[cfg(unix)]
+    #[test]
+    fn no_response_file_is_made_where_its_path_cannot_be_told_to_bd() {
+        use std::os::unix::ffi::OsStrExt;
+        let directory = std::env::temp_dir().join(format!("bdi-not-text-{}", std::process::id()));
+        let directory = directory.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+
+        let made = ResponseFile::holding(&directory, "yes");
+
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .expect("the directory is there")
+            .collect();
+        std::fs::remove_dir_all(directory.parent().expect("a parent"))
+            .expect("the directory is ours to remove");
+        assert!(made.is_err());
+        assert_eq!(left.len(), 0, "{left:?}");
+    }
+
+    /// Only whoever runs `bdi` reads what was typed.
+    #[cfg(unix)]
+    #[test]
+    fn the_file_a_response_is_handed_to_bd_in_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let mode = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "yes"),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let path = argv
+                    .iter()
+                    .find_map(|word| word.strip_prefix("--file="))
+                    .expect("bd is handed a file");
+                Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_bd_without_a_file_flag_is_given_the_response_inline() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_ONLY_THE_RESPONSE);
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// A bd that never says what it takes is asked no longer than
+    /// `ASKING_WHAT_BD_TAKES`, and then given the response inline.
+    #[test]
+    fn a_response_goes_inline_where_bd_stalls_saying_whether_it_takes_a_file() {
+        let runner = FakeRunner::default().stalling(&asking_for_help());
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// Not knowing whether bd takes a file is no reason to refuse the
+    /// write, which bd takes inline whatever its version.
+    #[test]
+    fn a_response_goes_inline_where_bd_does_not_say_whether_it_takes_a_file() {
+        let runner =
+            FakeRunner::default().failing(&asking_for_help(), a_failed_dial(&asking_for_help()));
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// Only a response is handed over in a file, so no other write asks bd
+    /// what it takes.
+    #[test]
+    fn a_write_that_is_not_a_response_asks_bd_nothing_first() {
+        let runner = FakeRunner::default();
+
+        let ran = make(
+            &runner,
+            &arkham(),
+            &Write::Close.asked("ark-1", "-r done"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(argv.join(" ")),
+            |_| true,
+        )
+        .expect("the close is made");
+
+        assert!(ran.ends_with("close --reason=-r done -- ark-1"), "{ran}");
+        assert_eq!(runner.calls().len(), 0, "{:?}", runner.calls());
     }
 
     /// A bead's comments come back oldest first, each with who wrote it and

@@ -4,4 +4,6 @@ Patch release, **0.50.0 → 0.50.1**.
 
 ## Highlights
 
-**A bead's window shows a write you made until bdi reads the bead again.** From the press until `bd` answers, the line under the bead's status says the write is under way, such as "responding…", and the bead takes no other write. Once `bd` has taken it, that line says it was made, such as "responded to". The window also stops offering what the write made pointless, so a bead you have just responded to offers no second response.
+**A long response reaches bd whole.** Where your bd takes a response from a file, as bd 1.2.0, 1.2.1 and 1.3.0 onwards do, `bdi` hands it one. So a response as long as `bdi web`'s form takes, such as the answer to an A2UI surface, reaches bd whole from the bead window and from `bdi web` alike. bd 1.2.2 and any bd older than 1.2.0 still take the response on the command line.
+
+**A bead's window shows a write you made until bdi reads the bead again.** While `bd` works, the line under the bead's status says the write is under way, such as "responding…", and once `bd` has taken it, that line says it was made, such as "responded to". Meanwhile the window offers only what the write leaves the bead taking, so a bead you have just responded to offers no second response.
