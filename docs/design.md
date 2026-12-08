@@ -4565,9 +4565,10 @@ in alphabetical order where that renderer keeps the order it wrote them in.
 A press on a tab's title shows its tab. A press on a Modal's trigger opens
 the Modal, or closes it where it is open. `Esc` closes the Modal opened last
 before it leaves the window, and a ring inside it goes back to the Modal's
-trigger. While a Modal is open, `Tab` steps only through what the content of
-the one opened last draws, as the page keeps its focus inside an open Modal,
-and the window's write keys act on nothing. A click on a control or a bead
+trigger. `Shift+Tab` steps back through the same stops, coming round from the
+first to the last. While a Modal is open, `Tab` and `Shift+Tab` step only
+through what the content of the one opened last draws, as the page keeps its
+focus inside an open Modal, and the window's write keys act on nothing. A click on a control or a bead
 outside that content only closes the Modal, as a click on the page's overlay
 does. The window keeps the tab each
 Tabs shows and the Modals open as it keeps what the reader entered. A
@@ -4956,6 +4957,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `q`, `^C` | quit |
 | `Esc` | close a Modal, or go back to the forest from the bead view |
 | `Tab` | move to a Button, input or named bead; Enter acts on it |
+| `S-Tab` | move back to the one before |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |

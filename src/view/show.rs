@@ -380,25 +380,42 @@ impl Show {
     }
 }
 
-/// The bead the window moves to when the reader steps on from the one it is
-/// on, out of the `count` beads this one names — coming round to the first
-/// past the last, and passing over any the forest cannot take them to.
-/// Nothing where none of them can be followed, which is the answer for a bead
-/// that names none at all.
+/// Which way round the ring a step goes: on, as `Tab` steps, or back, as
+/// `Shift+Tab` does.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Forward,
+    Back,
+}
+
+/// The bead the window moves to when the reader steps from the one it is
+/// on, out of the `count` beads this one names, the way `step` goes —
+/// coming round to the first past the last, or to the last before the
+/// first, and passing over any the forest cannot take them to. Nothing
+/// where none of them can be followed, which is the answer for a bead that
+/// names none at all.
 ///
-/// A step from nowhere lands on the first, which is where one would land
-/// coming round from off the end.
+/// A step from nowhere lands where one would coming round from off the end
+/// it starts at: on the first going forward, and on the last going back.
 pub fn stepped(
     from: Option<usize>,
     count: usize,
+    step: Step,
     followable: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     if count == 0 {
         return None;
     }
-    let at = from.unwrap_or(count - 1);
+    let one_step = match step {
+        Step::Forward => 1,
+        Step::Back => count - 1,
+    };
+    let at = from.unwrap_or(match step {
+        Step::Forward => count - 1,
+        Step::Back => 0,
+    });
     (1..=count)
-        .map(|step| (at + step) % count)
+        .map(|taken| (at + taken * one_step) % count)
         .find(|at| followable(*at))
 }
 
@@ -3288,18 +3305,46 @@ mod tests {
     /// by it.
     #[test]
     fn a_first_step_lands_on_the_first_bead_the_page_names() {
-        assert_eq!(stepped(None, 3, all), Some(0));
+        assert_eq!(stepped(None, 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn stepping_past_the_last_comes_round_to_the_first() {
-        assert_eq!(stepped(Some(2), 3, all), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn a_step_moves_one_bead_at_a_time() {
-        assert_eq!(stepped(Some(0), 3, all), Some(1));
-        assert_eq!(stepped(Some(1), 3, all), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Forward, all), Some(2));
+    }
+
+    /// A step back from the first comes round to the last, as `Shift+Tab`
+    /// does wherever a page keeps a focus order.
+    #[test]
+    fn stepping_back_from_the_first_comes_round_to_the_last() {
+        assert_eq!(stepped(Some(0), 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_moves_one_bead_at_a_time() {
+        assert_eq!(stepped(Some(2), 3, Step::Back, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Back, all), Some(0));
+    }
+
+    /// A step back from nowhere lands where one coming round from off the
+    /// start would, on the last.
+    #[test]
+    fn a_first_step_back_lands_on_the_last_bead_the_page_names() {
+        assert_eq!(stepped(None, 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_passes_over_a_bead_the_forest_cannot_go_to() {
+        let only_the_first = |at: usize| at == 0;
+
+        assert_eq!(stepped(None, 3, Step::Back, only_the_first), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Back, only_the_first), Some(0));
     }
 
     /// A bead the forest cannot take the reader to is drawn and says so, and
@@ -3309,18 +3354,18 @@ mod tests {
     fn a_bead_the_forest_cannot_go_to_is_stepped_over() {
         let only_the_last = |at: usize| at == 2;
 
-        assert_eq!(stepped(None, 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(2), 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(0), 3, only_the_last), Some(2));
+        assert_eq!(stepped(None, 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, only_the_last), Some(2));
     }
 
     /// Where none of them can be followed the ring never comes up, which is
     /// also the answer for a bead that names none at all.
     #[test]
     fn a_bead_with_nowhere_to_go_has_no_ring() {
-        assert_eq!(stepped(None, 3, |_| false), None);
-        assert_eq!(stepped(None, 0, all), None);
-        assert_eq!(stepped(Some(1), 0, all), None);
+        assert_eq!(stepped(None, 3, Step::Forward, |_| false), None);
+        assert_eq!(stepped(None, 0, Step::Forward, all), None);
+        assert_eq!(stepped(Some(1), 0, Step::Forward, all), None);
     }
 
     /// The row the window is on is drawn the way the forest draws the row its
