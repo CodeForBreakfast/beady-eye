@@ -4632,14 +4632,15 @@ row narrows.
 
 **A write the window made counts until a read catches up with it,** because
 the window draws the bead as it was last read and bd changes the bead before
-any read can say so. From the press until bd answers, the head and the foot
-say the write is under way, and the bead takes no other write, its A2UI
-surface's Buttons included. A write bd refuses changed nothing, so the bead
-offers what it offered before. Once bd takes a response, a dismissal, a close,
-a reopen or a release, the window offers what bd left the bead taking, so a
-responded bead offers no second response. That holds until a read shows the
-bead updated since the press or taking what bd left it taking, or no longer
-holds it.
+any read can say so. From the press until bd answers, the head says the write
+is under way, as the foot does until the next key, and the bead takes no other
+write, its A2UI surface's Buttons included. A write bd refuses changed nothing,
+so the bead offers what it offered before. Once bd takes a response, a
+dismissal, a close, a reopen or a release, the window offers what bd left the
+bead taking, so a responded bead offers no second response, and a closed bead
+offers no release. That holds until a read catches up with the last write bd
+took: until it shows the bead updated since that write's press or taking what
+bd left it taking, or no longer holds it.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the

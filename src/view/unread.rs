@@ -107,17 +107,22 @@ impl UnreadWrites {
         }
     }
 
-    /// A read has landed, with `node` finding a bead in it. Each taken write
-    /// is forgotten once the read no longer holds its bead, shows it updated
-    /// since the press, or shows it taking what bd left it taking.
+    /// A read has landed, with `node` finding a bead in it. The taken writes
+    /// to a bead are forgotten together once the read has caught up with
+    /// the last of them: once it no longer holds the bead, shows it updated
+    /// since that write's press, or shows it taking what bd left it taking.
     pub fn read<'a>(&mut self, node: impl Fn(&BeadKey) -> Option<&'a Node>) {
-        self.made.retain(|made| {
-            let Some(left) = made.left else {
-                return true;
-            };
-            node(&made.bead)
-                .is_some_and(|node| node.updated_at == made.read_at && Standing::of(node) != left)
-        });
+        let caught_up: Vec<BeadKey> = self
+            .last_taken()
+            .filter(|(made, left)| {
+                !node(&made.bead).is_some_and(|node| {
+                    node.updated_at == made.read_at && Standing::of(node) != *left
+                })
+            })
+            .map(|(made, _)| made.bead.clone())
+            .collect();
+        self.made
+            .retain(|made| made.left.is_none() || !caught_up.contains(&made.bead));
     }
 
     /// Where the writes made to `node` stand.
@@ -130,6 +135,18 @@ impl UnreadWrites {
             }
         }
         unread
+    }
+
+    /// The last write to each bead that bd took, with what it left the bead
+    /// taking.
+    fn last_taken(&self) -> impl Iterator<Item = (&Made, Standing)> {
+        self.made.iter().enumerate().filter_map(|(at, made)| {
+            let left = made.left?;
+            let taken_since = self.made[at + 1..]
+                .iter()
+                .any(|later| later.bead == made.bead && later.left.is_some());
+            (!taken_since).then_some((made, left))
+        })
     }
 
     /// What bd left the bead of the write at `at` taking, after the last
@@ -148,6 +165,7 @@ impl UnreadWrites {
 mod tests {
     use super::*;
     use crate::collect::bd::NEEDS_A_HUMAN;
+    use crate::model::anomaly::Anomaly;
     use crate::model::types::Status;
     use crate::view::draw::tests::node;
 
@@ -273,6 +291,33 @@ mod tests {
             unread.of(&node).awaits_a_human(&node),
             "closed, then reopened"
         );
+    }
+
+    #[test]
+    fn a_read_that_caught_up_with_a_reopen_forgets_the_close_before_it() {
+        let node = awaiting_a_human();
+        let mut unread = UnreadWrites::default();
+        unread.handed(&node, Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node));
+        unread.handed(&node, Write::Reopen);
+        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
+
+        unread.read(|_| Some(&node));
+
+        assert_eq!(unread.of(&node), Unread::Nothing);
+    }
+
+    #[test]
+    fn a_closed_bead_offers_no_release_of_its_claim() {
+        let mut node = a_node("ark-1");
+        node.status = Status::InProgress;
+        node.assignee = Some("deckhand".to_string());
+        node.anomalies = vec![Anomaly::OrphanClaim { refused: None }];
+        let mut unread = UnreadWrites::default();
+        unread.handed(&node, Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node));
+
+        assert!(!unread.of(&node).takes(Write::Release, &node));
     }
 
     #[test]

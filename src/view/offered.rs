@@ -50,12 +50,14 @@ impl Standing {
     }
 
     /// The bead as bd leaves it once it has made `write`: a response, a
-    /// dismissal and a close each close it, a reopen opens it, and a
-    /// release lets go of the claim. The rest leave what it takes alone.
+    /// dismissal and a close each close it, which leaves no claim bdi flags,
+    /// a reopen opens it, and a release lets go of the claim. The rest leave
+    /// what it takes alone.
     pub fn after(self, write: Write) -> Self {
         match write {
             Write::Respond | Write::Dismiss | Write::Close => Standing {
                 closed: true,
+                releasable: false,
                 ..self
             },
             Write::Reopen => Standing {
