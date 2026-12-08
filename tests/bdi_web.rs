@@ -4340,6 +4340,121 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
     }
 }
 
+/// A date and a time a reader types into the shared fixture `inputs`'s
+/// DateTimeInput, key by key, reach bd with its first press of book, as
+/// the fixture expects. The page reads dates in the day-month-year order
+/// of the locale the browser is given.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_date_and_time_typed_into_an_a2ui_datetimeinput_reach_bd() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
+        )
+        .expect("a fixture is JSON")
+    };
+    let mut surface = read("inputs.surface.json");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let expect = read("inputs.expect.json");
+    let press = &expect["presses"][0];
+    let components = surface["createSurface"]["components"]
+        .as_array()
+        .expect("a surface lists its components");
+    let start = components
+        .iter()
+        .find(|drawn| drawn["component"] == "DateTimeInput")
+        .expect("the fixture draws a DateTimeInput");
+
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-datetime-typed",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let opened = format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0);
+    let mut page = browser::Browser::open(&home, &opened, 1200, 800);
+    page.until(
+        "document.readyState === 'complete' \
+         && !!document.querySelector('aside .a2ui[data-drawn]') \
+         && !document.querySelector('aside .a2ui[data-read-only]')",
+        GIVING_UP,
+    );
+    for set in press["set"].as_array().expect("the press sets values") {
+        if set["component"] == start["id"] {
+            continue;
+        }
+        let path = components
+            .iter()
+            .find(|drawn| drawn["id"] == set["component"])
+            .and_then(|drawn| drawn["value"]["@path"].as_str())
+            .expect("a component the press sets is bound to a path");
+        page.evaluate(&format!(
+            "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set({}, {})",
+            serde_json::json!(path),
+            set["value"]
+        ));
+    }
+    let start_id = start["id"].as_str().expect("an id");
+    for (kind, keys) in [("date", "16032027"), ("time", "0545")] {
+        page.evaluate(&format!(
+            "{}.querySelector('input[type={kind}]').focus()",
+            drawing(start_id, 0)
+        ));
+        for key in keys.chars() {
+            page.press(&key.to_string(), false);
+        }
+    }
+    let typed = page.evaluate(&format!(
+        "[...{}.querySelectorAll('input')].map((input) => [input.value, input.validity.badInput])",
+        drawing(start_id, 0)
+    ));
+    assert_eq!(
+        typed,
+        serde_json::json!([["2027-03-16", false], ["05:45", false]]),
+        "the DateTimeInput holds what was typed"
+    );
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("book", 0)),
+    );
+    let giving_up = Instant::now() + GIVING_UP;
+    while answers_asked(&tracker).is_empty() {
+        assert!(
+            Instant::now() < giving_up,
+            "a press on book asked bd for nothing"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = answers_asked(&tracker)
+        .pop()
+        .expect("an answer was asked for");
+    let asked = asked
+        .strip_prefix("respond --response=")
+        .unwrap_or_else(|| panic!("book asked for {asked}"));
+    let (said, action) = asked.rsplit_once('\n').expect("two lines");
+    let (wanted_said, wanted_action) = press["respond"]
+        .as_str()
+        .expect("the press responds")
+        .rsplit_once('\n')
+        .expect("two lines");
+    assert_eq!(said, wanted_said);
+    let typed = |line: &str| -> serde_json::Value {
+        serde_json::from_str(line.strip_prefix("a2ui-action: ").expect("an action line"))
+            .expect("an action message is JSON")
+    };
+    let mut action = typed(action);
+    let mut wanted = typed(wanted_action);
+    wanted["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
+    assert_eq!(action, wanted);
+}
+
 /// A Button that a failing check disables says the first failing check's
 /// message with it, for each press the shared fixture `checks` names, and
 /// says nothing once every check holds. A2UI's renderer draws no message

@@ -44,7 +44,7 @@ pub struct Browser {
 
 impl Browser {
     /// A browser keeping its profile under `home`, with one page `width` by
-    /// `height` pixels, open at `url`.
+    /// `height` pixels, open at `url`, in British English.
     pub fn open(home: &Path, url: &str, width: u32, height: u32) -> Self {
         let (theirs_to_read, to) = pipe();
         let (from, theirs_to_write) = pipe();
@@ -66,6 +66,11 @@ impl Browser {
                 home.join("chromium").display()
             ))
             .env("HOME", home)
+            // LANG decides its locale only where none of these outranks it.
+            .env_remove("LANGUAGE")
+            .env_remove("LC_ALL")
+            .env_remove("LC_MESSAGES")
+            .env("LANG", "en_GB.UTF-8")
             // Its singleton socket goes under TMPDIR, which the flake makes too
             // long for a socket's path; the home is short enough.
             .env("TMPDIR", home)
@@ -133,8 +138,8 @@ impl Browser {
 
     /// Press `key` as a keyboard does, down then up, to whatever has the
     /// focus, holding Ctrl where `with_ctrl`. `key` is a letter, which a
-    /// capital names with Shift held, or a space, `Enter`, `Escape`, `Tab`
-    /// or `Shift+Tab`.
+    /// capital names with Shift held, a digit, or a space, `Enter`,
+    /// `Escape`, `Tab` or `Shift+Tab`.
     pub fn press(&mut self, key: &str, with_ctrl: bool) {
         self.stroke(key, with_ctrl, 0);
     }
@@ -156,6 +161,10 @@ impl Browser {
             "Escape" => ("Escape".to_string(), 27, String::new()),
             "Tab" => ("Tab".to_string(), 9, "\t".to_string()),
             " " => ("Space".to_string(), 32, " ".to_string()),
+            digit if digit.len() == 1 && digit.chars().all(|digit| digit.is_ascii_digit()) => {
+                let keycode = digit.chars().next().expect("a digit") as u32;
+                (format!("Digit{digit}"), keycode, digit.to_string())
+            }
             letter => {
                 let upper = letter.to_ascii_uppercase();
                 let keycode = upper.chars().next().expect("a letter") as u32;

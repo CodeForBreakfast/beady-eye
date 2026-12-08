@@ -51,7 +51,7 @@
 
 import "@a2ui/lit";
 import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
-import { A2uiButton, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
+import { A2uiButton, A2uiDateTimeInput, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
 /**
@@ -145,11 +145,37 @@ class ButtonSayingWhy extends A2uiButton.element {
   }
 }
 
-/** A copy of `catalog` whose Button says why its checks disable it. */
-function sayingWhyAButtonIsDisabled(catalog) {
+/** The `value` of every input, as the browser gives it. */
+const INPUT_VALUE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+
+/**
+ * The catalog's DateTimeInput, whose inputs keep a date the reader is typing.
+ * The renderer writes each change into the data model and sets the value
+ * back on the input before the change event ends. Chrome then takes no more
+ * of the date being typed, even where the value set is the one the input
+ * holds, so such a set is left out.
+ */
+class DateTimeInputKeepingWhatIsTyped extends A2uiDateTimeInput.element {
+  update(changed) {
+    for (const input of this.querySelectorAll("input")) {
+      if (Object.hasOwn(input, "value")) continue;
+      Object.defineProperty(input, "value", {
+        configurable: true,
+        get: INPUT_VALUE.get,
+        set(value) {
+          if (value !== INPUT_VALUE.get.call(this)) INPUT_VALUE.set.call(this, value);
+        },
+      });
+    }
+    super.update(changed);
+  }
+}
+
+/** A copy of `catalog` drawing each component `drawnBy` names with the element it gives. */
+function drawingWith(catalog, drawnBy) {
   return catalog.copyWith({
     components: [...catalog.components.values()].map((component) =>
-      component.name === A2uiButton.name ? { ...component, element: ButtonSayingWhy } : component,
+      drawnBy.has(component.name) ? { ...component, element: drawnBy.get(component.name) } : component,
     ),
   });
 }
@@ -159,7 +185,15 @@ function sayingWhyAButtonIsDisabled(catalog) {
 // component answers to, as the convention does, and draws a surface holding
 // a component nothing names, as the bead window does.
 const processor = new MessageProcessor(
-  [sayingWhyAButtonIsDisabled(takingUnsetArguments(basicCatalog))],
+  [
+    drawingWith(
+      takingUnsetArguments(basicCatalog),
+      new Map([
+        [A2uiButton.name, ButtonSayingWhy],
+        [A2uiDateTimeInput.name, DateTimeInputKeepingWhatIsTyped],
+      ]),
+    ),
+  ],
   (action) => answer(action),
   { validationConfig: { allowOrphanComponents: true } },
 );
