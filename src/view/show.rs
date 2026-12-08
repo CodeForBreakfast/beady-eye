@@ -908,6 +908,10 @@ fn show_window(area: Rect) -> Rect {
 ///
 /// `comments` are the bead's comments as last read, which no collection
 /// carries.
+///
+/// `unread` is the write made from the window that no read has caught up
+/// with, which the head says under the status, and which decides whether a
+/// press on the bead's A2UI surface answers it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn said(
     node: &Node,
