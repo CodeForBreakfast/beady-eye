@@ -31,6 +31,7 @@ use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{self, Content, Level, Line, Note, ProjectLine, Waiting};
 use crate::view::row::{agent_doing, Cell, Layout, Progress, WARNING};
 use crate::view::show::{Page, Prose, Tied, Ties};
+use crate::view::unread::Unread;
 use crate::view::{a2ui, offered, palette, phrase, show, Freshness, Said, Write};
 
 use super::bead::{elided_run, referenced_line};
@@ -1168,6 +1169,7 @@ impl<'a> Drawing<'a> {
         let page = show::said(
             node,
             describing,
+            Unread::Nothing,
             &mentioned,
             &[],
             show::fraction(forest),
@@ -4899,6 +4901,7 @@ mod tests {
         let said = show::said(
             node,
             show::Describing::Description,
+            Unread::Nothing,
             &mentioned,
             &[],
             show::fraction(&forest),

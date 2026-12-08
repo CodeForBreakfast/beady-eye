@@ -485,11 +485,14 @@ impl Node {
     /// Whether bd's `human` commands answer the bead: it is labelled as
     /// needing a human, and it is not closed.
     pub fn awaits_a_human(&self) -> bool {
-        self.status != Status::Closed
-            && self
-                .labels
-                .iter()
-                .any(|label| label == crate::collect::bd::NEEDS_A_HUMAN)
+        self.status != Status::Closed && self.needs_a_human()
+    }
+
+    /// Whether the bead is labelled as needing a human, closed or not.
+    pub fn needs_a_human(&self) -> bool {
+        self.labels
+            .iter()
+            .any(|label| label == crate::collect::bd::NEEDS_A_HUMAN)
     }
 }
 
