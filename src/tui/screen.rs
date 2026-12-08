@@ -1027,13 +1027,8 @@ impl Shown {
     /// Say what bd answered to a write.
     fn wrote(&mut self, wrote: &Wrote) -> bool {
         let (bead, write) = (wrote.bead.clone(), wrote.write);
-        self.unread.answered(
-            &bead,
-            write,
-            wrote.refused.is_some(),
-            self.forest.snapshot().node(&bead),
-            Utc::now(),
-        );
+        self.unread
+            .answered(&bead, write, wrote.refused.is_some(), Utc::now());
         self.said = Some(match &wrote.refused {
             None => Said::Written { bead, write },
             Some(why) => Said::NotWritten {
