@@ -1888,29 +1888,55 @@ fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> b
 struct ResponseFile(String);
 
 impl ResponseFile {
+    /// How many names a response file tries before the answer goes inline.
+    const NAMES_TRIED: usize = 8;
+
     /// `response` written to a new file in `directory`, where the file's
     /// whole path is text.
     fn holding(directory: &Path, response: &str) -> std::io::Result<Self> {
+        let names = std::iter::repeat_with(Self::unguessable_name).take(Self::NAMES_TRIED);
+        Self::holding_one_of(directory, response, names)
+    }
+
+    /// `response` written under the first of `names` that is free in
+    /// `directory`.
+    fn holding_one_of(
+        directory: &Path,
+        response: &str,
+        names: impl IntoIterator<Item = String>,
+    ) -> std::io::Result<Self> {
         use std::io::Write as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::path::absolute(directory)?
-            .join(format!(
-                "bdi-response-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ))
-            .into_os_string()
-            .into_string()
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidFilename))?;
+        let directory = std::path::absolute(directory)?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path)?;
-        let held = Self(path);
-        file.write_all(response.as_bytes())?;
-        Ok(held)
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for name in names {
+            let path = directory
+                .join(name)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidFilename))?;
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let held = Self(path);
+                    file.write_all(response.as_bytes())?;
+                    return Ok(held);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A name no other user of the temporary directory can foresee, drawn
+    /// from the keys the standard library seeds at random for each thread.
+    fn unguessable_name() -> String {
+        use std::hash::BuildHasher as _;
+        let drawn = std::hash::RandomState::new().build_hasher();
+        format!("bdi-response-{:016x}", std::hash::Hasher::finish(&drawn))
     }
 }
 
@@ -5225,7 +5251,8 @@ Flags:
         let here = std::env::current_dir().expect("the test runs somewhere");
         let up_to_the_root: PathBuf = here.components().skip(1).map(|_| "..").collect();
         let relative = up_to_the_root.join(
-            std::env::temp_dir()
+            std::path::absolute(std::env::temp_dir())
+                .expect("the temporary directory can be named in full")
                 .strip_prefix("/")
                 .expect("the temporary directory is named from the root"),
         );
@@ -5236,6 +5263,36 @@ Flags:
         assert_eq!(
             std::fs::read_to_string(&file.0).expect("bd can read it"),
             "yes"
+        );
+    }
+
+    /// A name already taken in the temporary directory, by another user or
+    /// by a run that was killed, leaves the response to the next free name.
+    #[test]
+    fn a_response_file_takes_the_next_name_where_one_is_taken() {
+        let directory = std::env::temp_dir().join(format!("bdi-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+        std::fs::write(directory.join("taken"), "someone else's").expect("the name is taken");
+
+        let file =
+            ResponseFile::holding_one_of(&directory, "yes", ["taken", "free"].map(String::from))
+                .expect("the file is written");
+
+        let free = directory.join("free");
+        let read = std::fs::read_to_string(&free);
+        let kept = std::fs::read_to_string(directory.join("taken"));
+        drop(file);
+        std::fs::remove_dir_all(&directory).expect("the directory is ours to remove");
+        assert_eq!(read.expect("the response is under the free name"), "yes");
+        assert_eq!(kept.expect("the taken file stays"), "someone else's");
+    }
+
+    /// Two response files made one after the other are named apart.
+    #[test]
+    fn response_files_are_named_apart() {
+        assert_ne!(
+            ResponseFile::unguessable_name(),
+            ResponseFile::unguessable_name()
         );
     }
 
