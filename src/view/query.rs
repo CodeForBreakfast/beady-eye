@@ -28,8 +28,22 @@ pub enum Edited {
 }
 
 impl Query {
+    /// A query holding `typed`, with the cursor after it.
+    pub fn holding(typed: &str) -> Query {
+        Query {
+            typed: typed.to_string(),
+            cursor: typed.len(),
+        }
+    }
+
     pub fn typed(&self) -> &str {
         &self.typed
+    }
+
+    /// The characters of the query before the cursor, which is how far into
+    /// it the cursor is drawn where each is drawn as one dot.
+    pub fn characters_before_cursor(&self) -> usize {
+        self.before().chars().count()
     }
 
     /// The columns the query takes up before the cursor, which is how far

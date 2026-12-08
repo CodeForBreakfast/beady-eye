@@ -9,17 +9,20 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Padding};
 use ratatui::Frame;
+use serde_json::Value;
 
 use crate::model::edges::Related;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Node;
-use crate::model::types::{Edge, Status};
+use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
-use crate::view::a2ui;
+use crate::view::a2ui::{
+    self, picture::Pictures, DrawnPressable, Opened, Pressable, Refusal, Surface, Takes, Touched,
+};
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows, Reference};
-use crate::view::fitted::{self, cover, indent, Fitted, Mark, Marked};
+use crate::view::fitted::{self, columns, cover, indent, Fitted, Mark, Marked};
 use crate::view::forest::Forest;
 use crate::view::lines::{Content, Waiting};
 use crate::view::markdown;
@@ -36,6 +39,7 @@ const PARENT: &str = "PARENT";
 const DEPENDS_ON: &str = "DEPENDS ON";
 const CHILDREN: &str = "CHILDREN";
 const BLOCKS: &str = "BLOCKS";
+const COMMENTS: &str = "COMMENTS";
 
 /// The section for the beads the description names. Neither `bd show` nor
 /// beads has one, so the word is coined (see `design.md`'s terminology).
@@ -53,6 +57,9 @@ const STARTED: &str = "started";
 const CLOSED: &str = "closed";
 const DEFER_UNTIL: &str = "defer until";
 const DATE: &str = "%Y-%m-%d";
+
+/// The format `bd show` writes the time a comment was written in.
+const COMMENTED: &str = "%Y-%m-%d %H:%M";
 
 /// How `bd show` separates one label from the next.
 const BETWEEN_LABELS: &str = ", ";
@@ -126,7 +133,42 @@ pub struct Show {
     /// stand for a different bead, so the ring moves without moving and
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
-    on: Option<String>,
+    ///
+    /// Or the Button of the bead's A2UI surface the window is on, by its id
+    /// and instance, for the same reason.
+    on: Option<On>,
+    /// Each Button or input of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    pressable: Vec<Pressable>,
+    /// Whether the ring has moved since the last frame, which brings what it
+    /// is on into view. Only a move does, so the reader can scroll away.
+    moved: bool,
+    /// The first and last row of the page the last frame drew what the ring
+    /// is on across.
+    ring_rows: Option<(usize, usize)>,
+    /// What the reader has done to a bead's A2UI surface, where they have
+    /// done anything.
+    kept: Option<Kept>,
+}
+
+/// What the reader has done to one bead's A2UI surface, stored as `stored`:
+/// the values entered into its inputs and what they opened. Where the
+/// bead's surface key comes to hold another surface, what carries into it
+/// is carried as `bdi web` carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    bead: BeadKey,
+    stored: String,
+    touched: Touched,
+}
+
+/// What the window's ring is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum On {
+    /// One of the beads this one names, by its id.
+    Bead(String),
+    /// A Button or input of the bead's A2UI surface that a press reaches.
+    Pressable(Pressable),
 }
 
 impl Show {
@@ -176,12 +218,153 @@ impl Show {
 
     /// The bead this one names that the window is on.
     pub fn on(&self) -> Option<&str> {
-        self.on.as_deref()
+        match &self.on {
+            Some(On::Bead(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The Button or input of the bead's A2UI surface the window is on.
+    pub fn on_pressable(&self) -> Option<&Pressable> {
+        match &self.on {
+            Some(On::Pressable(button)) => Some(button),
+            _ => None,
+        }
+    }
+
+    /// Each Button or input of the bead's A2UI surface a press reached on the last
+    /// frame, in the order the surface draws them.
+    pub fn pressable(&self) -> &[Pressable] {
+        &self.pressable
     }
 
     /// Put the window on one of the beads this one names.
     pub fn go_to(&mut self, on: &str) {
-        self.on = Some(on.to_string());
+        self.on = Some(On::Bead(on.to_string()));
+        self.moved = true;
+    }
+
+    /// Put the window on a Button or input of the bead's A2UI surface.
+    pub fn press_on(&mut self, button: Pressable) {
+        self.on = Some(On::Pressable(button));
+        self.moved = true;
+    }
+
+    /// Bring what the ring is on back into view where the reader has
+    /// scrolled the window off it, reporting whether they had. `Enter` asks
+    /// this first, so it never presses or follows what the reader cannot see.
+    pub fn bring_back_the_ring(&mut self) -> bool {
+        let out_of_view = self
+            .ring_rows
+            .is_some_and(|(first, last)| last < self.from || first >= self.from + self.room);
+        self.moved |= out_of_view;
+        out_of_view
+    }
+
+    /// Keep `model` as the data model of `node`'s A2UI surface, stored as
+    /// `stored`, with the value the reader has just given at `at`, a JSON
+    /// Pointer, and the values they gave before.
+    pub(crate) fn enter(&mut self, node: &Node, stored: &str, model: Value, at: String) {
+        let touched = self.keeping(node, stored);
+        touched.model = Some(model);
+        touched.given.insert(at);
+        touched.dropped = false;
+    }
+
+    /// Say over `node`'s A2UI surface, stored as `stored`, that it changed
+    /// under an entry the reader was typing a value into and has no place
+    /// for the value.
+    pub(crate) fn dropped_an_entry(&mut self, node: &Node, stored: &str) {
+        self.keeping(node, stored).dropped = true;
+    }
+
+    /// Carry what the reader has done to `node`'s A2UI surface into the one
+    /// its surface key now holds, `stored`, where that is another, as
+    /// `bdi web` carries it: the values they gave, and the ring, where it is
+    /// on a Button or input the new surface draws as the same control. The
+    /// ring goes nowhere where the new surface draws no such control, so
+    /// that `Enter` presses nothing the reader did not mean. The window
+    /// starts keeping for `node` where it was keeping for another bead.
+    pub(crate) fn carry(&mut self, node: &Node, stored: Option<&str>) {
+        let bead = node.key();
+        let kept = self.kept.take().filter(|kept| kept.bead == bead);
+        let Some(stored) = stored else {
+            if self.on_pressable().is_some() {
+                self.go_nowhere();
+            }
+            return;
+        };
+        let kept = match kept {
+            Some(kept) if kept.stored != stored => kept,
+            kept => {
+                self.kept = Some(kept.unwrap_or_else(|| Kept {
+                    bead,
+                    stored: stored.to_string(),
+                    touched: Touched::default(),
+                }));
+                return;
+            }
+        };
+        let carried = a2ui::carried(&kept.touched, stored, &node.id);
+        if let Some(on) = self.on_pressable().cloned() {
+            let takes = if node.awaits_a_human() {
+                Takes::Answers
+            } else {
+                Takes::NoAnswer
+            };
+            let holding = surface(&kept.stored, &node.id, Some(&kept.touched))
+                .ok()
+                .and_then(|was| was.held(&on))
+                .zip(surface(stored, &node.id, Some(&carried)).ok())
+                .and_then(|(held, now)| now.holding(&held, takes));
+            match holding {
+                Some(now) => self.on = Some(On::Pressable(now)),
+                None => self.go_nowhere(),
+            }
+        }
+        self.kept = Some(Kept {
+            bead,
+            stored: stored.to_string(),
+            touched: carried,
+        });
+    }
+
+    /// Keep `opened` as what the reader has opened on `node`'s A2UI
+    /// surface, stored as `stored`.
+    pub(crate) fn open(&mut self, node: &Node, stored: &str, opened: Opened) {
+        self.keeping(node, stored).opened = opened;
+    }
+
+    /// What the window keeps of what the reader has done to `node`'s A2UI
+    /// surface, stored as `stored`, which starts afresh where it kept it for
+    /// another bead or another surface.
+    fn keeping(&mut self, node: &Node, stored: &str) -> &mut Touched {
+        let bead = node.key();
+        let kept = self
+            .kept
+            .take()
+            .filter(|kept| kept.bead == bead && kept.stored == stored)
+            .unwrap_or_else(|| Kept {
+                bead,
+                stored: stored.to_string(),
+                touched: Touched::default(),
+            });
+        &mut self.kept.insert(kept).touched
+    }
+
+    /// What the reader has done to `node`'s A2UI surface, stored under
+    /// `surface_key`, where they have done anything.
+    pub(crate) fn touched_into(&self, node: &Node, surface_key: Option<&str>) -> Option<&Touched> {
+        self.touched(node, surface_of(node, surface_key)?)
+    }
+
+    /// What the reader has done to `node`'s A2UI surface, stored as
+    /// `stored`, where they have done anything.
+    pub(crate) fn touched(&self, node: &Node, stored: &str) -> Option<&Touched> {
+        self.kept
+            .as_ref()
+            .filter(|kept| kept.bead == node.key() && kept.stored == stored)
+            .map(|kept| &kept.touched)
     }
 
     /// Take the window off whatever bead it was on, for a bead this one no
@@ -201,25 +384,42 @@ impl Show {
     }
 }
 
-/// The bead the window moves to when the reader steps on from the one it is
-/// on, out of the `count` beads this one names — coming round to the first
-/// past the last, and passing over any the forest cannot take them to.
-/// Nothing where none of them can be followed, which is the answer for a bead
-/// that names none at all.
+/// Which way round the ring a step goes: on, as `Tab` steps, or back, as
+/// `Shift+Tab` does.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Forward,
+    Back,
+}
+
+/// The bead the window moves to when the reader steps from the one it is
+/// on, out of the `count` beads this one names, the way `step` goes —
+/// coming round to the first past the last, or to the last before the
+/// first, and passing over any the forest cannot take them to. Nothing
+/// where none of them can be followed, which is the answer for a bead that
+/// names none at all.
 ///
-/// A step from nowhere lands on the first, which is where one would land
-/// coming round from off the end.
+/// A step from nowhere lands where one would coming round from off the end
+/// it starts at: on the first going forward, and on the last going back.
 pub fn stepped(
     from: Option<usize>,
     count: usize,
+    step: Step,
     followable: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     if count == 0 {
         return None;
     }
-    let at = from.unwrap_or(count - 1);
+    let one_step = match step {
+        Step::Forward => 1,
+        Step::Back => count - 1,
+    };
+    let at = from.unwrap_or(match step {
+        Step::Forward => count - 1,
+        Step::Back => 0,
+    });
     (1..=count)
-        .map(|step| (at + step) % count)
+        .map(|taken| (at + taken * one_step) % count)
         .find(|at| followable(*at))
 }
 
@@ -378,6 +578,9 @@ pub struct Page {
     pub sections: usize,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
+    /// Each Button or input of the bead's A2UI surface a press reaches, in the order
+    /// the surface draws them, with the spans of the page it is drawn as.
+    pub(crate) pressable: Vec<DrawnPressable>,
     /// The sections that name beads, in the order they are drawn.
     pub tied: Vec<Tied>,
     /// The rows the description's and the notes' sections each take, from
@@ -404,32 +607,88 @@ pub fn surface_of<'a>(node: &'a Node, surface_key: Option<&str>) -> Option<&'a s
     Some(stored)
 }
 
+/// The web address of each Image the bead's surface draws without its
+/// picture, because `pictures` does not hold it, with what the reader has
+/// done to it, `touched`. Nothing where the bead has no surface, or one the
+/// window cannot draw.
+pub(crate) fn wanted_pictures(
+    node: &Node,
+    surface_key: Option<&str>,
+    touched: Option<&Touched>,
+    pictures: &Pictures,
+) -> Vec<String> {
+    let Some(stored) = surface_of(node, surface_key) else {
+        return Vec::new();
+    };
+    surface(stored, &node.id, touched)
+        .and_then(|surface| surface.drawn_with(WANTED_AT, pictures, Takes::NoAnswer))
+        .map(|drawn| drawn.wanted)
+        .unwrap_or_default()
+}
+
+/// The width a surface is drawn at to learn which pictures it wants, which
+/// draws the same Images at any width.
+const WANTED_AT: usize = 80;
+
 /// What a surface key holding a value that is not a string is read as: no
 /// JSON at all.
 const NOT_A_STORED_SURFACE: &str = "";
 
+/// How many comments the tracker says `node` has, which is none where its
+/// row does not say. A listing carries the count and not the comments.
+pub fn comment_count(node: &Node) -> u64 {
+    node.row
+        .fields()
+        .get("comment_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
 /// What the window draws under `DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Describing<'a> {
+pub(crate) enum Describing<'a> {
     /// The description, for a bead with no A2UI surface.
     Description,
     /// The description, for the page, which draws the bead's A2UI surface
     /// with A2UI's own renderer: the section is there even where the
     /// description is empty.
     SurfaceOnThePage,
-    /// The bead's A2UI surface, as its surface key stores it: drawn under
-    /// the description where it can be, and the description with a line
-    /// saying why where not.
-    Surface(&'a str),
+    /// The bead's A2UI surface, as its surface key stores it, the pictures
+    /// the terminal holds for its Images, and what the reader has done to
+    /// it, where they have done anything: drawn under the description where
+    /// it can be, and the description with a line saying why where not.
+    Surface(&'a str, &'a Pictures, Option<&'a Touched>),
 }
 
 impl<'a> Describing<'a> {
-    /// What the window draws under `DESCRIPTION` for a bead whose surface
-    /// key holds `stored`, which is nothing where the bead has no surface or
-    /// the configuration names no key.
-    pub fn of(stored: Option<&'a str>) -> Self {
-        stored.map_or(Describing::Description, Describing::Surface)
+    /// What the window draws under `DESCRIPTION` for `node`, whose A2UI
+    /// surface is stored under `surface_key`, with `pictures` drawn in it and
+    /// what the reader has `touched` on it. The description alone where the
+    /// bead has no surface or the configuration names no key.
+    pub(crate) fn of(
+        node: &'a Node,
+        surface_key: Option<&str>,
+        pictures: &'a Pictures,
+        touched: Option<&'a Touched>,
+    ) -> Self {
+        surface_of(node, surface_key).map_or(Describing::Description, |stored| {
+            Describing::Surface(stored, pictures, touched)
+        })
     }
+}
+
+/// The A2UI surface `stored` for the bead `bead`, with what the reader has
+/// `touched` on it, where they have done anything.
+pub(crate) fn surface(
+    stored: &str,
+    bead: &str,
+    touched: Option<&Touched>,
+) -> Result<Surface, Refusal> {
+    let surface = a2ui::read(stored, bead)?;
+    Ok(match touched {
+        Some(touched) => surface.touched_by(touched),
+        None => surface,
+    })
 }
 
 /// Which of a bead's two pieces of prose a run of the page's rows draws.
@@ -439,10 +698,12 @@ pub enum Prose {
     Notes,
 }
 
-/// What a section of the page holds: prose, or the beads it names.
+/// What a section of the page holds: prose, the beads it names, or the
+/// bead's comments.
 enum Holds {
     Prose(Prose),
     Beads(Ties),
+    Comments,
 }
 
 /// What ties the beads a section of the page names to the bead it shows,
@@ -516,6 +777,7 @@ fn lay_out(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     followable: &dyn Fn(&Related) -> bool,
 ) -> Laid {
@@ -525,6 +787,7 @@ fn lay_out(
         node,
         describing,
         mentioned,
+        comments,
         progress,
         inner.width as usize,
         inner.height as usize,
@@ -537,15 +800,16 @@ fn lay_out(
     }
 }
 
-/// What the window drew on one row of the screen.
+/// What the window drew at one point of the screen.
 ///
-/// A row rather than a point, because a click reaches the loop as its row
-/// alone. So `Beyond` is off the page up or down the screen — the window's
-/// own border, or the foot beneath it — and the forest showing to the left
-/// of the window, on a row the window is on, is not something this can tell
-/// from the page.
+/// Everything but a Button is answered by its row alone. So `Beyond` is off
+/// the page up or down the screen — the window's own border, or the foot
+/// beneath it — and the forest showing to the left of the window, on a row
+/// the window is on, is not something this can tell from the page.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Drawn<'a> {
+    /// A Button or input of the bead's A2UI surface that a press reaches.
+    Pressable(Pressable),
     /// One of the beads this one names, by its id.
     Related(&'a str),
     /// A row of the page that names none: the bead's own facts, its prose, a
@@ -566,21 +830,38 @@ pub enum Drawn<'a> {
 /// drawn whatever colour its id takes, and the page a pointer landed on is
 /// the page the reader was looking at.
 #[allow(clippy::too_many_arguments)]
-pub fn drawn_at<'a>(
+pub(crate) fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
     describing: Describing,
     mentioned: &'a [Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &Show,
-    row: u16,
+    (column, row): (u16, u16),
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
-    let Laid { page, inner, .. } = lay_out(area, node, describing, mentioned, progress, followable);
+    let Laid { page, inner, .. } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
     }
     let at = view.from + usize::from(row - inner.y);
+    let across = usize::from(column.saturating_sub(inner.x));
+    let pressed = page.pressable.iter().find(|button| {
+        button
+            .spans
+            .iter()
+            .filter(|(drawn, _)| *drawn == at)
+            .any(|&(_, span)| {
+                let starts = columns(&page.rows[at][..span]);
+                (starts..starts + page.rows[at][span].width()).contains(&across)
+            })
+    });
+    if let Some(button) = pressed {
+        return Drawn::Pressable(button.pressable.clone());
+    }
     related(node, mentioned)
         .into_iter()
         .zip(page.related)
@@ -632,10 +913,15 @@ fn show_window(area: Rect) -> Rect {
 /// `followable` is whether the forest can take the reader to a bead this one
 /// names, which only the forest can say and which decides the colour of that
 /// bead's id.
-pub fn said(
+///
+/// `comments` are the bead's comments as last read, which no collection
+/// carries.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn said(
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     width: usize,
     window: usize,
@@ -760,7 +1046,9 @@ pub fn said(
     let Described {
         rows: described,
         links: mut surface_links,
+        pressable: mut surface_pressable,
     } = described(node, describing, room, &prose);
+    let mut pressable = Vec::new();
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -793,6 +1081,7 @@ pub fn said(
             tied(NAMED, mentioned),
             Holds::Beads(Ties::Mentions),
         ),
+        (COMMENTS, commented(comments, room), Holds::Comments),
     ] {
         if body.is_empty() {
             continue;
@@ -810,6 +1099,16 @@ pub fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
+                    pressable.extend(surface_pressable.drain(..).map(|button| {
+                        DrawnPressable {
+                            spans: button
+                                .spans
+                                .into_iter()
+                                .map(|(row, span)| (drawn.start + row, span))
+                                .collect(),
+                            ..button
+                        }
+                    }));
                 }
                 written.push((from..drawn.end, prose));
             }
@@ -821,6 +1120,7 @@ pub fn said(
                     beads: drawn,
                 });
             }
+            Holds::Comments => {}
         }
         rows.extend(body);
     }
@@ -831,17 +1131,43 @@ pub fn said(
         badges: badged,
         sections,
         related,
+        pressable,
         tied: lists,
         prose: written,
         marks,
     }
 }
 
-/// The rows under `DESCRIPTION`, with the links among the surface's rows by
-/// the row of the section they are on.
+/// The rows under `COMMENTS`, `room` columns wide inside the indent: each
+/// comment under the time it was written and who wrote it, as `bd show`
+/// prints them, its text indented a step further.
+fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
+    let step = indent();
+    comments
+        .iter()
+        .flat_map(|comment| {
+            let head = indented(vec![
+                Span::styled(
+                    comment.created_at.format(COMMENTED).to_string(),
+                    palette::QUIET,
+                ),
+                Span::raw(format!(" {}", comment.author)),
+            ]);
+            let text = markdown::rows(&comment.text, room.saturating_sub(step.len()))
+                .into_iter()
+                .map(|row| indented(indented(row)));
+            std::iter::once(head).chain(text)
+        })
+        .collect()
+}
+
+/// The rows under `DESCRIPTION`, with the links among the surface's rows and
+/// the spans of each Button a press reaches, by the row of the section they
+/// are on.
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
+    pressable: Vec<DrawnPressable>,
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -851,6 +1177,9 @@ struct Described {
 /// saying it is the surface. One it cannot draw starts with a line saying
 /// why, then the description, which is the bead's record. The line wraps
 /// rather than being cut, because the reason is what it is there to say.
+/// Where the stored surface changed under the reader and left out something
+/// they gave, a quiet line says so ahead of the description, as the page's
+/// does.
 fn described(
     node: &Node,
     describing: Describing,
@@ -874,8 +1203,9 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
+        pressable: Vec::new(),
     };
-    let stored = match describing {
+    let (stored, pictures, touched) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -885,38 +1215,76 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored) => stored,
+        Describing::Surface(stored, pictures, touched) => (stored, pictures, touched),
     };
-    let drawn = match a2ui::read(stored, &node.id).and_then(|surface| surface.drawn(room)) {
+    let takes = if node.awaits_a_human() {
+        Takes::Answers
+    } else {
+        Takes::NoAnswer
+    };
+    let dropped = if touched.is_some_and(|touched| touched.dropped) {
+        quiet(phrase::surface_changed_dropping_words().to_string())
+    } else {
+        Vec::new()
+    };
+    let drawn = match surface(stored, &node.id, touched)
+        .and_then(|surface| surface.drawn_with(room, pictures, takes))
+    {
         Ok(drawn) => drawn,
         Err(refusal) => {
             let mut rows = quiet(phrase::surface_refused(&refusal));
+            rows.extend(dropped);
             rows.extend(description());
             return alone(rows);
         }
     };
     let above = a2ui::above_surface(&said);
-    let mut rows = prose(&above);
-    if !rows.is_empty() {
+    let mut rows = dropped;
+    let above_rows = prose(&above);
+    if !above_rows.is_empty() {
+        rows.extend(above_rows);
         rows.push(Vec::new());
     }
     rows.extend(quiet(phrase::surface_drawn(above != said)));
     let first = rows.len();
-    let links = drawn
+    let linked = drawn
         .links
         .into_iter()
-        .map(|(row, span, to)| {
+        .map(|(row, span, to)| (row, span, Marked::Link(to)));
+    let placed = drawn
+        .placed
+        .into_iter()
+        .map(|(row, span, how)| (row, span, Marked::Placed(how)));
+    let links = linked
+        .chain(placed)
+        .map(|(row, span, is)| {
             let mark = Mark {
                 block: fitted::Block::Identity,
                 // The indent is the row's first span.
                 at: span + 1,
-                is: Marked::Link(to),
+                is,
             };
             (first + row, mark)
         })
         .collect();
+    let pressable = drawn
+        .pressable
+        .into_iter()
+        .map(|button| DrawnPressable {
+            spans: button
+                .spans
+                .into_iter()
+                .map(|(row, span)| (first + row, span + 1))
+                .collect(),
+            ..button
+        })
+        .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    Described { rows, links }
+    Described {
+        rows,
+        links,
+        pressable,
+    }
 }
 
 /// The bead the window shows, as the reference its head draws: its glyph,
@@ -1085,16 +1453,18 @@ fn dimmed_if_closed(status: &Status) -> Style {
 /// page's tone.
 ///
 /// The bead the window is on is drawn as the forest draws the row the
-/// selection is on, and brought inside the window where the last frame left
-/// it beyond what there was room for — a ring nobody can see is a ring the
-/// reader has lost.
+/// selection is on, and brought inside the window on the frame after the
+/// ring moves to it — a ring nobody can see is a ring the reader has lost.
+/// After that the window stays where the reader scrolls it, until `Enter`
+/// brings it back.
 #[allow(clippy::too_many_arguments)]
-pub fn show(
+pub(crate) fn show(
     frame: &mut Frame,
     area: Rect,
     node: &Node,
     describing: Describing,
     mentioned: &[Related],
+    comments: &[Comment],
     progress: Option<Progress>,
     view: &mut Show,
     followable: &dyn Fn(&Related) -> bool,
@@ -1103,7 +1473,9 @@ pub fn show(
         page,
         window,
         inner,
-    } = lay_out(area, node, describing, mentioned, progress, followable);
+    } = lay_out(
+        area, node, describing, mentioned, comments, progress, followable,
+    );
     if window.is_empty() {
         return;
     }
@@ -1111,12 +1483,45 @@ pub fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
+    view.pressable = page
+        .pressable
+        .iter()
+        .map(|button| button.pressable.clone())
+        .collect();
     let on = view
         .on()
         .and_then(|id| at(node, mentioned, id))
         .and_then(|at| page.related.get(at).copied());
-    if let Some(row) = on {
+    let moved = std::mem::take(&mut view.moved);
+    if let Some(row) = on.filter(|_| moved) {
         view.reveal(row);
+    }
+    view.ring_rows = on.map(|row| (row, row));
+    let mut rows = page.rows;
+    if let Some(button) = view.on_pressable().cloned() {
+        match page
+            .pressable
+            .iter()
+            .find(|drawn| drawn.pressable == button)
+        {
+            Some(drawn) => {
+                for &(row, span) in &drawn.spans {
+                    let span = &mut rows[row][span];
+                    span.style = span.style.patch(palette::SELECTED);
+                }
+                if let Some(&(first, _)) = drawn.spans.first().filter(|_| moved) {
+                    view.reveal(first);
+                }
+                view.ring_rows = drawn
+                    .spans
+                    .first()
+                    .zip(drawn.spans.last())
+                    .map(|(&(first, _), &(last, _))| (first, last));
+            }
+            // A press no longer reaches it, so the ring is an offer of
+            // nothing, and goes.
+            None => view.go_nowhere(),
+        }
     }
     let block = block.title(Span::styled(
         phrase::bead_window_title(&node.id, view.from, view.room, view.total),
@@ -1125,8 +1530,7 @@ pub fn show(
     cover(frame, window);
     frame.render_widget(block, window);
 
-    for (n, row) in page
-        .rows
+    for (n, row) in rows
         .into_iter()
         .skip(view.from)
         .take(inner.height as usize)
@@ -1315,9 +1719,31 @@ mod tests {
                 node,
                 describing,
                 &[],
+                &[],
                 progress,
                 view,
                 followable,
+            )
+        })
+        .rows()
+        .into_iter()
+        .map(|row| row.trim_end().to_string())
+        .collect()
+    }
+
+    /// The window over `node` with `comments` read for it.
+    fn drawn_commented(node: &Node, comments: &[Comment], width: u16, height: u16) -> Vec<String> {
+        Painted::drawn_by(width, height, |frame| {
+            show(
+                frame,
+                frame.area(),
+                node,
+                Describing::Description,
+                &[],
+                comments,
+                None,
+                &mut Show::default(),
+                &nothing_followable,
             )
         })
         .rows()
@@ -1394,6 +1820,57 @@ mod tests {
                 "│                                          │",
                 "│ ◐ dun-7.1  re-point the dish             │",
                 "│   in_progress · P2 · task                │",
+                "└──────────────────────────────────────────┘",
+                "",
+            ]
+        );
+    }
+
+    /// A bead's comments come last, as `bd show` prints them: each under the
+    /// time it was written and who wrote it, oldest first.
+    #[test]
+    fn a_beads_comments_are_shown_with_their_authors_and_times() {
+        let bare = Node {
+            agent: None,
+            row: Printed::saying("", ""),
+            created_by: None,
+            assignee: None,
+            created_at: None,
+            updated_at: None,
+            metadata: Default::default(),
+            metadata_not_strings: Default::default(),
+            parent: None,
+            depends_on: Vec::new(),
+            children: Vec::new(),
+            blocks: Vec::new(),
+            ..a_bead()
+        };
+        let comments = [
+            Comment {
+                author: "Rowan Ash".to_string(),
+                text: "the harbour chart is half drawn".to_string(),
+                created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+            },
+            Comment {
+                author: "kim".to_string(),
+                text: "The crane is booked.".to_string(),
+                created_at: "2026-10-07T14:05:00Z".parse().expect("a time"),
+            },
+        ];
+
+        assert_eq!(
+            drawn_commented(&bare, &comments, 44, 12),
+            vec![
+                "┌dun-7.1───────────────────────────────────┐",
+                "│                                          │",
+                "│ ◐ dun-7.1  re-point the dish             │",
+                "│   in_progress · P2 · task                │",
+                "│                                          │",
+                "│ COMMENTS                                 │",
+                "│   2026-10-06 09:20 Rowan Ash             │",
+                "│     the harbour chart is half drawn      │",
+                "│   2026-10-07 14:05 kim                   │",
+                "│     The crane is booked.                 │",
                 "└──────────────────────────────────────────┘",
                 "",
             ]
@@ -1767,9 +2244,10 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &view,
-                        drawn_on(&rows, drawn_as),
+                        (0, drawn_on(&rows, drawn_as)),
                         &nothing_followable,
                     ),
                     Drawn::Related(id),
@@ -1796,9 +2274,10 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     &view,
-                    drawn_on(&rows, drawn_as),
+                    (0, drawn_on(&rows, drawn_as)),
                     &nothing_followable,
                 ),
                 Drawn::Page,
@@ -1823,9 +2302,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                drawn_on(&rows, "┌dun-7.1"),
+                (0, drawn_on(&rows, "┌dun-7.1")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1837,9 +2317,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                drawn_on(&rows, "└─"),
+                (0, drawn_on(&rows, "└─")),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1868,9 +2349,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                under,
+                (0, under),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -1900,9 +2382,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                drawn_on(&after, "dun-7.4  file the licence"),
+                (0, drawn_on(&after, "dun-7.4  file the licence")),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.4"),
@@ -1937,9 +2420,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                under_the_blank_row,
+                (0, under_the_blank_row),
                 &nothing_followable,
             ),
             Drawn::Related("dun-7.1.1"),
@@ -1951,9 +2435,10 @@ mod tests {
                 &bead,
                 Describing::Description,
                 &[],
+                &[],
                 None,
                 &view,
-                under_the_blank_row - 1,
+                (0, under_the_blank_row - 1),
                 &nothing_followable,
             ),
             Drawn::Beyond,
@@ -2232,6 +2717,7 @@ mod tests {
                         &bead,
                         Describing::Description,
                         &[],
+                        &[],
                         None,
                         &mut view,
                         &nothing_followable,
@@ -2242,6 +2728,7 @@ mod tests {
                         over(width, height),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         &nothing_followable,
@@ -2292,6 +2779,7 @@ mod tests {
                 frame.area(),
                 node,
                 Describing::Description,
+                &[],
                 &[],
                 None,
                 &mut Show::default(),
@@ -2674,6 +3162,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             60,
             60,
@@ -2747,6 +3236,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             60,
             60,
@@ -2780,18 +3270,46 @@ mod tests {
     /// by it.
     #[test]
     fn a_first_step_lands_on_the_first_bead_the_page_names() {
-        assert_eq!(stepped(None, 3, all), Some(0));
+        assert_eq!(stepped(None, 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn stepping_past_the_last_comes_round_to_the_first() {
-        assert_eq!(stepped(Some(2), 3, all), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn a_step_moves_one_bead_at_a_time() {
-        assert_eq!(stepped(Some(0), 3, all), Some(1));
-        assert_eq!(stepped(Some(1), 3, all), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Forward, all), Some(2));
+    }
+
+    /// A step back from the first comes round to the last, as `Shift+Tab`
+    /// does wherever a page keeps a focus order.
+    #[test]
+    fn stepping_back_from_the_first_comes_round_to_the_last() {
+        assert_eq!(stepped(Some(0), 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_moves_one_bead_at_a_time() {
+        assert_eq!(stepped(Some(2), 3, Step::Back, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Back, all), Some(0));
+    }
+
+    /// A step back from nowhere lands where one coming round from off the
+    /// start would, on the last.
+    #[test]
+    fn a_first_step_back_lands_on_the_last_bead_the_page_names() {
+        assert_eq!(stepped(None, 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_passes_over_a_bead_the_forest_cannot_go_to() {
+        let only_the_first = |at: usize| at == 0;
+
+        assert_eq!(stepped(None, 3, Step::Back, only_the_first), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Back, only_the_first), Some(0));
     }
 
     /// A bead the forest cannot take the reader to is drawn and says so, and
@@ -2801,18 +3319,18 @@ mod tests {
     fn a_bead_the_forest_cannot_go_to_is_stepped_over() {
         let only_the_last = |at: usize| at == 2;
 
-        assert_eq!(stepped(None, 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(2), 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(0), 3, only_the_last), Some(2));
+        assert_eq!(stepped(None, 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, only_the_last), Some(2));
     }
 
     /// Where none of them can be followed the ring never comes up, which is
     /// also the answer for a bead that names none at all.
     #[test]
     fn a_bead_with_nowhere_to_go_has_no_ring() {
-        assert_eq!(stepped(None, 3, |_| false), None);
-        assert_eq!(stepped(None, 0, all), None);
-        assert_eq!(stepped(Some(1), 0, all), None);
+        assert_eq!(stepped(None, 3, Step::Forward, |_| false), None);
+        assert_eq!(stepped(None, 0, Step::Forward, all), None);
+        assert_eq!(stepped(Some(1), 0, Step::Forward, all), None);
     }
 
     /// The row the window is on is drawn the way the forest draws the row its
@@ -2833,6 +3351,7 @@ mod tests {
                     &bead,
                     Describing::Description,
                     &[],
+                    &[],
                     None,
                     view,
                     &everything_followable,
@@ -2850,6 +3369,7 @@ mod tests {
                         frame.area(),
                         &bead,
                         Describing::Description,
+                        &[],
                         &[],
                         None,
                         view,
@@ -2883,6 +3403,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -2913,6 +3434,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            &[],
             &[],
             None,
             58,
@@ -2947,6 +3469,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -2977,6 +3500,7 @@ mod tests {
             &bead,
             Describing::Description,
             &[],
+            &[],
             None,
             58,
             60,
@@ -3006,6 +3530,26 @@ mod tests {
         view.fit(total, room);
         view.from = from;
         view
+    }
+
+    /// The ring is brought back only where none of the rows it was drawn
+    /// across is inside the window, and bringing it back reveals it on the
+    /// next frame.
+    #[test]
+    fn the_ring_is_brought_back_only_from_out_of_view() {
+        let brought_back = |rows: (usize, usize)| {
+            let mut view = looking(10, 8, 40);
+            view.ring_rows = Some(rows);
+            let back = view.bring_back_the_ring();
+            assert_eq!(view.moved, back, "{rows:?}");
+            back
+        };
+
+        assert!(!brought_back((10, 10)), "on the window's top row");
+        assert!(!brought_back((17, 17)), "on the window's bottom row");
+        assert!(!brought_back((8, 10)), "running on into the window");
+        assert!(brought_back((9, 9)), "just above the window");
+        assert!(brought_back((18, 18)), "just below the window");
     }
 
     /// Scrolling up to a row above the window puts that row at the top and
@@ -3147,6 +3691,7 @@ mod tests {
                     frame.area(),
                     node,
                     describing,
+                    &[],
                     &[],
                     None,
                     &mut Show::default(),
@@ -3388,7 +3933,10 @@ mod tests {
             "│",
         ];
         wanted.extend(SURFACE_ROWS);
-        assert_eq!(section_describing(Describing::Surface(SURFACE)), wanted);
+        assert_eq!(
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE, None)),
+            wanted
+        );
     }
 
     /// The part of the description its marker lines mark is left out where
@@ -3405,7 +3953,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(SURFACE, Pictures::NONE, None)
+            ),
             wanted
         );
     }
@@ -3420,7 +3971,10 @@ mod tests {
         ];
         wanted.extend(&SURFACE_ROWS[1..]);
         assert_eq!(
-            section_of(&a_marked_bead(whole), Describing::Surface(SURFACE)),
+            section_of(
+                &a_marked_bead(whole),
+                Describing::Surface(SURFACE, Pictures::NONE, None)
+            ),
             wanted
         );
     }
@@ -3439,7 +3993,10 @@ mod tests {
             ],
             "dataModel":{"asks":[]}}}"#;
         assert_eq!(
-            section_of(&a_marked_bead(MARKED), Describing::Surface(empty)),
+            section_of(
+                &a_marked_bead(MARKED),
+                Describing::Surface(empty, Pictures::NONE, None)
+            ),
             [
                 "│ DESCRIPTION",
                 "│   Point it at the new bird.",
@@ -3457,7 +4014,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE, None)),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -3474,7 +4031,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE, None))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -3484,7 +4041,10 @@ mod tests {
     #[test]
     fn a_description_drawn_without_its_surface_leaves_out_only_its_marker_lines() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
-        for describing in [Describing::Description, Describing::Surface(&elsewhere)] {
+        for describing in [
+            Describing::Description,
+            Describing::Surface(&elsewhere, Pictures::NONE, None),
+        ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
                 section[section.len() - 5..],
@@ -3503,7 +4063,12 @@ mod tests {
     /// The image's URL is a link the terminal can open, as a badge's is.
     #[test]
     fn an_images_url_is_a_link_in_the_window() {
-        let said = symbols_describing(&a_bead(), Describing::Surface(SURFACE), 90, 40);
+        let said = symbols_describing(
+            &a_bead(),
+            Describing::Surface(SURFACE, Pictures::NONE, None),
+            90,
+            40,
+        );
         assert!(
             said.contains(
                 &hyperlink(MOUNT, MOUNT).expect("this vocabulary holds no control character")

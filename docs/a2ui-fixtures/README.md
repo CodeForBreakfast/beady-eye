@@ -27,7 +27,8 @@ Every fixture is two files:
 | `above_surface` | What a viewer draws of the description above the surface, only where `draws` is `true`. |
 | `without_surface` | What a viewer draws of the description where it draws the description alone. |
 
-`because` names one of the reasons in section 2 of the convention:
+`because` names one of the reasons in section 2 of the convention, or
+`too_large` or `grows`, which are `bdi`'s own:
 
 | `because` | The surface |
 |---|---|
@@ -37,6 +38,8 @@ Every fixture is two files:
 | `catalog` | names a catalog other than A2UI v1.0's basic catalog. |
 | `component` | uses a component that is not in the basic catalog. |
 | `agent_function` | calls a function that the basic catalog does not define, so A2UI would send the call to an agent. |
+| `too_large` | nests its components more than sixty-four deep, or draws more than ten thousand of them, counting a component once for each place it is drawn. The convention sets no limit, so a renderer elsewhere may draw it. |
+| `grows` | holds an input that could lengthen a list a template draws, so the reader could take it past those ten thousand. A renderer elsewhere may draw it. |
 
 Each entry in `texts` names a Text by its `component` id and gives the
 `text` it resolves to. Inside a list template, `item` is the index of the
@@ -46,8 +49,8 @@ Each entry in `presses` holds these keys:
 
 - **`set`** lists the inputs the reader changes, in order. Each `value` is
   what the input writes to the data model: a string for a TextField or a
-  DateTimeInput, a boolean for a CheckBox, and the chosen option values for a
-  ChoicePicker.
+  DateTimeInput, a boolean for a CheckBox, a number for a Slider, and the
+  chosen option values for a ChoicePicker.
 - **`press`** names the Button, and `item` picks its instance inside a list
   template.
 - **`at`** is the time of the press, which the action message carries as its
@@ -84,10 +87,12 @@ timestamp's date and time as they are written, so no time zone changes them.
 The fixtures that draw use these components and functions of A2UI v1.0's
 basic catalog between them:
 
-- **Layout:** `Column`, `Row`, `List` with a template, `Card` and `Divider`.
-- **Display:** `Text` with markdown, `Icon` and `Image`.
-- **Input:** `Button`, `TextField`, `CheckBox`, `ChoicePicker` and
-  `DateTimeInput`.
+- **Layout:** `Column`, `Row`, `List` with a template, `Card`, `Divider`,
+  `Tabs` and `Modal`.
+- **Display:** `Text` with markdown, `Icon`, `Image`, `Video` and
+  `AudioPlayer`.
+- **Input:** `Button`, `TextField`, `CheckBox`, `ChoicePicker`,
+  `DateTimeInput` and `Slider`.
 - **Functions:** `formatString`, `formatNumber`, `formatCurrency`,
   `formatDate`, `pluralize`, `required`, `length`, `regex`, `and`, `or`, `not`
   and `openUrl`.

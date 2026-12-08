@@ -544,7 +544,8 @@ fn listening<F: Fn(UnixStream) + Send + Sync + 'static>(
     // instead: a bound socket's descriptor stats as its own inode on sockfs,
     // which is a different device from the directory entry the name is.
     let bound = file_at(&at);
-    hold_a_spare();
+    // A run with no descriptor free holds the spare once one frees.
+    let _ = hold_a_spare(&mut locked(&SPARE));
 
     thread::spawn(move || accept(queued(&channel), &each, &*taking));
 
@@ -987,23 +988,34 @@ fn accept<F: Fn(UnixStream) + Send + Sync + 'static>(
 /// the queue does not fill while the run waits for one. A full queue would
 /// leave every connect waiting, and on some systems refused as a dead
 /// socket's is, so another `bdi` would take the name of a live one.
+///
+/// The spare is held again before a connection is taken, and no connection
+/// is taken while the run cannot hold it. A run that lost its spare and
+/// served the next descriptor to free to a connection instead would hold no
+/// spare, and at its limit could neither take the next connection nor turn
+/// it away. Holding it first leaves the run as it was before it lost the
+/// spare: at its limit, it turns connections away and says so, and it takes
+/// one again once a descriptor beyond the spare frees.
 fn queued(channel: &UnixListener) -> impl Iterator<Item = Accepted> + '_ {
     std::iter::repeat_with(move || loop {
         if let Err(why) = until_one_waits(channel) {
+            return Accepted::Failed(why);
+        }
+        let mut spare = locked(&SPARE);
+        if let Some(why) = no_spare_at_the_limit(&mut spare) {
             return Accepted::Failed(why);
         }
         match channel.accept() {
             // A connection takes its listener's nonblocking flag on some
             // systems, and is read and written as one that waits.
             Ok((connection, _)) => {
-                hold_a_spare();
                 return match connection.set_nonblocking(false) {
                     Ok(()) => Accepted::Taken(connection),
                     Err(why) => Accepted::Failed(why),
                 };
             }
             Err(why) if why.kind() == ErrorKind::WouldBlock => continue,
-            Err(why) if no_descriptor_free(&why) && turned_one_away(channel) => {
+            Err(why) if no_descriptor_free(&why) && turned_one_away(channel, &mut spare) => {
                 return Accepted::TurnedAway(why)
             }
             Err(why) => return Accepted::Failed(why),
@@ -1018,37 +1030,55 @@ fn no_descriptor_free(why: &io::Error) -> bool {
 
 /// A descriptor held for the whole run, so that a run with no other free
 /// can still take a connection to close it. One serves every socket the run
-/// listens on.
+/// listens on. Each socket holds it locked from before its accept until
+/// after, so one cannot take the descriptor another gives up to turn a
+/// connection away.
 static SPARE: Mutex<Option<fs::File>> = Mutex::new(None);
 
-/// Hold the spare, where the run does not hold it already.
-fn hold_a_spare() {
-    let mut spare = locked(&SPARE);
+/// Hold the spare, where the run does not hold it already, or say why it
+/// cannot.
+fn hold_a_spare(spare: &mut Option<fs::File>) -> io::Result<()> {
     if spare.is_none() {
-        *spare = a_spare();
+        *spare = Some(a_spare()?);
     }
+    Ok(())
 }
 
-fn a_spare() -> Option<fs::File> {
-    fs::File::open("/dev/null").ok()
+fn a_spare() -> io::Result<fs::File> {
+    fs::File::open("/dev/null")
 }
+
+/// Why the run cannot hold the spare, where that is the run holding as many
+/// files as it may. A spare that cannot be opened for any other reason only
+/// leaves the run unable to turn a connection away.
+fn no_spare_at_the_limit(spare: &mut Option<fs::File>) -> Option<io::Error> {
+    hold_a_spare(spare).err().filter(no_descriptor_free)
+}
+
+/// How often a run that holds no spare tries to hold one again while no
+/// connection waits.
+const UNTIL_HOLDING_THE_SPARE_AGAIN: Duration = Duration::from_millis(100);
 
 /// Whether a connection waiting on `channel` was taken on the spare and
 /// closed. Another thread can take the descriptor the spare gives up before
-/// the accept does, and the spare is then held again once a connection is
-/// taken.
-fn turned_one_away(channel: &UnixListener) -> bool {
-    let mut spare = locked(&SPARE);
-    let Some(given_up) = spare.take().or_else(a_spare) else {
+/// the accept does, or after the connection is closed and before the spare
+/// is opened again. The run then holds no spare until a descriptor frees.
+fn turned_one_away(channel: &UnixListener, spare: &mut Option<fs::File>) -> bool {
+    let Some(given_up) = spare.take().or_else(|| a_spare().ok()) else {
         return false;
     };
     drop(given_up);
     let turned = channel.accept().is_ok();
-    *spare = a_spare();
+    *spare = a_spare().ok();
     turned
 }
 
 /// Wait until a connection is queued on `channel`, without a descriptor.
+/// While the run is at its limit and holds no spare, it tries to hold one
+/// again every [`UNTIL_HOLDING_THE_SPARE_AGAIN`], so the spare takes a
+/// descriptor that frees before the next connection does. Only turning a
+/// connection away gives the spare up, so the socket that lost it is the one
+/// that comes back here to try again.
 fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut waiting = libc::pollfd {
@@ -1057,8 +1087,14 @@ fn until_one_waits(channel: &UnixListener) -> io::Result<()> {
         revents: 0,
     };
     loop {
-        if unsafe { libc::poll(&mut waiting, 1, -1) } >= 0 {
-            return Ok(());
+        let patience = match no_spare_at_the_limit(&mut locked(&SPARE)) {
+            None => -1,
+            Some(_) => UNTIL_HOLDING_THE_SPARE_AGAIN.as_millis() as libc::c_int,
+        };
+        match unsafe { libc::poll(&mut waiting, 1, patience) } {
+            0 => continue,
+            queued if queued > 0 => return Ok(()),
+            _ => {}
         }
         let why = io::Error::last_os_error();
         if why.kind() != ErrorKind::Interrupted {

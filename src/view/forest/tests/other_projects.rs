@@ -92,6 +92,7 @@ fn the_window_on_a_bead_waiting_on_another_projects_open_bead_says_what_blocks_i
         node,
         crate::view::show::Describing::Description,
         &[],
+        &[],
         None,
         80,
         40,

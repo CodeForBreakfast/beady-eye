@@ -173,7 +173,7 @@ light-touch write is one bd command:
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
 | respond to a human-needed bead | `bd human respond`, with the answer in `--file` where that bd's help lists it, and in `--response` everywhere else | `R` | yes |
-| dismiss a human-needed bead | `bd human dismiss` | `X` | yes |
+| dismiss a human-needed bead, with a reason or none | `bd human dismiss`, with the reason after the bead where one is given | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
@@ -598,9 +598,11 @@ it rather than defining the format.
 surface under its description, as *The bead* says, and falls back to
 the description where the convention's section 2 says a viewer does, as
 *Degradation is the rule either way* says. `bdi web` draws the surface
-under the description with A2UI's own renderer, as *The web page* says. `bdi`
-never presses a surface's Buttons, and the description stays the bead's
-record.
+under the description with A2UI's own renderer, as *The web page* says. A
+reader's press on a surface's Button answers the bead on a writable page,
+as *The web page* says, and in the bead window, as *The bead* says. Either
+press answers only through bd's `human` commands, by the convention's
+section 3, and the description stays the bead's record.
 
 ## Data sources
 
@@ -609,8 +611,8 @@ Verified against a live herdr session, 2026-08-30.
 ### bd
 
 Every call `bdi` makes to bd is spelled in one place, `collect::bd::asked`, and
-the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked` and one
-`bd sql` probe. `bd dep tree` is not among them. An earlier draft of
+the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked`, one
+`bd sql` probe, and `bd comments` for the bead window. `bd dep tree` is not among them. An earlier draft of
 this section described a per-root `bd dep tree <root> --direction=up --json`
 walk as the tree source; that call was replaced and its row shape survives
 nowhere in `bdi` (`bdi-r95`, `bdi-7ao.12`).
@@ -642,6 +644,7 @@ A row carries:
 | `metadata` | the whole map, inline |
 | `updated_at`, `started_at`, `closed_at`, `assignee` | the age rules, and the bead window's head |
 | `created_at`, `created_by`, `labels` | the head alone. `created_by` is the row's own field; the row's `owner` is an address and nothing reads it |
+| `comment_count` | whether the bead window reads the bead's comments, and with `updated_at`, when it reads them again |
 
 **A `depends_on_id` can name another project's bead.** bd stores a `bd dep
 add` whose target has a different prefix as an external dependency, and writes
@@ -1874,20 +1877,22 @@ which every call to a basic catalog function gives the arguments the catalog
 defines for it, as A2UI's reference renderer checks them, whether the call is written as JSON or inside a
 `formatString` template, and every `${` a template does not escape opens an
 expression that reads by the grammar of A2UI's reference renderer, and
-every component and call resolves to a catalog, its own or the surface's
+every component has an id other than the empty one, which that renderer
+takes for a missing id, and every component and call resolves to a catalog, its own or the surface's
 default, as that renderer resolves them, and every extension its metadata
 or a component's names is named by an identifier; its
 version is
 not `1.0`; its `surfaceId` names another bead; it names a catalog other than
-A2UI v1.0's basic catalog; it uses a component the window does not draw; or
-it calls a function the basic catalog does not define. The line quotes the
+A2UI v1.0's basic catalog; it uses a component the basic catalog does not
+define; or it calls a function the basic catalog does not define. The line quotes the
 version, the bead, the catalog, the component or the function the surface
 named, cut short past sixty-four characters. An extension's name is held
 to the identifier rule exactly in its ASCII characters, and of its other
 characters only whitespace is refused, so the window draws a few surfaces
 that renderer refuses. The window adds one reason of its own: a surface is too large for
 the terminal to draw where it nests its components more than sixty-four
-deep, where a `formatString` template is longer than ten thousand
+deep, where it expands into more than ten thousand components, counting a
+template's component once for each item it is drawn for, where a `formatString` template is longer than ten thousand
 characters or made of more than a thousand pieces, where it nests one
 expression in another more than sixteen deep, counting each `${` and each
 argument, where a template read from its data model expands
@@ -1906,9 +1911,22 @@ sixteen bytes, each time the surface resolves it. Following a path into the
 data model costs one, and one more for every sixteen bytes of the pointer it
 follows. A pattern may compile to four kilobytes, and one that compiles
 larger matches nothing. Each match costs 257, and 256 more for each byte of
-the value, as though the pattern compiled to the most it may. The
+the value, as though the pattern compiled to the most it may. A check's message
+only adds to the drawing, so a second budget of a million pays for the
+messages and for reading the checks of each input, and of each Button whose
+press does nothing in the window. A component whose checks would cost more
+than that budget has left, or expand a template too deep, says none of their
+messages, and so does a message that would cost more than is left to lay
+out. Either way the window draws the rest of the surface on its own budget. The
 convention sets no limit, and these keep one bead from costing the window
-more than any reader could read.
+more than any reader could read. The window refuses a surface, too, where
+one of its inputs could lengthen a list a template draws. Its limits are
+checked as the surface is read, and an edit there could take it past them
+after that. `bdi web` refuses every surface the window
+refuses on reading it, for the same reason, but for the budget, which
+belongs to the window alone. The budget counts the rows the terminal lays
+out, so it changes with the window's width, while the page leaves its
+layout to the reader's browser.
 
 ### Bead ids are not unique across trackers
 
@@ -2413,8 +2431,15 @@ queue does not fill. A full queue would leave every connect waiting, and on
 macOS refused as a dead socket's is, so another `bdi` would take the name of
 a live one. Where even the spare cannot be had, the connection stays queued
 and the next try would fail at once, so the accept loop waits a tenth of a
-second between tries rather than spin a core. The socket serves connections
-again once the run has a descriptor free. A connection is read, answered and
+second between tries rather than spin a core. Another thread can take the
+spare's descriptor in the moment it is given up. The run then holds the
+spare again on the next descriptor to free, before it takes any connection,
+and tries for one every tenth of a second while nothing waits. That leaves
+it where it was before it lost the spare, turning connections away at its
+limit. Serving that descriptor to a connection instead would leave the run
+holding no spare, and the next connection would wait with nothing to turn
+it away. The socket serves connections again once the run has a descriptor
+free beyond the spare. A connection is read, answered and
 hung up on through the one descriptor it was taken on, so one free is room
 enough to serve it. A socket accepts only once a connection waits on it, so
 a socket with nothing waiting holds no descriptor back from one that has. It
@@ -4252,9 +4277,9 @@ The head is built from the cells the forest row is built from, so the two
 cannot disagree about a bead: one place decides a cell's words, and the row and
 the head are two widths of it rather than two renderings.
 
-**The beads a description names get a section of their own,** `MENTIONS`, last
-of the sections, and `Tab`, `Enter` and a click follow them as they follow the
-others. A candidate is a whole token shaped like an id: a lower-case prefix, one
+**The beads a description names get a section of their own,** `MENTIONS`, after
+the sections `bd show` gives the beads a bead is tied to, and `Tab`, `Enter` and
+a click follow them as they follow the others. A candidate is a whole token shaped like an id: a lower-case prefix, one
 hyphen, a base, and an optional dotted tail of digits. A second hyphen refuses
 the token, so `read-ci-verdict` is not an id, and a full stop that ends a
 sentence is not part of it. What decides is existence: a candidate gets a row
@@ -4263,6 +4288,17 @@ project, so a hyphenated word and an id from another tracker get none. A bead
 the window already lists as parent, dependency or waiter keeps its one row
 there, and the bead itself is not listed. Only the description is read, not the
 notes, and the prose is not marked.
+
+**A bead's comments come last, under `COMMENTS`,** as `bd show` prints them:
+each under the time it was written and who wrote it, oldest first, with its
+text a step further in. A listing carries a bead's comment count and not its
+comments, so the window reads them with `bd comments <id> --json`, once when it
+opens on a bead whose count is above nought, and again when a collection moves
+that count or the bead's last update. The comments already read stay drawn
+until the new ones land. A read bd refuses is said at the foot, where it takes
+the keys' place as a refused write does, and asked for again on the next
+collection. The read is in `collect/bd.rs`, beside the other reads, so `bdi
+web` can make it as it draws a bead.
 
 **Every row sits one column in from each side of the border.** The floor is
 eighty-two rather than eighty so that the margin is paid for by the frame: the
@@ -4325,42 +4361,178 @@ the description, it leaves out only the marker lines, and so does `bdi web`.
 and interprets none of it, as it renders the markdown an agent writes in a
 description. The `a2ui-tui` crate paints a fixed area of a frame, so it
 cannot scroll inside the window, and its Text draws markdown its own way. The
-window draws these components of A2UI v1.0's basic catalog, each as rows of
+window draws every component of A2UI v1.0's basic catalog, each as rows of
 its own:
 
 - **Column** draws its children one under another, with a blank row between
-  each two, as the description holds its paragraphs apart. **List** draws
-  them one under another without one, or side by side where its direction is
-  horizontal. **Row** draws them side by side, two columns apart, where they
-  fit across the window, and one under another where they do not.
+  each two, as the description holds its paragraphs apart. It stretches each
+  child across its whole width. Where its align is start, center or end, it
+  draws each child at the child's own width, at that side or in the middle.
+  Where a Row stretches it down beside a taller child, it spreads its
+  children down that height as its justify says. **List** draws them one
+  under another without a blank row, or side by side as a Row does where its
+  direction is horizontal.
+- **Row** draws its children side by side, two columns apart, and sizes them
+  as `bdi web`'s flexbox does. A child takes its own width, and children too
+  wide for the window give up columns in proportion to their widths. A
+  weighted child shares what the unweighted ones leave by its weight. A
+  Column and a horizontal Divider take the whole width they are given, and a
+  Card takes the width of what it holds. Justify places the columns the
+  children leave at the end, in the middle, or between and around them.
+  Align places a shorter child down the Row at the top, in the middle or at
+  the bottom. By default it stretches a Column or a Row beside a taller child
+  down to that child's height. A Card's box is not stretched, because the
+  page does not stretch it. The window lays the children one under another
+  only where it cannot give each of them twelve columns, or the width of
+  what it holds where that is fewer, or where a child draws wider than the
+  columns it is given. The page squeezes a child down to its longest word,
+  but a narrower column in a terminal breaks most of the words it holds.
 - **Card** draws its child in a box. **Divider** draws a rule across, or,
-  where its axis is vertical, a rule down among children side by side, as
-  tall as the tallest of them, at an edge as between two, and nothing where
-  nothing lies beside it.
+  where its axis is vertical, a rule down among children side by side, down
+  every row they reach, at an edge as between two, and nothing where nothing
+  lies beside it.
 - **Text** is markdown in the window's own styling, as the description is,
   and broken markdown is drawn as written. A caption is quiet.
-- **Icon** draws as one glyph. An icon the catalog does not name, or one
-  drawn from an SVG path, draws as `◇`.
-- **Image** draws as one stand-in line: `▣`, its description, and its URL as
-  a link the terminal can open, because the terminal decodes no image. The
-  description is drawn on one line. A description that would push the link off the row is cut short. Where the
-  URL is too wide to leave the description room, the description is the
-  link. Only an `http:` or `https:` URL is linked, and only where its host
+- **Icon** draws as one glyph. A name a binding brings that the catalog
+  does not list, or an icon drawn from an SVG path, draws as `◇`.
+- **Image** draws its picture where the terminal draws pictures, as the
+  next paragraph says. Under the picture, or in its place where there is
+  none, it draws `▣`, its description whole as one
+  paragraph hanging under itself, and its URL as a link the terminal can
+  open. The link follows the description on its last row where it fits
+  there, and takes a row of its own where it does not, cut short where it
+  is wider than the row. Only an `http:` or `https:` URL is linked, and only where its host
   is a name holding nothing a host cannot once its percent escapes are
   decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
   bracketed IPv6 address, and any port it gives is a number that fits in
-  sixteen bits. Any other URL is left off the line. The window does not
+  sixteen bits. Any other URL is left off. The window does not
   check a name against IDNA's rules, so a browser may still refuse a name
   it links.
-- **TextField**, **CheckBox**, **ChoicePicker** and **DateTimeInput** show
-  the values the surface's data model holds, greyed: a field its label and
-  value, each line of the value on rows of its own, a box `☑` where its value holds and `☐`
-  where not, each option of a choice `◉` or `○`, or `☑` or
-  `☐` where several may be chosen, and a date as written. **Button** draws
-  its child greyed, between brackets unless it is borderless.
 
-The window is read-only. It writes nothing into the data model and presses
-no Button, so it evaluates none of a Button's checks. It resolves the data
+  The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
+  terminal whether it speaks the protocol, and waits for nothing: an answer
+  arrives among the reader's keys, where the keys thread takes it out, and a
+  terminal that never answers is drawn no picture. An answer can arrive in
+  parts, so keys that may begin one, Esc and Alt+_ among them, are held for
+  50 ms for the rest of it. Once the terminal has
+  said it draws pictures, opening the window on a bead fetches the picture
+  each linked Image names, the way a browser fetches it for the page. The
+  fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
+  names, and gives up after ten seconds. As a browser does for an image, it
+  fetches from any address, private and loopback ones included, follows at
+  most ten redirects, sends no cookies, and refuses a URL that names a user
+  or password, whether the surface gives it or a redirect does. It draws only a PNG of at most
+  8 MiB and 4096 pixels across and down, and draws no picture for anything
+  else.
+  At most four pictures are fetched at once, and at most 256 in a run. The
+  terminal is sent each picture once, and answers among the keys whether it
+  holds it. Until it says it does, the Image draws its link, so a PNG the
+  terminal cannot decode draws as its link. Once it does, the window draws
+  the picture in kitty's Unicode placeholder cells, as wide as its pixels fill and no wider than the
+  window, so it scrolls and is covered as text is. Each size a picture is
+  drawn at is a placement of its own, and every row of cells places it. The
+  pictures sent take at most 256 MiB once the terminal has decoded them,
+  short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
+  that is not sent, and its Image draws its link.
+- **Video** draws its poster as an Image draws its picture, then `▶` and
+  its URL as a link. **AudioPlayer** draws `♪`, its description and its URL
+  as a link, as an Image without a picture does. Neither plays in the
+  terminal.
+- **Tabs** draws its titles side by side, on as many rows as they need,
+  each row over a rule that is heavy under the tab it shows, and then that
+  tab's child. It shows its first tab until the reader chooses another, as
+  the page does. **Modal** draws its trigger, and once it is open, its
+  content boxed under the trigger.
+- **TextField**, **CheckBox**, **ChoicePicker**, **DateTimeInput** and
+  **Slider** show the values the surface's data model holds, greyed where
+  no press reaches them: a field its label and value, each line of the
+  value on rows of its own, an empty field its placeholder in grey, a box
+  `☑` where its value holds and `☐` where not, each option of a choice `◉`
+  or `○`, or `☑` or `☐` where several may be chosen. A DateTimeInput shows
+  what the page's date and time fields hold, the date as `YYYY-MM-DD` and
+  the time as `HH:MM`, each where the input takes it. A Slider shows its
+  label and value, then a bar with its knob where the page's range input
+  puts it. Under an input, the message of each of its checks that fails
+  draws in red, or greyed with the input. **Button** draws
+  its child between brackets unless it is borderless, greyed where no press
+  reaches it. A primary Button, the surface's main action,
+  draws bold in the accent the page fills one with. Under a Button its
+  checks disable, the message of the first check that fails draws in red,
+  or greyed where the Button would not answer the bead anyway.
+  A check says the message A2UI's renderer picks for it. A check that
+  reads a result from the data model says the result's message before its
+  own, and a check that calls a function says its own message first. A
+  check with neither message says nothing, where the renderer says
+  "Validation failed".
+
+A check holds where its condition gives what JavaScript reads as true, such
+as any text but the empty, and where its result is only a warning or a
+note, as it does on the page. A press reaches a Button whose checks all hold and whose action either calls
+`openUrl` or sends an event the bead takes. A bead takes an event where it is
+open and labelled `human`, because bd's `human` commands answer no other. On
+such a bead a press reaches each input bound to a path in the data model, and
+each option of a ChoicePicker, except a TextField whose value holds a line
+break, which the window's one-line entry would lose.
+A press reaches each tab's title and each Modal's trigger on any bead,
+because opening either writes nothing. A press on something inside the
+trigger that a press reaches, such as a Button, lands there and opens the
+Modal as well. A press on the rest of the trigger only opens the Modal, as
+a click on the page does. `Tab` stands on each Button,
+input, title and trigger a press reaches, in the order the surface draws
+them and before the beads the bead names, and draws it reversed. `Enter` or
+a click presses it.
+
+A press on a CheckBox ticks it or takes the tick off. A press on an option
+chooses it, or, where several may be chosen, adds it or takes it out. A press
+on a TextField, a DateTimeInput or a Slider opens the entry, asking by the
+input's label and holding its value, which `Enter` sets and `Esc` leaves as
+it was. A Slider's entry names its range and takes a number, which it holds
+to the range and moves to the nearest of its steps, as the page's range
+input does. A
+DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
+the input takes, and a value that does not read in that form changes nothing
+while the foot names the form. An empty entry clears an input that takes only
+a date or only a time. An obscured field's entry draws a dot for each
+character. A number field's entry takes a number as HTML writes one, or
+nothing, and other text changes nothing while the foot asks for a number.
+Enter enters nothing where the bead's surface key no longer holds the surface
+the entry opened on, and the foot says so. A key that held another surface
+while the entry was open, and holds the first one again by the time Enter is
+pressed, takes what was typed.
+
+A press sending the event `beads.dismiss` makes the dismiss
+write, with the event's resolved `userMessage` as the reason. A press sending
+any other event makes the respond write, with the convention's two-line
+answer. Both go through the write path every other write from the window
+takes. A press calling `openUrl` hands the link to the system's opener,
+`xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
+open a link. It opens only an `http:` or `https:` address with a host, the
+ones an Image links, and over ssh it opens where `bdi` runs.
+
+Each input writes its value into the surface's data model at the path it is
+bound to, as A2UI's renderer writes it, so a Button pressed afterwards sends
+what the page sends for the same edits. A changed date is written over the
+time the input already held, and a changed time, to the second, over the date.
+A write makes an object or an array for each place on its way that holds
+nothing, and is refused where the renderer refuses it. `bdi` also refuses a
+write deeper than 64 segments, or one that pads arrays with more than 10,001
+places, so that a stored surface cannot make one write expensive. The window
+keeps what the reader entered until it is opened afresh. Where the bead's
+surface key comes to hold another surface, the window carries each value the
+reader gave into it as the page does: wherever a component the new surface's
+root reaches binds the same place, a List's rows each under their own item.
+Where the new surface has no place for one, or cannot be drawn, a line over
+it says so until the reader next gives a value. The ring stays on the same
+control of the same component, and on an option of a ChoicePicker wherever
+that option now sits. Where the new surface draws no such control, the ring
+is on nothing, so that `Enter` presses nothing the reader did not mean. An
+entry open as the surface changes carries too, as words being typed into a
+field on the page do. It stays open with its words on the first input that
+writes the same place in the new surface and takes typing, and the ring goes
+to that input. Where no such input writes there, the entry goes, the foot says why, and the line over the
+surface says something was dropped.
+
+The window resolves the data
 bindings, `@index`, the format functions, the logic functions and the
 validation functions where a displayed value calls them, as A2UI's
 reference renderer does for the `en-US` locale. Like that renderer, it
@@ -4387,10 +4559,21 @@ quantifier, such as `a++`, other than the `?` that makes one lazy.
 A validation function works out to the result that renderer gives, valid or
 not with a message saying why. Text shows that result as JSON, with its keys
 in alphabetical order where that renderer keeps the order it wrote them in.
-A surface using any other component falls
-back, as
-*Degradation is the rule either way* says. Video and AudioPlayer join the
-list when a bead needs one.
+A press on a tab's title shows its tab. A press on a Modal's trigger opens
+the Modal, or closes it where it is open. `Esc` closes the Modal opened last
+before it leaves the window, and a ring inside it goes back to the Modal's
+trigger. `Shift+Tab` steps back through the same stops, coming round from the
+first to the last. While a Modal is open, `Tab` and `Shift+Tab` step only
+through what the content of the one opened last draws, as the page keeps its
+focus inside an open Modal, and the window's write keys act on nothing. A click on a control or a bead
+outside that content only closes the Modal, as a click on the page's overlay
+does. The window keeps the tab each
+Tabs shows and the Modals open as it keeps what the reader entered. A
+surface that replaces the one they were opened on starts with every Modal
+closed and each Tabs on its first tab, as the page's renderer starts one.
+
+A surface using a component outside the basic catalog falls back, as
+*Degradation is the rule either way* says.
 
 The line naming the bead wraps too: this is the one place a reader has asked
 for that bead in full, and the reason a forest row is cut — a forest is a
@@ -4755,8 +4938,9 @@ The bindings are vim-like, with the arrows as aliases:
 | `n`, `^G` | go to the next bead matching the search |
 | `N`, `^T` | go to the one before it |
 | `q`, `^C` | quit |
-| `Esc` | go back to the forest from the bead view |
-| `Tab` | move to the next bead the shown bead names; Enter follows it |
+| `Esc` | close a Modal, or go back to the forest from the bead view |
+| `Tab` | move to a Button, input or named bead; Enter acts on it |
+| `S-Tab` | move back to the one before |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |
@@ -5081,9 +5265,33 @@ drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
 The surface sits under the description in a container the page's line
 patching leaves alone. When a redraw brings another stored surface, the
 page's script hands the renderer a `deleteSurface` and then the new
-`createSurface`. A Button whose action is an event sends it nowhere, and one
-that calls a local function, such as `openUrl`, runs it, as the convention
-says.
+`createSurface`. A surface's inputs, and its Buttons whose action is an
+event, take the reader's press and words only where the bead's panel offers
+its response, which a writable page does for an open bead labelled `human`.
+There such a Button answers the bead. Everywhere else the page greys them,
+and they take nothing from the mouse or the keyboard. A Button that calls a
+local function, such as `openUrl`, writes nothing, so it stays live
+everywhere, as the convention says. A Tab or a Modal still opens by mouse or
+keyboard. A click passes through a greyed Button to the Modal's trigger
+around it.
+
+The renderer draws the message of each failing check under an input, and
+none under a Button its checks disable. So the page draws the catalog's
+Button with an element of its own, which says the message of the first
+check that fails under the Button, as the bead window does.
+
+The renderer's Modal answers only to a pointer, so the page's script gives
+it its keys. A trigger that holds no control a key presses, such as one
+holding a Text, a field, a greyed Button or a Button its check disables, is
+a stop for Tab that says it is a button. Enter on it opens the Modal as the
+key goes down, and Space as it is let go, as each presses a button. A
+trigger holding a live Button, a link, a checkbox or a radio button opens
+by that control's own key. An open Modal takes the focus as it opens and
+keeps Tab and Shift+Tab inside itself, among the controls the keyboard
+reaches, which on a read-only page leave out the greyed ones. Escape
+dismisses it before it closes the bead, and the focus returns to the
+control that opened it. The page's write keys act on nothing while a Modal
+is open.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The
@@ -5091,15 +5299,13 @@ page's style then leaves out the part the surface replaces and says the
 surface is drawn, as the bead window does. A browser running no script keeps
 the whole description under a line saying the surface needs the page's
 script, and one that cannot load the renderer says that instead. `bdi`
-checks a surface for the convention's reasons to fall back before it draws
-the page, and the page draws those as the bead window does. The page adds
-two reasons of its own. A surface is too large to draw where it expands into
-more than ten thousand components, counting a template's component once for
-each item it is drawn for. The reader's browser draws each as an element of
-its own, and a few components that name each other many times over can
-expand into millions. A surface is also refused where one of its inputs
-could lengthen a list a template draws, because the reader could then grow
-it past that cap. Where the
+checks a surface as the bead window reads it before it draws the page, and
+the page falls back on what the window refuses, for the same reason. The
+reader's browser draws each component as an element of its own, and a few
+components that name each other many times over can expand into millions,
+which the cap of ten thousand components keeps from it. Both viewers
+refuse a surface where one of its inputs could lengthen a list a template
+draws, because the reader could then grow it past that cap. Where the
 renderer refuses a surface `bdi` let through, fails to draw it, or reports
 a part it could not work out, such as a function's words, the page keeps
 the whole description under a line saying so. That holds for a part
@@ -5109,7 +5315,18 @@ surface or what they changed. The page keeps both, and shows the whole
 description over the surface under a line saying part of it is not drawn.
 A value the reader's own change brings that a function cannot work out,
 such as a number field cleared on the way to another number, is left to
-the renderer, which draws that part empty until the value works. An Image, a Video or an
+the renderer, which draws that part empty until the value works.
+
+A function's argument bound to a data path nobody has given a value yet is
+handed to the function unset, as the window hands it. The renderer checks
+an argument after resolving it, so on its own it refuses such a call, even
+a `required` check, whose job is to find the value missing. The page's
+script gives the renderer a copy of the basic catalog whose functions pass
+a call whose only fault is an unset argument, and checks every other
+argument as the renderer does. A check or a format function then works out
+as the window works it out, and the surface is drawn.
+
+An Image, a Video or an
 AudioPlayer is fetched by the reader's browser from wherever the surface's
 writer points it.
 
@@ -5328,9 +5545,30 @@ page says it only where the receipt is one the run serving it gave, so an
 address made by hand, or opened on another run or a read-only one, says
 nothing.
 No link on the page carries `wrote` on, so the words go once the reader moves
-on. A
-refused one says what bdi made of bd's failure, as a read's failure is said,
-and never shows bd's own stderr, which can name the tracker's credentials.
+on. A write bd refuses is answered with the bead's page, which says at the
+top of the bead's panel what bdi made of bd's failure, as a read's failure is
+said, and never shows bd's own stderr, which can name the tracker's
+credentials. The write's entry is open with the words the reader typed, and
+the page's script puts the bead's own address in place of the write's. The
+reason and the write's entry, words and all, stay through every change the
+page is sent, until the reader shuts the entry or follows a link, as the
+terminal's foot keeps a refusal until the next key. A link followed loads a
+new page, which holds neither, as it holds no words typed on the page before
+it.
+
+**A press on a Button in the bead's A2UI surface answers through the same
+forms.** Where the page offers the response, a press whose event is
+`beads.dismiss` posts the dismissal, with the action's resolved
+`userMessage` as the reason or with none. Any other press posts the
+response the convention's section 3 gives: the `userMessage`, or the event's
+name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
+message on one line. Each goes through a form of its own with the panel's
+token, and leaves the panel's own forms as the reader had them. Like any
+write, the press lands the reader on a page drawn afresh, so words typed into
+the panel and not sent are gone. Once a press has posted, the surface takes
+no second one. A browser
+posts each line break as CRLF, and the server keeps the line feed alone, as
+the terminal's words have it.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's

@@ -50,21 +50,102 @@ pub fn descriptors_held(pid: u32) -> usize {
 /// The descriptor `pid` would be given next. A soft limit at it refuses the
 /// next one, since a descriptor has to be below the limit.
 pub fn lowest_free_descriptor(pid: u32) -> libc::rlim_t {
-    let held: std::collections::BTreeSet<libc::rlim_t> =
-        std::fs::read_dir(format!("/proc/{pid}/fd"))
-            .expect("the run is ours to read")
-            .map(|entry| {
-                let entry = entry.expect("the run is ours to read");
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .parse()
-                    .expect("a descriptor is a number")
-            })
-            .collect();
+    let held = descriptors_of(pid);
     (0..)
         .find(|descriptor| !held.contains(descriptor))
         .expect("a descriptor is free")
+}
+
+/// The soft limit that brings `pid` to its limit and keeps its spare below
+/// it.
+///
+/// A run can hold its spare above a descriptor it has closed, such as one
+/// held for a moment as it opened its socket. A limit at the lowest free
+/// descriptor would leave the spare above it, and closing a spare above the
+/// limit frees nothing a connection can be taken on. Under this one, the
+/// free descriptors below the spare are taken first. A descriptor held above
+/// the spare, such as one the run was started with, is left above the limit.
+pub fn past_its_spare(pid: u32) -> libc::rlim_t {
+    let lowest_free = lowest_free_descriptor(pid);
+    spares_of(pid)
+        .last()
+        .map_or(lowest_free, |spare| lowest_free.max(spare + 1))
+}
+
+/// Wait, for at most `giving_up`, until `pid` holds its spare: the
+/// read-only `/dev/null` it keeps to turn a connection away on.
+///
+/// A run that has lost its spare holds it again on the next descriptor to
+/// free, before it takes a connection. A single descriptor freed for a
+/// connection while it holds none goes to the spare instead.
+///
+/// A command the run starts holds a read-only `/dev/null` too, for as long as
+/// starting it takes, and one it fails to start at its limit holds it for
+/// less. So the spare is a descriptor that stays a read-only `/dev/null` on
+/// every look for [`HELD_STEADILY`].
+pub fn until_it_holds_its_spare(pid: u32, giving_up: std::time::Duration) {
+    let started = std::time::Instant::now();
+    let mut held_throughout = spares_of(pid);
+    let mut since = std::time::Instant::now();
+    while held_throughout.is_empty() || since.elapsed() < HELD_STEADILY {
+        assert!(
+            started.elapsed() < giving_up,
+            "the run holds its spare again"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let held = spares_of(pid);
+        held_throughout.retain(|descriptor| held.contains(descriptor));
+        if held_throughout.is_empty() {
+            held_throughout = held;
+            since = std::time::Instant::now();
+        }
+    }
+}
+
+/// Longer than a run at its limit without its spare waits before it tries
+/// to hold one again, and far longer than a command takes to start.
+const HELD_STEADILY: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Each read-only `/dev/null` `pid` holds other than its standard streams.
+/// One is its spare, and any other is the end of a command's input it is
+/// starting with nothing to read.
+fn spares_of(pid: u32) -> std::collections::BTreeSet<libc::rlim_t> {
+    descriptors_of(pid)
+        .into_iter()
+        .filter(|descriptor| *descriptor > 2)
+        .filter(|descriptor| {
+            let is_null = std::fs::read_link(format!("/proc/{pid}/fd/{descriptor}"))
+                .is_ok_and(|target| target == std::path::Path::new("/dev/null"));
+            is_null && opened_to_read_only(pid, *descriptor)
+        })
+        .collect()
+}
+
+/// Whether `pid` opened `descriptor` to read and not to write, from the
+/// octal flags `/proc` gives for it. A descriptor closed since it was listed
+/// is not.
+fn opened_to_read_only(pid: u32, descriptor: libc::rlim_t) -> bool {
+    let Ok(info) = std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{descriptor}")) else {
+        return false;
+    };
+    info.lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+        .is_some_and(|flags| flags & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32)
+}
+
+fn descriptors_of(pid: u32) -> std::collections::BTreeSet<libc::rlim_t> {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .expect("the run is ours to read")
+        .map(|entry| {
+            let entry = entry.expect("the run is ours to read");
+            entry
+                .file_name()
+                .to_string_lossy()
+                .parse()
+                .expect("a descriptor is a number")
+        })
+        .collect()
 }
 
 /// What a run did with a report sent to it.
@@ -152,5 +233,5 @@ const UNTAKEN_AFTER: std::time::Duration = std::time::Duration::from_millis(500)
 /// More connections than a run with no descriptor free takes before it turns
 /// one away. A collection or a check of the config can hold a descriptor
 /// for a moment as the limit is lowered, and the run takes a connection on
-/// each one that closes.
+/// each one that closes, and on each free descriptor below its spare.
 const PAST_THE_LIMIT: usize = 16;

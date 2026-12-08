@@ -36,16 +36,23 @@ const ADDRESS: &str = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$";
 /// A2UI allows.
 const LONGEST_MATCHED_VALUE: usize = 4_096;
 
-/// The JSON Pointer `path` names from `base`: itself where it is absolute,
-/// and under `base` where it is relative.
+/// The JSON Pointer A2UI's renderer reads and writes `path` at from `base`:
+/// itself where it is absolute, and under `base` where it is relative. `.`
+/// names `base` itself, and an empty segment names nothing, so `/rows/` is
+/// `/rows`.
 pub(super) fn pointer(base: &str, path: &str) -> String {
-    if path.starts_with('/') {
+    let joined = if path.starts_with('/') {
         path.to_string()
-    } else if path.is_empty() {
+    } else if path.is_empty() || path == "." {
         base.to_string()
     } else {
         format!("{base}/{path}")
-    }
+    };
+    joined
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| format!("/{segment}"))
+        .collect()
 }
 
 /// Where a value is resolved: the surface's data model, and the item of a
@@ -60,8 +67,9 @@ pub(super) struct Scope<'a> {
     /// The JSON Pointer a relative path starts from: the item's own, inside a
     /// list template, and the data model's root outside one.
     pub(super) base: String,
-    /// Which item of the nearest list template this is, counted from 0.
-    pub(super) index: Option<usize>,
+    /// Which item of each list template around this one it is, outermost
+    /// first, each counted from 0.
+    pub(super) items: Vec<usize>,
 }
 
 impl<'a> Scope<'a> {
@@ -71,16 +79,23 @@ impl<'a> Scope<'a> {
             budget,
             expanded: 0,
             base: String::new(),
-            index: None,
+            items: Vec::new(),
         }
+    }
+
+    /// Which item of the nearest list template this is, counted from 0.
+    pub(super) fn index(&self) -> Option<usize> {
+        self.items.last().copied()
     }
 
     /// The scope of item `index` of the array at `path`.
     pub(super) fn item(&self, path: &str, index: usize) -> Self {
         self.budget.spend(self.cost_of_following(path));
+        let mut items = self.items.clone();
+        items.push(index);
         Scope {
             base: format!("{}/{index}", self.pointer(path)),
-            index: Some(index),
+            items,
             ..self.clone()
         }
     }
@@ -137,8 +152,8 @@ impl<'a> Scope<'a> {
     }
 
     /// The function `name` called with `args`, as the basic catalog defines
-    /// it. Nothing for `openUrl`, which is a press's own, and the terminal
-    /// presses nothing.
+    /// it. Nothing for `openUrl`, which a press on a Button makes itself, and
+    /// no value resolves.
     ///
     /// Every argument is resolved before the call, each of the values `and`
     /// and `or` are given included, as A2UI's reference renderer resolves
@@ -249,7 +264,7 @@ impl<'a> Scope<'a> {
             "not" => Value::Bool(!truth_of(&arg("value"))),
             "and" => Value::Bool(truths(&resolved).all(|truth| truth)),
             "or" => Value::Bool(truths(&resolved).any(|truth| truth)),
-            "@index" => match self.index {
+            "@index" => match self.index() {
                 Some(index) => Value::from(index as f64 + number_arg("offset").unwrap_or(0.0)),
                 None => {
                     self.budget.refuse(Refusal::Malformed);

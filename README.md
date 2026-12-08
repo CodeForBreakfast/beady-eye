@@ -112,7 +112,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.49.0";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.50.0";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -167,6 +167,12 @@ Keys to start with. `?` lists the lot.
 | `y` | copy the bead id (OSC 52, so it survives ssh and a multiplexer) |
 | `^R` | read the trackers again now |
 | `q` | avert the eye |
+
+An open bead shows its sections in the order `bd show` prints them, its
+comments last, each with who wrote it and when. Where the config names an
+A2UI surface key, the bead's surface is drawn under its description, and a
+bead waiting on your answer takes it from the surface's Buttons and inputs.
+[`[a2ui]`](docs/configuration.md#a2ui) has the keys.
 
 `bdi --ready` opens on the ready list: what is in progress or has a live agent
 on it, then what you could pick up now, each bead once and most urgent
@@ -276,6 +282,13 @@ at the end of the bead's page, and the priority as a button in its cell.
 Pressing one opens its form, and only the button inside the form writes. The
 key the terminal makes a write with opens its form too, while the focus is in
 the bead's panel, which takes the focus as the page opens.
+
+A Button in the bead's A2UI surface answers the bead where its page takes a
+response. A press whose event is `beads.dismiss` dismisses it, and any other
+press responds with the Button's message and the A2UI action it sent.
+Everywhere else the surface's inputs, and its Buttons that would answer, are
+greyed and take nothing, while a Button that opens a link, a Tab and a Modal
+still work.
 
 Anyone who can reach the address can make the writes. Every write is made as
 the one actor [`[web] actor`](docs/configuration.md#web) names, and a writable
@@ -480,8 +493,8 @@ Each works in a tracker the config names, with that project's own `bd`.
 
 Each light-touch write is one `bd` command. In the terminal, open a bead and
 press its key. The foot of a bead's window names each write the bead takes,
-with its key, by the rules In a browser, above, gives, and a release where
-the eye flags a claim with no live agent. On a `bdi web` started with `--writes`, each bead's page offers
+with its key. Those are the writes In a browser, above, offers for the bead,
+and a release where the eye flags a claim with no live agent. On a `bdi web` started with `--writes`, each bead's page offers
 each write that applies to the bead, as In a browser, above, says. Anywhere
 else, `bdi bd <project>` passes the `bd` command on:
 

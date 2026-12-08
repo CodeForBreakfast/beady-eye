@@ -29,7 +29,7 @@ use crate::collect::upstream::UpstreamGate;
 use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
-use crate::model::types::{Bead, Dependency, Edge, Printed, Status};
+use crate::model::types::{Bead, Comment, Dependency, Edge, Printed, Status};
 
 /// Parse a flat array of bd rows, however the answer that carried them was
 /// asked for. `bd list`, `bd ready` and `bd query` all write the same row.
@@ -510,8 +510,9 @@ pub struct Cli<'r> {
     /// refresh. Found out once per project, from the refusal itself, so the
     /// refusal is paid for once per run rather than once per refresh.
     refusing_sql: Mutex<BTreeSet<String>>,
-    /// The slots every bd process this CLI runs takes one of.
-    slots: Slots,
+    /// The slots every bd process this CLI runs takes one of, which another
+    /// CLI in the same run may share.
+    slots: Arc<Slots>,
     /// How long each of those processes is waited for.
     patience: Patience,
     /// Whether a project claiming an events journal has it read. Only a
@@ -534,12 +535,21 @@ impl<'r> Cli<'r> {
             runner,
             ambient: environment::ambient_credential(),
             refusing_sql: Mutex::default(),
-            slots: Slots::default(),
+            slots: Arc::default(),
             patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
             watcher: None,
+        }
+    }
+
+    /// The same CLI, running its bd in `other`'s slots, so that the two
+    /// together run no more than [`MOST_AT_ONCE`] at once.
+    pub fn sharing_slots_with(self, other: &Cli<'_>) -> Self {
+        Self {
+            slots: Arc::clone(&other.slots),
+            ..self
         }
     }
 
@@ -709,6 +719,11 @@ impl Cli<'_> {
         Ok(rows(&listed, "list")?)
     }
 
+    /// Every comment on `bead` in `project`'s tracker, oldest first.
+    pub fn comments(&self, project: &Project, bead: &str) -> Result<Vec<Comment>, OpenFailure> {
+        Ok(self.reader(project)?.comments(bead)?)
+    }
+
     /// `project`'s tracker, opened once to settle the gates waiting on one
     /// thing.
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
@@ -828,10 +843,12 @@ impl Settling<'_> {
 
     /// The text of every comment on `bead`, oldest first.
     pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.0.asked(&["comments", bead, "--json"])?;
-        let comments: Vec<Comment> = serde_json::from_str(&out)
-            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
-        Ok(comments.into_iter().map(|comment| comment.text).collect())
+        Ok(self
+            .0
+            .comments(bead)?
+            .into_iter()
+            .map(|comment| comment.text)
+            .collect())
     }
 
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
@@ -848,10 +865,12 @@ impl Settling<'_> {
     }
 }
 
-/// One comment as `bd comments --json` writes it, holding only its text.
+/// One comment as `bd comments --json` writes it.
 #[derive(Deserialize)]
-struct Comment {
+struct CommentRow {
+    author: String,
     text: String,
+    created_at: DateTime<Utc>,
 }
 
 impl Trackers for Cli<'_> {
@@ -1161,6 +1180,21 @@ impl Reader<'_> {
             .ok()?;
         let rows: Vec<ChangedId> = serde_json::from_str(&out).ok()?;
         Some(rows.into_iter().filter_map(|row| row.id).collect())
+    }
+
+    /// Every comment on `bead`, oldest first.
+    fn comments(&self, bead: &str) -> Result<Vec<Comment>, RunFailure> {
+        let out = self.asked(&["comments", bead, "--json"])?;
+        let rows: Vec<CommentRow> = serde_json::from_str(&out)
+            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Comment {
+                author: row.author,
+                text: row.text,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
     /// Every open gate the tracker holds, whatever it waits on.
@@ -1887,7 +1921,8 @@ pub enum Write {
     Reopen,
     /// Respond to a human-needed bead.
     Respond,
-    /// Dismiss a human-needed bead.
+    /// Dismiss a human-needed bead, with the reason given, or with none
+    /// where nothing was.
     Dismiss,
     /// Defer until the date typed.
     Defer,
@@ -1911,10 +1946,12 @@ impl Write {
     }
 
     /// What `bdi bd` is asked for to make this write to `id`. `given` is what
-    /// the person typed, or the holder of the claim a release lets go.
+    /// the person typed, the reason a dismissal gives, or the holder of the
+    /// claim a release lets go.
     ///
     /// Each value is joined onto its flag and the bead comes after `--`, so
-    /// words typed that start with a dash are never read as a flag.
+    /// words typed that start with a dash are never read as a flag. A
+    /// comment's text and a dismissal's reason come after the bead.
     pub fn asked(self, id: &str, given: &str) -> Vec<String> {
         let (command, value): (&[&str], Option<String>) = match self {
             Write::Comment => (&["comments", "add"], None),
@@ -1929,7 +1966,8 @@ impl Write {
             Write::Release => (&["unclaim"], Some(format!("--if-assignee={given}"))),
             Write::Priority => (&["update"], Some(format!("--priority={given}"))),
         };
-        let text = (self == Write::Comment && !given.is_empty()).then(|| given.to_string());
+        let text = (matches!(self, Write::Comment | Write::Dismiss) && !given.is_empty())
+            .then(|| given.to_string());
         command
             .iter()
             .map(|word| word.to_string())
@@ -2630,7 +2668,7 @@ mod tests {
             runner,
             ambient: ambient.map(str::to_string),
             refusing_sql: Mutex::default(),
-            slots: Slots::default(),
+            slots: Arc::default(),
             patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
@@ -2704,6 +2742,45 @@ mod tests {
             for _ in 1..MOST_AT_ONCE {
                 free_one.send(()).unwrap();
             }
+        });
+    }
+
+    /// A CLI sharing another's slots waits on the same bound: with every
+    /// slot taken through one, a call through the other does not start.
+    #[test]
+    fn a_cli_sharing_anothers_slots_waits_for_one_of_them() {
+        let runner = FakeRunner::default();
+        let collecting = launched_with(&runner, None);
+        let commenting = launched_with(&runner, None).sharing_slots_with(&collecting);
+        let (inside, entered) = (Mutex::new(0), Condvar::new());
+        let (free_all, freed) = std::sync::mpsc::channel::<()>();
+        let freed = Mutex::new(freed);
+
+        std::thread::scope(|calls| {
+            let free_all = free_all;
+            for _ in 0..MOST_AT_ONCE {
+                calls.spawn(|| {
+                    collecting.slots.run(|| {
+                        *inside.lock().unwrap() += 1;
+                        entered.notify_all();
+                        freed.lock().unwrap().recv().ok();
+                    })
+                });
+            }
+            let (all_in, waited) = entered
+                .wait_timeout_while(inside.lock().unwrap(), GIVING_UP, |now| *now < MOST_AT_ONCE)
+                .unwrap();
+            drop(all_in);
+            assert!(!waited.timed_out(), "the slots were never all taken");
+
+            let ran = commenting
+                .slots
+                .run_by(Instant::now() + LONG_ENOUGH_TO_START, || ());
+
+            for _ in 0..MOST_AT_ONCE {
+                free_all.send(()).unwrap();
+            }
+            assert_eq!(ran, None, "ran with every shared slot taken");
         });
     }
 
@@ -4818,6 +4895,11 @@ mod tests {
                 "human respond --response=use OAuth2 -- dun-7",
             ),
             (Write::Dismiss, "", "human dismiss -- dun-7"),
+            (
+                Write::Dismiss,
+                "not ours",
+                "human dismiss -- dun-7 not ours",
+            ),
             (Write::Defer, "tomorrow", "defer --until=tomorrow -- dun-7"),
             (
                 Write::Release,
@@ -5177,5 +5259,38 @@ Flags:
 
         assert!(ran.ends_with("close --reason=-r done -- ark-1"), "{ran}");
         assert_eq!(runner.calls().len(), 0, "{:?}", runner.calls());
+    }
+
+    /// A bead's comments come back oldest first, each with who wrote it and
+    /// when, from the one call that reads them.
+    #[test]
+    fn a_beads_comments_are_read_with_their_authors_and_times() {
+        let runner = FakeRunner::default().with(
+            &spelled("comments ark-2ud --json"),
+            include_str!("../../tests/fixtures/bd_1.3.0_comments_told_ark-2ud.json"),
+        );
+
+        let comments = Cli::new(&runner)
+            .comments(&arkham(), "ark-2ud")
+            .expect("the comments are read");
+
+        assert_eq!(
+            comments,
+            [
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "the harbour chart is half drawn".to_string(),
+                    created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+                },
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "Pull request example/ark#7 closed without being merged, so the \
+                           gh:pr gate waiting on it stays open."
+                        .to_string(),
+                    created_at: "2026-10-06T09:20:19Z".parse().expect("a time"),
+                },
+            ]
+        );
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
     }
 }

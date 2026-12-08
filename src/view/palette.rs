@@ -40,6 +40,18 @@ pub(crate) const STATUS_OPEN: Style = Style::new();
 /// reason the statuses are.
 pub(crate) const IDENTITY: Style = Style::new().fg(Color::Rgb(89, 194, 255));
 
+/// An A2UI surface's primary Button, its main action: the page's accent,
+/// which the page fills such a Button with, and a weight.
+pub(crate) const PRIMARY: Style = IDENTITY.add_modifier(Modifier::BOLD);
+
+/// The message of an A2UI check that fails: the theme's red, which A2UI's
+/// renderer draws such a message in on the page.
+pub(crate) const FAILING_CHECK: Style = Style::new().fg(Color::Red);
+
+/// The title of the tab an A2UI surface's Tabs shows: a weight, over the
+/// heavy part of the rule under the titles.
+pub(crate) const SHOWN_TAB: Style = Style::new().add_modifier(Modifier::BOLD);
+
 // ---- the two axes `bd` cannot draw -------------------------------------
 
 /// A live agent is here.
@@ -228,6 +240,21 @@ pub(crate) fn slot(slot: Slot) -> Style {
 /// view a colour is spelled, whoever spelled it.
 pub(crate) fn absolute(colour: Color) -> Style {
     Style::new().fg(colour)
+}
+
+/// The colours of a placeholder cell for the terminal's picture `id`, drawn
+/// by its placement `placement`.
+///
+/// They are not colours anyone sees: kitty reads a placeholder cell's
+/// 24-bit foreground as the id of the picture the cell draws a piece of,
+/// and its underline colour as the id of the placement. No underline is
+/// drawn in it.
+pub(crate) fn picture(id: u32, placement: u32) -> Style {
+    let rgb = |id: u32| {
+        let [_, red, green, blue] = id.to_be_bytes();
+        Color::Rgb(red, green, blue)
+    };
+    Style::new().fg(rgb(id)).underline_color(rgb(placement))
 }
 
 /// A colour as a config wrote it, in any form `Color` names one by: one of the

@@ -118,6 +118,9 @@ pub enum Action {
     ShowBead,
     /// Move the bead view to the next bead the bead it is showing names.
     NextRelated,
+    /// Move the bead view back to the one before, the way `NextRelated`
+    /// came.
+    PreviousRelated,
     /// Go back to the forest from the bead view, onto the row it was opened
     /// from.
     Back,
@@ -227,6 +230,16 @@ pub enum Said {
         write: Write,
         why: String,
     },
+    /// The link a press on a Button of a bead's A2UI surface handed to the
+    /// system's opener, which may still fail to open it.
+    Opening(String),
+    /// A link a press did not open, and why.
+    NotOpened { url: String, why: String },
+    /// Why a value the reader entered into an input of a bead's A2UI surface
+    /// did not change it.
+    NotEntered(String),
+    /// The bead whose comments bd would not read for the bead window.
+    CommentsNotRead(BeadKey),
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -623,7 +636,18 @@ mod tests {
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => None,
+            Said::NotWritten { bead, .. } => Some(Said::CommentsNotRead(bead.clone())),
+            Said::CommentsNotRead(_) => Some(Said::Opening(
+                "https://charts.example.org/north".to_string(),
+            )),
+            Said::Opening(url) => Some(Said::NotOpened {
+                url: url.clone(),
+                why: "No such file or directory (os error 2)".to_string(),
+            }),
+            Said::NotOpened { .. } => {
+                Some(Said::NotEntered("write it as YYYY-MM-DD HH:MM".to_string()))
+            }
+            Said::NotEntered(_) => None,
         })
     }
 

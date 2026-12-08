@@ -55,6 +55,41 @@ pub(crate) fn fixture(name: &str) -> Fixture {
     read(&at(), name.to_string())
 }
 
+/// The `modal` fixture as stored, with a Button that answers the bead in
+/// the Modal's content in place of its caption. A fixture's every Button is
+/// pressed from the surface as stored, and one inside a Modal is drawn only
+/// once the Modal is open, so this one is the tests' own.
+pub(crate) fn modal_holding_a_button() -> String {
+    let caption = r#"{"id": "soundings_when", "component": "Text", "variant": "caption", "text": "Taken on the morning tide."}"#;
+    let button = r#"{"id": "soundings_when", "component": "Button", "child": "noted_label", "action": {"event": {"name": "noted"}}},
+      {"id": "noted_label", "component": "Text", "text": "Noted"}"#;
+    let stored = fixture("modal").stored;
+    assert!(
+        stored.contains(caption),
+        "the modal fixture has its caption"
+    );
+    stored.replace(caption, button)
+}
+
+/// The `modal` fixture as stored, with a Button that answers the bead
+/// beside the text of the Modal's trigger.
+pub(crate) fn modal_triggered_beside_a_button() -> String {
+    let link = r#"{"id": "soundings_link", "component": "Text", "text": "See the soundings"}"#;
+    let beside = r#"{"id": "soundings_trigger", "component": "Row", "children": ["soundings_link", "noted"]},
+      {"id": "soundings_link", "component": "Text", "text": "See the soundings"},
+      {"id": "noted", "component": "Button", "child": "noted_label", "action": {"event": {"name": "noted"}}},
+      {"id": "noted_label", "component": "Text", "text": "Noted"}"#;
+    let stored = fixture("modal").stored;
+    assert!(
+        stored.contains(link) && stored.contains(r#""trigger": "soundings_link""#),
+        "the modal fixture has its trigger"
+    );
+    stored.replace(link, beside).replace(
+        r#""trigger": "soundings_link""#,
+        r#""trigger": "soundings_trigger""#,
+    )
+}
+
 fn read(at: &Path, name: String) -> Fixture {
     let read = |suffix: &str| {
         fs::read_to_string(at.join(format!("{name}.{suffix}.json")))

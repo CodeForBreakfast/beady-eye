@@ -25,6 +25,10 @@ use crate::terminal::die_with;
 /// rather than hangs.
 const ANSWERING: Duration = Duration::from_secs(60);
 
+/// What the browser says in refusing an evaluation because the page it ran
+/// in navigated before it finished.
+const NAVIGATED_UNDER: &str = "Inspected target navigated or closed";
+
 /// One page open in a headless Chromium, killed and reaped when it is
 /// dropped.
 pub struct Browser {
@@ -129,7 +133,8 @@ impl Browser {
 
     /// Press `key` as a keyboard does, down then up, to whatever has the
     /// focus, holding Ctrl where `with_ctrl`. `key` is a letter, which a
-    /// capital names with Shift held, or `Enter`, `Escape` or `Tab`.
+    /// capital names with Shift held, or a space, `Enter`, `Escape`, `Tab`
+    /// or `Shift+Tab`.
     pub fn press(&mut self, key: &str, with_ctrl: bool) {
         self.stroke(key, with_ctrl, 0);
     }
@@ -142,17 +147,23 @@ impl Browser {
 
     /// `key` down, `repeats` times more as the keyboard repeats it, then up.
     fn stroke(&mut self, key: &str, with_ctrl: bool, repeats: usize) {
+        let (key, with_shift) = match key.strip_prefix("Shift+") {
+            Some(key) => (key, true),
+            None => (key, false),
+        };
         let (code, keycode, text) = match key {
             "Enter" => ("Enter".to_string(), 13, "\r".to_string()),
             "Escape" => ("Escape".to_string(), 27, String::new()),
             "Tab" => ("Tab".to_string(), 9, "\t".to_string()),
+            " " => ("Space".to_string(), 32, " ".to_string()),
             letter => {
                 let upper = letter.to_ascii_uppercase();
                 let keycode = upper.chars().next().expect("a letter") as u32;
                 (format!("Key{upper}"), keycode, letter.to_string())
             }
         };
-        let shift = key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
+        let shift =
+            with_shift || key.len() == 1 && key.chars().all(|letter| letter.is_ascii_uppercase());
         let modifiers = if with_ctrl { 2 } else { 0 } | if shift { 8 } else { 0 };
         let text = if with_ctrl { String::new() } else { text };
         let down = (0..=repeats).map(|repeated| ("keyDown", repeated > 0));
@@ -172,21 +183,74 @@ impl Browser {
         }
     }
 
+    /// Click the left button at `x` and `y` in the page's viewport, as a
+    /// mouse does, down then up.
+    pub fn click(&mut self, x: f64, y: f64) {
+        for kind in ["mousePressed", "mouseReleased"] {
+            self.on_page(
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+            );
+        }
+    }
+
     /// Type `text` into whatever has the focus, as a keyboard would.
     pub fn type_text(&mut self, text: &str) {
         self.on_page("Input.insertText", json!({ "text": text }));
     }
 
     /// Wait until `expression` comes to true on the page, failing once
-    /// `giving_up` passes.
+    /// `giving_up` passes. An evaluation the browser refuses because the
+    /// page navigated under it has not come to true yet.
     pub fn until(&mut self, expression: &str, giving_up: Duration) {
         let giving_up = Instant::now() + giving_up;
-        while self.evaluate(&format!("!!({expression})")) != Value::Bool(true) {
+        while !self.comes_to_true(&format!("!!({expression})")) {
             assert!(
                 Instant::now() < giving_up,
                 "the page never came to {expression}"
             );
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Reload the page, and wait until what is evaluated is the new page,
+    /// failing once `giving_up` passes.
+    pub fn reload(&mut self, giving_up: Duration) {
+        self.leave("location.reload()", giving_up);
+    }
+
+    /// Open `url` in the page, and wait until what is evaluated is the new
+    /// page, failing once `giving_up` passes.
+    pub fn go_to(&mut self, url: &str, giving_up: Duration) {
+        self.leave(&format!("location.href = {}", json!(url)), giving_up);
+    }
+
+    /// Leave the page by `navigating`, and wait until what is evaluated is
+    /// the page it leads to. The old page answers until the new one arrives,
+    /// which can be long after the navigation on a loaded machine.
+    fn leave(&mut self, navigating: &str, giving_up: Duration) {
+        self.evaluate(&format!("window.leaving = true; {navigating}"));
+        self.until("!window.leaving", giving_up);
+    }
+
+    /// Whether `expression` comes to true on the page. An evaluation the
+    /// browser refuses because the page navigated under it comes to false.
+    fn comes_to_true(&mut self, expression: &str) -> bool {
+        let page = self.page.clone();
+        match self.answered(json!({
+            "method": "Runtime.evaluate",
+            "params": { "expression": expression, "awaitPromise": true, "returnByValue": true },
+            "sessionId": page,
+        })) {
+            Ok(answer) => {
+                assert!(
+                    answer.get("exceptionDetails").is_none(),
+                    "{expression} threw: {answer}"
+                );
+                answer["result"]["value"] == Value::Bool(true)
+            }
+            Err(refusal) if refusal["message"] == NAVIGATED_UNDER => false,
+            Err(refusal) => panic!("{expression} was refused: {refusal}"),
         }
     }
 
@@ -199,10 +263,18 @@ impl Browser {
         self.sent(json!({ "method": method, "params": params }))
     }
 
+    /// The browser's answer to `message`, which it must not refuse.
+    fn sent(&mut self, message: Value) -> Value {
+        let shown = message.to_string();
+        self.answered(message)
+            .unwrap_or_else(|refusal| panic!("{shown} was refused: {refusal}"))
+    }
+
     /// Send `message` numbered, and read what comes back until the answer
-    /// bearing its number, passing over the events between. The answer has
-    /// `ANSWERING` to come.
-    fn sent(&mut self, mut message: Value) -> Value {
+    /// bearing its number, passing over the events between: its result, or
+    /// the error the browser refused it with. The answer has `ANSWERING` to
+    /// come.
+    fn answered(&mut self, mut message: Value) -> Result<Value, Value> {
         self.asked += 1;
         message["id"] = json!(self.asked);
         let mut sending = serde_json::to_vec(&message).expect("a message serialises");
@@ -217,11 +289,10 @@ impl Browser {
                 let heard: Value =
                     serde_json::from_slice(&heard[..end]).expect("the browser says JSON");
                 if heard["id"] == message["id"] {
-                    assert!(
-                        heard.get("error").is_none(),
-                        "{message} was refused: {heard}"
-                    );
-                    return heard["result"].clone();
+                    return match heard.get("error") {
+                        Some(refusal) => Err(refusal.clone()),
+                        None => Ok(heard["result"].clone()),
+                    };
                 }
             }
             if !self.answers_within(giving_up.saturating_duration_since(Instant::now())) {

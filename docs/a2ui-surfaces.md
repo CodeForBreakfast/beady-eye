@@ -178,8 +178,9 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
 ```
 
 - **The first line** is the action's resolved `userMessage`, or the event name
-  where the Button has none. A `userMessage` with line breaks in it is written
-  as it stands, so it takes every line before the last.
+  where the Button has none or it resolves to nothing but spaces. A
+  `userMessage` with line breaks in it is written as it stands, so it takes
+  every line before the last.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
   The message's schema is A2UI's `renderer_to_agent.json`. The answer ends
@@ -245,6 +246,12 @@ renderer the stored `createSurface` message the first time, and a
 `deleteSurface` then the new `createSurface` when the stored value changes.
 When the key is unset, or its new value is one the viewer cannot draw, the
 reader hands its renderer the `deleteSurface` alone and draws the description.
+
+**A replacement keeps what the reader has given.** The viewer carries each
+value the reader changed into the new surface wherever it binds the same data
+path, and says so where the new surface has no place for one. It does not hold
+the old surface until the reader lets it go, because a press would then answer
+a question the asker has already replaced.
 
 A2UI v1.0 calls creating a surface whose id already exists an error unless the
 surface was deleted first, which is what lets a reader replace a surface this

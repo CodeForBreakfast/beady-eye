@@ -23,7 +23,7 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
-use crate::view::a2ui::Refusal;
+use crate::view::a2ui::{NotEntered, Refusal};
 use crate::view::fitted::CUT;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
@@ -1052,6 +1052,12 @@ pub fn said(said: &Said) -> String {
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
         }
+        Said::Opening(url) => format!("opening {url}"),
+        Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
+        Said::NotEntered(why) => format!("not entered: {why}"),
+        Said::CommentsNotRead(bead) => {
+            format!("{} · its comments could not be read", bead_key(bead))
+        }
     }
 }
 
@@ -1083,6 +1089,37 @@ pub fn asks(write: Write) -> &'static str {
     }
 }
 
+/// What the entry asks for the value of an A2UI input labelled `label`,
+/// with the form a date or a time is written in where the input takes one.
+pub fn entering(label: &str, form: Option<&str>) -> String {
+    match (label.trim(), form) {
+        ("", Some(form)) => format!("{form}: "),
+        ("", None) => "value: ".to_string(),
+        (label, Some(form)) => format!("{label} ({form}): "),
+        (label, None) if label.ends_with(|last: char| last.is_ascii_punctuation()) => {
+            format!("{label} ")
+        }
+        (label, None) => format!("{label}: "),
+    }
+}
+
+/// Why a value the reader entered into an A2UI input did not change it.
+pub(crate) fn not_entered(why: &NotEntered) -> String {
+    match why {
+        NotEntered::NotAMoment(form) => format!("write it as {form}"),
+        NotEntered::NotANumber => "write it as a number".to_string(),
+        NotEntered::NoPlace(pointer) => {
+            format!("the surface's data model has no place at {pointer}")
+        }
+    }
+}
+
+/// Why a value typed into an input's entry was not entered: the bead's
+/// surface was stored afresh while the entry was open.
+pub fn surface_changed() -> &'static str {
+    "the bead's surface changed while the entry was open"
+}
+
 /// Why a write had no tracker to go to: the config in force names no project
 /// the bead is in.
 pub fn not_configured(project: &str) -> String {
@@ -1092,6 +1129,10 @@ pub fn not_configured(project: &str) -> String {
 /// Why a write that is made only with words was not made: the entry was left
 /// with none in it.
 pub const NOTHING_TYPED: &str = "nothing was typed";
+
+/// Why a link a press on a Button gave was not opened: it is not an `http:`
+/// or `https:` address with a host, which is the only kind `bdi` opens.
+pub const NOT_A_WEB_ADDRESS: &str = "not a web address";
 
 /// What the search prompt is drawn with before what the reader has typed.
 ///
@@ -1341,6 +1382,15 @@ pub fn surface_refused_by_the_renderer() -> &'static str {
     "the A2UI surface is not drawn: A2UI's renderer refused it"
 }
 
+/// The words the page sets either side of what A2UI's renderer said, after
+/// the line `surface_refused_by_the_renderer` gives, where the renderer
+/// said why it refused the surface. The page quotes the renderer's words
+/// between them, cut short at `LONGEST_QUOTED_NAME` glyphs as a name a
+/// surface wrote is, because the renderer's words can run long.
+pub fn surface_refused_by_the_renderer_saying() -> (&'static str, &'static str) {
+    (", saying “", "”")
+}
+
 /// The line over a bead's description on the page where the reader's
 /// browser cannot load A2UI's renderer.
 pub fn surface_renderer_not_loaded() -> &'static str {
@@ -1352,6 +1402,13 @@ pub fn surface_renderer_not_loaded() -> &'static str {
 /// something in it, which keeps the surface under the whole description.
 pub fn surface_drawn_in_part() -> &'static str {
     "part of the A2UI surface below is not drawn: A2UI's renderer could not work it out"
+}
+
+/// The line over a bead's A2UI surface on the page where the stored surface
+/// changed while the reader was filling it in, and the new one binds no
+/// place for some of what they gave.
+pub fn surface_changed_dropping_words() -> &'static str {
+    "some of what was given in the A2UI surface is gone: the surface changed and no longer asks for it"
 }
 
 /// The line over a bead's description on the page where the reader's
@@ -1653,7 +1710,7 @@ fn quoted(word: &str) -> String {
 }
 
 /// The longest a name a surface wrote is quoted, in glyphs.
-const LONGEST_QUOTED_NAME: usize = 64;
+pub(crate) const LONGEST_QUOTED_NAME: usize = 64;
 
 /// A name a surface wrote, quoted, and cut short where it is long: a
 /// surface can write a name of any length, and the line quoting it says why
@@ -1698,6 +1755,17 @@ mod tests {
         assert_eq!(quoted.chars().count(), LONGEST_QUOTED_NAME);
         assert!(quoted.ends_with(CUT), "{quoted}");
         assert!(said.ends_with("”, a component bdi does not draw"), "{said}");
+    }
+
+    /// The page quotes what A2UI's renderer said where it refused a
+    /// surface as a name the surface wrote is quoted.
+    #[test]
+    fn the_renderers_words_are_quoted_as_a_name_a_surface_wrote() {
+        let (before, after) = surface_refused_by_the_renderer_saying();
+        assert_eq!(
+            format!("{before}no ink{after}"),
+            format!(", saying {}", quoted_name("no ink"))
+        );
     }
     use crate::model::types::testing::{
         an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,

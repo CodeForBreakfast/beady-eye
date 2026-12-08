@@ -8,12 +8,18 @@
 //! here interprets what a surface says: it is drawn as the description is.
 
 mod bound;
+mod carried;
 mod drawn;
+mod entered;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod flex;
 mod format;
 mod marked;
+mod opened;
 mod pattern;
+pub(crate) mod picture;
+mod press;
 mod template;
 #[cfg(test)]
 mod tests;
@@ -23,7 +29,39 @@ use std::ops::Bound;
 
 use serde_json::{Map, Value};
 
+use flex::{Align, Justify, Placing};
+
+pub(crate) use carried::carried;
+pub(crate) use drawn::{web_address, DrawnPressable};
+pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
+pub(crate) use opened::{Opened, Touched};
+pub(crate) use press::{Answer, Pressed};
+
+/// Whether the bead a surface is drawn for takes an answer from a press: it
+/// is open and labelled `human`, and the viewer can write to its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Answers,
+    NoAnswer,
+}
+
+/// One Button, input, tab or Modal a press reaches: its id, the place it is
+/// drawn at, which tells apart every instance of it the surface draws, and
+/// for a ChoicePicker or a Tabs, which of its options or its tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pressable {
+    pub id: String,
+    /// Which child each component on the way down from the surface's root
+    /// draws it in, counting a list template's items as its children, a
+    /// Tabs' tabs as its children, and a Modal's trigger and content as its
+    /// first and second. A Card or a Button has one child, which is counted
+    /// as no step.
+    pub at: Vec<usize>,
+    /// Which of a ChoicePicker's options or a Tabs' tabs a press chooses,
+    /// counted from 0, and nothing for any other component.
+    pub choice: Option<usize>,
+}
 
 /// The A2UI version this renderer speaks.
 const VERSION: &str = "1.0";
@@ -41,11 +79,11 @@ const CREATE_SURFACE_KEYS: [&str; 6] = [
     "metadata",
 ];
 
-/// The basic catalog's components that the terminal draws, which
-/// `docs/design.md` names, and the properties the catalog gives each besides
-/// the ones every component may hold. A surface using any other component is
-/// not drawn.
-const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
+/// Every component of A2UI v1.0's basic catalog, all of which the terminal
+/// and `bdi web` draw, and the properties the catalog gives each besides the
+/// ones every component may hold. A surface using any other component is not
+/// drawn.
+const BASIC_COMPONENTS: [(&str, &[&str]); 18] = [
     ("Column", &["children", "justify", "align"]),
     ("Row", &["children", "justify", "align"]),
     ("List", &["children", "direction", "align"]),
@@ -54,6 +92,10 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
     ("Text", &["text", "variant"]),
     ("Icon", &["name"]),
     ("Image", &["url", "description", "fit", "variant"]),
+    ("Video", &["url", "posterUrl"]),
+    ("AudioPlayer", &["url", "description"]),
+    ("Tabs", &["tabs"]),
+    ("Modal", &["trigger", "content"]),
     ("Button", &["child", "variant", "action", "@checks"]),
     (
         "TextField",
@@ -73,6 +115,10 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
         ],
     ),
     (
+        "Slider",
+        &["label", "min", "max", "value", "steps", "@checks"],
+    ),
+    (
         "DateTimeInput",
         &[
             "value",
@@ -84,29 +130,6 @@ const DRAWN_COMPONENTS: [(&str, &[&str]); 13] = [
             "@checks",
         ],
     ),
-];
-
-/// Every component of A2UI v1.0's basic catalog, all of which `bdi web`
-/// draws.
-const BASIC_COMPONENTS: [&str; 18] = [
-    "Text",
-    "Image",
-    "Icon",
-    "Video",
-    "AudioPlayer",
-    "Row",
-    "Column",
-    "List",
-    "Card",
-    "Tabs",
-    "Modal",
-    "Divider",
-    "Button",
-    "TextField",
-    "CheckBox",
-    "ChoicePicker",
-    "Slider",
-    "DateTimeInput",
 ];
 
 /// The properties every component may hold.
@@ -296,24 +319,24 @@ pub enum Refusal {
     AgentFunction(String),
     /// Nesting its components deeper than `MOST_NESTED`, nesting templates
     /// read from its data model deeper than `bound::MOST_EXPANDED`, or
-    /// costing more than a `Budget` holds to draw. On the page, expanding
-    /// into more than `MOST_ON_THE_PAGE` components. The convention sets no
-    /// limit, and these are `bdi`'s own: past them a surface costs a viewer
-    /// more to draw than any reader could read.
+    /// expanding into more than `MOST_DRAWN` components. In the bead window,
+    /// also costing more than a `Budget` holds to draw. The convention sets
+    /// no limit, and these are `bdi`'s own: past them a surface costs a
+    /// viewer more to draw than any reader could read.
     TooLarge,
-    /// On the page, holding an input that could lengthen a list a template
-    /// draws, so the reader could grow the surface past `MOST_ON_THE_PAGE`.
+    /// Holding an input that could lengthen a list a template draws, so the
+    /// reader could grow the surface past `MOST_DRAWN`.
     Grows,
 }
 
 /// The deepest components may nest, from the root down.
 const MOST_NESTED: usize = 64;
 
-/// The most components a surface may expand into on the page, counting a
-/// template's component once for each item it is drawn for. The reader's
-/// browser draws each as an element of its own, and a few components that
-/// name each other many times over can expand into millions.
-const MOST_ON_THE_PAGE: usize = 10_000;
+/// The most components a surface may expand into, counting a template's
+/// component once for each item it is drawn for. A few components that name
+/// each other many times over can expand into millions, which the reader's
+/// browser would draw as an element each.
+const MOST_DRAWN: usize = 10_000;
 
 /// The most work one drawing of a surface may cost, as `Budget` counts it.
 const MOST_WORK: usize = 1_000_000;
@@ -330,12 +353,20 @@ pub(super) const BYTES_A_UNIT: usize = 16;
 /// surface cannot spend it twice by spreading the cost across them. It also
 /// holds why the drawing stopped, where a value resolved on the way showed
 /// the surface cannot be drawn, and the patterns `regex` has compiled, so a
-/// list compiles each one once however many items match it.
+/// list compiles each one once however many items match it. Work the
+/// drawing can go on without, such as a check's message, spends an
+/// allowance of the same size kept apart, so it never leaves the rest of the
+/// surface too little.
 #[derive(Debug)]
 pub(super) struct Budget {
     left: std::cell::Cell<usize>,
     /// Whether the drawing asked for more than was left.
     ran_out: std::cell::Cell<bool>,
+    /// What was left when the drawing ran out.
+    left_when_out: std::cell::Cell<usize>,
+    /// What is left of the allowance for work the drawing can go on
+    /// without, while that work is not running.
+    left_to_try: std::cell::Cell<usize>,
     refused: std::cell::RefCell<Option<Refusal>>,
     /// Each pattern compiled so far by its text, and nothing for one that
     /// would not compile.
@@ -347,6 +378,8 @@ impl Budget {
         Budget {
             left: std::cell::Cell::new(MOST_WORK),
             ran_out: std::cell::Cell::new(false),
+            left_when_out: std::cell::Cell::new(0),
+            left_to_try: std::cell::Cell::new(MOST_WORK),
             refused: std::cell::RefCell::new(None),
             patterns: std::cell::RefCell::new(BTreeMap::new()),
         }
@@ -414,6 +447,30 @@ impl Budget {
         self.exhaust();
     }
 
+    /// What `work` gives, where it did not run out, for work the drawing can
+    /// go on without. It spends the allowance kept for such work, leaving
+    /// what the drawing has left as it was, and gives nothing where the
+    /// allowance runs out. Work that finds the surface cannot be drawn still
+    /// stops the drawing, and nothing is tried once the drawing has run out.
+    pub(super) fn trying<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        if self.spent() {
+            return None;
+        }
+        let drawing_left = self.left.replace(self.left_to_try.get());
+        let given = work();
+        if self.refused.borrow().is_some() {
+            return None;
+        }
+        let ran_out = self.ran_out.replace(false);
+        self.left_to_try.set(if ran_out {
+            self.left_when_out.get()
+        } else {
+            self.left.get()
+        });
+        self.left.set(drawing_left);
+        (!ran_out).then_some(given)
+    }
+
     /// Why the drawing stopped short, if it did.
     pub(super) fn refusal(&self) -> Option<Refusal> {
         let refused = self.refused.borrow().clone();
@@ -423,6 +480,9 @@ impl Budget {
     /// Spend whatever is left, for a surface found to be too large on the
     /// way.
     pub(super) fn exhaust(&self) {
+        if !self.ran_out.get() {
+            self.left_when_out.set(self.left.get());
+        }
         self.left.set(0);
         self.ran_out.set(true);
     }
@@ -431,15 +491,31 @@ impl Budget {
 /// A surface that read as one the terminal can draw.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Surface {
+    /// The surface's id, which is the bead's.
+    id: String,
     components: BTreeMap<String, Component>,
+    /// Each component's weight, where it gives one a flexbox reads.
+    weights: BTreeMap<String, f64>,
     model: Value,
+    /// What the reader has opened on the surface.
+    opened: Opened,
+}
+
+/// How a Button stands among the Buttons beside it, as the catalog names it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ButtonVariant {
+    Default,
+    /// The surface's main action.
+    Primary,
+    /// A Button drawn as its child alone.
+    Borderless,
 }
 
 /// One component of a surface, with what drawing it reads.
 #[derive(Debug, Clone, PartialEq)]
 enum Component {
-    Column(Children),
-    Row(Children),
+    Column(Children, Placing),
+    Row(Children, Placing),
     List {
         children: Children,
         across: bool,
@@ -459,29 +535,99 @@ enum Component {
         url: Value,
         description: Option<Value>,
     },
+    Video {
+        url: Value,
+        poster: Option<Value>,
+    },
+    AudioPlayer {
+        url: Value,
+        description: Option<Value>,
+    },
     Button {
         child: String,
-        borderless: bool,
+        variant: ButtonVariant,
+        /// What a press does, as the catalog writes an action.
+        action: Value,
+        checks: Vec<Check>,
     },
     TextField {
         label: Value,
         value: Value,
-        obscured: bool,
+        placeholder: Option<Value>,
+        variant: TextVariant,
+        checks: Vec<Check>,
     },
     CheckBox {
         label: Value,
         value: Value,
+        checks: Vec<Check>,
     },
     ChoicePicker {
         label: Option<Value>,
         options: Vec<Choice>,
         value: Value,
         several: bool,
+        checks: Vec<Check>,
     },
     DateTimeInput {
         label: Option<Value>,
         value: Value,
+        moment: Moment,
+        checks: Vec<Check>,
     },
+    Slider {
+        label: Option<Value>,
+        value: Value,
+        range: Range,
+        checks: Vec<Check>,
+    },
+    Tabs(Vec<Tab>),
+    /// A component drawn as its `trigger`, which opens its `content`.
+    Modal {
+        trigger: String,
+        content: String,
+    },
+}
+
+/// One tab of a `Tabs`: its title, and the child it shows.
+#[derive(Debug, Clone, PartialEq)]
+struct Tab {
+    title: Value,
+    child: String,
+}
+
+/// The numbers a `Slider` moves between: from `min` to `max`, in `steps`
+/// equal divisions where it gives them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Range {
+    min: f64,
+    max: f64,
+    steps: Option<f64>,
+}
+
+/// How a TextField takes what is typed into it, by its `variant`: as text,
+/// as a number, or as text drawn as dots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextVariant {
+    Text,
+    Number,
+    Obscured,
+}
+
+/// Which of a date and a time a `DateTimeInput` takes. It takes a date
+/// unless it says otherwise, or takes only a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment {
+    date: bool,
+    time: bool,
+}
+
+/// One of a component's checks: a condition that must hold, and what to
+/// say where it does not.
+#[derive(Debug, Clone, PartialEq)]
+struct Check {
+    condition: Value,
+    message: Option<String>,
 }
 
 /// One option a `ChoicePicker` offers.
@@ -540,11 +686,14 @@ fn an_identifier(name: &str) -> bool {
 /// bead `bead` must: a surface to draw, or the first reason the convention
 /// gives for drawing the description instead.
 pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
-    let terminal_draws = |kind: &str| DRAWN_COMPONENTS.iter().any(|(drawn, _)| *drawn == kind);
-    let Checked { written, model } = checked(stored, bead, terminal_draws)?;
+    let Checked { written, model } = checked(stored, bead)?;
+    let weights = written
+        .iter()
+        .filter_map(|(id, written)| Some((id.clone(), weight(written)?)))
+        .collect();
     let components = written
-        .into_iter()
-        .map(|(id, written)| Ok((id, component(&written)?)))
+        .iter()
+        .map(|(id, written)| Ok((id.clone(), component(written)?)))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
     if !components.contains_key(drawn::ROOT) {
         return Err(Refusal::Malformed);
@@ -557,28 +706,35 @@ pub(crate) fn read(stored: &str, bead: &str) -> Result<Surface, Refusal> {
         return Err(Refusal::Malformed);
     }
     nested_well(&components)?;
-    Ok(Surface { components, model })
+    let mut expanding = Expanding::new(&written, &model);
+    expanding.expand(drawn::ROOT, "")?;
+    if grows(&expanding, &written) {
+        return Err(Refusal::Grows);
+    }
+    Ok(Surface {
+        id: bead.to_string(),
+        components,
+        weights,
+        model,
+        opened: Opened::default(),
+    })
 }
 
 /// Whether `bdi web` can draw `stored`, the value a bead's surface key holds,
 /// for the bead `bead`, or the first reason the convention gives for drawing
-/// the description instead. The page draws with A2UI's own renderer, which
-/// draws the whole basic catalog, and refuses anything else it finds wrong
-/// as the page runs.
+/// the description instead. The page refuses whatever the bead window
+/// refuses, for the same reason, and draws the rest with A2UI's own
+/// renderer, which refuses anything else it finds wrong as the page runs.
 pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
-    let Checked { written, model } =
-        checked(stored, bead, |kind| BASIC_COMPONENTS.contains(&kind))?;
-    let mut expanding = Expanding {
-        written: &written,
-        model: &model,
-        left: MOST_ON_THE_PAGE,
-        on_the_way: Vec::new(),
-        lists: BTreeMap::new(),
-        writes: BTreeSet::new(),
-    };
-    expanding.expand(drawn::ROOT, "")?;
+    read(stored, bead).map(drop)
+}
+
+/// Whether an input in the surface `expanding` walked, its components
+/// `written` as their writer wrote them, could lengthen a list a template
+/// draws.
+fn grows(expanding: &Expanding, written: &BTreeMap<String, Map<String, Value>>) -> bool {
     let mut what_each_writes = BTreeMap::new();
-    let grows = expanding.writes.iter().any(|(write, input)| {
+    expanding.writes.iter().any(|(write, input)| {
         let alone = what_each_writes
             .entry(*input)
             .or_insert_with(|| what_it_writes(&written[*input]));
@@ -595,18 +751,14 @@ pub(crate) fn on_the_page(stored: &str, bead: &str) -> Result<(), Refusal> {
                 .get(list)
                 .is_some_and(|now| lengthens(write, writes, list, *now))
         })
-    });
-    if grows {
-        return Err(Refusal::Grows);
-    }
-    Ok(())
+    })
 }
 
-/// The walk that counts the components a surface expands into on the page.
+/// The walk that counts the components a surface expands into.
 struct Expanding<'a> {
     written: &'a BTreeMap<String, Map<String, Value>>,
     model: &'a Value,
-    /// How many more components the page may draw.
+    /// How many more components the surface may expand into.
     left: usize,
     /// The components the walk is inside, outermost first.
     on_the_way: Vec<&'a str>,
@@ -614,13 +766,37 @@ struct Expanding<'a> {
     lists: BTreeMap<String, Option<&'a Value>>,
     /// Where each input writes, and the input.
     writes: BTreeSet<(String, &'a str)>,
+    /// The JSON Pointer of every data binding in the components counted,
+    /// where the walk gathers them.
+    bound: Option<BTreeSet<String>>,
 }
 
 impl<'a> Expanding<'a> {
+    fn new(written: &'a BTreeMap<String, Map<String, Value>>, model: &'a Value) -> Self {
+        Expanding {
+            written,
+            model,
+            left: MOST_DRAWN,
+            on_the_way: Vec::new(),
+            lists: BTreeMap::new(),
+            writes: BTreeSet::new(),
+            bound: None,
+        }
+    }
+
+    /// The walk that also gathers every data binding in the components it
+    /// counts.
+    fn gathering_bindings(self) -> Self {
+        Expanding {
+            bound: Some(BTreeSet::new()),
+            ..self
+        }
+    }
+
     /// Count the component `id` and every component drawn inside it, where
     /// relative paths start from `base`. `Malformed` where `id` is missing
     /// or drawn inside itself, and `TooLarge` past `MOST_NESTED` deep or
-    /// past `MOST_ON_THE_PAGE` in all.
+    /// past `MOST_DRAWN` in all.
     fn expand(&mut self, id: &'a str, base: &str) -> Result<(), Refusal> {
         let written = self.written.get(id).ok_or(Refusal::Malformed)?;
         if self.on_the_way.contains(&id) {
@@ -638,15 +814,20 @@ impl<'a> Expanding<'a> {
             .and_then(Value::as_str);
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
-                let write = where_the_renderer_reads(base, path);
+                let write = bound::pointer(base, path);
                 self.writes.insert((write, id));
+            }
+        }
+        if let Some(bound) = self.bound.as_mut() {
+            for value in written.values() {
+                bindings(value, base, bound);
             }
         }
         for child in drawn_inside(written)? {
             match child {
                 Inside::One(child) => self.expand(child, base)?,
                 Inside::Template { component, path } => {
-                    let list = where_the_renderer_reads(base, path);
+                    let list = bound::pointer(base, path);
                     let now = self.model.pointer(&list);
                     self.lists.insert(list.clone(), now);
                     let items = now.and_then(Value::as_array).map_or(0, Vec::len);
@@ -659,6 +840,45 @@ impl<'a> Expanding<'a> {
         self.on_the_way.pop();
         Ok(())
     }
+}
+
+/// The JSON Pointer of every data binding inside `value`, with relative
+/// paths starting from `base`, as A2UI's renderer reads a component's
+/// properties: an object naming a `@path` is a binding, and one naming a
+/// `componentId` is a list template, which binds nothing.
+fn bindings(value: &Value, base: &str, bound: &mut BTreeSet<String>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                bindings(item, base, bound);
+            }
+        }
+        Value::Object(fields) if !fields.contains_key("componentId") => {
+            match fields.get("@path").and_then(Value::as_str) {
+                Some(path) => {
+                    bound.insert(bound::pointer(base, path));
+                }
+                None => {
+                    for field in fields.values() {
+                        bindings(field, base, bound);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The JSON Pointer of every data binding in each component that the root
+/// of the surface `stored` reaches, for the bead `bead`, a list template's
+/// bindings once for each item of the list it draws, as A2UI's renderer
+/// reads them. The first reason the convention gives where the surface
+/// cannot be read.
+fn bound_by(stored: &str, bead: &str) -> Result<BTreeSet<String>, Refusal> {
+    let Checked { written, model } = checked(stored, bead)?;
+    let mut expanding = Expanding::new(&written, &model).gathering_bindings();
+    expanding.expand(drawn::ROOT, "")?;
+    Ok(expanding.bound.unwrap_or_default())
 }
 
 /// The components of the basic catalog that write what the reader enters
@@ -686,32 +906,24 @@ enum Writes {
     AnyList,
 }
 
-/// What the input written as `written` writes. A ChoicePicker writes the
-/// options chosen from those it lists. The page never checks a
-/// picker against the catalog, so a variant other than the two the catalog
-/// names, or options other than a list of values, writes a list of any
-/// length.
+/// What the input written as `written`, a component that has been read,
+/// writes. A ChoicePicker writes the options chosen from those it lists.
 fn what_it_writes(written: &Map<String, Value>) -> Writes {
     if written.get("component").and_then(Value::as_str) != Some("ChoicePicker") {
         return Writes::NotAList;
     }
-    let variant = written.get("variant");
-    if variant.is_none_or(|variant| variant == "mutuallyExclusive") {
+    if written.get("variant").and_then(Value::as_str) != Some("multipleSelection") {
         return Writes::OneChoice;
     }
-    match variant.and_then(Value::as_str) {
-        Some("multipleSelection") => written
+    Writes::Choices(
+        written
             .get("options")
             .and_then(Value::as_array)
-            .and_then(|options| {
-                options
-                    .iter()
-                    .map(|option| option.get("value")?.as_str().map(str::to_string))
-                    .collect::<Option<BTreeSet<_>>>()
-            })
-            .map_or(Writes::AnyList, Writes::Choices),
-        _ => Writes::AnyList,
-    }
+            .into_iter()
+            .flatten()
+            .filter_map(|option| option["value"].as_str().map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Whether an input other than `input` writes at `write`, inside what is
@@ -744,9 +956,14 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         return match writes {
             Writes::NotAList => false,
             Writes::OneChoice => items.is_none_or(Vec::is_empty),
-            Writes::Choices(options) => options.iter().any(|option| {
-                items.is_none_or(|items| !items.contains(&Value::String(option.clone())))
-            }),
+            Writes::Choices(options) => match items {
+                None => !options.is_empty(),
+                Some(items) if options.len() > items.len() => true,
+                Some(items) => {
+                    let held: BTreeSet<&str> = items.iter().filter_map(Value::as_str).collect();
+                    options.iter().any(|option| !held.contains(option.as_str()))
+                }
+            },
             Writes::AnyList => true,
         };
     }
@@ -757,8 +974,7 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         return false;
     };
     let index = rest.split('/').next().unwrap_or_default();
-    let is_an_index =
-        index == "0" || (!index.starts_with('0') && index.bytes().all(|b| b.is_ascii_digit()));
+    let is_an_index = entered::written_as_an_index(index);
     let Some(index) = is_an_index.then(|| index.parse::<usize>().ok()).flatten() else {
         return false;
     };
@@ -767,18 +983,6 @@ fn lengthens(write: &str, writes: &Writes, list: &str, now: Option<&Value>) -> b
         Some(Value::Array(items)) => index >= items.len(),
         Some(_) => false,
     }
-}
-
-/// The JSON Pointer A2UI's renderer reads a template's list at, for the item
-/// at `base`: `.` names the item itself, and an empty segment names nothing,
-/// so `/rows/` is `/rows`.
-fn where_the_renderer_reads(base: &str, path: &str) -> String {
-    let path = if path == "." { "" } else { path };
-    bound::pointer(base, path)
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| format!("/{segment}"))
-        .collect()
 }
 
 /// A child a component draws inside itself.
@@ -830,10 +1034,9 @@ struct Checked {
     model: Value,
 }
 
-/// `stored`, where it passes the convention's checks for a viewer that draws
-/// the components `draws` says it draws. Otherwise the first reason the
-/// convention gives for drawing the description instead.
-fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Checked, Refusal> {
+/// `stored`, where it passes the convention's checks. Otherwise the first
+/// reason the convention gives for drawing the description instead.
+fn checked(stored: &str, bead: &str) -> Result<Checked, Refusal> {
     let message: Value = serde_json::from_str(stored).map_err(|_| Refusal::Malformed)?;
     let envelope = message.as_object().ok_or(Refusal::Malformed)?;
     let version = envelope.get("version").and_then(Value::as_str);
@@ -882,8 +1085,11 @@ fn checked(stored: &str, bead: &str, draws: impl Fn(&str) -> bool) -> Result<Che
     for written in listed {
         let written = written.as_object().ok_or(Refusal::Malformed)?;
         let id = text_at(written, "id")?;
+        if id.is_empty() {
+            return Err(Refusal::Malformed);
+        }
         let kind = text_at(written, "component")?;
-        if !draws(&kind) {
+        if !BASIC_COMPONENTS.iter().any(|(basic, _)| *basic == kind) {
             return Err(Refusal::Component(kind));
         }
         match written.get("@catalogId") {
@@ -1054,7 +1260,8 @@ enum Literal {
     Number,
     Truth,
     Texts,
-    /// An icon's name, or the SVG path it is drawn from.
+    /// An icon's name, one the basic catalog lists, or the SVG path it is
+    /// drawn from.
     Icon,
     /// An address to open, which A2UI's reference renderer takes as text
     /// holding no white space once trimmed.
@@ -1082,9 +1289,10 @@ fn optional(
 /// binding to a path, or a call.
 fn well_shaped(value: &Value, literal: Literal) -> bool {
     match (value, literal) {
-        (Value::String(_), Literal::Text | Literal::Icon)
+        (Value::String(_), Literal::Text)
         | (Value::Number(_), Literal::Number)
         | (Value::Bool(_), Literal::Truth) => true,
+        (Value::String(name), Literal::Icon) => drawn::glyph(name).is_some(),
         (Value::Array(items), Literal::Texts) => items.iter().all(Value::is_string),
         (Value::String(address), Literal::Address) => {
             let address = address.trim_matches(bound::a_javascript_space);
@@ -1155,9 +1363,7 @@ fn an_argument(value: &Value) -> bool {
 }
 
 /// Whether `value` is a Button's action: an event, which has a name and may
-/// have a message and a context, or a call to a function. The window
-/// presses no Button, but a surface whose Button could not be pressed is
-/// not one the catalog allows.
+/// have a message and a context, or a call to a function.
 fn an_action(value: &Value) -> bool {
     let Value::Object(action) = value else {
         return false;
@@ -1245,13 +1451,17 @@ const ALIGNED: [&str; 4] = ["start", "center", "end", "stretch"];
 /// gives it, and those that drawing does not read are of the type the
 /// catalog gives them.
 fn keeps_to_the_catalog(kind: &str, written: &Map<String, Value>) -> bool {
-    let own = DRAWN_COMPONENTS
+    let own = BASIC_COMPONENTS
         .iter()
         .find(|(drawn, _)| *drawn == kind)
         .map_or(&[][..], |(_, own)| *own);
     written.iter().all(|(key, value)| {
         (EVERY_COMPONENTS_PROPERTIES.contains(&key.as_str()) || own.contains(&key.as_str()))
             && match key.as_str() {
+                "min" | "max" if kind == "Slider" => value.is_number(),
+                "steps" => value
+                    .as_f64()
+                    .is_some_and(|steps| steps >= 1.0 && steps.fract() == 0.0),
                 "weight" => value.is_number(),
                 "@accessibility" => accessible(value),
                 "@metadata" => metadata_shaped(value),
@@ -1291,6 +1501,24 @@ fn a_check(value: &Value) -> bool {
     })
 }
 
+/// The checks a component holds, which `keeps_to_the_catalog` has already
+/// checked are each one.
+fn checks(written: &Map<String, Value>) -> Vec<Check> {
+    written
+        .get("@checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|check| Check {
+            condition: check["condition"].clone(),
+            message: check
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+        .collect()
+}
+
 /// Whether every fixed choice a `kind` of component makes is one the
 /// catalog offers.
 fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
@@ -1310,6 +1538,23 @@ fn offers_its_choices(kind: &str, written: &Map<String, Value>) -> bool {
 /// `offers_its_choices` has already checked it.
 fn choice<'a>(written: &'a Map<String, Value>, key: &str, default: &'a str) -> &'a str {
     written.get(key).and_then(Value::as_str).unwrap_or(default)
+}
+
+/// How a Row or a Column places its children, as it writes it.
+fn placing(written: &Map<String, Value>) -> Placing {
+    Placing {
+        justify: Justify::named(choice(written, "justify", "start")),
+        align: Align::named(choice(written, "align", "stretch")),
+    }
+}
+
+/// The weight a component gives, where a flexbox reads it. The page sets
+/// it as the component's `flex`, which takes no negative number.
+fn weight(written: &Map<String, Value>) -> Option<f64> {
+    written
+        .get("weight")
+        .and_then(Value::as_f64)
+        .filter(|weight| weight.is_finite() && *weight >= 0.0)
 }
 
 /// The children a layout component names.
@@ -1336,8 +1581,8 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
         return Err(Refusal::Malformed);
     }
     Ok(match kind.as_str() {
-        "Column" => Component::Column(children(written)?),
-        "Row" => Component::Row(children(written)?),
+        "Column" => Component::Column(children(written)?, placing(written)),
+        "Row" => Component::Row(children(written)?, placing(written)),
         "List" => Component::List {
             children: children(written)?,
             across: choice(written, "direction", "vertical") == "horizontal",
@@ -1355,23 +1600,45 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
             url: dynamic(written, "url", Literal::Text)?,
             description: optional(written, "description", Literal::Text)?,
         },
+        "Video" => Component::Video {
+            url: dynamic(written, "url", Literal::Text)?,
+            poster: optional(written, "posterUrl", Literal::Text)?,
+        },
+        "AudioPlayer" => Component::AudioPlayer {
+            url: dynamic(written, "url", Literal::Text)?,
+            description: optional(written, "description", Literal::Text)?,
+        },
         "Button" => {
-            if !written.get("action").is_some_and(an_action) {
-                return Err(Refusal::Malformed);
-            }
+            let action = written
+                .get("action")
+                .filter(|action| an_action(action))
+                .ok_or(Refusal::Malformed)?;
             Component::Button {
                 child: text_at(written, "child")?,
-                borderless: choice(written, "variant", "default") == "borderless",
+                variant: match choice(written, "variant", "default") {
+                    "primary" => ButtonVariant::Primary,
+                    "borderless" => ButtonVariant::Borderless,
+                    _ => ButtonVariant::Default,
+                },
+                action: action.clone(),
+                checks: checks(written),
             }
         }
         "TextField" => Component::TextField {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Text)?,
-            obscured: choice(written, "variant", "shortText") == "obscured",
+            placeholder: optional(written, "placeholder", Literal::Text)?,
+            variant: match choice(written, "variant", "shortText") {
+                "number" => TextVariant::Number,
+                "obscured" => TextVariant::Obscured,
+                _ => TextVariant::Text,
+            },
+            checks: checks(written),
         },
         "CheckBox" => Component::CheckBox {
             label: dynamic(written, "label", Literal::Text)?,
             value: dynamic(written, "value", Literal::Truth)?,
+            checks: checks(written),
         },
         "ChoicePicker" => Component::ChoicePicker {
             label: optional(written, "label", Literal::Text)?,
@@ -1393,10 +1660,56 @@ fn component(written: &Map<String, Value>) -> Result<Component, Refusal> {
                 .collect::<Result<_, Refusal>>()?,
             value: dynamic(written, "value", Literal::Texts)?,
             several: choice(written, "variant", "mutuallyExclusive") == "multipleSelection",
+            checks: checks(written),
         },
-        "DateTimeInput" => Component::DateTimeInput {
-            label: optional(written, "label", Literal::Text)?,
-            value: dynamic(written, "value", Literal::Text)?,
+        "DateTimeInput" => {
+            let enabled = |key| written.get(key).and_then(Value::as_bool);
+            let time = enabled("enableTime").unwrap_or(false);
+            Component::DateTimeInput {
+                label: optional(written, "label", Literal::Text)?,
+                value: dynamic(written, "value", Literal::Text)?,
+                moment: Moment {
+                    date: enabled("enableDate").unwrap_or(!time),
+                    time,
+                },
+                checks: checks(written),
+            }
+        }
+        "Slider" => {
+            let number = |key| written.get(key).and_then(Value::as_f64);
+            Component::Slider {
+                label: optional(written, "label", Literal::Text)?,
+                value: dynamic(written, "value", Literal::Number)?,
+                range: Range {
+                    min: number("min").unwrap_or(0.0),
+                    max: number("max").ok_or(Refusal::Malformed)?,
+                    steps: number("steps"),
+                },
+                checks: checks(written),
+            }
+        }
+        "Tabs" => Component::Tabs(
+            written
+                .get("tabs")
+                .and_then(Value::as_array)
+                .filter(|tabs| !tabs.is_empty())
+                .ok_or(Refusal::Malformed)?
+                .iter()
+                .map(|tab| {
+                    let tab = tab
+                        .as_object()
+                        .filter(|tab| tab.len() == 2)
+                        .ok_or(Refusal::Malformed)?;
+                    Ok(Tab {
+                        title: dynamic(tab, "title", Literal::Text)?,
+                        child: text_at(tab, "child")?,
+                    })
+                })
+                .collect::<Result<_, Refusal>>()?,
+        ),
+        "Modal" => Component::Modal {
+            trigger: text_at(written, "trigger")?,
+            content: text_at(written, "content")?,
         },
         _ => return Err(Refusal::Component(kind)),
     })
@@ -1406,18 +1719,23 @@ impl Component {
     /// The ids of the components this one draws inside itself.
     fn children(&self) -> Vec<&str> {
         match self {
-            Component::Column(children)
-            | Component::Row(children)
+            Component::Column(children, _)
+            | Component::Row(children, _)
             | Component::List { children, .. } => children.ids(),
             Component::Card(child) | Component::Button { child, .. } => vec![child.as_str()],
+            Component::Tabs(tabs) => tabs.iter().map(|tab| tab.child.as_str()).collect(),
+            Component::Modal { trigger, content } => vec![trigger.as_str(), content.as_str()],
             Component::Divider { .. }
             | Component::Text { .. }
             | Component::Icon(_)
             | Component::Image { .. }
+            | Component::Video { .. }
+            | Component::AudioPlayer { .. }
             | Component::TextField { .. }
             | Component::CheckBox { .. }
             | Component::ChoicePicker { .. }
-            | Component::DateTimeInput { .. } => Vec::new(),
+            | Component::DateTimeInput { .. }
+            | Component::Slider { .. } => Vec::new(),
         }
     }
 }

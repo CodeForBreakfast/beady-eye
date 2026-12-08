@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dz",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["heading", "soundings"]},
+      {"id": "heading", "component": "Text", "text": "The survey found silt at the north berth."},
+      {"id": "soundings", "component": "Modal", "trigger": "soundings_link", "content": "soundings_detail"},
+      {"id": "soundings_link", "component": "Text", "text": "See the soundings"},
+      {"id": "soundings_detail", "component": "Column", "children": ["soundings_said", "soundings_when"]},
+      {"id": "soundings_said", "component": "Text", "text": "1.8 m below chart datum at low water."},
+      {"id": "soundings_when", "component": "Text", "variant": "caption", "text": "Taken on the morning tide."}
+    ]
+  }
+}
