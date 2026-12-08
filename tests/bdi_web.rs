@@ -2824,6 +2824,162 @@ fn what_a_reader_types_in_a_surface_that_failed_in_part_carries_into_the_next_ch
     );
 }
 
+/// How the element holding the focus is marked: its outline, and its
+/// border's colour and its shadow.
+const THE_FOCUS_MARK: &str = r#"(() => {
+  const style = getComputedStyle(document.activeElement);
+  return {
+    outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor}`,
+    outlined: style.outlineStyle !== "none", border: style.borderTopColor, shadow: style.boxShadow,
+  };
+})()"#;
+
+/// Press Tab until `focused` holds, as a reader moving through the page by
+/// keyboard does, and say how what then holds the focus is marked.
+fn tabbed_to(page: &mut browser::Browser, focused: &str) -> serde_json::Value {
+    let mut passed = Vec::new();
+    for _ in 0..60 {
+        page.press("Tab", false);
+        if page.evaluate(focused) == serde_json::json!(true) {
+            return page.evaluate(THE_FOCUS_MARK);
+        }
+        passed.push(page.evaluate("document.activeElement.outerHTML.slice(0, 80)"));
+    }
+    panic!("Tab never reached {focused}, passing {passed:#?}");
+}
+
+/// A TextField, a Button, a chip and a tab in a surface each show, when Tab
+/// brings the focus to them, the mark the page gives its own field or its
+/// own link: the field its accent border and ring, the rest its outline.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_in_an_a2ui_surface_is_marked_as_the_page_marks_its_own() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-focus-mark",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut controls = a_surface_saying("Two crews tendered.");
+    controls["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["note", "go", "crew", "tenders"]},
+        {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+        {"id": "go", "component": "Button", "child": "go_label",
+         "action": {"event": {"name": "resilver"}}},
+        {"id": "go_label", "component": "Text", "text": "Re-silver it"},
+        {"id": "crew", "component": "ChoicePicker", "label": "Which crew?",
+         "variant": "mutuallyExclusive", "displayStyle": "chips",
+         "options": [{"label": "Day crew", "value": "day"}, {"label": "Night crew", "value": "night"}],
+         "value": {"@path": "/crew"}},
+        {"id": "tenders", "component": "Tabs", "tabs": [
+            {"title": "Saltmarsh Marine", "child": "saltmarsh"},
+            {"title": "Gull Rock Dredging", "child": "gull_rock"}]},
+        {"id": "saltmarsh", "component": "Text", "text": "One day on site."},
+        {"id": "gull_rock", "component": "Text", "text": "Three days on site."}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &controls),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('#write-comment') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    let in_the_surface = |component: &str, matching: &str| {
+        format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches({})",
+            drawing(component, 0),
+            serde_json::to_string(matching).expect("a string")
+        )
+    };
+
+    let the_pages_link = tabbed_to(&mut page, "document.activeElement.matches('aside>.close')");
+    let marks = [
+        (
+            "TextField",
+            tabbed_to(&mut page, &in_the_surface("note", "input,textarea")),
+        ),
+        (
+            "Button",
+            tabbed_to(&mut page, &in_the_surface("go", "button")),
+        ),
+        (
+            "chip",
+            tabbed_to(&mut page, &in_the_surface("crew", ".a2ui-chip")),
+        ),
+        (
+            "tab",
+            tabbed_to(&mut page, &in_the_surface("tenders", "[role=tab]")),
+        ),
+    ];
+    page.evaluate("document.querySelector('#write-comment').open = true");
+    page.evaluate("document.querySelector('#write-comment textarea').focus()");
+    let the_pages_field = page.evaluate(THE_FOCUS_MARK);
+
+    assert_eq!(
+        the_pages_link["outlined"],
+        serde_json::json!(true),
+        "the page's own link is outlined"
+    );
+    for (control, mark) in marks {
+        if control == "TextField" {
+            assert_eq!(
+                [&mark["border"], &mark["shadow"]],
+                [&the_pages_field["border"], &the_pages_field["shadow"]],
+                "a {control} is marked as the page's own field is"
+            );
+            assert_eq!(
+                mark["outlined"], the_pages_field["outlined"],
+                "a {control}'s outline"
+            );
+        } else {
+            assert_eq!(
+                mark["outline"], the_pages_link["outline"],
+                "a {control} is marked as the page's own link is"
+            );
+        }
+    }
+}
+
+/// A link written in a surface's Text opens as a link in a description
+/// does: in a new tab, telling the site nothing of the page it came from.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_in_an_a2ui_text_opens_in_a_new_tab_without_a_referrer() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-text-link",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let linking = a_surface_saying("Check [the tide table](https://example.com/tides) first.");
+    let (_web, address, _tracker) = serving(&home, &surfaced("The lamp is dim.", &linking), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui a[href]')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('aside .a2ui a[href]')]\
+             .map((link) => [link.textContent, link.target, link.rel])"
+        ),
+        serde_json::json!([["the tide table", "_blank", "noopener noreferrer"]])
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {

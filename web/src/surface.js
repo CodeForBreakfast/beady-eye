@@ -42,6 +42,8 @@
 // Button that calls a local function, such as `openUrl`, stays live, and a
 // Tab or a Modal opens as ever, by mouse or keyboard.
 //
+// A link in a Text opens in a new tab, as a link in a description does.
+//
 // The renderer opens a Modal only on a click in its trigger. Where the
 // trigger holds no control a key presses, such as a Text, a field, a greyed
 // Button or one its check disables, the trigger itself takes the focus, and
@@ -52,7 +54,21 @@ import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
 import { A2uiButton, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
-setMarkdownRenderer(renderMarkdown);
+/**
+ * `markdown` as HTML, each link in it opening in a new tab and telling the
+ * site it leads to nothing of the page, as a link in a description does.
+ */
+const renderMarkdownWithLinksInANewTab = async (markdown, options) => {
+  const drawn = document.createElement("template");
+  drawn.innerHTML = await renderMarkdown(markdown, options);
+  for (const link of drawn.content.querySelectorAll("a[href]")) {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+  return drawn.innerHTML;
+};
+
+setMarkdownRenderer(renderMarkdownWithLinksInANewTab);
 
 /**
  * Whether the arguments of a call failed their schema only where an
