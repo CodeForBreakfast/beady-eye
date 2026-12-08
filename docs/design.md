@@ -4639,8 +4639,10 @@ so the bead offers what it offered before. Once bd takes a response, a
 dismissal, a close, a reopen or a release, the window offers what bd left the
 bead taking, so a responded bead offers no second response, and a closed bead
 offers no release. That holds until a read catches up with the last write bd
-took: until it shows the bead updated since that write's press or taking what
-bd left it taking, or no longer holds it.
+took: until it shows the bead taking what bd left it taking, or updated since
+that write's press, or no longer holds it. A read that shows the bead as an
+earlier of those writes left it has caught up with that write alone, and the
+window waits on a later read for the rest.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the

@@ -107,22 +107,32 @@ impl UnreadWrites {
         }
     }
 
-    /// A read has landed, with `node` finding a bead in it. The taken writes
-    /// to a bead are forgotten together once the read has caught up with
-    /// the last of them: once it no longer holds the bead, shows it updated
-    /// since that write's press, or shows it taking what bd left it taking.
+    /// A read has landed, with `node` finding a bead in it. Each write to a
+    /// bead the read has caught up with is forgotten, and the writes after
+    /// it count from this read.
     pub fn read<'a>(&mut self, node: impl Fn(&BeadKey) -> Option<&'a Node>) {
-        let caught_up: Vec<BeadKey> = self
-            .last_taken()
-            .filter(|(made, left)| {
-                !node(&made.bead).is_some_and(|node| {
-                    node.updated_at == made.read_at && Standing::of(node) != *left
-                })
-            })
-            .map(|(made, _)| made.bead.clone())
-            .collect();
-        self.made
-            .retain(|made| made.left.is_none() || !caught_up.contains(&made.bead));
+        let mut beads: Vec<BeadKey> = Vec::new();
+        for made in self.made.iter().filter(|made| made.left.is_some()) {
+            if !beads.contains(&made.bead) {
+                beads.push(made.bead.clone());
+            }
+        }
+        for bead in beads {
+            let node = node(&bead);
+            let Some(to) = self.caught_up_to(&bead, node) else {
+                continue;
+            };
+            let read_at = node.and_then(|node| node.updated_at);
+            let mut at = 0;
+            self.made.retain_mut(|made| {
+                let after = made.bead != bead || at > to;
+                if made.bead == bead && after {
+                    made.read_at = read_at;
+                }
+                at += 1;
+                after
+            });
+        }
     }
 
     /// Where the writes made to `node` stand.
@@ -137,16 +147,36 @@ impl UnreadWrites {
         unread
     }
 
-    /// The last write to each bead that bd took, with what it left the bead
-    /// taking.
-    fn last_taken(&self) -> impl Iterator<Item = (&Made, Standing)> {
-        self.made.iter().enumerate().filter_map(|(at, made)| {
-            let left = made.left?;
-            let taken_since = self.made[at + 1..]
-                .iter()
-                .any(|later| later.bead == made.bead && later.left.is_some());
-            (!taken_since).then_some((made, left))
-        })
+    /// Where in `made` the last write to `bead` sits that a read finding
+    /// `node` has caught up with, if any.
+    ///
+    /// A read has caught up with every write bd took to the bead once it no
+    /// longer holds the bead or shows it taking what the last of them left
+    /// it taking. Otherwise a read showing the bead updated since that
+    /// write's press has caught up with the writes up to the last that left
+    /// the bead as the read shows it. Where none did, something besides
+    /// these writes changed the bead, and the read has caught up with all
+    /// of them.
+    fn caught_up_to(&self, bead: &BeadKey, node: Option<&Node>) -> Option<usize> {
+        let taken: Vec<usize> = (0..self.made.len())
+            .filter(|&at| self.made[at].bead == *bead && self.made[at].left.is_some())
+            .collect();
+        let &last = taken.last()?;
+        let Some(node) = node else {
+            return Some(last);
+        };
+        let shown = Some(Standing::of(node));
+        if self.made[last].left == shown {
+            return Some(last);
+        }
+        if node.updated_at == self.made[last].read_at {
+            return None;
+        }
+        taken
+            .into_iter()
+            .rev()
+            .find(|&at| self.made[at].left == shown)
+            .or(Some(last))
     }
 
     /// What bd left the bead of the write at `at` taking, after the last
@@ -305,6 +335,57 @@ mod tests {
         unread.read(|_| Some(&node));
 
         assert_eq!(unread.of(&node), Unread::Nothing);
+    }
+
+    #[test]
+    fn a_read_that_shows_a_close_but_not_the_reopen_after_it_keeps_the_reopen() {
+        let node = awaiting_a_human();
+        let mut unread = UnreadWrites::default();
+        unread.handed(&node, Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node));
+        unread.handed(&node, Write::Reopen);
+        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
+
+        let mut closed = node.clone();
+        closed.status = Status::Closed;
+        closed.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
+        unread.read(|_| Some(&closed));
+
+        assert!(matches!(
+            unread.of(&closed),
+            Unread::Taken(Write::Reopen, _)
+        ));
+        assert!(unread.of(&closed).takes(Write::Close, &closed));
+
+        unread.read(|_| Some(&closed));
+        assert!(
+            matches!(unread.of(&closed), Unread::Taken(Write::Reopen, _)),
+            "the same read again"
+        );
+
+        let mut reopened = closed.clone();
+        reopened.status = Status::Open;
+        reopened.updated_at = Some("2027-03-01T09:06:00Z".parse().expect("a time"));
+        unread.read(|_| Some(&reopened));
+        assert_eq!(unread.of(&reopened), Unread::Nothing);
+    }
+
+    #[test]
+    fn a_read_that_shows_the_bead_changed_some_other_way_forgets_every_write() {
+        let node = awaiting_a_human();
+        let mut unread = UnreadWrites::default();
+        unread.handed(&node, Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node));
+        unread.handed(&node, Write::Reopen);
+        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
+
+        let mut unlabelled = node.clone();
+        unlabelled.status = Status::Closed;
+        unlabelled.labels = Vec::new();
+        unlabelled.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
+        unread.read(|_| Some(&unlabelled));
+
+        assert_eq!(unread.of(&unlabelled), Unread::Nothing);
     }
 
     #[test]
