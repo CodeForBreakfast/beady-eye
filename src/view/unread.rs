@@ -288,16 +288,46 @@ mod tests {
         unread.handed(node.key(), Write::Release);
         unread.answered(&node.key(), Write::Release, false, at(1));
 
-        let mut closed_meanwhile = node.clone();
-        closed_meanwhile.status = Status::Closed;
-        a_read(&mut unread, &closed_meanwhile, at(0));
+        let mut labelled_meanwhile = node.clone();
+        labelled_meanwhile.labels = vec![NEEDS_A_HUMAN.to_string()];
+        a_read(&mut unread, &labelled_meanwhile, at(0));
 
-        let unread = unread.of(&closed_meanwhile);
+        let unread = unread.of(&labelled_meanwhile);
         assert!(matches!(unread, Unread::Taken(Write::Release, _)));
         assert_eq!(
-            unread.taken(&closed_meanwhile),
-            [Write::Comment, Write::Reopen, Write::Priority]
+            unread.taken(&labelled_meanwhile),
+            [
+                Write::Respond,
+                Write::Dismiss,
+                Write::Comment,
+                Write::Close,
+                Write::Defer,
+                Write::Priority
+            ]
         );
+    }
+
+    #[test]
+    fn a_taken_deferral_or_release_leaves_the_bead_open_whatever_an_earlier_read_shows() {
+        for write in [Write::Defer, Write::Release] {
+            let mut node = a_node("ark-1");
+            node.status = Status::InProgress;
+            node.assignee = Some("deckhand".to_string());
+            node.anomalies = vec![Anomaly::OrphanClaim { refused: None }];
+            let mut unread = UnreadWrites::default();
+            unread.handed(node.key(), write);
+            unread.answered(&node.key(), write, false, at(1));
+
+            let mut closed_meanwhile = node.clone();
+            closed_meanwhile.status = Status::Closed;
+            a_read(&mut unread, &closed_meanwhile, at(0));
+
+            assert_eq!(
+                unread.of(&closed_meanwhile).taken(&closed_meanwhile),
+                [Write::Comment, Write::Close, Write::Defer, Write::Priority],
+                "after {write:?}"
+            );
+        }
     }
 
     #[test]
