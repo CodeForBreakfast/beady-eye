@@ -1756,9 +1756,10 @@ pub fn make<T>(
     took: impl FnOnce(&T) -> bool,
 ) -> anyhow::Result<T> {
     let (argv, env) = writing(runner, project, asked, surface_key, actor)?;
-    let (argv, _read) = with_the_response_in_a_file(runner, project, &env, asked, argv);
+    let (argv, handed) =
+        with_the_response_in_a_file(runner, project, &env, asked, argv, &std::env::temp_dir());
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let made = run(&argv, &env)?;
+    let made = run(&argv, &env).map_err(|failure| handed.explaining(failure))?;
     if took(&made) {
         watched::tell_of_a_change(watcher, &project.name);
     }
@@ -1803,7 +1804,8 @@ fn writing(
 /// `argv` with the answer a response gives on the command line handed to bd
 /// in a file instead, where `asked` is a response and `project`'s bd takes
 /// one, so that an answer longer than the system lets one argument be still
-/// reaches bd whole. bd reads the file while the second value is held.
+/// reaches bd whole. The file is made in `directory`, and bd reads it while
+/// the [`Handed`] is held.
 ///
 /// Everywhere else the answer stays on the command line, which every bd
 /// takes: where bd does not take a file, where it cannot say whether it
@@ -1814,29 +1816,55 @@ fn with_the_response_in_a_file(
     env: &Env,
     asked: &[String],
     argv: Vec<String>,
-) -> (Vec<String>, Option<ResponseFile>) {
+    directory: &Path,
+) -> (Vec<String>, Handed) {
     if !asked
         .iter()
         .map(String::as_str)
         .take(RESPOND.len())
         .eq(RESPOND)
     {
-        return (argv, None);
+        return (argv, Handed::AsAsked);
     }
     let after_the_command = argv.len() - asked.len() + RESPOND.len();
     let Some((given, response)) = the_response(&argv[after_the_command..]) else {
-        return (argv, None);
+        return (argv, Handed::AsAsked);
     };
     if !takes_a_response_file(runner, project, env) {
-        return (argv, None);
+        return (argv, Handed::AsAsked);
     }
-    let Ok(file) = ResponseFile::holding(&std::env::temp_dir(), response) else {
-        return (argv, None);
+    let file = match ResponseFile::holding(directory, response) {
+        Ok(file) => file,
+        Err(unwritten) => return (argv, Handed::Unwritten(unwritten)),
     };
     let given = given.start + after_the_command..given.end + after_the_command;
     let mut argv = argv;
     argv.splice(given, [format!("--file={}", file.0)]);
-    (argv, Some(file))
+    (argv, Handed::InAFile { _held: file })
+}
+
+/// How a write's answer reaches bd.
+enum Handed {
+    /// As it was asked: on the command line, or with no answer at all.
+    AsAsked,
+    /// In a file bd reads while this is held.
+    InAFile { _held: ResponseFile },
+    /// On the command line, because the file bd takes could not be written.
+    Unwritten(std::io::Error),
+}
+
+impl Handed {
+    /// `failure` to make the write, saying why the answer was not in a file
+    /// where bd took one and it could not be written.
+    fn explaining(&self, failure: anyhow::Error) -> anyhow::Error {
+        match self {
+            Self::Unwritten(cause) => failure.context(format!(
+                "the response went to bd on its command line, \
+                 because the file for it could not be written: {cause}"
+            )),
+            Self::AsAsked | Self::InAFile { .. } => failure,
+        }
+    }
 }
 
 /// Where among `words`, the words after `human respond`, the answer is given
@@ -5144,6 +5172,31 @@ Flags:
 
         assert_eq!(file.as_deref(), Some(answer.as_str()));
         assert_eq!(inline, Vec::<String>::new());
+    }
+
+    /// A response whose file cannot be written goes inline, and where bd
+    /// then fails, the failure says why the file was not used.
+    #[test]
+    fn a_response_whose_file_cannot_be_written_goes_inline_and_says_why() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+        let asked = Write::Respond.asked("ark-1", "yes");
+        let (argv, env) =
+            writing(&runner, &arkham(), &asked, None, None).expect("the write is spelled");
+        let nowhere = std::env::temp_dir().join(format!("bdi-nowhere-{}", std::process::id()));
+
+        let (argv, handed) =
+            with_the_response_in_a_file(&runner, &arkham(), &env, &asked, argv, &nowhere);
+
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        assert_eq!(
+            read_from_its_file(&argv),
+            (None, vec!["--response=yes".to_string()])
+        );
+        let failure = handed.explaining(anyhow::anyhow!("bd could not be started"));
+        let said = format!("{failure:#}");
+        assert!(said.contains("could not be written"), "{said}");
+        assert!(said.contains("No such file or directory"), "{said}");
+        assert!(said.contains("bd could not be started"), "{said}");
     }
 
     /// Linux lets one argument be no longer than 32 pages, so a response
