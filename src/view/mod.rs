@@ -118,6 +118,9 @@ pub enum Action {
     ShowBead,
     /// Move the bead view to the next bead the bead it is showing names.
     NextRelated,
+    /// Move the bead view back to the one before, the way `NextRelated`
+    /// came.
+    PreviousRelated,
     /// Go back to the forest from the bead view, onto the row it was opened
     /// from.
     Back,

@@ -167,6 +167,12 @@ pub(super) const BINDINGS: &[Binding] = &[
         hint: None,
     },
     Binding {
+        keys: &[alone(KeyCode::BackTab, "S-Tab")],
+        action: Action::PreviousRelated,
+        does: "move back to the one before",
+        hint: None,
+    },
+    Binding {
         keys: &[alone(KeyCode::Char('m'), "m")],
         action: Action::Write(Write::Comment),
         does: "in the bead view, comment on the bead",
@@ -587,6 +593,12 @@ pub(super) mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    /// A key as a terminal sends it with Shift held, as crossterm reports
+    /// Shift+Tab.
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
     pub(in crate::tui) fn control(code: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(code), KeyModifiers::CONTROL)
     }
@@ -624,6 +636,7 @@ pub(super) mod tests {
             Action::FocusForest,
             Action::ShowBead,
             Action::NextRelated,
+            Action::PreviousRelated,
             Action::Back,
             Action::CopyId,
             Action::ShowBindings,
@@ -671,6 +684,7 @@ pub(super) mod tests {
                 | Action::FocusForest
                 | Action::ShowBead
                 | Action::NextRelated
+                | Action::PreviousRelated
                 | Action::Back
                 | Action::CopyId
                 | Action::ShowBindings
@@ -914,6 +928,7 @@ pub(super) mod tests {
                 key(KeyCode::Right),
                 key(KeyCode::Enter),
                 key(KeyCode::Tab),
+                key(KeyCode::BackTab),
                 key(KeyCode::Esc),
                 key(KeyCode::Backspace),
                 key(KeyCode::Home),
@@ -933,6 +948,19 @@ pub(super) mod tests {
                 "the table and the mapping disagree about {pressed:?}"
             );
         }
+    }
+
+    /// The key bindings view lists `Shift+Tab` on the line under `Tab`, so a
+    /// reader looking up the ring finds both ways round it together.
+    #[test]
+    fn the_bindings_view_lists_shift_tab_beside_tab() {
+        let keys: Vec<String> = bindings().into_iter().map(|(keys, _)| keys).collect();
+        let tab = keys
+            .iter()
+            .position(|keys| keys == "Tab")
+            .expect("Tab is listed");
+
+        assert_eq!(keys.get(tab + 1).map(String::as_str), Some("S-Tab"));
     }
 
     #[test]
@@ -966,6 +994,7 @@ pub(super) mod tests {
             (key(KeyCode::Char('S')), Action::CycleSpineForest),
             (key(KeyCode::Char('F')), Action::FocusForest),
             (key(KeyCode::Tab), Action::NextRelated),
+            (shift(KeyCode::BackTab), Action::PreviousRelated),
             (control('r'), Action::Refresh),
             (key(KeyCode::Char('/')), Action::Search),
             (key(KeyCode::Char('n')), Action::NextMatch),

@@ -41,7 +41,7 @@ use crate::view::offered;
 use crate::view::phrase;
 use crate::view::query::{Edited, Query};
 use crate::view::row::Layout;
-use crate::view::show::{self, Describing, Show};
+use crate::view::show::{self, Describing, Show, Step};
 use crate::view::tail::{self, Tail};
 use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Typing, Write};
 
@@ -1119,7 +1119,10 @@ impl Shown {
             return opened;
         }
         if action == Action::NextRelated {
-            return self.step_related();
+            return self.step_related(Step::Forward);
+        }
+        if action == Action::PreviousRelated {
+            return self.step_related(Step::Back);
         }
         if action == Action::ToggleTail {
             self.toggle_tail();
@@ -1191,7 +1194,8 @@ impl Shown {
 
     /// Move the window on to the next Button of the bead's A2UI surface that
     /// a press reaches, or past the last of them to the next bead the shown
-    /// bead names, reporting whether it moved. The Buttons come first because
+    /// bead names, or back the same way, as `step` says, reporting whether it
+    /// moved. The Buttons come first because
     /// the description they are drawn in comes before every section naming a
     /// bead.
     ///
@@ -1199,9 +1203,9 @@ impl Shown {
     /// reference the forest draws nowhere is still on the page and still says
     /// so; putting the ring on it would offer a reader an Enter that does
     /// nothing.
-    fn step_related(&mut self) -> bool {
+    fn step_related(&mut self, step: Step) -> bool {
         if let Some(modal) = self.open_modal() {
-            return self.step_inside(&modal);
+            return self.step_inside(&modal, step);
         }
         let Some(node) = show::selected(&self.forest) else {
             return false;
@@ -1217,7 +1221,7 @@ impl Shown {
                 .and_then(|id| show::at(node, &mentioned, id))
                 .map(|at| pressable.len() + at),
         };
-        let to = show::stepped(from, pressable.len() + related.len(), |at| {
+        let to = show::stepped(from, pressable.len() + related.len(), step, |at| {
             let Some(at) = at.checked_sub(pressable.len()) else {
                 return true;
             };
@@ -1234,10 +1238,10 @@ impl Shown {
     }
 
     /// Move the window on to the next Button or input the content of the
-    /// open Modal `modal` draws, coming round to the first past the last,
-    /// reporting whether it moved. Nothing behind the Modal is reached, as
+    /// open Modal `modal` draws, or back to the one before, as `step` says,
+    /// coming round past either end, reporting whether it moved. Nothing behind the Modal is reached, as
     /// the page keeps its focus inside an open one.
-    fn step_inside(&mut self, modal: &Pressable) -> bool {
+    fn step_inside(&mut self, modal: &Pressable, step: Step) -> bool {
         let inner: Vec<Pressable> = self
             .show
             .pressable()
@@ -1249,7 +1253,7 @@ impl Shown {
             .show
             .on_pressable()
             .and_then(|on| inner.iter().position(|pressable| pressable == on));
-        let Some(to) = show::stepped(from, inner.len(), |_| true) else {
+        let Some(to) = show::stepped(from, inner.len(), step, |_| true) else {
             return false;
         };
         self.show.press_on(inner[to].clone());
@@ -2444,6 +2448,7 @@ mod tests {
                 "  q, ^C     quit",
                 "  Esc       close a Modal, or go back to the forest from the bead view",
                 "  Tab       move to a Button, input or named bead; Enter acts on it",
+                "  S-Tab     move back to the one before",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -4487,6 +4492,33 @@ mod tests {
         ring_on(&mut shown, &on("after", &[2]));
     }
 
+    /// While a Modal is open, `Shift+Tab` steps back through what its content
+    /// draws, so the first step back from outside it lands on its last.
+    #[test]
+    fn shift_tab_stays_inside_an_open_modal() {
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        bead_view(&mut shown, 120, 40);
+
+        let mut stops = Vec::new();
+        for _ in 0..3 {
+            assert!(shown.apply(Action::PreviousRelated));
+            bead_view(&mut shown, 120, 40);
+            stops.push(shown.show.on_pressable().cloned());
+        }
+        assert_eq!(
+            stops,
+            [
+                Some(on("doubted", &[1, 1, 1])),
+                Some(on("noted", &[1, 1, 0])),
+                Some(on("doubted", &[1, 1, 1])),
+            ]
+        );
+    }
+
     /// The window holds a Modal while one is open on the bead's surface,
     /// which is what turns its write keys off, and lets it go once the
     /// Modal is closed.
@@ -5389,6 +5421,47 @@ mod tests {
         assert_eq!(shown.related_key(), Some(bead("grove", "grv-1.4")));
         assert!(shown.follow_related());
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.4")));
+    }
+
+    /// `Shift+Tab` steps the ring back the way `Tab` brought it, so a reader
+    /// who went one too far lands where they meant to be.
+    #[test]
+    fn shift_tab_steps_the_ring_back_to_where_tab_had_it() {
+        let mut shown = shown(a_grove_whose_description_names_beads());
+        shown.apply(Action::ExpandOrChild);
+        assert!(shown.apply(Action::ShowBead));
+        assert!(shown.apply(Action::NextRelated));
+        let first = shown.related_key();
+        assert!(shown.apply(Action::NextRelated));
+        assert_ne!(shown.related_key(), first, "the second Tab moved on");
+
+        assert!(shown.apply(Action::PreviousRelated));
+
+        assert_eq!(shown.related_key(), first);
+    }
+
+    /// `Shift+Tab` on the first stop of the ring comes round to the last,
+    /// the one `Tab` reaches just before it comes round to the first.
+    #[test]
+    fn shift_tab_on_the_first_stop_comes_round_to_the_last() {
+        let mut shown = shown(a_grove_whose_description_names_beads());
+        shown.apply(Action::ExpandOrChild);
+        assert!(shown.apply(Action::ShowBead));
+        assert!(shown.apply(Action::NextRelated));
+        let first = shown.related_key();
+        let mut last = first.clone();
+        loop {
+            assert!(shown.apply(Action::NextRelated));
+            if shown.related_key() == first {
+                break;
+            }
+            last = shown.related_key();
+        }
+        assert_ne!(last, first, "the ring has more than one stop");
+
+        assert!(shown.apply(Action::PreviousRelated));
+
+        assert_eq!(shown.related_key(), last);
     }
 
     /// The window opens on no reference at all, so `Enter` still means what it
