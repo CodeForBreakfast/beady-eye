@@ -82,6 +82,17 @@ fn says(screen: &[u8], said: &str) -> bool {
     rows_drawn(screen).iter().any(|row| row.contains(said))
 }
 
+/// The window's own keys, which the foot always offers.
+const THE_FOOT: &str = "Esc back";
+
+/// Whether any row of `screen` but its foot holds `said`. The foot says
+/// what bd answered until the next key, in the words the head uses.
+fn the_window_says(screen: &[u8], said: &str) -> bool {
+    rows_drawn(screen)
+        .iter()
+        .any(|row| !row.contains(THE_FOOT) && row.contains(said))
+}
+
 /// The screen a row to a line, for a failure to show.
 fn shown(screen: &[u8]) -> String {
     rows_drawn(screen).join("\n")
@@ -115,7 +126,7 @@ fn a_response_is_said_to_be_under_way_until_bd_answers_and_then_is_not_offered_a
     bdi.settle(A_SILENCE, GIVING_UP);
     let in_flight = the_screen(&mut bdi, ROWS);
     assert!(
-        says(&in_flight, "responding"),
+        the_window_says(&in_flight, "responding"),
         "nothing says the response is under way:\n{}",
         shown(&in_flight)
     );
@@ -124,8 +135,13 @@ fn a_response_is_said_to_be_under_way_until_bd_answers_and_then_is_not_offered_a
     tracker.hang_on("list");
     let mut rows = ROWS;
     let answered = whole_frames_until(&mut bdi, &mut rows, ROWS + 1, COLS, GIVING_UP, |frame| {
-        says(frame, "responded")
+        the_window_says(frame, "responded to")
     });
+    assert!(
+        the_window_says(&answered, "responded to"),
+        "the window does not say the response was made:\n{}",
+        shown(&answered)
+    );
     assert_eq!(
         window_over(&answered).as_deref(),
         Some(THE_BEAD),
