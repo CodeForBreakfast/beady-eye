@@ -5,7 +5,7 @@
 //! before any read can say so. So from the press until bd answers, the bead
 //! takes no further write and the window says one is under way. Once bd has
 //! taken a write that changes what the bead takes, the window offers what bd
-//! left the bead taking, until a read shows the bead updated since.
+//! left the bead taking, until a read begun since bd took it lands.
 
 use chrono::{DateTime, Utc};
 
@@ -66,114 +66,86 @@ pub struct UnreadWrites {
 struct Made {
     bead: BeadKey,
     write: Write,
-    /// When the bead was last updated, as read at the press.
-    read_at: Option<DateTime<Utc>>,
-    /// What bd left the bead taking, once it has taken the write.
-    left: Option<Standing>,
+    /// When bd took the write, and what it left the bead taking, once it has.
+    taken: Option<Taken>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    at: DateTime<Utc>,
+    left: Standing,
 }
 
 impl UnreadWrites {
-    /// `write` handed to bd for `node`.
-    pub fn handed(&mut self, node: &Node, write: Write) {
+    /// `write` handed to bd for `bead`.
+    pub fn handed(&mut self, bead: BeadKey, write: Write) {
         self.made.push(Made {
-            bead: node.key(),
+            bead,
             write,
-            read_at: node.updated_at,
-            left: None,
+            taken: None,
         });
     }
 
-    /// bd's answer to the first write to `bead` it had yet to answer, with
-    /// `node` the bead as last read, where a read still holds it. A refused
-    /// write changed nothing and is forgotten, and so is a taken write that
-    /// changes nothing the bead takes.
-    pub fn answered(&mut self, bead: &BeadKey, write: Write, refused: bool, node: Option<&Node>) {
-        let Some(at) = self
+    /// bd's answer, at `at`, to the first write to `bead` it had yet to
+    /// answer, with `node` the bead as last read, where a read still holds
+    /// it. A refused write changed nothing and is forgotten, and so is a
+    /// taken write that changes nothing the bead takes.
+    pub fn answered(
+        &mut self,
+        bead: &BeadKey,
+        write: Write,
+        refused: bool,
+        node: Option<&Node>,
+        at: DateTime<Utc>,
+    ) {
+        let Some(made) = self
             .made
             .iter()
-            .position(|made| made.left.is_none() && made.bead == *bead && made.write == write)
+            .position(|made| made.taken.is_none() && made.bead == *bead && made.write == write)
         else {
             return;
         };
         let changed = node.and_then(|node| {
-            let before = self.left_before(at).unwrap_or_else(|| Standing::of(node));
+            let before = self.left_before(made).unwrap_or_else(|| Standing::of(node));
             Some(before.after(write)).filter(|after| *after != before)
         });
         match changed.filter(|_| !refused) {
-            Some(left) => self.made[at].left = Some(left),
+            Some(left) => self.made[made].taken = Some(Taken { at, left }),
             None => {
-                self.made.remove(at);
+                self.made.remove(made);
             }
         }
     }
 
-    /// A read has landed, with `node` finding a bead in it. Each write to a
-    /// bead the read has caught up with is forgotten, and the writes after
-    /// it count from this read.
-    pub fn read<'a>(&mut self, node: impl Fn(&BeadKey) -> Option<&'a Node>) {
-        let mut beads: Vec<BeadKey> = Vec::new();
-        for made in self.made.iter().filter(|made| made.left.is_some()) {
-            if !beads.contains(&made.bead) {
-                beads.push(made.bead.clone());
-            }
-        }
-        for bead in beads {
-            let node = node(&bead);
-            let Some(to) = self.caught_up_to(&bead, node) else {
-                continue;
+    /// A read has landed, with `node` finding a bead in it and `read_at`
+    /// saying when it began reading a project. A taken write is forgotten
+    /// once the read no longer holds its bead, or began reading the bead's
+    /// project once bd had taken the write. A read begun before that may
+    /// show the bead as it stood before the write, whatever it shows.
+    pub fn read<'a>(
+        &mut self,
+        node: impl Fn(&BeadKey) -> Option<&'a Node>,
+        read_at: impl Fn(&str) -> Option<DateTime<Utc>>,
+    ) {
+        self.made.retain(|made| {
+            let Some(taken) = made.taken else {
+                return true;
             };
-            let read_at = node.and_then(|node| node.updated_at);
-            let mut at = 0;
-            self.made.retain_mut(|made| {
-                let after = made.bead != bead || at > to;
-                if made.bead == bead && after {
-                    made.read_at = read_at;
-                }
-                at += 1;
-                after
-            });
-        }
+            node(&made.bead).is_some()
+                && !read_at(&made.bead.project).is_some_and(|read| read >= taken.at)
+        });
     }
 
     /// Where the writes made to `node` stand.
     pub fn of(&self, node: &Node) -> Unread {
         let mut unread = Unread::Nothing;
         for made in self.made.iter().filter(|made| node.is(&made.bead)) {
-            match made.left {
-                Some(left) => unread = Unread::Taken(made.write, left),
+            match made.taken {
+                Some(taken) => unread = Unread::Taken(made.write, taken.left),
                 None => return Unread::UnderWay(made.write),
             }
         }
         unread
-    }
-
-    /// Where in `made` the last write to `bead` sits that a read finding
-    /// `node` has caught up with, if any.
-    ///
-    /// A read that no longer holds the bead has caught up with every write
-    /// bd took to it. A read showing the bead not updated since the last of
-    /// those writes' press may predate them all, whatever it shows, so it
-    /// has caught up with none. A read showing it updated since has caught
-    /// up with the writes up to the last that left the bead as the read
-    /// shows it. Where none did, something besides these writes changed the
-    /// bead, and the read has caught up with all of them.
-    fn caught_up_to(&self, bead: &BeadKey, node: Option<&Node>) -> Option<usize> {
-        let taken: Vec<usize> = (0..self.made.len())
-            .filter(|&at| self.made[at].bead == *bead && self.made[at].left.is_some())
-            .collect();
-        let &last = taken.last()?;
-        let Some(node) = node else {
-            return Some(last);
-        };
-        if node.updated_at == self.made[last].read_at {
-            return None;
-        }
-        let shown = Some(Standing::of(node));
-        taken
-            .into_iter()
-            .rev()
-            .find(|&at| self.made[at].left == shown)
-            .or(Some(last))
     }
 
     /// What bd left the bead of the write at `at` taking, after the last
@@ -184,7 +156,7 @@ impl UnreadWrites {
             .iter()
             .rev()
             .filter(|made| made.bead == *bead)
-            .find_map(|made| made.left)
+            .find_map(|made| made.taken.map(|taken| taken.left))
     }
 }
 
@@ -203,8 +175,23 @@ mod tests {
     fn awaiting_a_human() -> Node {
         let mut node = a_node("ark-1");
         node.labels = vec![NEEDS_A_HUMAN.to_string()];
-        node.updated_at = Some("2027-03-01T09:00:00Z".parse().expect("a time"));
         node
+    }
+
+    /// The instant `minute` minutes past nine.
+    fn at(minute: u32) -> DateTime<Utc> {
+        format!("2027-03-01T09:{minute:02}:00Z")
+            .parse()
+            .expect("a time")
+    }
+
+    /// A read holding `node` that began reading its project at `began`, and
+    /// read no other project.
+    fn a_read(unread: &mut UnreadWrites, node: &Node, began: DateTime<Utc>) {
+        unread.read(
+            |bead| node.is(bead).then_some(node),
+            |project| (project == node.project).then_some(began),
+        );
     }
 
     #[test]
@@ -220,7 +207,7 @@ mod tests {
     fn a_bead_takes_no_write_while_one_to_it_is_under_way() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Comment);
+        unread.handed(node.key(), Write::Comment);
 
         assert_eq!(unread.of(&node), Unread::UnderWay(Write::Comment));
         assert_eq!(unread.of(&node).taken(&node), Vec::<Write>::new());
@@ -228,11 +215,11 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_response_leaves_the_bead_closed_until_a_read_shows_it_changed() {
+    fn a_taken_response_leaves_the_bead_closed_until_a_read_begun_since_lands() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Respond);
-        unread.answered(&node.key(), Write::Respond, false, Some(&node));
+        unread.handed(node.key(), Write::Respond);
+        unread.answered(&node.key(), Write::Respond, false, Some(&node), at(1));
 
         assert!(matches!(unread.of(&node), Unread::Taken(Write::Respond, _)));
         assert_eq!(
@@ -240,44 +227,50 @@ mod tests {
             [Write::Comment, Write::Reopen, Write::Priority]
         );
 
-        unread.read(|_| Some(&node));
+        a_read(&mut unread, &node, at(0));
         assert!(
             matches!(unread.of(&node), Unread::Taken(..)),
-            "a stale read"
+            "a read begun before bd took it"
         );
 
         let mut closed = node.clone();
         closed.status = Status::Closed;
-        closed.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&closed));
+        a_read(&mut unread, &closed, at(1));
         assert_eq!(unread.of(&closed), Unread::Nothing);
     }
 
     #[test]
-    fn a_read_not_updated_since_the_press_may_predate_the_write_whatever_it_shows() {
+    fn a_read_begun_since_a_write_was_taken_says_how_the_bead_stands_whatever_it_shows() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Respond);
-        unread.answered(&node.key(), Write::Respond, false, Some(&node));
+        unread.handed(node.key(), Write::Respond);
+        unread.answered(&node.key(), Write::Respond, false, Some(&node), at(1));
 
-        let mut closed = node.clone();
-        closed.status = Status::Closed;
-        unread.read(|_| Some(&closed));
+        a_read(&mut unread, &node, at(2));
 
-        assert!(matches!(
-            unread.of(&closed),
-            Unread::Taken(Write::Respond, _)
-        ));
+        assert_eq!(unread.of(&node), Unread::Nothing);
+    }
+
+    #[test]
+    fn a_read_of_another_project_catches_up_with_nothing() {
+        let node = awaiting_a_human();
+        let mut unread = UnreadWrites::default();
+        unread.handed(node.key(), Write::Respond);
+        unread.answered(&node.key(), Write::Respond, false, Some(&node), at(1));
+
+        unread.read(|_| Some(&node), |_| None);
+
+        assert!(matches!(unread.of(&node), Unread::Taken(..)));
     }
 
     #[test]
     fn a_taken_write_is_forgotten_once_a_read_no_longer_holds_its_bead() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Dismiss);
-        unread.answered(&node.key(), Write::Dismiss, false, Some(&node));
+        unread.handed(node.key(), Write::Dismiss);
+        unread.answered(&node.key(), Write::Dismiss, false, Some(&node), at(1));
 
-        unread.read(|_| None);
+        unread.read(|_| None, |_| Some(at(0)));
 
         assert_eq!(unread.of(&node), Unread::Nothing);
     }
@@ -286,8 +279,8 @@ mod tests {
     fn a_refused_write_is_forgotten() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Respond);
-        unread.answered(&node.key(), Write::Respond, true, Some(&node));
+        unread.handed(node.key(), Write::Respond);
+        unread.answered(&node.key(), Write::Respond, true, Some(&node), at(1));
 
         assert_eq!(unread.of(&node), Unread::Nothing);
     }
@@ -296,8 +289,8 @@ mod tests {
     fn a_taken_write_that_changes_nothing_the_bead_takes_is_forgotten() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Comment);
-        unread.answered(&node.key(), Write::Comment, false, Some(&node));
+        unread.handed(node.key(), Write::Comment);
+        unread.answered(&node.key(), Write::Comment, false, Some(&node), at(1));
 
         assert_eq!(unread.of(&node), Unread::Nothing);
     }
@@ -306,13 +299,13 @@ mod tests {
     fn a_write_still_under_way_holds_the_bead_after_one_taken_before_it() {
         let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Close);
-        unread.handed(&node, Write::Reopen);
-        unread.answered(&node.key(), Write::Close, false, Some(&node));
+        unread.handed(node.key(), Write::Close);
+        unread.handed(node.key(), Write::Reopen);
+        unread.answered(&node.key(), Write::Close, false, Some(&node), at(1));
 
         assert_eq!(unread.of(&node), Unread::UnderWay(Write::Reopen));
 
-        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
+        unread.answered(&node.key(), Write::Reopen, false, Some(&node), at(2));
         assert!(
             unread.of(&node).awaits_a_human(&node),
             "closed, then reopened"
@@ -320,84 +313,36 @@ mod tests {
     }
 
     #[test]
-    fn a_read_from_before_a_close_and_a_reopen_leaves_the_bead_reopened() {
+    fn each_read_catches_up_with_the_writes_taken_before_it_began() {
         let node = awaiting_a_human();
-        let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Close);
-        unread.answered(&node.key(), Write::Close, false, Some(&node));
-        unread.handed(&node, Write::Reopen);
-        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
-
-        unread.read(|_| Some(&node));
-
-        assert!(matches!(unread.of(&node), Unread::Taken(Write::Reopen, _)));
-        assert!(unread.of(&node).takes(Write::Close, &node));
-
         let mut closed = node.clone();
         closed.status = Status::Closed;
-        closed.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&closed));
-        assert!(
-            unread.of(&closed).takes(Write::Close, &closed),
-            "a read from between the two"
-        );
-
-        let mut reopened = closed.clone();
-        reopened.status = Status::Open;
-        reopened.updated_at = Some("2027-03-01T09:06:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&reopened));
-        assert_eq!(unread.of(&reopened), Unread::Nothing);
-    }
-
-    #[test]
-    fn a_read_that_shows_a_close_but_not_the_reopen_after_it_keeps_the_reopen() {
-        let node = awaiting_a_human();
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Close);
-        unread.answered(&node.key(), Write::Close, false, Some(&node));
-        unread.handed(&node, Write::Reopen);
-        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
+        unread.handed(node.key(), Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node), at(1));
+        unread.handed(node.key(), Write::Reopen);
+        unread.answered(&node.key(), Write::Reopen, false, Some(&closed), at(3));
+        unread.handed(node.key(), Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node), at(5));
 
-        let mut closed = node.clone();
-        closed.status = Status::Closed;
-        closed.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&closed));
+        for (read, began, when) in [
+            (&node, 0, "before them all"),
+            (&closed, 2, "between the first close and the reopen"),
+            (&node, 4, "between the reopen and the second close"),
+        ] {
+            a_read(&mut unread, read, at(began));
+            assert!(
+                matches!(unread.of(read), Unread::Taken(Write::Close, _)),
+                "a read begun {when}"
+            );
+            assert!(
+                !unread.of(read).takes(Write::Close, read),
+                "a read begun {when}"
+            );
+        }
 
-        assert!(matches!(
-            unread.of(&closed),
-            Unread::Taken(Write::Reopen, _)
-        ));
-        assert!(unread.of(&closed).takes(Write::Close, &closed));
-
-        unread.read(|_| Some(&closed));
-        assert!(
-            matches!(unread.of(&closed), Unread::Taken(Write::Reopen, _)),
-            "the same read again"
-        );
-
-        let mut reopened = closed.clone();
-        reopened.status = Status::Open;
-        reopened.updated_at = Some("2027-03-01T09:06:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&reopened));
-        assert_eq!(unread.of(&reopened), Unread::Nothing);
-    }
-
-    #[test]
-    fn a_read_that_shows_the_bead_changed_some_other_way_forgets_every_write() {
-        let node = awaiting_a_human();
-        let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Close);
-        unread.answered(&node.key(), Write::Close, false, Some(&node));
-        unread.handed(&node, Write::Reopen);
-        unread.answered(&node.key(), Write::Reopen, false, Some(&node));
-
-        let mut unlabelled = node.clone();
-        unlabelled.status = Status::Closed;
-        unlabelled.labels = Vec::new();
-        unlabelled.updated_at = Some("2027-03-01T09:05:00Z".parse().expect("a time"));
-        unread.read(|_| Some(&unlabelled));
-
-        assert_eq!(unread.of(&unlabelled), Unread::Nothing);
+        a_read(&mut unread, &closed, at(5));
+        assert_eq!(unread.of(&closed), Unread::Nothing);
     }
 
     #[test]
@@ -407,8 +352,8 @@ mod tests {
         node.assignee = Some("deckhand".to_string());
         node.anomalies = vec![Anomaly::OrphanClaim { refused: None }];
         let mut unread = UnreadWrites::default();
-        unread.handed(&node, Write::Close);
-        unread.answered(&node.key(), Write::Close, false, Some(&node));
+        unread.handed(node.key(), Write::Close);
+        unread.answered(&node.key(), Write::Close, false, Some(&node), at(1));
 
         assert!(!unread.of(&node).takes(Write::Release, &node));
     }
@@ -418,7 +363,7 @@ mod tests {
         let node = awaiting_a_human();
         let other = a_node("ark-2");
         let mut unread = UnreadWrites::default();
-        unread.handed(&other, Write::Close);
+        unread.handed(other.key(), Write::Close);
 
         assert_eq!(unread.of(&node), Unread::Nothing);
     }

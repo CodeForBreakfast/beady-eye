@@ -929,9 +929,7 @@ impl Shown {
             self.said = Some(Said::NotWritten { bead, write, why });
             return true;
         };
-        if let Some(node) = self.forest.snapshot().node(&bead) {
-            self.unread.handed(node, write);
-        }
+        self.unread.handed(bead.clone(), write);
         self.writes.write(project, bead.clone(), write, given);
         self.said = Some(Said::Writing { bead, write });
         true
@@ -1034,6 +1032,7 @@ impl Shown {
             write,
             wrote.refused.is_some(),
             self.forest.snapshot().node(&bead),
+            Utc::now(),
         );
         self.said = Some(match &wrote.refused {
             None => Said::Written { bead, write },
@@ -1098,7 +1097,10 @@ impl Shown {
         // the bead the user put it on however the new snapshot has moved it.
         self.forest.refresh(snapshot);
         let read = self.forest.snapshot();
-        self.unread.read(|bead| read.node(bead));
+        self.unread.read(
+            |bead| read.node(bead),
+            |project| read.read_at.get(project).copied(),
+        );
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();

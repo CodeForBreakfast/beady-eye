@@ -3,10 +3,10 @@
 //! has taken it the window stops offering what the write made pointless.
 //!
 //! bd is held on the write, which is the only way a test reaches the frames
-//! drawn while one is in flight. The tracker keeps answering reads from the
-//! capture it was given, so the bead is still read as waiting for a human
-//! after bd has taken the response, as a collection that read it before the
-//! write landed would read it.
+//! drawn while one is in flight. Once bd takes the response, the read its
+//! answer asks for is held in turn, which is the only way a test reaches the
+//! frames drawn after bd has answered and before a read says how the bead
+//! now stands.
 
 mod terminal;
 
@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use terminal::driver::{Driven, GIVING_UP};
 use terminal::shims::ShimmedTracker;
-use terminal::{a_home_naming_one_project, a_socket_of_its_own, rows_drawn, window_over};
+use terminal::{
+    a_home_naming_one_project, a_socket_of_its_own, rows_drawn, whole_frames_until, window_over,
+};
 
 const ROWS: u16 = 40;
 const COLS: u16 = 160;
@@ -49,6 +51,22 @@ fn a_bead_awaiting_a_human() -> String {
         "labels": ["human"],
         "created_at": "2027-03-01T09:00:00Z",
         "updated_at": "2027-03-01T09:00:00Z",
+    }])
+    .to_string()
+}
+
+/// The same bead once bd has taken the response, which closes it.
+fn the_bead_responded_to() -> String {
+    serde_json::json!([{
+        "id": THE_BEAD,
+        "title": "Book the dredger for the north berth",
+        "status": "closed",
+        "priority": 2,
+        "issue_type": "task",
+        "labels": ["human"],
+        "created_at": "2027-03-01T09:00:00Z",
+        "updated_at": "2027-03-01T09:05:00Z",
+        "closed_at": "2027-03-01T09:05:00Z",
     }])
     .to_string()
 }
@@ -102,28 +120,36 @@ fn a_response_is_said_to_be_under_way_until_bd_answers_and_then_is_not_offered_a
         shown(&in_flight)
     );
 
-    tracker.let_go();
-    bdi.read_until(b"responded", GIVING_UP);
-    bdi.settle(A_SILENCE, GIVING_UP);
-    let after = the_screen(&mut bdi, ROWS + 1);
+    tracker.holds(&the_bead_responded_to());
+    tracker.hang_on("list");
+    let mut rows = ROWS;
+    let answered = whole_frames_until(&mut bdi, &mut rows, ROWS + 1, COLS, GIVING_UP, |frame| {
+        says(frame, "responded")
+    });
     assert_eq!(
-        window_over(&after).as_deref(),
+        window_over(&answered).as_deref(),
         Some(THE_BEAD),
         "the window is not over the bead it responded to:\n{}",
-        shown(&after)
+        shown(&answered)
+    );
+    assert!(
+        says(&answered, "open · P2"),
+        "a read has said how the bead stands since bd answered:\n{}",
+        shown(&answered)
     );
     for offered in OFFERED {
         assert!(
-            !says(&after, offered),
+            !says(&answered, offered),
             "{offered:?} is still offered once bd took the response:\n{}",
-            shown(&after)
+            shown(&answered)
         );
     }
     assert!(
-        !says(&after, "responding"),
+        !says(&answered, "responding"),
         "the response is still said to be under way:\n{}",
-        shown(&after)
+        shown(&answered)
     );
+
     assert_eq!(
         tracker
             .calls()
