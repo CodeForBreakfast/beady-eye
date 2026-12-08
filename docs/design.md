@@ -4251,6 +4251,9 @@ carry. In this order:
   never push its name off the end of the row above
 - the status word, the priority, the type, the owner and the assignee, by name
   as `bd show` prints them
+- a write made from the window that no read has caught up with: *responding…*
+  from the press until bd answers, then *responded to* until a read shows the
+  bead changed
 - `ready`, or `blocked by:` and the blockers, as `bd ready` and `bd list` say
   them; a bead that is neither, such as a deferred or closed one, gets no row
 - the created, updated, started and closed dates, as `bd show` prints them,
@@ -4626,6 +4629,17 @@ key for a write the bead does not take does nothing, and the bead is judged
 as it stands at the press. Nothing else in the window says which writes it
 takes, while the four can be learned once, so the writes go first when the
 row narrows.
+
+**A write the window made counts until a read catches up with it,** because
+the window draws the bead as it was last read and bd changes the bead before
+any read can say so. From the press until bd answers, the head and the foot
+say the write is under way, and the bead takes no other write, its A2UI
+surface's Buttons included. A write bd refuses changed nothing, so the bead
+offers what it offered before. Once bd takes a response, a dismissal, a close,
+a reopen or a release, the window offers what bd left the bead taking, so a
+responded bead offers no second response. That holds until a read shows the
+bead updated since the press or taking what bd left it taking, or no longer
+holds it.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
