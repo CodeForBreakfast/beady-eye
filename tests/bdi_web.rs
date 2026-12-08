@@ -2997,9 +2997,10 @@ fn keyboard_focus_on_an_a2ui_field_is_outlined_in_forced_colours() {
     assert_eq!(start["outlined"], serde_json::json!(true), "{start}");
 }
 
-/// A TextField, a DateTimeInput and a CheckBox whose checks fail are each
-/// outlined in their error colour when Tab brings the focus to them, as
-/// thick as the page's focus outline, and the field keeps its error border.
+/// A TextField, a DateTimeInput, a CheckBox, a Slider and a ChoicePicker's
+/// chip whose checks fail are each outlined in the error colour when Tab
+/// brings the focus to them, as thick as the page's focus outline, and the
+/// field keeps its error border.
 #[cfg(target_os = "linux")]
 #[test]
 fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_colour() {
@@ -3011,7 +3012,7 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_co
     );
     let mut failing = a_surface_saying("The tug is late.");
     failing["createSurface"]["components"] = serde_json::json!([
-        {"id": "root", "component": "Column", "children": ["vessel", "due", "towed"]},
+        {"id": "root", "component": "Column", "children": ["vessel", "due", "towed", "depth", "crew"]},
         {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/vessel"},
          "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
                       "message": "Name the vessel"}]},
@@ -3020,7 +3021,15 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_co
          "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/due"}}},
                       "message": "Say when she is due"}]},
         {"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
-         "@checks": [{"condition": {"@path": "/towed"}, "message": "Say she is towed in"}]}
+         "@checks": [{"condition": {"@path": "/towed"}, "message": "Say she is towed in"}]},
+        {"id": "depth", "component": "Slider", "label": "Dredge to depth", "min": 1, "max": 4,
+         "value": {"@path": "/depth"},
+         "@checks": [{"condition": {"@path": "/deep_enough"}, "message": "Dredge deeper"}]},
+        {"id": "crew", "component": "ChoicePicker", "label": "Which crew?",
+         "variant": "mutuallyExclusive", "displayStyle": "chips",
+         "options": [{"label": "Day crew", "value": "day"}, {"label": "Night crew", "value": "night"}],
+         "value": {"@path": "/crew"},
+         "@checks": [{"condition": {"@path": "/crewed"}, "message": "Choose a crew"}]}
     ]);
     let (_web, address, _tracker) = serving(
         &home,
@@ -3035,12 +3044,12 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_co
     );
     page.until(
         "document.readyState === 'complete' \
-         && document.querySelectorAll('aside .a2ui input[aria-invalid=true]').length === 3",
+         && document.querySelectorAll('aside .a2ui [aria-invalid=true]').length === 5",
         GIVING_UP,
     );
     let focused_on = |component: &str| {
         format!(
-            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input')",
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input,button')",
             drawing(component, 0)
         )
     };
@@ -3055,6 +3064,8 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_co
         ("TextField", tabbed_to(&mut page, &focused_on("vessel"))),
         ("DateTimeInput", tabbed_to(&mut page, &focused_on("due"))),
         ("CheckBox", tabbed_to(&mut page, &focused_on("towed"))),
+        ("Slider", tabbed_to(&mut page, &focused_on("depth"))),
+        ("chip", tabbed_to(&mut page, &focused_on("crew"))),
     ];
 
     assert_eq!(marks[0].1["border"], error, "the TextField's error border");

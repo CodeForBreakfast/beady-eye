@@ -2183,7 +2183,7 @@ outline:2px solid var(--accent);outline-offset:1px}\
 outline:0;box-shadow:0 0 0 3px var(--accent-soft)}\
 .a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):not([aria-invalid=true]):focus-visible{\
 border-color:var(--accent)}\
-.a2ui :is(textarea,input:not([type=range]))[aria-invalid=true]:focus-visible{\
+.a2ui :is(textarea,input)[aria-invalid=true]:focus-visible,.a2ui [aria-invalid=true] :is(button,input):focus-visible{\
 outline:2px solid var(--a2ui-textfield-color-error,red);outline-offset:1px}\
 @media (forced-colors:active){\
 .a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{outline:2px solid CanvasText}}\
