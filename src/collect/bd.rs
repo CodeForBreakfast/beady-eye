@@ -5120,17 +5120,20 @@ Flags:
         assert_eq!(inline, Vec::<String>::new());
     }
 
-    /// Linux lets one argument be no longer than 32 pages of 4 KiB, so a
-    /// response longer than that cannot start a program inline, and does
-    /// through a file.
+    /// Linux lets one argument be no longer than 32 pages, so a response
+    /// longer than that cannot start a program inline, and does through a
+    /// file.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_response_longer_than_one_argument_may_be_starts_bd_through_a_file() {
-        let answer = "x".repeat(200_000);
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .expect("the system names its page size");
+        let answer = "x".repeat(32 * page + 1);
         let inline = std::process::Command::new("true")
             .arg(format!("--response={answer}"))
-            .status();
-        assert!(inline.is_err(), "the answer fits in one argument after all");
+            .status()
+            .expect_err("the answer fits in one argument after all");
+        assert_eq!(inline.raw_os_error(), Some(libc::E2BIG), "{inline}");
         let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
 
         let (started, file) = make(
