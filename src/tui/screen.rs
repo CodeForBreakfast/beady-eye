@@ -43,6 +43,7 @@ use crate::view::query::{Edited, Query};
 use crate::view::row::Layout;
 use crate::view::show::{self, Describing, Show};
 use crate::view::tail::{self, Tail};
+use crate::view::unread::UnreadWrites;
 use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Typing, Write};
 
 use super::clipboard;
@@ -195,6 +196,9 @@ struct Shown {
     entry: Option<Entry>,
     /// Where a write from the bead window is handed to be made.
     writes: Box<dyn Writes>,
+    /// The writes made from the bead window that no read of their bead has
+    /// caught up with.
+    unread: UnreadWrites,
     /// Where a link a press on a Button in the bead window gives is handed
     /// to be opened.
     opener: Box<dyn Opens>,
@@ -310,6 +314,7 @@ impl Shown {
             sought: None,
             entry: None,
             writes,
+            unread: UnreadWrites::default(),
             opener,
             comments,
             read: None,
@@ -726,6 +731,7 @@ impl Shown {
                     self.show
                         .touched_into(node, self.drawing.surface_key.as_deref()),
                 ),
+                self.unread.of(node),
                 &mentioned,
                 comments_on(self.read.as_ref(), node),
                 show::fraction(&self.forest),
@@ -890,7 +896,7 @@ impl Shown {
         let Some(node) = show::selected(&self.forest) else {
             return false;
         };
-        if !offered::takes(write, node) {
+        if !self.unread.of(node).takes(write, node) {
             return false;
         }
         let bead = BeadKey {
@@ -911,8 +917,8 @@ impl Shown {
         self.make(bead, write, String::new())
     }
 
-    /// Hand a write to the tracker of the project its bead is in, or say why
-    /// there is none to hand it to, reporting whether the foot now says so.
+    /// Hand a write to the tracker of the project its bead is in, saying it
+    /// is under way, or say why there is none to hand it to.
     fn make(&mut self, bead: BeadKey, write: Write, given: String) -> bool {
         let Some(project) = self
             .projects
@@ -923,8 +929,12 @@ impl Shown {
             self.said = Some(Said::NotWritten { bead, write, why });
             return true;
         };
-        self.writes.write(project, bead, write, given);
-        false
+        if let Some(node) = self.forest.snapshot().node(&bead) {
+            self.unread.handed(node, write);
+        }
+        self.writes.write(project, bead.clone(), write, given);
+        self.said = Some(Said::Writing { bead, write });
+        true
     }
 
     /// Ask for the comments of the bead the window is on, where it has some
@@ -1019,6 +1029,12 @@ impl Shown {
     /// Say what bd answered to a write.
     fn wrote(&mut self, wrote: &Wrote) -> bool {
         let (bead, write) = (wrote.bead.clone(), wrote.write);
+        self.unread.answered(
+            &bead,
+            write,
+            wrote.refused.is_some(),
+            self.forest.snapshot().node(&bead),
+        );
         self.said = Some(match &wrote.refused {
             None => Said::Written { bead, write },
             Some(why) => Said::NotWritten {
@@ -1081,6 +1097,8 @@ impl Shown {
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
         self.forest.refresh(snapshot);
+        let read = self.forest.snapshot();
+        self.unread.read(|bead| read.node(bead));
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -1305,7 +1323,7 @@ impl Shown {
             return false;
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let (bead, answerable) = (node.key(), node.awaits_a_human());
+        let (bead, answerable) = (node.key(), self.unread.of(node).awaits_a_human(node));
         let operated = surface.operated(&pressed, &at);
         if operated == Operated::Nothing {
             return true;
@@ -1383,7 +1401,7 @@ impl Shown {
     /// draws the input.
     fn enter_value(&mut self, bead: &BeadKey, opened_on: &str, input: &Pressable, typed: &str) {
         let Some(node) = show::selected(&self.forest)
-            .filter(|node| node.key() == *bead && node.awaits_a_human())
+            .filter(|node| node.key() == *bead && self.unread.of(node).awaits_a_human(node))
         else {
             return;
         };
@@ -1431,7 +1449,8 @@ impl Shown {
             ),
             _ => None,
         };
-        self.show.carry(node, stored);
+        let unread = self.unread.of(node);
+        self.show.carry(node, stored, show::answering(unread, node));
         let Some(typing_at) = typing_at else {
             return;
         };
@@ -1439,7 +1458,7 @@ impl Shown {
         let moved = stored.zip(typing_at).and_then(|(stored, at)| {
             let surface = show::surface(stored, &node.id, self.show.touched(node, stored)).ok()?;
             surface
-                .inputs_writing(&at, node.awaits_a_human())
+                .inputs_writing(&at, unread.awaits_a_human(node))
                 .into_iter()
                 .find_map(|input| match surface.operated(&input, &now) {
                     Operated::Asks { asks, obscured, .. } => Some((stored, input, asks, obscured)),
@@ -1846,7 +1865,7 @@ fn paint(
     match over {
         Over::Nothing => {}
         Over::Bindings => key_bindings(frame, frame.area(), &bindings()),
-        Over::Bead(show, surface_key, read, pictures) => {
+        Over::Bead(show, surface_key, read, pictures, unread) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
                 // The window's view keeps what the reader did to the
@@ -1862,6 +1881,7 @@ fn paint(
                     frame.area(),
                     node,
                     describing,
+                    unread.of(node),
                     &mentioned,
                     comments_on(read, node),
                     show::fraction(forest),
@@ -1884,12 +1904,14 @@ enum Over<'a> {
     Bindings,
     /// The bead window, the metadata key holding a bead's A2UI surface
     /// where the config names one, the comments last read for the bead the
-    /// window is on, and the pictures the terminal holds for its Images.
+    /// window is on, the pictures the terminal holds for its Images, and the
+    /// writes made from the window that no read has caught up with.
     Bead(
         &'a mut Show,
         Option<&'a str>,
         Option<&'a CommentsRead>,
         &'a Pictures,
+        &'a UnreadWrites,
     ),
 }
 
@@ -1900,9 +1922,9 @@ enum Over<'a> {
 /// row where it was.
 fn keys_under(over: &Over<'_>, forest: &Forest) -> Vec<String> {
     match over {
-        Over::Bead(..) => {
+        Over::Bead(.., unread) => {
             let taken: Vec<Write> = show::selected(forest)
-                .map(|node| offered::taken_by(node).collect())
+                .map(|node| unread.of(node).taken(node))
                 .unwrap_or_default();
             bead_key_rows(&taken)
         }
@@ -2112,6 +2134,7 @@ impl<B: PutBack> View for Screen<B> {
             room,
             pictured,
             read,
+            unread,
             ..
         } = &mut self.shown;
         let over = match showing {
@@ -2122,6 +2145,7 @@ impl<B: PutBack> View for Screen<B> {
                 drawing.surface_key.as_deref(),
                 read.as_ref(),
                 pictured.held(),
+                unread,
             ),
         };
         let keys = keys_under(&over, forest);
@@ -2786,7 +2810,7 @@ mod tests {
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None, pictures),
+            Over::Bead(show, surface_key, None, pictures, &shown.unread),
         )
         .rows()
     }
@@ -2803,7 +2827,7 @@ mod tests {
                 forest,
                 tail,
                 TailBand::Shown,
-                Over::Bead(show, surface_key, None, pictures),
+                Over::Bead(show, surface_key, None, pictures, &shown.unread),
                 Pressed::default(),
                 &[],
                 &[],
@@ -3601,7 +3625,7 @@ mod tests {
                 tail,
                 120,
                 40,
-                Over::Bead(show, surface_key, None, Pictures::NONE),
+                Over::Bead(show, surface_key, None, Pictures::NONE, &shown.unread),
             )
         };
         let y = painted
@@ -3678,6 +3702,38 @@ mod tests {
 
         assert!(shown.press());
         assert_eq!(writing.made(), []);
+    }
+
+    /// A second press while bd has yet to answer the first writes nothing.
+    #[test]
+    fn a_press_while_a_write_to_the_bead_is_under_way_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+
+        shown.press();
+
+        assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
+    }
+
+    /// Once bd has taken a dismissal, a press on the bead's surface writes
+    /// nothing, though no read has yet shown the bead closed.
+    #[test]
+    fn a_press_after_bd_took_a_dismissal_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+        shown.wrote(&Wrote {
+            bead: bead("grove", "ark-7d8"),
+            write: Write::Dismiss,
+            refused: None,
+        });
+        shown.collected(labelled_grove("dismiss", AWAITING_A_HUMAN));
+        bead_view(&mut shown, 120, 40);
+
+        shown.press();
+
+        assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
     }
 
     /// A click on a Button presses it, and the column it landed in decides
@@ -5169,7 +5225,7 @@ mod tests {
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None, Pictures::NONE),
+            Over::Bead(show, surface_key, None, Pictures::NONE, &shown.unread),
         );
         let left = usize::from(window_of(&painted.rows()).left());
         (0..usize::from(height))

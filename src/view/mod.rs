@@ -25,6 +25,7 @@ pub mod row;
 pub mod sgr;
 pub mod show;
 pub mod tail;
+pub mod unread;
 
 /// The one way to ask what a widget drew, reachable from every test that
 /// renders to a buffer — `view/` and `tui/` alike, which is why it sits here
@@ -218,6 +219,8 @@ pub enum Said {
     /// the whole answer and the foot only spoke up when a second tracker held
     /// the same id.
     Matched { key: BeadKey, at: usize, of: usize },
+    /// A write handed to bd that bd has yet to answer.
+    Writing { bead: BeadKey, write: Write },
     /// A write bd made to the bead.
     Written { bead: BeadKey, write: Write },
     /// A write that was not made, and why: bd's own words where bd refused
@@ -621,12 +624,16 @@ mod tests {
                 at: 1,
                 of: 2,
             }),
-            Said::Matched { .. } => Some(Said::Written {
+            Said::Matched { .. } => Some(Said::Writing {
                 bead: BeadKey {
                     project: "dunwich".to_string(),
                     id: "grv-1".to_string(),
                 },
                 write: Write::Close,
+            }),
+            Said::Writing { bead, write } => Some(Said::Written {
+                bead: bead.clone(),
+                write: *write,
             }),
             Said::Written { bead, write } => Some(Said::NotWritten {
                 bead: bead.clone(),

@@ -21,24 +21,75 @@ pub const IN_ORDER: [Write; 8] = [
 
 /// Whether `node` takes `write`, read from the bead's status, labels and
 /// anomalies alone, never from where it sits in a tree.
-///
-/// A response and its dismissal are for a bead bd says needs a human. A
-/// release is for a claim bdi flags as having no live agent, and only a
-/// viewer that reads agents can flag one.
 pub fn takes(write: Write, node: &Node) -> bool {
-    let closed = node.status == Status::Closed;
-    match write {
-        Write::Comment | Write::Priority => true,
-        Write::Close | Write::Defer => !closed,
-        Write::Reopen => closed,
-        Write::Respond | Write::Dismiss => node.awaits_a_human(),
-        Write::Release => released_from(node).is_some(),
-    }
+    Standing::of(node).takes(write)
 }
 
-/// The writes `node` takes, in the order a bead offers them.
-pub fn taken_by(node: &Node) -> impl Iterator<Item = Write> + '_ {
-    IN_ORDER.into_iter().filter(|&write| takes(write, node))
+/// What decides which writes a bead takes: whether it is closed, whether it
+/// is labelled as needing a human, and whether bdi flags its claim as having
+/// no live agent.
+///
+/// A response and its dismissal are for a bead bd says needs a human, which
+/// is one labelled so and not closed. A release is for a claim bdi flags,
+/// and only a viewer that reads agents can flag one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    closed: bool,
+    needs_a_human: bool,
+    releasable: bool,
+}
+
+impl Standing {
+    /// The bead as `node` was read.
+    pub fn of(node: &Node) -> Self {
+        Standing {
+            closed: node.status == Status::Closed,
+            needs_a_human: node.needs_a_human(),
+            releasable: released_from(node).is_some(),
+        }
+    }
+
+    /// The bead as bd leaves it once it has made `write`: a response, a
+    /// dismissal and a close each close it, a reopen opens it, and a
+    /// release lets go of the claim. The rest leave what it takes alone.
+    pub fn after(self, write: Write) -> Self {
+        match write {
+            Write::Respond | Write::Dismiss | Write::Close => Standing {
+                closed: true,
+                ..self
+            },
+            Write::Reopen => Standing {
+                closed: false,
+                ..self
+            },
+            Write::Release => Standing {
+                releasable: false,
+                ..self
+            },
+            Write::Comment | Write::Defer | Write::Priority => self,
+        }
+    }
+
+    /// Whether bd's `human` commands answer the bead.
+    pub fn awaits_a_human(self) -> bool {
+        self.needs_a_human && !self.closed
+    }
+
+    /// Whether the bead takes `write`.
+    pub fn takes(self, write: Write) -> bool {
+        match write {
+            Write::Comment | Write::Priority => true,
+            Write::Close | Write::Defer => !self.closed,
+            Write::Reopen => self.closed,
+            Write::Respond | Write::Dismiss => self.awaits_a_human(),
+            Write::Release => self.releasable,
+        }
+    }
+
+    /// The writes the bead takes, in the order a bead offers them.
+    pub fn taken(self) -> impl Iterator<Item = Write> {
+        IN_ORDER.into_iter().filter(move |&write| self.takes(write))
+    }
 }
 
 /// The holder a release of `node`'s claim names, where bdi flags the claim
