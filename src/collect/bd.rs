@@ -1835,7 +1835,7 @@ fn with_the_response_in_a_file(
     };
     let given = given.start + after_the_command..given.end + after_the_command;
     let mut argv = argv;
-    argv.splice(given, [format!("--file={}", file.0.display())]);
+    argv.splice(given, [format!("--file={}", file.0)]);
     (argv, Some(file))
 }
 
@@ -1881,20 +1881,25 @@ fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> b
 }
 
 /// An answer written out for bd to read, readable only by whoever runs
-/// `bdi`, and removed once let go.
-struct ResponseFile(PathBuf);
+/// `bdi`, and removed once let go. Its path is text, as bd's argv is.
+struct ResponseFile(String);
 
 impl ResponseFile {
-    /// `response` written to a new file in `directory`.
+    /// `response` written to a new file in `directory`, where the file's
+    /// whole path is text.
     fn holding(directory: &Path, response: &str) -> std::io::Result<Self> {
         use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::path::absolute(directory)?.join(format!(
-            "bdi-response-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = std::path::absolute(directory)?
+            .join(format!(
+                "bdi-response-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ))
+            .into_os_string()
+            .into_string()
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidFilename))?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -5189,11 +5194,32 @@ Flags:
 
         let file = ResponseFile::holding(&relative, "yes").expect("the file is written");
 
-        assert!(file.0.is_absolute(), "{}", file.0.display());
+        assert!(Path::new(&file.0).is_absolute(), "{}", file.0);
         assert_eq!(
             std::fs::read_to_string(&file.0).expect("bd can read it"),
             "yes"
         );
+    }
+
+    /// bd is told the file's path as text, so a directory whose name is not
+    /// text gets no file, and the response goes inline.
+    #[cfg(unix)]
+    #[test]
+    fn no_response_file_is_made_where_its_path_cannot_be_told_to_bd() {
+        use std::os::unix::ffi::OsStrExt;
+        let directory = std::env::temp_dir().join(format!("bdi-not-text-{}", std::process::id()));
+        let directory = directory.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+
+        let made = ResponseFile::holding(&directory, "yes");
+
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .expect("the directory is there")
+            .collect();
+        std::fs::remove_dir_all(directory.parent().expect("a parent"))
+            .expect("the directory is ours to remove");
+        assert!(made.is_err());
+        assert_eq!(left.len(), 0, "{left:?}");
     }
 
     /// Only whoever runs `bdi` reads what was typed.
