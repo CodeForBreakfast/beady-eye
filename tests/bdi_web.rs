@@ -2997,13 +2997,12 @@ fn keyboard_focus_on_an_a2ui_field_is_outlined_in_forced_colours() {
     assert_eq!(start["outlined"], serde_json::json!(true), "{start}");
 }
 
-/// A TextField and a CheckBox whose checks fail keep their error colour
-/// when Tab brings the focus to them, beside the page's focus mark: the
-/// field its error border inside the accent ring, the box an error outline
-/// as thick as the page's.
+/// A TextField, a DateTimeInput and a CheckBox whose checks fail are each
+/// outlined in their error colour when Tab brings the focus to them, as
+/// thick as the page's focus outline, and the field keeps its error border.
 #[cfg(target_os = "linux")]
 #[test]
-fn keyboard_focus_on_an_a2ui_input_failing_its_check_keeps_its_error_colour() {
+fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_colour() {
     let home = a_home_naming_one_project_settled(
         "web-a2ui-focus-invalid",
         &format!(
@@ -3012,10 +3011,14 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_keeps_its_error_colour() {
     );
     let mut failing = a_surface_saying("The tug is late.");
     failing["createSurface"]["components"] = serde_json::json!([
-        {"id": "root", "component": "Column", "children": ["vessel", "towed"]},
+        {"id": "root", "component": "Column", "children": ["vessel", "due", "towed"]},
         {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/vessel"},
          "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
                       "message": "Name the vessel"}]},
+        {"id": "due", "component": "DateTimeInput", "label": "Due", "enableDate": true,
+         "value": {"@path": "/due"},
+         "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/due"}}},
+                      "message": "Say when she is due"}]},
         {"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
          "@checks": [{"condition": {"@path": "/towed"}, "message": "Say she is towed in"}]}
     ]);
@@ -3032,7 +3035,7 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_keeps_its_error_colour() {
     );
     page.until(
         "document.readyState === 'complete' \
-         && !!document.querySelector('aside .a2ui [aria-invalid=true][type=checkbox]')",
+         && document.querySelectorAll('aside .a2ui input[aria-invalid=true]').length === 3",
         GIVING_UP,
     );
     let focused_on = |component: &str| {
@@ -3041,29 +3044,23 @@ fn keyboard_focus_on_an_a2ui_input_failing_its_check_keeps_its_error_colour() {
             drawing(component, 0)
         )
     };
+    let error = page.evaluate(&format!(
+        "getComputedStyle({}.querySelector('input')).borderTopColor",
+        drawing("vessel", 0)
+    ));
+    let outlined_in_error =
+        serde_json::json!(format!("2px solid {}", error.as_str().expect("a colour")));
 
-    let unfocused = |component: &str, property: &str| {
-        format!(
-            "getComputedStyle({}.querySelector('input')).{property}",
-            drawing(component, 0)
-        )
-    };
-    let vessels_error = page.evaluate(&unfocused("vessel", "borderTopColor"));
-    let towed_error = page.evaluate(&unfocused("towed", "outlineColor"));
+    let marks = [
+        ("TextField", tabbed_to(&mut page, &focused_on("vessel"))),
+        ("DateTimeInput", tabbed_to(&mut page, &focused_on("due"))),
+        ("CheckBox", tabbed_to(&mut page, &focused_on("towed"))),
+    ];
 
-    let vessel = tabbed_to(&mut page, &focused_on("vessel"));
-    let towed = tabbed_to(&mut page, &focused_on("towed"));
-
-    assert_eq!(vessel["border"], vessels_error, "{vessel}");
-    assert_ne!(vessel["shadow"], serde_json::json!("none"), "{vessel}");
-    assert_eq!(
-        towed["outline"],
-        serde_json::json!(format!(
-            "2px solid {}",
-            towed_error.as_str().expect("a colour")
-        )),
-        "{towed}"
-    );
+    assert_eq!(marks[0].1["border"], error, "the TextField's error border");
+    for (control, mark) in marks {
+        assert_eq!(mark["outline"], outlined_in_error, "a {control}: {mark}");
+    }
 }
 
 /// A link written in a surface's Text opens as a link in a description
