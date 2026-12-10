@@ -31,6 +31,7 @@ use crate::view::forest::{listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{self, Content, Level, Line, Note, ProjectLine, Waiting};
 use crate::view::row::{agent_doing, Cell, Layout, Progress, WARNING};
 use crate::view::show::{Page, Prose, Tied, Ties};
+use crate::view::unread::Unread;
 use crate::view::{a2ui, offered, palette, phrase, show, Freshness, Said, Write};
 
 use super::bead::{elided_run, referenced_line};
@@ -1168,6 +1169,7 @@ impl<'a> Drawing<'a> {
         let page = show::said(
             node,
             describing,
+            Unread::Nothing,
             &mentioned,
             &[],
             show::fraction(forest),
@@ -2175,6 +2177,17 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
 .written .a2ui[data-faulted]{margin-top:12px}\
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
+.a2ui :is(button,select,[tabindex],input:is([type=checkbox],[type=radio],[type=range])):focus-visible{\
+outline:2px solid var(--accent);outline-offset:1px}\
+.a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{\
+outline:0;box-shadow:0 0 0 3px var(--accent-soft)}\
+.a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):not([aria-invalid=true]):focus-visible{\
+border-color:var(--accent)}\
+.a2ui :is(textarea,input)[aria-invalid=true]:focus-visible,.a2ui [aria-invalid=true] :is(button,input):focus-visible{\
+outline:2px solid var(--a2ui-textfield-color-error,red);outline-offset:1px}\
+@media (forced-colors:active){\
+.a2ui :is(textarea,input:not([type=checkbox],[type=radio],[type=range])):focus-visible{outline:2px solid CanvasText}}\
+.a2ui .a2ui-chip{transition-property:background-color,color,border-color}\
 .a2ui [data-greyed]{opacity:.5}\
 .a2ui{--a2ui-slider-margin:var(--a2ui-spacing-m) 0}.a2ui input[type=range]{margin-inline:0}\
 .a2ui :is(a2ui-basic-row>a2ui-divider:has(>.a2ui-divider-vertical),\
@@ -4888,6 +4901,7 @@ mod tests {
         let said = show::said(
             node,
             show::Describing::Description,
+            Unread::Nothing,
             &mentioned,
             &[],
             show::fraction(&forest),

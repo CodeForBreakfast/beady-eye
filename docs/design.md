@@ -172,7 +172,7 @@ light-touch write is one bd command:
 | comment | `bd comments add` | `m` | yes |
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
-| respond to a human-needed bead | `bd human respond --response` | `R` | yes |
+| respond to a human-needed bead | `bd human respond`, with the answer in `--file` where that bd's help lists it, and in `--response` everywhere else | `R` | yes |
 | dismiss a human-needed bead, with a reason or none | `bd human dismiss`, with the reason after the bead where one is given | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
@@ -4251,6 +4251,9 @@ carry. In this order:
   never push its name off the end of the row above
 - the status word, the priority, the type, the owner and the assignee, by name
   as `bd show` prints them
+- a write made from the window that no read has caught up with: *responding…*
+  from the press until bd answers, then *responded to* until a read catches up
+  with it
 - `ready`, or `blocked by:` and the blockers, as `bd ready` and `bd list` say
   them; a bead that is neither, such as a deferred or closed one, gets no row
 - the created, updated, started and closed dates, as `bd show` prints them,
@@ -4562,9 +4565,10 @@ in alphabetical order where that renderer keeps the order it wrote them in.
 A press on a tab's title shows its tab. A press on a Modal's trigger opens
 the Modal, or closes it where it is open. `Esc` closes the Modal opened last
 before it leaves the window, and a ring inside it goes back to the Modal's
-trigger. While a Modal is open, `Tab` steps only through what the content of
-the one opened last draws, as the page keeps its focus inside an open Modal,
-and the window's write keys act on nothing. A click on a control or a bead
+trigger. `Shift+Tab` steps back through the same stops, coming round from the
+first to the last. While a Modal is open, `Tab` and `Shift+Tab` step only
+through what the content of the one opened last draws, as the page keeps its
+focus inside an open Modal, and the window's write keys act on nothing. A click on a control or a bead
 outside that content only closes the Modal, as a click on the page's overlay
 does. The window keeps the tab each
 Tabs shows and the Modals open as it keeps what the reader entered. A
@@ -4626,6 +4630,20 @@ key for a write the bead does not take does nothing, and the bead is judged
 as it stands at the press. Nothing else in the window says which writes it
 takes, while the four can be learned once, so the writes go first when the
 row narrows.
+
+**A write the window made counts until a read catches up with it,** because
+the window draws the bead as it was last read and bd changes the bead before
+any read can say so. From the press until bd answers, the head says the write
+is under way, as the foot does until the next key, and the bead takes no other
+write, its A2UI surface's Buttons included. A write bd refuses changed nothing,
+so the bead offers what it offered before. Once bd takes a write, the window
+offers what the write leaves the bead taking, changing only what the write
+changes of the bead as last read, so a responded bead offers no second
+response, and a closed or deferred bead offers no release. Each write holds
+until a read of its project begun after bd took it lands, or a read no longer
+holds the bead. Nothing a read shows of the bead can stand in for when the
+read began, because a read begun before the write shows the bead as it stood,
+and that may be any standing at all.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
@@ -4939,6 +4957,7 @@ The bindings are vim-like, with the arrows as aliases:
 | `q`, `^C` | quit |
 | `Esc` | close a Modal, or go back to the forest from the bead view |
 | `Tab` | move to a Button, input or named bead; Enter acts on it |
+| `S-Tab` | move back to the one before |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |

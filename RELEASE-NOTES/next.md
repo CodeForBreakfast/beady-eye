@@ -1,3 +1,3 @@
-bdi 0.50.1
+bdi 0.51.1
 
-Patch release, **0.50.0 → 0.50.1**.
+Patch release, **0.51.0 → 0.51.1**.

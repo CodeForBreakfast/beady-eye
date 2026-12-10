@@ -29,6 +29,7 @@ use crate::view::markdown;
 use crate::view::palette;
 use crate::view::phrase;
 use crate::view::row::{self, Progress};
+use crate::view::unread::Unread;
 use crate::view::{Motion, Notch};
 
 /// The section names `bd show` prints, verbatim, in the order it prints
@@ -285,7 +286,7 @@ impl Show {
     /// ring goes nowhere where the new surface draws no such control, so
     /// that `Enter` presses nothing the reader did not mean. The window
     /// starts keeping for `node` where it was keeping for another bead.
-    pub(crate) fn carry(&mut self, node: &Node, stored: Option<&str>) {
+    pub(crate) fn carry(&mut self, node: &Node, stored: Option<&str>, takes: Takes) {
         let bead = node.key();
         let kept = self.kept.take().filter(|kept| kept.bead == bead);
         let Some(stored) = stored else {
@@ -307,11 +308,6 @@ impl Show {
         };
         let carried = a2ui::carried(&kept.touched, stored, &node.id);
         if let Some(on) = self.on_pressable().cloned() {
-            let takes = if node.awaits_a_human() {
-                Takes::Answers
-            } else {
-                Takes::NoAnswer
-            };
             let holding = surface(&kept.stored, &node.id, Some(&kept.touched))
                 .ok()
                 .and_then(|was| was.held(&on))
@@ -384,25 +380,42 @@ impl Show {
     }
 }
 
-/// The bead the window moves to when the reader steps on from the one it is
-/// on, out of the `count` beads this one names — coming round to the first
-/// past the last, and passing over any the forest cannot take them to.
-/// Nothing where none of them can be followed, which is the answer for a bead
-/// that names none at all.
+/// Which way round the ring a step goes: on, as `Tab` steps, or back, as
+/// `Shift+Tab` does.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Forward,
+    Back,
+}
+
+/// The bead the window moves to when the reader steps from the one it is
+/// on, out of the `count` beads this one names, the way `step` goes —
+/// coming round to the first past the last, or to the last before the
+/// first, and passing over any the forest cannot take them to. Nothing
+/// where none of them can be followed, which is the answer for a bead that
+/// names none at all.
 ///
-/// A step from nowhere lands on the first, which is where one would land
-/// coming round from off the end.
+/// A step from nowhere lands where one would coming round from off the end
+/// it starts at: on the first going forward, and on the last going back.
 pub fn stepped(
     from: Option<usize>,
     count: usize,
+    step: Step,
     followable: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     if count == 0 {
         return None;
     }
-    let at = from.unwrap_or(count - 1);
+    let one_step = match step {
+        Step::Forward => 1,
+        Step::Back => count - 1,
+    };
+    let at = from.unwrap_or(match step {
+        Step::Forward => count - 1,
+        Step::Back => 0,
+    });
     (1..=count)
-        .map(|step| (at + step) % count)
+        .map(|taken| (at + taken * one_step) % count)
         .find(|at| followable(*at))
 }
 
@@ -660,6 +673,16 @@ impl<'a> Describing<'a> {
     }
 }
 
+/// Whether a press on `node`'s A2UI surface answers it, given the writes made
+/// to it that no read has caught up with.
+pub(crate) fn answering(unread: Unread, node: &Node) -> Takes {
+    if unread.awaits_a_human(node) {
+        Takes::Answers
+    } else {
+        Takes::NoAnswer
+    }
+}
+
 /// The A2UI surface `stored` for the bead `bead`, with what the reader has
 /// `touched` on it, where they have done anything.
 pub(crate) fn surface(
@@ -755,10 +778,12 @@ fn window_block() -> Block<'static> {
     Block::bordered().padding(Padding::new(MARGIN, MARGIN, BLANK_ROW, 0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lay_out(
     area: Rect,
     node: &Node,
     describing: Describing,
+    unread: Unread,
     mentioned: &[Related],
     comments: &[Comment],
     progress: Option<Progress>,
@@ -769,6 +794,7 @@ fn lay_out(
     let page = said(
         node,
         describing,
+        unread,
         mentioned,
         comments,
         progress,
@@ -817,6 +843,7 @@ pub(crate) fn drawn_at<'a>(
     area: Rect,
     node: &'a Node,
     describing: Describing,
+    unread: Unread,
     mentioned: &'a [Related],
     comments: &[Comment],
     progress: Option<Progress>,
@@ -825,7 +852,7 @@ pub(crate) fn drawn_at<'a>(
     followable: &dyn Fn(&Related) -> bool,
 ) -> Drawn<'a> {
     let Laid { page, inner, .. } = lay_out(
-        area, node, describing, mentioned, comments, progress, followable,
+        area, node, describing, unread, mentioned, comments, progress, followable,
     );
     if !(inner.y..inner.bottom()).contains(&row) {
         return Drawn::Beyond;
@@ -899,10 +926,15 @@ fn show_window(area: Rect) -> Rect {
 ///
 /// `comments` are the bead's comments as last read, which no collection
 /// carries.
+///
+/// `unread` is the write made from the window that no read has caught up
+/// with, which the head says under the status, and which decides whether a
+/// press on the bead's A2UI surface answers it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn said(
     node: &Node,
     describing: Describing,
+    unread: Unread,
     mentioned: &[Related],
     comments: &[Comment],
     progress: Option<Progress>,
@@ -947,6 +979,14 @@ pub(crate) fn said(
         ),
         Span::raw(format!(" · {}", facts.join(" · "))),
     ]));
+    match unread {
+        Unread::Nothing => {}
+        Unread::UnderWay(write) => rows.push(indented(vec![Span::styled(
+            phrase::under_way(write),
+            palette::ATTENTION,
+        )])),
+        Unread::Taken(write, _) => rows.push(indented(vec![Span::raw(phrase::done(write))])),
+    }
     let mut blocked_by = None;
     if let Some(readiness) = phrase::readiness(node.ready, &node.blocked_by) {
         blocked_by = (!node.ready && !node.blocked_by.is_empty()).then_some(rows.len());
@@ -1030,7 +1070,7 @@ pub(crate) fn said(
         rows: described,
         links: mut surface_links,
         pressable: mut surface_pressable,
-    } = described(node, describing, room, &prose);
+    } = described(node, describing, answering(unread, node), room, &prose);
     let mut pressable = Vec::new();
 
     let mut related = Vec::new();
@@ -1166,6 +1206,7 @@ struct Described {
 fn described(
     node: &Node,
     describing: Describing,
+    takes: Takes,
     room: usize,
     prose: &dyn Fn(&str) -> Vec<Vec<Span<'static>>>,
 ) -> Described {
@@ -1199,11 +1240,6 @@ fn described(
             });
         }
         Describing::Surface(stored, pictures, touched) => (stored, pictures, touched),
-    };
-    let takes = if node.awaits_a_human() {
-        Takes::Answers
-    } else {
-        Takes::NoAnswer
     };
     let dropped = if touched.is_some_and(|touched| touched.dropped) {
         quiet(phrase::surface_changed_dropping_words().to_string())
@@ -1446,6 +1482,7 @@ pub(crate) fn show(
     area: Rect,
     node: &Node,
     describing: Describing,
+    unread: Unread,
     mentioned: &[Related],
     comments: &[Comment],
     progress: Option<Progress>,
@@ -1457,7 +1494,7 @@ pub(crate) fn show(
         window,
         inner,
     } = lay_out(
-        area, node, describing, mentioned, comments, progress, followable,
+        area, node, describing, unread, mentioned, comments, progress, followable,
     );
     if window.is_empty() {
         return;
@@ -1701,6 +1738,7 @@ mod tests {
                 frame.area(),
                 node,
                 describing,
+                Unread::Nothing,
                 &[],
                 &[],
                 progress,
@@ -1722,6 +1760,7 @@ mod tests {
                 frame.area(),
                 node,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 comments,
                 None,
@@ -2226,6 +2265,7 @@ mod tests {
                         over(WIDE, height),
                         &bead,
                         Describing::Description,
+                        Unread::Nothing,
                         &[],
                         &[],
                         None,
@@ -2256,6 +2296,7 @@ mod tests {
                     over(WIDE, TALL),
                     &bead,
                     Describing::Description,
+                    Unread::Nothing,
                     &[],
                     &[],
                     None,
@@ -2284,6 +2325,7 @@ mod tests {
                 over(WIDE, TALL),
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2299,6 +2341,7 @@ mod tests {
                 over(WIDE, TALL),
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2331,6 +2374,7 @@ mod tests {
                 over_a_taller_screen,
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2364,6 +2408,7 @@ mod tests {
                 over(WIDE, short),
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2402,6 +2447,7 @@ mod tests {
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2417,6 +2463,7 @@ mod tests {
                 over(WIDE, barely_taller_than_the_sections),
                 &bead,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -2699,6 +2746,7 @@ mod tests {
                         frame.area(),
                         &bead,
                         Describing::Description,
+                        Unread::Nothing,
                         &[],
                         &[],
                         None,
@@ -2711,6 +2759,7 @@ mod tests {
                         over(width, height),
                         &bead,
                         Describing::Description,
+                        Unread::Nothing,
                         &[],
                         &[],
                         None,
@@ -2762,6 +2811,7 @@ mod tests {
                 frame.area(),
                 node,
                 Describing::Description,
+                Unread::Nothing,
                 &[],
                 &[],
                 None,
@@ -3144,6 +3194,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3218,6 +3269,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3253,18 +3305,46 @@ mod tests {
     /// by it.
     #[test]
     fn a_first_step_lands_on_the_first_bead_the_page_names() {
-        assert_eq!(stepped(None, 3, all), Some(0));
+        assert_eq!(stepped(None, 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn stepping_past_the_last_comes_round_to_the_first() {
-        assert_eq!(stepped(Some(2), 3, all), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, all), Some(0));
     }
 
     #[test]
     fn a_step_moves_one_bead_at_a_time() {
-        assert_eq!(stepped(Some(0), 3, all), Some(1));
-        assert_eq!(stepped(Some(1), 3, all), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Forward, all), Some(2));
+    }
+
+    /// A step back from the first comes round to the last, as `Shift+Tab`
+    /// does wherever a page keeps a focus order.
+    #[test]
+    fn stepping_back_from_the_first_comes_round_to_the_last() {
+        assert_eq!(stepped(Some(0), 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_moves_one_bead_at_a_time() {
+        assert_eq!(stepped(Some(2), 3, Step::Back, all), Some(1));
+        assert_eq!(stepped(Some(1), 3, Step::Back, all), Some(0));
+    }
+
+    /// A step back from nowhere lands where one coming round from off the
+    /// start would, on the last.
+    #[test]
+    fn a_first_step_back_lands_on_the_last_bead_the_page_names() {
+        assert_eq!(stepped(None, 3, Step::Back, all), Some(2));
+    }
+
+    #[test]
+    fn a_step_back_passes_over_a_bead_the_forest_cannot_go_to() {
+        let only_the_first = |at: usize| at == 0;
+
+        assert_eq!(stepped(None, 3, Step::Back, only_the_first), Some(0));
+        assert_eq!(stepped(Some(2), 3, Step::Back, only_the_first), Some(0));
     }
 
     /// A bead the forest cannot take the reader to is drawn and says so, and
@@ -3274,18 +3354,18 @@ mod tests {
     fn a_bead_the_forest_cannot_go_to_is_stepped_over() {
         let only_the_last = |at: usize| at == 2;
 
-        assert_eq!(stepped(None, 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(2), 3, only_the_last), Some(2));
-        assert_eq!(stepped(Some(0), 3, only_the_last), Some(2));
+        assert_eq!(stepped(None, 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(2), 3, Step::Forward, only_the_last), Some(2));
+        assert_eq!(stepped(Some(0), 3, Step::Forward, only_the_last), Some(2));
     }
 
     /// Where none of them can be followed the ring never comes up, which is
     /// also the answer for a bead that names none at all.
     #[test]
     fn a_bead_with_nowhere_to_go_has_no_ring() {
-        assert_eq!(stepped(None, 3, |_| false), None);
-        assert_eq!(stepped(None, 0, all), None);
-        assert_eq!(stepped(Some(1), 0, all), None);
+        assert_eq!(stepped(None, 3, Step::Forward, |_| false), None);
+        assert_eq!(stepped(None, 0, Step::Forward, all), None);
+        assert_eq!(stepped(Some(1), 0, Step::Forward, all), None);
     }
 
     /// The row the window is on is drawn the way the forest draws the row its
@@ -3305,6 +3385,7 @@ mod tests {
                     frame.area(),
                     &bead,
                     Describing::Description,
+                    Unread::Nothing,
                     &[],
                     &[],
                     None,
@@ -3324,6 +3405,7 @@ mod tests {
                         frame.area(),
                         &bead,
                         Describing::Description,
+                        Unread::Nothing,
                         &[],
                         &[],
                         None,
@@ -3357,6 +3439,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3389,6 +3472,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3423,6 +3507,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3454,6 +3539,7 @@ mod tests {
         let page = said(
             &bead,
             Describing::Description,
+            Unread::Nothing,
             &[],
             &[],
             None,
@@ -3646,6 +3732,7 @@ mod tests {
                     frame.area(),
                     node,
                     describing,
+                    Unread::Nothing,
                     &[],
                     &[],
                     None,

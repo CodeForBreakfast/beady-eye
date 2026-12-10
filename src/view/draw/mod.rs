@@ -363,7 +363,7 @@ pub(super) fn structure(prefix: &str) -> Span<'static> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::types::testing::key;
     use crate::model::types::Printed;
@@ -484,7 +484,7 @@ mod tests {
         }
     }
 
-    pub(super) fn node(id: &str, title: &str, status: Status) -> Node {
+    pub(crate) fn node(id: &str, title: &str, status: Status) -> Node {
         Node {
             project: "summit-works".to_string(),
             id: id.into(),

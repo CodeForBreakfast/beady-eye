@@ -332,7 +332,7 @@ impl ShimmedTracker {
     }
 
     /// Stop answering the calls that open with these words, and go on
-    /// answering the rest.
+    /// answering the rest, letting go of a call held for other words.
     ///
     /// What this reaches that `hang` cannot is a run with no config file. Such
     /// a run asks `bd where` before it has a screen at all, so holding every

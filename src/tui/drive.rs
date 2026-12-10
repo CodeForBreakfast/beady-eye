@@ -131,6 +131,7 @@ pub(super) fn refused_while_leaving(events: &Receiver<Event>) -> Vec<String> {
                 bead,
                 write,
                 refused: Some(why),
+                ..
             }) => Some(phrase::said(&Said::NotWritten { bead, write, why })),
             _ => None,
         })
@@ -740,7 +741,7 @@ fn answered(
                 true
             }
             Some(Action::Move(motion)) => view.scroll(motion),
-            Some(Action::NextRelated) => view.apply(Action::NextRelated),
+            Some(action @ (Action::NextRelated | Action::PreviousRelated)) => view.apply(action),
             Some(Action::ShowBead) => {
                 let changed = view.follow() || view.apply(Action::Focus);
                 if view.entering() {
@@ -857,7 +858,7 @@ fn answered(
             // than passed down for the forest to decline, so what a key means
             // in each view is settled in the one place that knows which view
             // is up.
-            Some(Action::NextRelated) => false,
+            Some(Action::NextRelated | Action::PreviousRelated) => false,
             // A write is made to the bead the window is showing, and no
             // window is up.
             Some(Action::Write(_)) => false,
@@ -2105,6 +2106,7 @@ pub(super) mod tests {
             },
             write: Write::Close,
             refused: refused.map(String::from),
+            at: DateTime::<Utc>::UNIX_EPOCH,
         }
     }
 

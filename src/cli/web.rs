@@ -1012,7 +1012,7 @@ mod tests {
     use super::*;
     use crate::app::Wanted;
     use crate::collect::run::testing::FakeRunner;
-    use crate::collect::run::RunFailure;
+    use crate::collect::run::{Env, RunFailure};
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::model::join::BeadKey;
     use crate::view::address::COMMENT;
@@ -2216,7 +2216,11 @@ mod tests {
                 "bd --actor=carter -C /nowhere/arkham {}",
                 write.asked("ark-1", given).join(" ")
             );
-            let runner = FakeRunner::default().with(&made, "");
+            // A bd that lists no flag taking a response from a file is given
+            // it on the command line.
+            let runner = FakeRunner::default()
+                .with(&made, "")
+                .with("bd -C /nowhere/arkham human respond --help", "");
             let reply = replied(
                 &posted(&format!("/arkham/ark-1/{named}"), form),
                 &latest,
@@ -2555,6 +2559,53 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(reply.status, "303 See Other", "{}", reply.body);
+    }
+
+    /// A bd that takes a response from a file, and keeps each response it
+    /// reads from one.
+    #[derive(Default)]
+    struct TakingAFile {
+        read: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Runner for TakingAFile {
+        fn run(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: Option<&Path>,
+            _: &Env,
+        ) -> Result<String, RunFailure> {
+            if args.contains(&"--help") {
+                return Ok("Flags:\n      --file string   Read response text from file\n".into());
+            }
+            if let Some(path) = args.iter().find_map(|word| word.strip_prefix("--file=")) {
+                let response = std::fs::read_to_string(path).expect("bd's file is there");
+                self.read.lock().unwrap().push(response);
+            }
+            Ok(String::new())
+        }
+    }
+
+    /// The answer an A2UI surface sends can be as long as the form takes,
+    /// which is longer than one argument may be.
+    #[test]
+    fn the_longest_response_the_form_takes_reaches_a_bd_that_takes_a_file_whole() {
+        let latest = arkham_held();
+        let runner = TakingAFile::default();
+        let euros = "%E2%82%AC".repeat(address::LONGEST_COMMENT);
+
+        let reply = replied(
+            &posted("/arkham/ark-1/respond", &format!("text={euros}")),
+            &latest,
+            Some(&runner),
+        );
+
+        assert_eq!(reply.status, "303 See Other", "{}", reply.body);
+        assert_eq!(
+            *runner.read.lock().unwrap(),
+            ["€".repeat(address::LONGEST_COMMENT)]
+        );
     }
 
     /// A write sent to a name nobody allowed is refused as a read is.

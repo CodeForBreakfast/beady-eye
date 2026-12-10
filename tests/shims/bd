@@ -48,7 +48,8 @@
 #   BDI_SHIM_BD_HANGS_WHILE  path to the flag. Touch it and every bd call from
 #                            then on waits until it goes away; write a call's
 #                            opening words into it and only the calls starting
-#                            that way wait.
+#                            that way wait, each until the flag goes away or
+#                            names other words.
 #   BDI_SHIM_BD_HOLDING      path this writes while it is holding a call, so a
 #                            reader can wait for the hang to have started
 #                            rather than sleeping and hoping.
@@ -144,6 +145,10 @@ if [ -n "${BDI_SHIM_BD_HANGS_WHILE:-}" ] && [ -e "$BDI_SHIM_BD_HANGS_WHILE" ]; t
       if [ -n "${BDI_SHIM_BD_HOLDING:-}" ]; then : >"$BDI_SHIM_BD_HOLDING"; fi
       waited=0
       while [ -e "$BDI_SHIM_BD_HANGS_WHILE" ] && [ "$waited" -lt "$GIVING_UP" ]; do
+        case "$asked" in
+          "$(head -n 1 "$BDI_SHIM_BD_HANGS_WHILE" 2>/dev/null)"*) ;;
+          *) break ;;
+        esac
         sleep 0.05
         waited=$((waited + 1))
       done

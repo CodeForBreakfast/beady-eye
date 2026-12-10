@@ -338,10 +338,7 @@ fn a_claim_whose_agent_came_back_is_not_released() {
 /// label offers neither.
 #[test]
 fn a_bead_needing_a_human_offers_its_response_and_dismissal_at_the_foot() {
-    let needing = Run::over(&the_tree_changed(|tree| {
-        tree["labels"] = serde_json::json!(["human"]);
-    }))
-    .naming_its_project();
+    let needing = Run::over(&needing_a_human()).naming_its_project();
     let (shown, _) = needing.after([walked(), pressed([KeyCode::Enter])]);
     assert_eq!(window_over(&shown).as_deref(), Some(THE_TREE));
     assert!(
@@ -357,6 +354,65 @@ fn a_bead_needing_a_human_offers_its_response_and_dismissal_at_the_foot() {
     assert!(foot.contains("m comment"), "{shown:#?}");
     assert!(
         !foot.contains("respond") && !foot.contains("dismiss"),
+        "{shown:#?}"
+    );
+}
+
+/// The tree, labelled as needing a human.
+fn needing_a_human() -> String {
+    the_tree_changed(|tree| tree["labels"] = serde_json::json!(["human"]))
+}
+
+/// While bd has yet to answer a response, the window says it is under way,
+/// offers no write and takes no second response.
+#[test]
+fn a_response_under_way_holds_off_every_other_write() {
+    let run = Run::over(&needing_a_human()).naming_its_project();
+
+    let (shown, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("Ryes"),
+        pressed([KeyCode::Enter]),
+        typed("Ragain"),
+        pressed([KeyCode::Enter]),
+    ]);
+
+    assert_eq!(run.writing.made().len(), 1, "{:?}", run.writing.made());
+    assert!(
+        says(&shown, &phrase::under_way(Write::Respond)),
+        "{shown:#?}"
+    );
+    let foot = shown.last().expect("a foot");
+    assert!(
+        !foot.contains("respond") && !foot.contains("m comment"),
+        "{shown:#?}"
+    );
+}
+
+/// A response bd refused changed nothing, so the bead offers it again.
+#[test]
+fn a_refused_response_is_offered_again() {
+    let run = Run::over(&needing_a_human()).naming_its_project();
+    let refused = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Respond,
+        refused: Some("dun-0tp is already closed".to_string()),
+        at: Utc::now(),
+    });
+
+    let (shown, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("Ryes"),
+        pressed([KeyCode::Enter]),
+        vec![refused],
+        typed("R"),
+    ]);
+
+    assert!(says(&shown, phrase::asks(Write::Respond)), "{shown:#?}");
+    assert!(
+        !says(&shown, &phrase::under_way(Write::Respond)),
         "{shown:#?}"
     );
 }
@@ -410,6 +466,7 @@ fn a_write_bd_refused_says_why_at_the_foot() {
         bead: the_tree(),
         write: Write::Defer,
         refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([walked(), pressed([KeyCode::Enter]), vec![refused]]);
@@ -759,6 +816,7 @@ fn a_landed_write_stays_at_the_foot_over_comments_not_read() {
         bead: the_tree(),
         write: Write::Defer,
         refused: None,
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([
@@ -805,6 +863,7 @@ fn a_refused_write_stays_at_the_foot_over_comments_not_read() {
         bead: the_tree(),
         write: Write::Defer,
         refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([

@@ -41,8 +41,9 @@ use crate::view::offered;
 use crate::view::phrase;
 use crate::view::query::{Edited, Query};
 use crate::view::row::Layout;
-use crate::view::show::{self, Describing, Show};
+use crate::view::show::{self, Describing, Show, Step};
 use crate::view::tail::{self, Tail};
+use crate::view::unread::UnreadWrites;
 use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Typing, Write};
 
 use super::clipboard;
@@ -195,6 +196,9 @@ struct Shown {
     entry: Option<Entry>,
     /// Where a write from the bead window is handed to be made.
     writes: Box<dyn Writes>,
+    /// The writes made from the bead window that no read of their bead has
+    /// caught up with.
+    unread: UnreadWrites,
     /// Where a link a press on a Button in the bead window gives is handed
     /// to be opened.
     opener: Box<dyn Opens>,
@@ -310,6 +314,7 @@ impl Shown {
             sought: None,
             entry: None,
             writes,
+            unread: UnreadWrites::default(),
             opener,
             comments,
             read: None,
@@ -726,6 +731,7 @@ impl Shown {
                     self.show
                         .touched_into(node, self.drawing.surface_key.as_deref()),
                 ),
+                self.unread.of(node),
                 &mentioned,
                 comments_on(self.read.as_ref(), node),
                 show::fraction(&self.forest),
@@ -890,7 +896,7 @@ impl Shown {
         let Some(node) = show::selected(&self.forest) else {
             return false;
         };
-        if !offered::takes(write, node) {
+        if !self.unread.of(node).takes(write, node) {
             return false;
         }
         let bead = BeadKey {
@@ -911,8 +917,8 @@ impl Shown {
         self.make(bead, write, String::new())
     }
 
-    /// Hand a write to the tracker of the project its bead is in, or say why
-    /// there is none to hand it to, reporting whether the foot now says so.
+    /// Hand a write to the tracker of the project its bead is in, saying it
+    /// is under way, or say why there is none to hand it to.
     fn make(&mut self, bead: BeadKey, write: Write, given: String) -> bool {
         let Some(project) = self
             .projects
@@ -923,8 +929,10 @@ impl Shown {
             self.said = Some(Said::NotWritten { bead, write, why });
             return true;
         };
-        self.writes.write(project, bead, write, given);
-        false
+        self.unread.handed(bead.clone(), write);
+        self.writes.write(project, bead.clone(), write, given);
+        self.said = Some(Said::Writing { bead, write });
+        true
     }
 
     /// Ask for the comments of the bead the window is on, where it has some
@@ -1019,6 +1027,9 @@ impl Shown {
     /// Say what bd answered to a write.
     fn wrote(&mut self, wrote: &Wrote) -> bool {
         let (bead, write) = (wrote.bead.clone(), wrote.write);
+        self.unread
+            .answered(&bead, write, wrote.refused.is_some(), wrote.at);
+        self.caught_up();
         self.said = Some(match &wrote.refused {
             None => Said::Written { bead, write },
             Some(why) => Said::NotWritten {
@@ -1028,6 +1039,16 @@ impl Shown {
             },
         });
         true
+    }
+
+    /// Forget the writes the read on screen has caught up with, which may
+    /// have landed before bd's answer to one of them did.
+    fn caught_up(&mut self) {
+        let read = self.forest.snapshot();
+        self.unread.read(
+            |bead| read.node(bead),
+            |project| read.read_at.get(project).copied(),
+        );
     }
 
     /// Go to a bead matching what has been typed into the prompt, counting
@@ -1081,6 +1102,7 @@ impl Shown {
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
         self.forest.refresh(snapshot);
+        self.caught_up();
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -1119,7 +1141,10 @@ impl Shown {
             return opened;
         }
         if action == Action::NextRelated {
-            return self.step_related();
+            return self.step_related(Step::Forward);
+        }
+        if action == Action::PreviousRelated {
+            return self.step_related(Step::Back);
         }
         if action == Action::ToggleTail {
             self.toggle_tail();
@@ -1191,7 +1216,8 @@ impl Shown {
 
     /// Move the window on to the next Button of the bead's A2UI surface that
     /// a press reaches, or past the last of them to the next bead the shown
-    /// bead names, reporting whether it moved. The Buttons come first because
+    /// bead names, or back the same way, as `step` says, reporting whether it
+    /// moved. The Buttons come first because
     /// the description they are drawn in comes before every section naming a
     /// bead.
     ///
@@ -1199,9 +1225,9 @@ impl Shown {
     /// reference the forest draws nowhere is still on the page and still says
     /// so; putting the ring on it would offer a reader an Enter that does
     /// nothing.
-    fn step_related(&mut self) -> bool {
+    fn step_related(&mut self, step: Step) -> bool {
         if let Some(modal) = self.open_modal() {
-            return self.step_inside(&modal);
+            return self.step_inside(&modal, step);
         }
         let Some(node) = show::selected(&self.forest) else {
             return false;
@@ -1217,7 +1243,7 @@ impl Shown {
                 .and_then(|id| show::at(node, &mentioned, id))
                 .map(|at| pressable.len() + at),
         };
-        let to = show::stepped(from, pressable.len() + related.len(), |at| {
+        let to = show::stepped(from, pressable.len() + related.len(), step, |at| {
             let Some(at) = at.checked_sub(pressable.len()) else {
                 return true;
             };
@@ -1234,10 +1260,10 @@ impl Shown {
     }
 
     /// Move the window on to the next Button or input the content of the
-    /// open Modal `modal` draws, coming round to the first past the last,
-    /// reporting whether it moved. Nothing behind the Modal is reached, as
+    /// open Modal `modal` draws, or back to the one before, as `step` says,
+    /// coming round past either end, reporting whether it moved. Nothing behind the Modal is reached, as
     /// the page keeps its focus inside an open one.
-    fn step_inside(&mut self, modal: &Pressable) -> bool {
+    fn step_inside(&mut self, modal: &Pressable, step: Step) -> bool {
         let inner: Vec<Pressable> = self
             .show
             .pressable()
@@ -1249,7 +1275,7 @@ impl Shown {
             .show
             .on_pressable()
             .and_then(|on| inner.iter().position(|pressable| pressable == on));
-        let Some(to) = show::stepped(from, inner.len(), |_| true) else {
+        let Some(to) = show::stepped(from, inner.len(), step, |_| true) else {
             return false;
         };
         self.show.press_on(inner[to].clone());
@@ -1305,7 +1331,7 @@ impl Shown {
             return false;
         };
         let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let (bead, answerable) = (node.key(), node.awaits_a_human());
+        let (bead, answerable) = (node.key(), self.unread.of(node).awaits_a_human(node));
         let operated = surface.operated(&pressed, &at);
         if operated == Operated::Nothing {
             return true;
@@ -1383,7 +1409,7 @@ impl Shown {
     /// draws the input.
     fn enter_value(&mut self, bead: &BeadKey, opened_on: &str, input: &Pressable, typed: &str) {
         let Some(node) = show::selected(&self.forest)
-            .filter(|node| node.key() == *bead && node.awaits_a_human())
+            .filter(|node| node.key() == *bead && self.unread.of(node).awaits_a_human(node))
         else {
             return;
         };
@@ -1431,7 +1457,8 @@ impl Shown {
             ),
             _ => None,
         };
-        self.show.carry(node, stored);
+        let unread = self.unread.of(node);
+        self.show.carry(node, stored, show::answering(unread, node));
         let Some(typing_at) = typing_at else {
             return;
         };
@@ -1439,7 +1466,7 @@ impl Shown {
         let moved = stored.zip(typing_at).and_then(|(stored, at)| {
             let surface = show::surface(stored, &node.id, self.show.touched(node, stored)).ok()?;
             surface
-                .inputs_writing(&at, node.awaits_a_human())
+                .inputs_writing(&at, unread.awaits_a_human(node))
                 .into_iter()
                 .find_map(|input| match surface.operated(&input, &now) {
                     Operated::Asks { asks, obscured, .. } => Some((stored, input, asks, obscured)),
@@ -1846,7 +1873,7 @@ fn paint(
     match over {
         Over::Nothing => {}
         Over::Bindings => key_bindings(frame, frame.area(), &bindings()),
-        Over::Bead(show, surface_key, read, pictures) => {
+        Over::Bead(show, surface_key, read, pictures, unread) => {
             if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
                 // The window's view keeps what the reader did to the
@@ -1862,6 +1889,7 @@ fn paint(
                     frame.area(),
                     node,
                     describing,
+                    unread.of(node),
                     &mentioned,
                     comments_on(read, node),
                     show::fraction(forest),
@@ -1884,12 +1912,14 @@ enum Over<'a> {
     Bindings,
     /// The bead window, the metadata key holding a bead's A2UI surface
     /// where the config names one, the comments last read for the bead the
-    /// window is on, and the pictures the terminal holds for its Images.
+    /// window is on, the pictures the terminal holds for its Images, and the
+    /// writes made from the window that no read has caught up with.
     Bead(
         &'a mut Show,
         Option<&'a str>,
         Option<&'a CommentsRead>,
         &'a Pictures,
+        &'a UnreadWrites,
     ),
 }
 
@@ -1900,9 +1930,9 @@ enum Over<'a> {
 /// row where it was.
 fn keys_under(over: &Over<'_>, forest: &Forest) -> Vec<String> {
     match over {
-        Over::Bead(..) => {
+        Over::Bead(.., unread) => {
             let taken: Vec<Write> = show::selected(forest)
-                .map(|node| offered::taken_by(node).collect())
+                .map(|node| unread.of(node).taken(node))
                 .unwrap_or_default();
             bead_key_rows(&taken)
         }
@@ -2112,6 +2142,7 @@ impl<B: PutBack> View for Screen<B> {
             room,
             pictured,
             read,
+            unread,
             ..
         } = &mut self.shown;
         let over = match showing {
@@ -2122,6 +2153,7 @@ impl<B: PutBack> View for Screen<B> {
                 drawing.surface_key.as_deref(),
                 read.as_ref(),
                 pictured.held(),
+                unread,
             ),
         };
         let keys = keys_under(&over, forest);
@@ -2444,6 +2476,7 @@ mod tests {
                 "  q, ^C     quit",
                 "  Esc       close a Modal, or go back to the forest from the bead view",
                 "  Tab       move to a Button, input or named bead; Enter acts on it",
+                "  S-Tab     move back to the one before",
                 "  m         in the bead view, comment on the bead",
                 "  x         in the bead view, close the bead, with a reason",
                 "  o         in the bead view, reopen the bead",
@@ -2786,7 +2819,7 @@ mod tests {
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None, pictures),
+            Over::Bead(show, surface_key, None, pictures, &shown.unread),
         )
         .rows()
     }
@@ -2803,7 +2836,7 @@ mod tests {
                 forest,
                 tail,
                 TailBand::Shown,
-                Over::Bead(show, surface_key, None, pictures),
+                Over::Bead(show, surface_key, None, pictures, &shown.unread),
                 Pressed::default(),
                 &[],
                 &[],
@@ -3601,7 +3634,7 @@ mod tests {
                 tail,
                 120,
                 40,
-                Over::Bead(show, surface_key, None, Pictures::NONE),
+                Over::Bead(show, surface_key, None, Pictures::NONE, &shown.unread),
             )
         };
         let y = painted
@@ -3678,6 +3711,66 @@ mod tests {
 
         assert!(shown.press());
         assert_eq!(writing.made(), []);
+    }
+
+    /// A second press while bd has yet to answer the first writes nothing.
+    #[test]
+    fn a_press_while_a_write_to_the_bead_is_under_way_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+
+        shown.press();
+
+        assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
+    }
+
+    /// Once bd has taken a dismissal, a press on the bead's surface writes
+    /// nothing, though no read has yet shown the bead closed.
+    #[test]
+    fn a_press_after_bd_took_a_dismissal_writes_nothing() {
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+        shown.wrote(&Wrote {
+            bead: bead("grove", "ark-7d8"),
+            write: Write::Dismiss,
+            refused: None,
+            at: Utc::now(),
+        });
+        shown.collected(labelled_grove("dismiss", AWAITING_A_HUMAN));
+        bead_view(&mut shown, 120, 40);
+
+        shown.press();
+
+        assert_eq!(writing.made().len(), 1, "{:?}", writing.made());
+    }
+
+    /// A read begun once bd had taken a write may land before bd's answer
+    /// does, and it has caught up with the write when the answer comes.
+    #[test]
+    fn a_read_begun_once_bd_took_a_write_catches_up_with_it_though_it_landed_first() {
+        let (mut shown, _, _) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("drop", &[2, 1]));
+        assert!(shown.press());
+        let taken: DateTime<Utc> = "2027-03-01T09:01:00Z".parse().expect("a time");
+        let mut read = labelled_grove("dismiss", &[]);
+        read.read_at.insert("grove".to_string(), taken);
+        shown.collected(read);
+
+        shown.wrote(&Wrote {
+            bead: bead("grove", "ark-7d8"),
+            write: Write::Dismiss,
+            refused: None,
+            at: taken,
+        });
+
+        let node = shown
+            .forest
+            .snapshot()
+            .node(&bead("grove", "ark-7d8"))
+            .expect("the bead is read");
+        assert_eq!(shown.unread.of(node), crate::view::unread::Unread::Nothing);
     }
 
     /// A click on a Button presses it, and the column it landed in decides
@@ -4487,6 +4580,33 @@ mod tests {
         ring_on(&mut shown, &on("after", &[2]));
     }
 
+    /// While a Modal is open, `Shift+Tab` steps back through what its content
+    /// draws, so the first step back from outside it lands on its last.
+    #[test]
+    fn shift_tab_stays_inside_an_open_modal() {
+        let (mut shown, ..) = pressing("modal", AWAITING_A_HUMAN);
+        shown.collected(storing_for("modal", a_modal_between_buttons()));
+        bead_view(&mut shown, 120, 40);
+        ring_on(&mut shown, &on("soundings", &[1]));
+        assert!(shown.press());
+        bead_view(&mut shown, 120, 40);
+
+        let mut stops = Vec::new();
+        for _ in 0..3 {
+            assert!(shown.apply(Action::PreviousRelated));
+            bead_view(&mut shown, 120, 40);
+            stops.push(shown.show.on_pressable().cloned());
+        }
+        assert_eq!(
+            stops,
+            [
+                Some(on("doubted", &[1, 1, 1])),
+                Some(on("noted", &[1, 1, 0])),
+                Some(on("doubted", &[1, 1, 1])),
+            ]
+        );
+    }
+
     /// The window holds a Modal while one is open on the bead's surface,
     /// which is what turns its write keys off, and lets it go once the
     /// Modal is closed.
@@ -5169,7 +5289,7 @@ mod tests {
             tail,
             width,
             height,
-            Over::Bead(show, surface_key, None, Pictures::NONE),
+            Over::Bead(show, surface_key, None, Pictures::NONE, &shown.unread),
         );
         let left = usize::from(window_of(&painted.rows()).left());
         (0..usize::from(height))
@@ -5389,6 +5509,56 @@ mod tests {
         assert_eq!(shown.related_key(), Some(bead("grove", "grv-1.4")));
         assert!(shown.follow_related());
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.4")));
+    }
+
+    /// The window open on `grv-1.1` in the grove whose description names
+    /// beads, so the ring has several stops.
+    fn shown_on_a_ring_of_several() -> Shown {
+        let mut shown = shown(a_grove_whose_description_names_beads());
+        shown.apply(Action::ExpandOrChild);
+        assert!(shown.apply(Action::ShowBead));
+        shown
+    }
+
+    /// `Shift+Tab` steps the ring back the way `Tab` brought it, so a reader
+    /// who went one too far lands where they meant to be.
+    #[test]
+    fn shift_tab_steps_the_ring_back_to_where_tab_had_it() {
+        let mut shown = shown_on_a_ring_of_several();
+        assert!(shown.apply(Action::NextRelated));
+        let first = shown.related_key();
+        assert!(shown.apply(Action::NextRelated));
+        assert_ne!(shown.related_key(), first, "the second Tab moved on");
+
+        assert!(shown.apply(Action::PreviousRelated));
+
+        assert_eq!(shown.related_key(), first);
+    }
+
+    /// `Shift+Tab` on the first stop of the ring comes round to the last,
+    /// the one `Tab` reaches just before it comes round to the first.
+    #[test]
+    fn shift_tab_on_the_first_stop_comes_round_to_the_last() {
+        let mut walked = shown_on_a_ring_of_several();
+        let stops: Vec<_> = (0..20)
+            .map(|_| {
+                assert!(walked.apply(Action::NextRelated));
+                walked.related_key()
+            })
+            .collect();
+        let round = stops
+            .iter()
+            .skip(1)
+            .position(|stop| *stop == stops[0])
+            .expect("Tab comes round to the first stop");
+        let last = stops[round].clone();
+        assert_ne!(last, stops[0], "the ring has more than one stop");
+
+        let mut shown = shown_on_a_ring_of_several();
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.apply(Action::PreviousRelated));
+
+        assert_eq!(shown.related_key(), last);
     }
 
     /// The window opens on no reference at all, so `Enter` still means what it

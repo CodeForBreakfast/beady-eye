@@ -2824,6 +2824,287 @@ fn what_a_reader_types_in_a_surface_that_failed_in_part_carries_into_the_next_ch
     );
 }
 
+/// How the element holding the focus is marked: its outline, and its
+/// border's colour and its shadow.
+#[cfg(target_os = "linux")]
+const THE_FOCUS_MARK: &str = r#"(() => {
+  const style = getComputedStyle(document.activeElement);
+  return {
+    outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor}`,
+    outlined: style.outlineStyle !== "none", border: style.borderTopColor, shadow: style.boxShadow,
+  };
+})()"#;
+
+/// Press Tab until `focused` holds, as a reader moving through the page by
+/// keyboard does, and say how what then holds the focus is marked.
+#[cfg(target_os = "linux")]
+fn tabbed_to(page: &mut browser::Browser, focused: &str) -> serde_json::Value {
+    let mut passed = Vec::new();
+    for _ in 0..60 {
+        page.press("Tab", false);
+        if page.evaluate(focused) == serde_json::json!(true) {
+            return page.evaluate(THE_FOCUS_MARK);
+        }
+        passed.push(page.evaluate("document.activeElement.outerHTML.slice(0, 80)"));
+    }
+    panic!("Tab never reached {focused}, passing {passed:#?}");
+}
+
+/// A TextField, a Button, a chip and a tab in a surface each show, when Tab
+/// brings the focus to them, the mark the page gives its own field or its
+/// own link: the field its accent border and ring, the rest its outline.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_in_an_a2ui_surface_is_marked_as_the_page_marks_its_own() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-focus-mark",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut controls = a_surface_saying("Two crews tendered.");
+    controls["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["note", "go", "crew", "tenders"]},
+        {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+        {"id": "go", "component": "Button", "child": "go_label",
+         "action": {"event": {"name": "resilver"}}},
+        {"id": "go_label", "component": "Text", "text": "Re-silver it"},
+        {"id": "crew", "component": "ChoicePicker", "label": "Which crew?",
+         "variant": "mutuallyExclusive", "displayStyle": "chips",
+         "options": [{"label": "Day crew", "value": "day"}, {"label": "Night crew", "value": "night"}],
+         "value": {"@path": "/crew"}},
+        {"id": "tenders", "component": "Tabs", "tabs": [
+            {"title": "Saltmarsh Marine", "child": "saltmarsh"},
+            {"title": "Gull Rock Dredging", "child": "gull_rock"}]},
+        {"id": "saltmarsh", "component": "Text", "text": "One day on site."},
+        {"id": "gull_rock", "component": "Text", "text": "Three days on site."}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &controls),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('#write-comment') \
+         && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    let in_the_surface = |component: &str, matching: &str| {
+        format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches({})",
+            drawing(component, 0),
+            serde_json::to_string(matching).expect("a string")
+        )
+    };
+
+    let the_pages_link = tabbed_to(&mut page, "document.activeElement.matches('aside>.close')");
+    let marks = [
+        (
+            "TextField",
+            tabbed_to(&mut page, &in_the_surface("note", "input,textarea")),
+        ),
+        (
+            "Button",
+            tabbed_to(&mut page, &in_the_surface("go", "button")),
+        ),
+        (
+            "chip",
+            tabbed_to(&mut page, &in_the_surface("crew", ".a2ui-chip")),
+        ),
+        (
+            "tab",
+            tabbed_to(&mut page, &in_the_surface("tenders", "[role=tab]")),
+        ),
+    ];
+    page.evaluate("document.querySelector('#write-comment').open = true");
+    page.evaluate("document.querySelector('#write-comment textarea').focus()");
+    let the_pages_field = page.evaluate(THE_FOCUS_MARK);
+
+    assert_eq!(
+        the_pages_link["outlined"],
+        serde_json::json!(true),
+        "the page's own link is outlined"
+    );
+    for (control, mark) in marks {
+        if control == "TextField" {
+            assert_eq!(
+                [&mark["border"], &mark["shadow"]],
+                [&the_pages_field["border"], &the_pages_field["shadow"]],
+                "a {control} is marked as the page's own field is"
+            );
+            assert_eq!(
+                mark["outlined"], the_pages_field["outlined"],
+                "a {control}'s outline"
+            );
+        } else {
+            assert_eq!(
+                mark["outline"], the_pages_link["outline"],
+                "a {control} is marked as the page's own link is"
+            );
+        }
+    }
+}
+
+/// In forced colours, which draw no shadow and one colour for every border,
+/// a field in a surface that Tab brings the focus to is outlined, as the
+/// page's own find field is.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_on_an_a2ui_field_is_outlined_in_forced_colours() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-forced-focus",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut booking = a_surface_saying("The dredger is free.");
+    booking["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["start"]},
+        {"id": "start", "component": "DateTimeInput", "label": "Start",
+         "enableDate": true, "enableTime": true, "value": {"@path": "/start"}}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &booking),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui[data-drawn]')",
+        GIVING_UP,
+    );
+    page.force_colours();
+
+    let start = tabbed_to(
+        &mut page,
+        &format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input')",
+            drawing("start", 0)
+        ),
+    );
+
+    assert_eq!(start["outlined"], serde_json::json!(true), "{start}");
+}
+
+/// A TextField, a DateTimeInput, a CheckBox, a Slider and a ChoicePicker's
+/// chip whose checks fail are each outlined in the error colour when Tab
+/// brings the focus to them, as thick as the page's focus outline, and the
+/// field keeps its error border.
+#[cfg(target_os = "linux")]
+#[test]
+fn keyboard_focus_on_an_a2ui_input_failing_its_check_is_outlined_in_its_error_colour() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-focus-invalid",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let mut failing = a_surface_saying("The tug is late.");
+    failing["createSurface"]["components"] = serde_json::json!([
+        {"id": "root", "component": "Column", "children": ["vessel", "due", "towed", "depth", "crew"]},
+        {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/vessel"},
+         "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/vessel"}}},
+                      "message": "Name the vessel"}]},
+        {"id": "due", "component": "DateTimeInput", "label": "Due", "enableDate": true,
+         "value": {"@path": "/due"},
+         "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/due"}}},
+                      "message": "Say when she is due"}]},
+        {"id": "towed", "component": "CheckBox", "label": "Towed in", "value": {"@path": "/towed"},
+         "@checks": [{"condition": {"@path": "/towed"}, "message": "Say she is towed in"}]},
+        {"id": "depth", "component": "Slider", "label": "Dredge to depth", "min": 1, "max": 4,
+         "value": {"@path": "/depth"},
+         "@checks": [{"condition": {"@path": "/deep_enough"}, "message": "Dredge deeper"}]},
+        {"id": "crew", "component": "ChoicePicker", "label": "Which crew?",
+         "variant": "mutuallyExclusive", "displayStyle": "chips",
+         "options": [{"label": "Day crew", "value": "day"}, {"label": "Night crew", "value": "night"}],
+         "value": {"@path": "/crew"},
+         "@checks": [{"condition": {"@path": "/crewed"}, "message": "Choose a crew"}]}
+    ]);
+    let (_web, address, _tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("The lamp is dim.", &failing),
+        &["--writes"],
+    );
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' \
+         && document.querySelectorAll('aside .a2ui [aria-invalid=true]').length === 5",
+        GIVING_UP,
+    );
+    let focused_on = |component: &str| {
+        format!(
+            "!!{}?.contains(document.activeElement) && document.activeElement.matches('input,button')",
+            drawing(component, 0)
+        )
+    };
+    let error = page.evaluate(&format!(
+        "getComputedStyle({}.querySelector('input')).borderTopColor",
+        drawing("vessel", 0)
+    ));
+    let outlined_in_error =
+        serde_json::json!(format!("2px solid {}", error.as_str().expect("a colour")));
+
+    let marks = [
+        ("TextField", tabbed_to(&mut page, &focused_on("vessel"))),
+        ("DateTimeInput", tabbed_to(&mut page, &focused_on("due"))),
+        ("CheckBox", tabbed_to(&mut page, &focused_on("towed"))),
+        ("Slider", tabbed_to(&mut page, &focused_on("depth"))),
+        ("chip", tabbed_to(&mut page, &focused_on("crew"))),
+    ];
+
+    assert_eq!(marks[0].1["border"], error, "the TextField's error border");
+    for (control, mark) in marks {
+        assert_eq!(mark["outline"], outlined_in_error, "a {control}: {mark}");
+    }
+}
+
+/// A link written in a surface's Text opens as a link in a description
+/// does: in a new tab, telling the site nothing of the page it came from.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_in_an_a2ui_text_opens_in_a_new_tab_without_a_referrer() {
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-text-link",
+        "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let linking = a_surface_saying("Check [the tide table](https://example.com/tides) first.");
+    let (_web, address, _tracker) = serving(&home, &surfaced("The lamp is dim.", &linking), &[]);
+    let mut page = browser::Browser::open(
+        &home,
+        &format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0),
+        1200,
+        800,
+    );
+    page.until(
+        "document.readyState === 'complete' && !!document.querySelector('aside .a2ui a[href]')",
+        GIVING_UP,
+    );
+
+    assert_eq!(
+        page.evaluate(
+            "[...document.querySelectorAll('aside .a2ui a[href]')]\
+             .map((link) => [link.textContent, link.target, link.rel])"
+        ),
+        serde_json::json!([["the tide table", "_blank", "noopener noreferrer"]])
+    );
+}
+
 /// A surface for `A_BEAD_BENEATH` of one Text saying `said` over a Button.
 fn a_surface_saying(said: &str) -> serde_json::Value {
     serde_json::json!({"version": "1.0", "createSurface": {
@@ -4057,6 +4338,121 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
             }
         }
     }
+}
+
+/// A date and a time a reader types into the shared fixture `inputs`'s
+/// DateTimeInput, key by key, reach bd with its first press of book, as
+/// the fixture expects. The page reads dates in the day-month-year order
+/// of the locale the browser is given.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_date_and_time_typed_into_an_a2ui_datetimeinput_reach_bd() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(fixtures.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
+        )
+        .expect("a fixture is JSON")
+    };
+    let mut surface = read("inputs.surface.json");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    let expect = read("inputs.expect.json");
+    let press = &expect["presses"][0];
+    let components = surface["createSurface"]["components"]
+        .as_array()
+        .expect("a surface lists its components");
+    let start = components
+        .iter()
+        .find(|drawn| drawn["component"] == "DateTimeInput")
+        .expect("the fixture draws a DateTimeInput");
+
+    let home = a_home_naming_one_project_settled(
+        "web-a2ui-datetime-typed",
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (_web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let opened = format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0);
+    let mut page = browser::Browser::open(&home, &opened, 1200, 800);
+    page.until(
+        "document.readyState === 'complete' \
+         && !!document.querySelector('aside .a2ui[data-drawn]') \
+         && !document.querySelector('aside .a2ui[data-read-only]')",
+        GIVING_UP,
+    );
+    for set in press["set"].as_array().expect("the press sets values") {
+        if set["component"] == start["id"] {
+            continue;
+        }
+        let path = components
+            .iter()
+            .find(|drawn| drawn["id"] == set["component"])
+            .and_then(|drawn| drawn["value"]["@path"].as_str())
+            .expect("a component the press sets is bound to a path");
+        page.evaluate(&format!(
+            "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set({}, {})",
+            serde_json::json!(path),
+            set["value"]
+        ));
+    }
+    let start_id = start["id"].as_str().expect("an id");
+    for (kind, keys) in [("date", "16032027"), ("time", "0545")] {
+        page.evaluate(&format!(
+            "{}.querySelector('input[type={kind}]').focus()",
+            drawing(start_id, 0)
+        ));
+        for key in keys.chars() {
+            page.press(&key.to_string(), false);
+        }
+    }
+    let typed = page.evaluate(&format!(
+        "[...{}.querySelectorAll('input')].map((input) => [input.value, input.validity.badInput])",
+        drawing(start_id, 0)
+    ));
+    assert_eq!(
+        typed,
+        serde_json::json!([["2027-03-16", false], ["05:45", false]]),
+        "the DateTimeInput holds what was typed"
+    );
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("book", 0)),
+    );
+    let giving_up = Instant::now() + GIVING_UP;
+    while answers_asked(&tracker).is_empty() {
+        assert!(
+            Instant::now() < giving_up,
+            "a press on book asked bd for nothing"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = answers_asked(&tracker)
+        .pop()
+        .expect("an answer was asked for");
+    let asked = asked
+        .strip_prefix("respond --response=")
+        .unwrap_or_else(|| panic!("book asked for {asked}"));
+    let (said, action) = asked.rsplit_once('\n').expect("two lines");
+    let (wanted_said, wanted_action) = press["respond"]
+        .as_str()
+        .expect("the press responds")
+        .rsplit_once('\n')
+        .expect("two lines");
+    assert_eq!(said, wanted_said);
+    let typed = |line: &str| -> serde_json::Value {
+        serde_json::from_str(line.strip_prefix("a2ui-action: ").expect("an action line"))
+            .expect("an action message is JSON")
+    };
+    let mut action = typed(action);
+    let mut wanted = typed(wanted_action);
+    wanted["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
+    assert_eq!(action, wanted);
 }
 
 /// A Button that a failing check disables says the first failing check's

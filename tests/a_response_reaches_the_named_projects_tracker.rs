@@ -17,6 +17,10 @@ const CLOSED: &str = "✔ Bead kad-1 closed with response.\n";
 /// The call as the shim records it, past the `-C` naming the tracker.
 const RESPONDED: &str = "human respond kad-1 -r yes";
 
+/// The call that asks bd, before it responds, whether it takes the response
+/// from a file. The shim answers nothing for it, so the response goes inline.
+const ASKED_WHAT_IT_TAKES: &str = "human respond --help";
+
 /// A `HOME` whose config names two projects, each in a directory of its own,
 /// with `kadath` settled by `settings`.
 fn a_home_naming_two_projects(named: &str, settings: &str) -> PathBuf {
@@ -79,7 +83,7 @@ fn a_response_is_run_against_the_named_projects_tracker_and_bd_answers_the_calle
 
     assert!(out.status.success(), "{}", said(&out.stderr));
     assert_eq!(said(&out.stdout), CLOSED);
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// Every light-touch write lands in the named project's tracker as it was
@@ -214,7 +218,7 @@ fn a_journal_the_caller_turns_on_does_not_reach_bd() {
     );
 
     assert!(out.status.success(), "{}", said(&out.stderr));
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
     assert_eq!(tracker.journalled_calls(), Vec::<String>::new());
 }
 
@@ -237,7 +241,7 @@ fn a_database_the_caller_exports_does_not_redirect_the_response() {
 
     assert!(out.status.success(), "{}", said(&out.stderr));
     assert_eq!(said(&out.stdout), CLOSED);
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// Entering the directory inherits the caller's shell, so the variable would
@@ -263,7 +267,7 @@ fn a_database_the_caller_exports_does_not_come_back_through_direnv() {
         ["exec . env -0", "status --json"],
         "kadath was entered"
     );
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// What the project's own directory sets is its own config, so it still
@@ -284,7 +288,7 @@ fn a_database_the_projects_own_directory_sets_still_reaches_bd() {
     );
 
     assert!(out.status.success(), "{}", said(&out.stderr));
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// A project read from its server takes a response the same way, from the

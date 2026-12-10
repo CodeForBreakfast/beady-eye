@@ -1048,6 +1048,7 @@ pub fn said(said: &Said) -> String {
         }
         Said::Matched { key, of: 1, .. } => format!("{} · the only match", bead_key(key)),
         Said::Matched { key, at, of } => format!("{} · match {at} of {of}", bead_key(key)),
+        Said::Writing { bead, write } => format!("{} · {}", bead_key(bead), under_way(*write)),
         Said::Written { bead, write } => format!("{} · {}", bead_key(bead), done(*write)),
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
@@ -1062,7 +1063,7 @@ pub fn said(said: &Said) -> String {
 }
 
 /// What a write did to a bead, in beads' own words for it.
-fn done(write: Write) -> &'static str {
+pub fn done(write: Write) -> &'static str {
     match write {
         Write::Comment => "commented on",
         Write::Close => "closed",
@@ -1073,6 +1074,21 @@ fn done(write: Write) -> &'static str {
         Write::Release => "released",
         Write::Priority => "given its priority",
     }
+}
+
+/// A write bd has yet to answer.
+pub fn under_way(write: Write) -> String {
+    let doing = match write {
+        Write::Comment => "commenting",
+        Write::Close => "closing",
+        Write::Reopen => "reopening",
+        Write::Respond => "responding",
+        Write::Dismiss => "dismissing",
+        Write::Defer => "deferring",
+        Write::Release => "releasing",
+        Write::Priority => "setting its priority",
+    };
+    format!("{doing}…")
 }
 
 /// What the entry asks for, drawn before what the reader types into it.
@@ -1854,6 +1870,10 @@ mod tests {
             Write::Priority,
         ] {
             said.push(prompt(asks(write), "tomorrow"));
+            said.push(super::said(&Said::Writing {
+                bead: key("smt-4kd3p.20"),
+                write,
+            }));
             said.push(super::said(&Said::Written {
                 bead: key("smt-4kd3p.20"),
                 write,
