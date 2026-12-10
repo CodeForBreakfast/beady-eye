@@ -5,14 +5,14 @@
     "": {
       "name": "@codeforbreakfast/beady-eye-web",
       "dependencies": {
-        "@a2ui/lit": "0.16.0",
+        "@a2ui/lit": "0.17.0",
         "@a2ui/markdown-it": "0.2.4",
         "@a2ui/web_core": "0.16.1",
       },
     },
   },
   "packages": {
-    "@a2ui/lit": ["@a2ui/lit@0.16.0", "", { "dependencies": { "@a2ui/web_core": "^0.16.0", "@lit-labs/signals": "^0.3.0", "@lit/context": "^1.1.6", "lit": "^3.3.3", "signal-utils": "^0.21.1", "zod": "^3.25.76" }, "peerDependencies": { "@a2ui/markdown-it": "^0.2.3" }, "optionalPeers": ["@a2ui/markdown-it"] }, "sha512-TUGWxtyp+NYOnzhABPFrXgiZ4ufaVPcfmdFWgipFjY/5/70VdwWfyBGGy1SEfpo0nbNGguaNCpNBcZ1VZxrwqg=="],
+    "@a2ui/lit": ["@a2ui/lit@0.17.0", "", { "dependencies": { "@a2ui/web_core": "^0.17.0", "@lit-labs/signals": "^0.3.0", "@lit/context": "^1.1.6", "lit": "^3.3.3", "signal-utils": "^0.21.1", "zod": "^3.25.76" }, "peerDependencies": { "@a2ui/markdown-it": "^0.2.5" }, "optionalPeers": ["@a2ui/markdown-it"] }, "sha512-NcpYfxG3qezZC7gC4eMx88aVO08ZHu8F9K2lv8UL2Qz7P7vvY8myRuM3ATgTPvLE0CC/Kd5fJ2NmPLgJWmuTxA=="],
 
     "@a2ui/markdown-it": ["@a2ui/markdown-it@0.2.4", "", { "dependencies": { "dompurify": "^3.4.17", "markdown-it": "^14.2.0" }, "peerDependencies": { "@a2ui/web_core": "^0.16.1" } }, "sha512-7gqKNyIxkFfkjtxXuDtJ0Lu07NFtf15x1JdyXC7VE0Q+tpk4LjD2RL+GRM19SyDFPc3dbN7bTQnD+wnsmMY/Sg=="],
 
@@ -61,5 +61,7 @@
     "zod": ["zod@3.25.76", "", {}, "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ=="],
 
     "zod-to-json-schema": ["zod-to-json-schema@3.25.2", "", { "peerDependencies": { "zod": "^3.25.28 || ^4" } }, "sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA=="],
+
+    "@a2ui/lit/@a2ui/web_core": ["@a2ui/web_core@0.17.0", "", { "dependencies": { "@lit/context": "^1.1.6", "@preact/signals-core": "^1.14.2", "lit": "^3.3.3", "validate-color": "^2.2.4", "zod": "^3.25.76", "zod-to-json-schema": "^3.25.2" } }, "sha512-L6csYlyQk5G3JKaYzA1nppDkEk98t0JItB+cHZ6JcQP6+TXpY4nArxXN9i7DMxS1EGeOUx8cgbdjMbWePbCehw=="],
   }
 }
