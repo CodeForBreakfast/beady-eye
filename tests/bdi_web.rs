@@ -1565,15 +1565,30 @@ fn a_write_key_opens_nothing_behind_an_open_a2ui_modal() {
     page.until("document.querySelector('#write-comment').open", GIVING_UP);
 }
 
-/// Where the focus is on the page: on the open Modal's close button, on
-/// another element inside the Modal, named by its type where it is an
-/// input and its tag otherwise, or outside the Modal.
+/// Where the focus is: in the browser's own controls rather than the page,
+/// on the open Modal's close button, on another element inside the Modal,
+/// named by its type where it is an input and its tag otherwise, or on the
+/// page outside the Modal.
 const FOCUS_IN_THE_MODAL: &str = r#"(() => {
+  if (!document.hasFocus()) return "browser";
   const on = document.activeElement;
   if (!on.closest(".a2ui-modal-content")) return "outside";
   if (on.matches(".a2ui-modal-close")) return "close";
   return on.matches("input") ? on.type : on.localName;
 })()"#;
+
+/// Presses `key`, Tab or Shift+Tab, past an end of the open Modal of
+/// `page`, and once more where that leaves the focus in the browser's own
+/// controls, as a native modal dialog may. Answers where the focus is then,
+/// as `FOCUS_IN_THE_MODAL` names it.
+#[cfg(target_os = "linux")]
+fn past_the_modals_end(page: &mut browser::Browser, key: &str) -> serde_json::Value {
+    page.press(key, false);
+    if page.evaluate(FOCUS_IN_THE_MODAL) == "browser" {
+        page.press(key, false);
+    }
+    page.evaluate(FOCUS_IN_THE_MODAL)
+}
 
 /// The Button that opens the Modal of `a_modal_opened_from_the_keyboard`.
 const THE_MODALS_BUTTON: &str = "document.querySelector('aside .a2ui-modal-trigger button')";
@@ -1664,9 +1679,10 @@ fn a_page_holding_a_modal(
     (page, web, tracker)
 }
 
-/// A Modal a Button opens takes the focus as it opens, keeps Tab and
-/// Shift+Tab inside itself past its last and first controls, and hands the
-/// focus back to the Button when it is dismissed.
+/// A Modal a Button opens takes the focus as it opens, and hands it back to
+/// the Button when it is dismissed. Tab and Shift+Tab past its last and
+/// first controls come round to its first and last, by the browser's own
+/// controls where the browser stops there, and never reach the page behind.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
@@ -1680,15 +1696,13 @@ fn an_open_a2ui_modal_holds_the_focus_and_returns_it_as_it_closes() {
 
     page.press("Tab", false);
     assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "text");
-    page.press("Tab", false);
     assert_eq!(
-        page.evaluate(FOCUS_IN_THE_MODAL),
+        past_the_modals_end(&mut page, "Tab"),
         "close",
         "Tab past the Modal's last control"
     );
-    page.press("Shift+Tab", false);
     assert_eq!(
-        page.evaluate(FOCUS_IN_THE_MODAL),
+        past_the_modals_end(&mut page, "Shift+Tab"),
         "text",
         "Shift+Tab past the Modal's first control"
     );
@@ -1741,7 +1755,8 @@ fn an_a2ui_modals_close_button_keeps_its_own_size() {
 
 /// On a read-only page the surface's inputs are inert, so a Modal that ends
 /// in one still wraps Shift+Tab from its first control to the last control
-/// the keyboard reaches.
+/// the keyboard reaches, by the browser's own controls where the browser
+/// stops there.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_a2ui_modal_ending_in_an_inert_input_wraps_to_the_last_control_the_keyboard_reaches() {
@@ -1760,26 +1775,26 @@ fn an_a2ui_modal_ending_in_an_inert_input_wraps_to_the_last_control_the_keyboard
         false,
     );
 
-    page.press("Shift+Tab", false);
     assert_eq!(
-        page.evaluate(FOCUS_IN_THE_MODAL),
+        past_the_modals_end(&mut page, "Shift+Tab"),
         "button",
         "Shift+Tab past the Modal's first control"
     );
-    page.press("Tab", false);
     assert_eq!(
-        page.evaluate(FOCUS_IN_THE_MODAL),
+        past_the_modals_end(&mut page, "Tab"),
         "close",
         "Tab past the Modal's last control the keyboard reaches"
     );
 }
 
-/// Tab stays inside a Modal that ends in a group of choices, which Tab
+/// Tab comes back into a Modal that ends in a group of choices, which Tab
 /// leaves from whichever of them is chosen and not from the last. Shift+Tab
 /// past the Modal's first control enters the group at the chosen one too.
+/// Each comes round by the browser's own controls where the browser stops
+/// there.
 #[cfg(target_os = "linux")]
 #[test]
-fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
+fn tab_comes_back_into_an_a2ui_modal_ending_in_a_group_of_choices() {
     let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
         "web-a2ui-modal-choices",
         &[
@@ -1796,9 +1811,8 @@ fn tab_stays_inside_an_a2ui_modal_ending_in_a_group_of_choices() {
         "trim",
         "Tab reaches the chosen one of the group"
     );
-    page.press("Tab", false);
-    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
-    page.press("Shift+Tab", false);
+    assert_eq!(past_the_modals_end(&mut page, "Tab"), "close");
+    assert_eq!(past_the_modals_end(&mut page, "Shift+Tab"), "radio");
     assert_eq!(
         page.evaluate("document.activeElement.value"),
         "trim",
@@ -1820,9 +1834,10 @@ addEventListener("focusin", (event) => {
   window.tookTheFocusAfterTheModal.push(!!after);
 }, true);"#;
 
-/// Tab from a group of choices that ends a Modal, none of them chosen, goes
-/// straight to the Modal's first control. The focus lands nowhere outside
-/// the Modal on its way.
+/// Tab from a group of choices that ends a Modal, none of them chosen,
+/// leaves the group and comes straight round to the Modal's first control,
+/// by the browser's own controls where the browser stops there. The focus
+/// lands nowhere on the page outside the Modal on its way.
 #[cfg(target_os = "linux")]
 #[test]
 fn tab_goes_straight_round_an_a2ui_modal_ending_in_choices_none_chosen() {
@@ -1843,8 +1858,7 @@ fn tab_goes_straight_round_an_a2ui_modal_ending_in_choices_none_chosen() {
         "trim",
         "Tab enters the group at its first"
     );
-    page.press("Tab", false);
-    page.until(&format!("{FOCUS_IN_THE_MODAL} === 'close'"), GIVING_UP);
+    assert_eq!(past_the_modals_end(&mut page, "Tab"), "close");
     assert_eq!(
         page.evaluate("window.tookTheFocusAfterTheModal.length"),
         0,
@@ -1852,21 +1866,34 @@ fn tab_goes_straight_round_an_a2ui_modal_ending_in_choices_none_chosen() {
     );
 }
 
-/// Leaves nothing the page drew after the open Modal able to take the focus
-/// from Tab, as on the page of a bead that has nothing after its surface.
-const ENDS_THE_PAGE_AT_THE_MODAL: &str = r#"(() => {
-  const modal = document.querySelector(".a2ui-modal-content");
-  for (const stop of document.body.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")) {
-    const after = modal.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING;
-    if (after && !modal.contains(stop)) stop.tabIndex = -1;
-  }
-})()"#;
+/// Presses Tab in the open Modal of `page`, whose last control is one of
+/// `kind` that walks parts of its own, until the focus comes round to the
+/// Modal's close button. Answers how often Tab stopped on that control.
+/// Fails where the focus goes anywhere but that control, the browser's own
+/// controls once, and the close button, or never comes round.
+#[cfg(target_os = "linux")]
+fn tabbing_round_a_modal_ending_in(page: &mut browser::Browser, kind: &str) -> usize {
+    let (mut on_the_control, mut on_the_browser) = (0, 0);
+    loop {
+        page.press("Tab", false);
+        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
+            Some(on) if on == kind && on_the_browser == 0 => on_the_control += 1,
+            Some("browser") if on_the_browser == 0 => on_the_browser += 1,
+            Some("close") => return on_the_control,
+            on => panic!("Tab left the Modal's {kind} for {on:?}"),
+        }
+        assert!(
+            on_the_control < 20,
+            "Tab never came round to the Modal's first control"
+        );
+    }
+}
 
 /// Tab reaches an audio player in a Modal and walks the player's own
 /// controls, which the browser draws inside it, before it comes round to the
-/// Modal's first control. The player is the last thing on the page to take
-/// the focus, and Tab still comes round by the page and not by the browser's
-/// own controls.
+/// Modal's first control, by the browser's own controls where the browser
+/// stops there. The focus lands nowhere on the page outside the Modal on its
+/// way.
 #[cfg(target_os = "linux")]
 #[test]
 fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
@@ -1877,33 +1904,24 @@ fn tab_walks_an_audio_player_in_an_a2ui_modal_and_stays_inside() {
                                "url": A_SILENT_CLIP}),
         ],
     );
-    page.evaluate(ENDS_THE_PAGE_AT_THE_MODAL);
     page.evaluate(NOTES_THE_FOCUS_OUTSIDE);
 
-    let mut on_the_player = 0;
-    loop {
-        page.press("Tab", false);
-        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
-            Some("audio") => on_the_player += 1,
-            Some("close") => break,
-            on => panic!("Tab left the Modal's player for {on:?}"),
-        }
-        assert!(on_the_player < 20, "Tab never left the Modal's player");
-    }
+    let on_the_player = tabbing_round_a_modal_ending_in(&mut page, "audio");
     assert!(
         on_the_player > 1,
         "Tab stopped on the player {on_the_player} times, so not on its own controls"
     );
     assert_eq!(
-        page.evaluate("window.tookTheFocusAfterTheModal.join()"),
-        "true",
-        "what took the focus between the player and the Modal's first control"
+        page.evaluate("window.tookTheFocusAfterTheModal.length"),
+        0,
+        "how often the focus landed outside the Modal"
     );
 }
 
 /// Tab walks the parts of a date field that ends a Modal, such as its month
 /// and its day, which the browser draws inside the one field, before it
-/// comes round to the Modal's first control.
+/// comes round to the Modal's first control, by the browser's own controls
+/// where the browser stops there.
 #[cfg(target_os = "linux")]
 #[test]
 fn tab_walks_the_parts_of_a_date_field_in_an_a2ui_modal_and_stays_inside() {
@@ -1915,16 +1933,7 @@ fn tab_walks_the_parts_of_a_date_field_in_an_a2ui_modal_and_stays_inside() {
         ],
     );
 
-    let mut on_the_date = 0;
-    loop {
-        page.press("Tab", false);
-        match page.evaluate(FOCUS_IN_THE_MODAL).as_str() {
-            Some("date") => on_the_date += 1,
-            Some("close") => break,
-            on => panic!("Tab left the Modal's date field for {on:?}"),
-        }
-        assert!(on_the_date < 20, "Tab never left the Modal's date field");
-    }
+    let on_the_date = tabbing_round_a_modal_ending_in(&mut page, "date");
     assert!(
         on_the_date > 1,
         "Tab stopped on the date field {on_the_date} times, so not on its own parts"
@@ -1938,23 +1947,29 @@ const MODALS_AROUND_THE_FOCUS: &str = r#"(() => {
   return around;
 })()"#;
 
-/// A Modal opened inside another holds the focus itself, and hands it back
-/// to the control inside the outer Modal that opened it.
+/// The content of a Modal that holds another, whose trigger is a Button and
+/// whose content is a TextField.
+#[cfg(target_os = "linux")]
+fn a_modal_inside_another() -> [serde_json::Value; 4] {
+    [
+        serde_json::json!({"id": "peek_closer", "component": "Modal",
+                           "trigger": "closer", "content": "peek_note"}),
+        serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                           "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+        serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+        serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                           "value": {"@path": "/note"}}),
+    ]
+}
+
+/// A Modal opened inside another holds the focus itself, so Tab comes round
+/// it and never reaches the outer Modal. It hands the focus back to the
+/// control inside the outer Modal that opened it.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
-    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
-        "web-a2ui-modal-nested",
-        &[
-            serde_json::json!({"id": "peek_closer", "component": "Modal",
-                               "trigger": "closer", "content": "peek_note"}),
-            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
-                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
-            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
-            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
-                               "value": {"@path": "/note"}}),
-        ],
-    );
+    let (mut page, _web, _tracker) =
+        a_modal_opened_from_the_keyboard("web-a2ui-modal-nested", &a_modal_inside_another());
     const THE_INNER_BUTTON: &str =
         "document.querySelector('aside .a2ui-modal-content .a2ui-modal-trigger button')";
 
@@ -1965,10 +1980,11 @@ fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
     );
     page.press("Enter", false);
     page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
-    for _ in 0..3 {
-        page.press("Tab", false);
-        assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 2);
-    }
+    page.press("Tab", false);
+    assert_eq!(page.evaluate(FOCUS_IN_THE_MODAL), "text");
+    assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 2);
+    assert_eq!(past_the_modals_end(&mut page, "Tab"), "close");
+    assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 2);
 
     page.press("Escape", false);
     page.until(
@@ -1976,6 +1992,26 @@ fn an_a2ui_modal_opened_inside_another_holds_the_focus_itself() {
         GIVING_UP,
     );
     assert_eq!(page.evaluate(MODALS_AROUND_THE_FOCUS), 1);
+}
+
+/// Escape held down in a Modal opened inside another dismisses only the
+/// inner one, as Escape pressed once does.
+#[cfg(target_os = "linux")]
+#[test]
+fn escape_held_down_dismisses_only_the_innermost_a2ui_modal() {
+    let (mut page, _web, _tracker) =
+        a_modal_opened_from_the_keyboard("web-a2ui-modal-held-escape", &a_modal_inside_another());
+    page.press("Tab", false);
+    page.press("Enter", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+
+    page.hold("Escape");
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(
+        page.evaluate("document.querySelectorAll('aside .a2ui-modal-content').length"),
+        1,
+        "the Modals still open"
+    );
 }
 
 /// A Modal a click opened hands the focus back to the control that was
@@ -2014,6 +2050,85 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
         "the focus is on {}",
         page.evaluate("document.activeElement.textContent.trim()")
     );
+}
+
+/// A Modal opened by a click on words in its trigger, which take no focus,
+/// hands the focus back to the control of the several its trigger holds
+/// that had it, in a browser whose click on such words leaves the focus
+/// where it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_control_that_had_it_as_words_in_its_trigger_opened_it() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-clicked-words",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["peek_pair_label", "nearer", "closer"]}),
+            serde_json::json!({"id": "peek_pair_label", "component": "Text", "text": "Look"}),
+            serde_json::json!({"id": "nearer", "component": "Button", "child": "nearer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "nearer_label", "component": "Text", "text": "Nearer"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_SECOND_BUTTON: &str =
+        "document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger button')[1]";
+    const THE_WORDS: &str =
+        "[...document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger *')]\
+         .find((words) => words.childElementCount === 0 && words.textContent.trim() === 'Look')";
+
+    page.evaluate(&format!("{THE_SECOND_BUTTON}.focus()"));
+    page.evaluate(&format!("{THE_WORDS}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_SECOND_BUTTON}")),
+        true,
+        "the focus is on {}",
+        page.evaluate("document.activeElement.textContent.trim()")
+    );
+}
+
+/// A Modal opened by a click on words in its trigger, while nothing in the
+/// trigger has the focus, hands the focus to the trigger's first control as
+/// it closes. Where that is a group of choices, the focus goes to the
+/// chosen one, where Tab enters the group.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_chosen_one_of_choices_its_trigger_starts_with() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-trigger-choices",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["peek_wick", "peek_pair_label"]}),
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": ["replace"]}),
+            serde_json::json!({"id": "peek_pair_label", "component": "Text", "text": "Look"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_WORDS: &str =
+        "[...document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger *')]\
+         .find((words) => words.childElementCount === 0 && words.textContent.trim() === 'Look')";
+
+    page.evaluate("document.activeElement.blur()");
+    page.evaluate(&format!("{THE_WORDS}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(page.evaluate("document.activeElement.value"), "replace");
 }
 
 /// The Modal's trigger of `a_page_holding_a_modal`.

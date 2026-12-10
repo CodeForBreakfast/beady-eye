@@ -5297,18 +5297,21 @@ none under a Button its checks disable. So the page draws the catalog's
 Button with an element of its own, which says the message of the first
 check that fails under the Button, as the bead window does.
 
-The renderer's Modal answers only to a pointer, so the page's script gives
-it its keys. A trigger that holds no control a key presses, such as one
+The renderer opens a Modal only on a click in its trigger, so the page's
+script gives the trigger its keys. A trigger that holds no control a key presses, such as one
 holding a Text, a field, a greyed Button or a Button its check disables, is
 a stop for Tab that says it is a button. Enter on it opens the Modal as the
 key goes down, and Space as it is let go, as each presses a button. A
 trigger holding a live Button, a link, a checkbox or a radio button opens
-by that control's own key. An open Modal takes the focus as it opens and
-keeps Tab and Shift+Tab inside itself, among the controls the keyboard
-reaches, which on a read-only page leave out the greyed ones. Escape
-dismisses it before it closes the bead, and the focus returns to the
-control that opened it. The page's write keys act on nothing while a Modal
-is open.
+by that control's own key. An open Modal is the browser's own modal
+dialog, which takes the focus as it opens. Tab and Shift+Tab come round it
+among the controls the keyboard reaches, which on a read-only page leave
+out the greyed ones, and never reach the page behind it. On the way round
+they can pass through the browser's own controls. Escape dismisses the
+innermost Modal before it closes the bead. The renderer takes a dismissed
+Modal off the page without closing the dialog, so the browser returns no
+focus, and the page's script returns it to the control that opened the
+Modal. The page's write keys act on nothing while a Modal is open.
 
 The renderer runs in the reader's browser, so the page draws the description
 whole, less its marker lines, until the renderer has drawn the surface. The

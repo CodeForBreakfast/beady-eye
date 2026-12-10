@@ -115,7 +115,7 @@ function takingUnsetArguments(catalog) {
 /**
  * The catalog's Button, which also says under itself the message of the
  * first of its checks that fails, as the bead window does. A2UI's renderer,
- * as late as web_core 0.16.1, works out a Button's messages and draws none
+ * as late as web_core 0.17.0, works out a Button's messages and draws none
  * of them. The element keeps the catalog's tag name, which the renderer
  * registers only as it first draws a Button. Its message is styled as the
  * renderer styles an input's, by the renderer, which takes a style as text.

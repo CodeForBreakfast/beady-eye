@@ -466,7 +466,7 @@ fn head(title: &str, version: Option<&str>) -> String {
         Some(version) => (
             format!("{VERSION}{version}\""),
             format!(
-                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{MODAL_HOLDS_THE_FOCUS}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
+                "<script>{IN_READERS_ZONE}{WORDS_TYPED}{SHORTENS}{DRAWS_SURFACES}{KEPT_CURRENT}{MODAL_RETURNS_THE_FOCUS}{ESCAPE_CLOSES}{WRITES_BY_KEY}{COPIES}</script>"
             ),
         ),
         None => (String::new(), String::new()),
@@ -2798,82 +2798,54 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
   [...entry.querySelectorAll("textarea,input:not([type=hidden])")].some((field) => field.value);
 "##;
 
-/// The part of the page's script that keeps the focus in a Modal the bead's
-/// A2UI surface has open, which the renderer's Modal leaves where it was.
-/// The Modal's first control takes the focus as the Modal opens. Tab from
-/// its last control goes to its first, and Shift+Tab from its first to its
-/// last. A group of radio buttons is one control, which is the chosen
-/// button where one is chosen. An audio or video player's own controls are
-/// the browser's to walk, and so are the parts of a date or time field, so
-/// Tab is left to the browser on either, and the focus is brought back from
-/// wherever it lands outside the Modal. An
-/// empty stop ends the page while a Modal is open, so that Tab from a
-/// player lands on the page and not in the browser's own controls. When the
-/// Modal closes, the focus returns to the control in its trigger that
-/// opened it, or to the trigger's first control. Of one Modal open inside
-/// another, the inner holds the focus.
-const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
+/// The part of the page's script that returns the focus when a Modal of the
+/// bead's A2UI surface closes. The Modal is the browser's own modal dialog,
+/// which takes the focus as it opens and keeps Tab off the page behind it.
+/// The renderer takes a dismissed Modal off the page without closing the
+/// dialog, so the browser returns no focus. The script returns it to the
+/// control in the trigger that opened the Modal, or that had the focus as a
+/// click on the trigger opened it, or otherwise to the trigger's first
+/// control. Of a group of radio buttons, that is the chosen one where one
+/// is chosen, as Tab enters the group. The dialog has the focus by the time the script sees the Modal,
+/// so the script reads where the focus was as the click lands.
+const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
-  const PLAYER = "audio[controls],video[controls]";
-  const WALKS_ITS_OWN_CONTROLS =
-    `${PLAYER},input:is([type=date],[type=time],[type=datetime-local],[type=month],[type=week])`;
   const TAKES_THE_FOCUS =
-    `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),${PLAYER},[tabindex]:not([tabindex="-1"])`;
+    `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),audio[controls],video[controls],[tabindex]:not([tabindex="-1"])`;
   const GROUPED = "input[type=radio][name]";
-  const oneStop = (stop, other) =>
-    stop === other || (stop.matches(GROUPED) && !!other?.matches(GROUPED) && stop.name === other.name && stop.form === other.form);
-  const passedOverForTheChosen = (stop) =>
-    !stop.checked && [...document.querySelectorAll(`${GROUPED}:checked`)].some((chosen) => oneStop(stop, chosen));
-  const stops = (within) =>
-    [...within.querySelectorAll(TAKES_THE_FOCUS)].filter((stop) => stop.getClientRects().length && !stop.closest("[inert]") && !passedOverForTheChosen(stop));
-  const endsThePage = Object.assign(document.createElement("span"), { tabIndex: 0 });
-  endsThePage.style.position = "fixed";
+  const passedOverForTheChosen = (control) =>
+    control.matches(GROUPED) && !control.checked &&
+    [...document.querySelectorAll(`${GROUPED}:checked`)].some((chosen) => chosen.name === control.name && chosen.form === control.form);
+  const firstControl = (within) =>
+    [...within.querySelectorAll(TAKES_THE_FOCUS)].find((control) =>
+      control.getClientRects().length && !control.closest("[inert]") && !passedOverForTheChosen(control));
   let clicked = null;
-  addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? null; }, true);
+  addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? document.activeElement; }, true);
   const openedFrom = new Map();
-  const holdTheFocus = () => {
+  const returnTheFocus = () => {
     for (const [modal, [trigger, opener]] of openedFrom) {
       if (modal.isConnected) continue;
       openedFrom.delete(modal);
-      if (trigger?.isConnected) (opener?.isConnected ? opener : stops(trigger)[0])?.focus();
+      if (trigger?.isConnected) (opener?.isConnected ? opener : firstControl(trigger))?.focus();
     }
     for (const modal of openModals()) {
       if (openedFrom.has(modal)) continue;
       const trigger = modal.closest(".a2ui-modal-wrapper")?.querySelector(":scope>.a2ui-modal-trigger");
-      const opener = [clicked, document.activeElement].find((control) => control && trigger?.contains(control)) ?? null;
+      const opener = trigger?.contains(clicked) ? clicked : null;
       openedFrom.set(modal, [trigger, opener]);
-      stops(modal)[0]?.focus();
     }
-    if (openedFrom.size) document.documentElement.append(endsThePage);
-    else endsThePage.remove();
   };
   addEventListener("DOMContentLoaded", () =>
-    new MutationObserver(holdTheFocus).observe(document.body, { subtree: true, childList: true }));
-  let tabbedBack = false;
-  const tabInto = (modal) => stops(modal).at(tabbedBack ? -1 : 0)?.focus();
-  addEventListener("keydown", (event) => {
-    if (event.key !== "Tab" || event.defaultPrevented || event.isComposing) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    tabbedBack = event.shiftKey;
-    const modal = openModals().at(-1);
-    if (!modal) return;
-    const on = document.activeElement;
-    const atTheEnd = oneStop(on, stops(modal).at(tabbedBack ? 0 : -1)) && !on.matches(WALKS_ITS_OWN_CONTROLS);
-    if (modal.contains(on) && !atTheEnd) return;
-    event.preventDefault();
-    tabInto(modal);
-  });
-  addEventListener("focusin", (event) => {
-    const modal = openModals().at(-1);
-    if (modal && !modal.contains(event.target)) tabInto(modal);
-  });
+    new MutationObserver(returnTheFocus).observe(document.body, { subtree: true, childList: true }));
 }
 "##;
 
 /// The part of the page's script that closes an open bead on Escape, as
 /// its close link does. It first dismisses a Modal the bead's A2UI surface
 /// has open, the innermost first, as the Modal's own close button does,
-/// whatever in it holds the focus. Escape is otherwise left to a field
+/// whatever in it holds the focus. The browser does not also close a dialog
+/// on that Escape, which would be the Modal around the one dismissed.
+/// Escape is otherwise left to a field
 /// being typed in, but for an empty one in a write's entry, which it
 /// closes. It then closes an open menu
 /// or entry before the bead, the one the focus is in first, and never the
@@ -2881,12 +2853,14 @@ const MODAL_HOLDS_THE_FOCUS: &str = r##"const openModals = () => [...document.qu
 /// words, so no words typed are lost, and an Escape held down acts once.
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing) return;
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
   const modal = [...document.querySelectorAll(".a2ui .a2ui-modal-content>.a2ui-modal-close")].at(-1);
   if (modal) {
-    modal.click();
+    event.preventDefault();
+    if (!event.repeat) modal.click();
     return;
   }
+  if (event.repeat) return;
   if (event.target.matches?.("input,textarea,select")) {
     const entry = event.target.closest("details");
     if (!entry || event.target.value) return;
