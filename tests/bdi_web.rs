@@ -2096,6 +2096,41 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_that_had_it_as_words_in_its_tr
     );
 }
 
+/// A Modal opened by a click on words in its trigger, while nothing in the
+/// trigger has the focus, hands the focus to the trigger's first control as
+/// it closes. Where that is a group of choices, the focus goes to the
+/// chosen one, where Tab enters the group.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_chosen_one_of_choices_its_trigger_starts_with() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-trigger-choices",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["peek_wick", "peek_pair_label"]}),
+            serde_json::json!({"id": "peek_wick", "component": "ChoicePicker",
+                               "options": [{"label": "Trim it", "value": "trim"},
+                                           {"label": "Replace it", "value": "replace"}],
+                               "value": ["replace"]}),
+            serde_json::json!({"id": "peek_pair_label", "component": "Text", "text": "Look"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_WORDS: &str =
+        "[...document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger *')]\
+         .find((words) => words.childElementCount === 0 && words.textContent.trim() === 'Look')";
+
+    page.evaluate("document.activeElement.blur()");
+    page.evaluate(&format!("{THE_WORDS}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(page.evaluate("document.activeElement.value"), "replace");
+}
+
 /// The Modal's trigger of `a_page_holding_a_modal`.
 const THE_MODALS_TRIGGER: &str = "document.querySelector('aside .a2ui-modal-trigger')";
 

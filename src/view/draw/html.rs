@@ -2805,14 +2805,20 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// dialog, so the browser returns no focus. The script returns it to the
 /// control in the trigger that opened the Modal, or that had the focus as a
 /// click on the trigger opened it, or otherwise to the trigger's first
-/// control. The dialog has the focus by the time the script sees the Modal,
+/// control. Of a group of radio buttons, that is the chosen one where one
+/// is chosen, as Tab enters the group. The dialog has the focus by the time the script sees the Modal,
 /// so the script reads where the focus was as the click lands.
 const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
   const TAKES_THE_FOCUS =
     `a[href],button:not([disabled]),input:not([disabled],[type=hidden]),select:not([disabled]),textarea:not([disabled]),audio[controls],video[controls],[tabindex]:not([tabindex="-1"])`;
+  const GROUPED = "input[type=radio][name]";
+  const passedOverForTheChosen = (control) =>
+    control.matches(GROUPED) && !control.checked &&
+    [...document.querySelectorAll(`${GROUPED}:checked`)].some((chosen) => chosen.name === control.name && chosen.form === control.form);
   const firstControl = (within) =>
-    [...within.querySelectorAll(TAKES_THE_FOCUS)].find((control) => control.getClientRects().length && !control.closest("[inert]"));
+    [...within.querySelectorAll(TAKES_THE_FOCUS)].find((control) =>
+      control.getClientRects().length && !control.closest("[inert]") && !passedOverForTheChosen(control));
   let clicked = null;
   addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? document.activeElement; }, true);
   const openedFrom = new Map();
