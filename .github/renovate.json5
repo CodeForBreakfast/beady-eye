@@ -1,8 +1,8 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
 
-  // No schedule and no grouping, deliberately: a grouped pull request that
-  // goes red says nothing about which bump did it.
+  // No schedule, deliberately, and no grouping of bumps that can land apart:
+  // a grouped pull request that goes red says nothing about which bump did it.
 
   extends: ["config:best-practices"],
 
@@ -57,6 +57,16 @@
       matchPackageNames: ["gastownhall/beads"],
       automerge: false,
       addLabels: ["renovate/needs-review"],
+    },
+    {
+      // These release together and each platform package pins or requires the
+      // others at its own version, so a bump of one alone cannot land.
+      matchPackageNames: [
+        "effect",
+        "@effect/platform-node",
+        "@effect/platform-node-shared",
+      ],
+      groupName: "effect",
     },
     {
       // web/ bundles A2UI's renderer into the script bdi web serves, which
