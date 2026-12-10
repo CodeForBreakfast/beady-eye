@@ -2052,6 +2052,50 @@ fn an_a2ui_modal_returns_the_focus_to_the_control_a_click_opened_it_from() {
     );
 }
 
+/// A Modal opened by a click on words in its trigger, which take no focus,
+/// hands the focus back to the control of the several its trigger holds
+/// that had it, in a browser whose click on such words leaves the focus
+/// where it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_modal_returns_the_focus_to_the_control_that_had_it_as_words_in_its_trigger_opened_it() {
+    let (mut page, _web, _tracker) = a_modal_opened_from_the_keyboard(
+        "web-a2ui-modal-clicked-words",
+        &[
+            serde_json::json!({"id": "peek_closer", "component": "Modal",
+                               "trigger": "peek_pair", "content": "peek_note"}),
+            serde_json::json!({"id": "peek_pair", "component": "Row",
+                               "children": ["peek_pair_label", "nearer", "closer"]}),
+            serde_json::json!({"id": "peek_pair_label", "component": "Text", "text": "Look"}),
+            serde_json::json!({"id": "nearer", "component": "Button", "child": "nearer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "nearer_label", "component": "Text", "text": "Nearer"}),
+            serde_json::json!({"id": "closer", "component": "Button", "child": "closer_label",
+                               "action": {"functionCall": {"@call": "openUrl", "args": {"url": "ftp://lamp.invalid/wick"}}}}),
+            serde_json::json!({"id": "closer_label", "component": "Text", "text": "Closer still"}),
+            serde_json::json!({"id": "peek_note", "component": "TextField", "label": "Note",
+                               "value": {"@path": "/note"}}),
+        ],
+    );
+    const THE_SECOND_BUTTON: &str =
+        "document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger button')[1]";
+    const THE_WORDS: &str =
+        "[...document.querySelectorAll('aside .a2ui-modal-content .a2ui-modal-trigger *')]\
+         .find((words) => words.childElementCount === 0 && words.textContent.trim() === 'Look')";
+
+    page.evaluate(&format!("{THE_SECOND_BUTTON}.focus()"));
+    page.evaluate(&format!("{THE_WORDS}.click()"));
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 2"), GIVING_UP);
+    page.press("Escape", false);
+    page.until(&format!("{MODALS_AROUND_THE_FOCUS} === 1"), GIVING_UP);
+    assert_eq!(
+        page.evaluate(&format!("document.activeElement === {THE_SECOND_BUTTON}")),
+        true,
+        "the focus is on {}",
+        page.evaluate("document.activeElement.textContent.trim()")
+    );
+}
+
 /// The Modal's trigger of `a_page_holding_a_modal`.
 const THE_MODALS_TRIGGER: &str = "document.querySelector('aside .a2ui-modal-trigger')";
 

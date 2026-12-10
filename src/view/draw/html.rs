@@ -2803,8 +2803,10 @@ const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
 /// which takes the focus as it opens and keeps Tab off the page behind it.
 /// The renderer takes a dismissed Modal off the page without closing the
 /// dialog, so the browser returns no focus. The script returns it to the
-/// control in the trigger that opened the Modal, or to the trigger's first
-/// control.
+/// control in the trigger that opened the Modal, or that had the focus as a
+/// click on the trigger opened it, or otherwise to the trigger's first
+/// control. The dialog has the focus by the time the script sees the Modal,
+/// so the script reads where the focus was as the click lands.
 const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.querySelectorAll(".a2ui .a2ui-modal-content")];
 {
   const TAKES_THE_FOCUS =
@@ -2812,7 +2814,7 @@ const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.
   const firstControl = (within) =>
     [...within.querySelectorAll(TAKES_THE_FOCUS)].find((control) => control.getClientRects().length && !control.closest("[inert]"));
   let clicked = null;
-  addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? null; }, true);
+  addEventListener("click", (event) => { clicked = event.target.closest?.(TAKES_THE_FOCUS) ?? document.activeElement; }, true);
   const openedFrom = new Map();
   const returnTheFocus = () => {
     for (const [modal, [trigger, opener]] of openedFrom) {
@@ -2823,7 +2825,7 @@ const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.
     for (const modal of openModals()) {
       if (openedFrom.has(modal)) continue;
       const trigger = modal.closest(".a2ui-modal-wrapper")?.querySelector(":scope>.a2ui-modal-trigger");
-      const opener = [clicked, document.activeElement].find((control) => control && trigger?.contains(control)) ?? null;
+      const opener = trigger?.contains(clicked) ? clicked : null;
       openedFrom.set(modal, [trigger, opener]);
     }
   };
