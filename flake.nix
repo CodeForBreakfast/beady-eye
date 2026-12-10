@@ -4416,7 +4416,7 @@ and a second line"
           dontFixup = true;
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-fgL4sw/ouHji249ebBTQRs7JGTy4RApHjVjgHb/zMTw=";
+          outputHash = "sha256-R+oDZQ+ddjShk8DLpTxmb1oc0P+wF7jmxhkqyNOERPo=";
         };
 
         # Writes plugin/dist/server.js, the bundle the plugin starts its server
