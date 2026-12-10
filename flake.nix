@@ -4467,7 +4467,7 @@ and a second line"
           dontFixup = true;
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-46T4GbDv8wfAVpgfncIZLsIg78Jliyuu7TL6awOA57o=";
+          outputHash = "sha256-9qgYfN4bNzH9xOcETmFeaNaMsIb/tdgoaaYiWevrTxo=";
         };
 
         # Writes src/view/draw/html/surface.js, the script `bdi web` serves,
