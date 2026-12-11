@@ -2649,6 +2649,7 @@ mod tests {
             lease_expires_at: None,
             metadata: Default::default(),
             metadata_not_strings: Default::default(),
+            project_repo: None,
             parent: None,
             depends_on: Vec::new(),
             children: Vec::new(),

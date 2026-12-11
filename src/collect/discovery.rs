@@ -49,11 +49,14 @@ pub fn from_the_current_directory(
     let toplevel = git(runner, cwd, &["rev-parse", "--show-toplevel"]);
     let git_never_ran = matches!(toplevel, Git::NeverRan);
     let repository = toplevel.line().map(PathBuf::from);
-    // A directory in no repository has no worktrees to list, and asking
-    // git for them is only a second way to hear that.
-    let worktrees = match &repository {
-        Some(_) => worktrees_of(runner, cwd),
-        None => Vec::new(),
+    // A directory in no repository has no worktrees or remotes to list, and
+    // asking git for them is only a second way to hear that.
+    let (worktrees, repo) = match &repository {
+        Some(_) => (
+            worktrees_of(runner, cwd),
+            repository_gh_asks_about(runner, cwd),
+        ),
+        None => (Vec::new(), None),
     };
     let root = repository
         .or_else(|| the_tracked_tree_around(&tracker, cwd))
@@ -83,6 +86,7 @@ pub fn from_the_current_directory(
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo,
             worktrees,
         }])
     })
@@ -111,7 +115,8 @@ pub fn scoped_to_the_directory(config: Config, runner: &dyn Runner, cwd: &Path) 
 
 /// The config a file spelled out, with each project's working trees filled
 /// in from git — so a project a file names holds what the same project would
-/// hold had discovery found it.
+/// hold had discovery found it. A project naming no repository takes the one
+/// gh would ask about from its checkout.
 ///
 /// A project's path is wherever its config said, which may be a directory
 /// inside the repository rather than the checkout itself. A linked worktree
@@ -127,9 +132,168 @@ pub fn with_the_working_trees_git_lists(mut config: Config, runner: &dyn Runner)
     {
         let listed = worktrees_of(runner, &project.path);
         project.worktrees = the_same_place_in_each(&listed, &project.path);
+        if project.repo.is_none() {
+            project.repo = repository_gh_asks_about(runner, &project.path);
+        }
     }
     config
 }
+
+/// The GitHub repository gh takes a command run in `cwd` to be about, as
+/// `OWNER/REPO`, where it takes one. bd asks gh about a gate naming no
+/// repository from the checkout, so this is the repository such a gate
+/// waits in.
+///
+/// gh asks about the remote `gh repo set-default` marked, where one is
+/// marked, and reads the last mark git lists for a remote, which is the
+/// checkout's own where it sets one. Otherwise it ranks the remotes `upstream`, `github`, `origin` and
+/// then the rest, and asks about the first, which is all it does when it
+/// cannot prompt. A remote counts where its fetch URL or, failing that, its
+/// push URL names a host and a repository.
+///
+/// gh passes over a remote on a host it is not signed in to, and bdi knows
+/// only github.com to be one of those. So where the remote gh would ask about
+/// is on any other host, the checkout names no repository here rather than
+/// one gh may not have asked about.
+fn repository_gh_asks_about(runner: &dyn Runner, cwd: &Path) -> Option<String> {
+    let listed = git(runner, cwd, &["remote", "-v"]).line()?;
+    let mut remotes = remotes_gh_reads(&listed);
+    remotes.sort_by_key(|remote| std::cmp::Reverse(gh_rank(&remote.name)));
+    let marked = git(
+        runner,
+        cwd,
+        &["config", "--get-regexp", r"^remote\..*\.gh-resolved$"],
+    )
+    .line()
+    .unwrap_or_default();
+    let mark_on = |name: &str| {
+        marked.lines().rev().find_map(|line| {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            let marked_name = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
+            (marked_name == name).then(|| value.trim())
+        })
+    };
+    let (asked_about, repo) = remotes
+        .iter()
+        .find_map(|remote| match mark_on(&remote.name) {
+            Some("base") => Some((remote, Some(remote.repo.clone()))),
+            Some(named) if !named.is_empty() => Some((remote, named_by_set_default(named))),
+            _ => None,
+        })
+        .or_else(|| {
+            let first = remotes.first()?;
+            Some((first, Some(first.repo.clone())))
+        })?;
+    repo.filter(|_| is_github(&asked_about.host))
+}
+
+/// The repository a remote's `gh-resolved` names other than as `base`.
+/// gh reads it as `OWNER/REPO` or `HOST/OWNER/REPO`, takes the name as
+/// written, and asks on the remote's own host whatever host it names.
+fn named_by_set_default(named: &str) -> Option<String> {
+    match named.split('/').collect::<Vec<_>>()[..] {
+        [owner, name] | [_, owner, name] if !owner.is_empty() && !name.is_empty() => {
+            Some(format!("{owner}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+/// A remote git lists, the host it is on and the repository it names there.
+struct Remote {
+    name: String,
+    host: String,
+    repo: String,
+}
+
+/// Each remote in `git remote -v`'s answer that names a host and a
+/// repository, in the order git lists them.
+fn remotes_gh_reads(listed: &str) -> Vec<Remote> {
+    let mut urls: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
+    for line in listed.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some((url, direction)) = rest.rsplit_once(' ') else {
+            continue;
+        };
+        let at = match urls.iter().position(|(listed, ..)| *listed == name) {
+            Some(at) => at,
+            None => {
+                urls.push((name, None, None));
+                urls.len() - 1
+            }
+        };
+        match direction {
+            "(fetch)" => urls[at].1 = Some(url),
+            "(push)" => urls[at].2 = Some(url),
+            _ => {}
+        }
+    }
+    urls.into_iter()
+        .filter_map(|(name, fetch, push)| {
+            let (host, repo) = fetch
+                .and_then(repository_at)
+                .or_else(|| push.and_then(repository_at))?;
+            Some(Remote {
+                name: name.to_string(),
+                host,
+                repo,
+            })
+        })
+        .collect()
+}
+
+/// How far ahead of the others gh puts a remote of this name.
+fn gh_rank(name: &str) -> u8 {
+    match name.to_ascii_lowercase().as_str() {
+        "upstream" => 3,
+        "github" => 2,
+        "origin" => 1,
+        _ => 0,
+    }
+}
+
+/// The host a remote URL is on and the repository it names there, as
+/// `OWNER/REPO`: `git@github.com:owner/name.git`,
+/// `https://github.com/owner/name` or `ssh://git@github.com/owner/name.git`,
+/// with any query or fragment left off.
+fn repository_at(url: &str) -> Option<(String, String)> {
+    let (authority, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url
+            .split_once(':')
+            .filter(|(host, _)| !host.contains('/'))?,
+    };
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let path = path.split(['?', '#']).next()?;
+    Some((host, owner_and_name(path.trim_matches('/'))?))
+}
+
+/// Whether gh takes `host` for github.com, as it takes any host under it,
+/// such as `www.github.com`.
+fn is_github(host: &str) -> bool {
+    host == GITHUB || host.ends_with(&format!(".{GITHUB}"))
+}
+
+/// `path` as `OWNER/REPO`, where it is an owner and a name with nothing
+/// either side, the name with any `.git` taken off.
+fn owner_and_name(path: &str) -> Option<String> {
+    match path.split('/').collect::<Vec<_>>()[..] {
+        [owner, name] => {
+            let name = name.strip_suffix(".git").unwrap_or(name);
+            (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
+        }
+        _ => None,
+    }
+}
+
+/// The host gh knows as GitHub.
+const GITHUB: &str = "github.com";
 
 /// Where `path` sits again in each of the working trees listed, given one of
 /// them holds it. Nothing, where none does: git listed no working trees, or
@@ -300,6 +464,7 @@ mod tests {
     /// the directory disagree deliberately, so a test can tell which was read.
     fn a_tracked_repository() -> FakeRunner {
         FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/srv/work/dunwich/.beads"}"#)
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich\n")
             .with(
@@ -367,6 +532,7 @@ detached
                 events_journal: false,
                 serve: None,
                 badges: Vec::new(),
+                repo: None,
                 worktrees: vec![PathBuf::from("/srv/work/dunwich")],
             }]
         );
@@ -398,6 +564,7 @@ detached
     #[test]
     fn a_repository_git_lists_no_worktrees_for_still_holds_its_own_path() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/srv/work/dunwich/.beads"}"#)
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich\n")
             .with(
@@ -454,8 +621,9 @@ credential_command = "secret-tool lookup tracker harbour"
     /// working tree is what the project holds.
     #[test]
     fn a_linked_worktree_of_a_project_inside_the_repository_is_that_project() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
 
         let cfg = scoped_to_the_directory(
             Config::from_toml(A_PROJECT_IN_A_SUBDIRECTORY).expect("the config parses"),
@@ -483,7 +651,7 @@ credential_command = "secret-tool lookup tracker harbour"
     /// any call at all.
     #[test]
     fn a_directory_a_project_holds_is_read_without_asking_git() {
-        let runner = FakeRunner::default();
+        let runner = FakeRunner::default().with(REMOTES, "");
 
         let cfg = scoped_to_the_directory(
             Config::from_toml(TWO_CONFIGURED_PROJECTS).expect("the config parses"),
@@ -507,8 +675,9 @@ credential_command = "secret-tool lookup tracker harbour"
     /// counterpart in each is tried, not only the main tree's.
     #[test]
     fn a_project_configured_in_one_linked_worktree_holds_the_same_place_in_another() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
 
         let cfg = scoped_to_the_directory(
             Config::from_toml(
@@ -538,8 +707,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// in the listing is not taken for a project either.
     #[test]
     fn a_working_tree_of_no_configured_project_leaves_every_project_read() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
 
         let cfg = scoped_to_the_directory(
             Config::from_toml(TWO_CONFIGURED_PROJECTS).expect("the config parses"),
@@ -555,8 +725,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// bdi knows about — exactly what discovery was fixed for.
     #[test]
     fn a_configured_project_holds_every_working_tree_git_lists() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
 
         let cfg = with_the_working_trees_git_lists(
             Config::from_toml(ONE_CONFIGURED_PROJECT).expect("the config parses"),
@@ -583,7 +754,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// where it sits rather than wherever bdi was started.
     #[test]
     fn each_configured_project_is_asked_from_its_own_path() {
-        let runner = FakeRunner::default().with("git worktree list --porcelain", ONE_CHECKOUT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", ONE_CHECKOUT);
 
         with_the_working_trees_git_lists(
             Config::from_toml(TWO_CONFIGURED_PROJECTS).expect("the config parses"),
@@ -611,8 +784,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// configured is not.
     #[test]
     fn a_project_inside_the_repository_is_that_place_in_each_working_tree() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
 
         let cfg = with_the_working_trees_git_lists(
             Config::from_toml(A_PROJECT_IN_A_SUBDIRECTORY).expect("the config parses"),
@@ -639,8 +813,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// still holds itself, and says nothing alarming about it.
     #[test]
     fn a_configured_path_that_is_no_repository_still_holds_itself() {
-        let runner =
-            FakeRunner::default().failing("git worktree list --porcelain", no_such_repository());
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .failing("git worktree list --porcelain", no_such_repository());
 
         let cfg = with_the_working_trees_git_lists(
             Config::from_toml(ONE_CONFIGURED_PROJECT).expect("the config parses"),
@@ -694,7 +869,9 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_path_in_none_of_the_working_trees_git_listed_holds_only_itself() {
         let spelled = Path::new("/srv/links/dunwich");
-        let runner = FakeRunner::default().with("git worktree list --porcelain", ONE_CHECKOUT);
+        let runner = FakeRunner::default()
+            .with(REMOTES, "")
+            .with("git worktree list --porcelain", ONE_CHECKOUT);
 
         let cfg = with_the_working_trees_git_lists(
             Config::from_toml(&format!(
@@ -781,6 +958,7 @@ path = "/tmp/seat-b/wt/crates/dish"
             "/srv/git/ground-station.git",
         ] {
             let runner = FakeRunner::default()
+                .with(REMOTES, "")
                 .with("bd where --json", r#"{"path":"/srv/work/dunwich/.beads"}"#)
                 .with("git rev-parse --show-toplevel", "/srv/work/dunwich\n")
                 .with("git worktree list --porcelain", ONE_CHECKOUT)
@@ -811,6 +989,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// where the repository starts.
     fn a_tracked_tree_with_no_git() -> FakeRunner {
         FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", THE_TRACKER_AT_DUNWICH)
             .failing("git rev-parse --show-toplevel", no_git())
             .failing("git remote get-url origin", no_git())
@@ -895,6 +1074,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_repository_with_no_origin_is_named_after_its_directory_and_says_nothing() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", THE_TRACKER_AT_DUNWICH)
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich\n")
             .with("git worktree list --porcelain", ONE_CHECKOUT)
@@ -913,6 +1093,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_directory_in_no_repository_is_named_after_itself_and_says_nothing() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/srv/beads/.beads"}"#)
             .failing("git rev-parse --show-toplevel", no_such_repository())
             .failing("git remote get-url origin", no_such_repository());
@@ -964,6 +1145,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_tracker_beside_the_reader_rather_than_above_them_is_no_root() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/srv/shared-beads"}"#)
             .failing("git rev-parse --show-toplevel", no_git())
             .failing("git remote get-url origin", no_git());
@@ -983,6 +1165,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_tracker_far_above_the_reader_is_still_the_root() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/home/pilot/.beads"}"#)
             .failing("git rev-parse --show-toplevel", no_git())
             .failing("git remote get-url origin", no_git());
@@ -1007,6 +1190,7 @@ path = "/tmp/seat-b/wt/crates/dish"
         let spelled = scratch.join("spelled");
         std::os::unix::fs::symlink(&tree, &spelled).expect("the link is ours to make");
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with(
                 "bd where --json",
                 &format!(r#"{{"path":"{}"}}"#, spelled.join(".beads").display()),
@@ -1045,6 +1229,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     #[test]
     fn a_tracker_outside_any_repository_is_read_from_where_bdi_was_run() {
         let runner = FakeRunner::default()
+            .with(REMOTES, "")
             .with("bd where --json", r#"{"path":"/srv/beads/.beads"}"#)
             .failing("git rev-parse --show-toplevel", no_such_repository())
             .failing("git remote get-url origin", no_such_repository());
@@ -1067,6 +1252,7 @@ path = "/tmp/seat-b/wt/crates/dish"
                 events_journal: false,
                 serve: None,
                 badges: Vec::new(),
+                repo: None,
                 worktrees: Vec::new(),
             }]
         );
@@ -1074,7 +1260,7 @@ path = "/tmp/seat-b/wt/crates/dish"
 
     #[test]
     fn a_directory_beads_does_not_track_is_reported() {
-        let runner = FakeRunner::default().failing(
+        let runner = FakeRunner::default().with(REMOTES, "").failing(
             "bd where --json",
             RunFailure {
                 kind: FailureKind::Unavailable,
@@ -1097,7 +1283,7 @@ path = "/tmp/seat-b/wt/crates/dish"
     /// someone to move is the wrong answer to a missing binary.
     #[test]
     fn a_bd_that_cannot_run_says_so_rather_than_blaming_the_directory() {
-        let runner = FakeRunner::default().failing(
+        let runner = FakeRunner::default().with(REMOTES, "").failing(
             "bd where --json",
             RunFailure::not_installed("bd", "No such file or directory (os error 2)"),
         );
@@ -1120,6 +1306,331 @@ path = "/tmp/seat-b/wt/crates/dish"
         assert_eq!(
             runner.call("bd where --json").cwd,
             Some(PathBuf::from("/srv/work/dunwich/src"))
+        );
+    }
+
+    /// What `git remote -v` prints for a checkout with these remotes, each
+    /// fetching and pushing at the one URL.
+    fn remotes(named: &[(&str, &str)]) -> String {
+        named
+            .iter()
+            .flat_map(|(name, url)| {
+                [
+                    format!("{name}\t{url} (fetch)\n"),
+                    format!("{name}\t{url} (push)\n"),
+                ]
+            })
+            .collect()
+    }
+
+    const REMOTES: &str = "git remote -v";
+    const SET_DEFAULT: &str = r"git config --get-regexp ^remote\..*\.gh-resolved$";
+
+    /// The repository a configured project's gates wait in, from a checkout
+    /// whose remotes git lists as `listed`, with `gh repo set-default` having
+    /// written `resolved`.
+    fn repository_from(listed: &str, resolved: Option<&str>) -> Option<String> {
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", ONE_CHECKOUT)
+            .with(REMOTES, listed);
+        let runner = match resolved {
+            Some(resolved) => runner.with(SET_DEFAULT, resolved),
+            None => runner.failing(SET_DEFAULT, no_such_repository()),
+        };
+        with_the_working_trees_git_lists(
+            Config::from_toml(ONE_CONFIGURED_PROJECT).expect("the config parses"),
+            &runner,
+        )
+        .projects[0]
+            .repo
+            .clone()
+    }
+
+    #[test]
+    fn a_checkout_s_github_remote_is_the_repository_its_gates_wait_in() {
+        for url in [
+            "git@github.com:pilot/ground-station.git",
+            "https://github.com/pilot/ground-station",
+            "https://github.com/pilot/ground-station.git/",
+            "ssh://git@github.com:22/pilot/ground-station.git",
+            "git://GitHub.com/pilot/ground-station.git",
+            "https://www.github.com/pilot/ground-station.git",
+            "https://github.com/pilot/ground-station?redirect=elsewhere/landing-pad",
+            "https://github.com/pilot/ground-station#elsewhere/landing-pad",
+            "git@github.com:pilot/ground-station.git?redirect=elsewhere/landing-pad",
+        ] {
+            assert_eq!(
+                repository_from(&remotes(&[("origin", url)]), None).as_deref(),
+                Some("pilot/ground-station"),
+                "{url}"
+            );
+        }
+    }
+
+    /// gh puts `upstream` first, then `github`, then `origin`, then the rest,
+    /// and asks about the first where nothing says otherwise.
+    #[test]
+    fn the_remote_gh_ranks_first_is_the_repository() {
+        let listed = remotes(&[
+            ("fork", "git@github.com:pilot/fork.git"),
+            ("origin", "git@github.com:pilot/origin.git"),
+            ("upstream", "git@github.com:pilot/upstream.git"),
+            ("github", "git@github.com:pilot/github.git"),
+        ]);
+        assert_eq!(
+            repository_from(&listed, None).as_deref(),
+            Some("pilot/upstream")
+        );
+
+        let listed = remotes(&[
+            ("fork", "git@github.com:pilot/fork.git"),
+            ("origin", "git@github.com:pilot/origin.git"),
+            ("github", "git@github.com:pilot/github.git"),
+        ]);
+        assert_eq!(
+            repository_from(&listed, None).as_deref(),
+            Some("pilot/github")
+        );
+
+        let listed = remotes(&[
+            ("fork", "git@github.com:pilot/fork.git"),
+            ("origin", "git@github.com:pilot/origin.git"),
+        ]);
+        assert_eq!(
+            repository_from(&listed, None).as_deref(),
+            Some("pilot/origin")
+        );
+    }
+
+    #[test]
+    fn a_remote_off_github_is_not_the_repository() {
+        for url in [
+            "/srv/git/ground-station.git",
+            "file:///srv/git/ground-station.git",
+            "git@gitlab.example:pilot/ground-station.git",
+            "https://github.com/pilot",
+            "https://github.com/pilot/.git",
+            "https://github.com/pilot/ground-station/tree/main",
+        ] {
+            assert_eq!(
+                repository_from(&remotes(&[("origin", url)]), None),
+                None,
+                "{url}"
+            );
+        }
+    }
+
+    /// gh asks about a remote on a host other than github.com where it is
+    /// signed in there, and passes it over where it is not, which bdi cannot
+    /// tell apart. Either way, the remote below it is not the one gh would
+    /// certainly ask about.
+    #[test]
+    fn a_checkout_whose_first_remote_is_off_github_names_no_repository() {
+        for host in ["gitlab.example", "ghe.example", "github-work"] {
+            let listed = remotes(&[
+                ("origin", "git@github.com:pilot/ground-station.git"),
+                ("upstream", &format!("git@{host}:pilot/ground-station.git")),
+            ]);
+            assert_eq!(repository_from(&listed, None), None, "{host}");
+            assert_eq!(
+                repository_from(&listed, Some("remote.upstream.gh-resolved base\n")),
+                None,
+                "{host}"
+            );
+        }
+
+        let marked_on_github = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@ghe.example:pilot/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(&marked_on_github, Some("remote.origin.gh-resolved base\n")).as_deref(),
+            Some("pilot/ground-station"),
+            "a remote set-default marked on github.com is the one gh asks about"
+        );
+    }
+
+    /// gh reads a remote by where it fetches from, where it pushes elsewhere.
+    #[test]
+    fn a_remote_is_read_by_where_it_fetches_from() {
+        let listed = "origin\tgit@github.com:pilot/ground-station.git (fetch)\n\
+                      origin\tgit@github.com:pilot/landing-pad.git (push)\n";
+        assert_eq!(
+            repository_from(listed, None).as_deref(),
+            Some("pilot/ground-station")
+        );
+    }
+
+    /// gh reads the push URL only where the fetch URL names no repository.
+    #[test]
+    fn a_remote_fetching_off_github_is_read_by_where_it_pushes() {
+        let listed = "origin\t/srv/mirror/ground-station.git (fetch)\n\
+                      origin\tgit@github.com:pilot/ground-station.git (push)\n";
+        assert_eq!(
+            repository_from(listed, None).as_deref(),
+            Some("pilot/ground-station")
+        );
+    }
+
+    /// `gh repo set-default` marks the remote it chose, and gh asks about
+    /// that one whatever its rank.
+    #[test]
+    fn the_remote_gh_repo_set_default_chose_is_the_repository() {
+        let listed = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@github.com:mothership/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(&listed, Some("remote.origin.gh-resolved base\n")).as_deref(),
+            Some("pilot/ground-station")
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved elsewhere/ground-station\n")
+            )
+            .as_deref(),
+            Some("elsewhere/ground-station")
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved ghe.example/elsewhere/ground-station\n")
+            )
+            .as_deref(),
+            Some("elsewhere/ground-station"),
+            "gh asks on the remote's own host"
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved elsewhere/ground-station.git\n")
+            )
+            .as_deref(),
+            Some("elsewhere/ground-station.git"),
+            "a mark names a repository, not a URL, so gh reads its name as written"
+        );
+        for named in ["elsewhere/", "/ground-station"] {
+            assert_eq!(
+                repository_from(
+                    &listed,
+                    Some(&format!("remote.upstream.gh-resolved {named}\n"))
+                ),
+                None,
+                "gh refuses a mark naming no owner or no name: {named}"
+            );
+        }
+    }
+
+    /// git lists a remote's `gh-resolved` once for each file that sets it,
+    /// the checkout's own last, and gh takes the last.
+    #[test]
+    fn the_last_mark_git_lists_for_a_remote_is_the_one_gh_reads() {
+        let listed = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@github.com:mothership/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.upstream.gh-resolved elsewhere/ground-station\n\
+                     remote.upstream.gh-resolved base\n"
+                )
+            )
+            .as_deref(),
+            Some("mothership/ground-station")
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.upstream.gh-resolved elsewhere/ground-station\n\
+                     remote.upstream.gh-resolved \n"
+                )
+            )
+            .as_deref(),
+            Some("mothership/ground-station"),
+            "an empty last mark leaves the remote unmarked"
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.origin.gh-resolved elsewhere/ground-station\n\
+                     remote.origin.gh-resolved base\n"
+                )
+            )
+            .as_deref(),
+            Some("pilot/ground-station")
+        );
+    }
+
+    /// A `gh-resolved` with no value marks nothing, and gh ranks the remotes
+    /// as though it were not there.
+    #[test]
+    fn an_empty_mark_is_no_mark() {
+        let listed = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@github.com:mothership/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved \nremote.elsewhere.gh-resolved base\n")
+            )
+            .as_deref(),
+            Some("mothership/ground-station")
+        );
+    }
+
+    #[test]
+    fn a_checkout_with_no_github_remote_has_no_repository() {
+        assert_eq!(repository_from("", None), None);
+    }
+
+    /// A repository the config names is the reader's word, and git is not
+    /// asked to second-guess it.
+    #[test]
+    fn a_configured_repository_outranks_the_checkout_s_remotes() {
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", ONE_CHECKOUT)
+            .with(
+                REMOTES,
+                &remotes(&[("origin", "git@github.com:pilot/ground-station.git")]),
+            );
+
+        let cfg = with_the_working_trees_git_lists(
+            Config::from_toml(&format!(
+                "{ONE_CONFIGURED_PROJECT}repo = \"pilot/elsewhere\"\n"
+            ))
+            .expect("the config parses"),
+            &runner,
+        );
+
+        assert_eq!(cfg.projects[0].repo.as_deref(), Some("pilot/elsewhere"));
+        assert!(runner.calls().iter().all(|call| call.argv != REMOTES));
+    }
+
+    #[test]
+    fn the_project_found_in_the_current_directory_waits_in_its_checkout_s_repository() {
+        let runner = a_tracked_repository()
+            .with(
+                REMOTES,
+                &remotes(&[("origin", "git@github.com:pilot/ground-station.git")]),
+            )
+            .failing(SET_DEFAULT, no_such_repository());
+
+        let cfg = from_the_current_directory(&runner, Path::new("/srv/work/dunwich"), None)
+            .expect("the repository is a project");
+
+        assert_eq!(
+            cfg.projects[0].repo.as_deref(),
+            Some("pilot/ground-station")
+        );
+        assert_eq!(
+            runner.call(REMOTES).cwd,
+            Some(PathBuf::from("/srv/work/dunwich"))
         );
     }
 }

@@ -8,6 +8,7 @@
 //! here and nowhere else. The roots to draw the rows under are read off the
 //! rows themselves, in `app::tracker`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -613,6 +614,7 @@ impl Cli<'_> {
             runner: self.runner,
             name: project.name.clone(),
             path: project.path.clone(),
+            repo: project.repo.clone(),
             env,
             refusing_sql: &self.refusing_sql,
             slots: &self.slots,
@@ -635,7 +637,11 @@ impl Cli<'_> {
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Option<Result<OpenGates, OpenFailure>> {
         let held = self.held_by_the_watcher(project)?;
-        let listed = open_gates_among(&held);
+        let listed: Vec<Cow<Bead>> = open_gates_among(&held)
+            .into_iter()
+            .map(|gate| gate::in_its_project_s_repository(gate, project.repo.as_deref()))
+            .collect();
+        let listed: Vec<&Bead> = listed.iter().map(AsRef::as_ref).collect();
         let held_back = held_back_among(&held);
         Some(
             open_gates(
@@ -885,6 +891,9 @@ struct Reader<'r> {
     runner: &'r dyn Runner,
     name: String,
     path: PathBuf,
+    /// The repository a gate naming none waits in, where the project has
+    /// one.
+    repo: Option<String>,
     env: Env,
     /// The run's memory of which projects' trackers refused `bd sql`,
     /// shared with every reader the run opens.
@@ -1200,7 +1209,10 @@ impl Reader<'_> {
     /// Every open gate the tracker holds, whatever it waits on.
     fn listed_gates(&self) -> Result<Vec<Bead>, RunFailure> {
         let listed = self.asked(&["gate", "list", "--limit", "0", "--json"])?;
-        rows(&listed, "gate")
+        Ok(rows(&listed, "gate")?
+            .into_iter()
+            .map(|gate| gate::into_its_project_s_repository(gate, self.repo.as_deref()))
+            .collect())
     }
 
     /// The beads `gate` holds back.
@@ -2697,6 +2709,7 @@ mod tests {
             runner,
             name: "arkham".to_string(),
             path: project_dir(),
+            repo: None,
             env: credentialled(),
             refusing_sql: Box::leak(Box::default()),
             slots: Box::leak(Box::default()),
@@ -2724,6 +2737,7 @@ mod tests {
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo: None,
             worktrees: Vec::new(),
         }
     }
@@ -3507,6 +3521,7 @@ mod tests {
         let harbour = Project {
             name: "harbour".to_string(),
             path: PathBuf::from("/tmp/harbour"),
+            repo: None,
             ..ambient_project()
         };
         let harbours_probe = format!("bd -C {} --readonly {PROBE_CALL}", harbour.path.display());

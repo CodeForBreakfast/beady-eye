@@ -1325,11 +1325,17 @@ detached
         cfg.read().map(|p| p.name.as_str()).collect()
     }
 
-    /// The directory each call was made in. The argv is the same line
-    /// whichever project it is asked about, so the directory is what says
-    /// which project a call was for.
+    /// Each directory a call was made in, once, in the order first entered.
+    /// The argv is the same line whichever project it is asked about, so the
+    /// directory is what says which project a call was for.
     fn directories_entered(runner: &FakeRunner) -> Vec<Option<PathBuf>> {
-        runner.calls().into_iter().map(|c| c.cwd).collect()
+        let mut entered = Vec::new();
+        for call in runner.calls() {
+            if !entered.contains(&call.cwd) {
+                entered.push(call.cwd);
+            }
+        }
+        entered
     }
 
     /// A runner that fails the test on any call made under a directory the
@@ -1371,7 +1377,9 @@ detached
     /// worked in its checkout and a seat's worktree, ferry in its checkout
     /// alone.
     fn two_repositories() -> FakeRunner {
-        FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+        FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
     }
 
     // ---- the directory decides the read set --------------------------------
@@ -1568,6 +1576,7 @@ detached
             .with("bd where --json", "{}")
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich")
             .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
             .with("git remote get-url origin", "git@host:owner/dunwich.git");
 
         let cfg =
@@ -1665,8 +1674,9 @@ detached
     /// been through this.
     #[test]
     fn a_project_the_scope_left_out_is_not_even_asked_where_it_is_worked() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "");
 
         config_for_this_run(
             TWO_PROJECTS,
@@ -1694,8 +1704,9 @@ detached
     /// is read from the directory kept for its database.
     #[test]
     fn a_project_on_a_server_is_not_asked_where_it_is_worked() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "");
 
         let cfg = config_for_this_run(
             "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n\n[[projects]]\nname = \"arkham\"\ndatabase = \"arkham\"\n\n[[projects]]\nname = \"dunwich\"\npath = \"/srv/work/dunwich\"\n",
@@ -1727,6 +1738,7 @@ detached
             .with("bd where --json", "{}")
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich")
             .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
             .with("git remote get-url origin", "git@host:owner/dunwich.git");
 
         let refused = config_for_wherever_bdi_was_run(
@@ -2179,6 +2191,7 @@ detached
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo: None,
             worktrees: Vec::new(),
         }
     }

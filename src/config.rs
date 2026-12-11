@@ -217,6 +217,15 @@ pub struct Project {
     /// stays silent about keeps drawing what the shared list says.
     #[serde(default)]
     pub badges: Vec<Badge>,
+    /// The GitHub repository a gate in this tracker waits in where the gate
+    /// names none, as `OWNER/REPO` or `HOST/OWNER/REPO`.
+    ///
+    /// bd asks gh about such a gate from the checkout it runs in, so a
+    /// project read through its checkout that names none takes the
+    /// repository gh would pick from the checkout's remotes. A project on a
+    /// server has no checkout, so this is the only way it has one.
+    #[serde(default)]
+    pub repo: Option<String>,
     /// Where this project is worked: the place it names, in each working
     /// tree git lists for its repository. Measured rather than configured, so
     /// nothing written by hand can outrank what git says.
@@ -1260,6 +1269,15 @@ impl Config {
         }
     }
 
+    /// The repository a gate in `project`'s tracker waits in where it names
+    /// none, where the project has one.
+    pub fn repo_of(&self, project: &str) -> Option<&str> {
+        self.projects
+            .iter()
+            .find(|p| p.name == project)
+            .and_then(|p| p.repo.as_deref())
+    }
+
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
         let table: toml::Table = toml::from_str(s)?;
         if table
@@ -1276,6 +1294,15 @@ impl Config {
         for project in &mut cfg.projects {
             project.server = cfg.dolt.server_of(project)?;
             project.poll = project.poll.beside(project.serve);
+            if let Some(repo) = &project.repo {
+                if !names_a_repository(repo) {
+                    anyhow::bail!(
+                        "{}'s repo {repo:?} is not a repository; write it as OWNER/REPO or \
+                         HOST/OWNER/REPO",
+                        project.name
+                    );
+                }
+            }
         }
         if cfg.projects.is_empty() {
             anyhow::bail!("config names no projects; bdi has nothing to read");
@@ -1553,6 +1580,14 @@ fn names_of(projects: &[Project]) -> Vec<&str> {
     projects.iter().map(|p| p.name.as_str()).collect()
 }
 
+/// Whether `repo` is a repository as a gate names one, with nothing left
+/// out of it.
+fn names_a_repository(repo: &str) -> bool {
+    crate::model::gate::repository(repo).is_some_and(|named| {
+        named.host != Some("") && !named.owner.is_empty() && !named.name.is_empty()
+    })
+}
+
 /// One set of conditions a bead can meet to be chosen, by a view or by an
 /// anomaly rule.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1689,6 +1724,7 @@ credential_command = "cat /home/user/dev/kadath/.beads-password"
 prefix = "kad"
 events_journal = true
 serve = "127.0.0.1:8742"
+repo = "kadath/kadath"
 
 [[projects.badges]]
 key    = "metadata.delivery_pr"
@@ -1783,6 +1819,7 @@ path = "/home/user/dev/kadath"
                     events_journal: false,
                     serve: None,
                     badges: Vec::new(),
+                    repo: None,
                     worktrees: Vec::new(),
                 },
                 Project {
@@ -1810,6 +1847,7 @@ path = "/home/user/dev/kadath"
                         colour: None,
                         drawn_on: DrawnOn::Own,
                     }],
+                    repo: Some("kadath/kadath".to_string()),
                     worktrees: Vec::new(),
                 },
             ]
@@ -2240,6 +2278,7 @@ when = { labels = "human-move", issue_type = "gate" }
             events_journal: false,
             serve: None,
             badges,
+            repo: None,
             worktrees: Vec::new(),
         }
     }
@@ -3825,5 +3864,47 @@ worktrees = ["/home/user/anywhere-at-all"]
         .to_string();
 
         assert!(err.contains("worktrees"), "got: {err}");
+    }
+
+    #[test]
+    fn a_project_on_a_server_names_the_repository_its_gates_wait_in() {
+        for (written, repo) in [
+            ("dunwich/arkham", "dunwich/arkham"),
+            ("ghe.example/dunwich/arkham", "ghe.example/dunwich/arkham"),
+        ] {
+            let cfg = Config::from_toml(&format!(
+                r#"
+[dolt]
+host = "dolt.example"
+port = 3306
+user = "reader"
+
+[[projects]]
+name     = "kadath"
+database = "kadath"
+repo     = "{written}"
+"#
+            ))
+            .unwrap_or_else(|err| panic!("{written:?} reads: {err}"));
+
+            assert_eq!(cfg.projects[0].repo.as_deref(), Some(repo));
+        }
+    }
+
+    #[test]
+    fn a_repository_that_is_not_owner_and_name_refuses_the_config() {
+        for written in ["arkham", "", "a/b/c/d", "dunwich/"] {
+            let err = Config::from_toml(&format!(
+                r#"{ONE_PROJECT}repo = "{written}"
+"#
+            ))
+            .unwrap_err()
+            .to_string();
+
+            assert!(
+                err.contains("kadath") && err.contains("OWNER/REPO"),
+                "{written:?} got: {err}"
+            );
+        }
     }
 }

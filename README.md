@@ -548,7 +548,10 @@ $ bd gate create --type=gh:pr --blocks dun-7 --await-id=12
 
 The gate names its repository in `repo` metadata, as `OWNER/REPO`.
 `bd gate create` copies it from the bead the gate blocks, and where that bead
-has none, `bd update <gate> --set-metadata repo=dunwich/arkham` sets it. The
+has none, `bd update <gate> --set-metadata repo=dunwich/arkham` sets it. A
+gate that names none waits in its project's repository, as `bd gate check`
+takes it: the one gh picks from the project's checkout, or the `repo` the
+project's config entry names, which a project read from a server needs. The
 eye draws the gate under the bead it blocks, and links it to its pull request
 only through a badge in your config:
 
