@@ -10,12 +10,14 @@
 //! brings back anything else leaves the window drawing the link.
 
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::http::header::LOCATION;
 use ureq::http::uri::Scheme;
 use ureq::http::Uri;
+use ureq::tls::TlsConfig;
 use ureq::{Agent, Proxy};
 
 /// The most a picture may be, in bytes, before the window gives up on it.
@@ -80,15 +82,30 @@ impl<A: From<Fetched> + Send + 'static> Fetches for Fetcher<A> {
 }
 
 /// What fetches a picture: one that gives up after `patience`, through
-/// `proxy` where there is one. It follows no redirect itself, so that
-/// `fetched` can refuse a hop before it is made.
+/// `proxy` where there is one, and speaks TLS on ring. It follows no
+/// redirect itself, so that `fetched` can refuse a hop before it is made.
 fn agent(proxy: Option<Proxy>, patience: Duration) -> Agent {
     Agent::config_builder()
+        .tls_config(on_ring())
         .timeout_global(Some(patience))
         .max_redirects(0)
         .proxy(proxy)
         .build()
         .into()
+}
+
+/// TLS on ring, which keeps the build free of C. A picture gains nothing
+/// from the post-quantum key exchange that rustls deprecates ring for
+/// lacking, so bdi stays on ring until a reason such as a security fix
+/// means moving to aws-lc-rs.
+#[expect(
+    deprecated,
+    reason = "bdi stays on ring until a reason such as a security fix means moving"
+)]
+fn on_ring() -> TlsConfig {
+    TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build()
 }
 
 /// The PNG at `url`, where `agent` fetches it through at most
@@ -232,6 +249,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     /// A server on this machine that answers one request with `status` and
     /// `body`, and the URL it answers at.
@@ -256,6 +274,21 @@ mod tests {
     /// What fetching `url` comes to, past any proxy the environment names.
     fn fetched_here(url: &str) -> Option<Png> {
         fetched(&agent(None, PATIENCE), url, MOST_BYTES)
+    }
+
+    #[test]
+    fn a_fetch_over_https_opens_with_a_tls_handshake() {
+        const HANDSHAKE_RECORD: u8 = 0x16;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port to listen on");
+        let at = listener.local_addr().expect("the port it listens on");
+        let (opened, opening) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the fetch connects");
+            let mut first = [0; 1];
+            let _ = opened.send(stream.read_exact(&mut first).map(|()| first[0]).ok());
+        });
+        assert_eq!(fetched_here(&format!("https://{at}/north-berth.png")), None);
+        assert_eq!(opening.recv_timeout(PATIENCE), Ok(Some(HANDSHAKE_RECORD)));
     }
 
     #[test]
