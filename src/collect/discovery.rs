@@ -188,11 +188,13 @@ fn repository_gh_asks_about(runner: &dyn Runner, cwd: &Path) -> Option<String> {
 }
 
 /// The repository a remote's `gh-resolved` names other than as `base`.
-/// gh reads it as `OWNER/REPO` or `HOST/OWNER/REPO`, and asks on the
-/// remote's own host whatever host it names.
+/// gh reads it as `OWNER/REPO` or `HOST/OWNER/REPO`, takes the name as
+/// written, and asks on the remote's own host whatever host it names.
 fn named_by_set_default(named: &str) -> Option<String> {
     match named.split('/').collect::<Vec<_>>()[..] {
-        [owner, name] | [_, owner, name] => owner_and_name(&format!("{owner}/{name}")),
+        [owner, name] | [_, owner, name] if !owner.is_empty() && !name.is_empty() => {
+            Some(format!("{owner}/{name}"))
+        }
         _ => None,
     }
 }
@@ -1499,6 +1501,25 @@ path = "/tmp/seat-b/wt/crates/dish"
             Some("elsewhere/ground-station"),
             "gh asks on the remote's own host"
         );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved elsewhere/ground-station.git\n")
+            )
+            .as_deref(),
+            Some("elsewhere/ground-station.git"),
+            "a mark names a repository, not a URL, so gh reads its name as written"
+        );
+        for named in ["elsewhere/", "/ground-station"] {
+            assert_eq!(
+                repository_from(
+                    &listed,
+                    Some(&format!("remote.upstream.gh-resolved {named}\n"))
+                ),
+                None,
+                "gh refuses a mark naming no owner or no name: {named}"
+            );
+        }
     }
 
     /// git lists a remote's `gh-resolved` once for each file that sets it,
