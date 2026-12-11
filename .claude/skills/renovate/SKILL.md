@@ -202,7 +202,9 @@ head that CI passed. Every commit is Renovate's or the bot's, GitHub verified
 each of the bot's commits, and the bot changed only `flake.nix`,
 `plugin/dist/server.js` and `src/view/draw/html/surface.js`. Renovate's own
 automerge checks none of this, which is why it is off for every bump that
-moves either lock.
+moves either lock. Merge the head you checked and no other, such as with
+`gh pr merge --match-head-commit <head sha>`. When Renovate or the bot has
+pushed since, check the new head.
 
 ```bash
 gh api repos/CodeForBreakfast/beady-eye/pulls/<number>/commits \

@@ -96,6 +96,16 @@
       addLabels: ["renovate/needs-review", "renovate/web"],
     },
     {
+      // The lock artefacts workflow holds the bundle bot's key, and its paths
+      // filter skips a pull request that moves neither bun lock, so an update
+      // to one of its actions merges without running it. A branch whose
+      // upgrades disagree takes no automerge, so this also holds an action
+      // that ci.yml shares.
+      matchFileNames: [".github/workflows/lock-artefacts.yml"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
+    },
+    {
       // Lock-file maintenance deletes the lock and lets cargo and nix rebuild
       // it, so the versions come from their own resolvers and the age gate
       // above never sees them. It stays on because it is the only route by
