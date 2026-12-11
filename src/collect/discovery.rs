@@ -145,7 +145,8 @@ pub fn with_the_working_trees_git_lists(mut config: Config, runner: &dyn Runner)
 /// waits in.
 ///
 /// gh asks about the remote `gh repo set-default` marked, where one is
-/// marked. Otherwise it ranks the remotes `upstream`, `github`, `origin` and
+/// marked, and reads the last mark git lists for a remote, which is the
+/// checkout's own where it sets one. Otherwise it ranks the remotes `upstream`, `github`, `origin` and
 /// then the rest, and asks about the first, which is all it does when it
 /// cannot prompt. A remote counts where its fetch URL or, failing that, its
 /// push URL names a host and a repository.
@@ -166,8 +167,8 @@ fn repository_gh_asks_about(runner: &dyn Runner, cwd: &Path) -> Option<String> {
     .line()
     .unwrap_or_default();
     let mark_on = |name: &str| {
-        marked.lines().find_map(|line| {
-            let (key, value) = line.split_once(' ')?;
+        marked.lines().rev().find_map(|line| {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
             let marked_name = key.strip_prefix("remote.")?.strip_suffix(".gh-resolved")?;
             (marked_name == name).then(|| value.trim())
         })
@@ -253,7 +254,8 @@ fn gh_rank(name: &str) -> u8 {
 
 /// The host a remote URL is on and the repository it names there, as
 /// `OWNER/REPO`: `git@github.com:owner/name.git`,
-/// `https://github.com/owner/name` or `ssh://git@github.com/owner/name.git`.
+/// `https://github.com/owner/name` or `ssh://git@github.com/owner/name.git`,
+/// with any query or fragment left off.
 fn repository_at(url: &str) -> Option<(String, String)> {
     let (authority, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
@@ -266,6 +268,7 @@ fn repository_at(url: &str) -> Option<(String, String)> {
     if host.is_empty() {
         return None;
     }
+    let path = path.split(['?', '#']).next()?;
     Some((host, owner_and_name(path.trim_matches('/'))?))
 }
 
@@ -1350,6 +1353,9 @@ path = "/tmp/seat-b/wt/crates/dish"
             "ssh://git@github.com:22/pilot/ground-station.git",
             "git://GitHub.com/pilot/ground-station.git",
             "https://www.github.com/pilot/ground-station.git",
+            "https://github.com/pilot/ground-station?redirect=elsewhere/landing-pad",
+            "https://github.com/pilot/ground-station#elsewhere/landing-pad",
+            "git@github.com:pilot/ground-station.git?redirect=elsewhere/landing-pad",
         ] {
             assert_eq!(
                 repository_from(&remotes(&[("origin", url)]), None).as_deref(),
@@ -1492,6 +1498,50 @@ path = "/tmp/seat-b/wt/crates/dish"
             .as_deref(),
             Some("elsewhere/ground-station"),
             "gh asks on the remote's own host"
+        );
+    }
+
+    /// git lists a remote's `gh-resolved` once for each file that sets it,
+    /// the checkout's own last, and gh takes the last.
+    #[test]
+    fn the_last_mark_git_lists_for_a_remote_is_the_one_gh_reads() {
+        let listed = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@github.com:mothership/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.upstream.gh-resolved elsewhere/ground-station\n\
+                     remote.upstream.gh-resolved base\n"
+                )
+            )
+            .as_deref(),
+            Some("mothership/ground-station")
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.upstream.gh-resolved elsewhere/ground-station\n\
+                     remote.upstream.gh-resolved \n"
+                )
+            )
+            .as_deref(),
+            Some("mothership/ground-station"),
+            "an empty last mark leaves the remote unmarked"
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some(
+                    "remote.origin.gh-resolved elsewhere/ground-station\n\
+                     remote.origin.gh-resolved base\n"
+                )
+            )
+            .as_deref(),
+            Some("pilot/ground-station")
         );
     }
 
