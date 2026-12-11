@@ -4509,10 +4509,10 @@ and a second line"
           attribute="$2"
           hash="$3"
 
-          printf '%s\n' "$hash" | grep -Eqx 'sha256-[A-Za-z0-9+/]{43}=' || {
+          if ! [[ "$hash" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
             echo "set-output-hash: '$hash' is not a sha256 hash in SRI form." >&2
             exit 2
-          }
+          fi
 
           written="$(mktemp)"
           trap 'rm -f "$written"' EXIT
@@ -4595,6 +4595,8 @@ and a second line"
           refuses firstModules 'sha256-x"; builder = "evil' 2
           refuses firstModules "$old $new" 2
           refuses firstModules "sha512-$new" 2
+          refuses firstModules "$new
+          $new" 2
 
           touch $out
         '';
