@@ -666,6 +666,7 @@ mod tests {
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo: None,
             worktrees: Vec::new(),
         }
     }

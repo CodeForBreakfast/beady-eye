@@ -439,6 +439,11 @@ pub struct Node {
     /// string.
     #[serde(skip)]
     pub metadata_not_strings: BTreeSet<String>,
+    /// The repository a gate naming none of its own waits in, which is its
+    /// project's. Nothing for a gate naming one, a gate gh is not asked
+    /// about, and every other bead.
+    #[serde(skip)]
+    pub project_repo: Option<String>,
     #[serde(skip)]
     pub parent: Option<Related>,
     #[serde(skip)]

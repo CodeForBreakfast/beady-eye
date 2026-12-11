@@ -262,12 +262,13 @@ struct Unmet<'a> {
     gate: Option<Gate<'a>>,
 }
 
-/// What a gate waits on, as bd holds it.
+/// What a gate waits on.
 #[derive(Debug, Serialize)]
 struct Gate<'a> {
     await_type: Option<String>,
     await_id: Option<String>,
-    repo: Option<&'a str>,
+    #[serde(flatten)]
+    repo: Repo<'a>,
 }
 
 impl<'a> Gate<'a> {
@@ -275,8 +276,34 @@ impl<'a> Gate<'a> {
         (node.issue_type == "gate").then(|| Gate {
             await_type: node.row.text("await_type"),
             await_id: node.row.text("await_id"),
-            repo: node.metadata.get("repo").map(String::as_str),
+            repo: Repo::of(node),
         })
+    }
+}
+
+/// The repository a gate waits in, and where that was read from where the
+/// gate does not name it.
+#[derive(Debug, Serialize)]
+struct Repo<'a> {
+    repo: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo_from: Option<&'static str>,
+}
+
+impl<'a> Repo<'a> {
+    /// The repository `gate` waits in: the one it names, or its project's
+    /// where it names none.
+    fn of(gate: &'a Node) -> Self {
+        match gate.project_repo.as_deref() {
+            Some(project_repo) => Repo {
+                repo: Some(project_repo),
+                repo_from: Some("project"),
+            },
+            None => Repo {
+                repo: gate.metadata.get("repo").map(String::as_str),
+                repo_from: None,
+            },
+        }
     }
 }
 
@@ -302,7 +329,8 @@ struct Delivering<'a, B> {
 struct PullRequest<'a> {
     project: &'a str,
     gate: &'a str,
-    repo: Option<&'a str>,
+    #[serde(flatten)]
+    repo: Repo<'a>,
     number: Option<String>,
 }
 
@@ -311,7 +339,7 @@ impl<'a> PullRequest<'a> {
         PullRequest {
             project: &gate.project,
             gate: &gate.id,
-            repo: gate.metadata.get("repo").map(String::as_str),
+            repo: Repo::of(gate),
             number: gate.row.text("await_id"),
         }
     }

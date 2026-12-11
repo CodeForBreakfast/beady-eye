@@ -398,6 +398,102 @@ fn a_merged_pull_request_closes_the_gate_waiting_on_it() {
     assert_eq!(github.calls(), [queried()]);
 }
 
+/// The tracker at `project` holding only the captured gate made by hand,
+/// ark-6pp, which waits on #9 and names no repository.
+fn holds_a_gate_naming_no_repository(tracker: &ShimmedTracker, project: &str) {
+    let listed: Vec<serde_json::Value> =
+        serde_json::from_str(GATE_LIST).expect("the capture parses");
+    let by_hand: Vec<&serde_json::Value> = listed
+        .iter()
+        .filter(|gate| gate["id"] == "ark-6pp")
+        .collect();
+    tracker.answers_for(
+        project,
+        "gate list --limit 0 --json",
+        &serde_json::to_string(&by_hand).expect("the gate serialises"),
+    );
+    let (gate, held) = HELD_BACK[2];
+    tracker.answers_for(
+        project,
+        &format!("dep list {gate} --direction=up --type blocks --json"),
+        held,
+    );
+    tracker.answers_for(project, RESOLVING_9, "✓ Gate resolved: ark-6pp\n");
+}
+
+const RESOLVING_9: &str = "gate resolve ark-6pp --reason Pull request example/ark#9 merged \
+                           as 5eaf00d1c0ffee5eaf00d1c0ffee5eaf00d1c0ff.";
+
+/// gh would ask about example/ark from the checkout: it ranks `upstream`
+/// over `origin`.
+#[test]
+fn a_gate_naming_no_repository_is_settled_in_the_one_gh_picks_from_its_checkout() {
+    let home = a_home_looking_every("checkout-repo", &["arkham"], 3600);
+    for args in [
+        &["init", "--quiet"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:pilot/ark-fork.git",
+        ],
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/example/ark.git",
+        ],
+    ] {
+        let ran = Command::new("git")
+            .args(args)
+            .current_dir(home.join("arkham"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .expect("git runs");
+        assert!(ran.success(), "git {args:?}");
+    }
+    let tracker = ShimmedTracker::beside(&home);
+    holds_a_gate_naming_no_repository(&tracker, "arkham");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(9), &answer(9, MERGED));
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("example/ark#9 merged: arkham closed gate ark-6pp");
+    assert!(
+        tracker.calls().iter().any(|call| call == RESOLVING_9),
+        "{:?}",
+        tracker.calls()
+    );
+}
+
+#[test]
+fn a_gate_naming_no_repository_is_settled_in_the_one_a_project_on_a_server_names() {
+    let home = socket_temp_dir().join(format!("bdi-gates-server-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&home).expect("the home is ours to make");
+    std::fs::write(
+        home.join("config.toml"),
+        "[gates]\npoll_seconds = 3600\n\n\
+         [dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n\n\
+         [[projects]]\nname = \"arkham\"\ndatabase = \"arkham\"\nrepo = \"example/ark\"\n",
+    )
+    .expect("the config is ours to write");
+    let tracker = ShimmedTracker::beside(&home);
+    holds_a_gate_naming_no_repository(&tracker, "arkham");
+    let github = ShimmedGitHub::beside(&home);
+    github.answers_with(&viewed(9), &answer(9, MERGED));
+
+    let settling = Settling::started(&home, &tracker, &github);
+
+    settling.says("example/ark#9 merged: arkham closed gate ark-6pp");
+    assert!(
+        tracker.calls().iter().any(|call| call == RESOLVING_9),
+        "{:?}",
+        tracker.calls()
+    );
+}
+
 /// What bd 1.3.0 says, exit 1, asked for the gates of a database on its
 /// server that holds no schema yet.
 const NO_SCHEMA: &str = r#"{

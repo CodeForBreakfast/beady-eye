@@ -10,6 +10,7 @@ use crate::config::{Badge, Config};
 use crate::model::anomaly;
 use crate::model::badges;
 use crate::model::edges::{Elsewhere, Named, Related, Relations};
+use crate::model::gate;
 use crate::model::join::{self, BeadKey, Conflict, Joined};
 use crate::model::tree::Assembled;
 use crate::model::types::{Edge, Pane, PaneKey};
@@ -91,6 +92,7 @@ pub fn build_tree(
         .enumerate()
         .map(|(at, bead)| {
             let own = project_of(at);
+            let project_repo = gate::its_project_s_repository(bead, cfg.repo_of(own));
             let key = BeadKey {
                 project: own.to_string(),
                 id: bead.id.clone(),
@@ -113,7 +115,10 @@ pub fn build_tree(
             {
                 tied.blocks.extend(waiting.iter().cloned());
             }
-            let badged = badges::badges_for(bead, &badges[own]);
+            let badged = badges::badges_for(
+                &gate::in_its_project_s_repository(bead, project_repo),
+                &badges[own],
+            );
             let mut blocked_by = readiness
                 .and_then(|r| r.blocked_by.get(&bead.id))
                 .cloned()
@@ -182,6 +187,7 @@ pub fn build_tree(
                 lease_expires_at: bead.lease_expires_at,
                 metadata: bead.metadata.clone(),
                 metadata_not_strings: bead.metadata_not_strings.clone(),
+                project_repo: project_repo.map(str::to_string),
                 parent: tied.parent,
                 depends_on: tied.depends_on,
                 children: tied.children,
