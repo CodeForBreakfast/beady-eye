@@ -77,6 +77,15 @@
       groupName: "effect",
     },
     {
+      // A bump here moves plugin/bun.lock, so the bundle bot commits onto its
+      // branch. Renovate's automerge would take that commit unchecked, so the
+      // bump waits for a merge that first checks each commit on the branch is
+      // Renovate's or the bot's, is verified, and touches only the bot's files.
+      matchFileNames: ["plugin/**"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
+    },
+    {
       // web/ bundles A2UI's renderer into the script bdi web serves, which
       // the crate carries. The lock artefacts workflow commits the rebuilt
       // script and the moved webModules hash, but a new renderer can change
