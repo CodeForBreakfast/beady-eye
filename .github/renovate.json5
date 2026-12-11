@@ -11,6 +11,14 @@
 
   automerge: true,
 
+  // The lock artefacts workflow commits the rebuilt bundles onto a branch
+  // whose bun lock moved, as this app's bot. Renovate stops rebasing a branch
+  // that carries anyone else's commit, so it would leave the branch to go
+  // stale under main.
+  gitIgnoredAuthors: [
+    "367802131+codeforbreakfast-bundle-bot[bot]@users.noreply.github.com",
+  ],
+
   // Off by default, and config:best-practices does not turn it on, so without
   // this line flake.lock goes unmaintained while our nixpkgs input tracks a
   // branch that moves daily.
@@ -70,9 +78,10 @@
     },
     {
       // web/ bundles A2UI's renderer into the script bdi web serves, which
-      // the crate carries. A bump there lands only with the rebuilt script
-      // and the moved webModules hash in flake.nix in the same pull request,
-      // which CI refuses until both arrive, so none merges unattended.
+      // the crate carries. The lock artefacts workflow commits the rebuilt
+      // script and the moved webModules hash, but a new renderer can change
+      // what bdi's page draws, so every bump there waits for a review of its
+      // changelog against what the page relies on.
       matchFileNames: ["web/**"],
       automerge: false,
       addLabels: ["renovate/needs-review", "renovate/web"],

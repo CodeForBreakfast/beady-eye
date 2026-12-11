@@ -141,18 +141,15 @@ opportunity as its own bead, as step 5 says.
 
 `web/` bundles A2UI's Lit renderer into `src/view/draw/html/surface.js`, the
 script `bdi web` serves, and the crate carries that script. Every bump there is
-labelled `renovate/web` and held whatever its update type, because CI refuses
-it until two things land on its branch: the `webModules` hash in `flake.nix`
-and the rebuilt script.
+labelled `renovate/web` and held whatever its update type, because a new
+renderer can change what bdi's page draws.
 
-```bash
-gh pr checkout <number>
-# set webModules' outputHash to pkgs.lib.fakeHash, then copy the hash it reports
-nix build .#checks.x86_64-linux.surface-script
-bun install --cwd web --frozen-lockfile --ignore-scripts
-bun run --cwd web build
-git commit -am 'chore(deps): rebuild the surface script for <package> <version>' && git push
-```
+**Wait for the bundle bot's commit.** A branch that moves `web/bun.lock` or
+`plugin/bun.lock` gets a commit from the `lock artefacts` workflow, authored by
+`codeforbreakfast-bundle-bot[bot]`. It moves the modules' hashes in `flake.nix`
+and rebuilds the surface script and the plugin's bundle. CI refuses the branch
+until that commit lands, so read the workflow's run rather than rebuilding by
+hand. A trim that moves either lock gets a fresh commit the same way.
 
 **Read the renderer's changelog for what the page relies on.** `web/src/surface.js`
 says what it asks of the renderer. A change to `MessageProcessor`, the

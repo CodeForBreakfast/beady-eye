@@ -1,0 +1,175 @@
+name: lock artefacts
+
+# The plugin's bundle and the surface script are committed, and each is built
+# from a bun lock, so a Renovate pull request that moves either lock leaves
+# them stale, along with the fixed-output hash in flake.nix of the modules
+# that lock installs. CI refuses the pull request until all of them agree.
+# This rebuilds them and commits them onto Renovate's branch as the
+# CodeForBreakfast Bundle Bot, an app the organisation owns.
+#
+# The rebuild runs the new release's code, so it runs in a job that cannot
+# read the app's key. The job that holds the key runs nothing from the
+# repository or its dependencies. It checks what the rebuild handed it,
+# commits that, and nothing else.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - plugin/bun.lock
+      - web/bun.lock
+
+permissions: {}
+
+# A push to the branch supersedes the run on its old head, whose commit
+# would only be refused, because it names the head it builds on.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rebuild:
+    name: rebuild from the locks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Only Renovate's own branches, on this repository. A fork's pull request
+    # would get no key, and anyone else's branch is not the bot's to touch.
+    if: >-
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'renovate/')
+    permissions:
+      contents: read
+    steps:
+      # The head rather than the merge ref, because the commit goes on top of
+      # the head and has to be what the head's locks build.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: move the hashes and rebuild the bundles
+        run: nix run .#rebuild-lock-artefacts
+
+      # Each of the three files as the rebuild left it, changed or not. The
+      # commit job compares them with the head.
+      - name: gather the files the locks build
+        run: |
+          for file in flake.nix plugin/dist/server.js src/view/draw/html/surface.js; do
+            mkdir -p "rebuilt/$(dirname "$file")"
+            cp "$file" "rebuilt/$file"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rebuilt
+          path: rebuilt/
+          if-no-files-found: error
+          retention-days: 1
+
+  commit:
+    name: commit the rebuilt files
+    needs: rebuild
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    if: >-
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'renovate/')
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rebuilt
+          path: rebuilt
+
+      # A token for this repository alone, which can write its contents and
+      # nothing else.
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BUNDLE_BOT_APP_ID }}
+          private-key: ${{ secrets.BUNDLE_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # What the rebuild handed over is checked before any of it is committed,
+      # because the rebuild ran the code it was handed. Only the three files
+      # may arrive, and flake.nix may differ from the head only in hashes.
+      #
+      # createCommitOnBranch is GitHub's own commit, so GitHub signs it and
+      # it is verified. expectedHeadOid makes it refuse a branch that has
+      # moved since this run's head.
+      - name: commit what moved
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          files=(flake.nix plugin/dist/server.js src/view/draw/html/surface.js)
+
+          arrived="$(cd rebuilt && find . ! -type d | sed 's|^\./||' | sort)"
+          expected="$(printf '%s\n' "${files[@]}" | sort)"
+          if [ "$arrived" != "$expected" ]; then
+            echo "The rebuild handed over other files than the three it builds:"
+            printf '%s\n' "$arrived"
+            exit 1
+          fi
+          if [ -n "$(cd rebuilt && find . -type l)" ]; then
+            echo "The rebuild handed over a link rather than a file."
+            exit 1
+          fi
+
+          mkdir head
+          for file in "${files[@]}"; do
+            mkdir -p "head/$(dirname "$file")"
+            gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$REPOSITORY/contents/$file?ref=$HEAD_SHA" > "head/$file"
+          done
+
+          without_hashes() {
+            sed -E 's|^( *outputHash = "sha256-)[A-Za-z0-9+/]+(=";)$|\1\2|' "$1"
+          }
+          if ! cmp -s <(without_hashes head/flake.nix) <(without_hashes rebuilt/flake.nix); then
+            echo "The rebuilt flake.nix changes more than its hashes:"
+            diff head/flake.nix rebuilt/flake.nix || true
+            exit 1
+          fi
+
+          echo '[]' > additions.json
+          for file in "${files[@]}"; do
+            if cmp -s "head/$file" "rebuilt/$file"; then
+              continue
+            fi
+            echo "$file moved."
+            base64 -w0 "rebuilt/$file" > contents.b64
+            jq --arg path "$file" --rawfile contents contents.b64 \
+              '. + [{path: $path, contents: $contents}]' additions.json > next.json
+            mv next.json additions.json
+          done
+
+          if [ "$(jq length additions.json)" = 0 ]; then
+            echo "Every file already matches what the locks build."
+            exit 0
+          fi
+
+          jq -n \
+            --arg repository "$REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg head "$HEAD_SHA" \
+            --slurpfile additions additions.json \
+            '{
+              query: "mutation ($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "chore(deps): rebuild what the moved locks build"},
+                fileChanges: {additions: $additions[0]}
+              }}
+            }' > request.json
+          gh api graphql --input request.json --jq '.data.createCommitOnBranch.commit.url'
