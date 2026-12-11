@@ -209,12 +209,15 @@ lists it among the projects not read.
 **`repo`** is the GitHub repository a gate in this tracker waits in where
 the gate names none, written as `OWNER/REPO`, or as `HOST/OWNER/REPO` on a
 host other than GitHub. bd asks gh about such a gate from the checkout it runs
-in, so a project with a checkout needs no `repo`. `bdi` takes the repository
-gh would ask about there: the remote `gh repo set-default` chose, or else the
-first of `upstream`, `github`, `origin` and then the rest that is on GitHub. A
-`repo` you write outranks the checkout's remotes. A [project with no
-checkout](#a-project-with-no-checkout) has no remotes to read, so `repo` is
-the only way its gates get a repository.
+in, so a project whose checkout is on github.com needs no `repo`. `bdi` takes
+the repository gh would ask about there. That is the remote `gh repo
+set-default` chose, or else the first of `upstream`, `github`, `origin` and
+then the rest. gh passes over a remote on a host it is not signed in to, and
+`bdi` cannot see which those are. So where that remote is on a host other
+than github.com, `bdi` names no repository, and the entry names it with
+`repo`. A `repo` you write outranks the checkout's remotes. A [project with
+no checkout](#a-project-with-no-checkout) has no remotes to read, so `repo`
+is the only way its gates get a repository.
 
 **`poll`** says how this project is kept current. Left out, the project polls
 until a producer [says it covers the project](#telling-bdi-a-project-changed),

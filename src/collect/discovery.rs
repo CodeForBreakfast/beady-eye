@@ -147,11 +147,16 @@ pub fn with_the_working_trees_git_lists(mut config: Config, runner: &dyn Runner)
 /// gh asks about the remote `gh repo set-default` marked, where one is
 /// marked. Otherwise it ranks the remotes `upstream`, `github`, `origin` and
 /// then the rest, and asks about the first, which is all it does when it
-/// cannot prompt. A remote counts only where it is on GitHub, read from its
-/// fetch URL or, where that names no repository, its push URL.
+/// cannot prompt. A remote counts where its fetch URL or, failing that, its
+/// push URL names a host and a repository.
+///
+/// gh passes over a remote on a host it is not signed in to, and bdi knows
+/// only github.com to be one of those. So where the remote gh would ask about
+/// is on any other host, the checkout names no repository here rather than
+/// one gh may not have asked about.
 fn repository_gh_asks_about(runner: &dyn Runner, cwd: &Path) -> Option<String> {
     let listed = git(runner, cwd, &["remote", "-v"]).line()?;
-    let mut remotes = remotes_on_github(&listed);
+    let mut remotes = remotes_gh_reads(&listed);
     remotes.sort_by_key(|remote| std::cmp::Reverse(gh_rank(&remote.name)));
     let marked = git(
         runner,
@@ -167,25 +172,40 @@ fn repository_gh_asks_about(runner: &dyn Runner, cwd: &Path) -> Option<String> {
             (marked_name == name).then(|| value.trim())
         })
     };
-    for remote in &remotes {
-        match mark_on(&remote.name) {
-            Some("base") => return Some(remote.repo.clone()),
-            Some(named) if !named.is_empty() => return owner_and_name(named),
-            _ => {}
-        }
-    }
-    remotes.into_iter().next().map(|remote| remote.repo)
+    let (asked_about, repo) = remotes
+        .iter()
+        .find_map(|remote| match mark_on(&remote.name) {
+            Some("base") => Some((remote, Some(remote.repo.clone()))),
+            Some(named) if !named.is_empty() => Some((remote, named_by_set_default(named))),
+            _ => None,
+        })
+        .or_else(|| {
+            let first = remotes.first()?;
+            Some((first, Some(first.repo.clone())))
+        })?;
+    repo.filter(|_| is_github(&asked_about.host))
 }
 
-/// A remote git lists, and the GitHub repository it names.
-struct RemoteOnGitHub {
+/// The repository a remote's `gh-resolved` names other than as `base`.
+/// gh reads it as `OWNER/REPO` or `HOST/OWNER/REPO`, and asks on the
+/// remote's own host whatever host it names.
+fn named_by_set_default(named: &str) -> Option<String> {
+    match named.split('/').collect::<Vec<_>>()[..] {
+        [owner, name] | [_, owner, name] => owner_and_name(&format!("{owner}/{name}")),
+        _ => None,
+    }
+}
+
+/// A remote git lists, the host it is on and the repository it names there.
+struct Remote {
     name: String,
+    host: String,
     repo: String,
 }
 
-/// Each remote in `git remote -v`'s answer that names a repository on
-/// GitHub, in the order git lists them.
-fn remotes_on_github(listed: &str) -> Vec<RemoteOnGitHub> {
+/// Each remote in `git remote -v`'s answer that names a host and a
+/// repository, in the order git lists them.
+fn remotes_gh_reads(listed: &str) -> Vec<Remote> {
     let mut urls: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
     for line in listed.lines() {
         let Some((name, rest)) = line.split_once('\t') else {
@@ -209,11 +229,12 @@ fn remotes_on_github(listed: &str) -> Vec<RemoteOnGitHub> {
     }
     urls.into_iter()
         .filter_map(|(name, fetch, push)| {
-            let repo = fetch
-                .and_then(repository_on_github)
-                .or_else(|| push.and_then(repository_on_github))?;
-            Some(RemoteOnGitHub {
+            let (host, repo) = fetch
+                .and_then(repository_at)
+                .or_else(|| push.and_then(repository_at))?;
+            Some(Remote {
                 name: name.to_string(),
+                host,
                 repo,
             })
         })
@@ -230,11 +251,10 @@ fn gh_rank(name: &str) -> u8 {
     }
 }
 
-/// The repository a remote URL names, as `OWNER/REPO`, where the URL is on
-/// GitHub: `git@github.com:owner/name.git`, `https://github.com/owner/name`
-/// or `ssh://git@github.com/owner/name.git`. gh takes any host under
-/// github.com, such as `www.github.com`, for github.com itself.
-fn repository_on_github(url: &str) -> Option<String> {
+/// The host a remote URL is on and the repository it names there, as
+/// `OWNER/REPO`: `git@github.com:owner/name.git`,
+/// `https://github.com/owner/name` or `ssh://git@github.com/owner/name.git`.
+fn repository_at(url: &str) -> Option<(String, String)> {
     let (authority, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
         None => url
@@ -243,10 +263,16 @@ fn repository_on_github(url: &str) -> Option<String> {
     };
     let host = authority.rsplit('@').next()?;
     let host = host.split(':').next()?.to_ascii_lowercase();
-    if host != GITHUB && !host.ends_with(&format!(".{GITHUB}")) {
+    if host.is_empty() {
         return None;
     }
-    owner_and_name(path.trim_matches('/'))
+    Some((host, owner_and_name(path.trim_matches('/'))?))
+}
+
+/// Whether gh takes `host` for github.com, as it takes any host under it,
+/// such as `www.github.com`.
+fn is_github(host: &str) -> bool {
+    host == GITHUB || host.ends_with(&format!(".{GITHUB}"))
 }
 
 /// `path` as `OWNER/REPO`, where it is an owner and a name with nothing
@@ -1359,17 +1385,8 @@ path = "/tmp/seat-b/wt/crates/dish"
         );
     }
 
-    /// A remote gh does not know as GitHub is passed over, however it ranks.
     #[test]
     fn a_remote_off_github_is_not_the_repository() {
-        let listed = remotes(&[
-            ("origin", "git@github.com:pilot/ground-station.git"),
-            ("upstream", "git@gitlab.example:pilot/ground-station.git"),
-        ]);
-        assert_eq!(
-            repository_from(&listed, None).as_deref(),
-            Some("pilot/ground-station")
-        );
         for url in [
             "/srv/git/ground-station.git",
             "file:///srv/git/ground-station.git",
@@ -1383,6 +1400,36 @@ path = "/tmp/seat-b/wt/crates/dish"
                 "{url}"
             );
         }
+    }
+
+    /// gh asks about a remote on a host other than github.com where it is
+    /// signed in there, and passes it over where it is not, which bdi cannot
+    /// tell apart. Either way, the remote below it is not the one gh would
+    /// certainly ask about.
+    #[test]
+    fn a_checkout_whose_first_remote_is_off_github_names_no_repository() {
+        for host in ["gitlab.example", "ghe.example", "github-work"] {
+            let listed = remotes(&[
+                ("origin", "git@github.com:pilot/ground-station.git"),
+                ("upstream", &format!("git@{host}:pilot/ground-station.git")),
+            ]);
+            assert_eq!(repository_from(&listed, None), None, "{host}");
+            assert_eq!(
+                repository_from(&listed, Some("remote.upstream.gh-resolved base\n")),
+                None,
+                "{host}"
+            );
+        }
+
+        let marked_on_github = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@ghe.example:pilot/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(&marked_on_github, Some("remote.origin.gh-resolved base\n")).as_deref(),
+            Some("pilot/ground-station"),
+            "a remote set-default marked on github.com is the one gh asks about"
+        );
     }
 
     /// gh reads the push URL only where the fetch URL names no repository.
@@ -1415,6 +1462,15 @@ path = "/tmp/seat-b/wt/crates/dish"
             )
             .as_deref(),
             Some("elsewhere/ground-station")
+        );
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved ghe.example/elsewhere/ground-station\n")
+            )
+            .as_deref(),
+            Some("elsewhere/ground-station"),
+            "gh asks on the remote's own host"
         );
     }
 
