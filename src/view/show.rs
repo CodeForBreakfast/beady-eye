@@ -1659,6 +1659,7 @@ mod tests {
             lease_expires_at: None,
             metadata: Default::default(),
             metadata_not_strings: Default::default(),
+            project_repo: None,
             parent: Some(related(
                 "dun-7",
                 Edge::ParentChild,
@@ -1828,6 +1829,7 @@ mod tests {
             updated_at: None,
             metadata: Default::default(),
             metadata_not_strings: Default::default(),
+            project_repo: None,
             parent: None,
             depends_on: Vec::new(),
             children: Vec::new(),
@@ -1861,6 +1863,7 @@ mod tests {
             updated_at: None,
             metadata: Default::default(),
             metadata_not_strings: Default::default(),
+            project_repo: None,
             parent: None,
             depends_on: Vec::new(),
             children: Vec::new(),
@@ -4138,6 +4141,7 @@ mod tests {
         let bead = Node {
             metadata: [("a2ui_surface".to_string(), SURFACE.to_string())].into(),
             metadata_not_strings: ["a2ui_surface".to_string()].into(),
+            project_repo: None,
             ..a_bead()
         };
         let stored = surface_of(&bead, Some("a2ui_surface")).expect("the bead stores a surface");

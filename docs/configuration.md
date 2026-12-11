@@ -206,6 +206,16 @@ prefix is never put down to this project. A project
 stating none may hold any blocker whose prefix no answer carries, so the line
 lists it among the projects not read.
 
+**`repo`** is the GitHub repository a gate in this tracker waits in where
+the gate names none, written as `OWNER/REPO`, or as `HOST/OWNER/REPO` on a
+host other than GitHub. bd asks gh about such a gate from the checkout it runs
+in, so a project with a checkout needs no `repo`. `bdi` takes the repository
+gh would ask about there: the remote `gh repo set-default` chose, or else the
+first of `upstream`, `github`, `origin` and then the rest that is on GitHub. A
+`repo` you write outranks the checkout's remotes. A [project with no
+checkout](#a-project-with-no-checkout) has no remotes to read, so `repo` is
+the only way its gates get a repository.
+
 **`poll`** says how this project is kept current. Left out, the project polls
 until a producer [says it covers the project](#telling-bdi-a-project-changed),
 and then polls no more for the rest of the run. A project naming `serve`
@@ -291,6 +301,7 @@ name = "innsmouth"
 database = "innsmouth"
 user = "innsmouth"
 credential_command = "secret-tool lookup tracker innsmouth"
+repo = "innsmouth/harbour"    # where a gate naming no repository waits
 ```
 
 bd is told where the tracker is in `BEADS_DOLT_SERVER_HOST`, `_PORT`,
@@ -647,6 +658,12 @@ gate blocks. Where that bead has none, set it on the gate:
 $ bd update dun-9 --set-metadata repo=dunwich/arkham
 ```
 
+A gate left with no `repo` waits in its project's repository, as bd's own
+`bd gate check` takes it. That is the project's [`repo`](#projects), or the
+repository gh picks from the project's checkout. The badge, the listing and
+`bdi gates` all read the gate as naming that repository, and the listing marks
+it with `"repo_from": "project"`.
+
 This badge draws `⇢ arkham #12` on the gate, linked to
 `https://github.com/dunwich/arkham/pull/12`. A narrow row draws `⇢ #12`. While
 `dun-7` rests shut over the gate, `dun-7`'s own row draws the badge.
@@ -676,7 +693,8 @@ link     = "https://{host}/{owner}/{name}/pull/{await_id}"
 drawn_on = "blocked"
 ```
 
-A gate with no `repo`, or one whose await id is not a number, draws neither.
+A gate with no repository, in its metadata or its project's, or one whose
+await id is not a number, draws neither.
 
 [`bdi gates`](#settling-pull-request-gates) closes the gate once the pull
 request merges, so the bead it blocks becomes ready.

@@ -1402,6 +1402,14 @@ reproduce, and the rungs compose rather than excluding one another:
 | both commands | what the environment command produces, with the credential command run inside it and its stdout replacing the password |
 | `database = "…"` in place of a `path` | any of the above, entered in a directory `bdi` keeps for the database, with the server `[dolt]` names set in bd's `BEADS_DOLT_SERVER_*` variables over whatever the environment holds |
 
+A project read by `database` has no checkout, and so no git remotes from
+which gh could take the repository a gate naming none waits in. Its entry
+names one with **`repo`**, as `OWNER/REPO`. A project read from its checkout
+takes the repository gh would ask about there, unless its entry names `repo`
+too. bd's `gate check` runs `gh pr view` with no `--repo` for such a gate, so
+gh's choice is what settles it, and `bdi` follows that choice rather than
+reading `origin` alone. `collect/discovery.rs` says how gh makes it.
+
 The environment command is a wrapper the reader would type themselves —
 `direnv exec .`, `nix develop -c`, `mise exec --` — and it runs in the
 project's own directory, which is what lets it be written relative. `bdi`
@@ -3757,8 +3765,10 @@ for the example. Every unfinished bead in the tree is in exactly one list.
   finished, in its own tracker or another, so no gate holds them either.
 - **`ready_gates`** holds the gates that are ready the same way. A gate is
   waited for rather than started, so it is kept apart. Each gate carries its
-  `await_type`, its `await_id` and the `repo` its metadata names, each `null`
-  where the gate has none.
+  `await_type`, its `await_id` and the `repo` it waits in, each `null` where
+  the gate has none. A gate's `repo` is the one its metadata names. A gate
+  gh is asked about that names none waits in its project's repository, as
+  `bd gate check` takes it, and carries `"repo_from": "project"` beside it.
 - **`delivered`** holds the ready beads whose work has already landed, which
   a reader closes rather than starts. One waited on a `gh:pr` gate that has
   closed, or on an outcome step that has closed. A gate marked as another
@@ -3778,8 +3788,8 @@ for the example. Every unfinished bead in the tree is in exactly one list.
   the bead's `orphaned_dependencies` instead.
 
 A delivered or in-delivery bead lists the `pull_requests` it goes through,
-each with the `project` and id of its `gate`, its `repo` and its `number`. A
-bead delivered through an outcome step with no gate beneath it lists none.
+each with the `project` and id of its `gate`, its `repo` and `repo_from` as
+a gate carries them, and its `number`. A bead delivered through an outcome step with no gate beneath it lists none.
 Only a gate awaiting the merge delivers a bead. A gate whose `awaits` names a
 review milestone leaves the bead behind it ready or waiting. Which metadata
 key marks a gate as another effort's, and which label marks an outcome step,
