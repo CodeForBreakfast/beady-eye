@@ -144,12 +144,14 @@ script `bdi web` serves, and the crate carries that script. Every bump there is
 labelled `renovate/web` and held whatever its update type, because a new
 renderer can change what bdi's page draws.
 
-**Wait for the bundle bot's commit.** A branch that moves `web/bun.lock` or
-`plugin/bun.lock` gets a commit from the `lock artefacts` workflow, authored by
-`codeforbreakfast-bundle-bot[bot]`. It moves the modules' hashes in `flake.nix`
-and rebuilds the surface script and the plugin's bundle. CI refuses the branch
-until that commit lands, so read the workflow's run rather than rebuilding by
-hand. A trim that moves either lock gets a fresh commit the same way.
+**Wait for the `lock artefacts` run on the head.** A branch that moves
+`web/bun.lock` or `plugin/bun.lock` runs that workflow, which moves the
+modules' hashes in `flake.nix` and rebuilds the surface script and the
+plugin's bundle. Where any of them moved, it commits them as
+`codeforbreakfast-bundle-bot[bot]`, and CI runs again on that commit. Where
+none moved, the run succeeds and says so, and commits nothing. Read the run
+rather than rebuilding by hand. A trim that moves either lock gets a fresh run
+the same way.
 
 **Read the renderer's changelog for what the page relies on.** `web/src/surface.js`
 says what it asks of the renderer. A change to `MessageProcessor`, the
@@ -194,6 +196,19 @@ read-ci-verdict "$(git rev-parse HEAD)"    # until it answers
 There is no branch of our own to push. Check the branch is up to date, then
 squash-merge the pull request with the merge command your setup provides,
 deleting its branch, and confirm the result.
+
+**A branch carrying the bundle bot's commit needs three more checks** on the
+head that CI passed. Every commit is Renovate's or the bot's, GitHub verified
+each of the bot's commits, and the bot changed only `flake.nix`,
+`plugin/dist/server.js` and `src/view/draw/html/surface.js`. Renovate's own
+automerge checks none of this, which is why it is off for every bump that
+moves either lock.
+
+```bash
+gh api repos/CodeForBreakfast/beady-eye/pulls/<number>/commits \
+  --jq '.[] | [.sha, .author.login, .commit.verification.verified] | @tsv'
+gh api repos/CodeForBreakfast/beady-eye/commits/<bot commit sha> --jq '.files[].filename'
+```
 
 ```bash
 gh api repos/CodeForBreakfast/beady-eye/compare/main...<head sha> --jq .behind_by
