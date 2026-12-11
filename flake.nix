@@ -4676,7 +4676,7 @@ and a second line"
                     outputHash = "$1";
                   };
                   webModules = pkgs.stdenvNoCC.mkDerivation {
-                    outputHash = "$web";
+                    outputHash = "$2";
                   };
           EOF
             : > "$calls"
@@ -4693,7 +4693,7 @@ and a second line"
               fail "it did not rebuild the surface script in the tree:"
           }
 
-          flake "$old"
+          flake "$old" "$web"
           rebuilds
           grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
             fail "the plugin's modules did not move to the hash nix reported:"
@@ -4702,14 +4702,21 @@ and a second line"
           [ "$(grep -c '^build ' "$calls")" = 3 ] ||
             fail "it did not build the moved set again under its new hash:"
 
-          flake "$installs"
+          flake "$installs" "$old"
+          rebuilds
+          grep -qF "outputHash = \"$web\";" "$tree/flake.nix" ||
+            fail "the web modules did not move to the hash nix reported:"
+          grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
+            fail "the plugin's modules' hash moved though their lock did not:"
+
+          flake "$installs" "$web"
           cp "$tree/flake.nix" "$TMPDIR/before"
           rebuilds
           cmp -s "$TMPDIR/before" "$tree/flake.nix" || fail "it moved a hash no lock moved:"
 
           # A failure that is not the hash's gives nix's own words, and the
           # bundles are not rebuilt from modules that never arrived.
-          flake "$old"
+          flake "$old" "$web"
           cp "$tree/flake.nix" "$TMPDIR/before"
           output="$( UNREACHABLE=1 rebuild-lock-artefacts "$tree" 2>&1 )" && status=0 || status=$?
           [ "$status" = 1 ] || fail "expected exit 1 when the modules cannot be fetched, got $status:"
