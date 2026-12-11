@@ -125,10 +125,12 @@ jobs:
             exit 1
           fi
 
+          # surface.js holds control bytes in its entity tables, and gh
+          # refuses to print a response that holds them without the flag.
           mkdir head
           for file in "${files[@]}"; do
             mkdir -p "head/$(dirname "$file")"
-            gh api -H 'Accept: application/vnd.github.raw' \
+            gh api --allow-escape-sequences -H 'Accept: application/vnd.github.raw' \
               "repos/$REPOSITORY/contents/$file?ref=$HEAD_SHA" > "head/$file"
           done
 
