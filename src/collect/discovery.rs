@@ -1383,6 +1383,15 @@ path = "/tmp/seat-b/wt/crates/dish"
             repository_from(&listed, None).as_deref(),
             Some("pilot/github")
         );
+
+        let listed = remotes(&[
+            ("fork", "git@github.com:pilot/fork.git"),
+            ("origin", "git@github.com:pilot/origin.git"),
+        ]);
+        assert_eq!(
+            repository_from(&listed, None).as_deref(),
+            Some("pilot/origin")
+        );
     }
 
     #[test]
@@ -1392,6 +1401,7 @@ path = "/tmp/seat-b/wt/crates/dish"
             "file:///srv/git/ground-station.git",
             "git@gitlab.example:pilot/ground-station.git",
             "https://github.com/pilot",
+            "https://github.com/pilot/.git",
             "https://github.com/pilot/ground-station/tree/main",
         ] {
             assert_eq!(
@@ -1429,6 +1439,17 @@ path = "/tmp/seat-b/wt/crates/dish"
             repository_from(&marked_on_github, Some("remote.origin.gh-resolved base\n")).as_deref(),
             Some("pilot/ground-station"),
             "a remote set-default marked on github.com is the one gh asks about"
+        );
+    }
+
+    /// gh reads a remote by where it fetches from, where it pushes elsewhere.
+    #[test]
+    fn a_remote_is_read_by_where_it_fetches_from() {
+        let listed = "origin\tgit@github.com:pilot/ground-station.git (fetch)\n\
+                      origin\tgit@github.com:pilot/landing-pad.git (push)\n";
+        assert_eq!(
+            repository_from(listed, None).as_deref(),
+            Some("pilot/ground-station")
         );
     }
 
@@ -1471,6 +1492,24 @@ path = "/tmp/seat-b/wt/crates/dish"
             .as_deref(),
             Some("elsewhere/ground-station"),
             "gh asks on the remote's own host"
+        );
+    }
+
+    /// A `gh-resolved` with no value marks nothing, and gh ranks the remotes
+    /// as though it were not there.
+    #[test]
+    fn an_empty_mark_is_no_mark() {
+        let listed = remotes(&[
+            ("origin", "git@github.com:pilot/ground-station.git"),
+            ("upstream", "git@github.com:mothership/ground-station.git"),
+        ]);
+        assert_eq!(
+            repository_from(
+                &listed,
+                Some("remote.upstream.gh-resolved \nremote.elsewhere.gh-resolved base\n")
+            )
+            .as_deref(),
+            Some("mothership/ground-station")
         );
     }
 
