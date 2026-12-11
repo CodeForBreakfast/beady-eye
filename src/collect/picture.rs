@@ -249,6 +249,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     /// A server on this machine that answers one request with `status` and
     /// `body`, and the URL it answers at.
@@ -280,16 +281,14 @@ mod tests {
         const HANDSHAKE_RECORD: u8 = 0x16;
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port to listen on");
         let at = listener.local_addr().expect("the port it listens on");
-        let opening = thread::spawn(move || {
+        let (opened, opening) = mpsc::channel();
+        thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("the fetch connects");
             let mut first = [0; 1];
-            stream.read_exact(&mut first).map(|()| first[0]).ok()
+            let _ = opened.send(stream.read_exact(&mut first).map(|()| first[0]).ok());
         });
         assert_eq!(fetched_here(&format!("https://{at}/north-berth.png")), None);
-        assert_eq!(
-            opening.join().expect("the listener finishes"),
-            Some(HANDSHAKE_RECORD)
-        );
+        assert_eq!(opening.recv_timeout(PATIENCE), Ok(Some(HANDSHAKE_RECORD)));
     }
 
     #[test]
