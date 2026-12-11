@@ -11,6 +11,14 @@
 
   automerge: true,
 
+  // The lock artefacts workflow commits the rebuilt bundles onto a branch
+  // whose bun lock moved, as this app's bot. Renovate stops rebasing a branch
+  // that carries anyone else's commit, so it would leave the branch to go
+  // stale under main.
+  gitIgnoredAuthors: [
+    "367802131+codeforbreakfast-bundle-bot[bot]@users.noreply.github.com",
+  ],
+
   // Off by default, and config:best-practices does not turn it on, so without
   // this line flake.lock goes unmaintained while our nixpkgs input tracks a
   // branch that moves daily.
@@ -69,13 +77,33 @@
       groupName: "effect",
     },
     {
+      // A bump here moves plugin/bun.lock, so the bundle bot commits onto its
+      // branch. Renovate's automerge would take that commit unchecked, so the
+      // bump waits for a merge that first checks each commit on the branch is
+      // Renovate's or the bot's, is verified, and touches only the bot's files.
+      matchFileNames: ["plugin/**"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
+    },
+    {
       // web/ bundles A2UI's renderer into the script bdi web serves, which
-      // the crate carries. A bump there lands only with the rebuilt script
-      // and the moved webModules hash in flake.nix in the same pull request,
-      // which CI refuses until both arrive, so none merges unattended.
+      // the crate carries. The lock artefacts workflow commits the rebuilt
+      // script and the moved webModules hash, but a new renderer can change
+      // what bdi's page draws, so every bump there waits for a review of its
+      // changelog against what the page relies on.
       matchFileNames: ["web/**"],
       automerge: false,
       addLabels: ["renovate/needs-review", "renovate/web"],
+    },
+    {
+      // The lock artefacts workflow holds the bundle bot's key, and its paths
+      // filter skips a pull request that moves neither bun lock, so an update
+      // to one of its actions merges without running it. A branch whose
+      // upgrades disagree takes no automerge, so this also holds an action
+      // that ci.yml shares.
+      matchFileNames: [".github/workflows/lock-artefacts.yml"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
     },
     {
       // Lock-file maintenance deletes the lock and lets cargo and nix rebuild

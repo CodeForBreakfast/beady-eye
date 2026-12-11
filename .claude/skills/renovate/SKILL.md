@@ -141,18 +141,17 @@ opportunity as its own bead, as step 5 says.
 
 `web/` bundles A2UI's Lit renderer into `src/view/draw/html/surface.js`, the
 script `bdi web` serves, and the crate carries that script. Every bump there is
-labelled `renovate/web` and held whatever its update type, because CI refuses
-it until two things land on its branch: the `webModules` hash in `flake.nix`
-and the rebuilt script.
+labelled `renovate/web` and held whatever its update type, because a new
+renderer can change what bdi's page draws.
 
-```bash
-gh pr checkout <number>
-# set webModules' outputHash to pkgs.lib.fakeHash, then copy the hash it reports
-nix build .#checks.x86_64-linux.surface-script
-bun install --cwd web --frozen-lockfile --ignore-scripts
-bun run --cwd web build
-git commit -am 'chore(deps): rebuild the surface script for <package> <version>' && git push
-```
+**Wait for the `lock artefacts` run on the head.** A branch that moves
+`web/bun.lock` or `plugin/bun.lock` runs that workflow, which moves the
+modules' hashes in `flake.nix` and rebuilds the surface script and the
+plugin's bundle. Where any of them moved, it commits them as
+`codeforbreakfast-bundle-bot[bot]`, and CI runs again on that commit. Where
+none moved, the run succeeds and says so, and commits nothing. Read the run
+rather than rebuilding by hand. A trim that moves either lock gets a fresh run
+the same way.
 
 **Read the renderer's changelog for what the page relies on.** `web/src/surface.js`
 says what it asks of the renderer. A change to `MessageProcessor`, the
@@ -197,6 +196,21 @@ read-ci-verdict "$(git rev-parse HEAD)"    # until it answers
 There is no branch of our own to push. Check the branch is up to date, then
 squash-merge the pull request with the merge command your setup provides,
 deleting its branch, and confirm the result.
+
+**A branch carrying the bundle bot's commit needs three more checks** on the
+head that CI passed. Every commit is Renovate's or the bot's, GitHub verified
+each of the bot's commits, and the bot changed only `flake.nix`,
+`plugin/dist/server.js` and `src/view/draw/html/surface.js`. Renovate's own
+automerge checks none of this, which is why it is off for every bump that
+moves either lock. Merge the head you checked and no other, such as with
+`gh pr merge --match-head-commit <head sha>`. When Renovate or the bot has
+pushed since, check the new head.
+
+```bash
+gh api repos/CodeForBreakfast/beady-eye/pulls/<number>/commits \
+  --jq '.[] | [.sha, .author.login, .commit.verification.verified] | @tsv'
+gh api repos/CodeForBreakfast/beady-eye/commits/<bot commit sha> --jq '.files[].filename'
+```
 
 ```bash
 gh api repos/CodeForBreakfast/beady-eye/compare/main...<head sha> --jq .behind_by

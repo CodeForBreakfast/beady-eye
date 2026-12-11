@@ -3116,8 +3116,10 @@ installs as `beady-eye@beady-eye`.
 check` builds it again from the plugin's source and lock and refuses a
 committed copy that differs, so a change to the plugin's source commits the
 bundle `bun run build` writes. Its dependencies enter at that build, held back
-by Renovate's release age, so nothing is fetched when a session starts. The
-bundle is also published to npm.
+by Renovate's release age, so nothing is fetched when a session starts. A
+Renovate pull request that moves the lock gets the rebuilt bundle from the
+`lock artefacts` workflow, in a commit of its own. The bundle is also
+published to npm.
 
 **A change arrives as a channel message.** The server declares Claude Code's
 `claude/channel` capability and sends `notifications/claude/channel`, which the
