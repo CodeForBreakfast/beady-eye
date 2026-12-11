@@ -4494,6 +4494,241 @@ and a second line"
           cp "$work/src/view/draw/html/surface.js" "$tree/src/view/draw/html/surface.js"
         '';
 
+        # Writes a fixed-output hash into flake.nix: the first `outputHash`
+        # inside the block that opens with the attribute, and none outside
+        # it, so a lock that moves under one module set moves that set's
+        # hash alone.
+        setOutputHash = pkgs.writeShellScriptBin "set-output-hash" ''
+          set -eu
+
+          if [ $# -ne 3 ]; then
+            echo "usage: set-output-hash <flake.nix> <attribute> <sha256 hash in SRI form>" >&2
+            exit 2
+          fi
+          file="$1"
+          attribute="$2"
+          hash="$3"
+
+          if ! [[ "$hash" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "set-output-hash: '$hash' is not a sha256 hash in SRI form." >&2
+            exit 2
+          fi
+
+          written="$(mktemp)"
+          trap 'rm -f "$written"' EXIT
+          awk -v attribute="$attribute" -v hash="$hash" '
+            block && $0 == closing { block = 0 }
+            block && !set && /^ *outputHash = "[^"]*";$/ {
+              sub(/"[^"]*"/, "\"" hash "\"")
+              set = 1
+            }
+            !opened && $0 ~ ("^ *" attribute " = ") {
+              opened = block = 1
+              match($0, /^ */)
+              closing = substr($0, 1, RLENGTH) "};"
+            }
+            { print }
+            END { exit !set }
+          ' "$file" > "$written" || {
+            echo "set-output-hash: $file has no block for $attribute holding an outputHash." >&2
+            exit 1
+          }
+          cat "$written" > "$file"
+        '';
+
+        setOutputHashTest = pkgs.runCommand "set-output-hash-test"
+          { nativeBuildInputs = [ setOutputHash ]; } ''
+          set -u
+
+          old=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          other=sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          new=sha256-EFUdrtf6Rn0LWIJufrmg8q99aT3jGfLvd1//zaJEufY=
+
+          fail() { echo "FAIL: $1"; echo "$output"; cat flake.nix; exit 1; }
+
+          flake() {
+            cat > flake.nix <<EOF
+          firstModules = mkDerivation {
+            name = "first";
+            outputHash = "$old";
+          };
+          emptyModules = mkDerivation {
+            name = "empty";
+          };
+          secondModules = mkDerivation {
+            outputHash = "$other";
+          };
+          EOF
+          }
+
+          sets() {
+            output="$( set-output-hash flake.nix "$1" "$2" 2>&1 )" && status=0 || status=$?
+            [ "$status" = 0 ] || fail "it refused to set $1's hash:"
+          }
+
+          refuses() {
+            cp flake.nix before
+            output="$( set-output-hash flake.nix "$1" "$2" 2>&1 )" && status=0 || status=$?
+            [ "$status" = "$3" ] || fail "expected exit $3 setting $1 to '$2', got $status:"
+            cmp -s before flake.nix || fail "a refusal still wrote flake.nix:"
+          }
+
+          flake
+          sets firstModules "$new"
+          grep -qxF "  outputHash = \"$new\";" flake.nix || fail "the first set's hash did not move:"
+          grep -qxF "  outputHash = \"$other\";" flake.nix || fail "the second set's hash moved too:"
+          grep -qF "$old" flake.nix && fail "the old hash is still in flake.nix:"
+          [ "$(grep -c . flake.nix)" = 10 ] || fail "lines other than the hash changed:"
+
+          # The second block follows one with no hash of its own. Looking past
+          # that block's end would set the second's hash under the first's name.
+          flake
+          refuses emptyModules "$new" 1
+          case "$output" in *emptyModules*) ;; *) fail "the refusal did not name the attribute:" ;; esac
+
+          flake
+          refuses missingModules "$new" 1
+
+          # Whatever is given is written into a Nix file, so only a hash's
+          # shape gets there.
+          flake
+          refuses firstModules 'sha256-x"; builder = "evil' 2
+          refuses firstModules "$old $new" 2
+          refuses firstModules "sha512-$new" 2
+          refuses firstModules "$new
+          $new" 2
+
+          touch $out
+        '';
+
+        # Brings every file a lock builds up to that lock, in the checkout
+        # whose root it is given: each module set's hash, then the plugin's
+        # bundle and the surface script built from those modules. A set whose
+        # lock has not moved builds under its old hash, because the lock is
+        # in its name. One whose lock has moved fails on its hash, and nix
+        # says what the hash should be.
+        rebuildLockArtefacts = pkgs.writeShellScriptBin "rebuild-lock-artefacts" ''
+          set -eu
+
+          tree="$(cd "''${1:-.}" && pwd)"
+
+          # <package> <attribute that defines it in flake.nix>
+          move_hash() {
+            if output="$(nix build --no-link "$tree#$1" 2>&1)"; then
+              return
+            fi
+            got="$(printf '%s\n' "$output" | sed -n 's/^ *got: *\(sha256-[^ ]*\)$/\1/p')"
+            if [ -z "$got" ]; then
+              printf '%s\n' "$output" >&2
+              echo "rebuild-lock-artefacts: $1 did not build, and not because of its hash." >&2
+              exit 1
+            fi
+            ${setOutputHash}/bin/set-output-hash "$tree/flake.nix" "$2" "$got"
+            echo "$2's hash is now $got." >&2
+            nix build --no-link "$tree#$1"
+          }
+
+          move_hash plugin-modules pluginModules
+          move_hash web-modules webModules
+          nix run "$tree#build-plugin-bundle" -- "$tree/plugin"
+          nix run "$tree#build-surface-script" -- "$tree"
+        '';
+
+        # nix here is a stand-in that answers as nix does: a module set builds
+        # only under the hash its lock installs to, and says that hash when it
+        # does not.
+        rebuildLockArtefactsTest = pkgs.runCommand "rebuild-lock-artefacts-test"
+          { nativeBuildInputs = [ rebuildLockArtefacts ]; } ''
+          set -u
+
+          old=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          web=sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          installs=sha256-EFUdrtf6Rn0LWIJufrmg8q99aT3jGfLvd1//zaJEufY=
+
+          tree="$TMPDIR/tree"
+          calls="$TMPDIR/calls"
+          mkdir -p "$TMPDIR/bin" "$tree"
+
+          cat > "$TMPDIR/bin/nix" <<'EOF'
+          #!${pkgs.runtimeShell}
+          echo "$*" >> "$CALLS"
+          [ "$1" = build ] || exit 0
+          ref="$3"
+          if [ -n "''${UNREACHABLE:-}" ]; then
+            echo "error: unable to download 'https://registry.npmjs.org/a-package': Could not resolve host" >&2
+            exit 1
+          fi
+          case "$ref" in
+            *#plugin-modules) attribute=pluginModules; wanted="$INSTALLS" ;;
+            *#web-modules) attribute=webModules; wanted="$WEB" ;;
+          esac
+          specified="$(sed -n "/^ *$attribute = /,/^ *};/s/^ *outputHash = \"\(.*\)\";$/\1/p" "''${ref%#*}/flake.nix")"
+          [ "$specified" = "$wanted" ] && exit 0
+          echo "error: hash mismatch in fixed-output derivation '/nix/store/aaaa-$attribute.drv':" >&2
+          echo "         specified: $specified" >&2
+          echo "            got:    $wanted" >&2
+          exit 1
+          EOF
+          chmod +x "$TMPDIR/bin/nix"
+          export PATH="$TMPDIR/bin:$PATH" CALLS="$calls" INSTALLS="$installs" WEB="$web"
+
+          flake() {
+            cat > "$tree/flake.nix" <<EOF
+                  pluginModules = pkgs.stdenvNoCC.mkDerivation {
+                    outputHash = "$1";
+                  };
+                  webModules = pkgs.stdenvNoCC.mkDerivation {
+                    outputHash = "$2";
+                  };
+          EOF
+            : > "$calls"
+          }
+
+          fail() { echo "FAIL: $1"; echo "$output"; cat "$tree/flake.nix"; cat "$calls"; exit 1; }
+
+          rebuilds() {
+            output="$( rebuild-lock-artefacts "$tree" 2>&1 )" && status=0 || status=$?
+            [ "$status" = 0 ] || fail "it failed on a tree whose locks build:"
+            grep -qxF "run $tree#build-plugin-bundle -- $tree/plugin" "$calls" ||
+              fail "it did not rebuild the plugin's bundle in the tree:"
+            grep -qxF "run $tree#build-surface-script -- $tree" "$calls" ||
+              fail "it did not rebuild the surface script in the tree:"
+          }
+
+          flake "$old" "$web"
+          rebuilds
+          grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
+            fail "the plugin's modules did not move to the hash nix reported:"
+          grep -qF "outputHash = \"$web\";" "$tree/flake.nix" ||
+            fail "the web modules' hash moved though their lock did not:"
+          [ "$(grep -c '^build ' "$calls")" = 3 ] ||
+            fail "it did not build the moved set again under its new hash:"
+
+          flake "$installs" "$old"
+          rebuilds
+          grep -qF "outputHash = \"$web\";" "$tree/flake.nix" ||
+            fail "the web modules did not move to the hash nix reported:"
+          grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
+            fail "the plugin's modules' hash moved though their lock did not:"
+
+          flake "$installs" "$web"
+          cp "$tree/flake.nix" "$TMPDIR/before"
+          rebuilds
+          cmp -s "$TMPDIR/before" "$tree/flake.nix" || fail "it moved a hash no lock moved:"
+
+          # A failure that is not the hash's gives nix's own words, and the
+          # bundles are not rebuilt from modules that never arrived.
+          flake "$old" "$web"
+          cp "$tree/flake.nix" "$TMPDIR/before"
+          output="$( UNREACHABLE=1 rebuild-lock-artefacts "$tree" 2>&1 )" && status=0 || status=$?
+          [ "$status" = 1 ] || fail "expected exit 1 when the modules cannot be fetched, got $status:"
+          case "$output" in *"Could not resolve host"*) ;; *) fail "it did not pass on what nix said:" ;; esac
+          cmp -s "$TMPDIR/before" "$tree/flake.nix" || fail "it moved a hash when nix reported none:"
+          grep -q '^run ' "$calls" && fail "it rebuilt the bundles without their modules:"
+
+          touch $out
+        '';
+
         # commy type-checks with Effect's build of tsc, which adds the Effect
         # language service's diagnostics to the compiler's own. Its npm
         # package ships one per platform, so each system fetches its own.
@@ -4670,6 +4905,15 @@ and a second line"
           stamp-version = stampVersion;
           tap-formula = tapFormula;
           unbuilt-checks = unbuiltChecks;
+
+          # rebuild-lock-artefacts builds and runs these by name from the
+          # tree it is given, so each reads that tree's flake.nix after the
+          # hash in it has moved.
+          plugin-modules = pluginModules;
+          web-modules = webModules;
+          build-plugin-bundle = buildPluginBundle;
+          build-surface-script = buildSurfaceScript;
+          rebuild-lock-artefacts = rebuildLockArtefacts;
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux { inherit image; };
 
         # `nix run github:CodeForBreakfast/beady-eye#web-demo -- --help` says
@@ -4759,6 +5003,8 @@ and a second line"
           plugin-version-test = pluginDeclaresTheVersionTest;
           herdr-fetch-test = herdrFetchTest;
           pin-bdi-test = pinBdiTest;
+          rebuild-lock-artefacts-test = rebuildLockArtefactsTest;
+          set-output-hash-test = setOutputHashTest;
 
           # A source of its own, holding the two files this reads. It cannot be
           # a `checkOf` entry the way the scans above are: those are built from
