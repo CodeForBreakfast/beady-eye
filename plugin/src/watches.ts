@@ -138,6 +138,18 @@ interface Known {
 const downBecause = (connection: Connection) =>
   connection.is === 'down' ? connection.why : undefined
 
+/** Why the watcher is down, as the latest of `connections` to be let down
+ * gives it. Every watch hears the one connection to the watcher, so the
+ * latest reason is the one that holds now. */
+const latestDown = (connections: readonly Connection[]) => {
+  const down = connections.filter((connection) => connection.is === 'down')
+  return down.reduce<(typeof down)[number] | undefined>(
+    (latest, connection) =>
+      latest === undefined || connection.reasonSince > latest.reasonSince ? connection : latest,
+    undefined,
+  )?.why
+}
+
 /** Whether the session has been told it watches a bead. Only a watch it has
  * not been told of can still be refused. An accepting watch's `answer` is done
  * once the session's file keeps it, with why not where it does not. */
@@ -335,9 +347,6 @@ const theWatcherNamed = (why: Down) =>
 /** Why the watcher is down, in a sentence. */
 const isDown = (why: Down) => `${theWatcherNamed(why)} is down: ${whyDown(why)}.`
 
-/** The socket that let a connection down, where one did. */
-const socketOf = (why: Down) => (why instanceof SocketDown ? why.at : undefined)
-
 /** The ways a socket lets a connection down that a watcher restarting
  * gives. */
 const mendingWays: readonly SocketDown['why'][] = ['refused', 'closed', 'wedged']
@@ -345,28 +354,6 @@ const mendingWays: readonly SocketDown['why'][] = ['refused', 'closed', 'wedged'
 /** Whether connecting again can mend why the watcher is down, as it does
  * once a watcher that is restarting is back. */
 const mendsItself = (why: Down) => why instanceof SocketDown && mendingWays.includes(why.why)
-
-/** Why the watcher is down, in a sentence for each socket that let `downs`
- * down. Where its downs gave reasons connecting again cannot mend, a socket
- * has a sentence for each of those instead, since they are what the user is
- * to be told. */
-const areDown = (downs: readonly Down[]) => {
-  const sockets = new Map<string | undefined, readonly Down[]>()
-  for (const why of downs) {
-    const socket = socketOf(why)
-    const reasons = sockets.get(socket) ?? []
-    if (!reasons.some((reason) => Equal.equals(reason, why))) {
-      sockets.set(socket, [...reasons, why])
-    }
-  }
-  return [...sockets.values()]
-    .flatMap((reasons) => {
-      const forTheUser = reasons.filter((why) => !mendsItself(why))
-      return forTheUser.length > 0 ? forTheUser : reasons.slice(0, 1)
-    })
-    .map(isDown)
-    .join(' ')
-}
 
 /** Why the watcher will not watch `bead`, given the reason it sent. */
 const whyRefused = (bead: Bead, reason: string) =>
@@ -376,43 +363,19 @@ const whyRefused = (bead: Bead, reason: string) =>
 
 const listed = (beads: readonly Bead[]) => beads.map((bead) => `- ${named(bead)}`)
 
-/** A bead the watcher cannot watch, and why. */
-interface BeadDown {
-  readonly bead: Bead
-  readonly why: Down
-}
+/** What the session is to do about the watcher being down for `why`. */
+const whatToDo = (why: Down) =>
+  mendsItself(why)
+    ? 'Nothing needs doing, since the plugin keeps trying to connect.'
+    : 'Connecting again will not mend this, so tell the user.'
 
-/** `downs` gathered by why each is down, so the session can tell which to
- * tell the user of. */
-const byWhy = (downs: readonly BeadDown[]) => {
-  const groups: { readonly why: Down; readonly beads: Bead[] }[] = []
-  for (const { bead, why } of downs) {
-    const group = groups.find((each) => Equal.equals(each.why, why))
-    if (group === undefined) groups.push({ why, beads: [bead] })
-    else group.beads.push(bead)
-  }
-  return groups
-}
-
-/** What the session is to do about `downs`. */
-const whatToDo = (downs: readonly BeadDown[]) => {
-  const mending = downs.filter(({ why }) => mendsItself(why)).length
-  if (mending === downs.length)
-    return 'Nothing needs doing, since the plugin keeps trying to connect.'
-  if (mending === 0) return 'Connecting again will not mend this, so tell the user.'
-  const mends = mendingWays.map((way) => howTheSocketLetItDown[way])
-  return `Connecting again will mend only where ${mends.slice(0, -1).join(', ')} or ${mends.at(-1)}, so tell the user of the other beads.`
-}
-
-const watcherDown = (downs: readonly BeadDown[]): Omit<News, 'told'> => ({
+const watcherDown = (why: Down, beads: readonly Bead[]): Omit<News, 'told'> => ({
   content: [
-    ...byWhy(downs).flatMap(({ why, beads }) => [
-      isDown(why),
-      'These beads are not watched until it is back:',
-      ...listed(beads),
-    ]),
+    isDown(why),
+    'These beads are not watched until it is back:',
+    ...listed(beads),
     'Their watches are kept, and this session will be told when the watcher is back.',
-    whatToDo(downs),
+    whatToDo(why),
     'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
   ].join('\n'),
   block: { is: 'watcher', watcher: 'down' },
@@ -645,14 +608,19 @@ export const makeWatches: Effect.Effect<
       const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]))
       const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor))
       if (told.length === 0) return
+      const why = latestDown(told.map(({ known }) => known.connection))
+      if (why === undefined) return
       const downs = told.flatMap(({ bead, known }) => {
         const { connection } = known
         if (connection.is !== 'down') return []
         known.connection = offered(connection)
-        return [{ bead, known, why: connection.why }]
+        return [{ bead, known }]
       })
       yield* Queue.offer(news, {
-        ...watcherDown(downs),
+        ...watcherDown(
+          why,
+          downs.map(({ bead }) => bead),
+        ),
         told: Effect.sync(() => {
           for (const { known } of downs) known.connection = sent(known.connection)
         }).pipe(Effect.andThen(tellWhatWasHeld)),
@@ -1161,14 +1129,12 @@ export const makeWatches: Effect.Effect<
     watching: Effect.sync(() => {
       const all = [...watches.values()]
       if (all.length === 0) return told('This session watches no beads.')
-      const down = all
-        .map(({ known }) => downBecause(known.connection))
-        .filter(Predicate.isNotUndefined)
+      const down = latestDown(all.map(({ known }) => known.connection))
       const answered = all.some(({ known }) => known.connection.is === 'answering')
       return told(
         [
-          down.length > 0
-            ? `${areDown(down)} Each bead's status is the last one known.`
+          down !== undefined
+            ? `${isDown(down)} Each bead's status is the last one known.`
             : answered
               ? 'The watcher is answering.'
               : "The watcher has not answered yet. Each bead's status is the last one known.",
