@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d8",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["ask", "why", "choices"]},
+      {"id": "ask", "component": "Text", "text": "Should the harbour dredge the slipway as well?"},
+      {"id": "why", "component": "TextField", "label": "Why not?", "value": {"@path": "/input/why"}},
+      {"id": "choices", "component": "Row", "children": ["not_ours", "drop"]},
+      {"id": "not_ours", "component": "Button", "child": "not_ours_label", "action": {"event": {"name": "beads.dismiss", "userMessage": {"@call": "formatString", "args": {"value": "Not ours: ${/input/why}"}}, "context": {"why": {"@path": "/input/why"}}}}},
+      {"id": "not_ours_label", "component": "Text", "text": "Not ours to dredge"},
+      {"id": "drop", "component": "Button", "variant": "borderless", "child": "drop_label", "action": {"event": {"name": "beads.dismiss"}}},
+      {"id": "drop_label", "component": "Text", "text": "Drop the question"}
+    ]
+  }
+}

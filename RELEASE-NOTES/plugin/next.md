@@ -1,3 +1,3 @@
-beady-eye plugin 0.4.5
+beady-eye plugin 0.5.1
 
-Patch release, **0.4.4 → 0.4.5**.
+Patch release, **0.5.0 → 0.5.1**.

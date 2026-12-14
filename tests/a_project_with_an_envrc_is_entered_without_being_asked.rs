@@ -15,6 +15,7 @@
 
 mod terminal;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -193,6 +194,109 @@ fn a_configured_environment_command_wins_over_what_the_directory_implies() {
     );
 
     std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// An environment command the system would not start leaves the project
+/// unread, and the system's refusal is the reader's only lead on why, so it
+/// travels with the failure.
+#[test]
+fn an_environment_command_that_would_not_start_is_reported_with_the_systems_error() {
+    let cwd = a_project("unstarted");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.holds(THE_LAUNCHING_SHELLS);
+    an_environment_command(&cwd, "#!/bin/sh\nexit 0\n", 0o644);
+
+    assert_eq!(
+        failed_projects(&cwd, &tracker),
+        serde_json::json!([{
+            "project": THE_CONFIGURED_PROJECT,
+            "tracker": {
+                "reason": "no-environment",
+                "error": "Permission denied (os error 13)",
+            },
+        }])
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// An environment command that is not there is refused by the system too,
+/// and says so the same way.
+#[test]
+fn an_environment_command_that_is_not_there_is_reported_with_the_systems_error() {
+    let cwd = a_project("missing");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.holds(THE_LAUNCHING_SHELLS);
+    an_environment_command(&cwd, "#!/bin/sh\nexit 0\n", 0o755);
+    std::fs::remove_file(cwd.join(THE_ENVIRONMENT_COMMAND)).expect("the script is ours to remove");
+
+    assert_eq!(
+        failed_projects(&cwd, &tracker),
+        serde_json::json!([{
+            "project": THE_CONFIGURED_PROJECT,
+            "tracker": {
+                "reason": "no-environment",
+                "error": "No such file or directory (os error 2)",
+            },
+        }])
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// What an environment command wrote stays off the screen and out of the
+/// JSON. The command may produce the tracker's password itself, which `bdi`
+/// was never handed and so cannot take out.
+#[test]
+fn what_a_failed_environment_command_wrote_is_not_reported() {
+    let cwd = a_project("refused");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.holds(THE_LAUNCHING_SHELLS);
+    an_environment_command(
+        &cwd,
+        "#!/bin/sh\necho 'loaded the tracker as tekeli-li' >&2\nexit 1\n",
+        0o755,
+    );
+
+    assert_eq!(
+        failed_projects(&cwd, &tracker),
+        serde_json::json!([{
+            "project": THE_CONFIGURED_PROJECT,
+            "tracker": {"reason": "no-environment"},
+        }])
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// What the script a config names as the project's environment command is
+/// called, in the project's own directory.
+const THE_ENVIRONMENT_COMMAND: &str = "enter-the-project";
+
+/// A script in `cwd` holding `body` with `mode`, which the config names as
+/// the project's environment command.
+fn an_environment_command(cwd: &Path, body: &str, mode: u32) {
+    let command = cwd.join(THE_ENVIRONMENT_COMMAND);
+    std::fs::write(&command, body).expect("the script is ours to write");
+    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(mode))
+        .expect("the mode is ours to set");
+    configured(
+        cwd,
+        &format!(
+            "[[projects]]\nname = \"{THE_CONFIGURED_PROJECT}\"\npath = \"{}\"\nenvironment_command = \"{}\"\n",
+            cwd.display(),
+            command.display()
+        ),
+    );
+}
+
+/// The projects a run from `cwd` names as unread, read from its JSON.
+fn failed_projects(cwd: &Path, tracker: &ShimmedTracker) -> serde_json::Value {
+    let out = bdi(cwd, &tracker.environment());
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    let snapshot: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {said}"));
+    snapshot["failed_projects"].clone()
 }
 
 /// The search that decides whether to enter a directory is made from that

@@ -38,7 +38,7 @@ use super::{Asked, Awaited, Wanted};
 /// `debug_assert!(window < patience)` in `waiting` would cover it too and is
 /// not available: the tests that are about the window construct one longer
 /// than the patience on purpose.
-const WINDOW: TimeDelta = TimeDelta::milliseconds(200);
+pub(super) const WINDOW: TimeDelta = TimeDelta::milliseconds(200);
 
 /// What has been asked for and not yet collected.
 ///

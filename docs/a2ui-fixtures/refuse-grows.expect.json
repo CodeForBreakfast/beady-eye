@@ -1,0 +1,6 @@
+{
+  "about": "A CheckBox bound past the end of a list a template draws, so ticking it would lengthen the list",
+  "bead": "ark-7e4",
+  "draws": false,
+  "because": "grows"
+}

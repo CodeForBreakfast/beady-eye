@@ -1,0 +1,16 @@
+{
+  "about": "Tabs with a title bound to the data model, showing its first tab, which holds a Button",
+  "bead": "ark-7dy",
+  "draws": true,
+  "texts": [
+    {"component": "heading", "text": "Two crews tendered for the north berth."},
+    {"component": "saltmarsh_terms", "text": "£3,850.50 and one day on site."}
+  ],
+  "presses": [
+    {
+      "press": "award",
+      "at": "2027-03-04T10:00:00Z",
+      "respond": "Award the dredge to Saltmarsh Marine\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7dy\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-04T10:00:00Z\",\"userMessage\":\"Award the dredge to Saltmarsh Marine\",\"context\":{\"crew\":\"saltmarsh\"}}}"
+    }
+  ]
+}

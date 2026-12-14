@@ -92,6 +92,7 @@ coin one — and say so.**
 | **unplaced** | *coined* | a failure bd exited non-zero with that no phrase `bdi` knows places, so `bdi` can name nothing about it but the command and what bd said. Neither project classifies bd's failures. |
 | **freshness** | *coined* | how stale one project's rows are, said beside its name: a mark for how the read of it is going, and how long ago the rows were last read. Neither `bd` nor herdr has a word for it. |
 | **armed** | *coined* | a project set to ask to be read again at a known instant. Neither project names it: the ask is `bdi`'s own. Armed by the read that came back and disarmed by the ask it makes, so a project always has a read outstanding or an ask armed — a project with neither is a project nothing will ever read again. A project with a producer and no poll is never armed. |
+| **hold** | *coined* | the minute a view goes on drawing what a watcher that has gone last said of each project, before it reads the project itself (see *A view reads through the watcher*). Neither project has a watcher to lose. |
 | **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, and the server and database where the entry names a database in place of a checkout. Together they decide the tracker bd reaches. Neither project names them together. |
 | **written** | *coined* | a project `bdi` has just made a light-touch write to: a `written <project>` line on the watcher's socket. The watcher reads the project again, and tells no watch of it how current it is until a read begun since the line has come back. Neither project names this: the channel is `bdi`'s own. |
 | **covered** | *coined* | a project something outside `bdi` has said it is watching, with nothing changed: a `covered <project>` line on the inbound channel. A covered line, and a read of the project coming back, each vouch for its rows for `[changes] covered_for_seconds`. The first covered line stands down the poll of a project that says nothing about `poll`, for the rest of the run. A project that does not poll and that nothing has vouched for in that time has **lapsed**, and its mark says so. Neither project names this: the channel is `bdi`'s own. |
@@ -120,6 +121,7 @@ coin one — and say so.**
 | **address** | *coined* | where the web page shows one bead, `/<project>/<id>`, each part percent-encoded, with the project as the config names it. A client composes it from the bead's project and id and nothing else. |
 | **cell** | *coined* | one named thing a bead's row draws, in whichever block the row's layout puts it: a built-in — `glyph`, `id`, `title`, `badges`, `progress`, `agent`, `anomalies` — or one badge as `badge.<key>`. Notes and the fold's counts are not cells; they trail the state whatever the layout says. Neither project names the parts of a drawn row. |
 | **light-touch write** | *coined* | a small decision a person makes on a bead, which `bdi` carries to the tracker as one bd command: a comment, a close, a reopen, a response or a dismissal, a deferral, a released claim or a priority (see *Light-touch writes*). Neither project names the set. |
+| A2UI surface | [A2UI](https://a2ui.org) | what an A2UI renderer draws from a `createSurface` message. A bead keeps one in its metadata under the convention [A2UI surfaces on beads](a2ui-surfaces.md) (see *A2UI surfaces*). Written in full, because this document also says "surface" in its everyday sense |
 
 ### Three different things are called "blocked"
 
@@ -170,11 +172,12 @@ light-touch write is one bd command:
 | comment | `bd comments add` | `m` | yes |
 | close, with a reason or none | `bd close`, with `--reason` where one is typed | `x` | yes |
 | reopen | `bd reopen` | `o` | yes |
-| respond to a human-needed bead | `bd human respond --response` | `R` | yes |
-| dismiss a human-needed bead | `bd human dismiss` | `X` | yes |
+| respond to a human-needed bead | `bd human respond`, with the answer in `--file` where that bd's help lists it, and in `--response` everywhere else | `R` | yes |
+| dismiss a human-needed bead, with a reason or none | `bd human dismiss`, with the reason after the bead where one is given | `X` | yes |
 | defer until a date | `bd defer --until` | `z` | yes |
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
+| set or clear a bead's A2UI surface | `bd update --set-metadata` or `--unset-metadata`, on the key `[a2ui] surface_key` names | none | no |
 
 Each write goes into `bdi bd` once, in `collect/bd.rs`, and the terminal's
 bead view and a writable `bdi web` call the same function `bdi bd` does. That
@@ -187,7 +190,15 @@ tells the watcher the project changed, as *Telling `bdi` a project changed*
 says. Releasing a
 claim rests on the anomaly for a claim with no live agent, so only the
 terminal offers it, because `bdi web` reads no agents. It names the holder,
-so bd refuses it if the bead's assignee has changed since.
+so bd refuses it if the bead's assignee has changed since. Which writes a
+bead takes is one rule, in `view/offered.rs`, which both viewers read, so
+neither offers a write the other would refuse.
+
+The surface-key write is the one metadata write, as Graeme ruled. It sets or
+clears only the key the configuration names under `[a2ui] surface_key`, and
+refuses every other key. Where no key is named, it refuses every metadata
+write and says why. Only `bdi bd` carries it, and the terminal and the web
+page offer no form for it.
 
 The terminal and `bdi bd` name no actor, so bd records the one the project's
 environment gives it, as it would for the person's own bd. A writable web page
@@ -565,6 +576,34 @@ Nothing in the model knows what `pr_ref` means. It knows a key was
 configured, found on a bead, and should be drawn. A setup with different keys —
 or none — works the same way.
 
+The key that holds a bead's [A2UI](https://a2ui.org) surface is named the
+same way, as badge keys and `join.pane_key` are:
+
+```toml
+[a2ui]
+surface_key = "a2ui_surface"
+```
+
+`bdi` draws nothing from a key no configuration names.
+
+## A2UI surfaces
+
+[A2UI surfaces on beads](a2ui-surfaces.md) is a convention on plain bd for
+showing part of a bead as an A2UI surface, which a writer stores in the bead's
+metadata and a viewer draws under the description. This document links
+it rather than defining the format.
+
+`bdi` implements the convention as a viewer where `[a2ui] surface_key` names
+`a2ui_surface`, the convention's key. The bead window draws a bead's A2UI
+surface under its description, as *The bead* says, and falls back to
+the description where the convention's section 2 says a viewer does, as
+*Degradation is the rule either way* says. `bdi web` draws the surface
+under the description with A2UI's own renderer, as *The web page* says. A
+reader's press on a surface's Button answers the bead on a writable page,
+as *The web page* says, and in the bead window, as *The bead* says. Either
+press answers only through bd's `human` commands, by the convention's
+section 3, and the description stays the bead's record.
+
 ## Data sources
 
 Verified against a live herdr session, 2026-08-30.
@@ -572,8 +611,8 @@ Verified against a live herdr session, 2026-08-30.
 ### bd
 
 Every call `bdi` makes to bd is spelled in one place, `collect::bd::asked`, and
-the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked` and one
-`bd sql` probe. `bd dep tree` is not among them. An earlier draft of
+the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked`, one
+`bd sql` probe, and `bd comments` for the bead window. `bd dep tree` is not among them. An earlier draft of
 this section described a per-root `bd dep tree <root> --direction=up --json`
 walk as the tree source; that call was replaced and its row shape survives
 nowhere in `bdi` (`bdi-r95`, `bdi-7ao.12`).
@@ -605,6 +644,7 @@ A row carries:
 | `metadata` | the whole map, inline |
 | `updated_at`, `started_at`, `closed_at`, `assignee` | the age rules, and the bead window's head |
 | `created_at`, `created_by`, `labels` | the head alone. `created_by` is the row's own field; the row's `owner` is an address and nothing reads it |
+| `comment_count` | whether the bead window reads the bead's comments, and with `updated_at`, when it reads them again |
 
 **A `depends_on_id` can name another project's bead.** bd stores a `bd dep
 add` whose target has a different prefix as an external dependency, and writes
@@ -1362,6 +1402,14 @@ reproduce, and the rungs compose rather than excluding one another:
 | both commands | what the environment command produces, with the credential command run inside it and its stdout replacing the password |
 | `database = "…"` in place of a `path` | any of the above, entered in a directory `bdi` keeps for the database, with the server `[dolt]` names set in bd's `BEADS_DOLT_SERVER_*` variables over whatever the environment holds |
 
+A project read by `database` has no checkout, and so no git remotes from
+which gh could take the repository a gate naming none waits in. Its entry
+names one with **`repo`**, as `OWNER/REPO`. A project read from its checkout
+takes the repository gh would ask about there, unless its entry names `repo`
+too. bd's `gate check` runs `gh pr view` with no `--repo` for such a gate, so
+gh's choice is what settles it, and `bdi` follows that choice rather than
+reading `origin` alone. `collect/discovery.rs` says how gh makes it.
+
 The environment command is a wrapper the reader would type themselves —
 `direnv exec .`, `nix develop -c`, `mise exec --` — and it runs in the
 project's own directory, which is what lets it be written relative. `bdi`
@@ -1657,7 +1705,11 @@ environment_command = "nix develop -c"
   permission it refused the spawn on — so a machine with no bd at all can fail
   `EACCES`, and neither *installed* nor *not installed* may be said of it.
   `unstartable` is that answer, and it is also the one anything unable to tell
-  the three apart falls to, so what it claims stays true either way. The last
+  the three apart falls to, so what it claims stays true either way. It is
+  also the answer to `EMFILE` and `ENFILE`, the one place the error is read:
+  POSIX gives both one meaning everywhere, that `bdi`'s process or the
+  system has no descriptor left for the pipes, and neither is a verdict on
+  the bd it was starting. The last
   is bd refusing the command line before it runs, in cobra's words (`unknown
   flag`, `unknown shorthand flag`, `unknown command`): a bd older than a flag
   `bdi` uses, which is what a bd below README's floor looks like, and the
@@ -1825,6 +1877,65 @@ and the live panes still working in its project render under that project's
 own line, as they do under any project's. A root shown without its beads beats
 a root silently missing — the same principle as the default filter.
 
+**A bead's A2UI surface the window cannot draw falls back to the
+description,** under one quiet line saying why. These are the reasons in
+section 2 of [A2UI surfaces on beads](a2ui-surfaces.md): the stored value is
+not a JSON string holding one whole A2UI v1.0 `createSurface` message, in
+which every call to a basic catalog function gives the arguments the catalog
+defines for it, as A2UI's reference renderer checks them, whether the call is written as JSON or inside a
+`formatString` template, and every `${` a template does not escape opens an
+expression that reads by the grammar of A2UI's reference renderer, and
+every component has an id other than the empty one, which that renderer
+takes for a missing id, and every component and call resolves to a catalog, its own or the surface's
+default, as that renderer resolves them, and every extension its metadata
+or a component's names is named by an identifier; its
+version is
+not `1.0`; its `surfaceId` names another bead; it names a catalog other than
+A2UI v1.0's basic catalog; it uses a component the basic catalog does not
+define; or it calls a function the basic catalog does not define. The line quotes the
+version, the bead, the catalog, the component or the function the surface
+named, cut short past sixty-four characters. An extension's name is held
+to the identifier rule exactly in its ASCII characters, and of its other
+characters only whitespace is refused, so the window draws a few surfaces
+that renderer refuses. The window adds one reason of its own: a surface is too large for
+the terminal to draw where it nests its components more than sixty-four
+deep, where it expands into more than ten thousand components, counting a
+template's component once for each item it is drawn for, where a `formatString` template is longer than ten thousand
+characters or made of more than a thousand pieces, where it nests one
+expression in another more than sixteen deep, counting each `${` and each
+argument, where a template read from its data model expands
+another more than sixteen deep, or where drawing it costs more than a fixed
+budget of a million. Each component drawn and each cell of a row laid
+side by side costs one. Each row drawn costs one, and one more for every
+sixteen bytes it holds. A Card pads each row inside it to its width, and
+children side by side pad each cell to its column's width, so each checks
+the budget can pay for that padding before laying it. A text is laid out as Markdown, which can write
+out more than the text holds, such as a link's destination after every
+link to it, so its layout stops once the rows it is writing, and the
+destinations it holds until their links close, would cost more than is
+left. A
+value costs one for each value inside it, and its text costs one for every
+sixteen bytes, each time the surface resolves it. Following a path into the
+data model costs one, and one more for every sixteen bytes of the pointer it
+follows. A pattern may compile to four kilobytes, and one that compiles
+larger matches nothing. Each match costs 257, and 256 more for each byte of
+the value, as though the pattern compiled to the most it may. A check's message
+only adds to the drawing, so a second budget of a million pays for the
+messages and for reading the checks of each input, and of each Button whose
+press does nothing in the window. A component whose checks would cost more
+than that budget has left, or expand a template too deep, says none of their
+messages, and so does a message that would cost more than is left to lay
+out. Either way the window draws the rest of the surface on its own budget. The
+convention sets no limit, and these keep one bead from costing the window
+more than any reader could read. The window refuses a surface, too, where
+one of its inputs could lengthen a list a template draws. Its limits are
+checked as the surface is read, and an edit there could take it past them
+after that. `bdi web` refuses every surface the window
+refuses on reading it, for the same reason, but for the budget, which
+belongs to the window alone. The budget counts the rows the terminal lays
+out, so it changes with the window's width, while the page leaves its
+layout to the reader's browser.
+
 ### Bead ids are not unique across trackers
 
 Each tracker sets its own id prefix and no one coordinates them, so two trackers
@@ -1896,8 +2007,29 @@ against a server already near its cap, and the server refused some of them,
 measured 2026-11-28. So every bd call `bdi` makes to read a tracker or
 settle a gate first waits for one of sixteen slots. The bound is one
 process's share: other processes on the machine, and other machines, hold
-connections to the same server, and it can still refuse one. A bd call that
-never returns keeps its slot, so sixteen of them stall every read.
+connections to the same server, and it can still refuse one.
+
+**Each bd call is waited for no longer than `[bd] deadline_seconds`, 60s by
+default, and a failed dial is tried again inside that time.** The deadline is
+configured because a tracker whose calls always take longer than it would
+never be read. A call still running at its deadline is stopped,
+and its tracker reads as not answering, so a call that never returns gives
+its slot back rather than holding it. Without the deadline, sixteen stalled
+calls would stall every read. Under a load of 53 to 79 the slowest bd calls
+measured took about 42s, on 2026-11-28. A call whose dial of the server
+failed, refused or timed out, or whose connection the server dropped, is
+made again after 1s, and each wait after
+that is twice the one before, while the deadline has room for it. A server
+at its cap refuses a few connections in each heavy read and takes the next.
+Each try takes a slot and gives it back before the wait, so a read waiting
+to try again holds up no other read. A project's read is several calls in
+turn, and they share 15s for trying again, counted from when the tracker is
+opened. So a server refusing every dial still answers well inside the minute
+a client of `bdi watch` waits for its first answer. A read that spends them
+all and then makes a call as slow as the slowest measured still answers
+inside that minute. A try that gets no slot before the
+deadline or the end of those 15s is not made, and the read
+answers with the dial that failed.
 
 Measured 2026-09-01 against this project's tracker with bd 1.2.2, when the
 probe was the whole working root, `dolt_hashof_db()`: the probe 0.203–0.205 s
@@ -2049,7 +2181,9 @@ setup: a Dolt trigger, a git hook, a bd wrapper, a systemd path unit, a cron
 comparing a head hash, someone typing the line. `bdi` builds in two producers.
 The first is bd's own: `bdi watch` follows the event stream of each tracker
 whose project names its `bd serve`, since that stream is beads' interface for
-exactly this and carries every client's writes.
+exactly this and carries every client's journalled writes. bd journals a
+write only where the process making it asks bd to, so the stream does not
+stand the project's poll down. The poll reads what the stream missed.
 
 **The second is `bdi`'s own light-touch writes.** Once bd has taken a write
 made through `bdi bd`, the terminal or a writable `bdi web`, `bdi` sends
@@ -2244,7 +2378,10 @@ one run.
 
 **What shows that failure is the lapse.** A project that does not poll is
 vouched for by each read of it that comes back and each covered line naming
-it. Once `[changes] covered_for_seconds` passes with neither, its mark turns to
+it. A read the run makes itself vouches as it comes back. Rows the watcher
+answered vouch only from its `as_of`, so a view drawing what a gone watcher
+last said renews nothing.
+Once `[changes] covered_for_seconds` passes with neither, its mark turns to
 `?` in the colour that asks to be looked at, and the age beside it goes on
 counting from its last read. A change report renews it through the read it
 causes. The next word or read puts `✓` back. A read on its way, one that has
@@ -2302,8 +2439,15 @@ queue does not fill. A full queue would leave every connect waiting, and on
 macOS refused as a dead socket's is, so another `bdi` would take the name of
 a live one. Where even the spare cannot be had, the connection stays queued
 and the next try would fail at once, so the accept loop waits a tenth of a
-second between tries rather than spin a core. The socket serves connections
-again once the run has a descriptor free. A connection is read, answered and
+second between tries rather than spin a core. Another thread can take the
+spare's descriptor in the moment it is given up. The run then holds the
+spare again on the next descriptor to free, before it takes any connection,
+and tries for one every tenth of a second while nothing waits. That leaves
+it where it was before it lost the spare, turning connections away at its
+limit. Serving that descriptor to a connection instead would leave the run
+holding no spare, and the next connection would wait with nothing to turn
+it away. The socket serves connections again once the run has a descriptor
+free beyond the spare. A connection is read, answered and
 hung up on through the one descriptor it was taken on, so one free is room
 enough to serve it. A socket accepts only once a connection waits on it, so
 a socket with nothing waiting holds no descriptor back from one that has. It
@@ -2334,6 +2478,7 @@ and each change after that.
 |---|---|---|---|
 | a view | each project it draws, closed beads included | every bead with its parent and dependencies, readiness, and each project's freshness | seconds, and one poll is tolerable |
 | `bdi --json` and `--beads` | the same, read once | the same | no bound, since the answer says how old it is |
+| `bdi gates` | every project it settles | which projects changed, and that the others have not | seconds, and one poll is tolerable |
 | a script mirroring beads into another system | its own project, and single beads in other projects | `status` and `ready`, and only while the tracker is answering | minutes |
 | a bar widget counting beads | one project, or all of them | the beads carrying a label or a status, counted | one poll |
 | a list of beads waiting on a person | every project | the beads carrying a label, and their text | one poll |
@@ -2387,6 +2532,21 @@ reopened inside one poll is never sent closed. The source keeps each row as bd
 printed it and not as `bdi` parsed it, so a field `bdi` never reads still
 reaches a consumer, and a field a later bd adds needs no change here.
 
+**Each project is answered as its own tracker's read returns.** A read of
+every project, such as the first after a start, hands the watcher each project
+as soon as its tracker has answered, so a slow tracker delays only itself. A
+bead whose blocker sits in a project not yet answered is held as not ready,
+because nothing read says the blocker is finished. Its project is answered
+again once that tracker answers and the bead's readiness moves.
+
+**No project's read waits on another's.** The watcher starts a project's
+read as soon as it is due: once the window after a producer's line is out, or
+when its poll comes round, whatever other projects' reads are still out. A
+change reported in a project whose read is out earns that project a read of
+its own once that read returns, because the change may have landed after the
+read passed it. A view still reads one thing at a time, as *Refresh*
+describes, because where a watcher runs the view reads no tracker of its own.
+
 **One per machine, found by its path.** The watcher's socket is its own, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` unless it is told a path, and it
 makes every check *Where the socket may sit* makes. It is a separate path
@@ -2430,12 +2590,23 @@ watch summit-works                                one project
 watch summit-works smt-4kd3p.20                   one bead
 watch summit-works smt-4kd3p.20 <agent_session>   one bead, watched from an agent session
 watch-all summit-works                            one project, closed beads included
+watch-all summit-works brief                      the same, finished beads without their free text
 ```
 
 The key is `(project, id)` as everywhere else, so a blocker in another project
 is watched the same way as a bead in the consumer's own. A connection may
 carry as many lines as the consumer likes, and a bead two of them name is sent
-once.
+once. The watcher reads a connection's next line only once the answers waiting
+for it are few, so a consumer that sends every line at once is answered every
+one, however slowly it reads.
+
+**`unwatch summit-works smt-4kd3p.20` takes back the line that named one
+bead,** with every agent session that line named, and the connection carries
+on. A watch on the whole project still covers the bead. The watcher answers it
+with nothing, unless it refuses it as it refuses a watch: `unknown-project`
+for a project it does not read, and `malformed` for an `unwatch` naming
+anything but one bead. A connection that takes back every bead it named in a
+project is sent nothing more about that project.
 
 The watcher answers with the beads as they stand, then with each change.
 `watch` on a project starts from its beads that are not closed. `watch-all`
@@ -2445,6 +2616,17 @@ come to outnumber the rest many times over, and a consumer acting on live work
 should not be sent them each time it connects. From there both send every
 change, so a `watch` is told of a bead closing and of a closed bead reopening.
 A bead named on a line of its own is sent whatever its status.
+
+**`watch-all summit-works brief` sends each finished bead's row as
+`bd list --brief` prints it,** without its `description`, `design`,
+`acceptance_criteria`, `notes`, `payload` and `waiters`. That is what
+`--beads` sends, because its listing never shows a finished bead's free text,
+and that text is most of what a tracker holds. An unfinished bead is still sent
+whole, and so is a finished one where any other line on the connection watches
+the whole project without `brief`. Such a line has each finished bead already
+sent briefly sent again whole. A watcher from before the form refuses it as
+`malformed`, and a consumer refused that way takes the watcher as one it cannot
+read.
 
 **An `agent_session` named on a bead's line is watching that bead.** The
 watcher tells each view which agent sessions are watching its beads. Only a
@@ -2494,7 +2676,7 @@ watch is answered by the freshness line alone.
 **A freshness line** says how current a project's beads are:
 
 ```json
-{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "protocol": 1, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
+{ "line": "freshness", "project": "summit-works", "as_of": "2026-08-30T10:22:14Z", "tracker": "ok", "lapsed": false, "events": "ok", "seq": 412, "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/home/mira/summit-works", "environment_command": ["direnv", "exec", "."] } }
 ```
 
 It closes every answer the source gives for the project. It follows the beads
@@ -2517,7 +2699,9 @@ nothing vouching for it, such as a project whose stream is down. The watcher
 sends the freshness line alone when that happens, and the next read or vouch
 sends one with `lapsed` back to `false`. A project that has never been
 read is sent no beads, and its `as_of` is `null`. `events` is explained under
-*bd's events*. `reach` is the `path` and `environment_command` the watcher's
+*bd's events*. `seq` is the last record of the project's journal that the
+beads sent are at least as new as, because the journal was read up to it
+before they were. It is `null` for a project whose journal has not been read. `reach` is the `path` and `environment_command` the watcher's
 config gives the project, which together decide the tracker bd reaches, with
 the command as a list of words. A project read from its server with no
 checkout adds `server`, which holds its `host` and `database`, and its `port`
@@ -2538,6 +2722,11 @@ on the freshness line rather than on a greeting, because producers share the
 socket and read their first line as their answer, and because a consumer
 takes nothing from an answer before its freshness line arrives.
 
+`unwatch` is `true` from a watcher that takes an `unwatch` line. A watcher
+from before the line sends no such field, and answers an `unwatch` line as a
+producer's, in words a consumer cannot read. So a consumer sends `unwatch`
+only on a connection whose freshness line has said it may.
+
 **A watching line** names every agent session watching a bead, and goes to
 each connection with a `watch-all` on its project:
 
@@ -2554,7 +2743,7 @@ finds the field missing still believes each watching line, but cannot take a
 bead that no line names as watched by nobody. It is sent one more whenever that set of agent
 sessions changes. An agent
 session stops watching when the last connection naming it on that bead
-closes, so the line after it has `"agent_sessions": []`. It says nothing a
+closes or takes the bead back, so the line after it has `"agent_sessions": []`. It says nothing a
 tracker holds, so it waits for no read and no freshness line follows it.
 
 **An alive line** goes out on every connection every 20 seconds, whatever else
@@ -2574,7 +2763,7 @@ else on the connection:
 ```
 
 `unknown-project` is a project the watcher does not read, and `malformed` is
-a `watch` or `watch-all` in none of the five forms above. A `bdi` older than
+a `watch` or `watch-all` in none of the six forms above. A `bdi` older than
 `watch` answers `unknown watch <project>`, the inbound channel's answer to a
 name it does not know, which is how a consumer can tell it has reached one.
 A watcher older than agent sessions refuses a bead's line naming one as
@@ -2674,15 +2863,26 @@ project's probe moves, the source runs `bd events tail --since` with the last
 than its probe, and a record reaches a consumer as fast as a bead line does:
 within one poll, or as soon as a producer reports the project. The watcher
 keeps each project's last `seq` in memory and nowhere else, and starts from
-the journal's end as it finds it. It finds the end by reading the whole
-journal once, at its first read of the project, and sends none of it,
-because bd answers no cheaper question about where a journal ends. bd
-refuses a read from below what it has kept, and its refusal names the oldest
-and newest `seq` it holds. At the first read the newest is the end. Later,
-the refusal means records were pruned before the watcher read them, so the
-freshness line says the journal is unreadable for that answer, and the next
-read starts at the oldest record bd kept. Any other failed read leaves the
-`seq` where it was, so the records are read once the journal answers again.
+the journal's end as it finds it.
+
+**The first read asks where the journal ends and reads no record.** bd has
+no subcommand that answers that, so the source asks `bd sql` for the
+`bd_events_seq` counter, which is what bd itself reads for the head its
+refusal of a pruned read names. A tracker with no row there has journalled
+nothing, and its journal ends at 0, as bd reads it. Reading the whole
+journal instead would cost in proportion to its length, and a watcher's first
+answer waits for every project's first read. A tracker that refuses `bd sql`,
+as bd's embedded Dolt does, has its end read from its whole journal once.
+Every other failure, a missing counter table included, is reported as a
+journal that will not answer, and the end is asked for again at the next
+read.
+
+bd refuses a read from below what it has kept, and its refusal names the
+oldest and newest `seq` it holds. After the first read, that refusal means
+records were pruned before the watcher read them, so the freshness line says
+the journal is unreadable for that answer, and the next read starts at the
+oldest record bd kept. Any other failed read leaves the `seq` where it was,
+so the records are read once the journal answers again.
 
 bd can also follow a journal, with `--follow`, and a record would then arrive
 about a second after it was written with no producer involved. It was turned
@@ -2718,19 +2918,35 @@ provider and still makes the join, because the watcher does neither. It
 keeps an inbound channel it opened before the watcher took it, and passes on
 to the watcher each line a producer says there, because the view draws what
 the watcher holds. `bdi --json` and `--beads` watch the same way, read as far as each
-project's freshness line and hang up.
+project's freshness line and hang up. `--beads` adds `brief` to each line.
 
 **Where none is running, a view reads its trackers itself**, as *Refresh*
 describes. A setup that starts no watcher loses nothing by it. One that
 starts one has each tracker read once on a machine, however many views,
 one-shots and other consumers are looking at it.
 
-**A view whose watcher goes away reads every project itself at once**,
-rather than waiting for each project's next poll, because the answers it
-holds would go stale with nothing to say so. It looks for a watcher again
-every `refresh_seconds`, which is as long as a project read by the view
-itself waits for its next poll. A view that started with no watcher looks
-for one the same way.
+**A view whose watcher goes away holds what the watcher last said for a
+minute**, and reads no tracker itself until then. Every view on a machine
+loses the watcher at the same moment, and each reading every project then
+would put every view's reads on the trackers at once, which is the load the
+watcher is there to spare them. While it holds, the view draws each project
+as the watcher last said it, each project's freshness shows its age, and the
+foot says the watcher is down. The minute is the one a one-shot and the
+plugin already allow a watcher to answer in. It runs from the watcher going,
+so a watcher that comes back and answers nothing does not lengthen it. Each
+project a watcher answers for in the meantime is the watcher's again, and if
+that watcher goes too, the project is held a minute from its going. Once
+the minute is up, the view reads for itself every project no watcher has
+answered for since, from then on, and each of those is read at once rather
+than at its next poll. Each view ends its hold at a point drawn at random
+within the `refresh_seconds` after the minute, so the views that lost one
+watcher together do not read their trackers together. `bdi web` holds the
+same way.
+
+A view looks for a watcher again every `refresh_seconds`, which is as long as
+a project read by the view itself waits for its next poll. A view that
+started with no watcher looks for one the same way, and reads every project
+itself from the start, since it holds nothing a watcher said.
 
 **A one-shot reads for itself every project the watcher does not answer
 for.** The watcher answers for a project when its freshness line arrives
@@ -2757,10 +2973,118 @@ and `bd`. The run's own trees work out `bdi`'s readiness again, so the screen
 and `--json` say what a read of their own would say, whichever projects it
 read itself.
 
+**A one-shot waits for the watcher to catch up with a write.** A run that
+reads once asks each project's bd serve, where its entry names one, where the
+journal ends. It takes the watcher's answer for that project once its
+freshness line's `seq` has reached that head, so a read made straight after a
+write takes the write in. The watcher hears of the write on the stream and
+reads the project in a few seconds, which is sooner than the one-shot could
+read the tracker itself. A project the watcher has answered and not caught
+up on within 15 seconds of the run starting is read by the run itself. One
+whose bd serve gives no head is taken as it stands, as is an answer with no
+`seq`, such as one for a project that does not claim `events_journal`,
+because nothing says how far behind it is. The 15 seconds are the run's and
+not each project's, so several projects behind cost the run one wait. Asking
+bd serve for the head is given up on after 2 seconds, and a project asked for
+once the 15 seconds are up still has its head asked for. The wait for the
+watcher's first answer is still the minute above.
+
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So
 `generated_at` says how old the answer is, which is the only bound a one-shot
 consumer has.
+
+### `bdi gates` reads through the watcher
+
+**Where a watcher is running, `bdi gates` reads no tracker the watcher
+answers for, and needs no other follower of the trackers' events.** The
+point is to keep connections to a tracker server down, with one process per
+machine feeding every interested client. It takes from the watcher both what
+its gates are and when to read them again.
+
+**A project's gates are read from the beads the watcher holds of it.** The
+watcher answers for the project as it answers a one-shot: with the `reach`
+the run's own config gives the project. Its gates are the beads of type gate
+that are not closed, as `bd gate list` lists them. The beads a gh:pr gate
+holds back are the beads whose `blocks` edges name it, as `bd dep list
+--direction=up --type blocks` answers. The bead a bead gate awaits is the
+one the watcher holds under that id, and only an id it holds none under is
+asked of bd. A project the watcher does not answer for is read from bd as
+it would be with no watcher. Every project is read from bd at once when the
+watcher goes, and from then on as it would be with no watcher.
+So is a project the watcher could not read, since its read can fail on a
+call `bdi gates` never makes. `bdi gates` waits on the watcher's answer no
+longer than `[bd] deadline_seconds`, as it would wait on bd, and reads the
+project from bd once that runs out.
+
+**Each gate is checked with bd before it closes.** What the watcher holds
+can be older than bd's record of a gate. The gate may have closed since, its
+timer may have been extended, or it may now wait on another pull request,
+issue or bead. So `bdi gates` lists the project's gates from bd before it
+closes one, once for all the gates it closes there together, and closes each
+only where bd still lists it open and waiting on what settled it. A bead the watcher holds closed is read from bd before
+a gate awaiting it closes, since it may have reopened. The gates a pull
+request settles are listed from bd before GitHub's answer is weighed, so a
+gate moved to another pull request is not settled on the old one. Where bd
+holds a gate otherwise than it was read, the project is read from bd at
+once, so a timer since extended runs to its new deadline. Gates close rarely,
+so these reads are rare too.
+
+**A bead's comments are still read from bd.** The watcher holds none.
+`bdi gates` reads them only before telling a bead something it has not told
+it since it started, so the read is rare and bounded.
+
+**A bead gate whose bead has closed is asked about at every look that holds
+it open.** The watcher's answer after a close can come from a read made
+before it, which still holds the gate open. bd then lists the gate closed,
+so nothing is written. Once an answer holds the gate closed, it is asked
+about only as a new gate is, so a gate reopened later is closed again.
+Nothing orders the watcher's answers around a write, because bd is the
+record each close is checked against.
+
+**Each pass reads a project from one source.** Every look, and every read
+a change, a deadline or a delivery prompts, chooses at its start whether to
+read each project from the watcher or from bd. It then takes the project's
+gates, the beads its bead gates await and any read again in that pass from
+that one source. Mixing the two let an older answer from one side undo a
+newer read from the other. A project is read from bd when it polls, when its
+last read failed, and when `bdi gates` has written to it or found a gate in
+it moved since its last read from bd. A poll is what `poll` or `--poll`
+asked for, and the watcher may not poll the project itself, nor hear of a
+write `bdi gates` made. Once a producer tells `bdi gates` itself of a change in a
+project, the project is read from bd for the rest of the run, since the
+watcher may never hear of it. A bead is read from bd when the gate's project
+or the bead's last came from bd, chosen or because the watcher did not answer
+for it, since the side reading bd is the one to trust. The checks
+with bd before a close are the one exception.
+
+**A project the watcher holds as lapsed is read from bd.** Nothing has
+vouched for its beads, so they may be out of date. The watcher's answer that
+lapses it, or that says it could not read the tracker, is taken as a change,
+so `bdi gates` reads the project from bd at once and then as it would with no
+watcher.
+
+**It watches every project it settles, and takes each answer as a producer's
+line.** An answer that brings bead or gone lines says the project changed, so
+`bdi gates` reads its gates again on the spot. An answer of a freshness line alone is the
+watcher vouching that nothing moved. It counts as `covered <project>`, which
+stands an until-covered poll down and keeps the project from lapsing. Telling
+a change for a vouch would read bd on every vouch and never stand a poll
+down, which is the load this exists to remove.
+
+**Past the first, an answer that vouches for nothing `bdi gates` reads says
+nothing.** These are an unreachable tracker, a project the watcher holds as
+lapsed, a `reach` other than the run's own config gives, and a watching
+line. Silence is what lapses the project, as it lapses one whose producer
+has gone quiet. The tracker may have moved while the watcher said nothing
+`bdi gates` reads, so the next answer that vouches counts as a change even
+when it brings no beads.
+
+**A watcher that goes says nothing either.** A view reads every project
+again at once, because it was drawing the watcher's answers. The gates
+`bdi gates` holds were current when the watcher went, so it reads each
+project from bd only when that project is next due, and keeps doing so. It
+looks for a watcher again every `poll_seconds`.
 
 ## Waking a Claude Code session when a bead changes
 
@@ -2782,19 +3106,20 @@ through chat, which would need a topic per bead.
 **The plugin's server is TypeScript speaking MCP, written in Effect.** It makes
 the same technology choices as the server of commy, the Claude Code chat
 plugin, wherever Rust is not an option. It is built with Bun into
-one file, published to npm, and started by the plugin's `.mcp.json` with `npx` at the plugin's exact version, so a user needs
-Node and nothing else. The repository's root carries the
+one file, `plugin/dist/server.js`, which the plugin's `.mcp.json` starts with
+`node`, so a user needs Node and nothing else. The repository's root carries the
 `.claude-plugin/marketplace.json` that makes it a marketplace, so the plugin
 installs as `beady-eye@beady-eye`.
 
-**A machine chooses how long npm holds the server's releases.** npm's
-`min-release-age` refuses a release younger than it, so a session started
-where it is set cannot start the server of a plugin released since. The plugin's
-optional `NPM_MIN_RELEASE_AGE` setting reaches npm as
-`npm_config_min_release_age` for the server alone, as commy's does. Unset, it
-reaches npm empty, which npm ignores, so the age an `.npmrc` sets stands. An age
-set in the environment Claude Code started in does not: Claude Code writes the
-empty value over it, since `.mcp.json` cannot leave a key out.
+**The bundle is committed.** A marketplace installs the plugin from a
+`plugin-v*` tag, so the bundle has to be in the tree at that tag. `nix flake
+check` builds it again from the plugin's source and lock and refuses a
+committed copy that differs, so a change to the plugin's source commits the
+bundle `bun run build` writes. Its dependencies enter at that build, held back
+by Renovate's release age, so nothing is fetched when a session starts. A
+Renovate pull request that moves the lock gets the rebuilt bundle from the
+`lock artefacts` workflow, in a commit of its own. The bundle is also
+published to npm.
 
 **A change arrives as a channel message.** The server declares Claude Code's
 `claude/channel` capability and sends `notifications/claude/channel`, which the
@@ -2818,10 +3143,10 @@ whole.
 a hook changed after auto mode reviewed it, so a hook that added the id to the
 call would stop every call in auto mode.
 
-**Claude Code is the hook's parent, and the server's grandparent.** Measured on
+**Claude Code is the parent of both the hook and the server.** Measured on
 Claude Code 2.1.317, Claude Code runs the hook itself, with no shell between
-them. It starts the server through `npx`, so `npm exec` stands between them.
-The server lists the processes it runs under with `ps` once, when it starts.
+them. Measured on 2.1.332, it starts the server's `node` itself too. The
+server lists the processes it runs under with `ps` once, when it starts.
 Where `ps` cannot run, the server keeps the id from its environment. It takes
 the file of the nearest of them that has one, so a Claude Code started from
 inside another reads its own.
@@ -2893,24 +3218,59 @@ does not hold.** Waiting cannot mend either, so each is an error at once
 rather than a watch that never answers. The refusal names the project that
 answered, for a session that named the wrong one.
 
-**Each watched bead has a connection of its own.** The protocol has no line to
-stop a watch, so `unwatch` closes that bead's connection, and a connection
-lost is that bead's alone to restore.
+**A session's watches share one connection.** Each watched bead adds its line
+to the connection, and the line watching every project for the work the
+session holds goes on it too, so a watcher holds one connection for each
+session however many beads it watches. The connection opens when the first
+watch starts and closes when the last one stops. Whenever it opens, the line
+watching every project goes first, so that watch hears each project whole
+before it decides which work the session holds. The plugin hands each watch
+the lines about its bead, closed by its project's freshness line.
+
+**`unwatch` takes a watch back with an `unwatch` line, where the watcher's
+freshness line has said it takes one.** Otherwise the plugin closes the
+connection and opens another that carries the watches that are left.
+
+**The watcher is upgraded and restarted before the plugin.** A watcher that
+does not take `unwatch` hangs up on a connection with 64 answers waiting, and
+drops them. The plugin sends every watch at once when its connection opens,
+so a session with about that many watches is hung up on each time it
+connects. A connection counts as answering only once it has heard an
+answer for each bead it watches and for each project it has heard from, so
+against such a watcher the pause before each new attempt grows as it does
+while the watcher is down.
+
+**A watch on a bead the connection has already been sent starts from what it
+was sent.** The watcher sends a bead once on a connection, however many lines
+name it, so a bead the session holds is not sent again when the session also
+watches it. The plugin keeps the last line it heard of each bead and hands it
+to a new watch with its project's next freshness line, and hands a new watch
+on every project each bead it has heard. It forgets a bead it hears has gone,
+because the bead can come back before its project is read again. The watcher
+answers a line naming such a bead from its next read, gone or not. A watcher
+that does not take `unwatch` never says a bead is gone twice on one
+connection, so against one of those the plugin asks for such a bead on a new
+connection. A bead the connection
+has never been sent, such as a closed one, can have a batch for its project
+that was already on its way arrive ahead of its answer. The `watch` tool then
+answers that the bead is not heard of yet, and the next batch for the project
+brings the bead. In the same way, after an outage the session can be told the
+watcher is back before such a bead has been answered, and the bead's change
+then follows as news of its own. No change is lost or told wrongly.
 
 **A watch names the agent session the plugin serves now.** Once the plugin
-knows its session's id, each bead's connection sends
+knows its session's id, each bead's line is
 `watch <project> <id> <agent_session>`, so a view can draw the watch against
 the session's pane. The short connection that finds a bead's project sends no
 agent session, so the lookup is never taken for a watch. When the session's id
-changes, each bead's connection closes and another opens naming the new id.
+changes, the connection closes and another opens naming the new id.
 A watch made before the plugin knew any id moves the same way.
 
 **A watcher older than agent sessions is asked again without one.** It refuses
 the line as `malformed` and changes nothing else on the connection, so the
 plugin sends `watch <project> <id>` on the same connection and the bead is
 watched as before. The next connection names the agent session again, because
-the watcher it reaches may have been upgraded meanwhile. So the plugin's
-releases and `bdi`'s can go out in either order.
+the watcher it reaches may have been upgraded meanwhile.
 
 **A session's watches outlive its server.** Claude Code restarts an MCP server
 under a live session, and a session can be resumed later under the same id. So
@@ -2959,19 +3319,19 @@ and an agent delivering through a formula holds a step the gate waits on, not a
 bead the gate blocks. So the work held is each bead naming the session that is
 not closed, each gate that is one of those beads or that one of them blocks,
 and each bead such a gate blocks. The plugin watches each of them as though
-the session had asked, with a connection of its own naming the session. The
+the session had asked, with a line of its own naming the session. The
 merge arrives as the gate closing.
 
 **A watch on work held ends when the session lets the work go.** That is the
 bead ceasing to name the session, or closing. Either way the bead is let go
-only once its own connection has heard the status that came with letting it
+only once its own watch has heard the status that came with letting it
 go, so the session hears of the close, or of the bead going back to open,
 before the watch ends. A bead the session also asked for with `watch` stays
 watched, and `unwatch` on a bead the work still holds leaves it watched and
 says why. The session's file marks each watch it never asked for as `held`, so
-a server started again lets go of work the session let go of meanwhile. The
-connection watching every project is answered again from scratch whenever it
-connects, so a bead that closed while it was away is let go once it is back.
+a server started again lets go of work the session let go of meanwhile. A
+bead's watch is answered again from scratch whenever the connection opens, so
+a bead that closed while the watcher was away is let go once it is back.
 
 ### What wakes the session
 
@@ -3066,8 +3426,9 @@ comes back.
 ### Releasing the plugin
 
 **The plugin has a version and releases of its own.** Its version is written
-in its `plugin.json`, its npm package and the pin in its `.mcp.json`, and
-`nix flake check` holds those together as it holds `bdi`'s four. Its notes go
+in its `plugin.json` and its npm package, and the server bundled from them
+reports it. `nix flake check` holds those together as it holds `bdi`'s four,
+and holds the bundle to what its source builds. Its notes go
 under `RELEASE-NOTES/plugin/`, and the `Release` workflow cuts a
 `plugin-v<version>` tag, publishes to npm and announces the release, marked so
 it does not displace `bdi`'s as the latest. A user pins the marketplace to a
@@ -3154,7 +3515,8 @@ freshness line's `protocol` is what keeps them honest.
   "unconfigured": [ { "pane": { "session": "default", "id": "wCM:pF" }, "cwd": "/srv/spike", "pane_status": "idle" } ],
   "conflicts": [],
   "projects_named_without_git": [],
-  "unanswered_by_the_watcher": []
+  "unanswered_by_the_watcher": [],
+  "watcher_down": false
 }
 ```
 
@@ -3215,7 +3577,11 @@ the command still runs again when pasted after `bd`. A `parse` reason comes
 from a run that succeeded, and its `read` names the subcommand. `unavailable` also carries `said` where bd
 exited non-zero for a reason `bdi` cannot place, and `said` is bd's stderr,
 cut at a thousand characters. Where bd wrote nothing, `said` is how it
-ended instead, such as `<nothing, and exited 3>`. `unstartable` and `installed-unstartable`
+ended instead, such as `<nothing, and exited 3>`. `unavailable` carries
+`said` too where `bdi` placed the failure as the tracker not answering, and
+then also carries `"unanswered": true`, because only bd's words say whether
+the server could not be found, refused the connection or timed out.
+`unstartable` and `installed-unstartable`
 carry `error`, the error the operating system refused to start bd with, such
 as `Too many open files (os error 24)`. Those are all such a reader has to go
 on, so they are kept, and every other failure keeps nothing bd wrote. bd
@@ -3235,7 +3601,11 @@ names each project whose tracker could not be read at all, with the reason.
 Two of those reasons are not about bd, and they are the two ways opening a
 tracker fails. `no-environment` is a project that asked to be read in a captured
 environment — by the command its config names, or by the `.envrc` in its own
-directory — and did not get one. `no-credential` is a project whose
+directory — and did not get one. Where the system would not start that
+command, it carries `error`, the system's refusal, as `unstartable` does.
+Nothing the command wrote is kept, because it may produce the password
+itself, and `bdi` cannot take out a password it was never handed.
+`no-credential` is a project whose
 `credential_command` would not run. **No bd was run for either.** Every other
 reason is a program that ran and would not answer, and a consumer that treats
 them alike will report a bd fault on a machine whose bd is fine.
@@ -3250,6 +3620,10 @@ run.
 answered from a tracker it reaches another way, or would not answer for at
 all, so the run read it with bd itself. It is `[]` where the watcher answered
 every project and where no watcher was running.
+`watcher_down` is true where a watcher the run read through has gone and none
+has answered since, so each project it answered for is drawn as it last said
+until the run reads the project itself. A one-shot reads once and does not
+stay to lose its watcher, so it is false there.
 
 `unattributed` and `unconfigured` are the two ways a live pane resolves to no
 bead, and a consumer tells them apart by the `project` key: an `unattributed`
@@ -3415,8 +3789,10 @@ for the example. Every unfinished bead in the tree is in exactly one list.
   finished, in its own tracker or another, so no gate holds them either.
 - **`ready_gates`** holds the gates that are ready the same way. A gate is
   waited for rather than started, so it is kept apart. Each gate carries its
-  `await_type`, its `await_id` and the `repo` its metadata names, each `null`
-  where the gate has none.
+  `await_type`, its `await_id` and the `repo` it waits in, each `null` where
+  the gate has none. A gate's `repo` is the one its metadata names. A gate
+  gh is asked about that names none waits in its project's repository, as
+  `bd gate check` takes it, and carries `"repo_from": "project"` beside it.
 - **`delivered`** holds the ready beads whose work has already landed, which
   a reader closes rather than starts. One waited on a `gh:pr` gate that has
   closed, or on an outcome step that has closed. A gate marked as another
@@ -3436,8 +3812,8 @@ for the example. Every unfinished bead in the tree is in exactly one list.
   the bead's `orphaned_dependencies` instead.
 
 A delivered or in-delivery bead lists the `pull_requests` it goes through,
-each with the `project` and id of its `gate`, its `repo` and its `number`. A
-bead delivered through an outcome step with no gate beneath it lists none.
+each with the `project` and id of its `gate`, its `repo` and `repo_from` as
+a gate carries them, and its `number`. A bead delivered through an outcome step with no gate beneath it lists none.
 Only a gate awaiting the merge delivers a bead. A gate whose `awaits` names a
 review milestone leaves the bead behind it ready or waiting. Which metadata
 key marks a gate as another effort's, and which label marks an outcome step,
@@ -3460,7 +3836,8 @@ of a fact, and every fact it makes one of is already a field: the provider that
 would not answer is `agents.state`, the session that would not is
 `agents.sessions`, a project name git did not give is
 `projects_named_without_git`, and a project the view reads itself while a
-watcher reads the rest is `unanswered_by_the_watcher`. Both mouths read those
+watcher reads the rest is `unanswered_by_the_watcher`, and a watcher that has
+gone is `watcher_down`. Both mouths read those
 fields — the foot draws its notices from the same snapshot `--json` prints — so
 a screen and a document of
 the same moment cannot qualify a run differently. Publishing the sentences
@@ -3908,6 +4285,9 @@ carry. In this order:
   never push its name off the end of the row above
 - the status word, the priority, the type, the owner and the assignee, by name
   as `bd show` prints them
+- a write made from the window that no read has caught up with: *responding…*
+  from the press until bd answers, then *responded to* until a read catches up
+  with it
 - `ready`, or `blocked by:` and the blockers, as `bd ready` and `bd list` say
   them; a bead that is neither, such as a deferred or closed one, gets no row
 - the created, updated, started and closed dates, as `bd show` prints them,
@@ -3934,9 +4314,9 @@ The head is built from the cells the forest row is built from, so the two
 cannot disagree about a bead: one place decides a cell's words, and the row and
 the head are two widths of it rather than two renderings.
 
-**The beads a description names get a section of their own,** `MENTIONS`, last
-of the sections, and `Tab`, `Enter` and a click follow them as they follow the
-others. A candidate is a whole token shaped like an id: a lower-case prefix, one
+**The beads a description names get a section of their own,** `MENTIONS`, after
+the sections `bd show` gives the beads a bead is tied to, and `Tab`, `Enter` and
+a click follow them as they follow the others. A candidate is a whole token shaped like an id: a lower-case prefix, one
 hyphen, a base, and an optional dotted tail of digits. A second hyphen refuses
 the token, so `read-ci-verdict` is not an id, and a full stop that ends a
 sentence is not part of it. What decides is existence: a candidate gets a row
@@ -3945,6 +4325,17 @@ project, so a hyphenated word and an id from another tracker get none. A bead
 the window already lists as parent, dependency or waiter keeps its one row
 there, and the bead itself is not listed. Only the description is read, not the
 notes, and the prose is not marked.
+
+**A bead's comments come last, under `COMMENTS`,** as `bd show` prints them:
+each under the time it was written and who wrote it, oldest first, with its
+text a step further in. A listing carries a bead's comment count and not its
+comments, so the window reads them with `bd comments <id> --json`, once when it
+opens on a bead whose count is above nought, and again when a collection moves
+that count or the bead's last update. The comments already read stay drawn
+until the new ones land. A read bd refuses is said at the foot, where it takes
+the keys' place as a refused write does, and asked for again on the next
+collection. The read is in `collect/bd.rs`, beside the other reads, so `bdi
+web` can make it as it draws a bead.
 
 **Every row sits one column in from each side of the border.** The floor is
 eighty-two rather than eighty so that the margin is paid for by the frame: the
@@ -3985,6 +4376,241 @@ block and a table keep their rows. The window is never narrower than the width
 an author wraps for, so nothing reads worse than its source. Text that is
 broken markdown is drawn as written: a renderer that drops text is worse than
 none.
+
+**A bead's A2UI surface is drawn under its description** where the config
+names `[a2ui] surface_key` and the bead holds a value under that key. The
+surface stays in the `DESCRIPTION` section, because it is a second
+presentation of the description rather than a section of its own. Where the
+description marks a part with the convention's marker lines, the window
+leaves out that part and both marker lines, and draws the rest above the
+surface. It does so for a surface that draws no rows too, such as a list
+over an empty array, because that surface is what its author made of the
+part. A quiet line over the surface says it is the surface, and says it
+takes the place of part of the description where the description marks one.
+A description whose markers are not well-formed is drawn whole.
+
+No key swaps the surface for the description, as Graeme ruled. The window
+draws the two together, so a reader always has both, and the part the
+surface replaces is never drawn beside it. Where the window falls back to
+the description, it leaves out only the marker lines, and so does `bdi web`.
+
+`bdi` turns the surface into the window's rows with a renderer of its own,
+and interprets none of it, as it renders the markdown an agent writes in a
+description. The `a2ui-tui` crate paints a fixed area of a frame, so it
+cannot scroll inside the window, and its Text draws markdown its own way. The
+window draws every component of A2UI v1.0's basic catalog, each as rows of
+its own:
+
+- **Column** draws its children one under another, with a blank row between
+  each two, as the description holds its paragraphs apart. It stretches each
+  child across its whole width. Where its align is start, center or end, it
+  draws each child at the child's own width, at that side or in the middle.
+  Where a Row stretches it down beside a taller child, it spreads its
+  children down that height as its justify says. **List** draws them one
+  under another without a blank row, or side by side as a Row does where its
+  direction is horizontal.
+- **Row** draws its children side by side, two columns apart, and sizes them
+  as `bdi web`'s flexbox does. A child takes its own width, and children too
+  wide for the window give up columns in proportion to their widths. A
+  weighted child shares what the unweighted ones leave by its weight. A
+  Column and a horizontal Divider take the whole width they are given, and a
+  Card takes the width of what it holds. Justify places the columns the
+  children leave at the end, in the middle, or between and around them.
+  Align places a shorter child down the Row at the top, in the middle or at
+  the bottom. By default it stretches a Column or a Row beside a taller child
+  down to that child's height. A Card's box is not stretched, because the
+  page does not stretch it. The window lays the children one under another
+  only where it cannot give each of them twelve columns, or the width of
+  what it holds where that is fewer, or where a child draws wider than the
+  columns it is given. The page squeezes a child down to its longest word,
+  but a narrower column in a terminal breaks most of the words it holds.
+- **Card** draws its child in a box. **Divider** draws a rule across, or,
+  where its axis is vertical, a rule down among children side by side, down
+  every row they reach, at an edge as between two, and nothing where nothing
+  lies beside it.
+- **Text** is markdown in the window's own styling, as the description is,
+  and broken markdown is drawn as written. A caption is quiet.
+- **Icon** draws as one glyph. A name a binding brings that the catalog
+  does not list, or an icon drawn from an SVG path, draws as `◇`.
+- **Image** draws its picture where the terminal draws pictures, as the
+  next paragraph says. Under the picture, or in its place where there is
+  none, it draws `▣`, its description whole as one
+  paragraph hanging under itself, and its URL as a link the terminal can
+  open. The link follows the description on its last row where it fits
+  there, and takes a row of its own where it does not, cut short where it
+  is wider than the row. Only an `http:` or `https:` URL is linked, and only where its host
+  is a name holding nothing a host cannot once its percent escapes are
+  decoded, an IPv4 address as a browser reads one, such as `127.1`, or a
+  bracketed IPv6 address, and any port it gives is a number that fits in
+  sixteen bits. Any other URL is left off. The window does not
+  check a name against IDNA's rules, so a browser may still refuse a name
+  it links.
+
+  The picture is drawn by kitty's graphics protocol. At start `bdi` asks the
+  terminal whether it speaks the protocol, and waits for nothing: an answer
+  arrives among the reader's keys, where the keys thread takes it out, and a
+  terminal that never answers is drawn no picture. An answer can arrive in
+  parts, so keys that may begin one, Esc and Alt+_ among them, are held for
+  50 ms for the rest of it. Once the terminal has
+  said it draws pictures, opening the window on a bead fetches the picture
+  each linked Image names, the way a browser fetches it for the page. The
+  fetch goes to the URL over HTTP or HTTPS, through the proxy the environment
+  names, and gives up after ten seconds. As a browser does for an image, it
+  fetches from any address, private and loopback ones included, follows at
+  most ten redirects, sends no cookies, and refuses a URL that names a user
+  or password, whether the surface gives it or a redirect does. It draws only a PNG of at most
+  8 MiB and 4096 pixels across and down, and draws no picture for anything
+  else.
+  At most four pictures are fetched at once, and at most 256 in a run. The
+  terminal is sent each picture once, and answers among the keys whether it
+  holds it. Until it says it does, the Image draws its link, so a PNG the
+  terminal cannot decode draws as its link. Once it does, the window draws
+  the picture in kitty's Unicode placeholder cells, as wide as its pixels fill and no wider than the
+  window, so it scrolls and is covered as text is. Each size a picture is
+  drawn at is a placement of its own, and every row of cells places it. The
+  pictures sent take at most 256 MiB once the terminal has decoded them,
+  short of the 320 MiB kitty and Ghostty keep for a screen. A picture past
+  that is not sent, and its Image draws its link.
+- **Video** draws its poster as an Image draws its picture, then `▶` and
+  its URL as a link. **AudioPlayer** draws `♪`, its description and its URL
+  as a link, as an Image without a picture does. Neither plays in the
+  terminal.
+- **Tabs** draws its titles side by side, on as many rows as they need,
+  each row over a rule that is heavy under the tab it shows, and then that
+  tab's child. It shows its first tab until the reader chooses another, as
+  the page does. **Modal** draws its trigger, and once it is open, its
+  content boxed under the trigger.
+- **TextField**, **CheckBox**, **ChoicePicker**, **DateTimeInput** and
+  **Slider** show the values the surface's data model holds, greyed where
+  no press reaches them: a field its label and value, each line of the
+  value on rows of its own, an empty field its placeholder in grey, a box
+  `☑` where its value holds and `☐` where not, each option of a choice `◉`
+  or `○`, or `☑` or `☐` where several may be chosen. A DateTimeInput shows
+  what the page's date and time fields hold, the date as `YYYY-MM-DD` and
+  the time as `HH:MM`, each where the input takes it. A Slider shows its
+  label and value, then a bar with its knob where the page's range input
+  puts it. Under an input, the message of each of its checks that fails
+  draws in red, or greyed with the input. **Button** draws
+  its child between brackets unless it is borderless, greyed where no press
+  reaches it. A primary Button, the surface's main action,
+  draws bold in the accent the page fills one with. Under a Button its
+  checks disable, the message of the first check that fails draws in red,
+  or greyed where the Button would not answer the bead anyway.
+  A check says the message A2UI's renderer picks for it. A check that
+  reads a result from the data model says the result's message before its
+  own, and a check that calls a function says its own message first. A
+  check with neither message says nothing, where the renderer says
+  "Validation failed".
+
+A check holds where its condition gives what JavaScript reads as true, such
+as any text but the empty, and where its result is only a warning or a
+note, as it does on the page. A press reaches a Button whose checks all hold and whose action either calls
+`openUrl` or sends an event the bead takes. A bead takes an event where it is
+open and labelled `human`, because bd's `human` commands answer no other. On
+such a bead a press reaches each input bound to a path in the data model, and
+each option of a ChoicePicker, except a TextField whose value holds a line
+break, which the window's one-line entry would lose.
+A press reaches each tab's title and each Modal's trigger on any bead,
+because opening either writes nothing. A press on something inside the
+trigger that a press reaches, such as a Button, lands there and opens the
+Modal as well. A press on the rest of the trigger only opens the Modal, as
+a click on the page does. `Tab` stands on each Button,
+input, title and trigger a press reaches, in the order the surface draws
+them and before the beads the bead names, and draws it reversed. `Enter` or
+a click presses it.
+
+A press on a CheckBox ticks it or takes the tick off. A press on an option
+chooses it, or, where several may be chosen, adds it or takes it out. A press
+on a TextField, a DateTimeInput or a Slider opens the entry, asking by the
+input's label and holding its value, which `Enter` sets and `Esc` leaves as
+it was. A Slider's entry names its range and takes a number, which it holds
+to the range and moves to the nearest of its steps, as the page's range
+input does. A
+DateTimeInput's entry takes the form `YYYY-MM-DD HH:MM`, or the part of it
+the input takes, and a value that does not read in that form changes nothing
+while the foot names the form. An empty entry clears an input that takes only
+a date or only a time. An obscured field's entry draws a dot for each
+character. A number field's entry takes a number as HTML writes one, or
+nothing, and other text changes nothing while the foot asks for a number.
+Enter enters nothing where the bead's surface key no longer holds the surface
+the entry opened on, and the foot says so. A key that held another surface
+while the entry was open, and holds the first one again by the time Enter is
+pressed, takes what was typed.
+
+A press sending the event `beads.dismiss` makes the dismiss
+write, with the event's resolved `userMessage` as the reason. A press sending
+any other event makes the respond write, with the convention's two-line
+answer. Both go through the write path every other write from the window
+takes. A press calling `openUrl` hands the link to the system's opener,
+`xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
+open a link. It opens only an `http:` or `https:` address with a host, the
+ones an Image links, and over ssh it opens where `bdi` runs.
+
+Each input writes its value into the surface's data model at the path it is
+bound to, as A2UI's renderer writes it, so a Button pressed afterwards sends
+what the page sends for the same edits. A changed date is written over the
+time the input already held, and a changed time, to the second, over the date.
+A write makes an object or an array for each place on its way that holds
+nothing, and is refused where the renderer refuses it. `bdi` also refuses a
+write deeper than 64 segments, or one that pads arrays with more than 10,001
+places, so that a stored surface cannot make one write expensive. The window
+keeps what the reader entered until it is opened afresh. Where the bead's
+surface key comes to hold another surface, the window carries each value the
+reader gave into it as the page does: wherever a component the new surface's
+root reaches binds the same place, a List's rows each under their own item.
+Where the new surface has no place for one, or cannot be drawn, a line over
+it says so until the reader next gives a value. The ring stays on the same
+control of the same component, and on an option of a ChoicePicker wherever
+that option now sits. Where the new surface draws no such control, the ring
+is on nothing, so that `Enter` presses nothing the reader did not mean. An
+entry open as the surface changes carries too, as words being typed into a
+field on the page do. It stays open with its words on the first input that
+writes the same place in the new surface and takes typing, and the ring goes
+to that input. Where no such input writes there, the entry goes, the foot says why, and the line over the
+surface says something was dropped.
+
+The window resolves the data
+bindings, `@index`, the format functions, the logic functions and the
+validation functions where a displayed value calls them, as A2UI's
+reference renderer does for the `en-US` locale. Like that renderer, it
+resolves every argument of a call, including one the function does not
+need. A value holds as that renderer reads a truth: true, a check that
+holds, the text `true` in any case, or a number other than zero. A number
+is grouped unless `grouping` is given and does not hold. A number shows as JavaScript writes it, inside JSON too, so
+`1e-7` stays `1e-7`. `pluralize` rounds a count to three decimal
+places before it chooses, so `1.0001` takes the string for one. `@index` gives an item's
+place in the list its template draws, and a surface calling it anywhere
+else is malformed. `formatDate` reads a
+timestamp's date and time as they are written, and an offset after it
+only where one is written. TR35's offset fields, `X`, `x`, `Z` and `O`,
+write that offset, and nothing where the timestamp writes none. `regex` writes A2UI's pattern dialect for Rust's
+`regex-lite`, which reads most of it alike: `.`, `\s`, `\0`, `\cX`, a class's `\b` and a surrogate pair written as two `\u` escapes are
+written as ECMAScript reads them, and a class holds its characters
+literally. In a class, a hyphen makes a range only between two
+characters, and a pattern with a set such as `\d` at either end of a range
+matches nothing. A pattern
+holding a group other than a plain one, such as a lookahead, or an escape
+that ECMAScript does not allow or `regex-lite` reads otherwise, such as `\A`
+or `\p{L}`, matches nothing, and so does one with a quantifier after a
+quantifier, such as `a++`, other than the `?` that makes one lazy.
+A validation function works out to the result that renderer gives, valid or
+not with a message saying why. Text shows that result as JSON, with its keys
+in alphabetical order where that renderer keeps the order it wrote them in.
+A press on a tab's title shows its tab. A press on a Modal's trigger opens
+the Modal, or closes it where it is open. `Esc` closes the Modal opened last
+before it leaves the window, and a ring inside it goes back to the Modal's
+trigger. `Shift+Tab` steps back through the same stops, coming round from the
+first to the last. While a Modal is open, `Tab` and `Shift+Tab` step only
+through what the content of the one opened last draws, as the page keeps its
+focus inside an open Modal, and the window's write keys act on nothing. A click on a control or a bead
+outside that content only closes the Modal, as a click on the page's overlay
+does. The window keeps the tab each
+Tabs shows and the Modals open as it keeps what the reader entered. A
+surface that replaces the one they were opened on starts with every Modal
+closed and each Tabs on its first tab, as the page's renderer starts one.
+
+A surface using a component outside the basic catalog falls back, as
+*Degradation is the rule either way* says.
 
 The line naming the bead wraps too: this is the one place a reader has asked
 for that bead in full, and the reason a forest row is cut — a forest is a
@@ -4029,6 +4655,29 @@ list does anyway, and `Tab related` is what puts a thing under the cursor. The
 motion keys are off it for the reason the arrows are off the forest's, and how
 far down the bead the reader has got is the border title's to say. `q` is a
 second way out beside `Esc`, which a row of four cannot afford.
+
+**The writes the bead takes follow the four, each with its key,** as
+`R respond   X dismiss   m comment …` on a bead that needs a human. The
+window offers what a writable page offers, by the same rule, in the same
+order, with a release added where bdi flags a claim with no live agent. A
+key for a write the bead does not take does nothing, and the bead is judged
+as it stands at the press. Nothing else in the window says which writes it
+takes, while the four can be learned once, so the writes go first when the
+row narrows.
+
+**A write the window made counts until a read catches up with it,** because
+the window draws the bead as it was last read and bd changes the bead before
+any read can say so. From the press until bd answers, the head says the write
+is under way, as the foot does until the next key, and the bead takes no other
+write, its A2UI surface's Buttons included. A write bd refuses changed nothing,
+so the bead offers what it offered before. Once bd takes a write, the window
+offers what the write leaves the bead taking, changing only what the write
+changes of the bead as last read, so a responded bead offers no second
+response, and a closed or deferred bead offers no release. Each write holds
+until a read of its project begun after bd took it lands, or a read no longer
+holds the bead. Nothing a read shows of the bead can stand in for when the
+read began, because a read begun before the write shows the bead as it stood,
+and that may be any standing at all.
 
 **This row gives its keys up from the end rather than whole**, and `Esc back`
 is the last of them to go. Words being given up before facts are, and from the
@@ -4340,8 +4989,9 @@ The bindings are vim-like, with the arrows as aliases:
 | `n`, `^G` | go to the next bead matching the search |
 | `N`, `^T` | go to the one before it |
 | `q`, `^C` | quit |
-| `Esc` | go back to the forest from the bead view |
-| `Tab` | move to the next bead the shown bead names; Enter follows it |
+| `Esc` | close a Modal, or go back to the forest from the bead view |
+| `Tab` | move to a Button, input or named bead; Enter acts on it |
+| `S-Tab` | move back to the one before |
 | `m` | in the bead view, comment on the bead |
 | `x` | in the bead view, close the bead, with a reason |
 | `o` | in the bead view, reopen the bead |
@@ -4658,6 +5308,95 @@ it. The forest's lines, a line's three blocks and the bead view's rows are
 written as HTML where the terminal writes them into a frame. A row is never
 cut, because a browser scrolls and the terminal does not.
 
+**A bead's A2UI surface departs from "the terminal is the design".** The
+page draws it with A2UI's own Lit renderer, `@a2ui/lit` on `@a2ui/web_core`,
+which draws the whole basic catalog, where the terminal draws the components
+`view/a2ui/` knows as rows. Graeme chose this on assistant:ass-35kofc over
+drawing the terminal's rows: *"no, it should be a rich web ui in bdi web"*.
+The surface sits under the description in a container the page's line
+patching leaves alone. When a redraw brings another stored surface, the
+page's script hands the renderer a `deleteSurface` and then the new
+`createSurface`. A surface's inputs, and its Buttons whose action is an
+event, take the reader's press and words only where the bead's panel offers
+its response, which a writable page does for an open bead labelled `human`.
+There such a Button answers the bead. Everywhere else the page greys them,
+and they take nothing from the mouse or the keyboard. A Button that calls a
+local function, such as `openUrl`, writes nothing, so it stays live
+everywhere, as the convention says. A Tab or a Modal still opens by mouse or
+keyboard. A click passes through a greyed Button to the Modal's trigger
+around it.
+
+The renderer draws the message of each failing check under an input, and
+none under a Button its checks disable. So the page draws the catalog's
+Button with an element of its own, which says the message of the first
+check that fails under the Button, as the bead window does.
+
+The renderer opens a Modal only on a click in its trigger, so the page's
+script gives the trigger its keys. A trigger that holds no control a key presses, such as one
+holding a Text, a field, a greyed Button or a Button its check disables, is
+a stop for Tab that says it is a button. Enter on it opens the Modal as the
+key goes down, and Space as it is let go, as each presses a button. A
+trigger holding a live Button, a link, a checkbox or a radio button opens
+by that control's own key. An open Modal is the browser's own modal
+dialog, which takes the focus as it opens. Tab and Shift+Tab come round it
+among the controls the keyboard reaches, which on a read-only page leave
+out the greyed ones, and never reach the page behind it. On the way round
+they can pass through the browser's own controls. Escape dismisses the
+innermost Modal before it closes the bead. The renderer takes a dismissed
+Modal off the page without closing the dialog, so the browser returns no
+focus, and the page's script returns it to the control that opened the
+Modal. The page's write keys act on nothing while a Modal is open.
+
+The renderer runs in the reader's browser, so the page draws the description
+whole, less its marker lines, until the renderer has drawn the surface. The
+page's style then leaves out the part the surface replaces and says the
+surface is drawn, as the bead window does. A browser running no script keeps
+the whole description under a line saying the surface needs the page's
+script, and one that cannot load the renderer says that instead. `bdi`
+checks a surface as the bead window reads it before it draws the page, and
+the page falls back on what the window refuses, for the same reason. The
+reader's browser draws each component as an element of its own, and a few
+components that name each other many times over can expand into millions,
+which the cap of ten thousand components keeps from it. Both viewers
+refuse a surface where one of its inputs could lengthen a list a template
+draws, because the reader could then grow it past that cap. Where the
+renderer refuses a surface `bdi` let through, fails to draw it, or reports
+a part it could not work out, such as a function's words, the page keeps
+the whole description under a line saying so. That holds for a part
+the reader opens later too, such as a tab or a Modal. Once the reader has
+changed something in the surface, such a failure no longer costs them the
+surface or what they changed. The page keeps both, and shows the whole
+description over the surface under a line saying part of it is not drawn.
+A value the reader's own change brings that a function cannot work out,
+such as a number field cleared on the way to another number, is left to
+the renderer, which draws that part empty until the value works.
+
+A function's argument bound to a data path nobody has given a value yet is
+handed to the function unset, as the window hands it. The renderer checks
+an argument after resolving it, so on its own it refuses such a call, even
+a `required` check, whose job is to find the value missing. The page's
+script gives the renderer a copy of the basic catalog whose functions pass
+a call whose only fault is an unset argument, and checks every other
+argument as the renderer does. A check or a format function then works out
+as the window works it out, and the surface is drawn.
+
+An Image, a Video or an
+AudioPlayer is fetched by the reader's browser from wherever the surface's
+writer points it.
+
+The renderer's colours are the page's own. `PAGE_A2UI` in `view/palette.rs`
+sets each `--a2ui-*` colour the renderer reads to one of the page's, so a
+light page and a dark one each draw the surface in their own colours.
+
+`web/` bundles the renderer from a pinned bun lock into
+`src/view/draw/html/surface.js`, which the crate carries, so installing `bdi`
+from crates.io needs no JavaScript toolchain. `nix flake check` builds the
+script from the lock and fails where the committed one differs. `bdi web`
+serves it at an address named by its hash, which a browser keeps for good.
+Renovate proposes `web/`'s updates as their own held stream, and the rebuilt
+script and the moved modules hash land in the same pull request. A new A2UI
+version is adopted only once every viewer of the convention speaks it.
+
 **Every bead the page names is a reference to it.** One component draws the
 bead's glyph, its id second to its title, and a link that opens the bead. A
 row of the forest is built from it, and so is every bead the bead view names:
@@ -4852,9 +5591,38 @@ names, passed to bd as `--actor`, and a run started with `--writes` and
 no actor refuses to start. A write that lands sends the reader back to the
 bead's page with `303 See Other`, and asks for the project to be read again
 without waiting for that read. So the page the reader lands on can still show
-the bead as it stood, and an open page redraws it once the read answers. A
-refused one says what bdi made of bd's failure, as a read's failure is said,
-and never shows bd's own stderr, which can name the tracker's credentials.
+the bead as it stood, and an open page redraws it once the read answers. The
+address it sends them to names the write under `wrote`, with a receipt signed
+by the run's key, and the top of the bead's panel says in the terminal's words
+for the write that it was made, such as `arkham · ark-7 · commented on`. A
+page says it only where the receipt is one the run serving it gave, so an
+address made by hand, or opened on another run or a read-only one, says
+nothing.
+No link on the page carries `wrote` on, so the words go once the reader moves
+on. A write bd refuses is answered with the bead's page, which says at the
+top of the bead's panel what bdi made of bd's failure, as a read's failure is
+said, and never shows bd's own stderr, which can name the tracker's
+credentials. The write's entry is open with the words the reader typed, and
+the page's script puts the bead's own address in place of the write's. The
+reason and the write's entry, words and all, stay through every change the
+page is sent, until the reader shuts the entry or follows a link, as the
+terminal's foot keeps a refusal until the next key. A link followed loads a
+new page, which holds neither, as it holds no words typed on the page before
+it.
+
+**A press on a Button in the bead's A2UI surface answers through the same
+forms.** Where the page offers the response, a press whose event is
+`beads.dismiss` posts the dismissal, with the action's resolved
+`userMessage` as the reason or with none. Any other press posts the
+response the convention's section 3 gives: the `userMessage`, or the event's
+name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
+message on one line. Each goes through a form of its own with the panel's
+token, and leaves the panel's own forms as the reader had them. Like any
+write, the press lands the reader on a page drawn afresh, so words typed into
+the panel and not sent are gone. Once a press has posted, the surface takes
+no second one. A browser
+posts each line break as CRLF, and the server keeps the line feed alone, as
+the terminal's words have it.
 
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's

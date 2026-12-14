@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7df",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["label", "gauge"]},
+      {"id": "label", "component": "Text", "text": "Height of tide at the north berth"},
+      {"id": "gauge", "component": "TideGauge", "value": {"@path": "/height"}}
+    ],
+    "dataModel": {"height": 3.2}
+  }
+}

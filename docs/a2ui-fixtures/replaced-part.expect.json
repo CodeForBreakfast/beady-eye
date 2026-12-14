@@ -1,0 +1,29 @@
+{
+  "about": "A description whose marker lines are well-formed, the opening one indented, so a viewer drawing the surface hides the part they mark and one drawing the description alone hides only the marker lines",
+  "bead": "ark-7dh",
+  "draws": true,
+  "description": "The north berth needs dredging before the spring tides, and two tenders came back.\n\n  <!-- a2ui -->\nPick one:\n\n- Gull Rock Dredging, £4,200, no silt survey\n- Tamar Marine, £5,100, survey included\n\nI recommend Tamar Marine, because the berth needs the survey anyway.\n<!-- /a2ui -->\n\nThe harbour master signs the award once it is picked.",
+  "above_surface": "The north berth needs dredging before the spring tides, and two tenders came back.\n\n\nThe harbour master signs the award once it is picked.",
+  "without_surface": "The north berth needs dredging before the spring tides, and two tenders came back.\n\nPick one:\n\n- Gull Rock Dredging, £4,200, no silt survey\n- Tamar Marine, £5,100, survey included\n\nI recommend Tamar Marine, because the berth needs the survey anyway.\n\nThe harbour master signs the award once it is picked.",
+  "texts": [
+    {
+      "component": "recommend",
+      "text": "**Recommended:** Tamar Marine, because the berth needs the survey anyway."
+    }
+  ],
+  "presses": [
+    {
+      "set": [
+        {
+          "component": "pick",
+          "value": [
+            "gullrock"
+          ]
+        }
+      ],
+      "press": "award",
+      "at": "2027-03-05T10:00:00Z",
+      "respond": "Award the tender I picked\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7dh\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-05T10:00:00Z\",\"userMessage\":\"Award the tender I picked\",\"context\":{\"choice\":[\"gullrock\"]}}}"
+    }
+  ]
+}

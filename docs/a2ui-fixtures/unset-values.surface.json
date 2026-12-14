@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dm",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["vessel", "permit", "berths", "booked", "book"]},
+      {"id": "vessel", "component": "TextField", "label": "Vessel", "value": {"@path": "/input/vessel"}, "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/vessel"}}}, "message": "Name the vessel"}]},
+      {"id": "permit", "component": "TextField", "label": "Permit", "placeholder": "MP-0000", "value": {"@path": "/input/permit"}},
+      {"id": "berths", "component": "TextField", "label": "Berths", "variant": "number", "value": {"@path": "/input/berths"}},
+      {"id": "booked", "component": "Text", "text": {"@call": "formatNumber", "args": {"value": {"@path": "/input/berths"}}}},
+      {"id": "book", "component": "Button", "child": "book_label",
+       "@checks": [
+         {"condition": {"@call": "required", "args": {"value": {"@path": "/input/vessel"}}}, "message": "Name the vessel"},
+         {"condition": {"@call": "length", "args": {"value": {"@path": "/input/vessel"}, "min": 3}}, "message": "A vessel's name runs to 3 characters at least"},
+         {"condition": {"@call": "regex", "args": {"value": {"@path": "/input/permit"}, "pattern": "^MP-\\d{4}$"}}, "message": "A permit reads MP- and four digits"}
+       ],
+       "action": {"event": {"name": "book_berth", "userMessage": "Book a berth", "context": {"vessel": {"@path": "/input/vessel"}, "permit": {"@path": "/input/permit"}}}}},
+      {"id": "book_label", "component": "Text", "text": "Book a berth"}
+    ],
+    "dataModel": {}
+  }
+}

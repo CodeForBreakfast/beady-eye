@@ -1,0 +1,12 @@
+{
+  "about": "A Button whose action calls openUrl, which runs in the renderer, writes nothing to the tracker and stays live",
+  "bead": "ark-7d9",
+  "draws": true,
+  "presses": [
+    {
+      "press": "chart_link",
+      "at": "2027-03-04T12:00:00Z",
+      "opens": "https://charts.example.org/berths/north"
+    }
+  ]
+}

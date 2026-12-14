@@ -1,0 +1,9 @@
+{
+  "about": "A Row of two Cards with a vertical Divider between them, which a viewer draws side by side",
+  "bead": "ark-7d3",
+  "draws": true,
+  "texts": [
+    {"component": "north_name", "text": "North berth"},
+    {"component": "south_depth", "text": "Clear to 3.2 m"}
+  ]
+}

@@ -80,7 +80,8 @@ crates.io, if you would rather compile it yourself:
 $ cargo install beady-eye
 ```
 
-herdr, as a plugin that fetches the released binary for your platform:
+herdr, as a plugin that fetches the released binary for your platform and
+installs it only if its sha256 is the one the repository names:
 
 ```console
 $ herdr plugin install CodeForBreakfast/beady-eye
@@ -111,7 +112,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.47.0";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.51.1";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -166,6 +167,12 @@ Keys to start with. `?` lists the lot.
 | `y` | copy the bead id (OSC 52, so it survives ssh and a multiplexer) |
 | `^R` | read the trackers again now |
 | `q` | avert the eye |
+
+An open bead shows its sections in the order `bd show` prints them, its
+comments last, each with who wrote it and when. Where the config names an
+A2UI surface key, the bead's surface is drawn under its description, and a
+bead waiting on your answer takes it from the surface's Buttons and inputs.
+[`[a2ui]`](docs/configuration.md#a2ui) has the keys.
 
 `bdi --ready` opens on the ready list: what is in progress or has a live agent
 on it, then what you could pick up now, each bead once and most urgent
@@ -275,6 +282,13 @@ at the end of the bead's page, and the priority as a button in its cell.
 Pressing one opens its form, and only the button inside the form writes. The
 key the terminal makes a write with opens its form too, while the focus is in
 the bead's panel, which takes the focus as the page opens.
+
+A Button in the bead's A2UI surface answers the bead where its page takes a
+response. A press whose event is `beads.dismiss` dismisses it, and any other
+press responds with the Button's message and the A2UI action it sent.
+Everywhere else the surface's inputs, and its Buttons that would answer, are
+greyed and take nothing, while a Button that opens a link, a Tab and a Modal
+still work.
 
 Anyone who can reach the address can make the writes. Every write is made as
 the one actor [`[web] actor`](docs/configuration.md#web) names, and a writable
@@ -458,14 +472,9 @@ and a watcher on the same machine. Add this repository as a marketplace pinned
 to a plugin release, and install the plugin from it:
 
 ```console
-$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.4.4
+$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.5.0
 $ claude plugin install beady-eye@beady-eye
 ```
-
-Where npm's `min-release-age` is set, npm refuses to start the plugin's server
-until each release has aged past it. The plugin's `NPM_MIN_RELEASE_AGE` setting
-replaces that age for the plugin's server alone, and `0` starts a new release at
-once.
 
 Claude Code delivers a plugin's messages only to a session started with its
 channel allowed. A session started any other way still has the tools, and is
@@ -483,7 +492,9 @@ beady-eye writes to a tracker in two ways.
 Each works in a tracker the config names, with that project's own `bd`.
 
 Each light-touch write is one `bd` command. In the terminal, open a bead and
-press its key. On a `bdi web` started with `--writes`, each bead's page offers
+press its key. The foot of a bead's window names each write the bead takes,
+with its key. Those are the writes In a browser, above, offers for the bead,
+and a release where the eye flags a claim with no live agent. On a `bdi web` started with `--writes`, each bead's page offers
 each write that applies to the bead, as In a browser, above, says. Anywhere
 else, `bdi bd <project>` passes the `bd` command on:
 
@@ -497,8 +508,11 @@ else, `bdi bd <project>` passes the `bd` command on:
 | defer until a date, or with none until it is undeferred | `defer <bead> [--until <date>]` | `z`, with a date |
 | release the claim of an agent that is gone | `unclaim <bead> --if-assignee <holder>` | `u` |
 | set the priority | `update <bead> --priority <p>` | `p` |
+| set or clear a bead's A2UI surface | `update <bead> --set-metadata <key>=<surface>` or `update <bead> --unset-metadata <key>` | none |
 
 No other `bd` command is passed, and no flag but the one each write takes.
+The surface's `<key>` is the one `[a2ui] surface_key` names in the config,
+and no other metadata key is passed.
 A flag's value that starts with a dash is joined to it, as
 `--reason='-1, a duplicate'`, and a comment or response that starts with one
 goes after `--`. `u` is offered only on a bead the eye flags as a claim with
@@ -534,7 +548,10 @@ $ bd gate create --type=gh:pr --blocks dun-7 --await-id=12
 
 The gate names its repository in `repo` metadata, as `OWNER/REPO`.
 `bd gate create` copies it from the bead the gate blocks, and where that bead
-has none, `bd update <gate> --set-metadata repo=dunwich/arkham` sets it. The
+has none, `bd update <gate> --set-metadata repo=dunwich/arkham` sets it. A
+gate that names none waits in its project's repository, as `bd gate check`
+takes it: the one gh picks from the project's checkout, or the `repo` the
+project's config entry names, which a project read from a server needs. The
 eye draws the gate under the bead it blocks, and links it to its pull request
 only through a badge in your config:
 

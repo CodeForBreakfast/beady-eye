@@ -1,0 +1,20 @@
+{
+  "about": "The reserved event name beads.dismiss, with a resolved userMessage as the reason and without one",
+  "bead": "ark-7d8",
+  "draws": true,
+  "presses": [
+    {
+      "set": [
+        {"component": "why", "value": "the council dredges the slipway"}
+      ],
+      "press": "not_ours",
+      "at": "2027-03-04T11:20:00Z",
+      "dismiss": {"reason": "Not ours: the council dredges the slipway"}
+    },
+    {
+      "press": "drop",
+      "at": "2027-03-04T11:21:00Z",
+      "dismiss": {}
+    }
+  ]
+}

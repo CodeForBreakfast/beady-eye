@@ -1,0 +1,26 @@
+{
+  "about": "TextField, CheckBox, ChoicePicker in both variants and DateTimeInput, whose values a Button's context carries, with formatDate over an input in its userMessage",
+  "bead": "ark-7d6",
+  "draws": true,
+  "presses": [
+    {
+      "set": [
+        {"component": "note", "value": "Mind the moorings on the fuel pontoon"},
+        {"component": "tow", "value": true},
+        {"component": "berths", "value": ["north", "fuel"]},
+        {"component": "start", "value": "2027-03-16T05:45:00"}
+      ],
+      "press": "book",
+      "at": "2027-03-02T15:00:00Z",
+      "respond": "Book the dredger for 16 March 2027, 05:45\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"book_dredger\",\"surfaceId\":\"ark-7d6\",\"sourceComponentId\":\"book\",\"timestamp\":\"2027-03-02T15:00:00Z\",\"userMessage\":\"Book the dredger for 16 March 2027, 05:45\",\"context\":{\"note\":\"Mind the moorings on the fuel pontoon\",\"tow\":true,\"berths\":[\"north\",\"fuel\"],\"crew\":[\"day\"],\"start\":\"2027-03-16T05:45:00\"}}}"
+    },
+    {
+      "set": [
+        {"component": "crew", "value": ["night"]}
+      ],
+      "press": "book",
+      "at": "2027-03-02T15:05:00Z",
+      "respond": "Book the dredger for 15 March 2027, 06:30\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"book_dredger\",\"surfaceId\":\"ark-7d6\",\"sourceComponentId\":\"book\",\"timestamp\":\"2027-03-02T15:05:00Z\",\"userMessage\":\"Book the dredger for 15 March 2027, 06:30\",\"context\":{\"note\":\"\",\"tow\":false,\"berths\":[],\"crew\":[\"night\"],\"start\":\"2027-03-15T06:30:00\"}}}"
+    }
+  ]
+}

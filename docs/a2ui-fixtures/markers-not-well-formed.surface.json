@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dj",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["ask", "lit"]},
+      {"id": "ask", "component": "Text", "text": "Is the harbour light working again?"},
+      {"id": "lit", "component": "Button", "child": "lit_label", "action": {"event": {"name": "lit", "userMessage": "The light is working"}}},
+      {"id": "lit_label", "component": "Text", "text": "It is lit"}
+    ]
+  }
+}

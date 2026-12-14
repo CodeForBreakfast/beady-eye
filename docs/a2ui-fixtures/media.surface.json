@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dw",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["heading", "briefing", "note"]},
+      {"id": "heading", "component": "Text", "text": "The dredger's crew left a briefing and a note on the tides."},
+      {"id": "briefing", "component": "Video", "url": "https://media.example.org/dredger-briefing.mp4", "posterUrl": "https://media.example.org/dredger-briefing.png"},
+      {"id": "note", "component": "AudioPlayer", "url": "https://media.example.org/tide-note.mp3", "description": "The harbour master on the spring tides"}
+    ]
+  }
+}

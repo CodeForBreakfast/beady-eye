@@ -49,10 +49,13 @@ fn seated_in_another_session(panes: &Keyed) -> Shown {
         Box::new(panes.clone()),
         Box::new(io::sink()),
         Box::new(Writing::default()),
+        Box::new(Opening::default()),
+        Box::new(Asked::default()),
         Vec::new(),
         drawing(),
         nothing_said(),
         an_instant(),
+        Box::new(crate::tui::pictured::testing::Unfetched),
     )
 }
 

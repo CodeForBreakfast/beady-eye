@@ -1,0 +1,28 @@
+{
+  "about": "Checks and a format function that read data paths the data model leaves out, until the reader gives them values",
+  "bead": "ark-7dm",
+  "draws": true,
+  "texts": [
+    {"component": "booked", "text": ""}
+  ],
+  "presses": [
+    {
+      "press": "book",
+      "at": "2027-03-04T09:00:00Z",
+      "disabled": [
+        "Name the vessel",
+        "A vessel's name runs to 3 characters at least",
+        "A permit reads MP- and four digits"
+      ]
+    },
+    {
+      "set": [
+        {"component": "vessel", "value": "Kittiwake"},
+        {"component": "permit", "value": "MP-0042"}
+      ],
+      "press": "book",
+      "at": "2027-03-04T09:01:00Z",
+      "respond": "Book a berth\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"book_berth\",\"surfaceId\":\"ark-7dm\",\"sourceComponentId\":\"book\",\"timestamp\":\"2027-03-04T09:01:00Z\",\"userMessage\":\"Book a berth\",\"context\":{\"vessel\":\"Kittiwake\",\"permit\":\"MP-0042\"}}}"
+    }
+  ]
+}

@@ -17,14 +17,31 @@ use crate::model::types::Printed;
 
 use super::watcher::{BeadReadiness, Held};
 
+/// What one line asks of the watcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Watch(Watch),
+    /// `unwatch <project> <id>`: take back the line on this connection that
+    /// named the bead, with every agent session it named.
+    Unwatch {
+        project: String,
+        id: String,
+    },
+}
+
 /// What one line asks the watcher to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Watch {
     /// `watch`: every project the watcher reads.
     Everything,
     /// `watch <project>`, or `watch-all <project>`, which starts from the
-    /// closed beads too.
-    Project { project: String, closed_too: bool },
+    /// closed beads too. `watch-all <project> brief` sends each finished
+    /// bead without the free text bd's `--brief` leaves out.
+    Project {
+        project: String,
+        closed_too: bool,
+        brief: bool,
+    },
     /// `watch <project> <id>`, or `watch <project> <id> <agent_session>`, which
     /// says that agent session is watching the bead.
     Bead {
@@ -40,16 +57,19 @@ pub enum Watch {
 pub enum Refusal {
     /// A project the watcher does not read.
     UnknownProject,
-    /// A `watch` or `watch-all` in none of the five forms.
+    /// A `watch` or `watch-all` in none of the six forms, or an `unwatch`
+    /// naming anything but one bead.
     Malformed,
 }
 
 const WATCH: &str = "watch";
 const WATCH_ALL: &str = "watch-all";
+const UNWATCH: &str = "unwatch";
+const BRIEF: &str = "brief";
 
-/// What `line` asks, where it is a watch line at all. Any other line is a
-/// producer's.
-pub fn asked(line: &str) -> Option<Result<Watch, Refusal>> {
+/// What `line` asks, where it is a watch or unwatch line at all. Any other
+/// line is a producer's.
+pub fn asked(line: &str) -> Option<Result<Asked, Refusal>> {
     let mut words = line.split_whitespace();
     let first = words.next()?;
     let rest: Vec<&str> = words.collect();
@@ -58,10 +78,17 @@ pub fn asked(line: &str) -> Option<Result<Watch, Refusal>> {
         (WATCH, [project]) => Watch::Project {
             project: project.to_string(),
             closed_too: false,
+            brief: false,
         },
         (WATCH_ALL, [project]) => Watch::Project {
             project: project.to_string(),
             closed_too: true,
+            brief: false,
+        },
+        (WATCH_ALL, [project, BRIEF]) => Watch::Project {
+            project: project.to_string(),
+            closed_too: true,
+            brief: true,
         },
         (WATCH, [project, id]) => Watch::Bead {
             project: project.to_string(),
@@ -73,10 +100,16 @@ pub fn asked(line: &str) -> Option<Result<Watch, Refusal>> {
             id: id.to_string(),
             agent_session: Some(agent_session.to_string()),
         },
-        (WATCH | WATCH_ALL, _) => return Some(Err(Refusal::Malformed)),
+        (UNWATCH, [project, id]) => {
+            return Some(Ok(Asked::Unwatch {
+                project: project.to_string(),
+                id: id.to_string(),
+            }));
+        }
+        (WATCH | WATCH_ALL | UNWATCH, _) => return Some(Err(Refusal::Malformed)),
         _ => return None,
     };
-    Some(Ok(watch))
+    Some(Ok(Asked::Watch(watch)))
 }
 
 /// What one connection watches in one project, and what it has been told of
@@ -88,6 +121,9 @@ pub struct Interest {
     /// Where the whole project is watched, whether it starts from the closed
     /// beads too.
     closed_too: bool,
+    /// Whether every line watching the whole project asked for each finished
+    /// bead without its free text.
+    brief: bool,
     named: BTreeSet<String>,
     /// The named beads no read has held or reported gone yet, each with when
     /// it was named. A read that began before that may predate the bead.
@@ -100,6 +136,11 @@ pub struct Interest {
     /// caught up with, so the next beads it is given are where that watch
     /// starts rather than a change.
     starting: bool,
+    /// The beads named since the project's beads were last caught up with.
+    newly_named: BTreeSet<String>,
+    /// How many beads catching up has looked at, for a test to count.
+    #[cfg(test)]
+    examined: usize,
 }
 
 /// One bead as a connection knows it.
@@ -112,27 +153,56 @@ struct Known {
     /// Whether the connection was sent it. A closed bead a `watch` started
     /// past is known untold, so a later change to it is still sent.
     told: bool,
+    /// Whether the last line telling it left out its free text.
+    told_briefly: bool,
 }
 
 impl Interest {
     pub fn widen(&mut self, watch: &Watch, at: DateTime<Utc>) {
         match watch {
-            Watch::Everything => self.whole = true,
-            Watch::Project { closed_too, .. } => {
+            Watch::Everything => {
+                self.whole = true;
+                self.brief = false;
+                self.starting = true;
+            }
+            Watch::Project {
+                closed_too, brief, ..
+            } => {
+                self.brief = *brief && (self.brief || !self.whole);
                 self.whole = true;
                 self.closed_too |= closed_too;
+                self.starting = true;
             }
             Watch::Bead { id, .. } => {
                 if self.named.insert(id.clone()) {
                     self.undecided.insert(id.clone(), at);
+                    self.told_gone.remove(id);
+                    self.newly_named.insert(id.clone());
                 }
             }
         }
-        self.starting = true;
+    }
+
+    /// Take back the line that named bead `id`. A whole-project watch still
+    /// covers it.
+    pub fn narrow(&mut self, id: &str) {
+        self.named.remove(id);
+        self.newly_named.remove(id);
+        self.undecided.remove(id);
+        self.told_gone.remove(id);
+        if !self.whole {
+            self.known.remove(id);
+        }
+    }
+
+    /// Whether any line on the connection still watches the project.
+    pub fn watches_anything(&self) -> bool {
+        self.whole || !self.named.is_empty()
     }
 
     /// Whether a named bead is still waiting on a read that began after it
     /// was named.
+    #[cfg(test)]
     pub fn awaits_a_read(&self) -> bool {
         !self.undecided.is_empty()
     }
@@ -154,32 +224,17 @@ impl Interest {
         as_of: DateTime<Utc>,
     ) -> Vec<String> {
         let starting = std::mem::take(&mut self.starting);
+        self.newly_named.clear();
         let mut lines = Vec::new();
+        #[cfg(test)]
+        {
+            self.examined += beads.len();
+        }
 
         for (id, held) in beads {
-            if !self.covers(id) {
-                continue;
+            if self.covers(id) {
+                lines.extend(self.catch_up_bead(project, id, held, as_of, starting));
             }
-            let starts_from = self.starts_from(id, held);
-            let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
-            let (tell, told_before) = match self.known.get(id) {
-                None => (!starting || starts_from, false),
-                Some(known) => (
-                    differs(&known.held, held)
-                        || known.reached != reached
-                        || (!known.told && starts_from),
-                    known.told,
-                ),
-            };
-            if tell {
-                lines.push(bead_line(project, held, reached));
-            }
-            let known = Known {
-                held: held.clone(),
-                reached,
-                told: tell || told_before,
-            };
-            self.known.insert(id.clone(), known);
         }
 
         let mut gone = BTreeSet::new();
@@ -204,10 +259,105 @@ impl Interest {
         lines
     }
 
+    /// The lines that bring this connection up to `beads`, the whole of what
+    /// `project` holds as of `as_of`, where nothing has moved since it was
+    /// last caught up but the lines that widened it. After a line watching
+    /// the whole project that is every bead, and otherwise only each bead
+    /// named since and each named bead still undecided.
+    pub fn catch_up_widened_as_of(
+        &mut self,
+        project: &str,
+        beads: &BTreeMap<String, Held>,
+        as_of: DateTime<Utc>,
+    ) -> Vec<String> {
+        if self.starting {
+            return self.catch_up_as_of(project, beads, as_of);
+        }
+        let mut named = std::mem::take(&mut self.newly_named);
+        named.extend(self.undecided.keys().cloned());
+        let mut lines = Vec::new();
+        let mut gone = BTreeSet::new();
+        for id in named {
+            #[cfg(test)]
+            {
+                self.examined += 1;
+            }
+            if let Some(held) = beads.get(&id) {
+                lines.extend(self.catch_up_bead(project, &id, held, as_of, false));
+                self.undecided.remove(&id);
+                self.told_gone.remove(&id);
+                continue;
+            }
+            if self.known.remove(&id).is_some_and(|known| known.told) {
+                gone.insert(id.clone());
+            }
+            let gone_by_now = self
+                .undecided
+                .get(&id)
+                .is_some_and(|named_at| *named_at <= as_of);
+            if gone_by_now {
+                self.undecided.remove(&id);
+                if !self.told_gone.contains(&id) {
+                    gone.insert(id);
+                }
+            }
+        }
+        lines.extend(gone.iter().map(|id| gone_line(project, id)));
+        self.told_gone.extend(gone);
+        lines
+    }
+
+    /// Bring what the connection knows of bead `id` up to `held`, and the
+    /// line that tells it so, where it is told. A bead it does not know yet
+    /// is told where it is new since the watch began, or where the watch
+    /// starts from it.
+    fn catch_up_bead(
+        &mut self,
+        project: &str,
+        id: &str,
+        held: &Held,
+        as_of: DateTime<Utc>,
+        starting: bool,
+    ) -> Option<String> {
+        let starts_from = self.starts_from(id, held);
+        let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
+        let briefly = self.brief && held.bead.status.is_finished();
+        let (tell, told_before, told_briefly) = match self.known.get(id) {
+            None => (!starting || starts_from, false, false),
+            Some(known) => (
+                differs(&known.held, held, known.told_briefly && briefly)
+                    || known.reached != reached
+                    || (!known.told && starts_from)
+                    || (known.told_briefly && !briefly),
+                known.told,
+                known.told_briefly,
+            ),
+        };
+        let known = Known {
+            held: held.clone(),
+            reached,
+            told: tell || told_before,
+            told_briefly: if tell { briefly } else { told_briefly },
+        };
+        self.known.insert(id.to_string(), known);
+        tell.then(|| bead_line(project, held, reached, briefly))
+    }
+
     /// Whether this is a view's `watch-all`, and so is told which agent
     /// sessions watch each bead.
     pub fn watches_all(&self) -> bool {
         self.closed_too
+    }
+
+    /// Whether this is sent each finished bead without its free text.
+    pub fn sends_finished_briefly(&self) -> bool {
+        self.brief
+    }
+
+    /// How many beads catching up has looked at.
+    #[cfg(test)]
+    pub fn examined(&self) -> usize {
+        self.examined
     }
 
     /// Whether this watches bead `id`, and so is sent bd's records about it.
@@ -225,15 +375,22 @@ impl Interest {
 /// reads. The lease it renews beside it says whether the claim is live.
 const HEARTBEAT: &str = "heartbeat_at";
 
-fn differs(was: &Held, is: &Held) -> bool {
+/// Whether `is` tells a connection anything `was` did not, comparing the
+/// rows `briefly` where it was sent and would be sent again without free text.
+fn differs(was: &Held, is: &Held, briefly: bool) -> bool {
+    let (was_row, is_row) = if briefly {
+        (was.bead.row.brief(), is.bead.row.brief())
+    } else {
+        (&was.bead.row, &is.bead.row)
+    };
     was.ready != is.ready
         || was.blocked_by != is.blocked_by
         || was.bd != is.bd
-        || (was.bead.row != is.bead.row && acted_on(was) != acted_on(is))
+        || (was_row != is_row && acted_on(was_row) != acted_on(is_row))
 }
 
-fn acted_on(held: &Held) -> serde_json::Map<String, serde_json::Value> {
-    let mut fields = held.bead.row.fields();
+fn acted_on(row: &Printed) -> serde_json::Map<String, serde_json::Value> {
+    let mut fields = row.fields();
     fields.remove(HEARTBEAT);
     fields
 }
@@ -254,7 +411,9 @@ struct BeadLine<'a> {
     row: &'a Printed,
 }
 
-fn bead_line(project: &str, held: &Held, defer_until_reached: bool) -> String {
+/// `briefly` sends the row without its free text.
+fn bead_line(project: &str, held: &Held, defer_until_reached: bool, briefly: bool) -> String {
+    let row = &held.bead.row;
     serde_json::to_string(&BeadLine {
         bd: &held.bd,
         blocked_by: &held.blocked_by,
@@ -262,7 +421,7 @@ fn bead_line(project: &str, held: &Held, defer_until_reached: bool) -> String {
         line: "bead",
         project,
         ready: held.ready,
-        row: &held.bead.row,
+        row: if briefly { row.brief() } else { row },
     })
     .expect("a bead line serialises")
 }
@@ -296,10 +455,12 @@ pub enum Events {
 
 /// How current `project`'s beads are: as of `as_of`, and whether the last
 /// attempt to reach its tracker failed, which the watcher reaches as
-/// `reach` says, and whether its event records are sent. It carries the
-/// protocol every line about a watch is written in, and whether the
-/// consumer it goes to has been sent who watches the project's beads ahead
-/// of it.
+/// `reach` says, and whether its event records are sent, with the `seq` of
+/// its journal that the beads sent are at least as new as, where the
+/// journal has been read. It carries the protocol every line about a watch
+/// is written in, and whether the consumer it goes to has been sent who
+/// watches the project's beads ahead of it.
+#[allow(clippy::too_many_arguments)]
 pub fn freshness_line(
     project: &str,
     reach: &Reach,
@@ -307,6 +468,7 @@ pub fn freshness_line(
     unreachable: Option<&TrackerFailure>,
     lapsed: bool,
     events: &Events,
+    seq: Option<u64>,
     watching: bool,
 ) -> String {
     let tracker = unreachable.map_or(TrackerState::Ok, |failure| {
@@ -319,7 +481,9 @@ pub fn freshness_line(
         "tracker": tracker,
         "lapsed": lapsed,
         "events": events,
+        "seq": seq,
         "protocol": PROTOCOL,
+        "unwatch": true,
         "watching": watching,
         "reach": reach,
     })
@@ -381,7 +545,45 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too,
+            brief: false,
         }
+    }
+
+    fn briefly() -> Watch {
+        Watch::Project {
+            project: "dunwich".to_string(),
+            closed_too: true,
+            brief: true,
+        }
+    }
+
+    /// `held` with the free text bd's `--brief` leaves out written into its
+    /// row, beside a field it keeps.
+    fn with_free_text(held: &mut Held) {
+        for field in [
+            "description",
+            "design",
+            "acceptance_criteria",
+            "notes",
+            "payload",
+            "waiters",
+        ] {
+            writing(held, field, json!(format!("the {field}")));
+        }
+        writing(held, "close_reason", json!("Done."));
+    }
+
+    /// The row each bead line carries, by the bead's id.
+    fn rows(lines: &[String]) -> BTreeMap<String, Value> {
+        lines
+            .iter()
+            .map(|line| {
+                let line: Value = serde_json::from_str(line).expect("each line is JSON");
+                let row = line["row"].clone();
+                let id = row["id"].as_str().expect("a row has an id").to_string();
+                (id, row)
+            })
+            .collect()
     }
 
     fn bead(id: &str) -> Watch {
@@ -409,18 +611,20 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_five_forms_is_a_watch() {
-        assert_eq!(asked("watch\n"), Some(Ok(Watch::Everything)));
-        assert_eq!(asked("watch dunwich"), Some(Ok(project(false))));
-        assert_eq!(asked("watch-all dunwich"), Some(Ok(project(true))));
-        assert_eq!(asked("watch dunwich dun-1"), Some(Ok(bead("dun-1"))));
+    fn each_of_the_six_forms_is_a_watch() {
+        let watching = |watch| Some(Ok(Asked::Watch(watch)));
+        assert_eq!(asked("watch\n"), watching(Watch::Everything));
+        assert_eq!(asked("watch dunwich"), watching(project(false)));
+        assert_eq!(asked("watch-all dunwich"), watching(project(true)));
+        assert_eq!(asked("watch-all dunwich brief"), watching(briefly()));
+        assert_eq!(asked("watch dunwich dun-1"), watching(bead("dun-1")));
         assert_eq!(
             asked("watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
-            Some(Ok(Watch::Bead {
+            watching(Watch::Bead {
                 project: "dunwich".to_string(),
                 id: "dun-1".to_string(),
                 agent_session: Some("5a1c9f30-6b28-4d17-9e04-71fb3c8ad952".to_string()),
-            }))
+            })
         );
     }
 
@@ -431,6 +635,28 @@ mod tests {
             "watch-all dunwich dun-1",
             "watch-all dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952",
             "watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952 c47e02b6-9d51-4a83-b6f2-08ac5e13d740",
+        ] {
+            assert_eq!(asked(line), Some(Err(Refusal::Malformed)), "{line}");
+        }
+    }
+
+    #[test]
+    fn unwatch_names_one_bead() {
+        assert_eq!(
+            asked("unwatch dunwich dun-1\n"),
+            Some(Ok(Asked::Unwatch {
+                project: "dunwich".to_string(),
+                id: "dun-1".to_string(),
+            }))
+        );
+    }
+
+    #[test]
+    fn an_unwatch_naming_anything_but_one_bead_is_malformed() {
+        for line in [
+            "unwatch",
+            "unwatch dunwich",
+            "unwatch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952",
         ] {
             assert_eq!(asked(line), Some(Err(Refusal::Malformed)), "{line}");
         }
@@ -459,6 +685,89 @@ mod tests {
         let lines = interest.catch_up("dunwich", &beads(&[("dun-1", "open"), ("dun-2", "closed")]));
 
         assert_eq!(said(&lines), ["bead dun-1", "bead dun-2"]);
+    }
+
+    #[test]
+    fn a_brief_watch_all_sends_a_finished_bead_without_its_free_text() {
+        let mut held = beads(&[("dun-1", "open"), ("dun-2", "closed"), ("dun-3", "pinned")]);
+        held.values_mut().for_each(with_free_text);
+
+        let sent = rows(&watching(&[briefly()]).catch_up("dunwich", &held));
+
+        assert_eq!(
+            sent["dun-2"],
+            json!({ "id": "dun-2", "title": "", "status": "closed", "close_reason": "Done." })
+        );
+        assert_eq!(
+            sent["dun-3"],
+            json!({ "id": "dun-3", "title": "", "status": "pinned", "close_reason": "Done." })
+        );
+        assert_eq!(sent["dun-1"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn a_bead_closing_under_a_brief_watch_all_is_sent_without_its_free_text() {
+        let mut interest = watching(&[briefly()]);
+        let mut open = beads(&[("dun-1", "open")]);
+        open.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &open);
+        let mut closed = beads(&[("dun-1", "closed")]);
+        closed.values_mut().for_each(with_free_text);
+
+        let sent = rows(&interest.catch_up("dunwich", &closed));
+
+        assert_eq!(sent["dun-1"].get("notes"), None);
+    }
+
+    #[test]
+    fn a_whole_project_line_without_brief_has_every_row_sent_whole() {
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+
+        let sent = rows(&watching(&[briefly(), project(true)]).catch_up("dunwich", &held));
+
+        assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn a_finished_bead_sent_briefly_is_sent_whole_once_a_line_asks_for_it_whole() {
+        let mut held = beads(&[("dun-1", "open"), ("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        let mut interest = watching(&[briefly()]);
+        interest.catch_up("dunwich", &held);
+
+        interest.widen(&project(true), DateTime::<Utc>::MIN_UTC);
+        let sent = rows(&interest.catch_up("dunwich", &held));
+
+        assert_eq!(sent.keys().collect::<Vec<_>>(), ["dun-2"]);
+        assert_eq!(sent["dun-2"]["notes"], json!("the notes"));
+    }
+
+    #[test]
+    fn free_text_changing_on_a_finished_bead_sent_briefly_is_not_a_change() {
+        let mut interest = watching(&[briefly()]);
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &held);
+        let noted = held.get_mut("dun-2").expect("held");
+        writing(noted, "notes", json!("a later note"));
+
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &held)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn free_text_changing_on_a_finished_bead_sent_whole_is_a_change() {
+        let mut interest = watching(&[project(true)]);
+        let mut held = beads(&[("dun-2", "closed")]);
+        held.values_mut().for_each(with_free_text);
+        interest.catch_up("dunwich", &held);
+        let noted = held.get_mut("dun-2").expect("held");
+        writing(noted, "notes", json!("a later note"));
+
+        assert_eq!(said(&interest.catch_up("dunwich", &held)), ["bead dun-2"]);
     }
 
     #[test]
@@ -719,6 +1028,20 @@ mod tests {
         assert_eq!(said(&lines), ["bead dun-1"]);
     }
 
+    /// A line naming a bead is answered by the next read, so a connection
+    /// that already heard the bead go hears whether it is still gone.
+    #[test]
+    fn a_bead_named_after_it_was_told_gone_is_told_again_by_the_next_read() {
+        let mut interest = watching(&[project(false)]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open")]));
+        interest.catch_up("dunwich", &beads(&[]));
+
+        interest.widen(&bead("dun-1"), DateTime::<Utc>::MIN_UTC);
+        let lines = interest.catch_up("dunwich", &beads(&[]));
+
+        assert_eq!(said(&lines), ["gone dun-1"]);
+    }
+
     #[test]
     fn a_bead_told_gone_that_comes_and_goes_again_is_gone_again() {
         let mut interest = watching(&[bead("dun-9")]);
@@ -748,6 +1071,91 @@ mod tests {
     }
 
     #[test]
+    fn a_bead_unwatched_is_sent_nothing_more() {
+        let mut interest = watching(&[bead("dun-1"), bead("dun-2")]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open"), ("dun-2", "open")]));
+
+        interest.narrow("dun-1");
+        let lines = interest.catch_up(
+            "dunwich",
+            &beads(&[("dun-1", "in_progress"), ("dun-2", "in_progress")]),
+        );
+        let after_it_goes = interest.catch_up("dunwich", &beads(&[("dun-2", "in_progress")]));
+
+        assert_eq!(said(&lines), ["bead dun-2"]);
+        assert_eq!(said(&after_it_goes), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bead_unwatched_before_any_read_is_not_told_gone() {
+        let mut interest = watching(&[bead("dun-9")]);
+
+        interest.narrow("dun-9");
+
+        assert!(!interest.awaits_a_read());
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &beads(&[]))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_bead_unwatched_before_it_was_caught_up_is_not_sent() {
+        let mut interest = watching(&[bead("dun-9")]);
+
+        interest.narrow("dun-9");
+
+        let lines = interest.catch_up_widened_as_of(
+            "dunwich",
+            &beads(&[("dun-9", "open")]),
+            DateTime::<Utc>::MAX_UTC,
+        );
+        assert_eq!(said(&lines), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bead_unwatched_and_watched_again_starts_over() {
+        let held = beads(&[("dun-1", "open")]);
+        let mut interest = watching(&[bead("dun-1")]);
+        interest.catch_up("dunwich", &held);
+
+        interest.narrow("dun-1");
+        interest.widen(&bead("dun-1"), DateTime::<Utc>::MIN_UTC);
+
+        assert_eq!(said(&interest.catch_up("dunwich", &held)), ["bead dun-1"]);
+    }
+
+    /// An unwatch takes back only the line naming the bead.
+    #[test]
+    fn a_bead_unwatched_that_the_project_watch_covers_is_still_sent() {
+        let mut interest = watching(&[project(false), bead("dun-1")]);
+        interest.catch_up("dunwich", &beads(&[("dun-1", "open")]));
+
+        interest.narrow("dun-1");
+
+        assert!(interest.covers("dun-1"));
+        assert_eq!(
+            said(&interest.catch_up("dunwich", &beads(&[("dun-1", "in_progress")]))),
+            ["bead dun-1"]
+        );
+    }
+
+    #[test]
+    fn a_project_whose_last_named_bead_is_unwatched_is_watched_no_more() {
+        let mut named = watching(&[bead("dun-1"), bead("dun-2")]);
+        let mut whole = watching(&[project(false), bead("dun-1")]);
+
+        named.narrow("dun-1");
+        let one_left = named.watches_anything();
+        named.narrow("dun-2");
+        whole.narrow("dun-1");
+
+        assert!(one_left);
+        assert!(!named.watches_anything());
+        assert!(whole.watches_anything());
+    }
+
+    #[test]
     fn freshness_says_how_the_watcher_reaches_the_tracker() {
         let reach = Reach {
             path: "/srv/work/dunwich".into(),
@@ -765,13 +1173,14 @@ mod tests {
             None,
             false,
             &Events::Off,
+            None,
             true,
         ))
         .expect("JSON");
 
         assert_eq!(
             line,
-            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "protocol": 1, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
+            json!({ "line": "freshness", "project": "dunwich", "as_of": null, "tracker": "ok", "lapsed": false, "events": "off", "seq": null, "protocol": 1, "unwatch": true, "watching": true, "reach": { "path": "/srv/work/dunwich", "environment_command": ["direnv", "exec", "."] } })
         );
     }
 

@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Row", "children": ["north_card", "between", "south_card"]},
+      {"id": "north_card", "component": "Card", "child": "north"},
+      {"id": "north", "component": "Column", "children": ["north_name", "north_depth"]},
+      {"id": "north_name", "component": "Text", "text": "North berth"},
+      {"id": "north_depth", "component": "Text", "variant": "caption", "text": "Silted to 1.8 m"},
+      {"id": "between", "component": "Divider", "axis": "vertical"},
+      {"id": "south_card", "component": "Card", "child": "south"},
+      {"id": "south", "component": "Column", "children": ["south_name", "south_depth"]},
+      {"id": "south_name", "component": "Text", "text": "South berth"},
+      {"id": "south_depth", "component": "Text", "variant": "caption", "text": "Clear to 3.2 m"}
+    ]
+  }
+}

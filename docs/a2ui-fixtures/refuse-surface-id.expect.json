@@ -1,0 +1,6 @@
+{
+  "about": "A surfaceId that is not the id of the bead that stores the surface",
+  "bead": "ark-7db",
+  "draws": false,
+  "because": "surface_id"
+}

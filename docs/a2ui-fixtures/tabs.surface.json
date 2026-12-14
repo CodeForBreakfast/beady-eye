@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dy",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["heading", "tenders"]},
+      {"id": "heading", "component": "Text", "text": "Two crews tendered for the north berth."},
+      {"id": "tenders", "component": "Tabs", "tabs": [
+        {"title": "Saltmarsh Marine", "child": "saltmarsh"},
+        {"title": {"@path": "/second"}, "child": "gull_rock"}
+      ]},
+      {"id": "saltmarsh", "component": "Column", "children": ["saltmarsh_terms", "award"]},
+      {"id": "saltmarsh_terms", "component": "Text", "text": "£3,850.50 and one day on site."},
+      {"id": "award", "component": "Button", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the dredge to Saltmarsh Marine", "context": {"crew": "saltmarsh"}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"},
+      {"id": "gull_rock", "component": "Text", "text": "£4,200.00 and three days on site."}
+    ],
+    "dataModel": {
+      "second": "Gull Rock Dredging"
+    }
+  }
+}

@@ -55,6 +55,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 const HTML: &str = "text/html; charset=utf-8";
 const TEXT: &str = "text/plain; charset=utf-8";
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
 const UNAVAILABLE: &str = "503 Service Unavailable";
 
@@ -334,7 +335,9 @@ pub(super) fn web(
     let trackers = Arc::new(Through::staying(
         where_this_machine_watches(&cfg).as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+        bd::Cli::new(&RealRunner)
+            .waiting_at_most(cfg.bd.deadline())
+            .caching_environments(EnvironmentCache::here()),
         told.clone(),
         cfg.tui.refresh(),
     ));
@@ -586,6 +589,7 @@ fn read_what_is_due(
     refreshing.came_back(
         &snapshot.projects,
         &snapshot.speaks_until,
+        &snapshot.vouched_elsewhere,
         &snapshot.failed_projects,
         Utc::now(),
     );
@@ -643,14 +647,17 @@ fn answer(stream: TcpStream, answering: &Arc<Answering>) {
 /// The header lines `reply` is sent with: where it sends the reader on, and,
 /// from a run that takes writes, that a kept copy is asked for again before
 /// it is shown, since a page carries tokens a later run will not take. The
-/// copy is still kept, because the page's script reads the page from it.
+/// copy is still kept, because the page's script reads the page from it. A
+/// reply kept for good says so instead, whatever the run takes.
 fn headers(reply: &Reply, writable: bool) -> String {
     let sent_on = reply
         .sent_to
         .as_ref()
         .map(|to| format!("Location: {to}\r\n"))
         .unwrap_or_default();
-    let kept = if writable {
+    let kept = if reply.kept_for_good {
+        "Cache-Control: max-age=31536000, immutable\r\n"
+    } else if writable {
         "Cache-Control: no-cache\r\n"
     } else {
         ""
@@ -659,12 +666,15 @@ fn headers(reply: &Reply, writable: bool) -> String {
 }
 
 /// What a request is answered: its status, the kind of body and the body,
-/// and the address the reader is sent on to, where they are sent on.
+/// the address the reader is sent on to, where they are sent on, and
+/// whether a browser may keep the body for good, because its address
+/// names what it holds.
 struct Reply {
     status: &'static str,
     kind: &'static str,
     body: String,
     sent_to: Option<String>,
+    kept_for_good: bool,
 }
 
 impl From<(&'static str, &'static str, String)> for Reply {
@@ -674,6 +684,7 @@ impl From<(&'static str, &'static str, String)> for Reply {
             kind,
             body,
             sent_to: None,
+            kept_for_good: false,
         }
     }
 }
@@ -745,11 +756,11 @@ fn said(
                 }
             };
             let held = latest.now();
-            Some(taken(&head, &form, &held, writer))
+            Some(taken(&head, &form, &held, writer, start))
         }
         _ => {
             let tokens = writes.map(|writer| writer.tokens);
-            Some(answered(&head, latest, hosts, start, tokens).into())
+            Some(answered(&head, latest, hosts, start, tokens))
         }
     }
 }
@@ -769,12 +780,14 @@ fn from_its_own_page(head: &Head) -> bool {
 
 /// The write a post to an address ending in `named` asks for with the form
 /// `form`, and the words it posted, trimmed as the terminal trims what is
-/// typed. Nothing where it asks for no write a page offers, or posts no words
-/// for one made only with words.
+/// typed. A browser posts each line break as CRLF, and the words keep the
+/// line feed alone, as the terminal's do. Nothing where it asks for no write
+/// a page offers, or posts no words for one made only with words.
 fn asked(named: &str, form: &str) -> Option<(Write, String)> {
     let write = address::offered(named)?;
     let given = address::field(form, TEXT_FIELD)
         .unwrap_or_default()
+        .replace("\r\n", "\n")
         .trim()
         .to_string();
     (!(given.is_empty() && write.needs_words())).then_some((write, given))
@@ -800,9 +813,10 @@ fn not_issued(head: &Head, form: &[u8], tokens: &Tokens) -> Option<Reply> {
 
 /// What a post whose head is `head` and whose form is `form` comes to: the
 /// write it asks for made through `bdi bd` by `writer` to a bead `held`
-/// draws, and the reader sent back to the bead's page. Otherwise, why the
-/// write was not made.
-fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
+/// draws, and the reader sent back to the bead's page. Where bd refuses it,
+/// the bead's page as `start` draws it, saying why and holding the words
+/// posted. Otherwise, why the write was not made.
+fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer, start: &Start) -> Reply {
     let Some((bead, named)) = address::written(head.path()) else {
         return (NOT_FOUND, HTML, html::saying(phrase::no_page_here())).into();
     };
@@ -839,6 +853,7 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
         runner,
         project,
         &words,
+        None,
         Some(&writer.actor),
         writer.watcher.as_deref(),
         |argv, env| Ok(runner.run("bd", argv, Some(&project.path), env)?),
@@ -852,56 +867,93 @@ fn taken(head: &Head, form: &[u8], held: &Held, writer: &Writer) -> Reply {
                 status: "303 See Other",
                 kind: TEXT,
                 body: String::new(),
-                sent_to: Some(address::written_back(&bead, &head.target)),
+                sent_to: Some(address::made_back(
+                    &bead,
+                    &head.target,
+                    write,
+                    &writer.tokens,
+                )),
+                kept_for_good: false,
             }
         }
-        Err(why) => (
-            "502 Bad Gateway",
-            HTML,
-            html::saying(&phrase::not_written(&format!("{why:#}"))),
-        )
-            .into(),
+        Err(why) => {
+            let why = phrase::not_written(&format!("{why:#}"));
+            let back = address::written_back(&bead, &head.target);
+            let (target, _) = back.split_once('#').unwrap_or((&back, ""));
+            let page = Asked::started_on(target, start).map(|asked| {
+                let refused = html::Refused {
+                    bead: bead.clone(),
+                    write,
+                    words: form
+                        .and_then(|form| address::field(form, TEXT_FIELD))
+                        .unwrap_or(given),
+                    why: why.clone(),
+                    back: back.clone(),
+                };
+                drawn(&asked, held, Some(writer.tokens), Some(refused)).1
+            });
+            (
+                "502 Bad Gateway",
+                HTML,
+                page.unwrap_or_else(|| html::saying(&why)),
+            )
+                .into()
+        }
     }
 }
 
-/// What a request comes to: its status, the kind of body, and the body. A
-/// page offers writes with the tokens `writes` issues, where it issues any.
+/// What a request comes to. A page offers writes with the tokens `writes`
+/// issues, where it issues any.
 fn answered(
     head: &Head,
     latest: &Latest,
     hosts: &Hosts,
     start: &Start,
     writes: Option<Tokens>,
-) -> (&'static str, &'static str, String) {
+) -> Reply {
     if !hosts.allow(head.only("Host")) {
         return (
             "421 Misdirected Request",
             TEXT,
             "not a host bdi web answers for\n".to_string(),
-        );
+        )
+            .into();
     }
     if head.method != "GET" {
-        return ("405 Method Not Allowed", TEXT, "GET only\n".to_string());
+        return ("405 Method Not Allowed", TEXT, "GET only\n".to_string()).into();
+    }
+    if head.path() == html::surface_script_address() {
+        return Reply {
+            kept_for_good: true,
+            ..("200 OK", JAVASCRIPT, html::SURFACE_SCRIPT.to_string()).into()
+        };
     }
     let held = latest.now();
     if head.path() == HEALTH {
         return match held.snapshot {
             Some(_) => ("200 OK", TEXT, "ok\n".to_string()),
             None => (UNAVAILABLE, TEXT, "reading\n".to_string()),
-        };
+        }
+        .into();
     }
     let Some(asked) = Asked::started_on(&head.target, start) else {
-        return (NOT_FOUND, HTML, html::saying(phrase::no_page_here()));
+        return (NOT_FOUND, HTML, html::saying(phrase::no_page_here())).into();
     };
-    let (status, page) = drawn(&asked, &held, writes);
-    (status, HTML, page)
+    let (status, page) = drawn(&asked, &held, writes, None);
+    (status, HTML, page).into()
 }
 
 /// The page `asked` names, drawn from `held`, and its status, offering
-/// writes with the tokens `writes` issues, where it issues any. A page
+/// writes with the tokens `writes` issues, where it issues any, and saying
+/// the write bd `refused`, where it refused one. A page
 /// started on the command line's roots is drawn at them as the held config
 /// places them, since an edit can move them after the page was asked for.
-fn drawn(asked: &Asked, held: &Held, writes: Option<Tokens>) -> (&'static str, String) {
+fn drawn(
+    asked: &Asked,
+    held: &Held,
+    writes: Option<Tokens>,
+    refused: Option<html::Refused>,
+) -> (&'static str, String) {
     let cfg = &held.cfg;
     let asked = &Asked {
         start: Start {
@@ -916,6 +968,8 @@ fn drawn(asked: &Asked, held: &Held, writes: Option<Tokens>) -> (&'static str, S
         collecting: Vec::from_iter(held.collecting.clone()),
         lapsed: held.lapsed.clone(),
         writes,
+        surface_key: cfg.a2ui.surface_key.clone(),
+        refused,
     };
     let Some(snapshot) = held.snapshot.clone() else {
         // Until the first read answers, the forest is each project's line
@@ -958,10 +1012,11 @@ mod tests {
     use super::*;
     use crate::app::Wanted;
     use crate::collect::run::testing::FakeRunner;
-    use crate::collect::run::RunFailure;
+    use crate::collect::run::{Env, RunFailure};
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::model::join::BeadKey;
     use crate::view::address::COMMENT;
+    use crate::view::Said;
 
     /// What a request for `target` with `method` is answered, with `latest`
     /// held.
@@ -1087,6 +1142,35 @@ mod tests {
         }
     }
 
+    /// The renderer's script is served at the address the page names, as
+    /// JavaScript a browser may keep, whether or not the run takes writes,
+    /// before the first read answers, and under any query the page asks
+    /// again with.
+    #[test]
+    fn the_renderers_script_is_served_to_be_kept() {
+        for (sent, latest) in ["", "?try=2"].into_iter().flat_map(|query| {
+            let sent = format!(
+                "GET {}{query} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n",
+                html::surface_script_address()
+            );
+            [read(), Latest::new(Config::naming(Vec::new()))].map(|latest| (sent.clone(), latest))
+        }) {
+            let runner = FakeRunner::default();
+            for writes in [None, Some(&runner as &dyn Runner)] {
+                let reply = replied(&sent, &latest, writes);
+                assert_eq!(reply.status, "200 OK", "{sent}");
+                assert_eq!(reply.kind, JAVASCRIPT);
+                assert_eq!(reply.body, html::SURFACE_SCRIPT);
+                assert_eq!(
+                    headers(&reply, writes.is_some()),
+                    "Cache-Control: max-age=31536000, immutable\r\n"
+                );
+            }
+        }
+        let (status, _) = answered_to("GET", "/a2ui-0000000000000000.js", &read());
+        assert_eq!(status, NOT_FOUND);
+    }
+
     /// Every link carries the folds the reader pointed, so a reader who
     /// points enough of them follows a link longer than a request may be.
     #[test]
@@ -1135,7 +1219,13 @@ mod tests {
         let start = Utc::now();
         let (mut refresh, _socket) = refreshing_as(&cfg, Polling::AsConfigured);
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
-        refresh.came_back(&["arkham".to_string()], &BTreeMap::new(), &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         let a_year = start + chrono::TimeDelta::days(365);
         assert_eq!(due_by(&mut refresh, a_year), None, "never polled");
         assert_eq!(say(&socket, "arkham"), "ok arkham");
@@ -1157,7 +1247,13 @@ mod tests {
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
         let speaks_until =
             BTreeMap::from([("arkham".to_string(), start + chrono::TimeDelta::minutes(2))]);
-        refresh.came_back(&["arkham".to_string()], &speaks_until, &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &speaks_until,
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         assert_eq!(
             due_by(&mut refresh, start + chrono::TimeDelta::minutes(1)),
             None
@@ -1200,6 +1296,45 @@ mod tests {
             .join(format!("web-{}-{named}.sock", std::process::id()))
     }
 
+    /// Rows answered from what another process read, such as a watcher's
+    /// last answer held after it went, vouch for the project only from when
+    /// that process read them.
+    #[test]
+    fn rows_another_process_read_lapse_from_when_it_read_them() {
+        let cfg = arkham(
+            "poll = false",
+            "covered_for_seconds = 60",
+            &a_socket("read-elsewhere"),
+        );
+        let start = Utc::now();
+        let (mut refresh, _socket) = refreshing_as(&cfg, Polling::AsConfigured);
+        let latest = Latest::new(cfg);
+        let beads = bd::parse_beads(
+            r#"[{"id":"ark-1","title":"open the gate","status":"open",
+                 "priority":2,"issue_type":"task"}]"#,
+        )
+        .expect("the rows parse");
+        let trackers = Fakes::default().with(
+            "arkham",
+            Fake::holding(beads).vouched_for(start - chrono::TimeDelta::seconds(50)),
+        );
+        let mut collection = Collection::default();
+        let mut at = |seconds| {
+            read_what_is_due(
+                &latest,
+                &trackers,
+                &mut refresh,
+                &mut collection,
+                start + chrono::TimeDelta::seconds(seconds),
+            )
+        };
+        assert!(at(1), "the first read");
+        at(9);
+        assert!(latest.now().lapsed.is_empty(), "not yet");
+        at(11);
+        assert_eq!(latest.now().lapsed, ["arkham"]);
+    }
+
     /// The reads `bdi web` makes of `cfg` as `polling` says, hearing
     /// producers where the config says, and passing nothing on.
     fn refreshing_as(cfg: &Config, polling: Polling) -> (Refreshing, Option<Socket>) {
@@ -1227,7 +1362,13 @@ mod tests {
         let start = Utc::now();
         let (mut refresh, _socket) = refreshing_as(cfg, polling);
         assert_eq!(due_by(&mut refresh, start), Some(Wanted::Everything));
-        refresh.came_back(&["arkham".to_string()], &BTreeMap::new(), &[], start);
+        refresh.came_back(
+            &["arkham".to_string()],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            start,
+        );
         let at = cfg.changes.socket.as_deref().expect("a socket");
         for line in said {
             assert_eq!(say(at, line), "ok arkham");
@@ -1355,7 +1496,13 @@ mod tests {
         assert!(latest.now().lapsed.is_empty(), "not yet");
         at(62);
         assert_eq!(latest.now().lapsed, ["arkham"]);
-        let page = drawn(&Asked::of("/").expect("the forest"), &latest.now(), None).1;
+        let page = drawn(
+            &Asked::of("/").expect("the forest"),
+            &latest.now(),
+            None,
+            None,
+        )
+        .1;
         assert!(
             page.contains("<span class=\"mark warn\">?</span>"),
             "{page}"
@@ -1485,7 +1632,9 @@ mod tests {
         };
         let first = held_once(&latest, None, reads("arkham"));
         let forest = Asked::of("/").expect("the forest");
-        assert!(!drawn(&forest, &latest.now(), None).1.contains(">dunwich"));
+        assert!(!drawn(&forest, &latest.now(), None, None)
+            .1
+            .contains(">dunwich"));
 
         std::fs::write(
             &path,
@@ -1494,7 +1643,7 @@ mod tests {
         .expect("the config is ours to write");
 
         held_once(&latest, Some(first), reads("dunwich"));
-        let page = drawn(&forest, &latest.now(), None).1;
+        let page = drawn(&forest, &latest.now(), None, None).1;
         assert!(page.contains(">dunwich"), "{page}");
         assert!(page.contains("lay the feeder cable"), "{page}");
         drop(told);
@@ -1586,7 +1735,7 @@ mod tests {
             }],
         };
         let asked = Asked::started_on("/", &as_launched).expect("the forest");
-        let page = drawn(&asked, &held, None).1;
+        let page = drawn(&asked, &held, None, None).1;
         assert!(page.contains("lay the feeder cable"), "{page}");
         assert!(!page.contains("open the gate"), "{page}");
     }
@@ -1687,7 +1836,7 @@ mod tests {
         });
         let sent = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let head = head(&mut sent.as_bytes(), &mut Vec::new()).expect("a head");
-        let (status, _, body) =
+        let Reply { status, body, .. } =
             answered(&head, &latest, &Hosts::default(), &Start::default(), None);
         assert_eq!(status, "503 Service Unavailable");
         let line = &body[body.find(">arkham").expect("the project is named")..];
@@ -1781,7 +1930,11 @@ mod tests {
         );
         assert_eq!(
             headers(&written, true),
-            "Location: /arkham/ark-1#shown\r\nCache-Control: no-cache\r\n"
+            format!(
+                "Location: /arkham/ark-1?wrote=comment&receipt={}#shown\r\n\
+                 Cache-Control: no-cache\r\n",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            )
         );
     }
 
@@ -1976,10 +2129,64 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(reply.status, "303 See Other", "{}", reply.body);
-        assert_eq!(reply.sent_to.as_deref(), Some("/arkham/ark-1#shown"));
+        assert_eq!(
+            reply.sent_to,
+            Some(format!(
+                "/arkham/ark-1?wrote=comment&receipt={}#shown",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            ))
+        );
         assert_eq!(
             runner.call(COMMENTED).cwd.as_deref(),
             Some(Path::new("/nowhere/arkham"))
+        );
+    }
+
+    /// The page a write sends the reader back to says the write was made, at
+    /// the top of the bead's panel, in the words the terminal's foot says it
+    /// in. No link on it carries the saying on to the next page, and the same
+    /// address read by a run that takes no writes says nothing.
+    #[test]
+    fn the_page_a_write_lands_on_says_it_was_made_as_the_terminal_says_it() {
+        let latest = arkham_held();
+        let runner = FakeRunner::default().with(COMMENTED, "");
+        let reply = replied(
+            &posted("/arkham/ark-1/comment", "text=the+gate+is+shut%2C+again"),
+            &latest,
+            Some(&runner),
+        );
+        let sent_to = reply.sent_to.expect("the write sends the reader on");
+        let (landed_on, _) = sent_to.split_once('#').unwrap_or((&sent_to, ""));
+        let page = replied(
+            &format!("GET {landed_on} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n"),
+            &latest,
+            Some(&runner),
+        );
+        let said = phrase::said(&Said::Written {
+            bead: arkham_gate(),
+            write: Write::Comment,
+        });
+        assert_eq!(said, "arkham · ark-1 · commented on");
+        let written = format!(
+            "<div class=\"page\"><div class=\"head\" id=\"head\">\
+             <p class=\"landed\" role=\"status\">{said}</p>"
+        );
+        assert!(page.body.contains(&written), "{}", page.body);
+        assert!(
+            !page.body.contains("wrote="),
+            "a link on the page carries the saying on: {}",
+            page.body
+        );
+        let read_only = replied(
+            &format!("GET {landed_on} HTTP/1.1\r\nHost: {BEADS}\r\n\r\n"),
+            &latest,
+            None,
+        );
+        assert!(read_only.body.contains("<div class=\"page\">"));
+        assert!(
+            !read_only.body.contains("class=\"landed\""),
+            "a run that takes no writes says one was made: {}",
+            read_only.body
         );
     }
 
@@ -1999,7 +2206,9 @@ mod tests {
             ("close", "", Write::Close, ""),
             ("reopen", "", Write::Reopen, ""),
             ("respond", "text=open+it", Write::Respond, "open it"),
+            ("respond", "text=open%0D%0Ait", Write::Respond, "open\nit"),
             ("dismiss", "", Write::Dismiss, ""),
+            ("dismiss", "text=not+ours", Write::Dismiss, "not ours"),
             ("defer", "text=tomorrow", Write::Defer, "tomorrow"),
             ("priority", "text=0", Write::Priority, "0"),
         ] {
@@ -2007,14 +2216,24 @@ mod tests {
                 "bd --actor=carter -C /nowhere/arkham {}",
                 write.asked("ark-1", given).join(" ")
             );
-            let runner = FakeRunner::default().with(&made, "");
+            // A bd that lists no flag taking a response from a file is given
+            // it on the command line.
+            let runner = FakeRunner::default()
+                .with(&made, "")
+                .with("bd -C /nowhere/arkham human respond --help", "");
             let reply = replied(
                 &posted(&format!("/arkham/ark-1/{named}"), form),
                 &latest,
                 Some(&runner),
             );
             assert_eq!(reply.status, "303 See Other", "{named}: {}", reply.body);
-            assert_eq!(reply.sent_to.as_deref(), Some("/arkham/ark-1#shown"));
+            assert_eq!(
+                reply.sent_to,
+                Some(format!(
+                    "/arkham/ark-1?wrote={named}&receipt={}#shown",
+                    tokens().receipt(&arkham_gate(), write)
+                ))
+            );
             runner.call(&made);
         }
     }
@@ -2090,8 +2309,11 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(
-            reply.sent_to.as_deref(),
-            Some("/arkham/ark-1?shut=gate#shown")
+            reply.sent_to,
+            Some(format!(
+                "/arkham/ark-1?shut=gate&wrote=comment&receipt={}#shown",
+                tokens().receipt(&arkham_gate(), Write::Comment)
+            ))
         );
     }
 
@@ -2111,21 +2333,46 @@ mod tests {
         runner.call(flagged);
     }
 
+    /// A write bd refuses leaves the reader on the bead's page, with the
+    /// reason at the top of the bead's panel and the write's entry open on
+    /// the words they typed. The reason names the bead's own address, which
+    /// the page's script puts in place of the write's.
     #[test]
-    fn a_write_bd_refuses_says_why_and_sends_the_reader_nowhere() {
+    fn a_write_bd_refuses_leaves_the_reader_on_the_bead_with_why_and_their_words() {
         let latest = arkham_held();
         let refusal = RunFailure::from_exit("bd", Some(1), "Error: connection refused");
         let runner = FakeRunner::default().failing(COMMENTED, refusal.clone());
         let reply = replied(
-            &posted("/arkham/ark-1/comment", "text=the+gate+is+shut%2C+again"),
+            &posted(
+                "/arkham/ark-1/comment?shut=gate",
+                "text=the+gate+is+shut%2C+again%0A",
+            ),
             &latest,
             Some(&runner),
         );
         assert_eq!(reply.status, "502 Bad Gateway");
         assert_eq!(reply.sent_to, None);
-        assert_eq!(
-            reply.body,
-            html::saying(&phrase::not_written(&refusal.to_string()))
+        let why = phrase::not_written(&refusal.to_string());
+        assert!(
+            reply.body.contains(&format!(
+                "<div class=\"page\"><div class=\"head\" id=\"head\">\
+                 <p id=\"unwritten\" class=\"alert\" role=\"alert\" \
+                 data-address=\"/arkham/ark-1?shut=gate#shown\" data-write=\"comment\">{why}</p>"
+            )),
+            "{}",
+            reply.body
+        );
+        assert!(
+            reply
+                .body
+                .contains("<details id=\"write-comment\" name=\"write\" data-key=\"m\" open>"),
+            "{}",
+            reply.body
+        );
+        assert!(
+            reply.body.contains(">the gate is shut, again\n</textarea>"),
+            "{}",
+            reply.body
         );
     }
 
@@ -2312,6 +2559,53 @@ mod tests {
             Some(&runner),
         );
         assert_eq!(reply.status, "303 See Other", "{}", reply.body);
+    }
+
+    /// A bd that takes a response from a file, and keeps each response it
+    /// reads from one.
+    #[derive(Default)]
+    struct TakingAFile {
+        read: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Runner for TakingAFile {
+        fn run(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: Option<&Path>,
+            _: &Env,
+        ) -> Result<String, RunFailure> {
+            if args.contains(&"--help") {
+                return Ok("Flags:\n      --file string   Read response text from file\n".into());
+            }
+            if let Some(path) = args.iter().find_map(|word| word.strip_prefix("--file=")) {
+                let response = std::fs::read_to_string(path).expect("bd's file is there");
+                self.read.lock().unwrap().push(response);
+            }
+            Ok(String::new())
+        }
+    }
+
+    /// The answer an A2UI surface sends can be as long as the form takes,
+    /// which is longer than one argument may be.
+    #[test]
+    fn the_longest_response_the_form_takes_reaches_a_bd_that_takes_a_file_whole() {
+        let latest = arkham_held();
+        let runner = TakingAFile::default();
+        let euros = "%E2%82%AC".repeat(address::LONGEST_COMMENT);
+
+        let reply = replied(
+            &posted("/arkham/ark-1/respond", &format!("text={euros}")),
+            &latest,
+            Some(&runner),
+        );
+
+        assert_eq!(reply.status, "303 See Other", "{}", reply.body);
+        assert_eq!(
+            *runner.read.lock().unwrap(),
+            ["€".repeat(address::LONGEST_COMMENT)]
+        );
     }
 
     /// A write sent to a name nobody allowed is refused as a read is.

@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["heading_row", "rule", "report", "survey_card", "chart", "noted"]},
+      {"id": "heading_row", "component": "Row", "align": "center", "children": ["heading_icon", "heading"]},
+      {"id": "heading_icon", "component": "Icon", "name": "info"},
+      {"id": "heading", "component": "Text", "text": "**The silt survey is back.**"},
+      {"id": "rule", "component": "Divider"},
+      {"id": "report", "component": "Text", "text": "# North berth\n\nThe berth has silted to *1.8 m* below chart datum.\n\n- Dredge before the spring tides\n- Leave the south berth for now"},
+      {"id": "survey_card", "component": "Card", "child": "survey_column"},
+      {"id": "survey_column", "component": "Column", "children": ["survey_title", "survey_note"]},
+      {"id": "survey_title", "component": "Text", "text": "Survey by the harbour launch"},
+      {"id": "survey_note", "component": "Text", "variant": "caption", "text": "Soundings taken at low water."},
+      {"id": "chart", "component": "Image", "url": "https://charts.example.org/north-berth.png", "description": "Depth chart of the north berth", "fit": "contain", "variant": "mediumFeature"},
+      {"id": "noted", "component": "Button", "child": "noted_label", "action": {"event": {"name": "noted"}}},
+      {"id": "noted_label", "component": "Text", "text": "Noted"}
+    ]
+  }
+}

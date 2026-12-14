@@ -23,6 +23,8 @@ use crate::model::snapshot::{FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
+use crate::view::a2ui::{NotEntered, Refusal};
+use crate::view::fitted::CUT;
 use crate::view::forest::Spine;
 use crate::view::lines::Section;
 use crate::view::row::WARNING;
@@ -49,11 +51,14 @@ macro_rules! bd_floor {
 /// to `redacted` but its command line.
 pub fn tracker_failure(failure: &TrackerFailure) -> String {
     let (command, why) = match failure {
-        TrackerFailure::NoEnvironment | TrackerFailure::NoCredential => (None, None),
+        TrackerFailure::NoEnvironment { error } => (None, error.as_deref()),
+        TrackerFailure::NoCredential => (None, None),
         TrackerFailure::Auth { command }
         | TrackerFailure::NotInstalled { command }
         | TrackerFailure::UnknownFlag { command } => (command.as_deref(), None),
-        TrackerFailure::Unavailable { command, said: why }
+        TrackerFailure::Unavailable {
+            command, said: why, ..
+        }
         | TrackerFailure::Unstartable {
             command,
             error: why,
@@ -123,7 +128,7 @@ pub fn spelled_out(line: &str) -> String {
 /// user on stderr whenever it refuses a credential.
 fn redacted(failure: &TrackerFailure) -> &'static str {
     match failure {
-        TrackerFailure::NoEnvironment => concat!(
+        TrackerFailure::NoEnvironment { .. } => concat!(
             "could not set up this project's environment · ",
             "nothing was read"
         ),
@@ -132,10 +137,12 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
             "nothing was read"
         ),
         TrackerFailure::Auth { .. } => "the tracker rejected the credential",
-        TrackerFailure::Unavailable { said: None, .. } => "the tracker did not answer",
-        TrackerFailure::Unavailable { said: Some(_), .. } => {
-            "bd failed for a reason bdi cannot place"
-        }
+        TrackerFailure::Unavailable {
+            said: Some(_),
+            unanswered: false,
+            ..
+        } => "bd failed for a reason bdi cannot place",
+        TrackerFailure::Unavailable { .. } => "the tracker did not answer",
         TrackerFailure::NotInstalled { .. } => "bd is not installed",
         TrackerFailure::Unstartable { .. } => "bd could not be started",
         TrackerFailure::InstalledUnstartable { .. } => "bd is installed but could not be started",
@@ -179,6 +186,9 @@ pub fn notice(notice: &Notice) -> String {
                 projects.join(", ")
             )
         }
+        Notice::WatcherDown => {
+            "the watcher is down · bdi reads for itself once it has been gone a minute".to_string()
+        }
         Notice::ReportsNotTaken(why) => {
             format!("bdi cannot take reports of changes · {why} · it keeps trying")
         }
@@ -216,6 +226,7 @@ pub fn brief_notice(notice: &Notice) -> String {
         Notice::UnansweredByTheWatcher(projects) => {
             format!("reading {} itself", projects.join(", "))
         }
+        Notice::WatcherDown => "watcher down".to_string(),
         // What survives the cut is that changes are not reaching the view.
         // Why is in the full phrase, and too long to keep here.
         Notice::ReportsNotTaken(_) => "reports not taken".to_string(),
@@ -1037,15 +1048,22 @@ pub fn said(said: &Said) -> String {
         }
         Said::Matched { key, of: 1, .. } => format!("{} · the only match", bead_key(key)),
         Said::Matched { key, at, of } => format!("{} · match {at} of {of}", bead_key(key)),
+        Said::Writing { bead, write } => format!("{} · {}", bead_key(bead), under_way(*write)),
         Said::Written { bead, write } => format!("{} · {}", bead_key(bead), done(*write)),
         Said::NotWritten { bead, write, why } => {
             format!("{} · not {}: {why}", bead_key(bead), done(*write))
+        }
+        Said::Opening(url) => format!("opening {url}"),
+        Said::NotOpened { url, why } => format!("not opened {url}: {why}"),
+        Said::NotEntered(why) => format!("not entered: {why}"),
+        Said::CommentsNotRead(bead) => {
+            format!("{} · its comments could not be read", bead_key(bead))
         }
     }
 }
 
 /// What a write did to a bead, in beads' own words for it.
-fn done(write: Write) -> &'static str {
+pub fn done(write: Write) -> &'static str {
     match write {
         Write::Comment => "commented on",
         Write::Close => "closed",
@@ -1056,6 +1074,21 @@ fn done(write: Write) -> &'static str {
         Write::Release => "released",
         Write::Priority => "given its priority",
     }
+}
+
+/// A write bd has yet to answer.
+pub fn under_way(write: Write) -> String {
+    let doing = match write {
+        Write::Comment => "commenting",
+        Write::Close => "closing",
+        Write::Reopen => "reopening",
+        Write::Respond => "responding",
+        Write::Dismiss => "dismissing",
+        Write::Defer => "deferring",
+        Write::Release => "releasing",
+        Write::Priority => "setting its priority",
+    };
+    format!("{doing}…")
 }
 
 /// What the entry asks for, drawn before what the reader types into it.
@@ -1072,6 +1105,37 @@ pub fn asks(write: Write) -> &'static str {
     }
 }
 
+/// What the entry asks for the value of an A2UI input labelled `label`,
+/// with the form a date or a time is written in where the input takes one.
+pub fn entering(label: &str, form: Option<&str>) -> String {
+    match (label.trim(), form) {
+        ("", Some(form)) => format!("{form}: "),
+        ("", None) => "value: ".to_string(),
+        (label, Some(form)) => format!("{label} ({form}): "),
+        (label, None) if label.ends_with(|last: char| last.is_ascii_punctuation()) => {
+            format!("{label} ")
+        }
+        (label, None) => format!("{label}: "),
+    }
+}
+
+/// Why a value the reader entered into an A2UI input did not change it.
+pub(crate) fn not_entered(why: &NotEntered) -> String {
+    match why {
+        NotEntered::NotAMoment(form) => format!("write it as {form}"),
+        NotEntered::NotANumber => "write it as a number".to_string(),
+        NotEntered::NoPlace(pointer) => {
+            format!("the surface's data model has no place at {pointer}")
+        }
+    }
+}
+
+/// Why a value typed into an input's entry was not entered: the bead's
+/// surface was stored afresh while the entry was open.
+pub fn surface_changed() -> &'static str {
+    "the bead's surface changed while the entry was open"
+}
+
 /// Why a write had no tracker to go to: the config in force names no project
 /// the bead is in.
 pub fn not_configured(project: &str) -> String {
@@ -1081,6 +1145,10 @@ pub fn not_configured(project: &str) -> String {
 /// Why a write that is made only with words was not made: the entry was left
 /// with none in it.
 pub const NOTHING_TYPED: &str = "nothing was typed";
+
+/// Why a link a press on a Button gave was not opened: it is not an `http:`
+/// or `https:` address with a host, which is the only kind `bdi` opens.
+pub const NOT_A_WEB_ADDRESS: &str = "not a web address";
 
 /// What the search prompt is drawn with before what the reader has typed.
 ///
@@ -1276,6 +1344,93 @@ pub fn bead_window_title(id: &str, from: usize, room: usize, total: usize) -> St
     let first = from + 1;
     let last = from + room;
     format!("{id} · {first}–{last} of {total}")
+}
+
+/// The line over a bead's A2UI surface where the bead window draws it under
+/// the description, saying so where the surface `replaces_a_part` of the
+/// description, which the window then leaves out.
+pub fn surface_drawn(replaces_a_part: bool) -> String {
+    if replaces_a_part {
+        "the bead's A2UI surface, in place of part of its description".to_string()
+    } else {
+        "the bead's A2UI surface".to_string()
+    }
+}
+
+/// The line over a bead's description where its A2UI surface cannot be
+/// drawn, saying why. What the surface itself names is quoted, because its
+/// writer wrote it.
+pub fn surface_refused(refusal: &Refusal) -> String {
+    let why = match refusal {
+        Refusal::Malformed => "it is not one whole A2UI v1.0 createSurface message".to_string(),
+        Refusal::Version(version) => {
+            format!(
+                "it is in A2UI version {}, which bdi does not speak",
+                quoted_name(version)
+            )
+        }
+        Refusal::SurfaceId(id) => format!("it was written for {}, not this bead", quoted_name(id)),
+        Refusal::Catalog(catalog) => {
+            format!(
+                "it names a catalog bdi does not know, {}",
+                quoted_name(catalog)
+            )
+        }
+        Refusal::Component(component) => {
+            format!(
+                "it uses {}, a component bdi does not draw",
+                quoted_name(component)
+            )
+        }
+        Refusal::AgentFunction(function) => format!(
+            "it calls {}, a function the basic catalog does not define",
+            quoted_name(function)
+        ),
+        Refusal::TooLarge => "it is too large to draw".to_string(),
+        Refusal::Grows => "a field in it could lengthen a list it draws without limit".to_string(),
+    };
+    format!("the A2UI surface is not drawn: {why}")
+}
+
+/// The line over a bead's description on the page where A2UI's renderer,
+/// running in the reader's browser, refuses the bead's surface.
+pub fn surface_refused_by_the_renderer() -> &'static str {
+    "the A2UI surface is not drawn: A2UI's renderer refused it"
+}
+
+/// The words the page sets either side of what A2UI's renderer said, after
+/// the line `surface_refused_by_the_renderer` gives, where the renderer
+/// said why it refused the surface. The page quotes the renderer's words
+/// between them, cut short at `LONGEST_QUOTED_NAME` glyphs as a name a
+/// surface wrote is, because the renderer's words can run long.
+pub fn surface_refused_by_the_renderer_saying() -> (&'static str, &'static str) {
+    (", saying “", "”")
+}
+
+/// The line over a bead's description on the page where the reader's
+/// browser cannot load A2UI's renderer.
+pub fn surface_renderer_not_loaded() -> &'static str {
+    "the A2UI surface is not drawn: the page could not load A2UI's renderer"
+}
+
+/// The line over a bead's description on the page where A2UI's renderer
+/// could not work out a part of the surface once the reader had changed
+/// something in it, which keeps the surface under the whole description.
+pub fn surface_drawn_in_part() -> &'static str {
+    "part of the A2UI surface below is not drawn: A2UI's renderer could not work it out"
+}
+
+/// The line over a bead's A2UI surface on the page where the stored surface
+/// changed while the reader was filling it in, and the new one binds no
+/// place for some of what they gave.
+pub fn surface_changed_dropping_words() -> &'static str {
+    "some of what was given in the A2UI surface is gone: the surface changed and no longer asks for it"
+}
+
+/// The line over a bead's description on the page where the reader's
+/// browser runs no script, which A2UI's renderer is.
+pub fn surface_needs_script() -> &'static str {
+    "the A2UI surface is not drawn: it needs the page's script"
 }
 
 /// A bead an edge names that the tracker's answer does not hold, which is
@@ -1570,6 +1725,20 @@ fn quoted(word: &str) -> String {
     format!("“{word}”")
 }
 
+/// The longest a name a surface wrote is quoted, in glyphs.
+pub(crate) const LONGEST_QUOTED_NAME: usize = 64;
+
+/// A name a surface wrote, quoted, and cut short where it is long: a
+/// surface can write a name of any length, and the line quoting it says why
+/// the surface is not drawn rather than repeating what it said.
+fn quoted_name(name: &str) -> String {
+    if name.chars().count() <= LONGEST_QUOTED_NAME {
+        return quoted(name);
+    }
+    let head: String = name.chars().take(LONGEST_QUOTED_NAME - 1).collect();
+    quoted(&format!("{head}{CUT}"))
+}
+
 /// What a pane says of itself, set into a sentence `bdi` is saying about it.
 ///
 /// It sits directly after the pane it belongs to, ahead of anything else the
@@ -1583,7 +1752,40 @@ fn saying(caption: &str) -> String {
 mod tests {
     use super::*;
     use crate::collect::run::RunFailure;
-    use crate::model::types::testing::{an_unplaced, an_unreadable, an_unstarted, key as pane_key};
+
+    /// A name the surface wrote is quoted whole where it is short, and cut
+    /// short where it is long, so the line saying why stays a line or two
+    /// above the description however much the surface wrote.
+    #[test]
+    fn a_long_name_a_surface_wrote_is_cut_short_in_the_line_saying_why() {
+        assert_eq!(
+            surface_refused(&Refusal::Component("Chart".to_string())),
+            "the A2UI surface is not drawn: it uses “Chart”, a component bdi does not draw"
+        );
+        let said = surface_refused(&Refusal::Component("Chart".repeat(10_000)));
+        let quoted = said
+            .split_once('“')
+            .and_then(|(_, rest)| rest.split_once('”'))
+            .map(|(inside, _)| inside)
+            .expect("the name is quoted");
+        assert_eq!(quoted.chars().count(), LONGEST_QUOTED_NAME);
+        assert!(quoted.ends_with(CUT), "{quoted}");
+        assert!(said.ends_with("”, a component bdi does not draw"), "{said}");
+    }
+
+    /// The page quotes what A2UI's renderer said where it refused a
+    /// surface as a name the surface wrote is quoted.
+    #[test]
+    fn the_renderers_words_are_quoted_as_a_name_a_surface_wrote() {
+        let (before, after) = surface_refused_by_the_renderer_saying();
+        assert_eq!(
+            format!("{before}no ink{after}"),
+            format!(", saying {}", quoted_name("no ink"))
+        );
+    }
+    use crate::model::types::testing::{
+        an_unanswered, an_unplaced, an_unreadable, an_unstarted, key as pane_key,
+    };
     use crate::model::types::Unreadable;
     use crate::view::fitted::columns;
     use crate::view::tests::{
@@ -1668,6 +1870,10 @@ mod tests {
             Write::Priority,
         ] {
             said.push(prompt(asks(write), "tomorrow"));
+            said.push(super::said(&Said::Writing {
+                bead: key("smt-4kd3p.20"),
+                write,
+            }));
             said.push(super::said(&Said::Written {
                 bead: key("smt-4kd3p.20"),
                 write,
@@ -2244,24 +2450,16 @@ mod tests {
 
     /// The constraint, end to end: a command fails with the text bd really
     /// writes, and none of it — nor the words the collector wrote about it —
-    /// can be found in anything this module can say.
+    /// can be found in anything this module can say. bd's words of a
+    /// tracker that did not answer are kept on purpose, so only what the
+    /// collector wrote about one is looked for.
     #[test]
     fn nothing_a_tool_wrote_reaches_a_phrase() {
-        let mut poison: Vec<String> = [
-            "arkham",
-            "db.example.invalid",
-            "nosuchhost.invalid",
-            "Access denied",
-            "1045",
-            "dial tcp",
-            "no such host",
-            "Dolt",
-        ]
-        .iter()
-        .map(|token| token.to_string())
-        .collect();
+        let mut poison: Vec<String> = ["arkham", "db.example.invalid", "Access denied", "1045"]
+            .iter()
+            .map(|token| token.to_string())
+            .collect();
         poison.push(REFUSED.to_string());
-        poison.push(UNREACHABLE.to_string());
         poison.push(detail_of(REFUSED));
         poison.push(detail_of(UNREACHABLE));
 
@@ -2357,6 +2555,18 @@ mod tests {
         assert!(!said.contains('\n'), "{said:?}");
     }
 
+    /// A tracker that did not answer is said as not answering, with the bd
+    /// command and what bd said of it, which is the only thing that says
+    /// how it did not answer.
+    #[test]
+    fn a_tracker_that_did_not_answer_says_so_with_the_command_and_what_bd_said() {
+        assert_eq!(
+            tracker_failure(&an_unanswered()),
+            "the tracker did not answer · bd --readonly list --json · \
+             Error: dial tcp 192.0.2.7:3306: i/o timeout"
+        );
+    }
+
     /// A bd the operating system would not start says which bd command it
     /// was and the system's error, which is the whole of its cause.
     #[test]
@@ -2364,6 +2574,19 @@ mod tests {
         assert_eq!(
             tracker_failure(&an_unstarted()),
             "bd is installed but could not be started · bd --readonly list --json · \
+             Permission denied (os error 13)"
+        );
+    }
+
+    /// An environment command the system would not start says the system's
+    /// error, which is the whole of what the reader has to go on.
+    #[test]
+    fn an_environment_command_that_never_started_says_the_systems_error() {
+        assert_eq!(
+            tracker_failure(&TrackerFailure::NoEnvironment {
+                error: Some("Too many open files (os error 24)".to_string()),
+            }),
+            "could not set up this project's environment · nothing was read · \
              Too many open files (os error 24)"
         );
     }
@@ -2378,6 +2601,7 @@ mod tests {
             tracker_failure(&TrackerFailure::Unavailable {
                 command: command(),
                 said: None,
+                unanswered: false,
             }),
             "the tracker did not answer · bd --readonly list --json"
         );
@@ -2542,7 +2766,7 @@ mod tests {
     /// to their own configuration instead.
     #[test]
     fn a_project_with_no_environment_is_not_reported_as_a_fault_in_bd() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         says(said, "environment");
         says(said, "nothing was read");
@@ -2599,7 +2823,7 @@ mod tests {
     /// `bdi` reporting its own inference to somebody who never mentioned it.
     #[test]
     fn the_environment_failure_names_no_program() {
-        let said = redacted(&TrackerFailure::NoEnvironment);
+        let said = redacted(&TrackerFailure::NoEnvironment { error: None });
 
         for program in ["direnv", "nix", "mise", "sh "] {
             assert!(
@@ -2683,6 +2907,17 @@ mod tests {
         );
         assert_eq!(brief_notice(&one), "reading dunwich itself");
         assert_eq!(brief_notice(&two), "reading dunwich, ferry itself");
+    }
+
+    /// The reader is told the rows are the watcher's last word, and when that
+    /// stops being so.
+    #[test]
+    fn a_watcher_that_has_gone_is_said_to_be_down() {
+        assert_eq!(
+            notice(&Notice::WatcherDown),
+            "the watcher is down · bdi reads for itself once it has been gone a minute"
+        );
+        assert_eq!(brief_notice(&Notice::WatcherDown), "watcher down");
     }
 
     #[test]

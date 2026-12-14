@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["apart", "right"]},
+      {"id": "apart", "component": "Row", "justify": "spaceBetween", "children": ["ebb", "flood"]},
+      {"id": "ebb", "component": "Text", "text": "Ebb"},
+      {"id": "flood", "component": "Text", "text": "Flood"},
+      {"id": "right", "component": "Row", "justify": "end", "children": ["slack", "water"]},
+      {"id": "slack", "component": "Text", "text": "Slack"},
+      {"id": "water", "component": "Text", "text": "water"}
+    ]
+  }
+}

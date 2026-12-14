@@ -97,41 +97,6 @@ pub fn relations(beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
     relations
 }
 
-/// The beads waiting on a bead in another project, by that project and then
-/// the bead's id.
-///
-/// bd reads no edge to another project's bead, so a project's answer never
-/// lists a waiter in another project under what a bead blocks. The waiter's
-/// own answer names the blocker, and only an id its answer lacks, which
-/// exactly one other answer holds, is that other project's bead — the rule
-/// the tree uses to hang the blocker beneath it.
-pub fn waiting_across(
-    answers: &[(&str, &[Arc<Bead>])],
-) -> BTreeMap<String, BTreeMap<String, Vec<Related>>> {
-    let mut waiting: BTreeMap<String, BTreeMap<String, Vec<Related>>> = BTreeMap::new();
-    for (at, bead, dependency, held_by) in crossing(answers) {
-        if dependency.edge != Edge::Blocks {
-            continue;
-        }
-        waiting
-            .entry(answers[held_by].0.to_string())
-            .or_default()
-            .entry(dependency.on.clone())
-            .or_default()
-            .push(Related {
-                id: bead.id.clone(),
-                project: Some(answers[at].0.to_string()),
-                edge: Edge::Blocks,
-                status: Some(bead.status.clone()),
-                title: Some(bead.title.clone()),
-            });
-    }
-    for waiters in waiting.values_mut().flat_map(BTreeMap::values_mut) {
-        waiters.sort_by(|a, b| (&a.project, &a.id).cmp(&(&b.project, &b.id)));
-    }
-    waiting
-}
-
 /// An id as an edge writes it, with the project it names where it names one.
 pub type Named = (Option<String>, String);
 
@@ -142,28 +107,80 @@ pub struct Elsewhere {
     pub bead: Arc<Bead>,
 }
 
-/// The beads in other projects that each project's beads name by an edge of
-/// any kind, by the naming project and then the id named. Found by the rule
-/// `waiting_across` finds a blocker by, so a parent or an edge that never
-/// blocks names the bead it would were it a blocker.
-pub fn held_across(
-    answers: &[(&str, &[Arc<Bead>])],
-) -> BTreeMap<String, BTreeMap<Named, Elsewhere>> {
-    let mut held: BTreeMap<String, BTreeMap<Named, Elsewhere>> = BTreeMap::new();
-    for (at, _, dependency, held_by) in crossing(answers) {
-        let (project, beads) = answers[held_by];
-        let Some(bead) = beads.iter().find(|bead| bead.id == dependency.on) else {
-            continue;
-        };
-        held.entry(answers[at].0.to_string()).or_default().insert(
-            (dependency.project.clone(), dependency.on.clone()),
-            Elsewhere {
-                project: project.to_string(),
-                bead: Arc::clone(bead),
-            },
-        );
+/// The edges crossing between projects' answers, read both ways.
+///
+/// bd reads no edge to another project's bead, so a project's answer never
+/// lists a waiter in another project under what a bead blocks. The waiter's
+/// own answer names the blocker, and only an id its answer lacks, which
+/// exactly one other answer holds, is that other project's bead — the rule
+/// the tree uses to hang the blocker beneath it.
+pub struct Crossed {
+    /// The beads waiting on a bead in another project, by that project and
+    /// then the bead's id.
+    pub waiting: BTreeMap<String, BTreeMap<String, Vec<Related>>>,
+    /// The beads in other projects that each project's beads name by an
+    /// edge of any kind, by the naming project and then the id named. A
+    /// parent or an edge that never blocks names the bead it would were it a
+    /// blocker.
+    pub elsewhere: BTreeMap<String, BTreeMap<Named, Elsewhere>>,
+}
+
+/// The edges crossing between `answers`, each project's by its name.
+pub fn crossed(answers: &[(&str, &[Arc<Bead>])]) -> Crossed {
+    let by_id: Vec<BTreeMap<&str, &Arc<Bead>>> = answers
+        .iter()
+        .map(|(_, beads)| {
+            let mut by_id = BTreeMap::new();
+            for bead in *beads {
+                by_id.entry(bead.id.as_str()).or_insert(bead);
+            }
+            by_id
+        })
+        .collect();
+    let mut waiting: BTreeMap<String, BTreeMap<String, Vec<Related>>> = BTreeMap::new();
+    let mut elsewhere: BTreeMap<String, BTreeMap<Named, Elsewhere>> = BTreeMap::new();
+    for (at, bead, dependency, held_by) in crossing(answers) {
+        let (waiter, holder) = (answers[at].0, answers[held_by].0);
+        if dependency.edge == Edge::Blocks {
+            waiting
+                .entry(holder.to_string())
+                .or_default()
+                .entry(dependency.on.clone())
+                .or_default()
+                .push(Related {
+                    id: bead.id.clone(),
+                    project: Some(waiter.to_string()),
+                    edge: Edge::Blocks,
+                    status: Some(bead.status.clone()),
+                    title: Some(bead.title.clone()),
+                });
+        }
+        if let Some(held) = by_id[held_by].get(dependency.on.as_str()) {
+            elsewhere.entry(waiter.to_string()).or_default().insert(
+                (dependency.project.clone(), dependency.on.clone()),
+                Elsewhere {
+                    project: holder.to_string(),
+                    bead: Arc::clone(held),
+                },
+            );
+        }
     }
-    held
+    for waiters in waiting.values_mut().flat_map(BTreeMap::values_mut) {
+        waiters.sort_by(|a, b| (&a.project, &a.id).cmp(&(&b.project, &b.id)));
+    }
+    Crossed { waiting, elsewhere }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CROSSINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has looked for the edges crossing between
+/// answers, so a test can say what one read costs.
+#[cfg(test)]
+pub(crate) fn crossings_on_this_thread() -> usize {
+    CROSSINGS.with(std::cell::Cell::get)
 }
 
 /// Each edge of a bead in answer `at` naming an id its own answer lacks and
@@ -171,6 +188,9 @@ pub fn held_across(
 fn crossing<'a>(
     answers: &'a [(&str, &[Arc<Bead>])],
 ) -> impl Iterator<Item = (usize, &'a Bead, &'a Dependency, usize)> + 'a {
+    #[cfg(test)]
+    CROSSINGS.with(|count| count.set(count.get() + 1));
+
     let mut holding: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, (_, beads)) in answers.iter().enumerate() {
         for bead in *beads {
@@ -349,7 +369,7 @@ mod tests {
             .iter()
             .map(|(project, beads)| (*project, beads.as_slice()))
             .collect();
-        waiting_across(&borrowed)
+        crossed(&borrowed).waiting
     }
 
     const FERRY_WAITING: &str = r#"[
@@ -448,7 +468,7 @@ mod tests {
             ("harbour", &harbour),
         ];
 
-        let held = held_across(&answers);
+        let held = crossed(&answers).elsewhere;
 
         let title_of = |named: &str| {
             held["ferry"][&(Some(named.to_string()), "sh-1".to_string())]
@@ -479,8 +499,8 @@ mod tests {
         .expect("the rows parse");
         let answers: Vec<(&str, &[Arc<Bead>])> = vec![("ferry", &ferry)];
 
-        assert!(held_across(&answers).is_empty());
-        assert!(waiting_across(&answers).is_empty());
+        assert!(crossed(&answers).elsewhere.is_empty());
+        assert!(crossed(&answers).waiting.is_empty());
     }
 
     /// Only a blocks edge says the other bead is waited on.

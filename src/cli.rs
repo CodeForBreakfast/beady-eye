@@ -14,7 +14,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::app::{
     allocate_from_one_arena, armed_unread, hold, raise_the_open_files_limit, serve, Armed, Arming,
-    Hold, Outstanding, Parses, ReadingTrackers, Reads, Reload, CHECKED_EVERY,
+    Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
 use crate::collect::agents::{Agents, Unasked};
@@ -28,7 +28,7 @@ use crate::collect::run::{self, RealRunner, Runner};
 use crate::collect::stream;
 use crate::collect::tracker::Trackers;
 use crate::collect::watched::Through;
-use crate::config::{Config, Delivery, Poll};
+use crate::config::{Config, Delivery, Poll, Project};
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{DependencyListing, Filter, Listing, Only, ReadyListing, Snapshot};
 use crate::tui::Hearing;
@@ -287,6 +287,8 @@ enum Passing {
     /// made, and comment on the beads
     /// behind one whose pull request closed unmerged. Close a timer gate at
     /// its deadline.
+    /// Where bdi watch runs on the machine, a tracker that does not poll is
+    /// read again once the watcher says it changed.
     /// Each look is reported on stdout. Run one per GitHub login, under
     /// whatever supervises your processes.
     Gates {
@@ -510,7 +512,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
             &through_the_watcher(
                 &cfg,
                 where_this_machine_watches(&cfg).as_deref(),
-                &bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+                &bd::Cli::new(&RealRunner)
+                    .waiting_at_most(cfg.bd.deadline())
+                    .caching_environments(EnvironmentCache::here()),
             ),
             filter,
             Utc::now(),
@@ -586,10 +590,19 @@ pub fn run() -> anyhow::Result<ExitCode> {
     // which is as long as a project read here waits for its next poll.
     let (heard_from_the_watcher, from_the_watcher) = mpsc::channel();
     let watcher_at = where_this_machine_watches(&cfg);
+    let reading = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here());
+    // The bead window's reads of a bead's comments take the same slots, so
+    // the run as a whole stays within bd's bound.
+    let commenting = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
+        .caching_environments(EnvironmentCache::here())
+        .sharing_slots_with(&reading);
     let trackers = Arc::new(Through::staying(
         watcher_at.as_deref(),
         cfg.read().map(|project| project.name.as_str()),
-        bd::Cli::new(&RealRunner).caching_environments(EnvironmentCache::here()),
+        reading,
         heard_from_the_watcher,
         cfg.tui.refresh(),
     ));
@@ -634,6 +647,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 Some(collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now()))
             }
         }),
+        commenting,
         reload,
     )?;
 
@@ -667,13 +681,15 @@ fn read_for_each_bead(
     crate::app::run(
         cfg,
         &*agents_for(cfg, runner),
-        &through_the_watcher(
-            cfg,
+        &Through::briefly_at(
             watcher_at,
+            cfg.read().map(|project| project.name.as_str()),
             &bd::Cli::new(runner)
+                .waiting_at_most(cfg.bd.deadline())
                 .for_unfinished_work()
                 .caching_environments(cache),
-        ),
+        )
+        .catching_up(the_journals_head, CATCHING_UP_FOR),
         Filter::All,
         now,
     )
@@ -746,6 +762,22 @@ fn through_the_watcher<O: Trackers>(cfg: &Config, watcher_at: Option<&Path>, own
         cfg.read().map(|project| project.name.as_str()),
         own,
     )
+    .catching_up(the_journals_head, CATCHING_UP_FOR)
+}
+
+/// How long a run that reads once waits for the watcher to have read each
+/// project as far as its journal reached, before reading the project
+/// itself. A watcher following the project's stream has usually caught up
+/// within a few seconds of a write.
+const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
+
+/// How long the project's bd serve has to say where its journal ends.
+const SAYING_THE_HEAD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Where `project`'s journal ends, as its bd serve says, where its config
+/// names one.
+fn the_journals_head(project: &Project) -> Option<u64> {
+    stream::head_within(project.serve?, SAYING_THE_HEAD_WITHIN)
 }
 
 /// Where `bdi` run on this machine looks for `bdi watch`.
@@ -864,14 +896,12 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
     );
 
     let reading = crate::app::Reading::of(armed, reported).unread(armed_unread(&arms, &cfg));
-    let outstanding = Outstanding::for_a_run(cfg.tui.unanswered_after());
-    let mut collection = crate::app::Collection::default();
     let trackers = bd::Cli::new(&RealRunner)
+        .waiting_at_most(cfg.bd.deadline())
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
-    let reads: Reads =
-        Box::new(move |wanted, now| collection.watched(&cfg, &Unasked, &trackers, wanted, now));
-    let mut source = ReadingTrackers::new(reads, heard, outstanding, reading);
+    let watching = Watching::new(cfg, Box::new(Unasked), Arc::new(trackers));
+    let mut source = ReadingTrackers::for_a_run(watching, heard, reading);
     std::thread::spawn(move || {
         let log = watcher_log();
         hold(&mut source, &held, &mut |project, failure| {
@@ -1013,6 +1043,7 @@ fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Resul
         &RealRunner,
         project,
         asked,
+        cfg.a2ui.surface_key.as_deref(),
         None,
         where_this_machine_watches(&cfg).as_deref(),
         |argv, env| Ok(run::handed_over("bd", argv, Some(&project.path), env)?),
@@ -1294,11 +1325,17 @@ detached
         cfg.read().map(|p| p.name.as_str()).collect()
     }
 
-    /// The directory each call was made in. The argv is the same line
-    /// whichever project it is asked about, so the directory is what says
-    /// which project a call was for.
+    /// Each directory a call was made in, once, in the order first entered.
+    /// The argv is the same line whichever project it is asked about, so the
+    /// directory is what says which project a call was for.
     fn directories_entered(runner: &FakeRunner) -> Vec<Option<PathBuf>> {
-        runner.calls().into_iter().map(|c| c.cwd).collect()
+        let mut entered = Vec::new();
+        for call in runner.calls() {
+            if !entered.contains(&call.cwd) {
+                entered.push(call.cwd);
+            }
+        }
+        entered
     }
 
     /// A runner that fails the test on any call made under a directory the
@@ -1340,7 +1377,9 @@ detached
     /// worked in its checkout and a seat's worktree, ferry in its checkout
     /// alone.
     fn two_repositories() -> FakeRunner {
-        FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+        FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
     }
 
     // ---- the directory decides the read set --------------------------------
@@ -1537,6 +1576,7 @@ detached
             .with("bd where --json", "{}")
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich")
             .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
             .with("git remote get-url origin", "git@host:owner/dunwich.git");
 
         let cfg =
@@ -1634,8 +1674,9 @@ detached
     /// been through this.
     #[test]
     fn a_project_the_scope_left_out_is_not_even_asked_where_it_is_worked() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "");
 
         config_for_this_run(
             TWO_PROJECTS,
@@ -1663,8 +1704,9 @@ detached
     /// is read from the directory kept for its database.
     #[test]
     fn a_project_on_a_server_is_not_asked_where_it_is_worked() {
-        let runner =
-            FakeRunner::default().with("git worktree list --porcelain", A_WORKTREE_PER_SEAT);
+        let runner = FakeRunner::default()
+            .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "");
 
         let cfg = config_for_this_run(
             "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n\n[[projects]]\nname = \"arkham\"\ndatabase = \"arkham\"\n\n[[projects]]\nname = \"dunwich\"\npath = \"/srv/work/dunwich\"\n",
@@ -1696,6 +1738,7 @@ detached
             .with("bd where --json", "{}")
             .with("git rev-parse --show-toplevel", "/srv/work/dunwich")
             .with("git worktree list --porcelain", A_WORKTREE_PER_SEAT)
+            .with("git remote -v", "")
             .with("git remote get-url origin", "git@host:owner/dunwich.git");
 
         let refused = config_for_wherever_bdi_was_run(
@@ -2148,6 +2191,7 @@ detached
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo: None,
             worktrees: Vec::new(),
         }
     }
@@ -2499,6 +2543,38 @@ kadath = ["kad-11"]
         read_for_each_bead(&cfg, None, &kadath(), None, noon());
 
         assert_eq!(watcher.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    /// A listing shows no finished bead's free text, so it asks the watcher
+    /// to leave it out, as it asks bd when it reads for itself.
+    #[test]
+    fn a_listing_read_through_a_watcher_asks_for_finished_beads_briefly() {
+        let dir = crate::collect::changes::testing::socket_temp_dir()
+            .join(format!("bdi-cli-brief-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("watcher.sock");
+        let _ = std::fs::remove_file(&socket);
+        let watcher = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (asking, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (connection, _) = watcher.accept().unwrap();
+            let mut answering = connection.try_clone().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(connection), &mut line)
+                .unwrap();
+            let line = line.trim_end().to_string();
+            let refused = serde_json::json!({ "line": "refused", "asked": line, "reason": "unknown-project" });
+            writeln!(answering, "{refused}").unwrap();
+            let _ = asking.send(line);
+        });
+        let cfg = Config::from_toml(KADATH).unwrap();
+
+        read_for_each_bead(&cfg, Some(&socket), &kadath(), None, noon());
+
+        assert_eq!(
+            asked.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok("watch-all kadath brief".to_string())
+        );
     }
 
     /// What `bdi --beads` writes of celephais's beads with `asked` on its

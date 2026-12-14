@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7d3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Row", "children": ["tides", "forecast"]},
+      {"id": "tides", "component": "Text", "weight": 1, "text": "High water at 06:12 and 18:40, low water at 00:05 and 12:27."},
+      {"id": "forecast", "component": "Text", "weight": 3, "text": "A westerly wind backs south-westerly through the morning, rising to force six by the afternoon, so the launch should be back on its mooring before the evening tide turns."}
+    ]
+  }
+}

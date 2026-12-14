@@ -193,23 +193,33 @@ impl Armed {
     /// own last ask all arm the next one the same way, which is what makes a
     /// project something keeps reporting for one that never polls — each
     /// report's read pushes the poll out past the interval before it arrives.
+    ///
+    /// The rows it read vouch for the project only from `as_of`, the instant
+    /// they were last vouched for, which is earlier than `at` where they
+    /// were answered from what another process read.
     pub fn came_back(
         &mut self,
         wanted: &Wanted,
         at: DateTime<Utc>,
+        as_of: DateTime<Utc>,
         speaks_until: Option<DateTime<Utc>>,
     ) {
         if wanted.names(&self.project) {
-            self.was_read(at, speaks_until);
+            self.was_read(at, as_of, speaks_until);
         }
     }
 
     /// This project has been read, whatever was asked for.
-    pub(super) fn was_read(&mut self, at: DateTime<Utc>, speaks_until: Option<DateTime<Utc>>) {
+    pub(super) fn was_read(
+        &mut self,
+        at: DateTime<Utc>,
+        as_of: DateTime<Utc>,
+        speaks_until: Option<DateTime<Utc>>,
+    ) {
         self.unanswered = false;
         self.speaks_until = speaks_until;
         self.at = self.due_from(at);
-        self.vouched_at = Some(at);
+        self.vouched_at = self.vouched_at.max(Some(as_of));
     }
 
     /// The read that came back could not reach this project's tracker, so it
@@ -333,7 +343,7 @@ mod tests {
         let every = Duration::from_secs(seconds_to_the_end_of_time(at(100)));
         let mut armed = Armed::polling("arkham".to_string(), Some(every));
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks_in(at(100)), Some(every));
     }
@@ -347,7 +357,7 @@ mod tests {
         let every = Duration::from_secs(seconds_to_the_end_of_time(at(100)) + 1);
         let mut armed = Armed::polling("arkham".to_string(), Some(every));
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks_in(at(100)), None);
         assert_eq!(armed.asks(at(1_000_000)), None);
@@ -359,7 +369,7 @@ mod tests {
     fn a_project_asks_again_one_interval_after_the_read_that_answered_it() {
         let mut armed = polling();
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks(at(129)), None, "the interval was not out");
         assert_eq!(armed.asks(at(130)), Some(arkham()));
@@ -372,7 +382,7 @@ mod tests {
     fn a_read_that_stops_speaking_before_the_interval_asks_when_it_stops() {
         let mut armed = polling();
 
-        armed.came_back(&arkham(), at(100), Some(at(110)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(110)));
 
         assert_eq!(armed.asks_in(at(100)), Some(Duration::from_secs(10)));
         assert_eq!(armed.asks(at(109)), None, "the read still speaks");
@@ -385,7 +395,7 @@ mod tests {
     fn a_read_that_speaks_past_the_interval_leaves_the_interval_in_charge() {
         let mut armed = polling();
 
-        armed.came_back(&arkham(), at(100), Some(at(500)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(500)));
 
         assert_eq!(armed.asks_in(at(100)), Some(EVERY));
         assert_eq!(armed.asks(at(130)), Some(arkham()));
@@ -398,7 +408,7 @@ mod tests {
     fn a_read_that_stopped_speaking_before_it_came_back_asks_once() {
         let mut armed = polling();
 
-        armed.came_back(&arkham(), at(100), Some(at(90)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(90)));
 
         assert_eq!(armed.asks_in(at(100)), Some(Duration::ZERO));
         assert_eq!(armed.asks(at(100)), Some(arkham()));
@@ -412,9 +422,9 @@ mod tests {
     #[test]
     fn a_later_read_that_holds_nothing_back_leaves_only_the_interval() {
         let mut armed = polling();
-        armed.came_back(&arkham(), at(100), Some(at(110)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(110)));
         armed.asks(at(110));
-        armed.came_back(&arkham(), at(115), None);
+        armed.came_back(&arkham(), at(115), at(115), None);
 
         armed.covered(at(120));
 
@@ -429,7 +439,7 @@ mod tests {
     fn a_project_that_does_not_poll_still_asks_when_its_read_stops_speaking() {
         let mut armed = Armed::polling("arkham".to_string(), None);
 
-        armed.came_back(&arkham(), at(100), Some(at(110)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(110)));
 
         assert_eq!(armed.asks(at(110)), Some(arkham()));
         assert_eq!(armed.asks(at(1_000_000)), None);
@@ -441,7 +451,7 @@ mod tests {
     fn a_project_whose_interval_outruns_time_still_asks_when_its_read_stops_speaking() {
         let mut armed = Armed::polling("arkham".to_string(), Some(Duration::from_secs(u64::MAX)));
 
-        armed.came_back(&arkham(), at(100), Some(at(110)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(110)));
 
         assert_eq!(armed.asks_in(at(100)), Some(Duration::from_secs(10)));
         assert_eq!(armed.asks(at(110)), Some(arkham()));
@@ -453,7 +463,7 @@ mod tests {
     #[test]
     fn a_word_does_not_push_out_the_instant_a_read_stops_speaking() {
         let mut armed = polling();
-        armed.came_back(&arkham(), at(100), Some(at(125)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(125)));
 
         armed.covered(at(120));
 
@@ -466,7 +476,7 @@ mod tests {
     #[test]
     fn a_word_leaves_a_project_that_does_not_poll_asking_when_its_read_stops_speaking() {
         let mut armed = Armed::polling("arkham".to_string(), None);
-        armed.came_back(&arkham(), at(100), Some(at(125)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(125)));
 
         armed.covered(at(120));
 
@@ -478,7 +488,7 @@ mod tests {
     #[test]
     fn a_config_that_stops_a_project_polling_leaves_it_asking_when_its_read_stops_speaking() {
         let mut standing = polling();
-        standing.came_back(&arkham(), at(100), Some(at(125)));
+        standing.came_back(&arkham(), at(100), at(100), Some(at(125)));
 
         let mut named = standing.still_due(Armed::polling("arkham".to_string(), None));
 
@@ -490,7 +500,7 @@ mod tests {
     #[test]
     fn a_config_the_reader_writes_keeps_when_the_last_read_stops_speaking() {
         let mut standing = polling();
-        standing.came_back(&arkham(), at(100), Some(at(125)));
+        standing.came_back(&arkham(), at(100), at(100), Some(at(125)));
 
         let mut named = standing.still_due(polling());
         named.covered(at(120));
@@ -507,10 +517,10 @@ mod tests {
     #[test]
     fn a_poll_interval_the_reader_writes_is_the_gap_after_the_read_it_asks_for() {
         let mut standing = Armed::polling("arkham".to_string(), Some(Duration::from_secs(600)));
-        standing.came_back(&arkham(), at(100), None);
+        standing.came_back(&arkham(), at(100), at(100), None);
 
         let mut named = standing.still_due(Armed::polling("arkham".to_string(), Some(EVERY)));
-        named.came_back(&Wanted::Everything, at(110), None);
+        named.came_back(&Wanted::Everything, at(110), at(110), None);
 
         assert_eq!(named.asks_in(at(110)), Some(EVERY));
     }
@@ -531,7 +541,7 @@ mod tests {
     fn a_project_that_does_not_poll_never_asks_for_itself() {
         let mut armed = Armed::polling("arkham".to_string(), None);
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks_in(at(100)), None);
         assert_eq!(armed.asks(at(1_000_000)), None);
@@ -543,14 +553,14 @@ mod tests {
     #[test]
     fn asking_disarms_until_another_read_comes_back() {
         let mut armed = polling();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks(at(130)), Some(arkham()));
 
         assert_eq!(armed.asks(at(200)), None, "nothing has answered the ask");
         assert_eq!(armed.asks_in(at(200)), None);
 
-        armed.came_back(&arkham(), at(210), None);
+        armed.came_back(&arkham(), at(210), at(210), None);
 
         assert_eq!(armed.asks(at(240)), Some(arkham()));
     }
@@ -563,7 +573,7 @@ mod tests {
         let mut armed = polling();
 
         for reported_at in [100, 120, 140, 160] {
-            armed.came_back(&arkham(), at(reported_at), None);
+            armed.came_back(&arkham(), at(reported_at), at(reported_at), None);
             assert_eq!(
                 armed.asks(at(reported_at + 20)),
                 None,
@@ -587,8 +597,8 @@ mod tests {
         let mut has_one = Armed::polling("arkham".to_string(), None);
         let mut has_none = Armed::polling("ferry".to_string(), Some(EVERY));
 
-        has_one.came_back(&Wanted::Everything, at(100), None);
-        has_none.came_back(&Wanted::Everything, at(100), None);
+        has_one.came_back(&Wanted::Everything, at(100), at(100), None);
+        has_none.came_back(&Wanted::Everything, at(100), at(100), None);
 
         assert_eq!(has_one.asks(at(130)), None);
         assert_eq!(has_none.asks(at(130)), Some(ferry()));
@@ -600,7 +610,7 @@ mod tests {
     #[test]
     fn a_word_does_not_put_off_a_poll_the_reader_chose() {
         let mut armed = polling();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         for covered_at in [110, 120] {
             armed.covered(at(covered_at));
@@ -627,7 +637,7 @@ mod tests {
     #[test]
     fn a_word_arms_nothing_for_a_project_that_does_not_poll() {
         let mut armed = Armed::polling("arkham".to_string(), None);
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         armed.covered(at(120));
 
@@ -647,7 +657,7 @@ mod tests {
     fn a_project_that_does_not_poll_lapses_a_term_after_its_last_read() {
         let mut armed = not_polling();
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert!(!armed.lapsed(at(159)), "the term was not out");
         assert_eq!(armed.lapses_in(at(100)), Some(COVERED_FOR));
@@ -660,7 +670,7 @@ mod tests {
     #[test]
     fn a_project_something_says_it_covers_does_not_lapse_while_it_says_so() {
         let mut armed = not_polling();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         for covered_at in [140, 180, 220] {
             armed.covered(at(covered_at));
@@ -671,6 +681,43 @@ mod tests {
         }
 
         assert!(armed.lapsed(at(280)), "the word stopped at 220");
+    }
+
+    /// Rows answered from what another process read, such as a watcher's
+    /// last answer drawn after it went, vouch only from when they were read.
+    #[test]
+    fn rows_read_earlier_vouch_from_when_they_were_read() {
+        let mut armed = not_polling();
+
+        armed.came_back(&arkham(), at(100), at(70), None);
+
+        assert!(!armed.lapsed(at(129)));
+        assert!(armed.lapsed(at(130)));
+    }
+
+    /// Rows read before a word that came since do not take that word back.
+    #[test]
+    fn rows_read_before_a_word_leave_it_standing() {
+        let mut armed = not_polling();
+        armed.covered(at(90));
+
+        armed.came_back(&arkham(), at(100), at(70), None);
+
+        assert!(!armed.lapsed(at(149)));
+        assert!(armed.lapsed(at(150)));
+    }
+
+    /// The next ask is armed from the read coming back, however old the rows
+    /// it brought: arming from their age would ask again at once, and get
+    /// the same rows back.
+    #[test]
+    fn rows_read_earlier_arm_the_next_ask_from_coming_back() {
+        let mut armed = polling();
+
+        armed.came_back(&arkham(), at(100), at(40), None);
+
+        assert_eq!(armed.asks(at(129)), None);
+        assert_eq!(armed.asks(at(130)), Some(arkham()));
     }
 
     /// Unlike the poll, a word heard while a read is out counts: it is a
@@ -702,7 +749,7 @@ mod tests {
     fn a_polled_project_never_lapses() {
         let mut armed = polling().lapsing_after(COVERED_FOR);
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert!(!armed.lapsed(at(1_000_000)));
         assert_eq!(armed.lapses_in(at(100)), None);
@@ -713,7 +760,7 @@ mod tests {
     #[test]
     fn a_config_the_reader_writes_keeps_the_last_word() {
         let mut standing = not_polling();
-        standing.came_back(&arkham(), at(100), None);
+        standing.came_back(&arkham(), at(100), at(100), None);
 
         let named = standing.still_due(not_polling());
 
@@ -726,9 +773,9 @@ mod tests {
     #[test]
     fn a_read_of_another_project_leaves_this_one_as_it_was() {
         let mut armed = polling();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
-        armed.came_back(&ferry(), at(120), None);
+        armed.came_back(&ferry(), at(120), at(120), None);
 
         assert_eq!(
             armed.asks(at(130)),
@@ -746,8 +793,8 @@ mod tests {
         let mut first = Armed::polling("arkham".to_string(), Some(EVERY));
         let mut second = Armed::polling("ferry".to_string(), Some(EVERY));
 
-        first.came_back(&arkham(), at(100), None);
-        second.came_back(&ferry(), at(112), None);
+        first.came_back(&arkham(), at(100), at(100), None);
+        second.came_back(&ferry(), at(112), at(112), None);
 
         assert_eq!(first.asks_in(at(100)), Some(EVERY));
         assert_eq!(second.asks_in(at(100)), Some(Duration::from_secs(42)));
@@ -766,7 +813,7 @@ mod tests {
     fn a_project_no_producer_covers_polls() {
         let mut armed = polling_until_covered();
 
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         assert_eq!(armed.asks(at(130)), Some(arkham()));
         assert!(!armed.lapsed(at(1_000_000)));
@@ -777,14 +824,14 @@ mod tests {
     #[test]
     fn a_project_a_producer_covers_polls_no_more() {
         let mut armed = polling_until_covered();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         armed.covered(at(110));
 
         assert_eq!(armed.asks_in(at(110)), None);
         assert_eq!(armed.asks(at(1_000_000)), None);
 
-        armed.came_back(&arkham(), at(150), None);
+        armed.came_back(&arkham(), at(150), at(150), None);
 
         assert_eq!(armed.asks_in(at(150)), None);
         assert_eq!(armed.asks(at(1_000_000)), None);
@@ -796,16 +843,16 @@ mod tests {
     #[test]
     fn a_covered_project_whose_read_went_unanswered_polls_until_one_is_answered() {
         let mut armed = polling_until_covered();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
         armed.covered(at(110));
 
-        armed.came_back(&arkham(), at(150), None);
+        armed.came_back(&arkham(), at(150), at(150), None);
         armed.went_unanswered(at(150));
 
         assert_eq!(armed.asks(at(179)), None);
         assert_eq!(armed.asks(at(180)), Some(arkham()));
 
-        armed.came_back(&arkham(), at(190), None);
+        armed.came_back(&arkham(), at(190), at(190), None);
 
         assert_eq!(armed.asks(at(1_000_000)), None);
     }
@@ -815,7 +862,7 @@ mod tests {
     #[test]
     fn a_word_heard_after_an_unanswered_read_leaves_the_poll_standing() {
         let mut armed = polling_until_covered();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
         armed.went_unanswered(at(100));
 
         armed.covered(at(110));
@@ -827,9 +874,9 @@ mod tests {
     #[test]
     fn a_config_the_reader_writes_keeps_polling_a_project_whose_read_went_unanswered() {
         let mut standing = polling_until_covered();
-        standing.came_back(&arkham(), at(100), None);
+        standing.came_back(&arkham(), at(100), at(100), None);
         standing.covered(at(110));
-        standing.came_back(&arkham(), at(150), None);
+        standing.came_back(&arkham(), at(150), at(150), None);
         standing.went_unanswered(at(150));
 
         let mut named = standing.still_due(polling_until_covered());
@@ -842,7 +889,7 @@ mod tests {
     #[test]
     fn a_project_whose_producer_goes_quiet_lapses_rather_than_polls() {
         let mut armed = polling_until_covered();
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         armed.covered(at(110));
 
@@ -856,7 +903,7 @@ mod tests {
     #[test]
     fn a_project_a_producer_covers_still_asks_when_its_read_stops_speaking() {
         let mut armed = polling_until_covered();
-        armed.came_back(&arkham(), at(100), Some(at(125)));
+        armed.came_back(&arkham(), at(100), at(100), Some(at(125)));
 
         armed.covered(at(110));
 
@@ -871,7 +918,7 @@ mod tests {
         let mut armed = polling_until_covered();
 
         armed.covered(at(100));
-        armed.came_back(&arkham(), at(105), None);
+        armed.came_back(&arkham(), at(105), at(105), None);
 
         assert_eq!(armed.asks(at(1_000_000)), None);
     }
@@ -881,11 +928,11 @@ mod tests {
     #[test]
     fn a_config_the_reader_writes_keeps_the_poll_stood_down() {
         let mut standing = polling_until_covered();
-        standing.came_back(&arkham(), at(100), None);
+        standing.came_back(&arkham(), at(100), at(100), None);
         standing.covered(at(110));
 
         let mut named = standing.still_due(polling_until_covered());
-        named.came_back(&arkham(), at(120), None);
+        named.came_back(&arkham(), at(120), at(120), None);
 
         assert_eq!(named.asks(at(1_000_000)), None);
         assert!(named.lapsed(at(180)));
@@ -895,11 +942,11 @@ mod tests {
     #[test]
     fn a_config_that_chooses_the_poll_brings_it_back_under_cover() {
         let mut standing = polling_until_covered();
-        standing.came_back(&arkham(), at(100), None);
+        standing.came_back(&arkham(), at(100), at(100), None);
         standing.covered(at(110));
 
         let mut named = standing.still_due(polling());
-        named.came_back(&arkham(), at(120), None);
+        named.came_back(&arkham(), at(120), at(120), None);
 
         assert_eq!(named.asks(at(150)), Some(arkham()));
     }
@@ -909,10 +956,10 @@ mod tests {
     #[test]
     fn a_project_whose_poll_the_reader_chose_polls_under_cover() {
         let mut armed = polling().lapsing_after(COVERED_FOR);
-        armed.came_back(&arkham(), at(100), None);
+        armed.came_back(&arkham(), at(100), at(100), None);
 
         armed.covered(at(110));
-        armed.came_back(&arkham(), at(120), None);
+        armed.came_back(&arkham(), at(120), at(120), None);
 
         assert_eq!(armed.asks(at(150)), Some(arkham()));
         assert!(!armed.lapsed(at(1_000_000)));

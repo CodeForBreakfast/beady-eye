@@ -47,12 +47,14 @@ pub(super) fn notices(snapshot: &Snapshot, standing: &[Notice]) -> Vec<Notice> {
         (!snapshot.projects_named_without_git.is_empty()).then_some(Notice::ProjectNamedWithoutGit);
     let read_here = (!snapshot.unanswered_by_the_watcher.is_empty())
         .then(|| Notice::UnansweredByTheWatcher(snapshot.unanswered_by_the_watcher.clone()));
+    let held = snapshot.watcher_down.then_some(Notice::WatcherDown);
 
     collected
         .into_iter()
         .chain(unanswered)
         .chain(guessed)
         .chain(read_here)
+        .chain(held)
         .chain(standing.iter().cloned())
         .collect()
 }
@@ -80,9 +82,10 @@ pub(super) fn notices(snapshot: &Snapshot, standing: &[Notice]) -> Vec<Notice> {
 /// anything they cannot already see. It is the first thing the row gives up
 /// and it goes whole or not at all: half an id names nothing, and the keys
 /// were there before the reader pressed anything, so they are never the thing
-/// that moves to make room. A write bd refused is the exception, because the
-/// reader has no other way to learn it was not made: where it does not fit
-/// beside the keys it takes their place, and is cut rather than dropped.
+/// that moves to make room. A write bd refused and comments bd would not read
+/// are the exceptions, because the reader has no other way to learn of
+/// either: where one does not fit beside the keys it takes their place, and
+/// is cut rather than dropped.
 ///
 /// `prompt` is what they have typed into the search prompt, while one is up,
 /// and it takes the row for as long as it is there. Nothing else is said
@@ -126,7 +129,10 @@ pub(super) fn status_bar(
         .map(Span::raw)
         .into_iter()
         .collect();
-    let refused = matches!(said, Some(Said::NotWritten { .. }));
+    let refused = matches!(
+        said,
+        Some(Said::NotWritten { .. } | Said::CommentsNotRead(_))
+    );
     let crowded =
         |room: usize| columns(&answer) + GAP + columns(&[Span::raw(fullest(keys, room))]) > room;
 
@@ -319,6 +325,27 @@ mod tests {
             vec![
                 Notice::ProjectNamedWithoutGit,
                 Notice::UnansweredByTheWatcher(vec!["dunwich".to_string(), "ferry".to_string()]),
+                Notice::NoInboundChannel,
+            ]
+        );
+    }
+
+    /// What every project draws while it is held is the watcher's last word,
+    /// ageing with nothing new behind it. Given up after a guessed name and
+    /// before the channel, which costs freshness alone too.
+    #[test]
+    fn a_watcher_that_has_gone_is_said_to_be_down() {
+        let held = Snapshot {
+            projects_named_without_git: vec!["dunwich".to_string()],
+            watcher_down: true,
+            ..nothing_to_qualify()
+        };
+
+        assert_eq!(
+            notices(&held, &[Notice::NoInboundChannel]),
+            vec![
+                Notice::ProjectNamedWithoutGit,
+                Notice::WatcherDown,
                 Notice::NoInboundChannel,
             ]
         );

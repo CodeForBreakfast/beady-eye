@@ -1,11 +1,11 @@
 id = "codeforbreakfast.beady-eye"
 name = "beady-eye"
-version = "0.47.0"
+version = "0.51.1"
 min_herdr_version = "0.9.1"
 platforms = ["linux", "macos"]
 description = "Opens bdi in a split beside the focused pane: the trees of work in that pane's project, with what each agent is doing beside its bead. Part of beady-eye."
 
-# Fetches this version's released bdi into bin/, so installing needs no Rust
+# Fetches the bdi release [bdi] pins into bin/, so installing needs no Rust
 # toolchain. `herdr plugin link` skips it: a linked checkout runs it by hand.
 [[build]]
 command = ["sh", "herdr/fetch.sh"]
@@ -24,3 +24,14 @@ id = "open"
 title = "beady-eye: open"
 contexts = ["pane", "workspace"]
 command = ["sh", "herdr/open.sh"]
+
+# The bdi release the build step installs, and the sha256 of its binary for
+# each target. A binary whose hash is not named here does not install. The
+# release builds after the version bump, so `nix run .#pin-bdi <version>`
+# writes this in a pull request once the release has published.
+[bdi]
+version = "0.51.1"
+x86_64-unknown-linux-musl = "a65c58b7cbd8802f8b0b9120320979e626e0ee9be19b168f5dfb4df941813029"
+aarch64-unknown-linux-musl = "491440a8f8427a07dbefc80716c5367b83fad109a5a47c661faf4222e7576e0b"
+x86_64-apple-darwin = "9000c1832ba08f5a6a1bfee72607f54493376bb934471ed51ea9ec79a6d8ef65"
+aarch64-apple-darwin = "5db9327aec4e2cf1ef65bc9f3554df570a8799a66a40370b43ec4587d3595e4f"

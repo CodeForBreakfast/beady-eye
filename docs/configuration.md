@@ -6,11 +6,12 @@ A file that does not parse leaves the previous config in force and says so at
 the foot until it is fixed. `bdi web` re-reads it the same way. It has no foot,
 so it says so on stderr instead.
 
-Two things in the file wait for a restart, in the view and in `bdi web`
-alike. Each is a connection the run makes when it starts. The run goes on
+Three things in the file wait for a restart, in the view and in `bdi web`
+alike. Two are connections the run makes when it starts. The run goes on
 listening on the `[changes] socket` it opened and reading through the
 `[watcher] socket` it found. A project added while it runs is still asked of
 that watcher, and read directly only where the watcher does not answer for it.
+The third is `[bd] deadline_seconds`, which the run keeps from its start.
 
 The view also keeps the agent providers it started with, so adding or
 removing an `[hc]` table takes effect at the next start.
@@ -79,6 +80,9 @@ agent_session_key = "agent_session"
 outside_key = "borrowed"
 outcome_label = "landed"
 
+[a2ui]
+surface_key = "a2ui_surface"
+
 [changes]
 socket = "/run/user/1000/beady-eye/changes.sock"
 covered_for_seconds = 60
@@ -95,6 +99,9 @@ actor = "carter"
 
 [anomalies]
 stale_claim_days = 30
+
+[bd]
+deadline_seconds = 60
 
 [tui]
 refresh_seconds = 30
@@ -199,10 +206,24 @@ prefix is never put down to this project. A project
 stating none may hold any blocker whose prefix no answer carries, so the line
 lists it among the projects not read.
 
+**`repo`** is the GitHub repository a gate in this tracker waits in where
+the gate names none, written as `OWNER/REPO`, or as `HOST/OWNER/REPO` on a
+host other than GitHub. bd asks gh about such a gate from the checkout it runs
+in, so a project whose checkout is on github.com needs no `repo`. `bdi` takes
+the repository gh would ask about there. That is the remote `gh repo
+set-default` chose, or else the first of `upstream`, `github`, `origin` and
+then the rest. gh passes over a remote on a host it is not signed in to, and
+`bdi` cannot see which those are. So where that remote is on a host other
+than github.com, `bdi` names no repository, and the entry names it with
+`repo`. A `repo` you write outranks the checkout's remotes. A [project with
+no checkout](#a-project-with-no-checkout) has no remotes to read, so `repo`
+is the only way its gates get a repository.
+
 **`poll`** says how this project is kept current. Left out, the project polls
 until a producer [says it covers the project](#telling-bdi-a-project-changed),
-and then polls no more for the rest of the run. `poll = true` polls whatever
-covers the project. `poll = false` never polls, and relies on something
+and then polls no more for the rest of the run. A project naming `serve`
+and leaving `poll` out polls whatever covers it, because bd serve's stream
+can miss a write. `poll = true` polls whatever covers the project. `poll = false` never polls, and relies on something
 telling `bdi` when the project changed from the start. Nothing covers for a
 producer that dies, so a project that does not poll turns its mark to `?` once
 nothing has vouched for it for `covered_for_seconds`.
@@ -210,8 +231,9 @@ nothing has vouched for it for `covered_for_seconds`.
 [`bdi gates`](#settling-pull-request-gates) takes `poll` the same way: a
 project that polls has its tracker read on every look. A `poll = false`
 tracker is read once when `bdi gates` starts, and after that only when a
-producer reports it changed. So where no producer reports it, `bdi gates`
-never sees a gate written there after it started.
+producer or [the watcher](#running-the-watcher) reports it changed. So where
+nothing reports it, `bdi gates` never sees a gate written there after it
+started.
 
 **`events_journal = true`** says that every writer to this project's tracker
 keeps bd's events journal. [The watcher](#running-the-watcher) then reads
@@ -224,10 +246,12 @@ nothing reports. bdi's own writes, through `bdi bd` and `bdi gates`, keep the
 journal wherever the key is set. Without the key the watcher sends no records,
 and tells each consumer `"events": "off"`.
 
-The watcher reads the whole journal once when it starts, to find where it
-ends, and sends none of it. Where bd has pruned the journal past a record the
-watcher had not yet read, the watcher tells each consumer once that the
-journal is unreadable, and then sends the records bd kept.
+When it starts, the watcher asks bd where the journal ends and sends nothing
+from before then. On a tracker in bd's embedded Dolt, which answers no
+`bd sql`, it reads the whole journal once to find that out. Where bd has
+pruned the journal past a record the watcher had not yet read, the watcher
+tells each consumer once that the journal is unreadable, and then sends the
+records bd kept.
 
 `bdi web` and the view do not use it. The journal gives the watcher the
 records it sends to consumers watching a bead, and a page or the view draws
@@ -236,23 +260,32 @@ each bead as it now stands rather than the records of how it got there.
 **`serve`** is the address this project's `bd serve` listens on, written as
 `bd serve --addr` takes it: `serve = "127.0.0.1:8742"`. [The
 watcher](#running-the-watcher) then follows bd serve's event stream, which
-carries every write to the tracker, whichever bd client made it. A write is
-read within seconds, and the stream opening stands the project's poll down as
-a producer's `covered` line does. bd serve sends a heartbeat on a quiet stream
-every 20 seconds, and each one vouches for the project. The stream needs bd's
-events journal turned on where bd serve runs.
+carries every write bd journalled, whichever bd client made it. A journalled
+write is read within seconds. bd journals a write only where the process
+making it asks bd to, with `BD_EVENTS_JOURNAL` or its own clone's
+`events-journal`, so a write from any other process never reaches the
+stream. The project's poll reads that write instead, at the next interval,
+because a project naming `serve` polls unless it says `poll = false`. bd
+serve sends a heartbeat on a quiet stream every 20 seconds, and each one
+vouches for the project. The stream needs bd's events journal turned on
+where bd serve runs.
 
 A stream that drops, or says nothing for 30 seconds, is followed again from
 the last record the watcher read. Where bd has pruned the journal past that
 record, the watcher reads the project in full once and follows the stream
-from the journal's end. Nothing polls the project while its stream is down,
-so once nothing has vouched for it for `covered_for_seconds`, the watcher
-tells its consumers it has lapsed, and the beads already sent stand as the
-last known. A project naming no `serve` is polled as `poll` says.
+from the journal's end. A project that says `poll = false` is not polled
+while its stream is down, so once nothing has vouched for it for
+`covered_for_seconds`, the watcher tells its consumers it has lapsed, and the
+beads already sent stand as the last known. A project naming no `serve` is
+polled as `poll` says.
 
 `bdi web` and the view do not follow the stream themselves. Each reads a
 project through the watcher where one runs, so a write the stream carries
-reaches them as soon as the watcher has read it.
+reaches them as soon as the watcher has read it. For a project that also
+sets `events_journal`, `bdi --json` and `bdi --beads` ask bd serve where the
+journal ends, and wait up to 15 seconds for the watcher to have read that
+far, so a run straight after a journalled write shows it. Past that, the run
+reads the project itself.
 
 ### A project with no checkout
 
@@ -271,6 +304,7 @@ name = "innsmouth"
 database = "innsmouth"
 user = "innsmouth"
 credential_command = "secret-tool lookup tracker innsmouth"
+repo = "innsmouth/harbour"    # where a gate naming no repository waits
 ```
 
 bd is told where the tracker is in `BEADS_DOLT_SERVER_HOST`, `_PORT`,
@@ -627,6 +661,12 @@ gate blocks. Where that bead has none, set it on the gate:
 $ bd update dun-9 --set-metadata repo=dunwich/arkham
 ```
 
+A gate left with no `repo` waits in its project's repository, as bd's own
+`bd gate check` takes it. That is the project's [`repo`](#projects), or the
+repository gh picks from the project's checkout. The badge, the listing and
+`bdi gates` all read the gate as naming that repository, and the listing marks
+it with `"repo_from": "project"`.
+
 This badge draws `⇢ arkham #12` on the gate, linked to
 `https://github.com/dunwich/arkham/pull/12`. A narrow row draws `⇢ #12`. While
 `dun-7` rests shut over the gate, `dun-7`'s own row draws the badge.
@@ -656,7 +696,8 @@ link     = "https://{host}/{owner}/{name}/pull/{await_id}"
 drawn_on = "blocked"
 ```
 
-A gate with no `repo`, or one whose await id is not a number, draws neither.
+A gate with no repository, in its metadata or its project's, or one whose
+await id is not a number, draws neither.
 
 [`bdi gates`](#settling-pull-request-gates) closes the gate once the pull
 request merges, so the bead it blocks becomes ready.
@@ -879,6 +920,19 @@ label.
 `bdi web` does not use either key, because it serves a page and does not
 print what `--beads` prints.
 
+## `[a2ui]`
+
+`surface_key` is the metadata key that holds a bead's
+[A2UI](https://a2ui.org) surface. It has no default, because A2UI is not
+bd's. The bead window and `bdi web` each draw the surface this key holds
+under the description. In the bead window a reader presses its Buttons
+with `Tab` and `Enter` or a click. A press answers an open bead labelled
+`human` through `bd human respond` or `bd human dismiss`, and a Button
+calling `openUrl` opens its link with the system's opener. `bdi bd <project> update` sets it with `--set-metadata` and
+clears it with `--unset-metadata`, and refuses every other metadata key.
+Unset, `bdi` reads a surface from no key, and `bdi bd` refuses every
+metadata write and says why.
+
 ## `[changes]`
 
 `socket` is where `bdi` watches for something saying a project's work has
@@ -967,6 +1021,21 @@ when = { labels = "human" }
 [[anomalies.unwatched]]
 when = { labels = "human-move", issue_type = "gate" }
 ```
+
+## `[bd]`
+
+`deadline_seconds` is how long `bdi` waits for one `bd` call before it stops
+`bd` and reads its tracker as not answering. A `bd` that could not connect to
+its server, or whose connection the server dropped, is tried again inside
+this time, first after one second and then after twice as long each time.
+The calls of one project's read stop trying again 15 seconds after the read
+starts, so a read of a server that refuses every connection ends soon after.
+The default is 60, and 0 is refused. Raise it where a loaded
+server leaves a healthy call slower than that, because a tracker whose calls
+always take longer is never read.
+
+The view, `bdi web`, `bdi watch` and `bdi gates` all use it. Each keeps the
+deadline it started with, so a change takes effect at the next start.
 
 ## `[tui]`
 
@@ -1205,8 +1274,9 @@ nothing of herdr's.
 
 It follows the event stream of each project whose entry names its
 [`serve`](#projects), and reads that project whenever the stream says it was
-written to. Run a `bd serve` for each such tracker, and the watcher needs
-nothing else to hear of a change.
+written to. Run a `bd serve` for each such tracker, and the watcher hears of
+each journalled write within seconds, while the poll reads the rest, as
+[`serve`](#projects) says.
 
 It has a socket of its own, apart from the one a view watches, at
 `$XDG_RUNTIME_DIR/beady-eye/watcher.sock` or the path `[watcher]` names. A
@@ -1221,7 +1291,10 @@ something else reports it, so restart `bdi watch` when you upgrade `bdi`.
 The view, `bdi --json` and `bdi --beads` find the watcher at the same path and
 read through it, so a `[watcher]` socket is named once for all three. They read a project
 themselves where the watcher's config gives it another `path` or
-`environment_command` than theirs does.
+`environment_command` than theirs does. `bdi gates` finds the watcher at the
+same path too, hears from it which trackers changed, and reads its gates
+through it, as [Settling pull-request gates](#settling-pull-request-gates)
+says.
 
 Run one per machine. A second `bdi watch` finds the first by connecting to the
 socket, says on stderr which socket is taken, and exits non-zero. One that
@@ -1395,9 +1468,37 @@ describes, on a socket of its own. Once a project's poll is stood down, or
 where it never polls, a look reads that project's tracker only when one of
 these is true:
 
-- the producer said the project changed
+- a producer or the watcher said the project changed
 - the last read of it failed
 - `bdi gates` closed a gate or told a bead in it
+
+Where [the watcher](#running-the-watcher) runs on the machine, `bdi gates`
+hears it as it hears a producer, with no `--socket` needed. It finds the
+watcher where a view does, at the `[watcher]` socket. An answer from the
+watcher that brings beads says the project changed. An answer that brings
+none vouches for the project, and stands its poll down as a producer covering
+it would. Three kinds of answer say nothing: one the watcher could not read,
+one it holds since its own producer fell silent, and one from a tracker that
+this config gives another `path`, `environment_command` or `server`. The
+first answer to vouch after one of those says the project changed, since
+the tracker may have moved meanwhile. A watcher that is not running, or
+stops, is looked for again every `poll_seconds`.
+
+Wherever the watcher answers for a project, `bdi gates` reads the project's
+gates, the beads they hold back and the beads a bead gate awaits from what
+the watcher holds, and runs no `bd` to read them. It runs `bd` for its writes,
+and lists a project's gates with `bd` before closing one, closing it only
+where `bd` still lists it open and waiting on what settled it. A bead the
+watcher holds closed is read with `bd` before a gate awaiting it closes. It
+lists a project's pull-request gates with `bd` before settling any of them. A
+project is read with `bd`, its gates and the beads they await alike, while it
+polls and after its last read failed. Once a producer reports a change of a
+project on `bdi gates`' own socket, the project is read with `bd` for the rest
+of the run, since the watcher may never hear of it. It still reads a bead's comments with `bd`,
+and only before telling the bead something it has not told it since it
+started. A project the watcher does not answer for, one it holds as lapsed,
+one it could not read, and every project once the watcher stops are read
+with `bd` as they would be with no watcher.
 
 Every look still asks GitHub about every gate it holds, so a merge or a closed
 issue is still settled on the next look. A gate written into the tracker is

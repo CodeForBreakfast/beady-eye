@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dk",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["ask", "note", "pass_on"]},
+      {"id": "ask", "component": "Text", "text": "Anything to tell the lock keeper before the barge goes through?"},
+      {"id": "note", "component": "TextField", "label": "For the lock keeper", "value": {"@path": "/input/note"}},
+      {"id": "pass_on", "component": "Button", "variant": "primary", "child": "pass_on_label", "action": {"event": {"name": "pass_on", "userMessage": {"@call": "formatString", "args": {"value": "${/input/note}"}}, "context": {"note": {"@path": "/input/note"}}}}},
+      {"id": "pass_on_label", "component": "Text", "text": "Pass it on"}
+    ],
+    "dataModel": {
+      "input": {"note": ""}
+    }
+  }
+}

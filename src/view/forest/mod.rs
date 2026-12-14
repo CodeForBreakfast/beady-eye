@@ -659,6 +659,7 @@ impl Forest {
             | Action::ToggleTail
             | Action::ShowBead
             | Action::NextRelated
+            | Action::PreviousRelated
             | Action::Back
             | Action::CopyId
             | Action::ShowBindings

@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7e2",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "TextField", "label": "Draught", "value": {"@path": "/draught", "path": "/depth"}}
+    ],
+    "dataModel": {"draught": "2.4 m", "depth": "6 m"}
+  }
+}

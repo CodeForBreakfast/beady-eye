@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7dx",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["depth", "dredge"]},
+      {"id": "depth", "component": "Slider", "label": "Dredge to depth", "min": 1, "max": 4, "steps": 6, "value": {"@path": "/input/depth"}},
+      {"id": "dredge", "component": "Button", "variant": "primary", "child": "dredge_label", "action": {"event": {"name": "set_depth", "userMessage": {"@call": "formatString", "args": {"value": "Dredge the north berth to ${/input/depth} m"}}, "context": {"depth": {"@path": "/input/depth"}}}}},
+      {"id": "dredge_label", "component": "Text", "text": "Dredge it"}
+    ],
+    "dataModel": {
+      "input": {"depth": 2.5}
+    }
+  }
+}

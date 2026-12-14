@@ -1,8 +1,8 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
 
-  // No schedule and no grouping, deliberately: a grouped pull request that
-  // goes red says nothing about which bump did it.
+  // No schedule, deliberately, and no grouping of bumps that can land apart:
+  // a grouped pull request that goes red says nothing about which bump did it.
 
   extends: ["config:best-practices"],
 
@@ -10,6 +10,14 @@
   rangeStrategy: "pin",
 
   automerge: true,
+
+  // The lock artefacts workflow commits the rebuilt bundles onto a branch
+  // whose bun lock moved, as this app's bot. Renovate stops rebasing a branch
+  // that carries anyone else's commit, so it would leave the branch to go
+  // stale under main.
+  gitIgnoredAuthors: [
+    "367802131+codeforbreakfast-bundle-bot[bot]@users.noreply.github.com",
+  ],
 
   // Off by default, and config:best-practices does not turn it on, so without
   // this line flake.lock goes unmaintained while our nixpkgs input tracks a
@@ -55,6 +63,45 @@
     {
       // Any bd release can change what bdi reads or writes, patch included.
       matchPackageNames: ["gastownhall/beads"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
+    },
+    {
+      // These release together and each platform package pins or requires the
+      // others at its own version, so a bump of one alone cannot land.
+      matchPackageNames: [
+        "effect",
+        "@effect/platform-node",
+        "@effect/platform-node-shared",
+      ],
+      groupName: "effect",
+    },
+    {
+      // A bump here moves plugin/bun.lock, so the bundle bot commits onto its
+      // branch. Renovate's automerge would take that commit unchecked, so the
+      // bump waits for a merge that first checks each commit on the branch is
+      // Renovate's or the bot's, is verified, and touches only the bot's files.
+      matchFileNames: ["plugin/**"],
+      automerge: false,
+      addLabels: ["renovate/needs-review"],
+    },
+    {
+      // web/ bundles A2UI's renderer into the script bdi web serves, which
+      // the crate carries. The lock artefacts workflow commits the rebuilt
+      // script and the moved webModules hash, but a new renderer can change
+      // what bdi's page draws, so every bump there waits for a review of its
+      // changelog against what the page relies on.
+      matchFileNames: ["web/**"],
+      automerge: false,
+      addLabels: ["renovate/needs-review", "renovate/web"],
+    },
+    {
+      // The lock artefacts workflow holds the bundle bot's key, and its paths
+      // filter skips a pull request that moves neither bun lock, so an update
+      // to one of its actions merges without running it. A branch whose
+      // upgrades disagree takes no automerge, so this also holds an action
+      // that ci.yml shares.
+      matchFileNames: [".github/workflows/lock-artefacts.yml"],
       automerge: false,
       addLabels: ["renovate/needs-review"],
     },

@@ -10,6 +10,7 @@ use crate::config::{Badge, Config};
 use crate::model::anomaly;
 use crate::model::badges;
 use crate::model::edges::{Elsewhere, Named, Related, Relations};
+use crate::model::gate;
 use crate::model::join::{self, BeadKey, Conflict, Joined};
 use crate::model::tree::Assembled;
 use crate::model::types::{Edge, Pane, PaneKey};
@@ -91,6 +92,7 @@ pub fn build_tree(
         .enumerate()
         .map(|(at, bead)| {
             let own = project_of(at);
+            let project_repo = gate::its_project_s_repository(bead, cfg.repo_of(own));
             let key = BeadKey {
                 project: own.to_string(),
                 id: bead.id.clone(),
@@ -113,7 +115,10 @@ pub fn build_tree(
             {
                 tied.blocks.extend(waiting.iter().cloned());
             }
-            let badged = badges::badges_for(bead, &badges[own]);
+            let badged = badges::badges_for(
+                &gate::in_its_project_s_repository(bead, project_repo),
+                &badges[own],
+            );
             let mut blocked_by = readiness
                 .and_then(|r| r.blocked_by.get(&bead.id))
                 .cloned()
@@ -181,6 +186,8 @@ pub fn build_tree(
                 due_at: bead.due_at,
                 lease_expires_at: bead.lease_expires_at,
                 metadata: bead.metadata.clone(),
+                metadata_not_strings: bead.metadata_not_strings.clone(),
+                project_repo: project_repo.map(str::to_string),
                 parent: tied.parent,
                 depends_on: tied.depends_on,
                 children: tied.children,
@@ -274,6 +281,7 @@ pub fn build(
         mut trees,
         failed_projects,
         read_at,
+        vouched_elsewhere,
         speaks_until,
         read_for_reach,
     } = collected;
@@ -330,9 +338,11 @@ pub fn build(
         conflicts: joined.conflicts.clone(),
         projects_named_without_git: cfg.projects_named_without_git(),
         unanswered_by_the_watcher: Vec::new(),
+        watcher_down: false,
         collected: trees,
         out_of_focus: BTreeSet::new(),
         read_at,
+        vouched_elsewhere,
         speaks_until,
         projects: cfg.read().map(|p| p.name.clone()).collect(),
         views: cfg.views.iter().map(|view| view.name.clone()).collect(),
@@ -1182,6 +1192,7 @@ render = "⇢ {repo} #{number}"
                 trees: Vec::new(),
                 failed_projects: Vec::new(),
                 read_at: std::collections::BTreeMap::new(),
+                vouched_elsewhere: Default::default(),
                 speaks_until: std::collections::BTreeMap::new(),
                 read_for_reach: std::collections::BTreeSet::new(),
             },
@@ -1300,6 +1311,7 @@ render = "⇢ {repo} #{number}"
                 tracker: TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             },
         ];

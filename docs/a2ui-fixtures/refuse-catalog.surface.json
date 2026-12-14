@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7de",
+    "catalogId": "https://catalogs.example.org/harbour/v1/catalog.json",
+    "components": [
+      {"id": "root", "component": "Text", "text": "This surface names a catalog of its own."}
+    ]
+  }
+}

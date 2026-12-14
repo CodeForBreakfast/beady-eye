@@ -11,7 +11,7 @@ use std::io::{self, BufWriter, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use crate::config::Reach;
 use crate::model::snapshot::TrackerFailure;
 use crate::model::types::Bead;
 
-use super::watching::{self, Events, Interest, Refusal, Watch, ALIVE_LINE};
+use super::watching::{self, Asked, Events, Interest, Refusal, Watch, ALIVE_LINE};
 
 /// One bead as the watcher holds it: the bead its tracker's row was read
 /// into, and the readiness `bdi --beads` gives it.
@@ -66,8 +66,12 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Journal {
     /// bd's event records since the source last read the journal, oldest
-    /// first, each as bd printed it.
-    Read(Vec<serde_json::Value>),
+    /// first, each as bd printed it, and the `seq` the journal had reached
+    /// when it was read, which the beads read after it are at least as new as.
+    Read {
+        records: Vec<serde_json::Value>,
+        seq: u64,
+    },
     /// The journal would not answer.
     Unreadable(TrackerFailure),
 }
@@ -100,11 +104,23 @@ pub enum Said {
     Lapsed,
 }
 
+impl Said {
+    /// Print each finished bead read without its free text, so that it is
+    /// sent briefly without a parse.
+    fn print_finished_briefly(&self) {
+        if let Said::Read { beads, .. } = self {
+            for held in beads.values().filter(|held| held.bead.status.is_finished()) {
+                held.bead.row.brief();
+            }
+        }
+    }
+}
+
 /// Where the watcher's answers come from.
 pub trait ChangeSource: Send {
-    /// Block until the source says something of a project, and hand it over.
-    /// Nothing once the source has stopped.
-    fn next(&mut self) -> Option<Answer>;
+    /// Hand `told` each thing the source says of a project as soon as it is
+    /// said, and return once the source has stopped.
+    fn tell(&mut self, told: &mut dyn FnMut(Answer));
 }
 
 /// One project as the watcher holds it.
@@ -136,6 +152,9 @@ pub struct Standing {
     pub reach: Reach,
     /// Whether the project's event records are sent.
     pub events: Events,
+    /// The `seq` of the project's journal that `beads` are at least as new
+    /// as, where the journal has been read.
+    pub seq: Option<u64>,
 }
 
 impl Standing {
@@ -145,15 +164,13 @@ impl Standing {
     /// than be told it is empty.
     ///
     /// Every interest is caught up whenever the beads are replaced, so one
-    /// whose beads have not been replaced since has nothing to catch up on.
+    /// whose beads have not been replaced since has only what widened it
+    /// since, and its named beads still undecided, to catch up on.
     fn told(&self, project: &str, interest: &mut Interest, replaced: bool) -> Option<Vec<String>> {
+        let as_of = self.read_at.unwrap_or(DateTime::<Utc>::MIN_UTC);
         let mut lines = match &self.beads {
-            Some(beads) if replaced || interest.awaits_a_read() => interest.catch_up_as_of(
-                project,
-                beads,
-                self.read_at.unwrap_or(DateTime::<Utc>::MIN_UTC),
-            ),
-            Some(_) => Vec::new(),
+            Some(beads) if replaced => interest.catch_up_as_of(project, beads, as_of),
+            Some(beads) => interest.catch_up_widened_as_of(project, beads, as_of),
             None if self.unreachable.is_some() => Vec::new(),
             None => return None,
         };
@@ -167,6 +184,7 @@ impl Standing {
             self.unreachable.as_ref(),
             self.lapsed,
             &self.events,
+            self.seq,
             interest.watches_all(),
         ));
         Some(lines)
@@ -193,7 +211,7 @@ pub struct Hold {
 struct Consumer {
     /// Where its lines go, a batch at a time, to be written by the
     /// connection's own thread.
-    telling: SyncSender<Vec<String>>,
+    telling: Telling,
     /// The connection, to hang up on where it falls behind.
     connection: Arc<UnixStream>,
     interests: BTreeMap<String, Interest>,
@@ -206,11 +224,102 @@ impl Consumer {
     /// Send `lines`, or hang up where the connection is too far behind to
     /// take them. False where it is gone.
     fn tells(&self, lines: Vec<String>) -> bool {
-        let sent = self.telling.try_send(lines).is_ok();
+        let sent = self.telling.try_tell(lines);
         if !sent {
             let _ = self.connection.shutdown(Shutdown::Both);
         }
         sent
+    }
+}
+
+/// Where a connection's batches go to be written by its own thread, and how
+/// many of them wait there.
+#[derive(Debug, Clone)]
+pub struct Telling {
+    sender: SyncSender<Vec<String>>,
+    backlog: Arc<Backlog>,
+}
+
+impl Telling {
+    /// Somewhere to send batches with room for `room` of them waiting, and
+    /// where they are taken from.
+    fn with_room_for(room: usize) -> (Self, Receiver<Vec<String>>) {
+        let (sender, told) = mpsc::sync_channel(room);
+        let telling = Self {
+            sender,
+            backlog: Arc::default(),
+        };
+        (telling, told)
+    }
+
+    /// Send `lines` where there is room. False where there is none, or the
+    /// connection is gone.
+    fn try_tell(&self, lines: Vec<String>) -> bool {
+        self.backlog.adds();
+        let sent = self.sender.try_send(lines).is_ok();
+        if !sent {
+            self.backlog.takes();
+        }
+        sent
+    }
+
+    /// Send `lines`, waiting for room. False where the connection is gone.
+    fn tell(&self, lines: Vec<String>) -> bool {
+        self.backlog.adds();
+        let sent = self.sender.send(lines).is_ok();
+        if !sent {
+            self.backlog.takes();
+        }
+        sent
+    }
+}
+
+/// How many batches wait to be written to one connection, so that the
+/// connection's own lines can wait for room rather than overrun it.
+#[derive(Debug, Default)]
+struct Backlog {
+    waiting: Mutex<Waiting>,
+    taken: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Waiting {
+    batches: usize,
+    gone: bool,
+}
+
+impl Backlog {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn adds(&self) {
+        self.waiting().batches += 1;
+    }
+
+    fn takes(&self) {
+        self.waiting().batches -= 1;
+        self.taken.notify_all();
+    }
+
+    /// The connection is gone, so nothing waits for it to take a batch.
+    fn goes(&self) {
+        self.waiting().gone = true;
+        self.taken.notify_all();
+    }
+
+    /// Wait until fewer than `room` batches wait, or the connection is gone.
+    /// False where that took longer than `stopped_reading_after`.
+    fn waits_below(&self, room: usize, stopped_reading_after: Duration) -> bool {
+        let waiting = self.waiting();
+        let (waiting, waited) = self
+            .taken
+            .wait_timeout_while(waiting, stopped_reading_after, |waiting| {
+                !waiting.gone && waiting.batches >= room
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(waiting);
+        !waited.timed_out()
     }
 }
 
@@ -283,8 +392,9 @@ impl Hold {
             reached(&answer.project, standing.unreachable.as_ref());
         }
         let records = match answer.journal {
-            Some(Journal::Read(records)) => {
+            Some(Journal::Read { records, seq }) => {
                 standing.events = Events::Ok;
+                standing.seq = Some(seq);
                 records
             }
             Some(Journal::Unreadable(failure)) => {
@@ -329,11 +439,7 @@ impl Hold {
     }
 
     /// A connection that will watch beads, sent its lines on `telling`.
-    pub fn connect(
-        &mut self,
-        telling: SyncSender<Vec<String>>,
-        connection: Arc<UnixStream>,
-    ) -> u64 {
+    pub fn connect(&mut self, telling: Telling, connection: Arc<UnixStream>) -> u64 {
         let id = self.next_consumer;
         self.next_consumer += 1;
         let consumer = Consumer {
@@ -414,7 +520,7 @@ impl Hold {
             }
             lines.extend(
                 self.projects[&project]
-                    .told(&project, interest, true)
+                    .told(&project, interest, false)
                     .into_iter()
                     .flatten(),
             );
@@ -432,6 +538,33 @@ impl Hold {
 
         if let Some((project, id, _)) = newly_watching {
             let behind = self.tell_views_who_watches(project, id, Some(consumer));
+            self.hang_up(behind);
+        }
+        Ok(())
+    }
+
+    /// Have `consumer` stop watching bead `id` of `project` by name. A
+    /// whole-project watch on the connection still covers it, and a view is
+    /// told where an agent session the connection named stops watching it.
+    pub fn unwatch(&mut self, consumer: u64, project: &str, id: &str) -> Result<(), Refusal> {
+        if !self.projects.contains_key(project) {
+            return Err(Refusal::UnknownProject);
+        }
+        let Some(connection) = self.consumers.get_mut(&consumer) else {
+            return Ok(());
+        };
+        if let Some(interest) = connection.interests.get_mut(project) {
+            interest.narrow(id);
+            if !interest.watches_anything() {
+                connection.interests.remove(project);
+            }
+        }
+        let bead = (project.to_string(), id.to_string());
+        let Some(agent_sessions) = connection.agent_sessions.remove(&bead) else {
+            return Ok(());
+        };
+        if !agent_sessions.is_subset(&self.agent_sessions_watching(project, id)) {
+            let behind = self.tell_views_who_watches(project, id, None);
             self.hang_up(behind);
         }
         Ok(())
@@ -507,11 +640,51 @@ impl Hold {
         behind
     }
 
+    /// Whether a connected line watches `project` asking for its finished
+    /// beads briefly.
+    fn watches_briefly(&self, project: &str) -> bool {
+        self.consumers.values().any(|consumer| {
+            consumer
+                .interests
+                .get(project)
+                .is_some_and(Interest::sends_finished_briefly)
+        })
+    }
+
+    /// The finished beads held of `project`.
+    fn finished(&self, project: &str) -> Vec<Arc<Bead>> {
+        self.projects
+            .get(project)
+            .and_then(|standing| standing.beads.as_ref())
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .filter(|held| held.bead.status.is_finished())
+            .map(|held| Arc::clone(&held.bead))
+            .collect()
+    }
+
     /// What the watcher holds of `project`, where a source has said anything
     /// of it.
     #[cfg(test)]
     pub fn of(&self, project: &str) -> Option<&Standing> {
         self.projects.get(project)
+    }
+}
+
+/// Print without their free text the finished beads `watch` will be sent
+/// briefly, before the hold is locked to send them, so that no other watch
+/// waits on it.
+fn print_before_watching(hold: &Mutex<Hold>, watch: &Watch) {
+    if let Watch::Project {
+        project,
+        brief: true,
+        ..
+    } = watch
+    {
+        let finished = locked(hold).finished(project);
+        for bead in finished {
+            bead.row.brief();
+        }
     }
 }
 
@@ -528,10 +701,14 @@ pub fn hold(
     into: &Mutex<Hold>,
     reached: &mut dyn FnMut(&str, Option<&TrackerFailure>),
 ) {
-    while let Some(answer) = source.next() {
+    source.tell(&mut |answer| {
+        // Printed before the hold is locked, so that no watch waits on it.
+        if locked(into).watches_briefly(&answer.project) {
+            answer.said.print_finished_briefly();
+        }
         locked(into).taking(answer, reached);
         give_back_freed_memory();
-    }
+    });
 }
 
 /// Return the memory the last read and the last consumers' lines freed.
@@ -622,9 +799,21 @@ fn highest_soft_limit(hard: libc::rlim_t) -> libc::rlim_t {
 /// the watcher memory for as long as it does not read.
 const FALLING_BEHIND: usize = 64;
 
+/// How many batches may wait for a connection before the watcher reads its
+/// next line. A consumer reconnecting sends every watch it carries at once,
+/// and each is answered, so the watcher stops reading until it has room
+/// rather than fall behind on the answers. It is less than `FALLING_BEHIND`
+/// to leave room for the changes sent meanwhile.
+const ANSWERING_AHEAD: usize = FALLING_BEHIND / 2;
+
 /// How often every connection is told the watcher is alive, whatever else
 /// it has been sent.
 pub const ALIVE_EVERY: Duration = Duration::from_secs(20);
+
+/// How long a connection's answers may go without room before it is hung up
+/// on as one that has stopped reading. A consumer that writes every line
+/// before it reads any would otherwise hold the threads serving it for good.
+const STOPPED_READING_AFTER: Duration = Duration::from_secs(30);
 
 /// Serve one connection to the watcher's socket until it goes away: its
 /// watch lines go to `hold`, and every other line is a producer's.
@@ -637,16 +826,40 @@ pub fn serve(
     reported: &Reported,
     changed: &Sender<Heard>,
 ) {
+    serve_until_it_stops_reading(connection, hold, reported, changed, STOPPED_READING_AFTER);
+}
+
+fn serve_until_it_stops_reading(
+    connection: UnixStream,
+    hold: &Mutex<Hold>,
+    reported: &Reported,
+    changed: &Sender<Heard>,
+    stopped_reading_after: Duration,
+) {
     let connection = Arc::new(connection);
-    let (telling, told) = mpsc::sync_channel(FALLING_BEHIND);
+    let (telling, told) = Telling::with_room_for(FALLING_BEHIND);
+    let backlog = Arc::clone(&telling.backlog);
     let writing = Arc::clone(&connection);
-    thread::spawn(move || tell(&writing, &told, ALIVE_EVERY));
+    thread::spawn(move || tell(&writing, &told, &backlog, ALIVE_EVERY));
     let consumer = locked(hold).connect(telling.clone(), Arc::clone(&connection));
 
     changes::each_line(&*connection, |message| {
+        if !telling
+            .backlog
+            .waits_below(ANSWERING_AHEAD, stopped_reading_after)
+        {
+            let _ = connection.shutdown(Shutdown::Both);
+            return false;
+        }
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
-                .and_then(|watch| locked(hold).watch(consumer, &watch, Utc::now()))
+                .and_then(|asked| match asked {
+                    Asked::Watch(watch) => {
+                        print_before_watching(hold, &watch);
+                        locked(hold).watch(consumer, &watch, Utc::now())
+                    }
+                    Asked::Unwatch { project, id } => locked(hold).unwatch(consumer, &project, &id),
+                })
                 .err()
                 .map(|refusal| watching::refused_line(line, refusal)),
             _ => {
@@ -663,7 +876,7 @@ pub fn serve(
                 Some(answer.to_string())
             }
         };
-        answer.is_none_or(|answer| telling.send(vec![answer]).is_ok())
+        answer.is_none_or(|answer| telling.tell(vec![answer]))
     });
     locked(hold).forget(consumer);
 }
@@ -671,7 +884,17 @@ pub fn serve(
 /// Write each batch of lines `told` hands over to `to`, and an alive line
 /// every `alive_every`, until nothing is left to hand any over or `to` will
 /// not take them.
-fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
+fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, backlog: &Backlog, alive_every: Duration) {
+    write_until_gone(to, told, backlog, alive_every);
+    backlog.goes();
+}
+
+fn write_until_gone(
+    to: &UnixStream,
+    told: &Receiver<Vec<String>>,
+    backlog: &Backlog,
+    alive_every: Duration,
+) {
     let mut to = BufWriter::new(to);
     let mut alive_at = Instant::now() + alive_every;
     loop {
@@ -681,7 +904,10 @@ fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, alive_every: Duration) {
             vec![ALIVE_LINE.to_string()]
         } else {
             match told.recv_timeout(alive_at - now) {
-                Ok(lines) => lines,
+                Ok(lines) => {
+                    backlog.takes();
+                    lines
+                }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -808,6 +1034,7 @@ mod tests {
                 failure: TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             },
         ));
@@ -819,7 +1046,8 @@ mod tests {
             standing.unreachable,
             Some(TrackerFailure::Unavailable {
                 command: None,
-                said: None
+                said: None,
+                unanswered: false,
             })
         );
     }
@@ -828,8 +1056,8 @@ mod tests {
     struct Saying(std::vec::IntoIter<Answer>);
 
     impl ChangeSource for Saying {
-        fn next(&mut self) -> Option<Answer> {
-            self.0.next()
+        fn tell(&mut self, told: &mut dyn FnMut(Answer)) {
+            self.0.by_ref().for_each(told);
         }
     }
 
@@ -843,6 +1071,7 @@ mod tests {
         let unplaced_again = TrackerFailure::Unavailable {
             command: Some("--readonly query --json".to_string()),
             said: Some("Error: the ledger is sealed at 12:00:20".to_string()),
+            unanswered: false,
         };
         let unreachable = |at, failure: &TrackerFailure| {
             said(
@@ -883,6 +1112,44 @@ mod tests {
         );
     }
 
+    /// A tracker that did not answer fails the same way whatever bd said of
+    /// it, and another way from a failure `bdi` cannot place.
+    #[test]
+    fn a_tracker_that_did_not_answer_is_said_once_whatever_bd_said() {
+        let unanswered = crate::model::types::testing::an_unanswered();
+        let unanswered_again = TrackerFailure::Unavailable {
+            command: Some("--readonly query --json".to_string()),
+            said: Some("Error: dial tcp 192.0.2.7:3306: connection refused".to_string()),
+            unanswered: true,
+        };
+        let unplaced = crate::model::types::testing::an_unplaced();
+        let mut source = Saying(
+            [&unanswered, &unanswered_again, &unplaced]
+                .into_iter()
+                .enumerate()
+                .map(|(seconds, failure)| {
+                    said(
+                        "dunwich",
+                        Said::Unreachable {
+                            at: later(10 * (seconds as i64 + 1)),
+                            failure: failure.clone(),
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        );
+        let mut reached = Vec::new();
+
+        hold(
+            &mut source,
+            &Mutex::new(Hold::default()),
+            &mut |_, failure| reached.push(failure.cloned()),
+        );
+
+        assert_eq!(reached, vec![Some(unanswered), Some(unplaced)]);
+    }
+
     #[test]
     fn a_read_after_a_failure_says_the_tracker_answers_again() {
         let mut hold = Hold::default();
@@ -893,6 +1160,7 @@ mod tests {
                 failure: TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 },
             },
         ));
@@ -931,10 +1199,134 @@ mod tests {
     /// that one that is not is a failure rather than a hang.
     const GIVING_UP: Duration = Duration::from_secs(5);
 
+    /// A read of dunwich at `at` holding dun-1, closed, and dun-2, open.
+    fn read_with_one_finished(at: DateTime<Utc>) -> Answer {
+        let beads = crate::collect::bd::parse_shared_beads(
+            r#"[{"id":"dun-1","title":"retire the old mast","status":"closed",
+                 "description":"the whole story"},
+                {"id":"dun-2","title":"step the new mast","status":"open",
+                 "description":"the rest of it"}]"#,
+        )
+        .expect("the rows read");
+        let held = |bead: &Arc<Bead>| Held {
+            bead: Arc::clone(bead),
+            ready: false,
+            blocked_by: Vec::new(),
+            bd: BeadReadiness {
+                ready: false,
+                blocked_by: Vec::new(),
+            },
+        };
+        said(
+            "dunwich",
+            Said::Read {
+                at,
+                beads: beads
+                    .iter()
+                    .map(|bead| (bead.id.clone(), held(bead)))
+                    .collect(),
+            },
+        )
+    }
+
+    /// Which of dunwich's beads `hold` holds printed without their free text.
+    fn printed_briefly(hold: &Mutex<Hold>) -> Vec<String> {
+        let hold = locked(hold);
+        let standing = hold.of("dunwich").expect("dunwich was read");
+        standing
+            .beads
+            .iter()
+            .flatten()
+            .filter(|(_, held)| held.bead.row.is_printed_brief())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn watching_dunwich_briefly() -> Watch {
+        Watch::Project {
+            project: "dunwich".to_string(),
+            closed_too: true,
+            brief: true,
+        }
+    }
+
+    #[test]
+    fn a_read_arriving_while_a_line_watches_its_project_briefly_has_its_finished_beads_printed_briefly(
+    ) {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich_briefly(), now())
+            .expect("dunwich is read");
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), ["dun-1"]);
+    }
+
+    #[test]
+    fn a_read_arriving_once_every_line_watching_briefly_has_gone_has_no_bead_printed_briefly() {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich_briefly(), now())
+            .expect("dunwich is read");
+        held.hang_up(vec![consumer]);
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_line_watching_briefly_has_the_finished_beads_it_will_be_sent_printed_briefly_first() {
+        let mut held = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        held.take(read_with_one_finished(now()));
+        let into = Mutex::new(held);
+
+        print_before_watching(&into, &watching_dunwich_briefly());
+
+        assert_eq!(printed_briefly(&into), ["dun-1"]);
+    }
+
+    #[test]
+    fn a_line_watching_whole_has_no_bead_printed_briefly_first() {
+        let mut held = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        held.take(read_with_one_finished(now()));
+        let into = Mutex::new(held);
+
+        print_before_watching(&into, &watching_dunwich());
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_no_line_watches_briefly_has_no_bead_printed_briefly() {
+        let (mut held, consumer, _told, _theirs) = a_consumer(8);
+        held.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+        let into = Mutex::new(held);
+
+        hold(
+            &mut Saying(vec![read_with_one_finished(later(10))].into_iter()),
+            &into,
+            &mut |_, _| {},
+        );
+
+        assert_eq!(printed_briefly(&into), Vec::<String>::new());
+    }
+
     fn watching_dunwich() -> Watch {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: false,
+            brief: false,
         }
     }
 
@@ -972,7 +1364,7 @@ mod tests {
     }
 
     fn connected(hold: &mut Hold, behind: usize) -> Connection {
-        let (telling, told) = mpsc::sync_channel(behind);
+        let (telling, told) = Telling::with_room_for(behind);
         let (ours, theirs) = UnixStream::pair().expect("a connection");
         let ours = Arc::new(ours);
         let reading = Arc::clone(&ours);
@@ -1371,6 +1763,7 @@ mod tests {
         Watch::Project {
             project: "dunwich".to_string(),
             closed_too: true,
+            brief: false,
         }
     }
 
@@ -1678,6 +2071,206 @@ mod tests {
         assert!(!hold.consumers.contains_key(&named.consumer));
     }
 
+    // ---- unwatching a bead ----------------------------------------------
+
+    fn named(id: &str) -> Watch {
+        Watch::Bead {
+            project: "dunwich".to_string(),
+            id: id.to_string(),
+            agent_session: None,
+        }
+    }
+
+    #[test]
+    fn an_unwatch_in_a_project_the_watcher_does_not_read_is_refused() {
+        let (mut hold, consumer, _told, _theirs) = a_consumer(4);
+
+        assert_eq!(
+            hold.unwatch(consumer, "ferry", "fer-1"),
+            Err(Refusal::UnknownProject)
+        );
+    }
+
+    #[test]
+    fn a_bead_unwatched_beside_another_leaves_the_other_watched() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1", "dun-2"]));
+        hold.watch(consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+        hold.watch(consumer, &named("dun-2"), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        let unwatching = kinds(&told);
+        hold.take(read("dunwich", later(10), &["dun-2"]));
+
+        assert_eq!(unwatching, Vec::<Vec<String>>::new());
+        assert_eq!(kinds(&told), [["freshness"]], "dun-1 is not told gone");
+    }
+
+    #[test]
+    fn a_project_whose_every_bead_is_unwatched_is_sent_nothing_more() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        hold.watch(consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        hold.take(said("dunwich", Said::Vouched { at: later(10) }));
+
+        assert_eq!(kinds(&told), Vec::<Vec<String>>::new());
+    }
+
+    /// dunwich read with `open` open and `closed` closed.
+    fn read_with_closed(open: &[&str], closed: &[&str]) -> Answer {
+        let mut answer = read("dunwich", now(), open);
+        let rows: Vec<String> = closed
+            .iter()
+            .map(|id| {
+                format!(r#"{{"id":"{id}","title":"take down the old mast","status":"closed"}}"#)
+            })
+            .collect();
+        let shut = crate::collect::bd::parse_shared_beads(&format!("[{}]", rows.join(",")))
+            .expect("the rows read");
+        if let Said::Read { beads, .. } = &mut answer.said {
+            for bead in shut {
+                let held = Held {
+                    bead: Arc::clone(&bead),
+                    ..a_bead()
+                };
+                beads.insert(bead.id.to_string(), held);
+            }
+        }
+        answer
+    }
+
+    /// A bead named on a connection that already watches every project is
+    /// caught up alone, rather than by another pass over its whole project.
+    #[test]
+    fn a_bead_named_beside_a_watch_on_every_project_is_caught_up_alone() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        let ids: Vec<String> = (1..=40).map(|n| format!("dun-{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        hold.take(read("dunwich", now(), &ids));
+        let session = connected(&mut hold, 64);
+        hold.watch(session.consumer, &Watch::Everything, now())
+            .expect("dunwich is read");
+        let examined =
+            |hold: &Hold| hold.consumers[&session.consumer].interests["dunwich"].examined();
+        let before = examined(&hold);
+
+        for id in ["dun-1", "dun-2", "dun-3"] {
+            hold.watch(session.consumer, &named(id), now())
+                .expect("dunwich is read");
+        }
+
+        assert_eq!(examined(&hold) - before, 3);
+    }
+
+    /// The watch on every project starts past a closed bead, so naming it
+    /// sends it, and naming a bead already sent sends only the freshness.
+    #[test]
+    fn a_closed_bead_named_beside_a_watch_on_every_project_is_sent() {
+        let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
+        hold.take(read_with_closed(&["dun-1"], &["dun-9"]));
+        let session = connected(&mut hold, 64);
+        hold.watch(session.consumer, &Watch::Everything, now())
+            .expect("dunwich is read");
+        assert_eq!(heard(&session.told), [["bead", "freshness"]]);
+
+        hold.watch(session.consumer, &named("dun-9"), now())
+            .expect("dunwich is read");
+        hold.watch(session.consumer, &named("dun-1"), now())
+            .expect("dunwich is read");
+
+        let told: Vec<Vec<String>> = session.told.try_iter().collect();
+        let ids: Vec<Vec<String>> = told
+            .iter()
+            .map(|batch| {
+                batch
+                    .iter()
+                    .map(|line| {
+                        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                        let id = line["row"]["id"].as_str().unwrap_or_default();
+                        format!("{} {id}", line["line"].as_str().unwrap_or_default())
+                            .trim()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(ids, [vec!["bead dun-9", "freshness"], vec!["freshness"]]);
+    }
+
+    #[test]
+    fn a_bead_never_watched_is_unwatched_without_a_word() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(8);
+        hold.take(read("dunwich", now(), &["dun-1"]));
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+        let _ = kinds(&told);
+
+        hold.unwatch(consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+        hold.take(said("dunwich", Said::Vouched { at: later(10) }));
+
+        assert_eq!(kinds(&told), [["freshness"]], "the project watch stands");
+    }
+
+    #[test]
+    fn a_view_is_told_an_agent_session_unwatched_a_bead() {
+        let (mut hold, view) = a_view();
+        let session = connected(&mut hold, 4);
+        hold.watch(
+            session.consumer,
+            &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+        hold.watch(
+            session.consumer,
+            &from_agent_session("dun-2", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+            now(),
+        )
+        .expect("dunwich is read");
+        let _ = who_watches(&view.told);
+
+        hold.unwatch(session.consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+
+        assert_eq!(
+            who_watches(&view.told),
+            [("dun-1".to_string(), agent_sessions(&[]))]
+        );
+        assert!(hold.consumers.contains_key(&session.consumer));
+    }
+
+    /// Another connection naming the same agent session keeps it watching.
+    #[test]
+    fn an_unwatch_on_one_connection_leaves_another_connections_watch() {
+        let (mut hold, view) = a_view();
+        let first = connected(&mut hold, 4);
+        let second = connected(&mut hold, 4);
+        for connection in [&first, &second] {
+            hold.watch(
+                connection.consumer,
+                &from_agent_session("dun-1", "5a1c9f30-6b28-4d17-9e04-71fb3c8ad952"),
+                now(),
+            )
+            .expect("dunwich is read");
+        }
+        let _ = who_watches(&view.told);
+
+        hold.unwatch(first.consumer, "dunwich", "dun-1")
+            .expect("dunwich is read");
+
+        assert_eq!(who_watches(&view.told), Vec::new());
+    }
+
     // ---- bd's events -------------------------------------------------------
 
     fn record(seq: u64, op: &str, id: &str) -> serde_json::Value {
@@ -1685,10 +2278,15 @@ mod tests {
     }
 
     /// A read of dunwich holding `ids`, with `records` read from its journal
-    /// just before.
+    /// just before, which had then reached the last of them, or 2 where
+    /// there are none.
     fn journalled(at: DateTime<Utc>, ids: &[&str], records: Vec<serde_json::Value>) -> Answer {
+        let seq = records
+            .last()
+            .and_then(|record| record["seq"].as_u64())
+            .unwrap_or(2);
         Answer {
-            journal: Some(Journal::Read(records)),
+            journal: Some(Journal::Read { records, seq }),
             ..read("dunwich", at, ids)
         }
     }
@@ -1735,11 +2333,14 @@ mod tests {
         }
 
         hold.take(Answer {
-            journal: Some(Journal::Read(vec![
-                record(3, "comment", "dun-1"),
-                record(4, "dep_add", "dun-1"),
-                record(5, "close", "dun-2"),
-            ])),
+            journal: Some(Journal::Read {
+                records: vec![
+                    record(3, "comment", "dun-1"),
+                    record(4, "dep_add", "dun-1"),
+                    record(5, "close", "dun-2"),
+                ],
+                seq: 5,
+            }),
             ..closed
         });
 
@@ -1803,6 +2404,63 @@ mod tests {
         assert_eq!(freshness["events"], "off");
     }
 
+    /// The `seq` on each freshness line of `told`, in the order sent.
+    fn seqs(told: &Receiver<Vec<String>>) -> Vec<serde_json::Value> {
+        told.try_iter()
+            .map(|batch| {
+                let line: serde_json::Value =
+                    serde_json::from_str(batch.last().expect("a line")).expect("JSON");
+                line["seq"].clone()
+            })
+            .collect()
+    }
+
+    /// So a consumer that knows where the journal ends can tell whether the
+    /// beads it was sent take in every write journalled up to there.
+    #[test]
+    fn a_freshness_line_says_the_seq_the_beads_sent_are_at_least_as_new_as() {
+        let (mut hold, connection) = watching_a_journal(&watching_dunwich());
+
+        hold.take(journalled(
+            later(30),
+            &["dun-1", "dun-2", "dun-3"],
+            vec![record(3, "create", "dun-3")],
+        ));
+        hold.take(Answer {
+            project: "dunwich".to_string(),
+            said: Said::Unmoved { at: later(60) },
+            journal: None,
+        });
+        hold.take(Answer {
+            journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            })),
+            ..read("dunwich", later(90), &["dun-1", "dun-2", "dun-3"])
+        });
+
+        assert_eq!(
+            seqs(&connection.told),
+            [
+                serde_json::json!(3),
+                serde_json::json!(3),
+                serde_json::json!(3)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_that_claims_no_journal_says_no_seq() {
+        let (mut hold, consumer, told, _theirs) = a_consumer(4);
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("dunwich is read");
+
+        hold.take(read("dunwich", now(), &["dun-1"]));
+
+        assert_eq!(seqs(&told), [serde_json::Value::Null]);
+    }
+
     #[test]
     fn a_journal_that_would_not_answer_is_said_to_be_unreadable_until_it_answers() {
         let (mut hold, connection) = watching_a_journal(&watching_dunwich());
@@ -1820,6 +2478,7 @@ mod tests {
             journal: Some(Journal::Unreadable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             })),
             ..read("dunwich", later(30), &["dun-1", "dun-2"])
         });
@@ -1836,17 +2495,18 @@ mod tests {
     #[test]
     fn every_connection_is_told_the_watcher_is_alive_on_the_interval() {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
-        let (telling, told) = mpsc::sync_channel(4);
-        let writing = thread::spawn(move || tell(&ours, &told, Duration::from_millis(50)));
+        let (telling, told) = Telling::with_room_for(4);
+        let backlog = Arc::clone(&telling.backlog);
+        let writing = thread::spawn(move || {
+            tell(&ours, &told, &backlog, Duration::from_millis(50));
+        });
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");
         let mut hearing = std::io::BufReader::new(theirs);
         let mut lines = Vec::new();
 
-        telling
-            .send(vec!["{}".to_string()])
-            .expect("the writer takes it");
+        assert!(telling.tell(vec!["{}".to_string()]), "the writer takes it");
         for _ in 0..3 {
             let mut line = String::new();
             std::io::BufRead::read_line(&mut hearing, &mut line).expect("a line");
@@ -1878,7 +2538,36 @@ mod tests {
     }
 
     fn served(hold: &Arc<Mutex<Hold>>) -> Served {
+        served_by(
+            hold,
+            UnixStream::pair().expect("a connection"),
+            STOPPED_READING_AFTER,
+        )
+    }
+
+    /// One connection whose watcher's end can take only a little more than
+    /// it has sent before the reader reads, as a slow reader's does.
+    fn served_to_a_slow_reader(hold: &Arc<Mutex<Hold>>, stopped_reading_after: Duration) -> Served {
         let (ours, theirs) = UnixStream::pair().expect("a connection");
+        let smallest: libc::c_int = 1;
+        let set = unsafe {
+            libc::setsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&ours),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                std::ptr::from_ref(&smallest).cast(),
+                std::mem::size_of_val(&smallest) as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0, "the send buffer is ours to shrink");
+        served_by(hold, (ours, theirs), stopped_reading_after)
+    }
+
+    fn served_by(
+        hold: &Arc<Mutex<Hold>>,
+        (ours, theirs): (UnixStream, UnixStream),
+        stopped_reading_after: Duration,
+    ) -> Served {
         theirs
             .set_read_timeout(Some(GIVING_UP))
             .expect("a read is ours to give up on");
@@ -1887,7 +2576,7 @@ mod tests {
         let serving = thread::spawn(move || {
             let (changed, _heard) = mpsc::channel();
             let reported = Reported::watching(["dunwich".to_string()]);
-            serve(ours, &hold, &reported, &changed);
+            serve_until_it_stops_reading(ours, &hold, &reported, &changed, stopped_reading_after);
         });
         Served {
             speaking: theirs,
@@ -1990,5 +2679,139 @@ mod tests {
             stopped_watching,
             serde_json::json!({ "line": "watching", "project": "dunwich", "id": "dun-1", "agent_sessions": [] })
         );
+    }
+
+    /// One connection can take back a watch on one bead and keep the rest.
+    #[test]
+    fn an_unwatch_on_the_socket_ends_that_watch_and_the_connection_goes_on() {
+        let hold = dunwich_holding(&["dun-1", "dun-2"]);
+        let mut view = served(&hold);
+        view.sends("watch-all dunwich").hears_an_answer();
+        let mut session = served(&hold);
+        session
+            .sends("watch dunwich dun-1 5a1c9f30-6b28-4d17-9e04-71fb3c8ad952")
+            .hears_an_answer();
+        view.hears();
+
+        let unknown = session.sends("unwatch innsmouth inn-1").hears();
+        let malformed = session.sends("unwatch dunwich").hears();
+        session.sends("unwatch dunwich dun-1");
+        let stopped_watching = view.hears();
+        let still_served = session.sends("watch dunwich dun-2").hears_an_answer();
+
+        assert_eq!(
+            unknown,
+            serde_json::json!({ "line": "refused", "asked": "unwatch innsmouth inn-1", "reason": "unknown-project" })
+        );
+        assert_eq!(
+            malformed,
+            serde_json::json!({ "line": "refused", "asked": "unwatch dunwich", "reason": "malformed" })
+        );
+        assert_eq!(
+            stopped_watching,
+            serde_json::json!({ "line": "watching", "project": "dunwich", "id": "dun-1", "agent_sessions": [] })
+        );
+        let kinds: Vec<&serde_json::Value> =
+            still_served.iter().map(|line| &line["line"]).collect();
+        assert_eq!(kinds, ["bead", "freshness"]);
+    }
+
+    /// Far more watches than a connection may fall behind by, sent at once
+    /// as a consumer reconnecting sends them.
+    fn many_beads() -> Vec<String> {
+        (0..4 * FALLING_BEHIND)
+            .map(|n| format!("dun-{n}"))
+            .collect()
+    }
+
+    /// A consumer sending every watch it carries at once is answered every
+    /// one, however slowly it reads.
+    #[test]
+    fn a_burst_of_watches_to_a_slow_reader_is_answered_in_full() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut session = served_to_a_slow_reader(&hold, STOPPED_READING_AFTER);
+
+        let burst: String = ids
+            .iter()
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+        session
+            .speaking
+            .write_all(burst.as_bytes())
+            .expect("the burst is ours to send");
+        thread::sleep(Duration::from_millis(200));
+        let answers: Vec<Vec<serde_json::Value>> =
+            ids.iter().map(|_| session.hears_an_answer()).collect();
+
+        let kinds: Vec<Vec<&serde_json::Value>> = answers
+            .iter()
+            .map(|answer| answer.iter().map(|line| &line["line"]).collect())
+            .collect();
+        assert_eq!(kinds, vec![vec!["bead", "freshness"]; ids.len()]);
+    }
+
+    /// A consumer that goes while the watcher waits for it to read is
+    /// forgotten, rather than left holding the thread that serves it.
+    #[test]
+    fn a_slow_reader_that_goes_while_its_answers_wait_is_forgotten() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = served_to_a_slow_reader(&hold, STOPPED_READING_AFTER);
+        let burst: String = ids
+            .iter()
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+        (&session.speaking)
+            .write_all(burst.as_bytes())
+            .expect("the burst is ours to send");
+        thread::sleep(Duration::from_millis(200));
+
+        let Served {
+            speaking,
+            hearing,
+            serving,
+        } = session;
+        drop((speaking, hearing));
+        let (returned, returns) = mpsc::channel();
+        thread::spawn(move || returned.send(serving.join().is_ok()));
+
+        assert_eq!(returns.recv_timeout(GIVING_UP), Ok(true), "serve returns");
+        assert!(locked(&hold).consumers.is_empty());
+    }
+
+    /// A consumer that writes more watches than it and the watcher can hold
+    /// between them before it reads any is hung up on, rather than waited
+    /// for by both ends for good.
+    #[test]
+    fn a_reader_that_writes_everything_before_it_reads_is_hung_up_on() {
+        let ids = many_beads();
+        let hold = dunwich_holding(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let session = served_to_a_slow_reader(&hold, Duration::from_millis(200));
+        let burst: String = ids
+            .iter()
+            .cycle()
+            .take(100_000)
+            .map(|id| format!("watch dunwich {id}\n"))
+            .collect();
+
+        session
+            .speaking
+            .set_write_timeout(Some(GIVING_UP))
+            .expect("a write is ours to give up on");
+
+        let refused = (&session.speaking).write_all(burst.as_bytes());
+
+        let hung_up = refused.map_err(|error| error.kind());
+        assert!(
+            matches!(
+                hung_up,
+                Err(io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
+            ),
+            "the watcher hangs up before taking it all: {hung_up:?}"
+        );
+        let (returned, returns) = mpsc::channel();
+        thread::spawn(move || returned.send(session.serving.join().is_ok()));
+        assert_eq!(returns.recv_timeout(GIVING_UP), Ok(true), "serve returns");
     }
 }

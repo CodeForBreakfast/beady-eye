@@ -1,0 +1,20 @@
+{
+  "about": "A Button whose userMessage resolves to nothing or to spaces alone, whose answer opens with the event's name",
+  "bead": "ark-7dk",
+  "draws": true,
+  "presses": [
+    {
+      "press": "pass_on",
+      "at": "2027-03-04T13:00:00Z",
+      "respond": "pass_on\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:00:00Z\",\"context\":{\"note\":\"\"}}}"
+    },
+    {
+      "set": [
+        {"component": "note", "value": "   "}
+      ],
+      "press": "pass_on",
+      "at": "2027-03-04T13:01:00Z",
+      "respond": "pass_on\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:01:00Z\",\"userMessage\":\"   \",\"context\":{\"note\":\"   \"}}}"
+    }
+  ]
+}

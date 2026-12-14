@@ -817,6 +817,7 @@ mod tests {
             TrackerState::Unreachable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             }),
         );
         let drawn = Painted::of(unread_line(&unread, LAST, 9), 60, 1).rows();
@@ -859,6 +860,7 @@ mod tests {
             TrackerState::Unreachable(TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             }),
         );
         let drawn = Painted::of(absent_line(&absent, LAST, 12), 90, 1).rows();

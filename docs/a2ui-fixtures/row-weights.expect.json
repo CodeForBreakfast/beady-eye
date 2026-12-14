@@ -1,0 +1,8 @@
+{
+  "about": "A Row of two long Texts weighted 1 and 3, which a viewer draws as two columns sharing the width a quarter and three quarters",
+  "bead": "ark-7d3",
+  "draws": true,
+  "texts": [
+    {"component": "tides", "text": "High water at 06:12 and 18:40, low water at 00:05 and 12:27."}
+  ]
+}

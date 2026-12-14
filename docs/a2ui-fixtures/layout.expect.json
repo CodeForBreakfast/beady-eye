@@ -1,0 +1,17 @@
+{
+  "about": "Column, Row, Card, Divider, Icon, Image and Text with markdown, and a Button with neither a userMessage nor a context",
+  "bead": "ark-7d3",
+  "draws": true,
+  "texts": [
+    {"component": "heading", "text": "**The silt survey is back.**"},
+    {"component": "report", "text": "# North berth\n\nThe berth has silted to *1.8 m* below chart datum.\n\n- Dredge before the spring tides\n- Leave the south berth for now"},
+    {"component": "survey_note", "text": "Soundings taken at low water."}
+  ],
+  "presses": [
+    {
+      "press": "noted",
+      "at": "2027-03-01T09:30:00Z",
+      "respond": "noted\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"noted\",\"surfaceId\":\"ark-7d3\",\"sourceComponentId\":\"noted\",\"timestamp\":\"2027-03-01T09:30:00Z\",\"context\":{}}}"
+    }
+  ]
+}

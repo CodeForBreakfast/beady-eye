@@ -1,0 +1,9 @@
+{
+  "about": "Modal whose trigger is a Text, drawn closed",
+  "bead": "ark-7dz",
+  "draws": true,
+  "texts": [
+    {"component": "heading", "text": "The survey found silt at the north berth."},
+    {"component": "soundings_link", "text": "See the soundings"}
+  ]
+}

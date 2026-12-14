@@ -17,6 +17,10 @@ const CLOSED: &str = "✔ Bead kad-1 closed with response.\n";
 /// The call as the shim records it, past the `-C` naming the tracker.
 const RESPONDED: &str = "human respond kad-1 -r yes";
 
+/// The call that asks bd, before it responds, whether it takes the response
+/// from a file. The shim answers nothing for it, so the response goes inline.
+const ASKED_WHAT_IT_TAKES: &str = "human respond --help";
+
 /// A `HOME` whose config names two projects, each in a directory of its own,
 /// with `kadath` settled by `settings`.
 fn a_home_naming_two_projects(named: &str, settings: &str) -> PathBuf {
@@ -79,7 +83,7 @@ fn a_response_is_run_against_the_named_projects_tracker_and_bd_answers_the_calle
 
     assert!(out.status.success(), "{}", said(&out.stderr));
     assert_eq!(said(&out.stdout), CLOSED);
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// Every light-touch write lands in the named project's tracker as it was
@@ -129,6 +133,75 @@ fn an_unclaim_naming_no_holder_is_refused_before_bd_is_reached() {
     assert_eq!(tracker.calls(), Vec::<String>::new());
 }
 
+/// Where the config names a surface key, `update` sets and clears that key in
+/// the named project's tracker.
+#[test]
+fn the_configured_surface_key_is_set_and_cleared_in_the_named_projects_tracker() {
+    let home = a_home_naming_two_projects(
+        "surface-key-reaches-kadath",
+        "\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+    let writes = [
+        r#"update kad-1 --set-metadata layout={"version":"1.0"}"#,
+        "update kad-1 --unset-metadata layout",
+    ];
+    for write in writes {
+        tracker.answers_for("kadath", write, "✓\n");
+    }
+
+    for write in writes {
+        let out = bdi(&home, &tracker, &format!("bd kadath {write}"));
+
+        assert!(out.status.success(), "{write:?}: {}", said(&out.stderr));
+        assert_eq!(said(&out.stdout), "✓\n", "{write:?}");
+    }
+    assert_eq!(tracker.calls(), writes);
+}
+
+#[test]
+fn a_metadata_write_to_another_key_never_reaches_bd() {
+    let home = a_home_naming_two_projects(
+        "surface-key-refuses-another",
+        "\n[a2ui]\nsurface_key = \"layout\"\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata agent_pane=w:p1",
+    );
+
+    assert!(!out.status.success());
+    assert!(
+        said(&out.stderr).contains("agent_pane"),
+        "{}",
+        said(&out.stderr)
+    );
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn with_no_surface_key_configured_a_metadata_write_never_reaches_bd() {
+    let home = a_home_naming_two_projects("surface-key-unconfigured", "");
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata layout=x",
+    );
+
+    assert!(!out.status.success());
+    assert!(
+        said(&out.stderr).contains("[a2ui] surface_key"),
+        "{}",
+        said(&out.stderr)
+    );
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
 /// Whether a tracker keeps the journal is its config's to say, so the
 /// caller's own setting reaches bd no more than its choice of database does.
 #[test]
@@ -145,7 +218,7 @@ fn a_journal_the_caller_turns_on_does_not_reach_bd() {
     );
 
     assert!(out.status.success(), "{}", said(&out.stderr));
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
     assert_eq!(tracker.journalled_calls(), Vec::<String>::new());
 }
 
@@ -168,7 +241,7 @@ fn a_database_the_caller_exports_does_not_redirect_the_response() {
 
     assert!(out.status.success(), "{}", said(&out.stderr));
     assert_eq!(said(&out.stdout), CLOSED);
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// Entering the directory inherits the caller's shell, so the variable would
@@ -194,7 +267,7 @@ fn a_database_the_caller_exports_does_not_come_back_through_direnv() {
         ["exec . env -0", "status --json"],
         "kadath was entered"
     );
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// What the project's own directory sets is its own config, so it still
@@ -215,7 +288,7 @@ fn a_database_the_projects_own_directory_sets_still_reaches_bd() {
     );
 
     assert!(out.status.success(), "{}", said(&out.stderr));
-    assert_eq!(tracker.calls(), [RESPONDED]);
+    assert_eq!(tracker.calls(), [ASKED_WHAT_IT_TAKES, RESPONDED]);
 }
 
 /// A project read from its server takes a response the same way, from the

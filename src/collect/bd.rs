@@ -8,15 +8,18 @@
 //! here and nowhere else. The roots to draw the rows under are read off the
 //! rows themselves, in `app::tracker`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde::Deserialize;
 
 use chrono::{DateTime, Utc};
 use serde::Deserializer;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::collect::environment;
@@ -24,10 +27,10 @@ use crate::collect::gates::{BeadGate, OpenGates, PrGate, TimerGate, Wait};
 use crate::collect::run::{together, Env, FailureKind, RunFailure, Runner};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers};
 use crate::collect::upstream::UpstreamGate;
-use crate::collect::watched;
+use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
-use crate::model::types::{Bead, Dependency, Edge, Printed, Status};
+use crate::model::types::{Bead, Comment, Dependency, Edge, Printed, Status};
 
 /// Parse a flat array of bd rows, however the answer that carried them was
 /// asked for. `bd list`, `bd ready` and `bd query` all write the same row.
@@ -70,8 +73,18 @@ pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
 /// One row as a bead, its typed fields moved out of the map it was read into,
 /// and holding the row as its text.
 pub(crate) fn bead_of(written: Fields) -> serde_json::Result<Bead> {
-    let values = values_of(&written);
     let printed = Printed::of(&written)?;
+    bead_printed(written, printed)
+}
+
+/// One row as a bead, from the text a watcher sent it as, which is held as
+/// sent rather than printed again.
+pub(crate) fn bead_printed_as(text: &RawValue) -> serde_json::Result<Bead> {
+    bead_printed(serde_json::from_str(text.get())?, Printed::as_sent(text))
+}
+
+fn bead_printed(written: Fields, printed: Printed) -> serde_json::Result<Bead> {
+    let values = values_of(&written);
     Ok(Row::deserialize(serde_json::Value::Object(written))?.into_bead(values, printed))
 }
 
@@ -167,8 +180,8 @@ struct Row {
     parent: Option<String>,
     #[serde(default, deserialize_with = "none_is_empty")]
     dependencies: Vec<RowDependency>,
-    #[serde(default, deserialize_with = "text_of_each_value")]
-    metadata: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "metadata_written")]
+    metadata: Metadata,
     /// The row's `created_by`. The row's `owner` is an address and is not
     /// read: nothing draws it.
     #[serde(default)]
@@ -239,7 +252,8 @@ impl Row {
                     }
                 })
                 .collect(),
-            metadata: row.metadata,
+            metadata: row.metadata.text,
+            metadata_not_strings: row.metadata.not_strings,
             created_by: row.created_by,
             assignee: row.assignee,
             labels: row.labels,
@@ -284,6 +298,14 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
     Ok(Option::<Status>::deserialize(d)?.unwrap_or_else(|| Status::Other(String::new())))
 }
 
+/// A bead's metadata as `bdi` holds it: each value as the text it prints as,
+/// and which of them were written as JSON other than a string.
+#[derive(Default)]
+struct Metadata {
+    text: BTreeMap<String, String>,
+    not_strings: BTreeSet<String>,
+}
+
 /// A bead's metadata is whatever JSON was written into it, and bdi draws it
 /// as text. So each value is read as the text it prints as, and a value that
 /// is not a string costs nothing.
@@ -295,9 +317,7 @@ fn null_is_unrecognised<'de, D: Deserializer<'de>>(d: D) -> Result<Status, D::Er
 ///
 /// A tracker is read whole, so the alternative is not a bead without its
 /// badge — it is every bead in that project, gone.
-fn text_of_each_value<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<BTreeMap<String, String>, D::Error> {
+fn metadata_written<'de, D: Deserializer<'de>>(d: D) -> Result<Metadata, D::Error> {
     Ok(Option::<serde_json::Value>::deserialize(d)?
         .as_ref()
         .and_then(object_written_either_way)
@@ -321,14 +341,19 @@ fn object_written_either_way(
     }
 }
 
-fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> BTreeMap<String, String> {
-    fields
-        .into_iter()
-        .map(|(key, value)| match value {
-            serde_json::Value::String(text) => (key, text),
-            written => (key, written.to_string()),
-        })
-        .collect()
+fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> Metadata {
+    let mut metadata = Metadata::default();
+    for (key, value) in fields {
+        let text = match value {
+            serde_json::Value::String(text) => text,
+            written => {
+                metadata.not_strings.insert(key.clone());
+                written.to_string()
+            }
+        };
+        metadata.text.insert(key, text);
+    }
+    metadata
 }
 
 /// One row of `bd blocked --json`, which carries a blocker set no dep-tree
@@ -380,15 +405,88 @@ impl Slots {
     /// `run` once a slot is free, holding the slot until it returns or
     /// panics.
     fn run<T>(&self, run: impl FnOnce() -> T) -> T {
-        let mut taken = self
+        let taken = self
             .freed
             .wait_while(self.taken.lock().unwrap(), |taken| *taken >= MOST_AT_ONCE)
             .unwrap();
-        *taken += 1;
-        drop(taken);
-        let _slot = Slot(self);
+        let _slot = self.took(taken);
         run()
     }
+
+    /// As [`run`](Self::run), unless no slot comes free before `by`.
+    fn run_by<T>(&self, by: Instant, run: impl FnOnce() -> T) -> Option<T> {
+        let (taken, waited) = self
+            .freed
+            .wait_timeout_while(
+                self.taken.lock().unwrap(),
+                by.saturating_duration_since(Instant::now()),
+                |taken| *taken >= MOST_AT_ONCE,
+            )
+            .unwrap();
+        if waited.timed_out() {
+            return None;
+        }
+        let slot = self.took(taken);
+        (Instant::now() < by).then(|| {
+            let _slot = slot;
+            run()
+        })
+    }
+
+    fn took(&self, mut taken: MutexGuard<'_, usize>) -> Slot<'_> {
+        *taken += 1;
+        Slot(self)
+    }
+}
+
+/// How long one bd call is waited for, and how soon a failed dial of the
+/// tracker's server is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Patience {
+    /// Past this, bd is stopped and the tracker reads as not answering, so
+    /// a call that never returns gives its slot back. Under a load of 53 to
+    /// 79 the slowest bd calls measured took about 42s.
+    deadline: Duration,
+    /// The wait before a failed dial is tried again. Each wait after it is
+    /// twice the one before, while the deadline has room for it.
+    first_retry: Duration,
+    /// How long after a tracker is opened its failed dials are still tried
+    /// again, shared by every call its read makes. A watcher's client waits
+    /// 60s for its first answer, and this with the slowest call measured
+    /// still fits inside that.
+    retrying_for: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            deadline: Duration::from_secs(60),
+            first_retry: Duration::from_secs(1),
+            retrying_for: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Whether `failure` is a dial of the tracker's server that failed, refused
+/// or timed out, which the next dial may get through. A server at its cap
+/// drops a few connections in each heavy read and takes the next, while one
+/// that says it is at its cap is not tried again.
+fn dial_failed(failure: &RunFailure) -> bool {
+    failure.kind == FailureKind::Unavailable
+        && failure
+            .ran
+            .as_ref()
+            .is_some_and(|ran| ran.unanswered && !ran.at_cap)
+}
+
+/// Which failures of a bd call are tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retrying {
+    /// A failed dial, for a read, which is the same read however often it
+    /// is made.
+    FailedDials,
+    /// None, for a write.
+    Never,
 }
 
 /// A slot taken, which frees itself however the call holding it ends.
@@ -408,13 +506,16 @@ pub struct Cli<'r> {
     /// project configuring none reaches its tracker on. Read once: the shell
     /// `bdi` was launched from does not change while it runs.
     ambient: Option<String>,
-    /// The projects whose tracker refused the probe: bd's embedded Dolt has
-    /// no server for `bd sql` to reach, and says so the same way on every
+    /// The projects whose tracker refused `bd sql`: bd's embedded Dolt has
+    /// no server for it to reach, and says so the same way on every
     /// refresh. Found out once per project, from the refusal itself, so the
-    /// probe is paid for once per run rather than once per refresh.
-    without_a_probe: Mutex<BTreeSet<String>>,
-    /// The slots every bd process this CLI runs takes one of.
-    slots: Slots,
+    /// refusal is paid for once per run rather than once per refresh.
+    refusing_sql: Mutex<BTreeSet<String>>,
+    /// The slots every bd process this CLI runs takes one of, which another
+    /// CLI in the same run may share.
+    slots: Arc<Slots>,
+    /// How long each of those processes is waited for.
+    patience: Patience,
     /// Whether a project claiming an events journal has it read. Only a
     /// watcher asks, because only a watcher passes the records on.
     reading_journals: bool,
@@ -424,6 +525,9 @@ pub struct Cli<'r> {
     /// The environments captured on earlier runs, which a project is read
     /// with while direnv says entering its directory would produce the same.
     cache: Option<environment::EnvironmentCache>,
+    /// The running watcher a project's gates are read from where it answers
+    /// for the project.
+    watcher: Option<&'r AsAProducer>,
 }
 
 impl<'r> Cli<'r> {
@@ -431,11 +535,31 @@ impl<'r> Cli<'r> {
         Self {
             runner,
             ambient: environment::ambient_credential(),
-            without_a_probe: Mutex::default(),
-            slots: Slots::default(),
+            refusing_sql: Mutex::default(),
+            slots: Arc::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
+        }
+    }
+
+    /// The same CLI, running its bd in `other`'s slots, so that the two
+    /// together run no more than [`MOST_AT_ONCE`] at once.
+    pub fn sharing_slots_with(self, other: &Cli<'_>) -> Self {
+        Self {
+            slots: Arc::clone(&other.slots),
+            ..self
+        }
+    }
+
+    /// The same CLI, reading a project's gates from what `watcher` holds of
+    /// it wherever it answers for the project.
+    pub fn reading_gates_through(self, watcher: &'r AsAProducer) -> Self {
+        Self {
+            watcher: Some(watcher),
+            ..self
         }
     }
 
@@ -453,6 +577,17 @@ impl<'r> Cli<'r> {
     /// directory would produce.
     pub fn caching_environments(self, cache: Option<environment::EnvironmentCache>) -> Self {
         Self { cache, ..self }
+    }
+
+    /// The same CLI, waiting for each bd call no longer than `deadline`.
+    pub fn waiting_at_most(self, deadline: Duration) -> Self {
+        Self {
+            patience: Patience {
+                deadline,
+                ..self.patience
+            },
+            ..self
+        }
     }
 
     /// The same CLI, reading every bead but a finished bead's free text, for
@@ -479,9 +614,12 @@ impl Cli<'_> {
             runner: self.runner,
             name: project.name.clone(),
             path: project.path.clone(),
+            repo: project.repo.clone(),
             env,
-            without_a_probe: &self.without_a_probe,
+            refusing_sql: &self.refusing_sql,
             slots: &self.slots,
+            patience: self.patience,
+            opened: Instant::now(),
             journal: self.reading_journals && project.events_journal,
             unfinished_work: self.unfinished_work,
             probed: Mutex::default(),
@@ -489,44 +627,88 @@ impl Cli<'_> {
     }
 
     /// Every open gate `project`'s tracker holds that `bdi gates` settles and
-    /// whose repo is `wanted`, from one listing of them. A timer gate and a
-    /// bead gate name no repo.
-    pub fn gates(
+    /// whose repo is `wanted`, from what the watcher holds of it, or nothing
+    /// where the watcher does not answer for the project with its beads. The
+    /// watcher's read can fail on a call this one never makes, so a failure
+    /// it met is no answer. A timer gate and a bead gate name no repo.
+    pub fn gates_held(
+        &self,
+        project: &Project,
+        wanted: impl Fn(Option<&str>) -> bool,
+    ) -> Option<Result<OpenGates, OpenFailure>> {
+        let held = self.held_by_the_watcher(project)?;
+        let listed: Vec<Cow<Bead>> = open_gates_among(&held)
+            .into_iter()
+            .map(|gate| gate::in_its_project_s_repository(gate, project.repo.as_deref()))
+            .collect();
+        let listed: Vec<&Bead> = listed.iter().map(AsRef::as_ref).collect();
+        let held_back = held_back_among(&held);
+        Some(
+            open_gates(
+                &listed,
+                |gate| Ok(held_back.get(gate).cloned().unwrap_or_default()),
+                wanted,
+            )
+            .map_err(OpenFailure::from),
+        )
+    }
+
+    /// As [`Self::gates_held`], from one listing of them by bd, whatever the
+    /// watcher holds.
+    pub fn gates_listed(
         &self,
         project: &Project,
         wanted: impl Fn(Option<&str>) -> bool,
     ) -> Result<OpenGates, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.listed_gates()?;
-        Ok(OpenGates {
-            pull_requests: reader.pr_gates_of(&listed, |gate| wanted(gate.repo.as_deref()))?,
-            upstream: listed
-                .iter()
-                .filter_map(UpstreamGate::of)
-                .filter(|gate| wanted(gate.repo.as_deref()))
-                .collect(),
-            timers: if wanted(None) {
-                listed.iter().filter_map(TimerGate::of).collect()
-            } else {
-                Vec::new()
-            },
-            beads: if wanted(None) {
-                listed.iter().filter_map(BeadGate::of).collect()
-            } else {
-                Vec::new()
-            },
-        })
+        let listed: Vec<&Bead> = listed.iter().collect();
+        Ok(open_gates(&listed, |gate| reader.held_back(gate), wanted)?)
     }
 
-    /// Each of `ids` that `project`'s tracker holds, from one listing, of any
-    /// status and any kind bd hides from a listing by default: gates,
-    /// infrastructure beads, wisps and templates. An id it does not hold is
-    /// left out.
+    /// Each of `ids` that `project`'s tracker holds, of any status and any
+    /// kind bd hides from a listing by default: gates, infrastructure beads,
+    /// wisps and templates. An id it does not hold is left out. Where the
+    /// watcher answers for the project, each it holds open comes from there,
+    /// and the rest from bd. A bead the watcher holds closed may have
+    /// reopened since it read it, and a closed bead is what closes a gate.
+    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+        let Some(held) = self.held_by_the_watcher(project) else {
+            return self.awaited_listed(project, ids);
+        };
+        let mut found: Vec<Bead> = held
+            .iter()
+            .filter(|bead| ids.contains(&bead.id) && bead.status != Status::Closed)
+            .map(|bead| Bead::clone(bead))
+            .collect();
+        let unheld: Vec<String> = ids
+            .iter()
+            .filter(|id| !found.iter().any(|bead| bead.id == **id))
+            .cloned()
+            .collect();
+        if !unheld.is_empty() {
+            found.extend(self.awaited_listed(project, &unheld)?);
+        }
+        Ok(found)
+    }
+
+    /// The beads the watcher holds of `project`, where it answers for the
+    /// project with them rather than with a failure.
+    fn held_by_the_watcher(&self, project: &Project) -> Option<Vec<Arc<Bead>>> {
+        self.watcher?.holds(project, self.patience.deadline)?.ok()
+    }
+
+    /// As [`Self::awaited`], from one listing by bd whatever the watcher
+    /// holds, as a poll wants.
     ///
     /// `--include-infra` is what reads the wisps' table: on a throwaway bd
     /// 1.3.0 tracker, `bd list --id` with these flags answered a closed wisp,
     /// and answered `[]` for it without `--include-infra`.
-    pub fn awaited(&self, project: &Project, ids: &[String]) -> Result<Vec<Bead>, OpenFailure> {
+    pub fn awaited_listed(
+        &self,
+        project: &Project,
+        ids: &[String],
+    ) -> Result<Vec<Bead>, OpenFailure> {
         let reader = self.reader(project)?;
         let listed = reader.asked(&[
             "list",
@@ -543,11 +725,96 @@ impl Cli<'_> {
         Ok(rows(&listed, "list")?)
     }
 
+    /// Every comment on `bead` in `project`'s tracker, oldest first.
+    pub fn comments(&self, project: &Project, bead: &str) -> Result<Vec<Comment>, OpenFailure> {
+        Ok(self.reader(project)?.comments(bead)?)
+    }
+
     /// `project`'s tracker, opened once to settle the gates waiting on one
     /// thing.
     pub fn settling(&self, project: &Project) -> Result<Settling<'_>, OpenFailure> {
         Ok(Settling(self.reader(project)?))
     }
+}
+
+/// Every open gate among `beads`, as `bd gate list` lists them.
+fn open_gates_among(beads: &[Arc<Bead>]) -> Vec<&Bead> {
+    beads
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|bead| bead.issue_type == "gate" && bead.status != Status::Closed)
+        .collect()
+}
+
+/// The id of each of `beads` that each bead holds back, by the bead holding
+/// it back, as `bd dep list --direction=up --type blocks` answers for each.
+fn held_back_among(beads: &[Arc<Bead>]) -> BTreeMap<&str, Vec<String>> {
+    let mut held_back: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for bead in beads {
+        let mut holding: BTreeSet<&str> = BTreeSet::new();
+        for dependency in &bead.dependencies {
+            if dependency.edge == Edge::Blocks && dependency.project.is_none() {
+                holding.insert(&dependency.on);
+            }
+        }
+        for on in holding {
+            held_back.entry(on).or_default().push(bead.id.clone());
+        }
+    }
+    held_back
+}
+
+/// The gates among `listed` that `bdi gates` settles and whose repo is
+/// `wanted`, each gh:pr gate with the beads `held_back` says it holds back.
+fn open_gates(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(Option<&str>) -> bool,
+) -> Result<OpenGates, RunFailure> {
+    Ok(OpenGates {
+        pull_requests: pr_gates_of(listed, held_back, |gate| wanted(gate.repo.as_deref()))?,
+        upstream: listed
+            .iter()
+            .filter_map(|gate| UpstreamGate::of(gate))
+            .filter(|gate| wanted(gate.repo.as_deref()))
+            .collect(),
+        timers: if wanted(None) {
+            listed
+                .iter()
+                .filter_map(|gate| TimerGate::of(gate))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        beads: if wanted(None) {
+            listed
+                .iter()
+                .filter_map(|gate| BeadGate::of(gate))
+                .collect()
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// The gh:pr gates among `listed` that `wanted` holds of, each with the beads
+/// `held_back` says it holds back, which is asked only of a gate that is
+/// wanted.
+fn pr_gates_of(
+    listed: &[&Bead],
+    held_back: impl Fn(&str) -> Result<Vec<String>, RunFailure>,
+    wanted: impl Fn(&PrGate) -> bool,
+) -> Result<Vec<PrGate>, RunFailure> {
+    listed
+        .iter()
+        .filter(|gate| gate::awaits_a_pull_request(gate))
+        .map(|gate| PrGate::of(gate, Vec::new()))
+        .filter(|gate| wanted(gate))
+        .map(|mut gate| {
+            gate.blocks = held_back(&gate.id)?;
+            Ok(gate)
+        })
+        .collect()
 }
 
 /// One project's tracker opened to settle its gates.
@@ -558,21 +825,36 @@ impl Cli<'_> {
 pub struct Settling<'r>(Reader<'r>);
 
 impl Settling<'_> {
-    /// Every open gh:pr gate the tracker holds whose wait is `wanted`.
+    /// Every open gh:pr gate the tracker holds whose wait is `wanted`, from a
+    /// listing of them by bd. A gate can have moved to another pull request
+    /// since the watcher last read it, so what it holds is not taken here.
     pub fn pr_gates_waiting(
         &self,
         wanted: impl Fn(&Wait) -> bool,
     ) -> Result<Vec<PrGate>, RunFailure> {
-        self.0
-            .pr_gates(|gate| gate.awaits.as_ref().is_ok_and(&wanted))
+        let listed = self.0.listed_gates()?;
+        let listed: Vec<&Bead> = listed.iter().collect();
+        pr_gates_of(
+            &listed,
+            |gate| self.0.held_back(gate),
+            |gate: &PrGate| gate.awaits.as_ref().is_ok_and(&wanted),
+        )
+    }
+
+    /// Every open gate, as a listing of them by bd holds it. What the
+    /// watcher holds of a gate can be older than bd's record.
+    pub fn open_gates(&self) -> Result<Vec<Bead>, RunFailure> {
+        self.0.listed_gates()
     }
 
     /// The text of every comment on `bead`, oldest first.
     pub fn comments(&self, bead: &str) -> Result<Vec<String>, RunFailure> {
-        let out = self.0.asked(&["comments", bead, "--json"])?;
-        let comments: Vec<Comment> = serde_json::from_str(&out)
-            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
-        Ok(comments.into_iter().map(|comment| comment.text).collect())
+        Ok(self
+            .0
+            .comments(bead)?
+            .into_iter()
+            .map(|comment| comment.text)
+            .collect())
     }
 
     /// Close `gate`. `gate resolve` refuses a bead that is not a gate, so a
@@ -589,10 +871,12 @@ impl Settling<'_> {
     }
 }
 
-/// One comment as `bd comments --json` writes it, holding only its text.
+/// One comment as `bd comments --json` writes it.
 #[derive(Deserialize)]
-struct Comment {
+struct CommentRow {
+    author: String,
     text: String,
+    created_at: DateTime<Utc>,
 }
 
 impl Trackers for Cli<'_> {
@@ -607,12 +891,19 @@ struct Reader<'r> {
     runner: &'r dyn Runner,
     name: String,
     path: PathBuf,
+    /// The repository a gate naming none waits in, where the project has
+    /// one.
+    repo: Option<String>,
     env: Env,
-    /// The run's memory of which projects' trackers refused the probe,
+    /// The run's memory of which projects' trackers refused `bd sql`,
     /// shared with every reader the run opens.
-    without_a_probe: &'r Mutex<BTreeSet<String>>,
+    refusing_sql: &'r Mutex<BTreeSet<String>>,
     /// The CLI's slots, shared with every reader it opens.
     slots: &'r Slots,
+    /// How long each call is waited for.
+    patience: Patience,
+    /// When the tracker was opened, which its retries are counted from.
+    opened: Instant,
     /// Whether this tracker's events journal is read.
     journal: bool,
     unfinished_work: bool,
@@ -653,29 +944,75 @@ impl Reader<'_> {
     /// general executor, bd's own help for it warns that direct database
     /// access bypasses the storage layer, and `--readonly` does not veto it —
     /// measured against this project's own tracker on 2026-09-01. What holds
-    /// there instead is that `bdi` writes two statements and no others:
-    /// `TABLE_HASHES`, a constant, and `changed_since`, which composes in a
-    /// commit hash and refuses anything but letters and digits.
+    /// there instead is that `bdi` writes three statements and no others:
+    /// `TABLE_HASHES` and `JOURNAL_HEAD`, both constants, and
+    /// `changed_since`, which composes in a commit hash and refuses anything
+    /// but letters and digits.
     fn asked(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&["--readonly"], subcommand)
+        self.run(&["--readonly"], subcommand, Retrying::FailedDials)
             .map_err(|failure| failure.reading(subcommand[0]))
     }
 
     /// One write to the tracker, which only `Settling` makes. It is `asked`
     /// without `--readonly`, so bd's veto on mutating subcommands is lifted
-    /// for this call alone.
+    /// for this call alone. It is never tried again, because a write whose
+    /// reply was lost may have landed.
     fn written(&self, subcommand: &[&str]) -> Result<String, RunFailure> {
-        self.run(&[], subcommand)
+        self.run(&[], subcommand, Retrying::Never)
     }
 
     /// `subcommand` run against this tracker and no other, under `flags`.
-    fn run(&self, flags: &[&str], subcommand: &[&str]) -> Result<String, RunFailure> {
+    fn run(
+        &self,
+        flags: &[&str],
+        subcommand: &[&str],
+        retrying: Retrying,
+    ) -> Result<String, RunFailure> {
         let named = self.path.to_string_lossy();
         let mut argv = vec!["-C", named.as_ref()];
         argv.extend_from_slice(flags);
         argv.extend_from_slice(subcommand);
-        self.slots
-            .run(|| self.runner.run("bd", &argv, Some(&self.path), &self.env))
+        self.answered_in_time(&argv, retrying)
+    }
+
+    /// bd run with `argv` and waited for no longer than the deadline, which
+    /// runs from the first try. Where `retrying` allows, a failed dial is
+    /// tried again while both the deadline and the read's time for retries
+    /// have room for the wait before the next try. Each try takes a slot and
+    /// gives it back before the wait, so a read waiting to try again holds up
+    /// no other read, and a try that gets no slot while both still have room
+    /// is not made.
+    fn answered_in_time(&self, argv: &[&str], retrying: Retrying) -> Result<String, RunFailure> {
+        let (mut ran, by) = self.slots.run(|| {
+            let by = Instant::now() + self.patience.deadline;
+            (self.tried(argv, by), by)
+        });
+        let retrying_by = by.min(self.opened + self.patience.retrying_for);
+        let mut wait = self.patience.first_retry;
+        loop {
+            match ran {
+                Err(failure)
+                    if retrying == Retrying::FailedDials
+                        && dial_failed(&failure)
+                        && Instant::now() + wait < retrying_by =>
+                {
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                    ran = self
+                        .slots
+                        .run_by(retrying_by, || self.tried(argv, by))
+                        .unwrap_or(Err(failure));
+                }
+                ran => return ran,
+            }
+        }
+    }
+
+    /// bd run once with `argv`, and stopped at `by`.
+    fn tried(&self, argv: &[&str], by: Instant) -> Result<String, RunFailure> {
+        let left = by.saturating_duration_since(Instant::now());
+        self.runner
+            .run_within("bd", argv, Some(&self.path), &self.env, left)
     }
 
     /// Every table's hash in the Dolt working set bar `leases`, folded into
@@ -699,10 +1036,9 @@ impl Reader<'_> {
     /// A row per table rather than one `GROUP_CONCAT`, because Dolt cuts that
     /// at `group_concat_max_len`, 1024 bytes, and ignores a `SET_VAR` hint
     /// raising it; a 1.3.0 tracker already comes to 956.
-    fn tables_hashed(&self) -> Result<String, RunFailure> {
-        let out = self.asked(&["sql", "--json", TABLE_HASHES])?;
+    fn tables_hashed(&self, out: &str) -> Result<String, RunFailure> {
         let rows: Vec<TableHash> =
-            serde_json::from_str(&out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
+            serde_json::from_str(out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
         let Some(first) = rows.first() else {
             return Err(RunFailure::parse("bd", "the answer holds no row").reading("sql"));
         };
@@ -716,6 +1052,39 @@ impl Reader<'_> {
             fingerprint: fingerprint.clone(),
         });
         Ok(fingerprint)
+    }
+
+    /// What `bd sql` prints for `statement` in `format`, or `None` from a
+    /// tracker that refuses `bd sql`. bd's embedded Dolt does, the same way
+    /// every time, so the first refusal is remembered for the run and the
+    /// statement is not asked again. A server that did not answer is asked
+    /// again next time.
+    fn sql(&self, format: &str, statement: &str) -> Option<Result<String, RunFailure>> {
+        if self.refusing_sql.lock().unwrap().contains(&self.name) {
+            return None;
+        }
+        match self.asked(&["sql", format, statement]) {
+            Err(failure) if failure.kind == FailureKind::Unsupported => {
+                self.refusing_sql.lock().unwrap().insert(self.name.clone());
+                None
+            }
+            answer => Some(answer),
+        }
+    }
+
+    /// Where the journal ends, from the whole of it: the last record's `seq`,
+    /// or the head bd's refusal names where bd has pruned the start.
+    fn head_of_the_whole_journal(&self) -> Result<u64, RunFailure> {
+        match self.asked(&["events", "tail", "--since", "0"]) {
+            Ok(out) => Ok(records(&out)?
+                .last()
+                .and_then(|record| record["seq"].as_u64())
+                .unwrap_or(0)),
+            Err(failure) => match failure.kind {
+                FailureKind::Pruned(retained) => Ok(retained.head),
+                _ => Err(failure),
+            },
+        }
     }
 
     /// A tracker's wisps, closed ones included.
@@ -822,52 +1191,50 @@ impl Reader<'_> {
         Some(rows.into_iter().filter_map(|row| row.id).collect())
     }
 
-    /// Every open gh:pr gate `wanted` holds of, each with the beads it holds
-    /// back.
-    fn pr_gates(&self, wanted: impl Fn(&PrGate) -> bool) -> Result<Vec<PrGate>, RunFailure> {
-        self.pr_gates_of(&self.listed_gates()?, wanted)
+    /// Every comment on `bead`, oldest first.
+    fn comments(&self, bead: &str) -> Result<Vec<Comment>, RunFailure> {
+        let out = self.asked(&["comments", bead, "--json"])?;
+        let rows: Vec<CommentRow> = serde_json::from_str(&out)
+            .map_err(|e| RunFailure::parse("bd", e).reading("comments"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Comment {
+                author: row.author,
+                text: row.text,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
     /// Every open gate the tracker holds, whatever it waits on.
     fn listed_gates(&self) -> Result<Vec<Bead>, RunFailure> {
         let listed = self.asked(&["gate", "list", "--limit", "0", "--json"])?;
-        rows(&listed, "gate")
+        Ok(rows(&listed, "gate")?
+            .into_iter()
+            .map(|gate| gate::into_its_project_s_repository(gate, self.repo.as_deref()))
+            .collect())
     }
 
-    /// The gh:pr gates among `listed` that `wanted` holds of, each with the
-    /// beads it holds back.
+    /// The beads `gate` holds back.
     ///
     /// `bd list` leaves gates out, and neither `bd gate list` nor `bd show`
     /// carries the beads a gate holds back. `bd dep list` takes several ids
     /// but answers one flat array that does not say which bead hangs on which
-    /// id, so it is asked once per gate, and only of a gate that is wanted.
-    fn pr_gates_of(
-        &self,
-        listed: &[Bead],
-        wanted: impl Fn(&PrGate) -> bool,
-    ) -> Result<Vec<PrGate>, RunFailure> {
-        listed
-            .iter()
-            .filter(|gate| gate::awaits_a_pull_request(gate))
-            .map(|gate| PrGate::of(gate, Vec::new()))
-            .filter(|gate| wanted(gate))
-            .map(|mut gate| {
-                let held = self.asked(&[
-                    "dep",
-                    "list",
-                    &gate.id,
-                    "--direction=up",
-                    "--type",
-                    "blocks",
-                    "--json",
-                ])?;
-                gate.blocks = rows(&held, "dep")?
-                    .into_iter()
-                    .map(|bead| bead.id)
-                    .collect();
-                Ok(gate)
-            })
-            .collect()
+    /// id, so it is asked once per gate.
+    fn held_back(&self, gate: &str) -> Result<Vec<String>, RunFailure> {
+        let held = self.asked(&[
+            "dep",
+            "list",
+            gate,
+            "--direction=up",
+            "--type",
+            "blocks",
+            "--json",
+        ])?;
+        Ok(rows(&held, "dep")?
+            .into_iter()
+            .map(|bead| bead.id)
+            .collect())
     }
 }
 
@@ -877,19 +1244,8 @@ impl Tracker for Reader<'_> {
     /// server that did not answer: the second is asked again next refresh,
     /// the first is remembered and never asked again this run.
     fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
-        if self.without_a_probe.lock().unwrap().contains(&self.name) {
-            return None;
-        }
-        match self.tables_hashed() {
-            Err(failure) if failure.kind == FailureKind::Unsupported => {
-                self.without_a_probe
-                    .lock()
-                    .unwrap()
-                    .insert(self.name.clone());
-                None
-            }
-            answer => Some(answer),
-        }
+        let out = self.sql("--json", TABLE_HASHES)?;
+        Some(out.and_then(|out| self.tables_hashed(&out)))
     }
 
     fn commit(&self) -> Option<String> {
@@ -1004,6 +1360,44 @@ impl Tracker for Reader<'_> {
             records(&out)
         })
     }
+
+    /// Read from the counter bd itself reads for the head its refusal of a
+    /// pruned read reports. bd writes the counter's row with the first record
+    /// it journals, and reads a missing row as a head of 0.
+    ///
+    /// `--csv` rather than `--json`, because under `--json` bd prints a
+    /// failed query's error on stdout and nothing on stderr, where a failure
+    /// is classified.
+    ///
+    /// A tracker that refuses `bd sql` has its whole journal read instead.
+    /// No other failure is, because one such as a missing counter says bd has
+    /// changed what a journal is, which a read that still answered would hide.
+    fn events_head(&self) -> Option<Result<u64, RunFailure>> {
+        self.journal.then(|| match self.sql("--csv", JOURNAL_HEAD) {
+            Some(out) => head_of(&out?),
+            None => self.head_of_the_whole_journal(),
+        })
+    }
+}
+
+/// The one column `JOURNAL_HEAD` answers with, and the row it holds where
+/// bd has journalled anything.
+fn head_of(out: &str) -> Result<u64, RunFailure> {
+    let unreadable = |cause: &str| RunFailure::parse("bd", cause).reading("sql");
+    let mut lines = out.lines();
+    if lines.next() != Some("head") {
+        return Err(unreadable("an answer without its head column"));
+    }
+    let head = match lines.next() {
+        None => 0,
+        Some(seq) => seq
+            .parse()
+            .map_err(|e| RunFailure::parse("bd", e).reading("sql"))?,
+    };
+    if lines.next().is_some() {
+        return Err(unreadable("a head of more than one row"));
+    }
+    Ok(head)
 }
 
 /// Each line of `bd events tail`, which must carry the `seq` it is read
@@ -1034,6 +1428,9 @@ const TABLE_HASHES: &str = "SELECT table_name AS name, dolt_hashof_table(table_n
      dolt_hashof('HEAD') AS head \
      FROM information_schema.tables WHERE table_schema = database() \
      AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+
+/// Where the events journal ends, as bd reads it.
+const JOURNAL_HEAD: &str = "SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
 
 /// One row `TABLE_HASHES` answers with.
 #[derive(Deserialize)]
@@ -1133,7 +1530,7 @@ fn rows(out: &str, read: &str) -> Result<Vec<Bead>, RunFailure> {
 struct Passed {
     command: &'static [&'static str],
     /// Each takes the word after it as its value, whatever the word looks
-    /// like.
+    /// like. A value of one of `METADATA_FLAGS` names only the surface key.
     flags: &'static [&'static str],
     /// Whether the command is refused unless one of its flags is given.
     flag_required: bool,
@@ -1143,8 +1540,8 @@ struct Passed {
 /// `bdi` writes.
 const PASSED_THROUGH: [Passed; 8] = [
     Passed {
-        command: &["human", "respond"],
-        flags: &["-r", "--response"],
+        command: &RESPOND,
+        flags: &RESPONSE_FLAGS,
         flag_required: false,
     },
     Passed {
@@ -1181,10 +1578,56 @@ const PASSED_THROUGH: [Passed; 8] = [
     },
     Passed {
         command: &["update"],
-        flags: &["-p", "--priority"],
+        flags: &["-p", "--priority", SET_METADATA, UNSET_METADATA],
         flag_required: true,
     },
 ];
+
+/// The bd command that answers a human-needed bead.
+const RESPOND: [&str; 2] = ["human", "respond"];
+
+/// The flags `bd human respond` takes its answer by on the command line.
+const RESPONSE_FLAGS: [&str; 2] = ["-r", "--response"];
+
+/// bd's flag setting one metadata key, given as `<key>=<value>`.
+const SET_METADATA: &str = "--set-metadata";
+
+/// bd's flag clearing one metadata key, given as the key.
+const UNSET_METADATA: &str = "--unset-metadata";
+
+/// The metadata key a write of `value` to `flag` names, where `flag` writes
+/// metadata.
+fn metadata_key_named<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
+    match flag {
+        SET_METADATA => Some(value.split_once('=').map_or(value, |(key, _)| key)),
+        UNSET_METADATA => Some(value),
+        _ => None,
+    }
+}
+
+/// Refuse a metadata write naming any key but `surface_key`, the one the
+/// config names under `[a2ui]`, and every metadata write where it names none.
+fn only_the_surface_key(flag: &str, value: &str, surface_key: Option<&str>) -> anyhow::Result<()> {
+    let Some(named) = metadata_key_named(flag, value) else {
+        return Ok(());
+    };
+    match surface_key {
+        Some(surface_key) if named == surface_key => {
+            if flag == SET_METADATA && !value.contains('=') {
+                anyhow::bail!("{flag} takes `{surface_key}=<value>`, so it refuses `{value}`");
+            }
+            Ok(())
+        }
+        Some(surface_key) => anyhow::bail!(
+            "bdi bd sets or clears only `{surface_key}`, the metadata key [a2ui] surface_key \
+             names, so it refuses {flag} for `{named}`"
+        ),
+        None => anyhow::bail!(
+            "bdi bd sets or clears a metadata key only where the config names it under \
+             [a2ui] surface_key, and it names none, so it refuses {flag} for `{named}`"
+        ),
+    }
+}
 
 /// Every command `bdi bd` passes through, as a refusal names them.
 fn every_command_passed() -> String {
@@ -1198,16 +1641,18 @@ fn every_command_passed() -> String {
     }
 }
 
-/// Whether `word` is `flag` with its value joined on, as `--until=x` or
-/// `-rx`.
-fn joined(word: &str, flag: &str) -> bool {
-    word.strip_prefix(flag).is_some_and(|value| {
-        if flag.starts_with("--") {
-            value.starts_with('=')
-        } else {
-            !value.is_empty()
-        }
-    })
+/// The value joined onto `flag` in `word`, as `x` in `--until=x`, `-rx` or
+/// `-r=x`. bd's flag parser takes the `=` after a short flag as the
+/// separator wherever a value follows it.
+fn joined<'a>(word: &'a str, flag: &str) -> Option<&'a str> {
+    let rest = word.strip_prefix(flag)?;
+    if flag.starts_with("--") {
+        return rest.strip_prefix('=');
+    }
+    match rest.strip_prefix('=') {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => (!rest.is_empty()).then_some(rest),
+    }
 }
 
 /// bd's argv for `asked`, run against the tracker in `path` and no other.
@@ -1218,7 +1663,14 @@ fn joined(word: &str, flag: &str) -> bool {
 /// `--global` anywhere there would outrank the `-C` this puts first. Every
 /// flag but the command's own is refused, so one bd adds later is refused
 /// too.
-pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<String>> {
+///
+/// `surface_key` is the one metadata key the write may set or clear, where
+/// the caller allows one.
+pub fn passed_through(
+    path: &Path,
+    asked: &[String],
+    surface_key: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let Some(passed) = PASSED_THROUGH.iter().find(|passed| {
         asked
             .iter()
@@ -1234,18 +1686,26 @@ pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<Strin
     };
     let mut flag_given = false;
     let mut bead_named = false;
-    let mut words = asked[passed.command.len()..].iter();
+    let mut words = asked[passed.command.len()..].iter().map(String::as_str);
     while let Some(word) = words.next() {
-        match word.as_str() {
+        let given = passed.flags.iter().find_map(|&flag| {
+            if word == flag {
+                Some((flag, None))
+            } else {
+                joined(word, flag).map(|value| (flag, Some(value)))
+            }
+        });
+        if let Some((flag, value)) = given {
+            flag_given = true;
+            let value = value.or_else(|| words.next()).unwrap_or_default();
+            only_the_surface_key(flag, value, surface_key)?;
+            continue;
+        }
+        match word {
             "--" => {
                 bead_named |= words.any(|word| !word.is_empty());
                 break;
             }
-            flag if passed.flags.contains(&flag) => {
-                flag_given = true;
-                words.next();
-            }
-            given if passed.flags.iter().any(|flag| joined(given, flag)) => flag_given = true,
             flag if flag.starts_with('-') && flag != "-" => anyhow::bail!(
                 "bdi bd passes `{}` {}, so it refuses {flag}; a word that starts with a dash \
                  goes after --",
@@ -1293,18 +1753,25 @@ pub fn passed_through(path: &Path, asked: &[String]) -> anyhow::Result<Vec<Strin
 /// ahead of any actor the environment names, and the environment is whatever
 /// entering the project gives. Where none is given, bd records the actor the
 /// environment names.
+///
+/// `surface_key` is the one metadata key the write may set or clear. Only
+/// `bdi bd` names one.
+#[allow(clippy::too_many_arguments)]
 pub fn make<T>(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
+    surface_key: Option<&str>,
     actor: Option<&str>,
     watcher: Option<&Path>,
     run: impl FnOnce(&[&str], &Env) -> anyhow::Result<T>,
     took: impl FnOnce(&T) -> bool,
 ) -> anyhow::Result<T> {
-    let (argv, env) = writing(runner, project, asked, actor)?;
+    let (argv, env) = writing(runner, project, asked, surface_key, actor)?;
+    let (argv, handed) =
+        with_the_response_in_a_file(runner, project, &env, asked, argv, &std::env::temp_dir());
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let made = run(&argv, &env)?;
+    let made = run(&argv, &env).map_err(|failure| handed.explaining(failure))?;
     if took(&made) {
         watched::tell_of_a_change(watcher, &project.name);
     }
@@ -1317,12 +1784,13 @@ fn writing(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
+    surface_key: Option<&str>,
     actor: Option<&str>,
 ) -> anyhow::Result<(Vec<String>, Env)> {
     let argv = actor
         .map(|actor| format!("--actor={actor}"))
         .into_iter()
-        .chain(passed_through(&project.path, asked)?)
+        .chain(passed_through(&project.path, asked, surface_key)?)
         .collect();
     let env = environment::tracker_env(
         runner,
@@ -1331,8 +1799,11 @@ fn writing(
         environment::EnvironmentCache::here().as_ref(),
     )
     .map_err(|failure| match failure {
-        OpenFailure::NoEnvironment => {
+        OpenFailure::NoEnvironment { error: None } => {
             anyhow::anyhow!("could not set up {}'s environment", project.name)
+        }
+        OpenFailure::NoEnvironment { error: Some(error) } => {
+            anyhow::anyhow!("could not set up {}'s environment: {error}", project.name)
         }
         OpenFailure::NoCredential => {
             anyhow::anyhow!("{}'s credential command failed", project.name)
@@ -1340,6 +1811,179 @@ fn writing(
         OpenFailure::Refused(failure) => failure.into(),
     })?;
     Ok((argv, env))
+}
+
+/// `argv` with the answer a response gives on the command line handed to bd
+/// in a file instead, where `asked` is a response and `project`'s bd takes
+/// one, so that an answer longer than the system lets one argument be still
+/// reaches bd whole. The file is made in `directory`, and bd reads it while
+/// the [`Handed`] is held.
+///
+/// Everywhere else the answer stays on the command line, which every bd
+/// takes: where bd does not take a file, where it cannot say whether it
+/// does, and where the file cannot be written.
+fn with_the_response_in_a_file(
+    runner: &dyn Runner,
+    project: &Project,
+    env: &Env,
+    asked: &[String],
+    argv: Vec<String>,
+    directory: &Path,
+) -> (Vec<String>, Handed) {
+    if !asked
+        .iter()
+        .map(String::as_str)
+        .take(RESPOND.len())
+        .eq(RESPOND)
+    {
+        return (argv, Handed::AsAsked);
+    }
+    let after_the_command = argv.len() - asked.len() + RESPOND.len();
+    let Some((given, response)) = the_response(&argv[after_the_command..]) else {
+        return (argv, Handed::AsAsked);
+    };
+    if !takes_a_response_file(runner, project, env) {
+        return (argv, Handed::AsAsked);
+    }
+    let file = match ResponseFile::holding(directory, response) {
+        Ok(file) => file,
+        Err(unwritten) => return (argv, Handed::Unwritten(unwritten)),
+    };
+    let given = given.start + after_the_command..given.end + after_the_command;
+    let mut argv = argv;
+    argv.splice(given, [format!("--file={}", file.0)]);
+    (argv, Handed::InAFile { _held: file })
+}
+
+/// How a write's answer reaches bd.
+enum Handed {
+    /// As it was asked: on the command line, or with no answer at all.
+    AsAsked,
+    /// In a file bd reads while this is held.
+    InAFile { _held: ResponseFile },
+    /// On the command line, because the file bd takes could not be written.
+    Unwritten(std::io::Error),
+}
+
+impl Handed {
+    /// `failure` to make the write, saying why the answer was not in a file
+    /// where bd took one and it could not be written.
+    fn explaining(&self, failure: anyhow::Error) -> anyhow::Error {
+        match self {
+            Self::Unwritten(cause) => failure.context(format!(
+                "the response went to bd on its command line, \
+                 because the file for it could not be written: {cause}"
+            )),
+            Self::AsAsked | Self::InAFile { .. } => failure,
+        }
+    }
+}
+
+/// Where among `words`, the words after `human respond`, the answer is given
+/// by its flag, and the answer. Nothing where no flag gives it, or where more
+/// than one does, since bd takes no file beside one.
+fn the_response(words: &[String]) -> Option<(std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let word = words[at].as_str();
+        if word == "--" {
+            break;
+        }
+        if RESPONSE_FLAGS.contains(&word) {
+            found.push((at..at + 2, words.get(at + 1)?.as_str()));
+            at += 2;
+            continue;
+        }
+        if let Some(response) = RESPONSE_FLAGS.iter().find_map(|flag| joined(word, flag)) {
+            found.push((at..at + 1, response));
+        }
+        at += 1;
+    }
+    match <[_; 1]>::try_from(found) {
+        Ok([one]) => Some(one),
+        Err(_) => None,
+    }
+}
+
+/// How long bd has to say whether it takes a response from a file. bd
+/// answers for help before it opens its store, so this is time to start.
+const ASKING_WHAT_BD_TAKES: Duration = Duration::from_secs(3);
+
+/// Whether `project`'s bd takes a response from a file, as its own help for
+/// `human respond` lists the flags it takes.
+fn takes_a_response_file(runner: &dyn Runner, project: &Project, env: &Env) -> bool {
+    let path = project.path.to_string_lossy();
+    let help = ["-C", path.as_ref(), RESPOND[0], RESPOND[1], "--help"];
+    runner
+        .run_within("bd", &help, Some(&project.path), env, ASKING_WHAT_BD_TAKES)
+        .is_ok_and(|help| {
+            help.lines()
+                .any(|line| line.trim_start().starts_with("--file "))
+        })
+}
+
+/// An answer written out for bd to read, readable only by whoever runs
+/// `bdi`, and removed once let go. Its path is text, as bd's argv is.
+struct ResponseFile(String);
+
+impl ResponseFile {
+    /// How many names a response file tries before the answer goes inline.
+    const NAMES_TRIED: usize = 8;
+
+    /// `response` written to a new file in `directory`, where the file's
+    /// whole path is text.
+    fn holding(directory: &Path, response: &str) -> std::io::Result<Self> {
+        let names = std::iter::repeat_with(Self::unguessable_name).take(Self::NAMES_TRIED);
+        Self::holding_one_of(directory, response, names)
+    }
+
+    /// `response` written under the first of `names` that is free in
+    /// `directory`.
+    fn holding_one_of(
+        directory: &Path,
+        response: &str,
+        names: impl IntoIterator<Item = String>,
+    ) -> std::io::Result<Self> {
+        use std::io::Write as _;
+        let directory = std::path::absolute(directory)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for name in names {
+            let path = directory
+                .join(name)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidFilename))?;
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let held = Self(path);
+                    file.write_all(response.as_bytes())?;
+                    return Ok(held);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A name no other user of the temporary directory can foresee, drawn
+    /// from the keys the standard library seeds at random for each thread.
+    fn unguessable_name() -> String {
+        use std::hash::BuildHasher as _;
+        let drawn = std::hash::RandomState::new().build_hasher();
+        format!("bdi-response-{:016x}", std::hash::Hasher::finish(&drawn))
+    }
+}
+
+impl Drop for ResponseFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The label bd gives a bead that needs a human: the beads `bd human list`
@@ -1356,7 +2000,8 @@ pub enum Write {
     Reopen,
     /// Respond to a human-needed bead.
     Respond,
-    /// Dismiss a human-needed bead.
+    /// Dismiss a human-needed bead, with the reason given, or with none
+    /// where nothing was.
     Dismiss,
     /// Defer until the date typed.
     Defer,
@@ -1380,10 +2025,12 @@ impl Write {
     }
 
     /// What `bdi bd` is asked for to make this write to `id`. `given` is what
-    /// the person typed, or the holder of the claim a release lets go.
+    /// the person typed, the reason a dismissal gives, or the holder of the
+    /// claim a release lets go.
     ///
     /// Each value is joined onto its flag and the bead comes after `--`, so
-    /// words typed that start with a dash are never read as a flag.
+    /// words typed that start with a dash are never read as a flag. A
+    /// comment's text and a dismissal's reason come after the bead.
     pub fn asked(self, id: &str, given: &str) -> Vec<String> {
         let (command, value): (&[&str], Option<String>) = match self {
             Write::Comment => (&["comments", "add"], None),
@@ -1398,7 +2045,8 @@ impl Write {
             Write::Release => (&["unclaim"], Some(format!("--if-assignee={given}"))),
             Write::Priority => (&["update"], Some(format!("--priority={given}"))),
         };
-        let text = (self == Write::Comment && !given.is_empty()).then(|| given.to_string());
+        let text = (matches!(self, Write::Comment | Write::Dismiss) && !given.is_empty())
+            .then(|| given.to_string());
         command
             .iter()
             .map(|word| word.to_string())
@@ -1425,6 +2073,82 @@ mod tests {
             .into_iter()
             .find(|b| b.id == id)
             .unwrap_or_else(|| panic!("{id} is in the fixture"))
+    }
+
+    /// ark-4mm, a gh:pr gate, holding back ark-esf, as `bd list --all
+    /// --include-gates` lists them.
+    fn listing_a_gate() -> Vec<Arc<Bead>> {
+        parse_beads(include_str!(
+            "../../tests/fixtures/bd_1.3.4_list_all_gh_pr_gate.json"
+        ))
+        .expect("the captured rows parse")
+        .into_iter()
+        .map(Arc::new)
+        .collect()
+    }
+
+    /// `bead` as another bead with the one dependency `on`.
+    fn depending(bead: &Bead, id: &str, on: Dependency) -> Arc<Bead> {
+        Arc::new(Bead {
+            id: id.to_string(),
+            dependencies: vec![on],
+            ..bead.clone()
+        })
+    }
+
+    #[test]
+    fn the_open_gates_among_the_watchers_beads_are_its_beads_of_type_gate_not_closed() {
+        let mut beads = listing_a_gate();
+        let gate = beads
+            .iter()
+            .find(|bead| bead.id == "ark-4mm")
+            .expect("ark-4mm is in the capture");
+        beads.push(Arc::new(Bead {
+            id: "ark-shut".to_string(),
+            status: Status::Closed,
+            ..(**gate).clone()
+        }));
+
+        let ids: Vec<&str> = open_gates_among(&beads)
+            .iter()
+            .map(|bead| bead.id.as_str())
+            .collect();
+
+        assert_eq!(ids, ["ark-4mm"]);
+    }
+
+    /// Only a `blocks` edge in the gate's own tracker holds a bead back.
+    #[test]
+    fn the_beads_a_gate_holds_back_are_those_with_a_blocks_edge_on_it_in_its_tracker() {
+        let mut beads = listing_a_gate();
+        let held = beads
+            .iter()
+            .find(|bead| bead.id == "ark-esf")
+            .expect("ark-esf is in the capture")
+            .as_ref()
+            .clone();
+        let edge = |on: &str, edge: Edge, project: Option<&str>| Dependency {
+            on: on.to_string(),
+            edge,
+            project: project.map(str::to_string),
+        };
+        beads.push(depending(
+            &held,
+            "ark-kid",
+            edge("ark-4mm", Edge::ParentChild, None),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-far",
+            edge("ark-4mm", Edge::Blocks, Some("dunwich")),
+        ));
+        beads.push(depending(
+            &held,
+            "ark-elsewhere",
+            edge("ark-0i5", Edge::Blocks, None),
+        ));
+
+        assert_eq!(held_back_among(&beads)["ark-4mm"], ["ark-esf"]);
     }
 
     const JOINED: &str = include_str!("../../tests/fixtures/joined_bd_list.json");
@@ -1834,6 +2558,11 @@ mod tests {
             Some(&"x".to_string()),
             "a string keeps its own text, without the quotes JSON writes it in"
         );
+        assert_eq!(
+            beads[1].metadata_not_strings,
+            BTreeSet::from(["attempts".to_string()]),
+            "the bead says which values were not strings"
+        );
     }
 
     /// bd wrote a bead's whole metadata object as a string spelling one until
@@ -1947,8 +2676,10 @@ mod tests {
     }
 
     use crate::collect::environment::CREDENTIAL_VAR;
-    use crate::collect::run::testing::FakeRunner;
-    use crate::collect::run::FailureKind;
+    use crate::collect::run::testing::{
+        a_dropped_connection, a_failed_dial, a_server_at_its_cap, FakeRunner,
+    };
+    use crate::collect::run::{FailureKind, Retained};
     use crate::collect::tracker::Trackers;
     use crate::config::{Command, Project};
     use std::path::PathBuf;
@@ -1978,9 +2709,12 @@ mod tests {
             runner,
             name: "arkham".to_string(),
             path: project_dir(),
+            repo: None,
             env: credentialled(),
-            without_a_probe: Box::leak(Box::default()),
+            refusing_sql: Box::leak(Box::default()),
             slots: Box::leak(Box::default()),
+            patience: Patience::default(),
+            opened: Instant::now(),
             journal: false,
             unfinished_work: false,
             probed: Mutex::default(),
@@ -2003,6 +2737,7 @@ mod tests {
             events_journal: false,
             serve: None,
             badges: Vec::new(),
+            repo: None,
             worktrees: Vec::new(),
         }
     }
@@ -2013,11 +2748,13 @@ mod tests {
         Cli {
             runner,
             ambient: ambient.map(str::to_string),
-            without_a_probe: Mutex::default(),
-            slots: Slots::default(),
+            refusing_sql: Mutex::default(),
+            slots: Arc::default(),
+            patience: Patience::default(),
             reading_journals: false,
             unfinished_work: false,
             cache: None,
+            watcher: None,
         }
     }
 
@@ -2087,6 +2824,450 @@ mod tests {
                 free_one.send(()).unwrap();
             }
         });
+    }
+
+    /// A CLI sharing another's slots waits on the same bound: with every
+    /// slot taken through one, a call through the other does not start.
+    #[test]
+    fn a_cli_sharing_anothers_slots_waits_for_one_of_them() {
+        let runner = FakeRunner::default();
+        let collecting = launched_with(&runner, None);
+        let commenting = launched_with(&runner, None).sharing_slots_with(&collecting);
+        let (inside, entered) = (Mutex::new(0), Condvar::new());
+        let (free_all, freed) = std::sync::mpsc::channel::<()>();
+        let freed = Mutex::new(freed);
+
+        std::thread::scope(|calls| {
+            let free_all = free_all;
+            for _ in 0..MOST_AT_ONCE {
+                calls.spawn(|| {
+                    collecting.slots.run(|| {
+                        *inside.lock().unwrap() += 1;
+                        entered.notify_all();
+                        freed.lock().unwrap().recv().ok();
+                    })
+                });
+            }
+            let (all_in, waited) = entered
+                .wait_timeout_while(inside.lock().unwrap(), GIVING_UP, |now| *now < MOST_AT_ONCE)
+                .unwrap();
+            drop(all_in);
+            assert!(!waited.timed_out(), "the slots were never all taken");
+
+            let ran = commenting
+                .slots
+                .run_by(Instant::now() + LONG_ENOUGH_TO_START, || ());
+
+            for _ in 0..MOST_AT_ONCE {
+                free_all.send(()).unwrap();
+            }
+            assert_eq!(ran, None, "ran with every shared slot taken");
+        });
+    }
+
+    /// The tracker under `project_dir()`, opened on its credential and
+    /// waiting for each call as `patience` says.
+    fn opened_waiting<'r>(runner: &'r FakeRunner, patience: Patience) -> Reader<'r> {
+        Reader {
+            patience,
+            ..opened(runner)
+        }
+    }
+
+    /// Patience short enough for a test to run out of, with retries close
+    /// enough together that several fit inside the deadline.
+    const IMPATIENT: Patience = Patience {
+        deadline: std::time::Duration::from_millis(150),
+        first_retry: std::time::Duration::from_millis(5),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A deadline nothing in a test reaches, with retries that cost nothing.
+    const UNHURRIED: Patience = Patience {
+        deadline: GIVING_UP,
+        first_retry: std::time::Duration::from_millis(1),
+        retrying_for: GIVING_UP,
+    };
+
+    /// A server at its cap refuses a few connections in each heavy read and
+    /// takes the next. A dial that failed is tried again, and the tracker is
+    /// read.
+    #[test]
+    fn a_dial_that_fails_is_tried_again_inside_the_deadline_and_its_answer_is_read() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![
+                Err(a_failed_dial(&listed)),
+                Err(a_failed_dial(&listed)),
+                Ok("[]".to_string()),
+            ],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 3, "{:?}", runner.calls());
+    }
+
+    /// A server at its cap also drops a connection it has just taken, and the
+    /// driver bd reaches it through says so in words of its own. That too is
+    /// a dial that failed, and is tried again.
+    #[test]
+    fn a_connection_the_server_drops_at_its_cap_is_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().in_turn(
+            &listed,
+            vec![Err(a_dropped_connection(&listed)), Ok("[]".to_string())],
+        );
+
+        let out = opened_waiting(&runner, UNHURRIED).asked(&["list", "--json"]);
+
+        assert_eq!(out, Ok("[]".to_string()));
+        assert_eq!(runner.calls().len(), 2, "{:?}", runner.calls());
+    }
+
+    /// A dial that never succeeds is tried again only while the deadline has
+    /// room for the wait before the next try, and then reads as the tracker
+    /// not answering, in bd's own words.
+    #[test]
+    fn a_dial_that_keeps_failing_reads_as_not_answering_once_the_deadline_has_no_room_left() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_failed_dial(&listed));
+        let started = std::time::Instant::now();
+
+        let failure = opened_waiting(&runner, IMPATIENT)
+            .asked(&["list", "--json"])
+            .expect_err("the dial never succeeds");
+
+        assert_eq!(failure, a_failed_dial(&listed));
+        assert!(
+            runner.calls().len() > 1,
+            "the dial was not tried again: {:?}",
+            runner.calls()
+        );
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past its deadline of {:?}",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
+    }
+
+    /// A read is several calls in turn, each with a deadline of its own, and
+    /// a server refusing every dial would have each retry for as long as its
+    /// deadline allows. The calls share one budget for trying again, so the
+    /// read answers once that is spent, however many calls it makes.
+    #[test]
+    fn a_read_of_a_server_refusing_every_dial_answers_once_its_retries_are_spent() {
+        let asked = ["list --json", "ready --json", "blocked --json"].map(spelled);
+        let runner = asked.iter().fold(FakeRunner::default(), |runner, argv| {
+            runner.failing(argv, a_failed_dial(argv))
+        });
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(5),
+            retrying_for: std::time::Duration::from_millis(150),
+        };
+        let reader = opened_waiting(&runner, patience);
+
+        for subcommand in ["list", "ready", "blocked"] {
+            let failure = reader
+                .asked(&[subcommand, "--json"])
+                .expect_err("the server refuses every dial");
+            assert!(dial_failed(&failure), "{failure:?}");
+        }
+
+        let lasted = reader.opened.elapsed();
+        assert!(
+            lasted < patience.retrying_for + LONG_ENOUGH_TO_START,
+            "the read lasted {lasted:?}, past its retries' {:?}",
+            patience.retrying_for
+        );
+        assert!(
+            runner.calls().len() > asked.len(),
+            "no dial was tried again: {:?}",
+            runner.calls()
+        );
+    }
+
+    /// Only a failed dial says the next try may be answered. A refused
+    /// credential, or a failure nothing places, answers the same again.
+    #[test]
+    fn a_failure_that_is_not_a_failed_dial_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let refused = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error 1045 (28000): Access denied for user 'arkham'",
+        );
+        let runner = FakeRunner::default().failing(&listed, refused.clone());
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the credential is refused");
+
+        assert_eq!(failure, refused);
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A server that says it is at its cap has not answered, and is not
+    /// tried again, because a pooling proxy says so only once its own
+    /// queue has waited.
+    #[test]
+    fn a_server_that_says_it_is_at_its_cap_is_not_tried_again() {
+        let listed = spelled("list --json");
+        let runner = FakeRunner::default().failing(&listed, a_server_at_its_cap(&listed));
+
+        let failure = opened_waiting(&runner, UNHURRIED)
+            .asked(&["list", "--json"])
+            .expect_err("the server is at its cap");
+
+        assert_eq!(failure, a_server_at_its_cap(&listed));
+        assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A read waiting to try a failed dial again runs no bd, so it holds no
+    /// slot while it waits, and a read of another tracker runs meanwhile.
+    #[test]
+    fn a_read_waiting_to_try_again_leaves_its_slot_to_another_read() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .with(&blocked, "[]"),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let waiting_long = Patience {
+            deadline: GIVING_UP * 4,
+            first_retry: GIVING_UP * 2,
+            retrying_for: GIVING_UP * 4,
+        };
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, waiting_long)
+                };
+                let _ = reader.asked(&["list", "--json"]);
+            });
+        }
+        let started = std::time::Instant::now();
+        while runner.calls().len() < MOST_AT_ONCE {
+            assert!(started.elapsed() < GIVING_UP, "the reads never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, UNHURRIED)
+            };
+            let _ = answered.send(reader.asked(&["blocked", "--json"]));
+        });
+
+        assert_eq!(
+            answer.recv_timeout(GIVING_UP).ok(),
+            Some(Ok("[]".to_string())),
+            "the reads waiting to try again held every slot"
+        );
+    }
+
+    /// A read waiting for a slot to try a failed dial again is still held
+    /// to its deadline, and answers with the dial that failed once the
+    /// deadline passes, rather than running bd with no time left.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_at_its_deadline() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: std::time::Duration::from_secs(1),
+            first_retry: std::time::Duration::from_millis(500),
+            retrying_for: GIVING_UP,
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.deadline * 3,
+            "the read waited {lasted:?} for a slot, past its deadline of {:?}",
+            patience.deadline
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(dialled, 1, "the read ran bd again with no time left");
+    }
+
+    /// A read waiting for a slot to try a failed dial again is held to its
+    /// read's time for retries as well as to its deadline, so a retry does
+    /// not start once the read has stopped trying again.
+    #[test]
+    fn a_read_waiting_for_a_slot_to_try_again_gives_up_once_its_retries_are_spent() {
+        let listed = spelled("list --json");
+        let blocked = spelled("blocked --json");
+        let runner: &'static FakeRunner = Box::leak(Box::new(
+            FakeRunner::default()
+                .failing(&listed, a_failed_dial(&listed))
+                .stalling(&blocked),
+        ));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let patience = Patience {
+            deadline: GIVING_UP,
+            first_retry: std::time::Duration::from_millis(200),
+            retrying_for: std::time::Duration::from_millis(500),
+        };
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let reader = Reader {
+                slots,
+                ..opened_waiting(runner, patience)
+            };
+            let _ = answered.send(reader.asked(&["list", "--json"]));
+        });
+        let started = std::time::Instant::now();
+        while runner.calls().is_empty() {
+            assert!(started.elapsed() < GIVING_UP, "the read never dialled");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..MOST_AT_ONCE {
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, UNHURRIED)
+                };
+                let _ = reader.asked(&["blocked", "--json"]);
+            });
+        }
+
+        let answered = answer.recv_timeout(GIVING_UP).ok();
+        let lasted = started.elapsed();
+        assert_eq!(answered, Some(Err(a_failed_dial(&listed))));
+        assert!(
+            lasted < patience.retrying_for * 3,
+            "the read waited {lasted:?} for a slot, past its retries' {:?}",
+            patience.retrying_for
+        );
+        let dialled = runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == listed)
+            .count();
+        assert_eq!(
+            dialled, 1,
+            "the read tried again once its retries were spent"
+        );
+    }
+
+    /// A write whose reply timed out may have landed, and a second try would
+    /// make it twice, so a write is tried once whatever bd said.
+    #[test]
+    fn a_write_whose_dial_failed_is_not_tried_again() {
+        let added = format!(
+            "bd -C {} comments add ark-1 merged",
+            project_dir().display()
+        );
+        let runner = FakeRunner::default().failing(&added, a_failed_dial(&added));
+
+        let failure = Settling(opened_waiting(&runner, UNHURRIED))
+            .comment("ark-1", "merged")
+            .expect_err("the dial fails");
+
+        assert_eq!(failure, a_failed_dial(&added));
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
+    }
+
+    /// A bd call that never returns would hold its slot for good, and
+    /// [`MOST_AT_ONCE`] of them would stall every read. Stopped at its
+    /// deadline, each gives its slot back, so a call past the bound runs.
+    #[test]
+    fn a_call_stopped_at_its_deadline_gives_its_slot_back() {
+        let listed = spelled("list --json");
+        let runner: &'static FakeRunner =
+            Box::leak(Box::new(FakeRunner::default().stalling(&listed)));
+        let slots: &'static Slots = Box::leak(Box::default());
+        let (answered, answers) = std::sync::mpsc::channel();
+
+        for _ in 0..=MOST_AT_ONCE {
+            let answered = answered.clone();
+            std::thread::spawn(move || {
+                let reader = Reader {
+                    slots,
+                    ..opened_waiting(runner, IMPATIENT)
+                };
+                let _ = answered.send(reader.asked(&["list", "--json"]));
+            });
+        }
+
+        for call in 0..=MOST_AT_ONCE {
+            let failure = answers
+                .recv_timeout(GIVING_UP)
+                .unwrap_or_else(|_| panic!("call {call} of {} never finished", MOST_AT_ONCE + 1))
+                .expect_err("the call stalls");
+            assert!(failure.ran.is_some_and(|ran| ran.unanswered));
+        }
+        assert_eq!(
+            runner.calls().len(),
+            MOST_AT_ONCE + 1,
+            "a call stopped at its deadline was tried again"
+        );
+    }
+
+    /// A CLI told a deadline reads every tracker it opens by that deadline,
+    /// rather than by the one a CLI is born with.
+    #[test]
+    fn a_tracker_is_waited_for_no_longer_than_the_deadline_its_cli_was_given() {
+        let runner = FakeRunner::default()
+            .stalling(&spelled("ready --brief --limit 0 --json"))
+            .with(&spelled("ready --type gate --brief --limit 0 --json"), "[]");
+        let cli = launched_with(&runner, Some("hunter2")).waiting_at_most(IMPATIENT.deadline);
+        let tracker = cli
+            .of(&ambient_project())
+            .expect("nothing is run to open an ambient project");
+        let started = std::time::Instant::now();
+
+        tracker.ready().expect_err("the tracker never answers");
+
+        assert!(
+            started.elapsed() < IMPATIENT.deadline + LONG_ENOUGH_TO_START,
+            "the call lasted {:?}, past the deadline of {:?} it was given",
+            started.elapsed(),
+            IMPATIENT.deadline
+        );
     }
 
     /// The seam's promise: a tracker opened for a project is read in the
@@ -2165,7 +3346,7 @@ mod tests {
             .err()
             .expect("the project cannot be opened");
 
-        assert_eq!(failure, OpenFailure::NoEnvironment);
+        assert_eq!(failure, OpenFailure::NoEnvironment { error: None });
         assert!(
             runner
                 .calls()
@@ -2187,7 +3368,7 @@ mod tests {
     const WISPS: &str = include_str!("../../tests/fixtures/bd_wisps.json");
 
     /// The whole invocation the probe makes, spelled out rather than built
-    /// from the constant it asserts about: this is one of the two statements
+    /// from the constant it asserts about: this is one of the three statements
     /// `bdi` writes, and a change to it should have to be made twice.
     const PROBE_CALL: &str =
         "sql --json SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
@@ -2340,6 +3521,7 @@ mod tests {
         let harbour = Project {
             name: "harbour".to_string(),
             path: PathBuf::from("/tmp/harbour"),
+            repo: None,
             ..ambient_project()
         };
         let harbours_probe = format!("bd -C {} --readonly {PROBE_CALL}", harbour.path.display());
@@ -2463,6 +3645,117 @@ mod tests {
     #[test]
     fn a_tracker_opened_without_its_journal_asks_bd_nothing_of_it() {
         assert_eq!(opened(&FakeRunner::default()).events(0), None);
+        assert_eq!(opened(&FakeRunner::default()).events_head(), None);
+    }
+
+    /// The whole invocation the head read makes, spelled out for the reason
+    /// `PROBE_CALL` gives.
+    const HEAD_CALL: &str = "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
+
+    fn journalling(runner: &FakeRunner) -> Reader<'_> {
+        Reader {
+            journal: true,
+            ..opened(runner)
+        }
+    }
+
+    #[test]
+    fn a_journals_head_is_the_seq_bds_counter_last_handed_out() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n9120\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(9120)));
+    }
+
+    /// bd writes the counter's row with the first record it journals, and
+    /// reads a missing row as a head of 0 itself.
+    #[test]
+    fn a_journal_bd_has_written_nothing_to_ends_at_0() {
+        let runner = FakeRunner::default().with(&spelled(HEAD_CALL), "head\n");
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(0)));
+    }
+
+    /// A bd that keeps no counter has changed what a journal is, so the
+    /// failure is passed on. The fake runner panics on any call nobody
+    /// staged, so the journal is not read in full instead.
+    #[test]
+    fn a_tracker_without_bds_counter_cannot_say_where_its_journal_ends() {
+        let missing = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error: query error: Error 1146 (HY000): table not found: bd_events_seq",
+        );
+        let runner = FakeRunner::default().failing(&spelled(HEAD_CALL), missing.clone());
+
+        let failure = journalling(&runner)
+            .events_head()
+            .expect("the journal is read")
+            .expect_err("bd refused");
+
+        assert_eq!(failure, missing.reading("sql"));
+    }
+
+    /// bd's embedded Dolt refuses `bd sql`, so the journal's end is what its
+    /// whole journal ends with, and the refusal is not paid for again.
+    #[test]
+    fn a_store_that_cannot_run_sql_has_its_journals_end_read_from_the_journal() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), JOURNAL);
+        let reader = journalling(&runner);
+
+        let head = reader.events_head();
+        let again = reader.events_head();
+
+        assert_eq!(head, Some(Ok(6)));
+        assert_eq!(again, Some(Ok(6)));
+        runner.call(&spelled(HEAD_CALL));
+    }
+
+    /// bd refuses a read from the start of a journal it has pruned, and its
+    /// refusal names the journal's head.
+    #[test]
+    fn a_pruned_journal_on_a_store_that_cannot_run_sql_ends_where_bds_refusal_says() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(HEAD_CALL), cannot_run_the_probe())
+            .failing(
+                &spelled("events tail --since 0"),
+                RunFailure::pruned(Retained { floor: 5, head: 6 }),
+            );
+
+        assert_eq!(journalling(&runner).events_head(), Some(Ok(6)));
+    }
+
+    /// A tracker that refused the probe refuses every statement, so the
+    /// journal's end is not asked of `bd sql` at all.
+    #[test]
+    fn a_tracker_that_refused_the_probe_is_not_asked_its_journals_end_by_sql() {
+        let runner = FakeRunner::default()
+            .failing(&spelled(PROBE_CALL), cannot_run_the_probe())
+            .with(&spelled("events tail --since 0"), "");
+        let reader = journalling(&runner);
+
+        assert_eq!(reader.fingerprint(), None);
+        assert_eq!(reader.events_head(), Some(Ok(0)));
+    }
+
+    #[test]
+    fn a_head_bdi_cannot_read_is_a_journal_bdi_cannot_read() {
+        for answer in ["", "seq\n4\n", "head\nfour\n", "head\n4\n5\n"] {
+            let runner = FakeRunner::default().with(&spelled(HEAD_CALL), answer);
+
+            let failure = journalling(&runner)
+                .events_head()
+                .expect("the journal is read")
+                .expect_err("an answer that names no one head");
+
+            assert_eq!(failure.kind, FailureKind::Parse, "{answer:?}");
+            assert_eq!(
+                failure.unreadable.expect("a parse failure").read,
+                "sql",
+                "{answer:?}"
+            );
+        }
     }
 
     #[test]
@@ -3185,7 +4478,13 @@ mod tests {
     }
 
     fn passed(line: &str) -> anyhow::Result<String> {
-        passed_through(&project_dir(), &words(line)).map(|argv| argv.join(" "))
+        passed_naming(line, None)
+    }
+
+    /// `line` passed through where the config names `surface_key` under
+    /// `[a2ui]`.
+    fn passed_naming(line: &str, surface_key: Option<&str>) -> anyhow::Result<String> {
+        passed_through(&project_dir(), &words(line), surface_key).map(|argv| argv.join(" "))
     }
 
     /// The tracker is named outright and first, and nothing refuses the
@@ -3373,7 +4672,7 @@ mod tests {
             &["comments", "add", "--", ""],
         ] {
             let asked: Vec<String> = asked.iter().copied().map(String::from).collect();
-            let refused = passed_through(&project_dir(), &asked).expect_err(&asked.join(" "));
+            let refused = passed_through(&project_dir(), &asked, None).expect_err(&asked.join(" "));
 
             assert!(
                 refused.to_string().contains("naming a bead"),
@@ -3531,6 +4830,96 @@ mod tests {
         }
     }
 
+    // ---- the surface-key write ------------------------------------------------
+
+    const SURFACE_KEY: Option<&str> = Some("layout");
+
+    #[test]
+    fn the_surface_key_the_config_names_is_set_and_cleared_as_written() {
+        for line in [
+            r#"update dun-7 --set-metadata layout={"version":"1.0"}"#,
+            "update dun-7 --set-metadata=layout=-1",
+            "update dun-7 --set-metadata layout=",
+            "update dun-7 --unset-metadata layout",
+            "update --unset-metadata=layout -- dun-7",
+            "update dun-7 -p 1 --set-metadata layout=x",
+        ] {
+            assert_eq!(
+                passed_naming(line, SURFACE_KEY).expect(line),
+                format!("-C {} {line}", project_dir().display())
+            );
+        }
+    }
+
+    #[test]
+    fn a_metadata_write_to_any_other_key_is_refused_and_names_the_surface_key() {
+        for (line, key) in [
+            ("update dun-7 --set-metadata agent_pane=w:p1", "agent_pane"),
+            ("update dun-7 --set-metadata=layouts=x", "layouts"),
+            ("update dun-7 --set-metadata lay=out=x", "`lay`"),
+            ("update dun-7 --set-metadata =layout", "``"),
+            (
+                "update dun-7 --unset-metadata agent_session",
+                "agent_session",
+            ),
+            ("update dun-7 --unset-metadata=layout=x", "layout=x"),
+            (
+                "update dun-7 --set-metadata layout=x --unset-metadata stage",
+                "stage",
+            ),
+            ("update --unset-metadata -- dun-7", "`--`"),
+        ] {
+            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+
+            assert!(
+                refused.to_string().contains(key) && refused.to_string().contains("`layout`"),
+                "{line:?} got: {refused}"
+            );
+        }
+    }
+
+    /// bd sets a key only from `key=value`, so a set with no `=` never
+    /// reaches it, while `layout=` sets an empty value and does.
+    #[test]
+    fn a_set_of_the_surface_key_with_no_value_is_refused_as_bd_would() {
+        for line in [
+            "update dun-7 --set-metadata layout",
+            "update dun-7 --set-metadata=layout",
+        ] {
+            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+
+            assert!(
+                refused.to_string().contains("`layout=<value>`"),
+                "{line:?} got: {refused}"
+            );
+        }
+        assert!(passed_naming("update dun-7 --set-metadata layout=", SURFACE_KEY).is_ok());
+    }
+
+    #[test]
+    fn with_no_surface_key_configured_every_metadata_write_is_refused_saying_why() {
+        for line in [
+            "update dun-7 --set-metadata layout=x",
+            "update dun-7 --unset-metadata layout",
+        ] {
+            let refused = passed(line).expect_err(line);
+
+            assert!(
+                refused.to_string().contains("[a2ui] surface_key"),
+                "{line:?} got: {refused}"
+            );
+        }
+    }
+
+    /// bd's `--metadata` replaces every key at once.
+    #[test]
+    fn metadata_written_whole_is_refused_whatever_key_is_configured() {
+        let refused = passed_naming(r#"update dun-7 --metadata {"layout":"x"}"#, SURFACE_KEY)
+            .expect_err("--metadata is refused");
+
+        assert!(refused.to_string().contains("--metadata"), "got: {refused}");
+    }
+
     // ---- the writes the terminal spells --------------------------------------
 
     const EVERY_WRITE: [Write; 8] = [
@@ -3552,7 +4941,7 @@ mod tests {
             let asked = write.asked("dun-7", "nyarlathotep");
 
             assert!(
-                passed_through(&project_dir(), &asked).is_ok(),
+                passed_through(&project_dir(), &asked, None).is_ok(),
                 "{write:?} spelled {asked:?}"
             );
         }
@@ -3572,7 +4961,7 @@ mod tests {
         );
         for write in EVERY_WRITE {
             let asked = write.asked("dun-7", "--global");
-            let passed = passed_through(&project_dir(), &asked).expect("passed through");
+            let passed = passed_through(&project_dir(), &asked, None).expect("passed through");
             let flags = passed.split(|word| word == "--").next().unwrap_or_default();
 
             assert!(!flags.contains(&"--global".to_string()), "{passed:?}");
@@ -3588,6 +4977,11 @@ mod tests {
                 "human respond --response=use OAuth2 -- dun-7",
             ),
             (Write::Dismiss, "", "human dismiss -- dun-7"),
+            (
+                Write::Dismiss,
+                "not ours",
+                "human dismiss -- dun-7 not ours",
+            ),
             (Write::Defer, "tomorrow", "defer --until=tomorrow -- dun-7"),
             (
                 Write::Release,
@@ -3629,6 +5023,7 @@ mod tests {
             &arkham(),
             &commenting(),
             None,
+            None,
             Some(&watcher),
             |argv, _| Ok(argv.join(" ")),
             |_| true,
@@ -3653,6 +5048,7 @@ mod tests {
             &arkham(),
             &commenting(),
             None,
+            None,
             Some(&watcher),
             |_, _| Ok(1),
             |exited| *exited == 0,
@@ -3661,6 +5057,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
+            None,
             None,
             Some(&watcher),
             |_, _| -> anyhow::Result<()> { anyhow::bail!("bd is not on the path") },
@@ -3682,6 +5079,7 @@ mod tests {
                 &FakeRunner::default(),
                 &arkham(),
                 &commenting(),
+                None,
                 None,
                 watcher,
                 |_, _| Ok("✓"),
@@ -3705,6 +5103,7 @@ mod tests {
             &arkham(),
             &commenting(),
             None,
+            None,
             Some(&wedged),
             |_, _| Ok("✓"),
             |_| true,
@@ -3716,5 +5115,421 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// What bd asks its own `human respond` with, where bd's flags are
+    /// listed as cobra lists them.
+    fn asking_for_help() -> String {
+        format!("bd -C {} human respond --help", project_dir().display())
+    }
+
+    const HELP_TAKING_A_FILE: &str = "\
+Usage:
+  bd human respond <issue-id> [response...] [flags]
+
+Flags:
+      --file string       Read response text from file
+  -h, --help              help for respond
+  -r, --response string   Response text
+      --stdin             Read response text from stdin
+";
+
+    const HELP_TAKING_ONLY_THE_RESPONSE: &str = "\
+Usage:
+  bd human respond <issue-id> [flags]
+
+Flags:
+  -h, --help              help for respond
+  -r, --response string   Response text (required)
+";
+
+    /// An answer as long as `bdi web`'s form takes, with a line break and
+    /// letters outside ASCII in it, as an A2UI surface's answer has.
+    fn as_long_as_the_form_takes() -> String {
+        let mut answer = String::from("Award the tender I picked — gullrock\na2ui-action: ");
+        while answer.len() < crate::view::address::LARGEST_COMMENT_FORM {
+            answer.push('x');
+        }
+        answer
+    }
+
+    /// The response bd reads from the file `argv` names, where it names one,
+    /// with what else `argv` says of the response.
+    fn read_from_its_file(argv: &[&str]) -> (Option<String>, Vec<String>) {
+        let file = argv
+            .iter()
+            .find_map(|word| word.strip_prefix("--file="))
+            .map(|path| std::fs::read_to_string(path).expect("the file bd is handed is there"));
+        let inline = argv
+            .iter()
+            .filter(|word| word.starts_with("-r") || word.starts_with("--response"))
+            .map(|word| word.to_string())
+            .collect();
+        (file, inline)
+    }
+
+    #[test]
+    fn a_long_response_reaches_a_bd_that_takes_a_file_whole() {
+        let answer = as_long_as_the_form_takes();
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", &answer),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file.as_deref(), Some(answer.as_str()));
+        assert_eq!(inline, Vec::<String>::new());
+    }
+
+    /// A response whose file cannot be written goes inline, and where bd
+    /// then fails, the failure says why the file was not used.
+    #[test]
+    fn a_response_whose_file_cannot_be_written_goes_inline_and_says_why() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+        let asked = Write::Respond.asked("ark-1", "yes");
+        let (argv, env) =
+            writing(&runner, &arkham(), &asked, None, None).expect("the write is spelled");
+        let nowhere = std::env::temp_dir().join(format!("bdi-nowhere-{}", std::process::id()));
+
+        let (argv, handed) =
+            with_the_response_in_a_file(&runner, &arkham(), &env, &asked, argv, &nowhere);
+
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        assert_eq!(
+            read_from_its_file(&argv),
+            (None, vec!["--response=yes".to_string()])
+        );
+        let failure = handed.explaining(anyhow::anyhow!("bd could not be started"));
+        let said = format!("{failure:#}");
+        assert!(said.contains("could not be written"), "{said}");
+        assert!(said.contains("No such file or directory"), "{said}");
+        assert!(said.contains("bd could not be started"), "{said}");
+    }
+
+    /// Linux lets one argument be no longer than 32 pages, so a response
+    /// longer than that cannot start a program inline, and does through a
+    /// file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_response_longer_than_one_argument_may_be_starts_bd_through_a_file() {
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .expect("the system names its page size");
+        let answer = "x".repeat(32 * page + 1);
+        let inline = std::process::Command::new("true")
+            .arg(format!("--response={answer}"))
+            .status()
+            .expect_err("the answer fits in one argument after all");
+        assert_eq!(inline.raw_os_error(), Some(libc::E2BIG), "{inline}");
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let (started, file) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", &answer),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let started = std::process::Command::new("true").args(argv).status()?;
+                Ok((started.success(), read_from_its_file(argv).0))
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert!(started);
+        assert_eq!(file.as_deref(), Some(answer.as_str()));
+    }
+
+    /// `bdi bd` is given the response by `-r` or `--response`, joined to its
+    /// flag or not.
+    #[test]
+    fn a_response_however_its_flag_is_given_reaches_bd_through_a_file() {
+        for given in [
+            &["-r", "yes"][..],
+            &["--response", "yes"],
+            &["--response=yes"],
+            &["-ryes"],
+            &["-r=yes"],
+        ] {
+            let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+            let asked: Vec<String> = ["human", "respond"]
+                .into_iter()
+                .chain(given.iter().copied())
+                .chain(["--", "ark-1"])
+                .map(String::from)
+                .collect();
+
+            let (file, inline) = make(
+                &runner,
+                &arkham(),
+                &asked,
+                None,
+                None,
+                None,
+                |argv, _| Ok(read_from_its_file(argv)),
+                |_| true,
+            )
+            .expect("the response is made");
+
+            assert_eq!(file.as_deref(), Some("yes"), "{given:?}");
+            assert_eq!(inline, Vec::<String>::new(), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn the_file_a_response_is_handed_to_bd_in_is_gone_once_bd_has_read_it() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let handed = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "yes"),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let path = argv
+                    .iter()
+                    .find_map(|word| word.strip_prefix("--file="))
+                    .map(PathBuf::from)
+                    .expect("bd is handed a file");
+                Ok(path)
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert!(!handed.exists(), "{} is still there", handed.display());
+    }
+
+    /// bd reads the file from the tracker's directory rather than from
+    /// `bdi`'s, so a temporary directory given relative to `bdi`'s is named
+    /// to bd in full.
+    #[test]
+    fn a_response_file_made_in_a_relative_directory_is_named_in_full() {
+        let here = std::env::current_dir().expect("the test runs somewhere");
+        let up_to_the_root: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up_to_the_root.join(
+            std::path::absolute(std::env::temp_dir())
+                .expect("the temporary directory can be named in full")
+                .strip_prefix("/")
+                .expect("the temporary directory is named from the root"),
+        );
+
+        let file = ResponseFile::holding(&relative, "yes").expect("the file is written");
+
+        assert!(Path::new(&file.0).is_absolute(), "{}", file.0);
+        assert_eq!(
+            std::fs::read_to_string(&file.0).expect("bd can read it"),
+            "yes"
+        );
+    }
+
+    /// A name already taken in the temporary directory, by another user or
+    /// by a run that was killed, leaves the response to the next free name.
+    #[test]
+    fn a_response_file_takes_the_next_name_where_one_is_taken() {
+        let directory = std::env::temp_dir().join(format!("bdi-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+        std::fs::write(directory.join("taken"), "someone else's").expect("the name is taken");
+
+        let file =
+            ResponseFile::holding_one_of(&directory, "yes", ["taken", "free"].map(String::from))
+                .expect("the file is written");
+
+        let free = directory.join("free");
+        let read = std::fs::read_to_string(&free);
+        let kept = std::fs::read_to_string(directory.join("taken"));
+        drop(file);
+        std::fs::remove_dir_all(&directory).expect("the directory is ours to remove");
+        assert_eq!(read.expect("the response is under the free name"), "yes");
+        assert_eq!(kept.expect("the taken file stays"), "someone else's");
+    }
+
+    /// Two response files made one after the other are named apart.
+    #[test]
+    fn response_files_are_named_apart() {
+        assert_ne!(
+            ResponseFile::unguessable_name(),
+            ResponseFile::unguessable_name()
+        );
+    }
+
+    /// bd is told the file's path as text, so a directory whose name is not
+    /// text gets no file, and the response goes inline.
+    #[cfg(unix)]
+    #[test]
+    fn no_response_file_is_made_where_its_path_cannot_be_told_to_bd() {
+        use std::os::unix::ffi::OsStrExt;
+        let directory = std::env::temp_dir().join(format!("bdi-not-text-{}", std::process::id()));
+        let directory = directory.join(std::ffi::OsStr::from_bytes(b"\xff"));
+        std::fs::create_dir_all(&directory).expect("the directory is ours to make");
+
+        let made = ResponseFile::holding(&directory, "yes");
+
+        let left: Vec<_> = std::fs::read_dir(&directory)
+            .expect("the directory is there")
+            .collect();
+        std::fs::remove_dir_all(directory.parent().expect("a parent"))
+            .expect("the directory is ours to remove");
+        assert!(made.is_err());
+        assert_eq!(left.len(), 0, "{left:?}");
+    }
+
+    /// Only whoever runs `bdi` reads what was typed.
+    #[cfg(unix)]
+    #[test]
+    fn the_file_a_response_is_handed_to_bd_in_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
+
+        let mode = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "yes"),
+            None,
+            None,
+            None,
+            |argv, _| {
+                let path = argv
+                    .iter()
+                    .find_map(|word| word.strip_prefix("--file="))
+                    .expect("bd is handed a file");
+                Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+            },
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_bd_without_a_file_flag_is_given_the_response_inline() {
+        let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_ONLY_THE_RESPONSE);
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// A bd that never says what it takes is asked no longer than
+    /// `ASKING_WHAT_BD_TAKES`, and then given the response inline.
+    #[test]
+    fn a_response_goes_inline_where_bd_stalls_saying_whether_it_takes_a_file() {
+        let runner = FakeRunner::default().stalling(&asking_for_help());
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// Not knowing whether bd takes a file is no reason to refuse the
+    /// write, which bd takes inline whatever its version.
+    #[test]
+    fn a_response_goes_inline_where_bd_does_not_say_whether_it_takes_a_file() {
+        let runner =
+            FakeRunner::default().failing(&asking_for_help(), a_failed_dial(&asking_for_help()));
+
+        let (file, inline) = make(
+            &runner,
+            &arkham(),
+            &Write::Respond.asked("ark-1", "use OAuth2"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(read_from_its_file(argv)),
+            |_| true,
+        )
+        .expect("the response is made");
+
+        assert_eq!(file, None);
+        assert_eq!(inline, ["--response=use OAuth2"]);
+    }
+
+    /// Only a response is handed over in a file, so no other write asks bd
+    /// what it takes.
+    #[test]
+    fn a_write_that_is_not_a_response_asks_bd_nothing_first() {
+        let runner = FakeRunner::default();
+
+        let ran = make(
+            &runner,
+            &arkham(),
+            &Write::Close.asked("ark-1", "-r done"),
+            None,
+            None,
+            None,
+            |argv, _| Ok(argv.join(" ")),
+            |_| true,
+        )
+        .expect("the close is made");
+
+        assert!(ran.ends_with("close --reason=-r done -- ark-1"), "{ran}");
+        assert_eq!(runner.calls().len(), 0, "{:?}", runner.calls());
+    }
+
+    /// A bead's comments come back oldest first, each with who wrote it and
+    /// when, from the one call that reads them.
+    #[test]
+    fn a_beads_comments_are_read_with_their_authors_and_times() {
+        let runner = FakeRunner::default().with(
+            &spelled("comments ark-2ud --json"),
+            include_str!("../../tests/fixtures/bd_1.3.0_comments_told_ark-2ud.json"),
+        );
+
+        let comments = Cli::new(&runner)
+            .comments(&arkham(), "ark-2ud")
+            .expect("the comments are read");
+
+        assert_eq!(
+            comments,
+            [
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "the harbour chart is half drawn".to_string(),
+                    created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+                },
+                Comment {
+                    author: "bdi".to_string(),
+                    text: "Pull request example/ark#7 closed without being merged, so the \
+                           gh:pr gate waiting on it stays open."
+                        .to_string(),
+                    created_at: "2026-10-06T09:20:19Z".parse().expect("a time"),
+                },
+            ]
+        );
+        assert_eq!(runner.calls().len(), 1, "{:?}", runner.calls());
     }
 }

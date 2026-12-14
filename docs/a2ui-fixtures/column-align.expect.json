@@ -1,0 +1,9 @@
+{
+  "about": "A Column aligned center, whose children a viewer draws each at its own width in the middle of the Column",
+  "bead": "ark-7d3",
+  "draws": true,
+  "texts": [
+    {"component": "office", "text": "**Harbour office**"},
+    {"component": "hours", "text": "Open from dawn to dusk"}
+  ]
+}

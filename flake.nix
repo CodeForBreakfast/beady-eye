@@ -42,11 +42,13 @@
       };
 
       # What the compiler, the tests and the tree scans read, and nothing else.
-      # Every `include_str!` in the crate points inside tests/fixtures/, and
-      # the two tests that start from CARGO_MANIFEST_DIR walk into src/ and
-      # tests/shims/. benches/ is here because Cargo.toml declares a bench
-      # target, and cargo refuses a manifest whose target file is missing.
-      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches ];
+      # Every `include_str!` in the crate points inside tests/, and
+      # the tests that start from CARGO_MANIFEST_DIR walk into src/,
+      # tests/shims/ and the fixture surfaces beside the A2UI convention page,
+      # whose README stays out. benches/ is here because Cargo.toml declares a
+      # bench target, and cargo refuses a manifest whose target file is missing.
+      a2uiFixtures = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "json") ./docs/a2ui-fixtures;
+      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches a2uiFixtures ];
 
       # The crate names the version once. The release tag is cut from it and
       # this output is compared against it before anything is published, so a
@@ -126,6 +128,14 @@
           dev = craneLib.buildDepsOnly (depsCommon // {
             pname = "${common.pname}-dev";
             CARGO_PROFILE = "dev";
+            # crane checks with the test targets only, but the dead-code pass
+            # checks without them, and a dev-dependency can turn on features
+            # of a crate both builds share. So this checks both ways.
+            buildPhaseCargoCommand = ''
+              cargoWithProfile check --locked --all-targets
+              cargoWithProfile check --locked
+              cargoWithProfile build --locked
+            '';
           });
         };
 
@@ -215,7 +225,8 @@
         # happened, so they have to be stated somewhere they can fail.
         documentationIsNotSource =
           pkgs.runCommand "documentation-is-not-source" { } ''
-            carried="$(find ${source} \( -name '*.md' -o -name docs \) )"
+            carried="$(find ${source} -type f \( -name '*.md' -o -path '*/docs/*' \) \
+              ! -path '${source}/docs/a2ui-fixtures/*.json')"
             if [ -n "$carried" ]; then
               echo "The source the checks are built from carries documentation:"
               printf '%s\n' "$carried"
@@ -2093,9 +2104,9 @@ $pinned"
           touch $out
         '';
 
-        # The herdr plugin manifest is the fourth. Its version is the release
-        # herdr/fetch.sh downloads, so a bump that forgets it installs the
-        # previous release under the new one's name.
+        # The herdr plugin manifest is the fourth. Its version is the one herdr
+        # shows for the plugin. The bdi it installs is pinned by its [bdi]
+        # table, which pin-bdi moves once the release has published.
         pluginDeclaresTheVersion = pkgs.writeShellScriptBin "plugin-declares-the-version" ''
           set -u
 
@@ -2117,8 +2128,8 @@ $pinned"
             echo "Cargo.toml declares $version."
             echo "herdr-plugin.toml declares ''${declared:-no version}."
             echo
-            echo "herdr/fetch.sh installs the release the manifest names, so it"
-            echo "reads version = \"$version\"."
+            echo "Its top-level version is the plugin's, so it reads"
+            echo "version = \"$version\"."
             exit 1
           fi
         '';
@@ -2163,11 +2174,244 @@ $pinned"
           touch $out
         '';
 
+        # A fake GitHub for the tests of what downloads bdi's releases, so they
+        # reach no network. curl serves each release asset from $RELEASES and
+        # logs every URL asked for in $RELEASES/requested. `publish <version>
+        # <contents>` gives every target the same bytes, so one hash pins them
+        # all whichever machine runs the test.
+        fakeReleases = ''
+          export RELEASES="$TMPDIR/releases"
+          mkdir -p "$TMPDIR/bin"
+          cat > "$TMPDIR/bin/curl" <<'EOF'
+          #!${pkgs.runtimeShell}
+          url="" out=""
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              --retry | --retry-delay) shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          echo "$url" >> "$RELEASES/requested"
+          asset="$RELEASES/''${url#https://github.com/CodeForBreakfast/beady-eye/releases/download/}"
+          [ -f "$asset" ] || exit 22
+          cp "$asset" "$out"
+          EOF
+          chmod +x "$TMPDIR/bin/curl"
+          export PATH="$TMPDIR/bin:$PATH"
+
+          targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin"
+
+          publish() {
+            mkdir -p "$RELEASES/v$1"
+            for target in $targets; do
+              printf '%s\n' "$2" > "$RELEASES/v$1/bdi-$target"
+              (cd "$RELEASES/v$1" && sha256sum "bdi-$target" > "bdi-$target.sha256")
+            done
+          }
+        '';
+
+        herdrFetchTest = pkgs.runCommand "herdr-fetch-test" { } ''
+          set -u
+          ${fakeReleases}
+
+          fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
+
+          publish 0.2.0 "bdi 0.2.0"
+          publish 0.3.0 "bdi 0.3.0"
+          pinned="$(printf 'bdi 0.2.0\n' | sha256sum | cut -d' ' -f1)"
+
+          # The plugin's own version names a release too, so a fetch that read
+          # it instead of the pin would install 0.3.0.
+          plugin() {
+            rm -rf "$TMPDIR/plugin" "$RELEASES/requested"
+            mkdir -p "$TMPDIR/plugin/herdr"
+            cp ${sourceOf [ ./herdr ]}/herdr/fetch.sh "$TMPDIR/plugin/herdr/"
+            {
+              printf '%s\n' 'version = "0.3.0"' "" '[bdi]' 'version = "0.2.0"'
+              if [ -n "$1" ]; then
+                for target in $targets; do printf '%s =\t"%s"\n' "$target" "$1"; done
+              fi
+            } > "$TMPDIR/plugin/herdr-plugin.toml"
+          }
+
+          plugin "$pinned"
+          output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )" ||
+            fail "it refused the release the manifest pins:"
+          [ "$(cat "$TMPDIR/plugin/bin/bdi")" = "bdi 0.2.0" ] ||
+            fail "it installed something other than the pinned release:"
+          if grep -q /v0.3.0/ "$RELEASES/requested"; then
+            fail "it fetched from the plugin's version rather than the pin:"
+          fi
+
+          # A replaced release replaces its published sha256 as well, and the
+          # hash the repo names is what refuses it.
+          publish 0.2.0 "a replaced bdi"
+          plugin "$pinned"
+          if output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )"; then
+            fail "it installed a binary whose hash the manifest does not name:"
+          fi
+          [ ! -e "$TMPDIR/plugin/bin/bdi" ] ||
+            fail "it left the refused binary in bin/:"
+          case "$output" in
+            *"$pinned"*) ;;
+            *) fail "the refusal did not name the hash the manifest pins:" ;;
+          esac
+
+          plugin ""
+          if output="$( sh "$TMPDIR/plugin/herdr/fetch.sh" 2>&1 )"; then
+            fail "it installed a binary the manifest names no hash for:"
+          fi
+          [ ! -e "$TMPDIR/plugin/bin/bdi" ] ||
+            fail "it installed a binary the manifest names no hash for:"
+
+          touch $out
+        '';
+
+        # A release's binaries are built after the pull request that versions
+        # it, so their hashes reach herdr-plugin.toml in a pull request after
+        # the release has published.
+        pinBdi = pkgs.writeShellScriptBin "pin-bdi" ''
+          set -u
+          # curl comes after the caller's PATH, so a test can stand in for GitHub.
+          PATH="${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.gawk ]}:$PATH:${pkgs.curl}/bin"
+
+          if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+            echo "usage: pin-bdi <version> [directory]" >&2
+            echo >&2
+            echo "Pins herdr-plugin.toml's [bdi] table to the published release <version>," >&2
+            echo "writing the sha256 of its binary for each target the table names." >&2
+            exit 2
+          fi
+
+          version="$1"
+          cd "''${2:-.}" || exit 1
+
+          targets="$(awk '
+            /^\[/ { bdi = ($0 == "[bdi]"); next }
+            bdi && /=/ && !/^[[:space:]]*#/ {
+              key = $0
+              sub(/[[:space:]]*=.*/, "", key)
+              sub(/^[[:space:]]+/, "", key)
+              if (key != "version") print key
+            }
+          ' herdr-plugin.toml)"
+          if [ -z "$targets" ]; then
+            echo "herdr-plugin.toml has no [bdi] table naming a target, so there is nothing to pin." >&2
+            exit 1
+          fi
+
+          base="https://github.com/CodeForBreakfast/beady-eye/releases/download/v$version"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          fetch() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$1" -o "$2"; }
+
+          table="version = \"$version\""
+          for target in $targets; do
+            asset="bdi-$target"
+            if ! fetch "$base/$asset" "$tmp/bdi" || ! fetch "$base/$asset.sha256" "$tmp/bdi.sha256"; then
+              echo "v$version publishes no $asset with its sha256, so nothing was pinned." >&2
+              exit 1
+            fi
+            actual="$(sha256sum "$tmp/bdi" | cut -d' ' -f1)"
+            published="$(cut -d' ' -f1 "$tmp/bdi.sha256")"
+            if [ "$actual" != "$published" ]; then
+              echo "v$version's $asset is not the binary its published sha256 names, so nothing was pinned." >&2
+              echo "Published $published, downloaded $actual." >&2
+              exit 1
+            fi
+            table="$table"$'\n'"$target = \"$actual\""
+          done
+
+          # The table's body is replaced whole, up to the next table, which
+          # keeps the blank line that set it apart.
+          table="$table" awk '
+            /^\[/ && pinning { pinning = 0; print "" }
+            pinning { next }
+            { print }
+            $0 == "[bdi]" { print ENVIRON["table"]; pinning = 1 }
+          ' herdr-plugin.toml > "$tmp/manifest" || exit 1
+          cp "$tmp/manifest" herdr-plugin.toml || exit 1
+          echo "Pinned bdi $version in herdr-plugin.toml."
+        '';
+
+        pinBdiTest = pkgs.runCommand "pin-bdi-test"
+          { nativeBuildInputs = [ pinBdi ]; } ''
+          set -u
+          ${fakeReleases}
+
+          fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
+
+          tree="$TMPDIR/tree"
+          mkdir -p "$tree/herdr"
+          cp ${sourceOf [ ./herdr ]}/herdr/fetch.sh "$tree/herdr/"
+          {
+            printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' ""
+            printf '%s\n' '# The release fetch.sh installs.' '[bdi]' 'version = "0.1.0"'
+            # TOML takes a tab beside the `=` as well as a space.
+            for target in $targets; do printf '%s =\t"%s"\n' "$target" stale; done
+            printf '%s\n' "" '[[panes]]' 'id = "eye"'
+          } > "$tree/herdr-plugin.toml"
+          cp "$tree/herdr-plugin.toml" "$TMPDIR/before"
+
+          unchanged() {
+            cmp -s "$tree/herdr-plugin.toml" "$TMPDIR/before" ||
+              fail "it rewrote the manifest when it $1:"
+          }
+
+          # A release missing a target pins nothing, rather than a table that
+          # leaves one machine on the release before.
+          publish 0.2.0 "bdi 0.2.0"
+          rm "$RELEASES/v0.2.0/bdi-x86_64-apple-darwin"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned a release with a target missing:"
+          fi
+          unchanged "found a target missing"
+
+          # A binary that disagrees with the sha256 published beside it was
+          # replaced or corrupted, and pinning it would bless that.
+          publish 0.2.0 "bdi 0.2.0"
+          printf 'something else\n' > "$RELEASES/v0.2.0/bdi-aarch64-apple-darwin"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned a binary its published sha256 disagrees with:"
+          fi
+          unchanged "found a binary its published sha256 disagrees with"
+
+          # `nix run` gives it the caller's PATH, which may hold none of the
+          # tools it runs, so here the PATH holds only the fake downloader.
+          publish 0.2.0 "bdi 0.2.0"
+          output="$( PATH="$TMPDIR/bin" ${pinBdi}/bin/pin-bdi 0.2.0 "$tree" 2>&1 )" ||
+            fail "it refused a whole release:"
+          hash="$(printf 'bdi 0.2.0\n' | sha256sum | cut -d' ' -f1)"
+          {
+            printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' ""
+            printf '%s\n' '# The release fetch.sh installs.' '[bdi]' 'version = "0.2.0"'
+            for target in $targets; do printf '%s = "%s"\n' "$target" "$hash"; done
+            printf '%s\n' "" '[[panes]]' 'id = "eye"'
+          } > "$TMPDIR/expected"
+          output="$(diff "$TMPDIR/expected" "$tree/herdr-plugin.toml")" ||
+            fail "the manifest is not the one pinned to 0.2.0:"
+
+          # What it pins is what herdr's build step then installs.
+          output="$( sh "$tree/herdr/fetch.sh" 2>&1 )" ||
+            fail "fetch.sh refused the release pin-bdi pinned:"
+
+          printf '%s\n' 'id = "example.plugin"' 'version = "0.2.0"' > "$tree/herdr-plugin.toml"
+          cp "$tree/herdr-plugin.toml" "$TMPDIR/before"
+          if output="$( pin-bdi 0.2.0 "$tree" 2>&1 )"; then
+            fail "it pinned into a manifest with no [bdi] table:"
+          fi
+          unchanged "had no [bdi] table"
+
+          touch $out
+        '';
+
         # The Claude Code plugin releases on a version of its own, which its
-        # plugin.json declares. Its npm package carries it too, and its
-        # .mcp.json starts the server at it, so a bump that forgets either
-        # installs one release's plugin over another release's server. The
-        # README's install line pins a plugin tag wherever it carries one.
+        # plugin.json declares. Its npm package carries it too, and the server
+        # bundled from that package reports it. The README's install line pins
+        # a plugin tag wherever it carries one.
         claudePluginVersionsAgree = pkgs.writeShellScriptBin "claude-plugin-versions-agree" ''
           set -u
 
@@ -2175,7 +2419,6 @@ $pinned"
           jq=${pkgs.jq}/bin/jq
 
           version="$($jq -r .version plugin/.claude-plugin/plugin.json)"
-          package="$($jq -r .name plugin/package.json)"
 
           wrong=""
           disagrees() { wrong="$wrong  $1"$'\n'; }
@@ -2183,11 +2426,6 @@ $pinned"
           packaged="$($jq -r .version plugin/package.json)"
           [ "$packaged" = "$version" ] ||
             disagrees "plugin/package.json declares $packaged."
-
-          pinned="$($jq -r '.mcpServers[].args[]' plugin/.mcp.json |
-            sed -n "s|^$package@||p")"
-          [ "$pinned" = "$version" ] ||
-            disagrees "plugin/.mcp.json starts $package at ''${pinned:-no version}."
 
           for tag in $(grep -oE 'CodeForBreakfast/beady-eye[@#]plugin-v[^[:space:]`"]+' README.md |
             sed 's|.*plugin-v|plugin-v|' | sort -u); do
@@ -2218,9 +2456,7 @@ $pinned"
               > "$tree/plugin/.claude-plugin/plugin.json"
             printf '{ "name": "@example/server", "version": "%s" }\n' "$2" \
               > "$tree/plugin/package.json"
-            printf '{ "mcpServers": { "example": { "command": "npx", "args": ["-y", "%s"] } } }\n' "$3" \
-              > "$tree/plugin/.mcp.json"
-            printf '%s\n' "$4" > "$tree/README.md"
+            printf '%s\n' "$3" > "$tree/README.md"
           }
 
           fail() { echo "FAIL: $1"; echo "$output"; exit 1; }
@@ -2241,25 +2477,17 @@ $pinned"
 
           pin='$ claude plugin marketplace add CodeForBreakfast/beady-eye@plugin-v0.2.0'
 
-          sites 0.2.0 0.2.0 @example/server@0.2.0 "$pin"
-          accepts "it refused four sites that agree:"
+          sites 0.2.0 0.2.0 "$pin"
+          accepts "it refused three sites that agree:"
 
           # A README with no install line pins nothing to disagree with.
-          sites 0.2.0 0.2.0 @example/server@0.2.0 'no pin here'
+          sites 0.2.0 0.2.0 'no pin here'
           accepts "it refused a README that pins no plugin tag:"
 
-          sites 0.2.0 0.1.0 @example/server@0.2.0 "$pin"
+          sites 0.2.0 0.1.0 "$pin"
           refuses "it accepted a package left on the previous version:" "plugin/package.json declares 0.1.0"
 
-          sites 0.2.0 0.2.0 @example/server@0.1.0 "$pin"
-          refuses "it accepted a server started at the previous version:" "starts @example/server at 0.1.0"
-
-          # The pin has to name the package itself, so a server started under
-          # another name is no pin at all.
-          sites 0.2.0 0.2.0 @example/other@0.2.0 "$pin"
-          refuses "it read another package's pin as the server's:" "at no version"
-
-          sites 0.2.0 0.2.0 @example/server@0.2.0 \
+          sites 0.2.0 0.2.0 \
             '$ claude plugin marketplace add CodeForBreakfast/beady-eye#plugin-v0.1.0'
           refuses "it accepted a README pinning the previous plugin tag:" "to plugin-v0.1.0"
 
@@ -3799,8 +4027,8 @@ and a second line"
         # place `nix flake check` holds together for its track. For bdi those
         # are Cargo.toml, Cargo.lock, README's flake pin and herdr-plugin.toml.
         # For the Claude Code plugin they are its plugin.json, its
-        # package.json, the server version its .mcp.json starts and README's
-        # marketplace pin. Main never carries it.
+        # package.json, the server bundled from it and README's marketplace
+        # pin. Main never carries it.
         stampVersion = pkgs.writeShellScriptBin "stamp-version" ''
           set -u
 
@@ -3859,16 +4087,30 @@ and a second line"
                 "s|(github:CodeForBreakfast/beady-eye/)v[^\"[:space:]]+|\1v$version|g"
               ;;
             plugin)
+              manifests="plugin/.claude-plugin/plugin.json plugin/package.json"
+              for manifest in $manifests; do
+                cp "$manifest" "$manifest.unstamped"
+              done
+
               # Edited in place rather than through jq, which would reformat
               # each file whole. Only a top-level key sits two spaces in.
-              for manifest in plugin/.claude-plugin/plugin.json plugin/package.json; do
+              for manifest in $manifests; do
                 rewrite "$manifest" sed -E \
                   "s|^(  \"version\": )\"[^\"]*\"|\1\"$version\"|"
               done
 
-              package="$(${pkgs.jq}/bin/jq -r .name plugin/package.json)"
-              rewrite plugin/.mcp.json sed \
-                "s|\"$package@[^\"]*\"|\"$package@$version\"|"
+              # The server reports the version, so its bundle is built again.
+              # A bundle that does not build leaves the manifests as they were,
+              # so the same version can be stamped once the cause is fixed.
+              if ! ${buildPluginBundle}/bin/build-plugin-bundle plugin; then
+                for manifest in $manifests; do
+                  mv "$manifest.unstamped" "$manifest"
+                done
+                exit 1
+              fi
+              for manifest in $manifests; do
+                rm "$manifest.unstamped"
+              done
 
               rewrite README.md sed -E \
                 "s|(CodeForBreakfast/beady-eye[@#]plugin-v)[^[:space:]\`\"]+|\1$version|g"
@@ -3977,22 +4219,22 @@ and a second line"
           {
             "name": "@example/server",
             "version": "1.1.0",
+            "scripts": {
+              "build": "bun build src/main.ts --target node --outfile dist/server.js"
+            },
             "dependencies": {
               "example-lib": "1.1.0"
             }
           }
           EOF
 
-          cat > "$tree/plugin/.mcp.json" <<'EOF'
-          {
-            "mcpServers": {
-              "example": {
-                "command": "npx",
-                "args": ["-y", "@example/server@1.1.0"]
-              }
-            }
-          }
+          mkdir -p "$tree/plugin/src" "$tree/plugin/dist"
+          cat > "$tree/plugin/src/main.ts" <<'EOF'
+          import { version } from '../package.json'
+          console.log(version)
           EOF
+          echo 'console.log("1.1.0")' > "$tree/plugin/dist/server.js"
+          install -m 644 ${./plugin/bun.lock} "$tree/plugin/bun.lock"
 
           cat > "$tree/README.md" <<'EOF'
           inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v1.1.0";
@@ -4000,7 +4242,7 @@ and a second line"
           EOF
 
           output="$( stamp-version plugin 1.2.0-rc.3 "$tree" 2>&1 )" ||
-            fail "it refused a tree holding all four of the plugin's places:"
+            fail "it refused a tree holding all of the plugin's places:"
 
           output="$( claude-plugin-versions-agree "$tree" 2>&1 )" ||
             fail "the plugin's places do not agree once stamped:"
@@ -4013,9 +4255,9 @@ and a second line"
           grep -qF '"example-lib": "1.1.0"' "$tree/plugin/package.json" ||
             fail "a dependency's version was stamped as the package's:"
 
-          output="$( cat "$tree/plugin/.mcp.json" )"
-          grep -qF '"@example/server@1.2.0-rc.3"' "$tree/plugin/.mcp.json" ||
-            fail ".mcp.json does not start the candidate's server:"
+          output="$( cat "$tree/plugin/dist/server.js" )"
+          grep -qF '1.2.0-rc.3' "$tree/plugin/dist/server.js" ||
+            fail "the bundled server does not report the candidate:"
 
           output="$( cat "$tree/README.md" )"
           grep -qF 'beady-eye#plugin-v1.2.0-rc.3' "$tree/README.md" ||
@@ -4023,15 +4265,30 @@ and a second line"
           grep -qF 'github:CodeForBreakfast/beady-eye/v1.1.0' "$tree/README.md" ||
             fail "bdi's flake pin was stamped with the plugin's version:"
 
-          # A server started under another name is no pin, so it is refused by
-          # name rather than left starting the published server.
-          sed -i 's|@example/server@|@example/other@|' "$tree/plugin/.mcp.json"
+          # A server that no longer builds leaves the bundle on the version
+          # before, so the stamp is refused rather than reported done.
+          printf 'import { missing } from "./nowhere"\nconsole.log(missing)\n' > "$tree/plugin/src/main.ts"
           output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
-          [ "$status" = 1 ] || fail "expected exit 1 for a .mcp.json without the server's pin, got $status:"
+          [ "$status" = 1 ] || fail "expected exit 1 for a server that does not build, got $status:"
+          output="$( claude-plugin-versions-agree "$tree" 2>&1 )" ||
+            fail "a refused stamp left the plugin's places disagreeing:"
+
+          # The bundle is built with the dependencies this flake's lock
+          # installs, so a tree locking others is refused rather than bundled
+          # with the wrong ones.
+          printf 'import { version } from "../package.json"\nconsole.log(version)\n' > "$tree/plugin/src/main.ts"
+          echo '{}' > "$tree/plugin/bun.lock"
+          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" && status=0 || status=$?
+          [ "$status" = 1 ] || fail "expected exit 1 for a tree locking other dependencies, got $status:"
           case "$output" in
-            *plugin/.mcp.json*) ;;
-            *) fail "the refusal did not name plugin/.mcp.json:" ;;
+            *plugin/bun.lock*) ;;
+            *) fail "the refusal did not name plugin/bun.lock:" ;;
           esac
+
+          # Once the cause is fixed, the same version stamps at once.
+          install -m 644 ${./plugin/bun.lock} "$tree/plugin/bun.lock"
+          output="$( stamp-version plugin 1.2.0-rc.4 "$tree" 2>&1 )" ||
+            fail "a retry of the refused version was itself refused:"
 
           output="$( stamp-version 2>&1 )" && status=0 || status=$?
           [ "$status" = 2 ] || fail "expected exit 2 with no argument, got $status:"
@@ -4159,8 +4416,318 @@ and a second line"
           dontFixup = true;
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-ePTsz9+nLgDzUAagE8bLl5XxkMQgwNJzgRmsGOK/qX0=";
+          outputHash = "sha256-ue+4BoBRExnt+wfNIcyZWp6TVN9F5EvWopffbht52Ig=";
         };
+
+        # Writes plugin/dist/server.js, the bundle the plugin starts its server
+        # from, as `bun run build` in a checkout does. bun names each module in
+        # the bundle by its real path from where it builds, so node_modules is
+        # copied in rather than linked, which would write store paths into it.
+        buildPluginBundle = pkgs.writeShellScriptBin "build-plugin-bundle" ''
+          set -eu
+
+          plugin="$(cd "$1" && pwd)"
+          cmp -s "$plugin/bun.lock" ${./plugin/bun.lock} || {
+            echo "plugin/bun.lock is not the lock this flake installs, so its bundle would carry other dependencies." >&2
+            exit 1
+          }
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          for entry in "$plugin"/* "$plugin"/.[!.]*; do
+            [ -e "$entry" ] || continue
+            case "''${entry##*/}" in
+              node_modules | dist) ;;
+              *) cp -r "$entry" "$work/" ;;
+            esac
+          done
+          cp -r ${pluginModules}/node_modules "$work/node_modules"
+          chmod -R u+w "$work"
+
+          (cd "$work" && HOME="$work" PATH="${pkgs.bun}/bin:$PATH" bun run build) >&2
+          mkdir -p "$plugin/dist"
+          cp "$work/dist/server.js" "$plugin/dist/server.js"
+        '';
+
+        # `web/`, the workspace that bundles A2UI's Lit renderer into the
+        # script `bdi web` serves to draw a bead's A2UI surface. Its modules
+        # are fixed-output for the reasons the plugin's are, and named by the
+        # lock for the same reason. Scripts stay off, so installing runs none
+        # of the packages' code.
+        webModules = pkgs.stdenvNoCC.mkDerivation {
+          name = "beady-eye-web-modules-${builtins.hashFile "sha256" ./web/bun.lock}";
+          src = sourceOf [ ./web/package.json ./web/bun.lock ];
+          nativeBuildInputs = [ pkgs.bun ];
+          buildPhase = ''
+            export HOME=$TMPDIR
+            cd web
+            bun install --frozen-lockfile --no-progress --omit=optional --ignore-scripts
+          '';
+          installPhase = "mkdir $out && cp -r node_modules $out";
+          dontFixup = true;
+          outputHashMode = "recursive";
+          outputHashAlgo = "sha256";
+          outputHash = "sha256-9qgYfN4bNzH9xOcETmFeaNaMsIb/tdgoaaYiWevrTxo=";
+        };
+
+        # Writes src/view/draw/html/surface.js, the script `bdi web` serves,
+        # as `bun run build` in web/ does, into the tree whose root it is
+        # given. The crate carries the script, so installing bdi needs no
+        # JavaScript toolchain.
+        buildSurfaceScript = pkgs.writeShellScriptBin "build-surface-script" ''
+          set -eu
+
+          tree="$(cd "$1" && pwd)"
+          cmp -s "$tree/web/bun.lock" ${./web/bun.lock} || {
+            echo "web/bun.lock is not the lock this flake installs, so its script would carry other dependencies." >&2
+            exit 1
+          }
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          mkdir -p "$work/web" "$work/src/view/draw/html"
+          cp -r "$tree/web/package.json" "$tree/web/bun.lock" "$tree/web/build.js" "$tree/web/src" "$work/web/"
+          cp -r ${webModules}/node_modules "$work/web/node_modules"
+          chmod -R u+w "$work"
+
+          (cd "$work/web" && HOME="$work" PATH="${pkgs.bun}/bin:$PATH" bun run build) >&2
+          cp "$work/src/view/draw/html/surface.js" "$tree/src/view/draw/html/surface.js"
+        '';
+
+        # Writes a fixed-output hash into flake.nix: the first `outputHash`
+        # inside the block that opens with the attribute, and none outside
+        # it, so a lock that moves under one module set moves that set's
+        # hash alone.
+        setOutputHash = pkgs.writeShellScriptBin "set-output-hash" ''
+          set -eu
+
+          if [ $# -ne 3 ]; then
+            echo "usage: set-output-hash <flake.nix> <attribute> <sha256 hash in SRI form>" >&2
+            exit 2
+          fi
+          file="$1"
+          attribute="$2"
+          hash="$3"
+
+          if ! [[ "$hash" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "set-output-hash: '$hash' is not a sha256 hash in SRI form." >&2
+            exit 2
+          fi
+
+          written="$(mktemp)"
+          trap 'rm -f "$written"' EXIT
+          awk -v attribute="$attribute" -v hash="$hash" '
+            block && $0 == closing { block = 0 }
+            block && !set && /^ *outputHash = "[^"]*";$/ {
+              sub(/"[^"]*"/, "\"" hash "\"")
+              set = 1
+            }
+            !opened && $0 ~ ("^ *" attribute " = ") {
+              opened = block = 1
+              match($0, /^ */)
+              closing = substr($0, 1, RLENGTH) "};"
+            }
+            { print }
+            END { exit !set }
+          ' "$file" > "$written" || {
+            echo "set-output-hash: $file has no block for $attribute holding an outputHash." >&2
+            exit 1
+          }
+          cat "$written" > "$file"
+        '';
+
+        setOutputHashTest = pkgs.runCommand "set-output-hash-test"
+          { nativeBuildInputs = [ setOutputHash ]; } ''
+          set -u
+
+          old=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          other=sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          new=sha256-EFUdrtf6Rn0LWIJufrmg8q99aT3jGfLvd1//zaJEufY=
+
+          fail() { echo "FAIL: $1"; echo "$output"; cat flake.nix; exit 1; }
+
+          flake() {
+            cat > flake.nix <<EOF
+          firstModules = mkDerivation {
+            name = "first";
+            outputHash = "$old";
+          };
+          emptyModules = mkDerivation {
+            name = "empty";
+          };
+          secondModules = mkDerivation {
+            outputHash = "$other";
+          };
+          EOF
+          }
+
+          sets() {
+            output="$( set-output-hash flake.nix "$1" "$2" 2>&1 )" && status=0 || status=$?
+            [ "$status" = 0 ] || fail "it refused to set $1's hash:"
+          }
+
+          refuses() {
+            cp flake.nix before
+            output="$( set-output-hash flake.nix "$1" "$2" 2>&1 )" && status=0 || status=$?
+            [ "$status" = "$3" ] || fail "expected exit $3 setting $1 to '$2', got $status:"
+            cmp -s before flake.nix || fail "a refusal still wrote flake.nix:"
+          }
+
+          flake
+          sets firstModules "$new"
+          grep -qxF "  outputHash = \"$new\";" flake.nix || fail "the first set's hash did not move:"
+          grep -qxF "  outputHash = \"$other\";" flake.nix || fail "the second set's hash moved too:"
+          grep -qF "$old" flake.nix && fail "the old hash is still in flake.nix:"
+          [ "$(grep -c . flake.nix)" = 10 ] || fail "lines other than the hash changed:"
+
+          # The second block follows one with no hash of its own. Looking past
+          # that block's end would set the second's hash under the first's name.
+          flake
+          refuses emptyModules "$new" 1
+          case "$output" in *emptyModules*) ;; *) fail "the refusal did not name the attribute:" ;; esac
+
+          flake
+          refuses missingModules "$new" 1
+
+          # Whatever is given is written into a Nix file, so only a hash's
+          # shape gets there.
+          flake
+          refuses firstModules 'sha256-x"; builder = "evil' 2
+          refuses firstModules "$old $new" 2
+          refuses firstModules "sha512-$new" 2
+          refuses firstModules "$new
+          $new" 2
+
+          touch $out
+        '';
+
+        # Brings every file a lock builds up to that lock, in the checkout
+        # whose root it is given: each module set's hash, then the plugin's
+        # bundle and the surface script built from those modules. A set whose
+        # lock has not moved builds under its old hash, because the lock is
+        # in its name. One whose lock has moved fails on its hash, and nix
+        # says what the hash should be.
+        rebuildLockArtefacts = pkgs.writeShellScriptBin "rebuild-lock-artefacts" ''
+          set -eu
+
+          tree="$(cd "''${1:-.}" && pwd)"
+
+          # <package> <attribute that defines it in flake.nix>
+          move_hash() {
+            if output="$(nix build --no-link "$tree#$1" 2>&1)"; then
+              return
+            fi
+            got="$(printf '%s\n' "$output" | sed -n 's/^ *got: *\(sha256-[^ ]*\)$/\1/p')"
+            if [ -z "$got" ]; then
+              printf '%s\n' "$output" >&2
+              echo "rebuild-lock-artefacts: $1 did not build, and not because of its hash." >&2
+              exit 1
+            fi
+            ${setOutputHash}/bin/set-output-hash "$tree/flake.nix" "$2" "$got"
+            echo "$2's hash is now $got." >&2
+            nix build --no-link "$tree#$1"
+          }
+
+          move_hash plugin-modules pluginModules
+          move_hash web-modules webModules
+          nix run "$tree#build-plugin-bundle" -- "$tree/plugin"
+          nix run "$tree#build-surface-script" -- "$tree"
+        '';
+
+        # nix here is a stand-in that answers as nix does: a module set builds
+        # only under the hash its lock installs to, and says that hash when it
+        # does not.
+        rebuildLockArtefactsTest = pkgs.runCommand "rebuild-lock-artefacts-test"
+          { nativeBuildInputs = [ rebuildLockArtefacts ]; } ''
+          set -u
+
+          old=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          web=sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          installs=sha256-EFUdrtf6Rn0LWIJufrmg8q99aT3jGfLvd1//zaJEufY=
+
+          tree="$TMPDIR/tree"
+          calls="$TMPDIR/calls"
+          mkdir -p "$TMPDIR/bin" "$tree"
+
+          cat > "$TMPDIR/bin/nix" <<'EOF'
+          #!${pkgs.runtimeShell}
+          echo "$*" >> "$CALLS"
+          [ "$1" = build ] || exit 0
+          ref="$3"
+          if [ -n "''${UNREACHABLE:-}" ]; then
+            echo "error: unable to download 'https://registry.npmjs.org/a-package': Could not resolve host" >&2
+            exit 1
+          fi
+          case "$ref" in
+            *#plugin-modules) attribute=pluginModules; wanted="$INSTALLS" ;;
+            *#web-modules) attribute=webModules; wanted="$WEB" ;;
+          esac
+          specified="$(sed -n "/^ *$attribute = /,/^ *};/s/^ *outputHash = \"\(.*\)\";$/\1/p" "''${ref%#*}/flake.nix")"
+          [ "$specified" = "$wanted" ] && exit 0
+          echo "error: hash mismatch in fixed-output derivation '/nix/store/aaaa-$attribute.drv':" >&2
+          echo "         specified: $specified" >&2
+          echo "            got:    $wanted" >&2
+          exit 1
+          EOF
+          chmod +x "$TMPDIR/bin/nix"
+          export PATH="$TMPDIR/bin:$PATH" CALLS="$calls" INSTALLS="$installs" WEB="$web"
+
+          flake() {
+            cat > "$tree/flake.nix" <<EOF
+                  pluginModules = pkgs.stdenvNoCC.mkDerivation {
+                    outputHash = "$1";
+                  };
+                  webModules = pkgs.stdenvNoCC.mkDerivation {
+                    outputHash = "$2";
+                  };
+          EOF
+            : > "$calls"
+          }
+
+          fail() { echo "FAIL: $1"; echo "$output"; cat "$tree/flake.nix"; cat "$calls"; exit 1; }
+
+          rebuilds() {
+            output="$( rebuild-lock-artefacts "$tree" 2>&1 )" && status=0 || status=$?
+            [ "$status" = 0 ] || fail "it failed on a tree whose locks build:"
+            grep -qxF "run $tree#build-plugin-bundle -- $tree/plugin" "$calls" ||
+              fail "it did not rebuild the plugin's bundle in the tree:"
+            grep -qxF "run $tree#build-surface-script -- $tree" "$calls" ||
+              fail "it did not rebuild the surface script in the tree:"
+          }
+
+          flake "$old" "$web"
+          rebuilds
+          grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
+            fail "the plugin's modules did not move to the hash nix reported:"
+          grep -qF "outputHash = \"$web\";" "$tree/flake.nix" ||
+            fail "the web modules' hash moved though their lock did not:"
+          [ "$(grep -c '^build ' "$calls")" = 3 ] ||
+            fail "it did not build the moved set again under its new hash:"
+
+          flake "$installs" "$old"
+          rebuilds
+          grep -qF "outputHash = \"$web\";" "$tree/flake.nix" ||
+            fail "the web modules did not move to the hash nix reported:"
+          grep -qF "outputHash = \"$installs\";" "$tree/flake.nix" ||
+            fail "the plugin's modules' hash moved though their lock did not:"
+
+          flake "$installs" "$web"
+          cp "$tree/flake.nix" "$TMPDIR/before"
+          rebuilds
+          cmp -s "$TMPDIR/before" "$tree/flake.nix" || fail "it moved a hash no lock moved:"
+
+          # A failure that is not the hash's gives nix's own words, and the
+          # bundles are not rebuilt from modules that never arrived.
+          flake "$old" "$web"
+          cp "$tree/flake.nix" "$TMPDIR/before"
+          output="$( UNREACHABLE=1 rebuild-lock-artefacts "$tree" 2>&1 )" && status=0 || status=$?
+          [ "$status" = 1 ] || fail "expected exit 1 when the modules cannot be fetched, got $status:"
+          case "$output" in *"Could not resolve host"*) ;; *) fail "it did not pass on what nix said:" ;; esac
+          cmp -s "$TMPDIR/before" "$tree/flake.nix" || fail "it moved a hash when nix reported none:"
+          grep -q '^run ' "$calls" && fail "it rebuilt the bundles without their modules:"
+
+          touch $out
+        '';
 
         # commy type-checks with Effect's build of tsc, which adds the Effect
         # language service's diagnostics to the compiler's own. Its npm
@@ -4333,10 +4900,20 @@ and a second line"
           await-ci-verdict = awaitCiVerdict;
           conventional-subject = conventionalSubject;
           next-candidate = nextCandidate;
+          pin-bdi = pinBdi;
           release-plan = releasePlan;
           stamp-version = stampVersion;
           tap-formula = tapFormula;
           unbuilt-checks = unbuiltChecks;
+
+          # rebuild-lock-artefacts builds and runs these by name from the
+          # tree it is given, so each reads that tree's flake.nix after the
+          # hash in it has moved.
+          plugin-modules = pluginModules;
+          web-modules = webModules;
+          build-plugin-bundle = buildPluginBundle;
+          build-surface-script = buildSurfaceScript;
+          rebuild-lock-artefacts = rebuildLockArtefacts;
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux { inherit image; };
 
         # `nix run github:CodeForBreakfast/beady-eye#web-demo -- --help` says
@@ -4359,7 +4936,6 @@ and a second line"
             claude-plugin-versions-agree ${sourceOf [
               ./plugin/.claude-plugin/plugin.json
               ./plugin/package.json
-              ./plugin/.mcp.json
               ./README.md
             ]}
             touch $out
@@ -4385,6 +4961,35 @@ and a second line"
           palette = checkOf "palette" null [ coloursComeFromThePalette ]
             "colours-come-from-the-palette";
           palette-test = coloursComeFromThePaletteTest;
+
+          # A marketplace installs the plugin from its tag, so the bundle its
+          # server starts from is committed, and has to be what its source and
+          # lock build.
+          plugin-bundle = pkgs.runCommand "beady-eye-plugin-bundle" { } ''
+            cp -r ${pluginSource}/plugin plugin
+            chmod -R u+w plugin
+            ${buildPluginBundle}/bin/build-plugin-bundle plugin
+            cmp -s plugin/dist/server.js ${pluginSource}/plugin/dist/server.js || {
+              echo "plugin/dist/server.js is not what the plugin's source and lock build."
+              echo "Run 'bun run build' in plugin/ and commit the bundle it writes."
+              exit 1
+            }
+            touch $out
+          '';
+          # The script `bdi web` serves is committed, so a crate installed
+          # from crates.io carries it, and has to be what web/'s source and
+          # lock build.
+          surface-script = pkgs.runCommand "beady-eye-surface-script" { } ''
+            cp -r ${sourceOf [ ./web ./src/view/draw/html/surface.js ]} tree
+            chmod -R u+w tree
+            ${buildSurfaceScript}/bin/build-surface-script tree
+            cmp -s tree/src/view/draw/html/surface.js ${./src/view/draw/html/surface.js} || {
+              echo "src/view/draw/html/surface.js is not what web/'s source and lock build."
+              echo "Run 'bun install --frozen-lockfile --ignore-scripts' and 'bun run build' in web/, and commit the script it writes."
+              exit 1
+            }
+            touch $out
+          '';
           plugin-lint = pluginCheck "lint" pluginTools "biome check .";
           plugin-test = pluginCheck "test" pluginTools "bun test";
           plugin-typecheck = pluginCheck "typecheck" pluginTools "tsc --noEmit -p .";
@@ -4396,6 +5001,10 @@ and a second line"
             touch $out
           '';
           plugin-version-test = pluginDeclaresTheVersionTest;
+          herdr-fetch-test = herdrFetchTest;
+          pin-bdi-test = pinBdiTest;
+          rebuild-lock-artefacts-test = rebuildLockArtefactsTest;
+          set-output-hash-test = setOutputHashTest;
 
           # A source of its own, holding the two files this reads. It cannot be
           # a `checkOf` entry the way the scans above are: those are built from

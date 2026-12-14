@@ -9,6 +9,7 @@ use crate::app::Awaited;
 pub use crate::collect::bd::Write;
 use crate::model::join::BeadKey;
 
+pub mod a2ui;
 pub mod address;
 pub mod bindings;
 pub mod draw;
@@ -16,6 +17,7 @@ pub mod fitted;
 pub mod forest;
 pub mod lines;
 pub mod markdown;
+pub mod offered;
 pub mod palette;
 pub mod phrase;
 pub mod query;
@@ -23,6 +25,7 @@ pub mod row;
 pub mod sgr;
 pub mod show;
 pub mod tail;
+pub mod unread;
 
 /// The one way to ask what a widget drew, reachable from every test that
 /// renders to a buffer — `view/` and `tui/` alike, which is why it sits here
@@ -116,6 +119,9 @@ pub enum Action {
     ShowBead,
     /// Move the bead view to the next bead the bead it is showing names.
     NextRelated,
+    /// Move the bead view back to the one before, the way `NextRelated`
+    /// came.
+    PreviousRelated,
     /// Go back to the forest from the bead view, onto the row it was opened
     /// from.
     Back,
@@ -216,6 +222,8 @@ pub enum Said {
     /// the whole answer and the foot only spoke up when a second tracker held
     /// the same id.
     Matched { key: BeadKey, at: usize, of: usize },
+    /// A write handed to bd that bd has yet to answer.
+    Writing { bead: BeadKey, write: Write },
     /// A write bd made to the bead.
     Written { bead: BeadKey, write: Write },
     /// A write that was not made, and why: bd's own words where bd refused
@@ -225,6 +233,16 @@ pub enum Said {
         write: Write,
         why: String,
     },
+    /// The link a press on a Button of a bead's A2UI surface handed to the
+    /// system's opener, which may still fail to open it.
+    Opening(String),
+    /// A link a press did not open, and why.
+    NotOpened { url: String, why: String },
+    /// Why a value the reader entered into an input of a bead's A2UI surface
+    /// did not change it.
+    NotEntered(String),
+    /// The bead whose comments bd would not read for the bead window.
+    CommentsNotRead(BeadKey),
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -306,6 +324,10 @@ pub enum Notice {
     /// reports, while the watcher reads the rest. A view under a config other
     /// than the watcher's is the usual cause.
     UnansweredByTheWatcher(Vec<String>),
+    /// A watcher this run read through has gone, and none has answered
+    /// since. Each project draws what the watcher last said of it, aged as
+    /// the watcher dated it, until the run reads it itself.
+    WatcherDown,
     /// The inbound channel has stopped taking connections, for the reason
     /// given, so a change something reports does not reach this run. It
     /// comes off when the channel takes a connection again, because the
@@ -450,7 +472,7 @@ mod tests {
     use crate::collect::run::{FailureKind, Retained};
     use crate::model::join::JoinSource;
     use crate::model::snapshot::TrackerFailure;
-    use crate::model::types::testing::{an_unplaced, an_unreadable, an_unstarted};
+    use crate::model::types::testing::{an_unanswered, an_unplaced, an_unreadable, an_unstarted};
     use chrono::{TimeDelta, TimeZone};
     use pretty_assertions::assert_eq;
 
@@ -535,18 +557,26 @@ mod tests {
     /// Every way a tracker can refuse to be read. See [`every_failure_kind`].
     pub(super) fn every_tracker_failure() -> impl Iterator<Item = TrackerFailure> {
         std::iter::successors(
-            Some(TrackerFailure::NoEnvironment),
+            Some(TrackerFailure::NoEnvironment { error: None }),
             |failure| match failure {
-                TrackerFailure::NoEnvironment => Some(TrackerFailure::NoCredential),
+                TrackerFailure::NoEnvironment { .. } => Some(TrackerFailure::NoCredential),
                 TrackerFailure::NoCredential => Some(TrackerFailure::Auth { command: None }),
                 TrackerFailure::Auth { .. } => Some(TrackerFailure::Unavailable {
                     command: None,
                     said: None,
+                    unanswered: false,
                 }),
                 TrackerFailure::Unavailable { said: None, .. } => Some(an_unplaced()),
-                TrackerFailure::Unavailable { said: Some(_), .. } => {
-                    Some(TrackerFailure::NotInstalled { command: None })
-                }
+                TrackerFailure::Unavailable {
+                    said: Some(_),
+                    unanswered: false,
+                    ..
+                } => Some(an_unanswered()),
+                TrackerFailure::Unavailable {
+                    said: Some(_),
+                    unanswered: true,
+                    ..
+                } => Some(TrackerFailure::NotInstalled { command: None }),
                 TrackerFailure::NotInstalled { .. } => Some(TrackerFailure::Unstartable {
                     command: None,
                     error: None,
@@ -576,7 +606,8 @@ mod tests {
             Notice::ProjectNamedWithoutGit => {
                 Some(Notice::UnansweredByTheWatcher(vec!["dunwich".to_string()]))
             }
-            Notice::UnansweredByTheWatcher(_) => Some(Notice::ReportsNotTaken(
+            Notice::UnansweredByTheWatcher(_) => Some(Notice::WatcherDown),
+            Notice::WatcherDown => Some(Notice::ReportsNotTaken(
                 "Too many open files (os error 24)".to_string(),
             )),
             Notice::ReportsNotTaken(_) => None,
@@ -596,19 +627,34 @@ mod tests {
                 at: 1,
                 of: 2,
             }),
-            Said::Matched { .. } => Some(Said::Written {
+            Said::Matched { .. } => Some(Said::Writing {
                 bead: BeadKey {
                     project: "dunwich".to_string(),
                     id: "grv-1".to_string(),
                 },
                 write: Write::Close,
             }),
+            Said::Writing { bead, write } => Some(Said::Written {
+                bead: bead.clone(),
+                write: *write,
+            }),
             Said::Written { bead, write } => Some(Said::NotWritten {
                 bead: bead.clone(),
                 write: *write,
                 why: "grv-1 is already closed".to_string(),
             }),
-            Said::NotWritten { .. } => None,
+            Said::NotWritten { bead, .. } => Some(Said::CommentsNotRead(bead.clone())),
+            Said::CommentsNotRead(_) => Some(Said::Opening(
+                "https://charts.example.org/north".to_string(),
+            )),
+            Said::Opening(url) => Some(Said::NotOpened {
+                url: url.clone(),
+                why: "No such file or directory (os error 2)".to_string(),
+            }),
+            Said::NotOpened { .. } => {
+                Some(Said::NotEntered("write it as YYYY-MM-DD HH:MM".to_string()))
+            }
+            Said::NotEntered(_) => None,
         })
     }
 

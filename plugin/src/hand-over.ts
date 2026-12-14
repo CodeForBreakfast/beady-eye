@@ -17,9 +17,7 @@ export interface HandOver {
   readonly changes: Stream.Stream<SessionId | undefined>
 }
 
-/** The processes this one runs under, nearest first. Claude Code starts the
- * server with `npx`, so Claude Code is one of them without being the
- * parent. */
+/** The processes this one runs under, nearest first. */
 const ancestors = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const table = yield* spawner.lines(ChildProcess.make('ps', ['-A', '-o', 'pid=', '-o', 'ppid=']))

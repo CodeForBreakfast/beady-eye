@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub delivery: Delivery,
     #[serde(default)]
+    pub a2ui: A2ui,
+    #[serde(default)]
     pub changes: Changes,
     #[serde(default)]
     pub watcher: Watcher,
@@ -45,6 +47,8 @@ pub struct Config {
     pub gates: Gates,
     #[serde(default)]
     pub web: Web,
+    #[serde(default)]
+    pub bd: Bd,
     #[serde(default)]
     pub tui: Tui,
     #[serde(default)]
@@ -213,6 +217,15 @@ pub struct Project {
     /// stays silent about keeps drawing what the shared list says.
     #[serde(default)]
     pub badges: Vec<Badge>,
+    /// The GitHub repository a gate in this tracker waits in where the gate
+    /// names none, as `OWNER/REPO` or `HOST/OWNER/REPO`.
+    ///
+    /// bd asks gh about such a gate from the checkout it runs in, so a
+    /// project read through its checkout that names none takes the
+    /// repository gh would pick from the checkout's remotes. A project on a
+    /// server has no checkout, so this is the only way it has one.
+    #[serde(default)]
+    pub repo: Option<String>,
     /// Where this project is worked: the place it names, in each working
     /// tree git lists for its repository. Measured rather than configured, so
     /// nothing written by hand can outrank what git says.
@@ -231,14 +244,32 @@ pub struct Project {
 #[serde(from = "bool")]
 pub enum Poll {
     /// Polls until a producer says it covers the project, and not after.
-    /// What a project saying nothing about `poll` does.
+    /// What a project saying nothing about `poll` and naming no `serve` does.
     #[default]
     UntilCovered,
     /// `poll = true`: the reader chose the poll, and keeps it under cover.
+    /// Also what a project naming `serve` and saying nothing about `poll`
+    /// does.
     Always,
     /// `poll = false`: a claim that something else reports this project's
     /// changes, from the run's first read.
     Never,
+}
+
+impl Poll {
+    /// How a project kept current as this says is kept current beside the
+    /// bd serve at `serve`, where it names one.
+    ///
+    /// bd serve's stream carries only the writes bd journalled, and bd
+    /// journals a write only where the process making it asks bd to. So the
+    /// stream cannot stand in for the poll, and a project naming one keeps
+    /// its poll unless it says otherwise.
+    fn beside(self, serve: Option<SocketAddr>) -> Self {
+        match (self, serve) {
+            (Poll::UntilCovered, Some(_)) => Poll::Always,
+            (poll, _) => poll,
+        }
+    }
 }
 
 impl From<bool> for Poll {
@@ -735,6 +766,16 @@ pub struct Delivery {
     pub outcome_label: Option<String>,
 }
 
+/// Where a setup keeps a bead's A2UI surface. A2UI is not bd's, so the key
+/// has no default.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct A2ui {
+    /// The metadata key holding a bead's A2UI surface, and the one key
+    /// `bdi bd` sets or clears.
+    pub surface_key: Option<String>,
+}
+
 /// Where `bdi` watches for something saying a project's work has moved on.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -872,6 +913,40 @@ impl Gates {
     }
 }
 
+/// How `bdi` runs each `bd` it reads a tracker with.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bd {
+    /// How long one `bd` call is waited for before it is stopped and its
+    /// tracker reads as not answering. A dial of the tracker's server that
+    /// fails is tried again inside this time.
+    ///
+    /// Configured because what a healthy call costs follows the load on the
+    /// server, and a tracker whose calls always take longer than this is
+    /// never read. Under a load of 53 to 79 the slowest calls measured took
+    /// about 42s.
+    pub deadline_seconds: u64,
+}
+
+impl Default for Bd {
+    fn default() -> Self {
+        Self {
+            deadline_seconds: 60,
+        }
+    }
+}
+
+impl Bd {
+    /// Saturating at a century rather than refusing, because every value
+    /// past it says the same thing, a call no run sees stopped, and past
+    /// some of them the clock cannot say when the deadline falls.
+    pub fn deadline(&self) -> Duration {
+        Duration::from_secs(self.deadline_seconds).min(A_CENTURY)
+    }
+}
+
+const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
@@ -908,9 +983,10 @@ pub struct Tui {
     /// How long a collection may go unanswered before `bdi` reports the
     /// tracker as having stopped answering rather than as being read.
     ///
-    /// A collection blocks in `Command::output()`, which has no deadline, and
-    /// reports nothing until it is done — so without this a tracker hung for
-    /// an hour is drawn exactly as one asked half a second ago.
+    /// A collection is several `bd` calls one after another, and reports
+    /// nothing until it is done, so without this a tracker whose calls each
+    /// run up to `[bd] deadline_seconds` is drawn exactly as one asked half a
+    /// second ago.
     ///
     /// Configured rather than fixed for the same reason the interval above is,
     /// and by the same measurement: what a healthy collection costs follows
@@ -920,9 +996,8 @@ pub struct Tui {
     /// on.
     ///
     /// Passing it abandons nothing. The collection runs on, and a tracker that
-    /// answers at last puts its rows up — a deadline that cut the collection
-    /// off would leave a merely slow tracker permanently unreadable, which is
-    /// the disappearance `bdi` is built not to do.
+    /// answers at last puts its rows up. Each `bd` in it is stopped only at
+    /// `[bd] deadline_seconds`.
     pub unanswered_after_seconds: u64,
 
     /// How long the tail waits after herdr answers before it asks for the
@@ -1083,10 +1158,12 @@ impl Config {
             anomalies: Anomalies::default(),
             join: Join::default(),
             delivery: Delivery::default(),
+            a2ui: A2ui::default(),
             changes: Changes::default(),
             watcher: Watcher::default(),
             gates: Gates::default(),
             web: Web::default(),
+            bd: Bd::default(),
             tui: Tui::default(),
             theme: Theme::default(),
             tail: Tail::default(),
@@ -1192,6 +1269,15 @@ impl Config {
         }
     }
 
+    /// The repository a gate in `project`'s tracker waits in where it names
+    /// none, where the project has one.
+    pub fn repo_of(&self, project: &str) -> Option<&str> {
+        self.projects
+            .iter()
+            .find(|p| p.name == project)
+            .and_then(|p| p.repo.as_deref())
+    }
+
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
         let table: toml::Table = toml::from_str(s)?;
         if table
@@ -1207,9 +1293,24 @@ impl Config {
         let mut cfg: Config = table.try_into()?;
         for project in &mut cfg.projects {
             project.server = cfg.dolt.server_of(project)?;
+            project.poll = project.poll.beside(project.serve);
+            if let Some(repo) = &project.repo {
+                if !names_a_repository(repo) {
+                    anyhow::bail!(
+                        "{}'s repo {repo:?} is not a repository; write it as OWNER/REPO or \
+                         HOST/OWNER/REPO",
+                        project.name
+                    );
+                }
+            }
         }
         if cfg.projects.is_empty() {
             anyhow::bail!("config names no projects; bdi has nothing to read");
+        }
+        if cfg.bd.deadline_seconds == 0 {
+            anyhow::bail!(
+                "[bd] deadline_seconds is 0, which stops every bd as it starts; give it at least 1"
+            );
         }
         let repeated = cfg.names_borne_by_more_than_one_project();
         if !repeated.is_empty() {
@@ -1479,6 +1580,14 @@ fn names_of(projects: &[Project]) -> Vec<&str> {
     projects.iter().map(|p| p.name.as_str()).collect()
 }
 
+/// Whether `repo` is a repository as a gate names one, with nothing left
+/// out of it.
+fn names_a_repository(repo: &str) -> bool {
+    crate::model::gate::repository(repo).is_some_and(|named| {
+        named.host != Some("") && !named.owner.is_empty() && !named.name.is_empty()
+    })
+}
+
 /// One set of conditions a bead can meet to be chosen, by a view or by an
 /// anomaly rule.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1615,6 +1724,7 @@ credential_command = "cat /home/user/dev/kadath/.beads-password"
 prefix = "kad"
 events_journal = true
 serve = "127.0.0.1:8742"
+repo = "kadath/kadath"
 
 [[projects.badges]]
 key    = "metadata.delivery_pr"
@@ -1640,6 +1750,9 @@ stale_claim_days = 7
 pane_key = "herdr_pane"
 agent_session_key = "seat_session"
 
+[a2ui]
+surface_key = "layout"
+
 [changes]
 socket = "/var/folders/T/beady-eye/changes.sock"
 covered_for_seconds = 90
@@ -1654,6 +1767,9 @@ excluded_owners = ["dunwich"]
 
 [web]
 actor = "carter"
+
+[bd]
+deadline_seconds = 45
 
 [tui]
 refresh_seconds = 5
@@ -1703,6 +1819,7 @@ path = "/home/user/dev/kadath"
                     events_journal: false,
                     serve: None,
                     badges: Vec::new(),
+                    repo: None,
                     worktrees: Vec::new(),
                 },
                 Project {
@@ -1716,7 +1833,7 @@ path = "/home/user/dev/kadath"
                         "cat /home/user/dev/kadath/.beads-password".to_string()
                     ),
                     prefix: Some("kad".to_string()),
-                    poll: Default::default(),
+                    poll: Poll::Always,
                     events_journal: true,
                     serve: Some("127.0.0.1:8742".parse().unwrap()),
                     badges: vec![Badge {
@@ -1730,6 +1847,7 @@ path = "/home/user/dev/kadath"
                         colour: None,
                         drawn_on: DrawnOn::Own,
                     }],
+                    repo: Some("kadath/kadath".to_string()),
                     worktrees: Vec::new(),
                 },
             ]
@@ -1785,6 +1903,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.anomalies.stale_claim_days, 7);
         assert_eq!(cfg.join.pane_key, "herdr_pane");
         assert_eq!(cfg.join.agent_session_key, "seat_session");
+        assert_eq!(cfg.a2ui.surface_key.as_deref(), Some("layout"));
         assert_eq!(
             cfg.changes.socket,
             Some(PathBuf::from("/var/folders/T/beady-eye/changes.sock"))
@@ -1798,6 +1917,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.gates.owners, ["example", "miskatonic"]);
         assert_eq!(cfg.gates.excluded_owners, ["dunwich"]);
         assert_eq!(cfg.web.actor().expect("an actor"), "carter");
+        assert_eq!(cfg.bd.deadline(), Duration::from_secs(45));
         assert_eq!(cfg.tui.refresh_seconds, 5);
         assert_eq!(cfg.tui.unanswered_after_seconds, 90);
         assert_eq!(cfg.tui.tail_refresh_millis, 100);
@@ -2158,6 +2278,7 @@ when = { labels = "human-move", issue_type = "gate" }
             events_journal: false,
             serve: None,
             badges,
+            repo: None,
             worktrees: Vec::new(),
         }
     }
@@ -2304,6 +2425,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.anomalies.stale_claim_days, 30);
         assert_eq!(cfg.join.pane_key, "agent_pane");
         assert_eq!(cfg.join.agent_session_key, "agent_session");
+        assert_eq!(cfg.a2ui.surface_key, None);
         assert_eq!(cfg.changes.socket, None);
         assert_eq!(cfg.watcher.socket, None);
         assert_eq!(cfg.changes.covered_for_seconds, 60);
@@ -2311,6 +2433,7 @@ path = "/home/user/dev/kadath"
         assert!(cfg.gates.owners.is_empty());
         assert!(cfg.gates.excluded_owners.is_empty());
         assert_eq!(cfg.web.actor, None);
+        assert_eq!(cfg.bd.deadline(), Duration::from_secs(60));
         assert_eq!(cfg.tui.refresh_seconds, 30);
         assert_eq!(cfg.tui.unanswered_after_seconds, 30);
         assert_eq!(cfg.tui.tail_refresh_millis, 250);
@@ -2324,6 +2447,30 @@ path = "/home/user/dev/kadath"
             None,
             "a pane is tailed uncropped unless the reader asked otherwise"
         );
+    }
+
+    /// A deadline of no time at all stops every `bd` as it starts, so every
+    /// tracker would read as not answering. It is refused instead.
+    #[test]
+    fn a_deadline_of_no_time_refuses_the_config() {
+        let err = Config::from_toml(&format!("{ONE_PROJECT}\n[bd]\ndeadline_seconds = 0\n"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("[bd] deadline_seconds"), "got: {err}");
+    }
+
+    /// A deadline past any the clock can hold waits as long as one it can,
+    /// rather than stopping `bdi` at its first call.
+    #[test]
+    fn a_deadline_past_any_the_clock_holds_is_one_it_can() {
+        let far_off = Bd {
+            deadline_seconds: u64::MAX,
+        };
+
+        assert!(std::time::Instant::now()
+            .checked_add(far_off.deadline())
+            .is_some());
     }
 
     /// A crop is chosen by name from the strategies `bdi` ships, so a name it
@@ -2638,6 +2785,22 @@ path = "/home/user/kadath"
             ("poll = false\n", Poll::Never),
         ] {
             let cfg = Config::from_toml(&format!("{ONE_PROJECT}{key}")).expect("parses");
+
+            assert_eq!(cfg.projects[0].poll, poll, "with {key:?}");
+        }
+    }
+
+    /// bd serve's stream carries only the writes bd journalled, so a project
+    /// naming one keeps its poll unless it says it trusts the stream alone.
+    #[test]
+    fn a_project_naming_serve_keeps_its_poll_unless_it_says_otherwise() {
+        for (key, poll) in [
+            ("", Poll::Always),
+            ("poll = true\n", Poll::Always),
+            ("poll = false\n", Poll::Never),
+        ] {
+            let entry = format!("{ONE_PROJECT}serve = \"127.0.0.1:8742\"\n{key}");
+            let cfg = Config::from_toml(&entry).expect("parses");
 
             assert_eq!(cfg.projects[0].poll, poll, "with {key:?}");
         }
@@ -3701,5 +3864,47 @@ worktrees = ["/home/user/anywhere-at-all"]
         .to_string();
 
         assert!(err.contains("worktrees"), "got: {err}");
+    }
+
+    #[test]
+    fn a_project_on_a_server_names_the_repository_its_gates_wait_in() {
+        for (written, repo) in [
+            ("dunwich/arkham", "dunwich/arkham"),
+            ("ghe.example/dunwich/arkham", "ghe.example/dunwich/arkham"),
+        ] {
+            let cfg = Config::from_toml(&format!(
+                r#"
+[dolt]
+host = "dolt.example"
+port = 3306
+user = "reader"
+
+[[projects]]
+name     = "kadath"
+database = "kadath"
+repo     = "{written}"
+"#
+            ))
+            .unwrap_or_else(|err| panic!("{written:?} reads: {err}"));
+
+            assert_eq!(cfg.projects[0].repo.as_deref(), Some(repo));
+        }
+    }
+
+    #[test]
+    fn a_repository_that_is_not_owner_and_name_refuses_the_config() {
+        for written in ["arkham", "", "a/b/c/d", "dunwich/"] {
+            let err = Config::from_toml(&format!(
+                r#"{ONE_PROJECT}repo = "{written}"
+"#
+            ))
+            .unwrap_err()
+            .to_string();
+
+            assert!(
+                err.contains("kadath") && err.contains("OWNER/REPO"),
+                "{written:?} got: {err}"
+            );
+        }
     }
 }

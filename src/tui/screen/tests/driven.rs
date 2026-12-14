@@ -12,6 +12,10 @@
 
 use super::fold_keys::collected;
 use super::*;
+use crate::collect::comments::Commented;
+use crate::collect::run::{FailureKind, RunFailure};
+use crate::collect::tracker::OpenFailure;
+use crate::model::types::Comment;
 use crate::tui::drive::tests::{
     a_run_reading, at_once, nothing_armed, nothing_watched, polling_every_interval, waiting,
 };
@@ -25,6 +29,10 @@ use std::time::Instant;
 
 impl PutBack for TestBackend {
     fn put_back(&mut self) {}
+
+    fn send(&mut self, _said: &str) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 const ROWS: u16 = 40;
@@ -54,6 +62,8 @@ struct Run {
     rows: u16,
     /// Every write the screen handed on, which no frame shows.
     writing: Writing,
+    /// Every bead whose comments the screen asked for.
+    commenting: Asked,
 }
 
 impl Run {
@@ -64,6 +74,7 @@ impl Run {
             cfg: the_config_in_force(),
             rows: ROWS,
             writing: Writing::default(),
+            commenting: Asked::default(),
         }
     }
 
@@ -124,10 +135,13 @@ impl Run {
                 Box::new(panes.clone()),
                 Box::new(io::sink()),
                 Box::new(self.writing.clone()),
+                Box::new(Opening::default()),
+                Box::new(self.commenting.clone()),
                 self.cfg.projects.clone(),
                 Drawing::to(&self.cfg),
                 nothing_said(),
                 an_instant(),
+                Box::new(crate::tui::pictured::testing::Unfetched),
             ),
         };
         (screen, panes)
@@ -251,7 +265,10 @@ fn esc_at_the_foot_writes_nothing() {
 /// A write given no words is handed on at the press.
 #[test]
 fn a_reopen_is_written_at_the_press() {
-    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+    let run = Run::over(&the_tree_changed(|tree| {
+        tree["status"] = "closed".into();
+    }))
+    .naming_its_project();
 
     run.after([walked(), pressed([KeyCode::Enter]), typed("o")]);
 
@@ -277,6 +294,169 @@ fn a_release_on_a_bead_with_no_orphaned_claim_writes_nothing() {
     assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
 }
 
+/// A claim no pane holds is released at the press, naming its holder.
+#[test]
+fn a_claim_with_no_live_agent_is_released_naming_its_holder() {
+    let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
+
+    run.after([walked(), pressed([KeyCode::Enter]), typed("u")]);
+
+    assert_eq!(
+        run.writing.made(),
+        [(
+            "arkham".to_string(),
+            the_tree(),
+            Write::Release,
+            "carter".to_string()
+        )]
+    );
+}
+
+/// The claim is judged at the press, not when the window was drawn, so an
+/// agent that came back since keeps its claim. bd's own check on the holder
+/// cannot catch this, because the holder is the same.
+#[test]
+fn a_claim_whose_agent_came_back_is_not_released() {
+    let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
+    let seated = collected(
+        &claimed_by_carter(&format!(r#"{{"agent_pane":"{THE_PANE}"}}"#)),
+        &[THE_PANE],
+    );
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![Event::Collected(Box::new(seated))],
+        typed("u"),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+}
+
+/// A bead bd says needs a human offers its response and its dismissal at the
+/// foot, each with its key, ahead of the other writes. A bead without the
+/// label offers neither.
+#[test]
+fn a_bead_needing_a_human_offers_its_response_and_dismissal_at_the_foot() {
+    let needing = Run::over(&needing_a_human()).naming_its_project();
+    let (shown, _) = needing.after([walked(), pressed([KeyCode::Enter])]);
+    assert_eq!(window_over(&shown).as_deref(), Some(THE_TREE));
+    assert!(
+        shown
+            .last()
+            .is_some_and(|foot| foot.contains("R respond   X dismiss   m comment")),
+        "{shown:#?}"
+    );
+
+    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+    let (shown, _) = run.after([walked(), pressed([KeyCode::Enter])]);
+    let foot = shown.last().expect("a foot");
+    assert!(foot.contains("m comment"), "{shown:#?}");
+    assert!(
+        !foot.contains("respond") && !foot.contains("dismiss"),
+        "{shown:#?}"
+    );
+}
+
+/// The tree, labelled as needing a human.
+fn needing_a_human() -> String {
+    the_tree_changed(|tree| tree["labels"] = serde_json::json!(["human"]))
+}
+
+/// While bd has yet to answer a response, the window says it is under way,
+/// offers no write and takes no second response.
+#[test]
+fn a_response_under_way_holds_off_every_other_write() {
+    let run = Run::over(&needing_a_human()).naming_its_project();
+
+    let (shown, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("Ryes"),
+        pressed([KeyCode::Enter]),
+        typed("Ragain"),
+        pressed([KeyCode::Enter]),
+    ]);
+
+    assert_eq!(run.writing.made().len(), 1, "{:?}", run.writing.made());
+    assert!(
+        says(&shown, &phrase::under_way(Write::Respond)),
+        "{shown:#?}"
+    );
+    let foot = shown.last().expect("a foot");
+    assert!(
+        !foot.contains("respond") && !foot.contains("m comment"),
+        "{shown:#?}"
+    );
+}
+
+/// A response bd refused changed nothing, so the bead offers it again.
+#[test]
+fn a_refused_response_is_offered_again() {
+    let run = Run::over(&needing_a_human()).naming_its_project();
+    let refused = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Respond,
+        refused: Some("dun-0tp is already closed".to_string()),
+        at: Utc::now(),
+    });
+
+    let (shown, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("Ryes"),
+        pressed([KeyCode::Enter]),
+        vec![refused],
+        typed("R"),
+    ]);
+
+    assert!(says(&shown, phrase::asks(Write::Respond)), "{shown:#?}");
+    assert!(
+        !says(&shown, &phrase::under_way(Write::Respond)),
+        "{shown:#?}"
+    );
+}
+
+/// A key for a write the bead does not take is not handed on: an open bead
+/// takes no reopen, and a bead without bd's `human` label takes no response
+/// or dismissal.
+#[test]
+fn a_write_the_bead_does_not_take_never_reaches_bd() {
+    let run = Run::over(THE_DESCRIBED_SUBTREE).naming_its_project();
+
+    let (left, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("oXRyes"),
+        pressed([KeyCode::Enter]),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+    assert!(
+        !says(&left, phrase::asks(Write::Respond)),
+        "a response was asked for: {left:#?}"
+    );
+}
+
+/// The tree as bd prints it, with `change` made to its row.
+fn the_tree_changed(change: impl Fn(&mut serde_json::Value)) -> String {
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_str(THE_DESCRIBED_SUBTREE).expect("a capture of bd list --json");
+    for row in rows.iter_mut().filter(|row| row["id"] == THE_TREE) {
+        change(row);
+    }
+    serde_json::to_string(&rows).expect("the rows serialise")
+}
+
+/// The tree claimed by carter, with `metadata` on it as bd prints it.
+fn claimed_by_carter(metadata: &str) -> String {
+    the_tree_changed(|tree| {
+        tree["status"] = "in_progress".into();
+        tree["assignee"] = "carter".into();
+        tree["metadata"] = metadata.into();
+    })
+}
+
 /// What bd answered is said at the foot, its own words and all, and the
 /// reader's next key takes it off.
 #[test]
@@ -286,6 +466,7 @@ fn a_write_bd_refused_says_why_at_the_foot() {
         bead: the_tree(),
         write: Write::Defer,
         refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
     });
 
     let (said, _) = run.after([walked(), pressed([KeyCode::Enter]), vec![refused]]);
@@ -366,12 +547,336 @@ fn a_close_given_no_reason_is_made() {
 fn a_write_with_no_project_to_go_to_says_so() {
     let run = Run::over(THE_DESCRIBED_SUBTREE);
 
-    let (said, _) = run.after([walked(), pressed([KeyCode::Enter]), typed("o")]);
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("x"),
+        pressed([KeyCode::Enter]),
+    ]);
 
     assert!(run.writing.made().is_empty());
     assert!(
         said.last()
-            .is_some_and(|foot| foot.contains("not reopened: the config names no project arkham")),
+            .is_some_and(|foot| foot.contains("not closed: the config names no project arkham")),
+        "{said:#?}"
+    );
+}
+
+// ---- the comments the bead window reads -----------------------------------
+
+/// The tree with `count` comments on it, as bd lists it.
+fn commented_on(count: u64) -> String {
+    the_tree_changed(|tree| tree["comment_count"] = count.into())
+}
+
+/// A collection of `tracker`, with no pane working in it.
+fn collected_again(tracker: &str) -> Event {
+    Event::Collected(Box::new(collected(tracker, &[])))
+}
+
+fn the_comments() -> Vec<Comment> {
+    vec![
+        Comment {
+            author: "Rowan Ash".to_string(),
+            text: "the harbour chart is half drawn".to_string(),
+            created_at: "2026-10-06T09:20:18Z".parse().expect("a time"),
+        },
+        Comment {
+            author: "kim".to_string(),
+            text: "The crane is booked.".to_string(),
+            created_at: "2026-10-07T14:05:00Z".parse().expect("a time"),
+        },
+    ]
+}
+
+/// What bd says when its server is not answering.
+fn unavailable() -> OpenFailure {
+    OpenFailure::Refused(RunFailure {
+        kind: FailureKind::Unavailable,
+        program: "bd".to_string(),
+        detail: "the server is not answering".to_string(),
+        unreadable: None,
+        ran: None,
+    })
+}
+
+fn read_for(bead: BeadKey, read: Result<Vec<Comment>, OpenFailure>) -> Vec<Event> {
+    vec![Event::Commented(Commented { bead, read })]
+}
+
+/// Opening the window on a bead with comments reads them from its tracker,
+/// and the window shows each with its author and time once they are read,
+/// at the end of the bead.
+#[test]
+fn a_window_on_a_bead_with_comments_shows_them_once_they_are_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Ok(the_comments())),
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [("arkham".to_string(), the_tree())]
+    );
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    for said in [
+        "COMMENTS",
+        "2026-10-06 09:20 Rowan Ash",
+        "the harbour chart is half drawn",
+        "2026-10-07 14:05 kim",
+        "The crane is booked.",
+    ] {
+        assert!(says(&screen, said), "{said} in {screen:#?}");
+    }
+}
+
+/// A bead with no comments has none to read, and its window asks for none.
+#[test]
+fn a_window_on_a_bead_without_comments_reads_none() {
+    let run = Run::over(&commented_on(0)).naming_its_project();
+
+    let (screen, _) = run.after([walked(), pressed([KeyCode::Enter])]);
+
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert_eq!(run.commenting.for_comments(), []);
+    assert!(!says(&screen, "COMMENTS"), "{screen:#?}");
+}
+
+/// A collection that leaves the bead as it was reads nothing again, and one
+/// that moves its comment count reads its comments again.
+#[test]
+fn a_collection_that_moves_the_comment_count_reads_the_comments_again() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![
+            collected_again(&commented_on(1)),
+            collected_again(&commented_on(2)),
+        ],
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [
+            ("arkham".to_string(), the_tree()),
+            ("arkham".to_string(), the_tree())
+        ]
+    );
+}
+
+/// A bead whose comments could not be read says so at the foot rather than
+/// showing a bead with none.
+#[test]
+fn comments_that_could_not_be_read_are_said_at_the_foot() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        screen
+            .last()
+            .is_some_and(|foot| foot.contains("dun-0tp · its comments could not be read")),
+        "{screen:#?}"
+    );
+}
+
+/// Comments read for a bead the window has since left are not shown over
+/// the bead it is on now.
+#[test]
+fn comments_read_for_another_bead_are_not_shown() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let elsewhere = BeadKey {
+        project: "arkham".to_string(),
+        id: THE_FIRST_BEAD.to_string(),
+    };
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(elsewhere, Ok(the_comments())),
+    ]);
+
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(!says(&screen, "COMMENTS"), "{screen:#?}");
+}
+
+/// A window that has closed asks for no more comments, however a collection
+/// moves the bead it was on.
+#[test]
+fn a_closed_window_reads_no_more_comments() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        pressed([KeyCode::Esc]),
+        vec![collected_again(&commented_on(2))],
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments(),
+        [("arkham".to_string(), the_tree())]
+    );
+}
+
+/// Comments asked for again while an earlier read is under way are shown
+/// once they come back, whatever came of the earlier read.
+#[test]
+fn comments_read_again_are_shown_though_the_read_before_failed() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![collected_again(&commented_on(2))],
+        read_for(the_tree(), Err(unavailable())),
+        read_for(the_tree(), Ok(the_comments())),
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(run.commenting.for_comments().len(), 2);
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// Comments read after a read that failed take the failure off the foot.
+#[test]
+fn comments_read_after_a_failure_take_it_off_the_foot() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(3))],
+        read_for(the_tree(), Ok(the_comments())),
+    ]);
+
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A bead whose comments could not be read and that a collection then finds
+/// with none has nothing left unread, and the foot stops saying it has.
+#[test]
+fn a_bead_found_with_no_comments_has_none_left_unread() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(0))],
+    ]);
+
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A window a collection takes down takes what it said of the bead's
+/// comments with it.
+#[test]
+fn a_window_taken_down_stops_saying_its_comments_were_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again("[]")],
+    ]);
+
+    assert_eq!(window_over(&screen), None);
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
+}
+
+/// A write that landed stays said at the foot over comments not read, since
+/// the write is what the reader did.
+#[test]
+fn a_landed_write_stays_at_the_foot_over_comments_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let landed = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Defer,
+        refused: None,
+        at: Utc::now(),
+    });
+
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![landed],
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        said.last()
+            .is_some_and(|foot| foot.contains("arkham · dun-0tp · deferred")),
+        "{said:#?}"
+    );
+}
+
+/// Comments already shown stay shown when a read of them again fails, and
+/// the next collection asks for them again.
+#[test]
+fn comments_shown_stay_when_reading_them_again_fails() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        read_for(the_tree(), Ok(the_comments())),
+        vec![collected_again(&commented_on(2))],
+        read_for(the_tree(), Err(unavailable())),
+        vec![collected_again(&commented_on(2))],
+        pressed([KeyCode::End]),
+    ]);
+
+    assert_eq!(run.commenting.for_comments().len(), 3);
+    assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
+    assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// A write bd refused stays at the foot over comments that could not be
+/// read, since the write is what the reader did.
+#[test]
+fn a_refused_write_stays_at_the_foot_over_comments_not_read() {
+    let run = Run::over(&commented_on(2)).naming_its_project();
+    let refused = Event::Wrote(Wrote {
+        bead: the_tree(),
+        write: Write::Defer,
+        refused: Some("invalid date \"someday\"".to_string()),
+        at: Utc::now(),
+    });
+
+    let (said, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        vec![refused],
+        read_for(the_tree(), Err(unavailable())),
+    ]);
+
+    assert!(
+        said.last().is_some_and(
+            |foot| foot.contains("arkham · dun-0tp · not deferred: invalid date \"someday\"")
+        ),
         "{said:#?}"
     );
 }
@@ -472,7 +977,7 @@ fn a_click_on_a_reference_goes_to_the_bead_it_names() {
         walked(),
         the_first_bead_shown(),
         typed("G"),
-        vec![Event::Clicked(on)],
+        vec![Event::Clicked { column: 0, row: on }],
     ]);
     assert_eq!(
         window_over(&after).as_deref(),
@@ -499,7 +1004,7 @@ fn the_window_a_click_opens(said: &str) -> Option<String> {
     let on = the_one_row(&forest, said);
     let (opened, _) = run.after([
         walked(),
-        vec![Event::Clicked(on)],
+        vec![Event::Clicked { column: 0, row: on }],
         pressed([KeyCode::Enter]),
     ]);
     window_over(&opened)

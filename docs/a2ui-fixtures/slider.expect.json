@@ -1,0 +1,20 @@
+{
+  "about": "Slider with steps, whose value a Button's context and userMessage carry",
+  "bead": "ark-7dx",
+  "draws": true,
+  "presses": [
+    {
+      "press": "dredge",
+      "at": "2027-03-03T08:00:00Z",
+      "respond": "Dredge the north berth to 2.5 m\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:00:00Z\",\"userMessage\":\"Dredge the north berth to 2.5 m\",\"context\":{\"depth\":2.5}}}"
+    },
+    {
+      "set": [
+        {"component": "depth", "value": 3}
+      ],
+      "press": "dredge",
+      "at": "2027-03-03T08:05:00Z",
+      "respond": "Dredge the north berth to 3 m\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"Dredge the north berth to 3 m\",\"context\":{\"depth\":3}}}"
+    }
+  ]
+}

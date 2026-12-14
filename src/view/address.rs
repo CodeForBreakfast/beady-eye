@@ -65,6 +65,12 @@ const STEP: &str = "step";
 const NEXT: &str = "next";
 const BACK: &str = "back";
 
+/// The query keys naming the write bd made to the bead a page shows, by the
+/// last segment of the address its form posts to, and the receipt the run
+/// that made it gave, which the page says was made.
+const WROTE: &str = "wrote";
+const RECEIPT: &str = "receipt";
+
 /// The anchor on the line a bead's address shows the bead on, which every
 /// link to a bead ends in, so the page it opens is scrolled to the bead.
 pub const SHOWN: &str = "shown";
@@ -110,8 +116,17 @@ pub struct Asked {
     /// What was searched for, where a page asks for a search's answer
     /// rather than for a bead.
     pub find: Option<Find>,
+    /// The write the address says bd made to the bead asked for.
+    pub wrote: Option<Wrote>,
     /// What the page shows where its address does not say.
     pub start: Start,
+}
+
+/// A write an address says bd made, and the receipt it carries for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrote {
+    pub write: Write,
+    pub receipt: String,
 }
 
 /// A search a page asks for: the text, and whether the page steps on from
@@ -193,6 +208,15 @@ pub fn offered(named: &str) -> Option<Write> {
         .map(|(write, _)| *write)
 }
 
+/// The last segment of the address `write`'s form posts to.
+pub fn segment(write: Write) -> &'static str {
+    OFFERED
+        .iter()
+        .find(|(offered, _)| *offered == write)
+        .map(|(_, named)| *named)
+        .expect("a page offers each write it draws")
+}
+
 /// The field a write's words are posted in.
 pub const TEXT: &str = "text";
 
@@ -238,6 +262,26 @@ pub fn written_back(key: &BeadKey, target: &str) -> String {
         .split_once('?')
         .map_or(String::new(), |(_, query)| format!("?{query}"));
     format!("{}{query}#{SHOWN}", address(key))
+}
+
+/// The page a write bd made to `key` from a form posted to `target` sends
+/// the reader back to: the bead's, carrying what the form's address carried,
+/// and naming `write` with the receipt `tokens` gives for it, so the page
+/// says it was made.
+pub fn made_back(key: &BeadKey, target: &str, write: Write, tokens: &Tokens) -> String {
+    let carried = target.split_once('?').map_or("", |(_, query)| query);
+    let said = |pair: &&str| {
+        pair.split_once('=')
+            .is_some_and(|(key, _)| [WROTE, RECEIPT].contains(&key))
+    };
+    let mut pairs: Vec<String> = carried
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !said(pair))
+        .map(str::to_string)
+        .collect();
+    pairs.push(format!("{WROTE}={}", segment(write)));
+    pairs.push(format!("{RECEIPT}={}", tokens.receipt(key, write)));
+    format!("{}?{}#{SHOWN}", address(key), pairs.join("&"))
 }
 
 /// The value of the field `name` in a form's body as a browser posts it,
@@ -299,6 +343,18 @@ impl Tokens {
             .is_ok_and(|digest| self.signing(bead, write).verify_slice(&digest).is_ok())
     }
 
+    /// The receipt for `write`, made to `bead` by this run, which no form's
+    /// token can stand in for.
+    pub fn receipt(&self, bead: &BeadKey, write: Write) -> String {
+        self.issue(bead, &receipted(write))
+    }
+
+    /// Whether `wrote` carries the receipt this run gave for its write to
+    /// `bead`.
+    pub fn received(&self, bead: &BeadKey, wrote: &Wrote) -> bool {
+        self.issued(&wrote.receipt, bead, &receipted(wrote.write))
+    }
+
     /// The HMAC over `bead` and `write`, each part led by its length so no
     /// two forms sign the same bytes.
     fn signing(&self, bead: &BeadKey, write: &str) -> Hmac<Sha256> {
@@ -310,6 +366,12 @@ impl Tokens {
         }
         mac
     }
+}
+
+/// What a receipt for `write` is signed over: its segment under a name no
+/// form posts to.
+fn receipted(write: Write) -> String {
+    format!("{WROTE}/{}", segment(write))
 }
 
 /// Whether a bead of `project` has an address a browser keeps as it is
@@ -335,18 +397,31 @@ impl Asked {
         let (mut folds, mut place, mut root) = (Vec::new(), None, Root::AsStarted);
         let (mut view, mut ready, mut find, mut step) = (None, None, None, None);
         let (mut check, mut left, mut project) = (false, false, None);
+        let (mut wrote, mut receipt) = (None, None);
         for pair in query.split('&') {
             let Some((key, value)) = pair.split_once('=') else {
                 continue;
             };
             if ![
-                OPEN, SHUT, AT, VIEW, READY, CHECK, LEFT, PROJECT, ROOT, FIND, STEP,
+                OPEN, SHUT, AT, VIEW, READY, CHECK, LEFT, PROJECT, ROOT, FIND, STEP, WROTE, RECEIPT,
             ]
             .contains(&key)
             {
                 continue;
             }
-            let value = form_decoded(value)?;
+            let decoded = form_decoded(value);
+            match key {
+                WROTE => {
+                    wrote = decoded.as_deref().and_then(offered);
+                    continue;
+                }
+                RECEIPT => {
+                    receipt = decoded;
+                    continue;
+                }
+                _ => {}
+            }
+            let value = decoded?;
             let open = match key {
                 OPEN => true,
                 SHUT => false,
@@ -416,6 +491,9 @@ impl Asked {
             list_from_start: !list_named && start.list.is_some(),
             root,
             find: find.map(|text| Find { text, step }),
+            wrote: wrote
+                .zip(receipt)
+                .map(|(write, receipt)| Wrote { write, receipt }),
             start: start.clone(),
         })
     }
@@ -701,6 +779,15 @@ impl Asked {
         format!("/{query}#{SHOWN}")
     }
 
+    /// The bead asked for and the write bd made to it, where the address
+    /// names one with the receipt `tokens` gave for it.
+    pub fn written(&self, tokens: &Tokens) -> Option<(BeadKey, Write)> {
+        let (bead, wrote) = (self.bead.as_ref()?, self.wrote.as_ref()?);
+        tokens
+            .received(bead, wrote)
+            .then(|| (bead.clone(), wrote.write))
+    }
+
     /// The pairs carrying this page's folds, list and root, and the copy at
     /// `place`. A search's form carries them beside what is typed into it,
     /// so its answer keeps them and counts from the copy, as the terminal's
@@ -965,6 +1052,98 @@ mod tests {
         );
         assert_eq!(written(&address(&key)), None);
         assert_eq!(written("/summit-works//comment"), None);
+    }
+
+    /// The page a write bd made sends the reader back to names that write
+    /// once, beside what the form's address carried, and asks for the
+    /// bead's page saying it.
+    #[test]
+    fn the_page_a_made_write_sends_back_to_names_the_write_once() {
+        let key = BeadKey {
+            project: "summit".to_string(),
+            id: "smt-4kd3p".to_string(),
+        };
+        let tokens = Tokens::keyed([7; 32]);
+        let receipt = tokens.receipt(&key, Write::Close);
+        let back = made_back(
+            &key,
+            "/summit/smt-4kd3p/close?shut=gate&wrote=comment&receipt=forged",
+            Write::Close,
+            &tokens,
+        );
+        assert_eq!(
+            back,
+            format!("/summit/smt-4kd3p?shut=gate&wrote=close&receipt={receipt}#shown")
+        );
+        let (target, _) = back.split_once('#').expect("an anchor");
+        let asked = Asked::of(target).expect("a bead's page");
+        assert_eq!(asked.written(&tokens), Some((key.clone(), Write::Close)));
+        assert_eq!(
+            Asked::of(&format!(
+                "/summit/smt-4kd3p?wrote=release&receipt={receipt}"
+            ))
+            .map(|asked| asked.wrote),
+            Some(None),
+            "a page says no write it does not offer"
+        );
+        assert_eq!(
+            Asked::of("/summit/smt-4kd3p?wrote=%ZZ&receipt=%FF").map(|asked| asked.wrote),
+            Some(None),
+            "a write named in words that will not decode still opens the page"
+        );
+    }
+
+    /// A page says a write was made only where its address carries the
+    /// receipt the run that serves it gave for that write to that bead.
+    #[test]
+    fn a_write_is_said_only_with_the_receipt_this_run_gave_for_it() {
+        let key = BeadKey {
+            project: "summit".to_string(),
+            id: "smt-4kd3p".to_string(),
+        };
+        let tokens = Tokens::keyed([7; 32]);
+        let said = |target: &str, tokens: &Tokens| {
+            Asked::of(target)
+                .expect("a bead's page")
+                .written(tokens)
+                .map(|(_, write)| write)
+        };
+        let closed = tokens.receipt(&key, Write::Close);
+        assert_eq!(
+            said(
+                &format!("/summit/smt-4kd3p?wrote=close&receipt={closed}"),
+                &tokens
+            ),
+            Some(Write::Close)
+        );
+        for (target, unsaid) in [
+            ("/summit/smt-4kd3p?wrote=close".to_string(), "no receipt"),
+            (
+                format!("/summit/smt-4kd3p?wrote=comment&receipt={closed}"),
+                "another write's receipt",
+            ),
+            (
+                format!("/summit/smt-4kd3p.1?wrote=close&receipt={closed}"),
+                "another bead's receipt",
+            ),
+            (
+                format!(
+                    "/summit/smt-4kd3p?wrote=close&receipt={}",
+                    tokens.issue(&key, "close")
+                ),
+                "the close form's token",
+            ),
+        ] {
+            assert_eq!(said(&target, &tokens), None, "{unsaid}");
+        }
+        assert_eq!(
+            said(
+                &format!("/summit/smt-4kd3p?wrote=close&receipt={closed}"),
+                &Tokens::keyed([8; 32])
+            ),
+            None,
+            "another run's receipt"
+        );
     }
 
     /// A form's field is read as a browser posts it, and a field it does not

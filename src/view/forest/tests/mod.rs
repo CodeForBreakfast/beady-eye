@@ -797,6 +797,7 @@ fn gather(trees: Vec<Tree>, failed: Vec<FailedProject>, filter: Filter) -> Snaps
             trees,
             failed_projects: failed,
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },
@@ -1098,6 +1099,7 @@ fn rooted_under(
             trees,
             failed_projects: Vec::new(),
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },
@@ -1203,6 +1205,7 @@ fn overlapping_as(quarry: &str, wharf: &str, panes: &[Pane]) -> Snapshot {
             trees: vec![tree(&quarry), tree(&wharf)],
             failed_projects: Vec::new(),
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },
@@ -1501,8 +1504,8 @@ fn harbour_and_dunwich_ready(
         ("harbour", harbour.as_slice()),
         ("dunwich", dunwich.as_slice()),
     ];
-    let waiting = crate::model::edges::waiting_across(&answers);
-    let elsewhere = crate::model::edges::held_across(&answers);
+    let crate::model::edges::Crossed { waiting, elsewhere } =
+        crate::model::edges::crossed(&answers);
     let said = relations
         .iter()
         .map(|(project, relations)| {
@@ -1537,6 +1540,7 @@ fn harbour_and_dunwich_ready(
             trees,
             failed_projects: Vec::new(),
             read_at: every_project_read(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             read_for_reach: BTreeSet::new(),
         },

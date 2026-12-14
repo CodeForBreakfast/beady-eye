@@ -341,6 +341,8 @@ mod tests {
             due_at: None,
             lease_expires_at: None,
             metadata: Default::default(),
+            metadata_not_strings: Default::default(),
+            project_repo: None,
             parent: None,
             depends_on: Vec::new(),
             children: Vec::new(),
@@ -399,7 +401,9 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            watcher_down: false,
             read_at: BTreeMap::new(),
+            vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
             collected: vec![tree],
             out_of_focus: BTreeSet::new(),
@@ -777,6 +781,7 @@ mod tests {
             tracker: TrackerFailure::Unavailable {
                 command: None,
                 said: None,
+                unanswered: false,
             },
         }
     }

@@ -1,0 +1,8 @@
+{
+  "about": "Video with a poster, and AudioPlayer with a description",
+  "bead": "ark-7dw",
+  "draws": true,
+  "texts": [
+    {"component": "heading", "text": "The dredger's crew left a briefing and a note on the tides."}
+  ]
+}

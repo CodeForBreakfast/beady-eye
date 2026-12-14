@@ -1,0 +1,3 @@
+[install]
+# Three days, in seconds: no release younger than that is resolved.
+minimumReleaseAge = 259200

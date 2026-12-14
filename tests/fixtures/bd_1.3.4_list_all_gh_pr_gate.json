@@ -1,0 +1,46 @@
+[
+  {
+    "id": "ark-4mm",
+    "title": "Gate: gh:pr 42",
+    "description": "Ad-hoc gate blocking ark-esf",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "gate",
+    "owner": "bdi@example.invalid",
+    "created_at": "2026-11-29T14:13:02Z",
+    "created_by": "bdi",
+    "updated_at": "2026-11-29T14:13:02Z",
+    "metadata": {
+      "repo": "example/ark"
+    },
+    "await_type": "gh:pr",
+    "await_id": "42",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-esf",
+    "title": "raise the beacon",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "bdi@example.invalid",
+    "created_at": "2026-11-29T14:13:01Z",
+    "created_by": "bdi",
+    "updated_at": "2026-11-29T14:13:01Z",
+    "dependencies": [
+      {
+        "issue_id": "ark-esf",
+        "depends_on_id": "ark-4mm",
+        "type": "blocks",
+        "created_at": "2026-11-29T14:13:02Z",
+        "created_by": "bdi",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 0,
+    "comment_count": 0
+  }
+]

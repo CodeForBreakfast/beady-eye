@@ -1,6 +1,6 @@
 ---
 name: renovate
-description: Use when asked to triage, review, evaluate, drain or process beady-eye's Renovate pull requests — the minor, major and lock-file-maintenance bumps Renovate opens and holds rather than merging. Also use for a held bump of beads, the flake input that pins bd, at any update type, patch included. Not for cutting a release, and not for the other patch and digest updates Renovate lands on its own.
+description: Use when asked to triage, review, evaluate, drain or process beady-eye's Renovate pull requests — the minor, major and lock-file-maintenance bumps Renovate opens and holds rather than merging. Also use for a held bump of beads, the flake input that pins bd, or of a package under web/, at any update type, patch included. Not for cutting a release, and not for the other patch and digest updates Renovate lands on its own.
 ---
 
 # Evaluate held Renovate pull requests
@@ -8,7 +8,8 @@ description: Use when asked to triage, review, evaluate, drain or process beady-
 `.github/renovate.json5` sets `automerge: true`, so patch and digest updates
 land unattended once CI is green, behind a seven-day `minimumReleaseAge`. Three
 kinds are held instead, labelled `renovate/needs-review`: **minor**, **major**,
-and **lock-file maintenance**. Renovate opens them and stops.
+and **lock-file maintenance**. Renovate opens them and stops. A bump under
+`web/` is held at every update type, as *web* below says.
 
 Lock-file maintenance is held for a reason the other two do not share: it
 deletes the lock and lets cargo and nix re-resolve, so the versions come from
@@ -136,6 +137,32 @@ past the bd it serves, and raising the floor is its own user-facing change.
 **Fix a break in the bump's own pull request,** on the same branch. File each
 opportunity as its own bead, as step 5 says.
 
+### web
+
+`web/` bundles A2UI's Lit renderer into `src/view/draw/html/surface.js`, the
+script `bdi web` serves, and the crate carries that script. Every bump there is
+labelled `renovate/web` and held whatever its update type, because a new
+renderer can change what bdi's page draws.
+
+**Wait for the `lock artefacts` run on the head.** A branch that moves
+`web/bun.lock` or `plugin/bun.lock` runs that workflow, which moves the
+modules' hashes in `flake.nix` and rebuilds the surface script and the
+plugin's bundle. Where any of them moved, it commits them as
+`codeforbreakfast-bundle-bot[bot]`, and CI runs again on that commit. Where
+none moved, the run succeeds and says so, and commits nothing. Read the run
+rather than rebuilding by hand. A trim that moves either lock gets a fresh run
+the same way.
+
+**Read the renderer's changelog for what the page relies on.** `web/src/surface.js`
+says what it asks of the renderer. A change to `MessageProcessor`, the
+`<a2ui-surface>` element, `setMarkdownRenderer` or the `--a2ui-*` variables
+that `PAGE_A2UI` in `src/view/palette.rs` sets is a change to bdi's page. A
+new A2UI protocol version is adopted only once every viewer of the convention
+speaks it.
+
+**The browser tests are the evidence.** `tests/bdi_web.rs` draws every shared
+fixture with the bundled renderer in Chromium.
+
 ## 4. Gate
 
 **CI on the head commit is the gate, and for a workflow-only change it is the
@@ -169,6 +196,21 @@ read-ci-verdict "$(git rev-parse HEAD)"    # until it answers
 There is no branch of our own to push. Check the branch is up to date, then
 squash-merge the pull request with the merge command your setup provides,
 deleting its branch, and confirm the result.
+
+**A branch carrying the bundle bot's commit needs three more checks** on the
+head that CI passed. Every commit is Renovate's or the bot's, GitHub verified
+each of the bot's commits, and the bot changed only `flake.nix`,
+`plugin/dist/server.js` and `src/view/draw/html/surface.js`. Renovate's own
+automerge checks none of this, which is why it is off for every bump that
+moves either lock. Merge the head you checked and no other, such as with
+`gh pr merge --match-head-commit <head sha>`. When Renovate or the bot has
+pushed since, check the new head.
+
+```bash
+gh api repos/CodeForBreakfast/beady-eye/pulls/<number>/commits \
+  --jq '.[] | [.sha, .author.login, .commit.verification.verified] | @tsv'
+gh api repos/CodeForBreakfast/beady-eye/commits/<bot commit sha> --jq '.files[].filename'
+```
 
 ```bash
 gh api repos/CodeForBreakfast/beady-eye/compare/main...<head sha> --jq .behind_by

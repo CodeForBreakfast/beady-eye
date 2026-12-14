@@ -1,0 +1,21 @@
+{
+  "about": "A description whose closing marker line comes before its opening one, so the markers are not well-formed and every viewer draws the description exactly as stored",
+  "bead": "ark-7dj",
+  "draws": true,
+  "description": "The harbour light failed on Tuesday night.\n<!-- /a2ui -->\nPress the button once the light is lit, or say what is still wrong.\n<!-- a2ui -->\nA closing marker before the opening one marks no part, so all of this shows.",
+  "above_surface": "The harbour light failed on Tuesday night.\n<!-- /a2ui -->\nPress the button once the light is lit, or say what is still wrong.\n<!-- a2ui -->\nA closing marker before the opening one marks no part, so all of this shows.",
+  "without_surface": "The harbour light failed on Tuesday night.\n<!-- /a2ui -->\nPress the button once the light is lit, or say what is still wrong.\n<!-- a2ui -->\nA closing marker before the opening one marks no part, so all of this shows.",
+  "texts": [
+    {
+      "component": "ask",
+      "text": "Is the harbour light working again?"
+    }
+  ],
+  "presses": [
+    {
+      "press": "lit",
+      "at": "2027-03-06T07:15:00Z",
+      "respond": "The light is working\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"lit\",\"surfaceId\":\"ark-7dj\",\"sourceComponentId\":\"lit\",\"timestamp\":\"2027-03-06T07:15:00Z\",\"userMessage\":\"The light is working\",\"context\":{}}}"
+    }
+  ]
+}
