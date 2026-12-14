@@ -1546,8 +1546,8 @@ const answeringAgain = {
 /** Answer each bead `twoWatchedBeads` watches on every connection that asks
  * for it once `told` settles, and keep each answered connection alive. Each
  * connection that arrives before then is hung up on. Settles once both
- * projects are answered, with each project's latest open connection, since
- * one taken from before the session was told may be about to close. */
+ * projects are answered, with the latest open connection to answer each,
+ * since one taken from before the session was told may be about to close. */
 const answerOnceTold = async (
   watcher: Awaited<ReturnType<typeof aWatcherAt>>,
   told: Promise<unknown> = Promise.resolve(),
@@ -1557,6 +1557,7 @@ const answerOnceTold = async (
     isTold = true
   })
   const answered = new Map<string, Connection['connection']>()
+  const kept = new WeakSet<Connection['connection']>()
   const { promise: bothAnswered, resolve } = Promise.withResolvers<void>()
   const answerEach = async () => {
     for (;;) {
@@ -1565,14 +1566,21 @@ const answerOnceTold = async (
         connection.end()
         continue
       }
-      const line = asked.includes('harbour') ? inHarbour : theBead()
-      const alive = setInterval(() => connection.write(said({ line: 'alive' })), 25)
-      connection.on('close', () => {
-        clearInterval(alive)
-        if (answered.get(line.project) === connection) answered.delete(line.project)
-      })
-      connection.write(said(line, freshness(line.project)))
-      answered.set(line.project, connection)
+      if (!kept.has(connection)) {
+        kept.add(connection)
+        const alive = setInterval(() => connection.write(said({ line: 'alive' })), 25)
+        connection.on('close', () => {
+          clearInterval(alive)
+          for (const [project, answering] of answered) {
+            if (answering === connection) answered.delete(project)
+          }
+        })
+      }
+      for (const line of [theBead(), inHarbour]) {
+        if (!asked.includes(`watch ${line.project} `)) continue
+        connection.write(said(line, freshness(line.project)))
+        answered.set(line.project, connection)
+      }
       if (answered.size === 2) resolve()
     }
   }
