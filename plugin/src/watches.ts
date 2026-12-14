@@ -675,9 +675,10 @@ export const makeWatches: Effect.Effect<
     return told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, [])
   }
 
-  /** Tell the session what each of `downs` heard while the message saying it
-   * was down held its news back, where that message was lost and no message
-   * saying the watcher is back is owed to carry it. */
+  /** Tell the session what each of `downs` it still watches heard while the
+   * message saying it was down held its news back, where that message was
+   * lost and no message saying the watcher is back is owed to carry it,
+   * whether or not the watcher is watching the bead now. */
   const releaseHeld = (
     downs: readonly { readonly bead: Bead; readonly known: Known }[],
   ): Effect.Effect<void> =>
@@ -685,7 +686,9 @@ export const makeWatches: Effect.Effect<
       downs,
       ({ bead, known }) =>
         Effect.suspend(() => {
-          if (known.connection.is !== 'answering' || owesBack(known.connection)) return Effect.void
+          if (watches.get(keyOf(bead))?.known !== known || owesBack(known.connection)) {
+            return Effect.void
+          }
           const said = changedSince(bead, known)
           const telling =
             said === undefined

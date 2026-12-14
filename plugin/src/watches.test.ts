@@ -2505,13 +2505,14 @@ test('an outage none of whose reasons the session could be sent is not told as o
 })
 
 /** A session told the watcher is down by a message still on its way when the
- * watcher answers again with `row`, with the connection it answers on and the
- * session's next message. */
+ * watcher answers again with `row`, with the watcher that answers, the
+ * connection it answers on and the session's next message. */
 const backWhileDownIsOnItsWay = async (row: object = theBead()) => {
   const { place, watches, watcher } = await aSessionWatchingBead()
   watcher.stop()
   const refused = await nextNews(watches)
-  const { connection } = await (await aWatcherAt(place.at as string)).next()
+  const back = await aWatcherAt(place.at as string)
+  const { connection } = await back.next()
   connection.write(said(row, freshness('summit-works')))
   const next = nextNews(watches)
   const early = await Promise.race([
@@ -2519,7 +2520,7 @@ const backWhileDownIsOnItsWay = async (row: object = theBead()) => {
     Bun.sleep(Duration.toMillis(timing.quietFor) / 3).then(() => 'nothing yet'),
   ])
   expect(early).toBe('nothing yet')
-  return { refused, connection, next }
+  return { watches, refused, back, connection, next }
 }
 
 test('the watcher answering again while a message saying it is down is on its way is told once that message reaches the session', async () => {
@@ -2545,6 +2546,29 @@ test('a bead that changes while the only message saying the watcher is down is o
   await run(refused?.unsent)
 
   expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a bead that changes while a message saying the watcher is down is on its way, then goes down again before that message is lost, is told of the change', async () => {
+  const { watches, refused, back, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  back.stop()
+  await until(async () => (await Effect.runPromise(watches.watching)).text.includes('is down'))
+  await run(refused?.unsent)
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a bead unwatched while a message saying the watcher is down is on its way is not told of once that message is lost', async () => {
+  const { watches, refused, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  await Effect.runPromise(watches.unwatch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  await run(refused?.unsent)
+  const told = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => 'nothing'),
+  ])
+
+  expect(told).toBe('nothing')
 })
 
 /** A session holding a bead that closes and stops naming it while a message
