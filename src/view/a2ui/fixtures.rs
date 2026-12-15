@@ -90,21 +90,26 @@ pub(crate) fn modal_triggered_beside_a_button() -> String {
     )
 }
 
-/// The answer or the dismissal's reason `given`, without the lines that hold
-/// the inputs and the reader's words, which no viewer here sends yet.
-pub(crate) fn without_what_the_reader_gave(given: &str) -> String {
-    let heads = ["The layout as it stands:", "The reader's words:"];
-    let lines: Vec<&str> = given.split('\n').collect();
-    let opens = lines
+/// The answer or the dismissal's reason `given` for a fixture's `press`,
+/// without the lines that hold the inputs and the reader's words, which no
+/// viewer here sends yet.
+pub(crate) fn without_what_the_reader_gave(press: &Value, given: &str) -> String {
+    let mut lines: Vec<&str> = given.split('\n').collect();
+    let action = press["respond"].is_string().then(|| lines.pop()).flatten();
+    if let Some(words) = press["words"].as_str() {
+        let under_their_heading = words.split('\n').count() + 1;
+        lines.truncate(lines.len() - under_their_heading);
+    }
+    let inputs = lines
         .iter()
-        .position(|line| heads.contains(line))
-        .unwrap_or(lines.len());
-    let action = lines[opens..]
-        .last()
-        .filter(|line| line.starts_with("a2ui-action: "));
-    let mut kept = lines[..opens].to_vec();
-    kept.extend(action);
-    kept.join("\n")
+        .rev()
+        .take_while(|line| line.starts_with("- "))
+        .count();
+    if inputs > 0 && lines.iter().rev().nth(inputs) == Some(&"The layout as it stands:") {
+        lines.truncate(lines.len() - inputs - 1);
+    }
+    lines.extend(action);
+    lines.join("\n")
 }
 
 fn read(at: &Path, name: String) -> Fixture {

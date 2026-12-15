@@ -322,6 +322,7 @@ fn every_press_a_fixture_names_does_what_it_says() {
                 }) => assert_same_answer(
                     &given,
                     &without_what_the_reader_gave(
+                        press,
                         press["respond"]
                             .as_str()
                             .unwrap_or_else(|| panic!("{name} responds, against {press}")),
@@ -338,7 +339,7 @@ fn every_press_a_fixture_names_does_what_it_says() {
                         .unwrap_or_else(|| panic!("{name} dismisses, against {press}"))
                         .get("reason")
                         .map(|reason| reason.as_str().expect("a reason is text"))
-                        .map(without_what_the_reader_gave)
+                        .map(|reason| without_what_the_reader_gave(press, reason))
                         .unwrap_or_default(),
                     "{name}'s reason"
                 ),
