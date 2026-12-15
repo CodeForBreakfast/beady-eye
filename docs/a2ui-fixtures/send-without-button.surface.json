@@ -4,10 +4,11 @@
     "surfaceId": "ark-7e8",
     "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
     "components": [
-      {"id": "root", "component": "Column", "children": ["ask", "tide", "pilot"]},
+      {"id": "root", "component": "Column", "children": ["ask", "tide", "pilot", "tug"]},
       {"id": "ask", "component": "Text", "text": "When should the barge come through the lock?"},
       {"id": "tide", "component": "ChoicePicker", "label": "Which tide?", "variant": "mutuallyExclusive", "options": [{"label": "Morning", "value": "morning"}, {"label": "Evening", "value": "evening"}], "value": {"@path": "/input/tide"}},
-      {"id": "pilot", "component": "CheckBox", "label": "Send a pilot", "value": {"@path": "/input/pilot"}}
+      {"id": "pilot", "component": "CheckBox", "label": "Send a pilot", "value": {"@path": "/input/pilot"}},
+      {"id": "tug", "component": "CheckBox", "label": "Send a tug", "value": {"@path": "/input/tug\nto the lock"}}
     ],
     "dataModel": {
       "input": {"tide": [], "pilot": false}

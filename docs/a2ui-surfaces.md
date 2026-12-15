@@ -231,15 +231,17 @@ so that the answer still reads as plain text.
 **Each input is written as `- <label> (<path>): <value>`.**
 
 - The inputs are those the surface holds at the press, in the order it lays
-  them out, with one line for each item a list template then draws. An input in a tab that is not showing, or in a
-  Modal that is closed, has its line too.
+  them out, with one line for each item a list template then draws. An input
+  in a tab that is not showing, or in a Modal that is closed, has its line
+  too.
 - The label is the input's resolved `label`, with each run of spaces and line
   breaks written as one space. An input with no label, or a blank one, is
   written as `- <path>: <value>`.
 - The path is the JSON Pointer, from the root of the data model, that the
   input's `value` binds. It tells apart two inputs with the same label. An
   input that binds no path has no line, because what the reader gives it is
-  written nowhere.
+  written nowhere. A path that holds a line feed or a carriage return is
+  written as a JSON string, so that each input keeps to one line.
 - The value is what the data model holds at that path at the press, as JSON on
   one line, and `null` where it holds nothing.
 

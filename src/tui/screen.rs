@@ -3992,7 +3992,7 @@ mod tests {
             };
             assert_eq!(bead.id, "ark-7d6");
             let wanted = press["respond"].as_str().expect("the press responds");
-            let wanted = without_what_the_reader_gave(&press, wanted);
+            let wanted = without_what_the_reader_gave(&fixture("inputs").stored, &press, wanted);
             assert_eq!(untimed(given), untimed(&wanted), "{press}");
         }
     }
@@ -4025,7 +4025,7 @@ mod tests {
             panic!("one response, not {made:?}");
         };
         let wanted = presses[1]["respond"].as_str().expect("the press responds");
-        let wanted = without_what_the_reader_gave(&presses[1], wanted);
+        let wanted = without_what_the_reader_gave(&fixture("slider").stored, &presses[1], wanted);
         assert_eq!(untimed(given), untimed(&wanted));
     }
 

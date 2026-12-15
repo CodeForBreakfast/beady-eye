@@ -1151,13 +1151,17 @@ fn layout(surface: &Surface, model: &Value) -> Result<Vec<String>, String> {
             None => String::new(),
         };
         let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-        let at = &input.bound_to;
+        let at = if input.bound_to.contains(['\n', '\r']) {
+            Value::from(input.bound_to.as_str()).to_string()
+        } else {
+            input.bound_to.clone()
+        };
         let named = if label.is_empty() {
-            at.clone()
+            at
         } else {
             format!("{label} ({at})")
         };
-        let value = model.pointer(at).unwrap_or(&Value::Null);
+        let value = model.pointer(&input.bound_to).unwrap_or(&Value::Null);
         lines.push(format!("- {named}: {value}"));
     }
     if !lines.is_empty() {
