@@ -1409,7 +1409,7 @@ fn check_dismiss(
     };
     let Some(opening) = opening else {
         let given = given.join("\n");
-        return if reason.ends_with(&given) {
+        return if given.is_empty() || reason == given || reason.ends_with(&format!("\n{given}")) {
             Ok(())
         } else {
             Err(format!("the reason is {reason:?}, which lacks {given:?}"))
@@ -1576,7 +1576,7 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
                 .filter_map(|bound| Some(pointer(&base, bound.get("@path")?.as_str()?)))
                 .collect();
             unnamed_input |= surface
-                .inputs(&surface.model)
+                .inputs(&model_after(&surface, press).unwrap())
                 .iter()
                 .any(|input| !named.contains(&input.bound_to));
         }
@@ -1586,7 +1586,8 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
             .any(|component| component["component"] == "Button");
         for send in list(&fixture.expect, "sends").unwrap() {
             sends_made.insert((has_a_button, "a Button"));
-            sends_made.insert((!surface.inputs(&surface.model).is_empty(), "an input"));
+            let model = model_after(&surface, send).unwrap();
+            sends_made.insert((!surface.inputs(&model).is_empty(), "an input"));
             sends_made.insert((send.get("words").is_some(), "words"));
         }
     }
