@@ -298,9 +298,6 @@ const answers = (holder) => !("answering" in holder.dataset) && !!offered(holder
 const settle = (holder) => {
   const live = answers(holder);
   holder.toggleAttribute("data-read-only", !live);
-  const words = wordsBeside(holder);
-  const needed = inputLines(holder).length === 0;
-  if (words && words.required !== needed) words.required = needed;
   for (const control of holder.querySelectorAll(`${BUTTON},${INPUTS}`)) {
     const greyed = !live && (control.localName !== BUTTON || sendsAnAnswer(control));
     control.toggleAttribute("data-greyed", greyed);
@@ -357,24 +354,33 @@ addEventListener("keyup", (event) => {
 const wordsBeside = (holder) => holder.closest("aside")?.querySelector("#write-respond textarea");
 
 /**
- * Every component `root`, a surface's resolved root, reaches, in the order
- * the surface lays them out, a List's once for each of its rows. A tab that
- * is not showing and a Modal that is closed are reached too, a Modal's
- * trigger before its content.
+ * Has the response beside `holder` need words only where the surface drawn
+ * in `holder` has no input to answer with, as one the renderer refused has
+ * none.
  */
-const laidOutFrom = (root) => {
-  const laidOut = [];
-  const reach = (value) => {
-    if (isComponentNode(value)) {
-      laidOut.push(value);
-      const { trigger, content, ...others } = value.props.value;
-      return [trigger, content, ...Object.values(others)].forEach(reach);
-    }
-    if (Array.isArray(value)) return value.forEach(reach);
-    if (value && Object.getPrototypeOf(value) === Object.prototype) Object.values(value).forEach(reach);
-  };
-  reach(root);
-  return laidOut;
+const settleWords = (holder) => {
+  const words = wordsBeside(holder);
+  if (!words) return;
+  const needed = inputsIn(holder).next().done;
+  if (words.required !== needed) words.required = needed;
+};
+
+/**
+ * Every component `value`, a surface's resolved root or what a component
+ * holds, reaches, in the order the surface lays them out, a List's once for
+ * each of its rows. A tab that is not showing and a Modal that is closed are
+ * reached too, a Modal's trigger before its content.
+ */
+const laidOutFrom = function* (value) {
+  if (isComponentNode(value)) {
+    yield value;
+    const { trigger, content, ...others } = value.props.value;
+    yield* laidOutFrom([trigger, content, ...Object.values(others)]);
+  } else if (Array.isArray(value)) {
+    for (const held of value) yield* laidOutFrom(held);
+  } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    yield* laidOutFrom(Object.values(value));
+  }
 };
 
 /** What `model` holds at `path`, or null where it holds nothing or refuses the path. */
@@ -387,27 +393,55 @@ const heldAt = (model, path) => {
 };
 
 /**
- * The line the convention gives each input of the surface drawn in `holder`,
- * as the bead window writes it: its label, the path its value binds, and
- * what the data model holds there. An input that binds no path has none.
+ * Each input of the surface drawn in `holder` that binds a path, in the
+ * order the surface lays them out, with the surface and the path as the
+ * input writes it.
  */
-const inputLines = (holder) => {
+const inputsIn = function* (holder) {
   const surface = drawnIn.get(holder.dataset.bead) === holder && processor.getSurface(holder.dataset.bead);
   const root = holder.querySelector("a2ui-surface")?.rootNode;
-  if (!surface || !root) return [];
-  return laidOutFrom(root).flatMap((node) => {
+  if (!surface || !root) return;
+  for (const node of laidOutFrom(root)) {
     // Of the catalog's components, an input alone has a `value`.
     const bound = surface.componentsModel.get(node.componentId)?.properties.value?.["@path"];
-    if (typeof bound !== "string") return [];
-    const segments = new DataContext(surface, node.dataPath || "/").resolvePath(bound).split("/").filter(Boolean);
-    const path = segments.map((segment) => `/${segment}`).join("");
-    const labelled = node.props.value.label;
-    const label = (labelled instanceof ResolvedBinding ? labelled.value : labelled) ?? "";
-    const said = (typeof label === "string" ? label : JSON.stringify(label)).replace(/\s+/g, " ").trim();
-    const at = /[\r\n]/.test(path) ? JSON.stringify(path) : path;
-    const value = JSON.stringify(heldAt(surface.dataModel, path));
-    return [said === "" ? `- ${at}: ${value}` : `- ${said} (${at}): ${value}`];
-  });
+    if (typeof bound === "string") yield { surface, node, bound };
+  }
+};
+
+/** The line the convention gives an input, as the bead window writes it: its label, the path its value binds, and what the data model holds there. */
+const lineOf = ({ surface, node, bound }) => {
+  const segments = new DataContext(surface, node.dataPath || "/").resolvePath(bound).split("/").filter(Boolean);
+  const path = segments.map((segment) => `/${segment}`).join("");
+  const labelled = node.props.value.label;
+  const label = (labelled instanceof ResolvedBinding ? labelled.value : labelled) ?? "";
+  const said = (typeof label === "string" ? label : JSON.stringify(label)).replace(/\s+/g, " ").trim();
+  const at = /[\r\n]/.test(path) ? JSON.stringify(path) : path;
+  const value = JSON.stringify(heldAt(surface.dataModel, path));
+  return said === "" ? `- ${at}: ${value}` : `- ${said} (${at}): ${value}`;
+};
+
+/** The most bytes an answer may give a surface's inputs, as the bead window holds them to. */
+const MOST_GIVEN = 1024 * 1024;
+
+/** The line the convention has stand in for every input's where they are too long to send. */
+const TOO_LONG = "(its values are too long to send)";
+
+/**
+ * The line of each input of the surface drawn in `holder`, or the one that
+ * stands in for them all. It stops once they are too long, because a surface
+ * can bind one long value to thousands of inputs.
+ */
+const inputLines = (holder) => {
+  const lines = [];
+  const bytes = new TextEncoder();
+  let left = MOST_GIVEN;
+  for (const input of inputsIn(holder)) {
+    const line = lineOf(input);
+    left -= bytes.encode(line).length;
+    if (left < 0) return [TOO_LONG];
+    lines.push(line);
+  }
+  return lines;
 };
 
 // A Send and a press on a Button each post how the surface's inputs stand
@@ -743,6 +777,7 @@ const sweep = () => {
   }
   for (const holder of document.querySelectorAll(".a2ui[data-stored]")) {
     if (drawnFrom.get(holder) !== holder.dataset.stored) draw(holder);
+    settleWords(holder);
   }
   for (const holder of drawnIn.values()) settle(holder);
 };

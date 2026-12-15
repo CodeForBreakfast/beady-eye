@@ -8,7 +8,7 @@ use super::drawn::Shown;
 use super::entered::{shown_moment, NotEntered, Operated};
 use super::fixtures::{fixtures, Fixture};
 use super::picture::{self, Cell, Picture, Pictures};
-use super::press::{sent, Answer, Pressed};
+use super::press::{answer, sent, Answer, Pressed};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Component, Opened, Pressable,
     Refusal, Surface, Takes, MOST_DRAWN, MOST_WORK,
@@ -382,6 +382,38 @@ fn every_send_a_fixture_names_answers_with_what_it_says() {
         }
     }
     assert!(sends > 0, "no fixture names a send");
+}
+
+/// A dismissal's reason is one argument to bd, so it gives every input where
+/// the whole reason fits in one, and one line in their place where it does not.
+/// A response has no such limit.
+#[test]
+fn a_dismissal_leaves_out_inputs_an_argument_cannot_hold() {
+    const LONGEST_ARGUMENT: usize = 128 * 1024 - 1;
+    let given = |name: &str, log: &str| {
+        let message = json!({
+            "version": "1.0",
+            "action": {"name": name, "userMessage": "Leave her moored"}
+        })
+        .to_string();
+        let input = format!("- Log (/log): \"{log}\"");
+        answer(&message, &[input], "Let it lie.")
+            .expect("an action message")
+            .given
+    };
+    let around = given("beads.dismiss", "").len();
+    let fits = "x".repeat(LONGEST_ARGUMENT - around);
+    let reason = given("beads.dismiss", &fits);
+    assert!(reason.contains(&fits), "every input is given");
+    assert_eq!(reason.len(), LONGEST_ARGUMENT);
+
+    let longer = format!("{fits}x");
+    assert_eq!(
+        given("beads.dismiss", &longer),
+        "Leave her moored\nThe layout as it stands:\n(its values are too long to send)\n\
+         The reader's words:\nLet it lie."
+    );
+    assert!(given("berth", &longer).contains(&longer));
 }
 
 /// Neither words nor inputs leave a Send nothing to say.

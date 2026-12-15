@@ -23,6 +23,7 @@ use sha2::Sha256;
 
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
+use crate::view::a2ui::MOST_GIVEN;
 use crate::view::forest::{flatten, listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{Content, Line, Place};
 use crate::view::row::Layout;
@@ -244,10 +245,14 @@ const LARGEST_COMMENT_FORM: usize = TEXT.len()
     + "=".len()
     + TOKEN_LENGTH;
 
-/// The most bytes a browser posts the inputs and the action message of a
-/// bead's A2UI surface as, beside the words. Neither has a length the page
-/// holds it to, so this is `bdi`'s own limit.
-const LARGEST_SURFACE: usize = 1024 * 1024;
+/// The most bytes a browser posts the action message of a bead's A2UI surface
+/// as, with the line breaks between its inputs. The page holds the message to
+/// no length, so this is `bdi`'s own limit.
+const LARGEST_ACTION: usize = 1024 * 1024;
+
+/// The most bytes a browser posts a bead's A2UI surface as, beside the words:
+/// each byte of the inputs as `%XX`, and the action message.
+const LARGEST_SURFACE: usize = MOST_GIVEN * 3 + LARGEST_ACTION;
 
 /// The most bytes of any write's form read.
 pub const LARGEST_FORM: usize = LARGEST_COMMENT_FORM + LARGEST_SURFACE;

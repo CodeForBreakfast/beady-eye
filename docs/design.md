@@ -5616,9 +5616,14 @@ with the code the bead window composes its own with, so the two viewers
 cannot differ in how an answer reads. It also leaves the words on their own,
 so where bd refuses the answer the response's field holds what the reader
 typed. The field needs words only where the surface has no input. With no
-script, the surface is not drawn, and the form sends the words alone. A form
-is read up to a mebibyte beyond the longest comment's, because nothing limits
-how much a surface's inputs hold.
+script, the surface is not drawn, and the form sends the words alone.
+
+A surface can bind one long value to thousands of inputs, so both viewers stop
+at a mebibyte of inputs, past which the convention's one line stands in for
+them all. The server reads a form that holds that much, with a mebibyte over
+for the action message. A dismissal gives up its inputs sooner, where its
+whole reason would pass the 128 KiB Linux gives an argument, because bd takes
+a reason only as one.
 
 A press on a Button goes through a form of its own with the panel's token, and
 leaves the panel's own forms as the reader had them. Like any write, the press

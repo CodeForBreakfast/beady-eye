@@ -3394,7 +3394,10 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
     );
 
     // A part of the surface that fails to draw only once the reader opens
-    // it, here the Modal's Text, refuses the surface then.
+    // it, here the Modal's Text, refuses the surface then. The response then
+    // needs words, because the surface's field no longer answers for it.
+    let needs_words = "document.querySelector('#write-respond textarea').required";
+    assert_eq!(page.evaluate(needs_words), serde_json::json!(false));
     page.evaluate(
         "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
     );
@@ -3409,6 +3412,7 @@ fn a_beads_a2ui_surface_is_drawn_by_a2uis_renderer_and_redrawn_when_it_changes()
             "whole": true, "above": false, "drawn": false, "refused": true, "faulted": false, "surface": null,
         })
     );
+    assert_eq!(page.evaluate(needs_words), serde_json::json!(true));
     page.reload(GIVING_UP);
     page.until(
         "!!document.querySelector('aside .a2ui[data-drawn]')",
@@ -4669,6 +4673,48 @@ fn an_answer_gives_the_a2ui_inputs_the_reader_cannot_see() {
          - Inside (/inside): \"the sill\"\n\
          - Moor Cormorant (/boats/0/moored): true\n\
          - Moor Kittiwake (/boats/1/moored): null"
+    );
+}
+
+/// A form posts every input where they come to a mebibyte of UTF-8 between
+/// them, and one line in place of them all where they come to any more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_form_posts_a2ui_inputs_up_to_a_mebibyte_or_one_line_in_their_place() {
+    const ROWS: usize = 64;
+    let surface = serde_json::json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "List", "children": {"componentId": "entry", "path": "/entries"}},
+                {"id": "entry", "component": "TextField", "label": "Tide", "value": {"@path": "/tide"}}
+            ],
+            "dataModel": {"entries": vec![0; ROWS], "tide": ""}
+        }
+    });
+    let (_web, _tracker, mut page, _) = a_page_drawing_the("web-a2ui-inputs-too-long", surface);
+    let mut posted_with = |tide: &str| -> String {
+        let posted = page.evaluate(&format!(
+            "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set('/tide', {}), \
+             new FormData(document.querySelector('#write-respond form')).get('layout')",
+            serde_json::json!(tide)
+        ));
+        posted
+            .as_str()
+            .expect("the form posts the inputs")
+            .to_string()
+    };
+
+    let around = "- Tide (/tide): \"\"".len();
+    let fits = "é".repeat((1024 * 1024 / ROWS - around) / "é".len());
+    let every_line = vec![format!("- Tide (/tide): \"{fits}\""); ROWS].join("\n");
+    assert_eq!(every_line.len() - (ROWS - 1), 1024 * 1024);
+    assert!(posted_with(&fits) == every_line, "every input is posted");
+    assert_eq!(
+        posted_with(&format!("{fits}.")),
+        "(its values are too long to send)"
     );
 }
 

@@ -950,7 +950,15 @@ impl Shown {
             .forest
             .snapshot()
             .node(&bead)
-            .map(|node| show::inputs(node, surface_key, self.show.touched_into(node, surface_key)))
+            .map(|node| {
+                show::inputs(
+                    node,
+                    surface_key,
+                    self.show.touched_into(node, surface_key),
+                    self.pictured.held(),
+                    &self.show,
+                )
+            })
             .unwrap_or_default();
         match a2ui::sent(self.show.words(&bead), &inputs) {
             Some(given) => {
@@ -4128,9 +4136,9 @@ mod tests {
         );
     }
 
-    /// Each Send a fixture names whose words fit on the field's one line,
-    /// made with the window's keys on the surface as stored, answers as the
-    /// fixture says: on a surface with Buttons and on one without.
+    /// A Send made with the window's keys answers with the words typed, then
+    /// every input as the surface stores it: on a surface with Buttons and on
+    /// one without.
     #[test]
     fn a_send_answers_with_the_words_and_every_input_and_no_button() {
         for name in ["inputs", "send-without-button"] {
@@ -4191,6 +4199,77 @@ mod tests {
             matches!(&shown.said, Some(Said::NotWritten { why, .. }) if why == phrase::NOTHING_TYPED),
             "{:?}",
             shown.said
+        );
+    }
+
+    /// A surface the window is too narrow to draw gives a response none of
+    /// its inputs, since the reader cannot see them, and one it draws gives
+    /// them all.
+    #[test]
+    fn a_response_gives_the_inputs_only_where_the_window_draws_them() {
+        const CARDS: usize = 16;
+        let mut components = vec![
+            serde_json::json!({"id": "root", "component": "Column", "children": ["card_0", "moor"]}),
+            serde_json::json!({"id": "moor", "component": "CheckBox", "label": "Moor", "value": {"@path": "/moor"}}),
+            serde_json::json!({"id": format!("card_{CARDS}"), "component": "Text", "text": {"@path": "/tide"}}),
+        ];
+        components.extend((0..CARDS).map(|card| {
+            serde_json::json!({"id": format!("card_{card}"), "component": "Card",
+                "child": format!("card_{}", card + 1)})
+        }));
+        let (mut shown, writing, _) = pressing("inputs", AWAITING_A_HUMAN);
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            components.into(),
+            serde_json::json!({"tide": "x".repeat(100_000), "moor": true}),
+        )));
+        for (width, drawn) in [(40, false), (200, true)] {
+            let page = bead_view(&mut shown, width, 40);
+            assert_eq!(
+                !page.iter().any(|row| row.contains("the A2UI surface is")),
+                drawn,
+                "{width} columns: {page:?}"
+            );
+            assert!(shown.apply(Action::Write(Write::Respond)));
+            typed_over(&mut shown, "Aye.");
+            let made = writing.made();
+            let (_, _, _, given) = made.last().expect("a response");
+            assert_eq!(
+                given.contains("- Moor (/moor): true"),
+                drawn,
+                "{width} columns: {given}"
+            );
+            shown.wrote(&Wrote {
+                bead: shown.selected_bead().cloned().expect("a bead"),
+                write: Write::Respond,
+                refused: Some("the tracker is read-only".to_string()),
+                at: an_instant(),
+            });
+        }
+    }
+
+    /// Inputs too long to send leave a Send and a Button to answer all the
+    /// same, with the words typed and one line in place of every input.
+    #[test]
+    fn inputs_too_long_to_send_leave_the_words_to_answer_the_bead() {
+        let act = |act: &str| fixture("values-too-long").expect[act][0].clone();
+
+        let (send, words) = (act("sends"), "Not while the glass is falling.");
+        assert_eq!(send["words"], words);
+        let (mut shown, writing, _) = pressing("values-too-long", AWAITING_A_HUMAN);
+        words_typed(&mut shown, words);
+        control_ringed(&mut shown, &show::Control::Send);
+        assert!(shown.press());
+        assert_eq!(the_response(&writing), send["respond"]);
+
+        let press = act("presses");
+        let (mut shown, writing, _) = pressing("values-too-long", AWAITING_A_HUMAN);
+        words_typed(&mut shown, press["words"].as_str().expect("words"));
+        ring_on(&mut shown, &on("sail", &[1]));
+        assert!(shown.press());
+        assert_eq!(
+            untimed(&the_response(&writing)),
+            untimed(press["respond"].as_str().expect("the press responds"))
         );
     }
 

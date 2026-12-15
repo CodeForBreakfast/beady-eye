@@ -123,6 +123,8 @@ pub struct Show {
     from: usize,
     room: usize,
     total: usize,
+    /// How many columns the last frame gave the page.
+    width: usize,
     /// The bead this one names that the window is on, by its id, where the
     /// reader has moved to one.
     ///
@@ -685,22 +687,30 @@ pub(crate) fn wanted_pictures(
 }
 
 /// The line an answer to `node` gives each input of its surface, with what
-/// the reader has done to it, `touched`. Nothing where the bead has no
-/// surface, or one the window cannot draw.
+/// the reader has done to it, `touched`. None of them where the bead has no
+/// surface, or one the window `view` last drew had no room to draw with
+/// `pictures`.
 pub(crate) fn inputs(
     node: &Node,
     surface_key: Option<&str>,
     touched: Option<&Touched>,
+    pictures: &Pictures,
+    view: &Show,
 ) -> Vec<String> {
     surface_of(node, surface_key)
         .and_then(|stored| surface(stored, &node.id, touched).ok())
         .filter(|surface| {
             surface
-                .drawn_with(WANTED_AT, Pictures::NONE, Takes::Answers)
+                .drawn_with(inside_the_indent(view.width), pictures, Takes::Answers)
                 .is_ok()
         })
         .map(|surface| surface.inputs())
         .unwrap_or_default()
+}
+
+/// The columns the rows under a heading have, in a page `width` wide.
+fn inside_the_indent(width: usize) -> usize {
+    width.saturating_sub(indent().len())
 }
 
 /// The width a surface is drawn at to learn which pictures it wants, which
@@ -1132,7 +1142,7 @@ pub(crate) fn said(
     }
     let sections = rows.len();
 
-    let room = width.saturating_sub(indent().len());
+    let room = inside_the_indent(width);
     let prose = |text: &str| {
         markdown::rows(text, room)
             .into_iter()
@@ -1629,6 +1639,7 @@ pub(crate) fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
+    view.width = inner.width as usize;
     view.controls = page
         .controls
         .iter()
