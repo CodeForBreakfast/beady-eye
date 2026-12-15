@@ -36,13 +36,14 @@ does not define. A viewer can hand it to any v1.0 renderer as it stands:
     "surfaceId": "ark-7d2",
     "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
     "components": [
-      {"id": "root", "component": "Column", "children": ["intro", "tenders", "pick", "award"]},
+      {"id": "root", "component": "Column", "children": ["intro", "tenders", "pick", "start", "award"]},
       {"id": "intro", "component": "Text", "text": "**Three tenders came back.** The cheapest leaves out the silt survey."},
       {"id": "tenders", "component": "List", "children": {"componentId": "row", "path": "/tenders"}},
       {"id": "row", "component": "Row", "children": ["name", "price"]},
       {"id": "name", "component": "Text", "text": {"@path": "name"}},
       {"id": "price", "component": "Text", "text": {"@call": "formatCurrency", "args": {"value": {"@path": "price"}, "currency": "GBP"}}},
       {"id": "pick", "component": "ChoicePicker", "label": "Which one?", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}], "value": {"@path": "/input/choice"}},
+      {"id": "start", "component": "DateTimeInput", "label": "Start", "enableDate": true, "value": {"@path": "/input/start"}},
       {"id": "award", "component": "Button", "child": "award_label", "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/choice"}}}, "message": "Pick a tender first"}], "action": {"event": {"name": "award", "userMessage": "Award the tender I picked", "context": {"choice": {"@path": "/input/choice"}}}}},
       {"id": "award_label", "component": "Text", "text": "Award it"}
     ],
@@ -138,63 +139,114 @@ in a viewer with no A2UI support and loses nothing it records.
 ## 3. How a press answers a question
 
 The renderer writes each input into the data model as the reader types or
-picks. Nothing the reader types or picks reaches the tracker until the reader
-presses a Button.
+picks. Nothing the reader gives reaches the tracker until the reader presses a
+Button or a Send.
 
 This section is about a Button whose action is an event. A Button whose action
 calls a local function, such as `openUrl`, writes nothing, so none of this
 section applies to it and it stays live.
 
-**Through bd, a Button answers only on a bead labelled `human` that is not
+**Every question also has a field for the reader's own words, with a Send
+beside it.** The viewer supplies both, whatever the surface holds, and Send
+chooses no Button. A viewer may keep the field out of sight until the reader
+wants it. Where the surface has no Button that answers, the viewer shows Send
+from the start.
+
+**One press sends everything the reader gave.** A Button and a Send each carry
+the value of every input as it stands, and any words in the field. A viewer
+submits a surface the reader left empty or filled in part. Only a Button's own
+`@checks` hold it back, and they never hold back a Send.
+
+**Through bd, a press answers only on a bead labelled `human` that is not
 closed,** because bd's `human` commands are the only home bd gives an answer.
 A viewer may give a press another home outside bd. A press runs a write, so a
-viewer that may not write to the tracker has no live Button either. Everywhere
-else a viewer draws the surface read-only, with its inputs and its event
-Buttons greyed. Both commands below close the bead, so a viewer offers no live
-Button once the bead has closed.
+viewer that may not write to the tracker has no live Button or Send either.
+Everywhere else a viewer draws the surface read-only, with its inputs and its
+event Buttons greyed. Both commands below close the bead, so a viewer offers no
+live Button or Send once the bead has closed.
 
 **The viewer runs the command against the tracker it read the bead from.** Two
 trackers can each hold a bead with the same id.
 
-**The event name decides the command.** A2UI reserves no event names, so the
-convention reserves one:
+**The event name decides a Button's command.** A2UI reserves no event names, so
+the convention reserves one:
 
 | Event name | bd command |
 |---|---|
-| `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is the action's resolved `userMessage`, and the reason is left out when it has none |
-| Any other name | `bd human respond <id> --file <answer>`, with the answer below |
+| `beads.dismiss` | `bd human dismiss <id> --reason <text>`, where the text is a Button's answer below without its last line, opening with the `userMessage` alone. The reason is left out where that leaves no text. |
+| Any other name | `bd human respond <id> --file <answer>`, with a Button's answer below |
+
+A Send always runs `bd human respond`, with a Send's answer below.
 
 bd 1.2.0, 1.2.1 and 1.3.0 onwards take `--file`, and bd 1.2.2 and anything
 older than 1.2.0 do not. A bd without it takes the answer only as one
 argument, `--response <answer>`, which meets the same limit on an argument's
 length that section 1 describes. No argument can carry a NUL character.
 
-**The answer is human-readable first and typed second.** Its text is usually
-two lines:
+**A Button's answer is human-readable first and typed second.** Here the reader
+picked a tender, left the start date empty and typed some words:
 
 ```
 Award the tender I picked
+The layout as it stands:
+- Which one? (/input/choice): ["gullrock"]
+- Start (/input/start): null
+The reader's words:
+Only if they start before the spring tides.
 a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","sourceComponentId":"award","timestamp":"2026-11-30T16:40:00Z","userMessage":"Award the tender I picked","context":{"choice":["gullrock"]}}}
 ```
 
-- **The first line** is the action's resolved `userMessage`, or the event name
+- **The opening** is the action's resolved `userMessage`, or the event name
   where the Button has none or it resolves to nothing but spaces. A
-  `userMessage` with line breaks in it is written as it stands, so it takes
-  every line before the last.
+  `userMessage` with line breaks in it is written as it stands.
+- **The inputs** follow the line `The layout as it stands:`, one to a line. A
+  surface with no inputs leaves that line out too.
+- **The reader's words** follow the line `The reader's words:`, as the reader
+  typed them, line breaks included. Where the field holds nothing but spaces,
+  that line is left out too.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
   The message's schema is A2UI's `renderer_to_agent.json`. The answer ends
   with this line, with no line break after it, and bd keeps a file's text as
   it stands.
 
+**A Send's answer is plain text, with no action line.** It is the reader's
+words, then the inputs:
+
+```
+Only if they start before the spring tides.
+The layout as it stands:
+- Which one? (/input/choice): ["gullrock"]
+- Start (/input/start): null
+```
+
+Where the reader typed no words, it starts at `The layout as it stands:`.
+Where the surface has no inputs, or the viewer does not draw it, it is the
+words alone. With neither words nor inputs there is nothing to send.
+
+**Each input is written as `- <label> (<path>): <value>`.**
+
+- The inputs come in the order the surface lays them out, with one line for
+  each item of a list template. An input in a tab that is not showing, or in a
+  Modal that is closed, has its line too.
+- The label is the input's resolved `label`, with each run of spaces and line
+  breaks written as one space. An input with no label, or a blank one, is
+  written as `- <path>: <value>`.
+- The path is the JSON Pointer, from the root of the data model, that the
+  input's `value` binds. It tells apart two inputs with the same label. An
+  input that binds no path has no line, because what the reader gives it is
+  written nowhere.
+- The value is what the data model holds at that path at the press, as JSON on
+  one line, and `null` where it holds nothing.
+
 bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the
-reader's words first, and the typed part on the last line.
+readable lines first, and a Button's typed part on the last line.
 
-**The answer carries the action message and nothing else.** What comes back
-from the data model is what the Button's context names. A surface that sets
-`sendDataModel` gets no more, because that option sends the data model in a
-transport's message metadata, and a bead's answer has none.
+**Nothing else in the data model comes back,** except what the Button's context
+names. A surface that sets `sendDataModel` gets no more, because that option
+sends the data model in a transport's message metadata, and a bead's answer has
+none.
 
 **The asking agent reads the answer once the bead has closed with the reason
 `Responded`.** bd adds the comment before it closes the bead, so a comment on a
@@ -203,12 +255,16 @@ holds the bead, with `bd comments <id> --json`, and takes the newest comment who
 `Response: `. The answer is typed where its last line starts `a2ui-action: `,
 the rest of that line parses as a v1.0 `action` message, and the message's
 `surfaceId` is the bead's id. The agent then reads the event's `name` and
-`context`.
+`context` there, and the other inputs and the reader's words in the lines
+above.
 
-**Any other answer is plain text.** A question with a surface can still get
-one, because `bd human respond` can be typed by hand and a viewer without A2UI
-sends only words. A dismissal leaves no comment. Its close reason is all it
-says: `Dismissed` alone, or `Dismissed: ` and the reason where there is one.
+**Any other answer is plain text, and the asking agent always accepts one,**
+whatever the surface holds. A Send gives one, `bd human respond` can be typed
+by hand, and a viewer without A2UI sends only words. No plain-text answer
+chose a Button.
+
+**A dismissal leaves no comment.** Its close reason is all it says:
+`Dismissed` alone, or `Dismissed: ` and the reason where there is one.
 
 bd gives an answer less than a writer may expect:
 
@@ -232,10 +288,9 @@ bd gives an answer less than a writer may expect:
   `Dismissed: ` reason is longer, fails there and leaves the bead open.
 - **bd checks the `human` label only to warn.** A press on a bead whose label
   was removed after the viewer drew it still closes the bead.
-- **bd takes a dismissal's reason only as an argument,** so a `userMessage`
-  longer than the operating system's limit on an argument cannot be sent as
-  one, as section 1 says of a surface. Nor can one that holds a NUL character,
-  at any length.
+- **bd takes a dismissal's reason only as an argument,** so a reason longer
+  than the operating system's limit on an argument cannot be sent, as section 1
+  says of a surface. Nor can one that holds a NUL character, at any length.
 
 ## 4. Is a bead A2UI's transport?
 
@@ -270,7 +325,7 @@ the two against A2UI's transport requirements and the way a bead keeps state:
 | Test | Current state on the bead | Message stream on the bead |
 |---|---|---|
 | **Ordered delivery** ("messages must be delivered in the order they were generated") | Holds where a reader applies its reads in the order it took them. Each delivery is the whole state, so a reader that misses or merges changes still ends on the latest. | Comments are ordered, but a watcher merges changes within a poll and re-sends whole rows, so each reader must keep a cursor and replay what it missed. A metadata log has no append, so two writers race and one loses messages. |
-| **Metadata** (the renderer's catalogs, `sendDataModel`) | Not needed. A stored surface names its own catalog, and the data model returns inside the action message, never through `sendDataModel`. | The same. |
+| **Metadata** (the renderer's catalogs, `sendDataModel`) | Not needed. A stored surface names its own catalog, and what the reader gave returns inside the answer, never through `sendDataModel`. | The same. |
 | **A bead's fields hold what is true now, and its comments are history** | Holds. The key is current state. | Breaks it. A stream is history, and every viewer would read state out of it. |
 | **Cost over time** | Constant per bead. | Grows with every change for the life of the bead, and a viewer opening the bead replays all of it. |
 
@@ -299,7 +354,7 @@ it implements the page, and links it rather than defining the format again.
 
 [`a2ui-fixtures/`](a2ui-fixtures/) holds stored surfaces with what a viewer
 does with each: the text a Text shows, the answer or dismissal a press on each
-Button produces, the reason a viewer draws the description instead, and what
-it draws of a description with marker lines. They
+Button produces, the answer a Send produces, the reason a viewer draws the
+description instead, and what it draws of a description with marker lines. They
 are test data for renderers, not rules for writers, and its README describes
 their format.
