@@ -1255,22 +1255,15 @@ impl<'a> Drawing<'a> {
                 "<div id=\"writes\" class=\"writes\" role=\"group\" aria-label=\"{}\">",
                 escaped(phrase::write_to_this_bead())
             ));
-            // The write bd refused keeps its entry, though the bead has
-            // changed since the reader posted it and no longer takes it.
+            // The write bd refused keeps its entry, and so does the one that
+            // holds the words posted with it, though the bead has changed
+            // since the reader posted them and no longer takes it.
             for write in offered::IN_ORDER
                 .into_iter()
                 .filter(|&write| in_the_row(write))
             {
                 let takes = offered::takes(write, node);
                 let was_refused = refused.filter(|refused| refused.write == write);
-                if !takes && was_refused.is_none() {
-                    continue;
-                }
-                let opened = match (was_refused, refused) {
-                    (Some(_), _) => " open",
-                    (None, None) if write == Write::Respond => OPEN_AT_REST,
-                    _ => "",
-                };
                 // A dismissal has no field of its own. The words posted with
                 // one came from the response's, with a press on a Button.
                 let typed = refused
@@ -1279,6 +1272,14 @@ impl<'a> Drawing<'a> {
                             || (refused.write == Write::Dismiss && write == Write::Respond)
                     })
                     .map_or("", |refused| refused.words.as_str());
+                if !takes && was_refused.is_none() && typed.is_empty() {
+                    continue;
+                }
+                let opened = match (was_refused, refused) {
+                    (Some(_), _) => " open",
+                    (None, None) if write == Write::Respond => OPEN_AT_REST,
+                    _ => "",
+                };
                 let named = segment(write);
                 entry(
                     html,
@@ -5183,6 +5184,34 @@ mod tests {
             defer.matches(" disabled>").count(),
             phrase::DEFER_PICKS.len() + 1,
             "every pick and the date's button: {defer}"
+        );
+    }
+
+    /// A dismissal bd refused keeps the response's entry beside its own where
+    /// it was posted with words, which came from the response's field, though
+    /// the bead no longer takes either write.
+    #[test]
+    fn a_refused_dismissal_the_bead_no_longer_takes_keeps_the_readers_words() {
+        let dismissed =
+            |words: &str| refused_page(with_the_bead_changed(|_| {}), Write::Dismiss, words);
+        let offered = |html: &str| -> Vec<String> {
+            the_row(html).into_iter().map(|(write, _)| write).collect()
+        };
+        let html = dismissed("Ask the harbour master.");
+        assert_eq!(
+            offered(&html),
+            ["respond", "dismiss", "comment", "close", "defer"]
+        );
+        let respond = &html[html.find("id=\"write-respond\"").expect("the response")..];
+        let respond = &respond[..respond.find("</details>").expect("its end")];
+        assert!(
+            respond.contains(">Ask the harbour master.</textarea>"),
+            "{respond}"
+        );
+        assert!(respond.contains("<button disabled>"), "{respond}");
+        assert_eq!(
+            offered(&dismissed("")),
+            ["dismiss", "comment", "close", "defer"]
         );
     }
 
