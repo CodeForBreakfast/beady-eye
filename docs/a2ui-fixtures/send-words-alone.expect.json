@@ -1,0 +1,11 @@
+{
+  "about": "A surface with neither an input nor a Button, answered by a Send with the reader's words alone",
+  "bead": "ark-7e9",
+  "draws": true,
+  "sends": [
+    {
+      "words": "Call her *Kittiwake*.\nThe old boat was never renamed.",
+      "respond": "Call her *Kittiwake*.\nThe old boat was never renamed."
+    }
+  ]
+}

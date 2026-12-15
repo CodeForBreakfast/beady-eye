@@ -90,6 +90,23 @@ pub(crate) fn modal_triggered_beside_a_button() -> String {
     )
 }
 
+/// The answer or the dismissal's reason `given`, without the lines that hold
+/// the inputs and the reader's words, which no viewer here sends yet.
+pub(crate) fn without_what_the_reader_gave(given: &str) -> String {
+    let heads = ["The layout as it stands:", "The reader's words:"];
+    let lines: Vec<&str> = given.split('\n').collect();
+    let opens = lines
+        .iter()
+        .position(|line| heads.contains(line))
+        .unwrap_or(lines.len());
+    let action = lines[opens..]
+        .last()
+        .filter(|line| line.starts_with("a2ui-action: "));
+    let mut kept = lines[..opens].to_vec();
+    kept.extend(action);
+    kept.join("\n")
+}
+
 fn read(at: &Path, name: String) -> Fixture {
     let read = |suffix: &str| {
         fs::read_to_string(at.join(format!("{name}.{suffix}.json")))

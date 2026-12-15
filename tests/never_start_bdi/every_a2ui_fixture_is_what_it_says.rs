@@ -8,7 +8,7 @@
 //! A2UI v1.0's own schemas, copied into `tests/a2ui-v1_0/`. Only what a reader
 //! can reach from the root counts as drawn. Each press resolves the data
 //! bindings its answer sends, the messages that interpolate only data paths,
-//! and the Button's checks. It calls no format function, so text that nests
+//! the value of every input, and the Button's checks. It calls no format function, so text that nests
 //! one goes unchecked here.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,13 +139,14 @@ const ACTION_KEYS: [&str; 7] = [
 
 const OUTCOMES: [&str; 4] = ["respond", "dismiss", "opens", "disabled"];
 
-const EXPECTATION_KEYS: [&str; 9] = [
+const EXPECTATION_KEYS: [&str; 10] = [
     "about",
     "bead",
     "draws",
     "because",
     "texts",
     "presses",
+    "sends",
     "description",
     "above_surface",
     "without_surface",
@@ -153,9 +154,11 @@ const EXPECTATION_KEYS: [&str; 9] = [
 
 const TEXT_KEYS: [&str; 3] = ["component", "item", "text"];
 
-const PRESS_KEYS: [&str; 8] = [
-    "set", "press", "item", "at", "respond", "dismiss", "opens", "disabled",
+const PRESS_KEYS: [&str; 9] = [
+    "set", "words", "press", "item", "at", "respond", "dismiss", "opens", "disabled",
 ];
+
+const SEND_KEYS: [&str; 3] = ["set", "words", "respond"];
 
 const SET_KEYS: [&str; 2] = ["component", "value"];
 
@@ -166,6 +169,13 @@ const OPENS_REPLACED_PART: &str = "<!-- a2ui -->";
 const CLOSES_REPLACED_PART: &str = "<!-- /a2ui -->";
 
 const ACTION_PREFIX: &str = "a2ui-action: ";
+
+/// The line above an answer's inputs, which take a line each.
+const LAYOUT_HEADING: &str = "The layout as it stands:";
+
+/// The line above what the reader typed into the question's own field, in the
+/// answer a press gives.
+const WORDS_HEADING: &str = "The reader's words:";
 
 struct Fixture {
     name: String,
@@ -224,6 +234,8 @@ struct Surface {
     /// The ids a list template draws once per item, with the path the
     /// template reads.
     templated: BTreeMap<String, String>,
+    /// The inputs it draws, in the order it draws them.
+    inputs: Vec<Input>,
     model: Value,
 }
 
@@ -325,7 +337,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
         components: &components,
         model: &model,
         left: MOST_DRAWN,
-        writes: Vec::new(),
+        inputs: Vec::new(),
         lists: Vec::new(),
     };
     if !walk.draws_within("root", "") {
@@ -334,6 +346,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     if walk.grows() {
         return Err("grows");
     }
+    let inputs = walk.inputs;
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
     let mut templates = Vec::new();
@@ -349,6 +362,7 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     Ok(Surface {
         components,
         templated,
+        inputs,
         model,
     })
 }
@@ -413,12 +427,20 @@ struct Walk<'a> {
     model: &'a Value,
     /// How many more components the surface may draw.
     left: usize,
-    /// The JSON Pointer each input's value is bound to, the input's id, and
-    /// what it writes there.
-    writes: Vec<(String, String, Writes)>,
+    inputs: Vec<Input>,
     /// The JSON Pointer of each list a template draws, and what the data
     /// model holds there.
     lists: Vec<(String, Option<Value>)>,
+}
+
+/// One place an input is drawn.
+struct Input {
+    id: String,
+    /// Where a relative path in the input starts from.
+    base: String,
+    /// The JSON Pointer its value is bound to.
+    bound_to: String,
+    writes: Writes,
 }
 
 /// What an input writes at the path its value is bound to.
@@ -468,8 +490,12 @@ impl Walk<'_> {
             .and_then(Value::as_str);
         if let (Some(kind), Some(path)) = (kind, bound) {
             if INPUTS.contains(&kind) {
-                self.writes
-                    .push((pointer(base, path), id.to_owned(), Writes::of(component)));
+                self.inputs.push(Input {
+                    id: id.to_owned(),
+                    base: base.to_owned(),
+                    bound_to: pointer(base, path),
+                    writes: Writes::of(component),
+                });
             }
         }
         let mut templates = Vec::new();
@@ -493,14 +519,15 @@ impl Walk<'_> {
     /// more than it does. A picker writing in a list's place can hold any
     /// list where another input writes there too, or inside or around it.
     fn grows(&self) -> bool {
-        self.writes.iter().any(|(write, by, writes)| {
+        self.inputs.iter().any(|input| {
+            let write = &input.bound_to;
             self.lists.iter().any(|(list, now)| {
                 let items = now.as_ref().and_then(Value::as_array);
                 if write == list {
-                    return match writes {
+                    return match &input.writes {
                         Writes::NotAList => false,
                         Writes::OneChoice => items.is_none_or(Vec::is_empty),
-                        Writes::Choices(_) if self.written_by_another(write, by) => true,
+                        Writes::Choices(_) if self.written_by_another(write, &input.id) => true,
                         Writes::Choices(options) => options
                             .iter()
                             .any(|option| items.is_none_or(|items| !items.contains(option))),
@@ -533,8 +560,9 @@ impl Walk<'_> {
                 .strip_prefix(outer)
                 .is_some_and(|rest| rest.starts_with('/'))
         };
-        self.writes.iter().any(|(other, other_by, _)| {
-            (other == write && other_by != by) || within(write, other) || within(other, write)
+        self.inputs.iter().any(|input| {
+            let other = &input.bound_to;
+            (other == write && input.id != by) || within(write, other) || within(other, write)
         })
     }
 }
@@ -705,7 +733,7 @@ fn problems(fixture: &Fixture) -> Vec<String> {
                     format!("is refused as {reason}, but expects {because:?}"),
                 );
             }
-            for drawn_only in ["texts", "presses"] {
+            for drawn_only in ["texts", "presses", "sends"] {
                 if expect.get(drawn_only).is_some() {
                     say(&mut found, format!("is refused, so lists no {drawn_only}"));
                 }
@@ -756,6 +784,16 @@ fn problems(fixture: &Fixture) -> Vec<String> {
                     {
                         if !pressed.contains(id.as_str()) {
                             say(&mut found, format!("{id} is never pressed"));
+                        }
+                    }
+                }
+                Err(what) => say(&mut found, what),
+            }
+            match list(expect, "sends") {
+                Ok(sends) => {
+                    for (index, send) in sends.iter().enumerate() {
+                        if let Err(what) = check_send(surface, send) {
+                            say(&mut found, format!("send {index}: {what}"));
                         }
                     }
                 }
@@ -1003,11 +1041,7 @@ fn evaluate(value: &Value, model: &Value, scope: &str) -> Result<Value, String> 
 
 fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), String> {
     only_keys(press, &PRESS_KEYS)?;
-    let mut model = surface.model.clone();
-    for set in list(press, "set")? {
-        check_input(surface, set)?;
-        write_input(surface, &mut model, set)?;
-    }
+    let model = model_after(surface, press)?;
     let id = press
         .get("press")
         .and_then(Value::as_str)
@@ -1036,13 +1070,87 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
     let outcome_value = &press[**outcome];
     let scope = scope(surface, id, press);
     let failing = failing_checks(button, &model, &scope)?;
+    let given = given(surface, &model, words_typed(press)?)?;
     match **outcome {
         "disabled" => check_disabled(&failing, outcome_value),
         _ if !failing.is_empty() => Err(format!("{id} is disabled while {failing:?} fail")),
-        "respond" => check_respond(bead, id, at, event, outcome_value, &model, &scope),
-        "dismiss" => check_dismiss(event, outcome_value, &model, &scope),
+        "respond" => check_respond(bead, id, at, event, outcome_value, &given, &model, &scope),
+        "dismiss" => check_dismiss(event, outcome_value, &given, &model, &scope),
         _ => check_opens(action, outcome_value, &model, &scope),
     }
+}
+
+/// A Send answers with the reader's words, then each input with its value, and
+/// names no Button.
+fn check_send(surface: &Surface, send: &Value) -> Result<(), String> {
+    only_keys(send, &SEND_KEYS)?;
+    let model = model_after(surface, send)?;
+    let layout = layout(surface, &model)?;
+    let expected = opened_by(words_typed(send)?.unwrap_or_default(), &layout);
+    if expected.is_empty() {
+        return Err("sends neither words nor an input".into());
+    }
+    match send.get("respond").and_then(Value::as_str) {
+        Some(answer) if answer == expected => Ok(()),
+        other => Err(format!("answers {other:?}, not {expected:?}")),
+    }
+}
+
+/// The data model once the reader has changed the inputs `act` sets.
+fn model_after(surface: &Surface, act: &Value) -> Result<Value, String> {
+    let mut model = surface.model.clone();
+    for set in list(act, "set")? {
+        check_input(surface, set)?;
+        write_input(surface, &mut model, set)?;
+    }
+    Ok(model)
+}
+
+/// What the reader typed into the question's own field before `act`, where
+/// they typed anything but spaces.
+fn words_typed(act: &Value) -> Result<Option<&str>, String> {
+    match act.get("words") {
+        None => Ok(None),
+        Some(Value::String(words)) if !words.trim().is_empty() => Ok(Some(words)),
+        Some(other) => Err(format!("its words are {other}, which say nothing")),
+    }
+}
+
+/// The lines of a press's answer that hold what the reader gave: each input
+/// with its value, then the reader's words.
+fn given(surface: &Surface, model: &Value, words: Option<&str>) -> Result<Vec<String>, String> {
+    let mut lines = layout(surface, model)?;
+    if let Some(words) = words {
+        lines.push(WORDS_HEADING.to_owned());
+        lines.push(words.to_owned());
+    }
+    Ok(lines)
+}
+
+/// The lines of an answer that hold each input the surface draws, with its
+/// value in `model`, or no lines where it draws none.
+fn layout(surface: &Surface, model: &Value) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for input in &surface.inputs {
+        let label = match surface.components[&input.id].get("label") {
+            Some(label) => message(label, model, &input.base)?
+                .ok_or_else(|| format!("the test does not resolve the label of {}", input.id))?,
+            None => String::new(),
+        };
+        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        let at = &input.bound_to;
+        let named = if label.is_empty() {
+            at.clone()
+        } else {
+            format!("{label} ({at})")
+        };
+        let value = model.pointer(at).unwrap_or(&Value::Null);
+        lines.push(format!("- {named}: {value}"));
+    }
+    if !lines.is_empty() {
+        lines.insert(0, LAYOUT_HEADING.to_owned());
+    }
+    Ok(lines)
 }
 
 /// Writes what a reader gives an input to the path its value is bound to,
@@ -1140,15 +1248,18 @@ fn check_input(surface: &Surface, set: &Value) -> Result<(), String> {
 }
 
 /// The answer is the resolved `userMessage`, or the event's name where that
-/// is blank, then one line holding the action message for this press. The
+/// is blank, then the lines in `given`, then one line holding the action
+/// message for this press. The
 /// action leaves out a `userMessage` that resolves to nothing, as A2UI's
 /// renderer does.
+#[allow(clippy::too_many_arguments)]
 fn check_respond(
     bead: &str,
     id: &str,
     at: &str,
     event: Option<&Map<String, Value>>,
     answer: &Value,
+    given: &[String],
     model: &Value,
     scope: &str,
 ) -> Result<(), String> {
@@ -1161,7 +1272,7 @@ fn check_respond(
         return Err(format!("{id} sends {DISMISS}, which dismisses"));
     }
     let answer = answer.as_str().ok_or("the answer is not text")?;
-    let (words, typed) = answer.rsplit_once('\n').ok_or("the answer is one line")?;
+    let (readable, typed) = answer.rsplit_once('\n').ok_or("the answer is one line")?;
     let typed = typed
         .strip_prefix(ACTION_PREFIX)
         .ok_or("the answer's last line is not the action")?;
@@ -1216,9 +1327,10 @@ fn check_respond(
         _ => {}
     }
     let opening = user_message.filter(|said| !said.trim().is_empty());
-    if words != opening.unwrap_or(name) {
+    let expected = opened_by(opening.unwrap_or(name), given);
+    if readable != expected {
         return Err(format!(
-            "the answer opens {words:?}, not the userMessage or the name"
+            "the answer reads {readable:?} above the action, not {expected:?}"
         ));
     }
     let sent = action
@@ -1242,11 +1354,22 @@ fn check_respond(
     Ok(())
 }
 
-/// A dismissal's reason is the resolved `userMessage`, left out where the
-/// event has none.
+/// The readable lines of an answer: `opening`, where it says anything, then
+/// the lines in `given`.
+fn opened_by(opening: &str, given: &[String]) -> String {
+    std::iter::once(opening)
+        .filter(|opening| !opening.is_empty())
+        .chain(given.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A dismissal's reason is the resolved `userMessage`, then the lines in
+/// `given`, and is left out where there is neither.
 fn check_dismiss(
     event: Option<&Map<String, Value>>,
     dismiss: &Value,
+    given: &[String],
     model: &Value,
     scope: &str,
 ) -> Result<(), String> {
@@ -1260,13 +1383,23 @@ fn check_dismiss(
     if dismiss.keys().any(|key| key != "reason") {
         return Err("the dismissal holds more than a reason".into());
     }
-    match (
-        dismiss.get("reason").map(Value::as_str),
-        event.get("userMessage"),
-    ) {
-        (Some(Some(reason)), Some(bound)) => check_message(bound, reason, model, scope),
-        (None, None) => Ok(()),
-        _ => Err("the reason is text exactly when the event has a userMessage".into()),
+    let opening = match event.get("userMessage") {
+        Some(bound) => message(bound, model, scope)?
+            .ok_or("the test does not resolve the dismissal's userMessage")?,
+        None => String::new(),
+    };
+    let expected = opened_by(&opening, given);
+    let reason = match dismiss.get("reason") {
+        None => "",
+        Some(reason) => reason
+            .as_str()
+            .filter(|reason| !reason.is_empty())
+            .ok_or("the reason is not text")?,
+    };
+    if reason == expected {
+        Ok(())
+    } else {
+        Err(format!("the reason is {reason:?}, not {expected:?}"))
     }
 }
 
@@ -1393,6 +1526,67 @@ fn the_drawn_fixtures_cover_every_component_and_function_they_promise() {
         )
         .collect();
     assert!(missing.is_empty(), "no drawn fixture uses {missing:?}");
+}
+
+/// Between them the fixtures show what a press sends that its action message
+/// leaves out, and what a Send carries with a Button beside it and without.
+#[test]
+fn the_fixtures_cover_what_a_press_and_a_send_carry() {
+    let mut unnamed_input = false;
+    let mut words_beside_a_press = false;
+    let mut sends_made = BTreeSet::new();
+    for fixture in fixtures() {
+        let bead = fixture.expect["bead"].as_str().unwrap_or_default();
+        let Ok(surface) = read_stored(bead, &fixture.stored) else {
+            continue;
+        };
+        let presses = list(&fixture.expect, "presses").unwrap();
+        for press in presses
+            .iter()
+            .filter(|press| press.get("respond").is_some())
+        {
+            words_beside_a_press |= press.get("words").is_some();
+            let button = press["press"].as_str().unwrap_or_default();
+            let base = scope(&surface, button, press);
+            let context = &surface.components[button]["action"]["event"]["context"];
+            let named: BTreeSet<String> = context
+                .as_object()
+                .into_iter()
+                .flat_map(Map::values)
+                .filter_map(|bound| Some(pointer(&base, bound.get("@path")?.as_str()?)))
+                .collect();
+            unnamed_input |= surface
+                .inputs
+                .iter()
+                .any(|input| !named.contains(&input.bound_to));
+        }
+        let has_a_button = surface
+            .components
+            .values()
+            .any(|component| component["component"] == "Button");
+        for send in list(&fixture.expect, "sends").unwrap() {
+            sends_made.insert((has_a_button, "a Button"));
+            sends_made.insert((!surface.inputs.is_empty(), "an input"));
+            sends_made.insert((send.get("words").is_some(), "words"));
+        }
+    }
+    assert!(
+        unnamed_input,
+        "no press responds over an input its Button's context does not name"
+    );
+    assert!(
+        words_beside_a_press,
+        "no press goes with the reader's words"
+    );
+    for what in ["a Button", "an input", "words"] {
+        for with in [true, false] {
+            assert!(
+                sends_made.contains(&(with, what)),
+                "no Send is made {} {what}",
+                if with { "with" } else { "without" }
+            );
+        }
+    }
 }
 
 #[test]

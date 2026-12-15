@@ -1,5 +1,5 @@
 {
-  "about": "Column, Row, Card, Divider, Icon, Image and Text with markdown, and a Button with neither a userMessage nor a context",
+  "about": "Column, Row, Card, Divider, Icon, Image and Text with markdown, and a Button with neither a userMessage nor a context, pressed alone and with the reader's words",
   "bead": "ark-7d3",
   "draws": true,
   "texts": [
@@ -12,6 +12,12 @@
       "press": "noted",
       "at": "2027-03-01T09:30:00Z",
       "respond": "noted\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"noted\",\"surfaceId\":\"ark-7d3\",\"sourceComponentId\":\"noted\",\"timestamp\":\"2027-03-01T09:30:00Z\",\"context\":{}}}"
+    },
+    {
+      "words": "Book the dredger for the first week of April.",
+      "press": "noted",
+      "at": "2027-03-01T09:35:00Z",
+      "respond": "noted\nThe reader's words:\nBook the dredger for the first week of April.\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"noted\",\"surfaceId\":\"ark-7d3\",\"sourceComponentId\":\"noted\",\"timestamp\":\"2027-03-01T09:35:00Z\",\"context\":{}}}"
     }
   ]
 }

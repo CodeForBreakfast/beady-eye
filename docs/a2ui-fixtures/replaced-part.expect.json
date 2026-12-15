@@ -23,7 +23,7 @@
       ],
       "press": "award",
       "at": "2027-03-05T10:00:00Z",
-      "respond": "Award the tender I picked\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7dh\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-05T10:00:00Z\",\"userMessage\":\"Award the tender I picked\",\"context\":{\"choice\":[\"gullrock\"]}}}"
+      "respond": "Award the tender I picked\nThe layout as it stands:\n- Which tender? (/input/choice): [\"gullrock\"]\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7dh\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-05T10:00:00Z\",\"userMessage\":\"Award the tender I picked\",\"context\":{\"choice\":[\"gullrock\"]}}}"
     }
   ]
 }

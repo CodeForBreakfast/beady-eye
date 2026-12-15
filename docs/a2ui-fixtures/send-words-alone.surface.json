@@ -1,0 +1,11 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7e9",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["ask"]},
+      {"id": "ask", "component": "Text", "text": "What should the new pilot boat be called?"}
+    ]
+  }
+}
