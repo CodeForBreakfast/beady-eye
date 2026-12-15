@@ -4515,12 +4515,25 @@ the entry opened on, and the foot says so. A key that held another surface
 while the entry was open, and holds the first one again by the time Enter is
 pressed, takes what was typed.
 
-A press sending the event `beads.dismiss` makes the dismiss
-write, with the event's resolved `userMessage` as the reason. A press sending
-any other event makes the respond write, with the first and last parts of the
-convention's answer: the `userMessage` or event name, and the action line. As
-on the page, neither carries the inputs or the reader's words yet. Both go
-through the write path every other write from the window takes. A press calling `openUrl` hands the link to the system's opener,
+A press sending the event `beads.dismiss` makes the dismiss write, and a
+press sending any other event makes the respond write. Each carries what
+section 3 of the convention says: the Button's `userMessage`, every input with
+its value, the reader's own words, and, on a response, the action line. Both
+go through the write path every other write from the window takes.
+
+**A field for the reader's own words, and its Send, are drawn under the
+surface** wherever a press on it would answer the bead. The field is drawn as
+a TextField is, labelled `Response`, and the Send as a Button, `[ Respond ]`.
+`Tab` reaches both after the surface's own controls. A press on the field opens
+the entry, which `Enter` leaves holding the words for whichever press answers
+the bead, so a reader can type first and choose a Button after. The Send
+responds in plain text, with the words and every input, and chooses no Button.
+`R` opens an entry holding the same words, and its `Enter` is the Send. The
+words stay where bd refuses the answer and where another surface replaces the
+one drawn, and go once bd takes a response or a dismissal. A bead with no
+surface the window draws has no field, and its `R` sends the words alone.
+
+A press calling `openUrl` hands the link to the system's opener,
 `xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
 open a link. It opens only an `http:` or `https:` address with a host, the
 ones an Image links, and over ssh it opens where `bdi` runs.
@@ -5591,15 +5604,31 @@ it.
 
 **A press on a Button in the bead's A2UI surface answers through the same
 forms.** Where the page offers the response, a press whose event is
-`beads.dismiss` posts the dismissal, with the action's resolved
-`userMessage` as the reason or with none. Any other press posts the
-`userMessage`, or the event's name where it is missing or blank, then
-`a2ui-action: ` and A2UI v1.0's action message on one line. Neither carries the
-inputs and the reader's words yet, which the convention's section 3 puts in
-both. Each goes through a form of its own with the panel's token, and leaves
-the panel's own forms as the reader had them. Like any write, the press lands
-the reader on a page drawn afresh, so words typed into the panel and not sent
-are gone. Once a press has posted, the surface takes no second one. A browser
+`beads.dismiss` posts the dismissal, and any other posts the response. The
+response's own form is the convention's Send. Its field is the one for the
+reader's own words, and the page opens with it showing, so a surface with no
+Button has its Send from the start. A press on a Button takes the words in
+that field too, though the reader has folded the form away.
+
+The page's script posts the inputs, a line for each, and a Button's action
+message in fields beside the words. The server composes the answer from them
+with the code the bead window composes its own with, so the two viewers
+cannot differ in how an answer reads. It also leaves the words on their own,
+so where bd refuses the answer the response's field holds what the reader
+typed. The field needs words only where the surface has no input. With no
+script, the surface is not drawn, and the form sends the words alone.
+
+A surface can bind one long value to thousands of inputs, so both viewers stop
+at a mebibyte of inputs, past which the convention's one line stands in for
+them all. The server reads a form that holds that much, with a mebibyte over
+for the action message. A dismissal gives up its inputs sooner, where its
+whole reason would pass the 128 KiB Linux gives an argument, because bd takes
+a reason only as one.
+
+A press on a Button goes through a form of its own with the panel's token, and
+leaves the panel's own forms as the reader had them. Like any write, the press
+lands the reader on a page drawn afresh, so words typed into a comment and not
+sent are gone. Once a press has posted, the surface takes no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 

@@ -1,0 +1,19 @@
+{
+  "about": "One long value bound to two hundred inputs in a closed Modal, eight megabytes in all, which one line stands in for in a Button's answer and a Send's",
+  "bead": "ark-7f2",
+  "draws": true,
+  "presses": [
+    {
+      "words": "Keep the lee shore well off.",
+      "press": "sail",
+      "at": "2026-11-30T16:40:00Z",
+      "respond": "Sail on this tide\nThe layout as it stands:\n(its values are too long to send)\nThe reader's words:\nKeep the lee shore well off.\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"sail\",\"surfaceId\":\"ark-7f2\",\"sourceComponentId\":\"sail\",\"timestamp\":\"2026-11-30T16:40:00Z\",\"userMessage\":\"Sail on this tide\",\"context\":{}}}"
+    }
+  ],
+  "sends": [
+    {
+      "words": "Not while the glass is falling.",
+      "respond": "Not while the glass is falling.\nThe layout as it stands:\n(its values are too long to send)"
+    }
+  ]
+}

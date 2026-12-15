@@ -74,6 +74,10 @@ A renderer builds the action message itself, so its keys can come in any
 order. Compare the last line of a press's answer as JSON, by value, and every
 line before it as text. A Send's answer is text throughout.
 
+`values-too-long` holds eight megabytes of input values. The convention
+leaves each viewer its own limit on what it sends, and that is meant to be
+past any of them.
+
 A fixture that gives a `description` gives `without_surface` too, and
 `above_surface` where a viewer draws the surface. Section 2 of the convention
 says which marker lines and which lines between them a viewer hides.

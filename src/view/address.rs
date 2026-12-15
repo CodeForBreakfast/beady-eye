@@ -23,6 +23,7 @@ use sha2::Sha256;
 
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
+use crate::view::a2ui::MOST_GIVEN;
 use crate::view::forest::{flatten, listed, only_ready, view_of, Forest, Landed, List};
 use crate::view::lines::{Content, Line, Place};
 use crate::view::row::Layout;
@@ -220,6 +221,15 @@ pub fn segment(write: Write) -> &'static str {
 /// The field a write's words are posted in.
 pub const TEXT: &str = "text";
 
+/// The field a press in a bead's A2UI surface, and a Send beside it, posts
+/// how the surface's inputs stand in: a line for each, as an answer gives
+/// them.
+pub const LAYOUT: &str = "layout";
+
+/// The field a press on a Button in a bead's A2UI surface posts A2UI's
+/// action message in.
+pub const ACTION: &str = "action";
+
 /// The longest words any write's form takes, in the UTF-16 units a browser
 /// counts. A comment is the longest a write is given.
 pub const LONGEST_COMMENT: usize = 7000;
@@ -227,13 +237,25 @@ pub const LONGEST_COMMENT: usize = 7000;
 /// The most bytes a browser posts a comment's form as: the comment and the
 /// form's token. One UTF-16 unit is at most three bytes of UTF-8, and a form
 /// sends each of those as `%XX`.
-pub const LARGEST_COMMENT_FORM: usize = TEXT.len()
+const LARGEST_COMMENT_FORM: usize = TEXT.len()
     + "=".len()
     + LONGEST_COMMENT * 9
     + "&".len()
     + TOKEN.len()
     + "=".len()
     + TOKEN_LENGTH;
+
+/// The most bytes a browser posts the action message of a bead's A2UI surface
+/// as, with the line breaks between its inputs. The page holds the message to
+/// no length, so this is `bdi`'s own limit.
+const LARGEST_ACTION: usize = 1024 * 1024;
+
+/// The most bytes a browser posts a bead's A2UI surface as, beside the words:
+/// each byte of the inputs as `%XX`, and the action message.
+const LARGEST_SURFACE: usize = MOST_GIVEN * 3 + LARGEST_ACTION;
+
+/// The most bytes of any write's form read.
+pub const LARGEST_FORM: usize = LARGEST_COMMENT_FORM + LARGEST_SURFACE;
 
 /// Where a form on `key`'s page posts the write named `write`.
 pub fn writing(key: &BeadKey, write: &str) -> String {

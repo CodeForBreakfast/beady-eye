@@ -244,6 +244,9 @@ so that the answer still reads as plain text.
   written as a JSON string, so that each input keeps to one line.
 - The value is what the data model holds at that path at the press, as JSON on
   one line, and `null` where it holds nothing.
+- Where the values together are too long for the viewer to send, the one line
+  `(its values are too long to send)` stands in for them all, and the press
+  still answers.
 
 bd stores the answer as one comment, `Response: ` followed by the text, and
 closes the bead with the reason `Responded`. So `bd comments <id>` shows the

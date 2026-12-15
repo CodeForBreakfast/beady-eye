@@ -927,7 +927,9 @@ print what `--beads` prints.
 bd's. The bead window and `bdi web` each draw the surface this key holds
 under the description. In the bead window a reader presses its Buttons
 with `Tab` and `Enter` or a click. A press answers an open bead labelled
-`human` through `bd human respond` or `bd human dismiss`, and a Button
+`human` through `bd human respond` or `bd human dismiss`, with the value of
+every input and the words typed in the response under the surface. That
+response can also be sent alone, choosing no Button. A Button
 calling `openUrl` opens its link with the system's opener. `bdi bd <project> update` sets it with `--set-metadata` and
 clears it with `--unset-metadata`, and refuses every other metadata key.
 Unset, `bdi` reads a surface from no key, and `bdi bd` refuses every

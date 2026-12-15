@@ -17,7 +17,7 @@ use crate::model::snapshot::Node;
 use crate::model::types::{Comment, Edge, Status};
 use crate::model::watching::Watching;
 use crate::view::a2ui::{
-    self, picture::Pictures, DrawnPressable, Opened, Pressable, Refusal, Surface, Takes, Touched,
+    self, picture::Pictures, Opened, Pressable, Refusal, Surface, Takes, Touched,
 };
 use crate::view::draw::bead::{badge_marks, badge_style};
 use crate::view::draw::tone::status_style;
@@ -123,6 +123,8 @@ pub struct Show {
     from: usize,
     room: usize,
     total: usize,
+    /// How many columns the last frame gave the page.
+    width: usize,
     /// The bead this one names that the window is on, by its id, where the
     /// reader has moved to one.
     ///
@@ -135,12 +137,12 @@ pub struct Show {
     /// `Enter` goes somewhere nobody pointed at. Which row it is drawn on is
     /// asked of the page each time it is drawn.
     ///
-    /// Or the Button of the bead's A2UI surface the window is on, by its id
-    /// and instance, for the same reason.
+    /// Or the control the window is on, which names a Button of the bead's
+    /// A2UI surface by its id and instance, for the same reason.
     on: Option<On>,
-    /// Each Button or input of the bead's A2UI surface a press reached on the last
-    /// frame, in the order the surface draws them.
-    pressable: Vec<Pressable>,
+    /// Each control a press reached on the last frame, in the order the
+    /// window draws them.
+    controls: Vec<Control>,
     /// Whether the ring has moved since the last frame, which brings what it
     /// is on into view. Only a move does, so the reader can scroll away.
     moved: bool,
@@ -150,6 +152,9 @@ pub struct Show {
     /// What the reader has done to a bead's A2UI surface, where they have
     /// done anything.
     kept: Option<Kept>,
+    /// The bead the reader typed a response to and has not answered yet, and
+    /// what they typed.
+    words: Option<(BeadKey, String)>,
 }
 
 /// What the reader has done to one bead's A2UI surface, stored as `stored`:
@@ -168,8 +173,26 @@ struct Kept {
 pub enum On {
     /// One of the beads this one names, by its id.
     Bead(String),
-    /// A Button or input of the bead's A2UI surface that a press reaches.
-    Pressable(Pressable),
+    /// A control that a press reaches.
+    Control(Control),
+}
+
+/// What a press in the window reaches, besides the beads this one names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    /// A Button or input of the bead's A2UI surface.
+    Surface(Pressable),
+    /// The field for the reader's own words under the surface.
+    Words,
+    /// The Send beside that field, which answers with no Button.
+    Send,
+}
+
+/// A control, and which spans of which rows it is drawn as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DrawnControl {
+    control: Control,
+    spans: Vec<(usize, usize)>,
 }
 
 impl Show {
@@ -227,16 +250,33 @@ impl Show {
 
     /// The Button or input of the bead's A2UI surface the window is on.
     pub fn on_pressable(&self) -> Option<&Pressable> {
+        match self.on_control() {
+            Some(Control::Surface(button)) => Some(button),
+            _ => None,
+        }
+    }
+
+    /// The control the window is on.
+    pub fn on_control(&self) -> Option<&Control> {
         match &self.on {
-            Some(On::Pressable(button)) => Some(button),
+            Some(On::Control(control)) => Some(control),
             _ => None,
         }
     }
 
     /// Each Button or input of the bead's A2UI surface a press reached on the last
     /// frame, in the order the surface draws them.
-    pub fn pressable(&self) -> &[Pressable] {
-        &self.pressable
+    pub fn pressable(&self) -> impl Iterator<Item = &Pressable> {
+        self.controls.iter().filter_map(|control| match control {
+            Control::Surface(pressable) => Some(pressable),
+            Control::Words | Control::Send => None,
+        })
+    }
+
+    /// Each control a press reached on the last frame, in the order the
+    /// window draws them.
+    pub fn controls(&self) -> &[Control] {
+        &self.controls
     }
 
     /// Put the window on one of the beads this one names.
@@ -247,8 +287,32 @@ impl Show {
 
     /// Put the window on a Button or input of the bead's A2UI surface.
     pub fn press_on(&mut self, button: Pressable) {
-        self.on = Some(On::Pressable(button));
+        self.stand_on(Control::Surface(button));
+    }
+
+    /// Put the window on a control.
+    pub fn stand_on(&mut self, control: Control) {
+        self.on = Some(On::Control(control));
         self.moved = true;
+    }
+
+    /// The response to `bead` the reader has typed and not sent.
+    pub fn words(&self, bead: &BeadKey) -> &str {
+        self.words
+            .as_ref()
+            .filter(|(to, _)| to == bead)
+            .map_or("", |(_, words)| words)
+    }
+
+    /// Keep `words` as the response to `bead` the reader has typed, for the
+    /// press that answers it.
+    pub fn keep_words(&mut self, bead: BeadKey, words: String) {
+        self.words = Some((bead, words));
+    }
+
+    /// Keep no response to `bead` any longer, once it has been answered.
+    pub fn forget_words(&mut self, bead: &BeadKey) {
+        self.words.take_if(|(to, _)| to == bead);
     }
 
     /// Bring what the ring is on back into view where the reader has
@@ -314,7 +378,7 @@ impl Show {
                 .zip(surface(stored, &node.id, Some(&carried)).ok())
                 .and_then(|(held, now)| now.holding(&held, takes));
             match holding {
-                Some(now) => self.on = Some(On::Pressable(now)),
+                Some(now) => self.on = Some(On::Control(Control::Surface(now))),
                 None => self.go_nowhere(),
             }
         }
@@ -574,9 +638,9 @@ pub struct Page {
     pub sections: usize,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
-    /// Each Button or input of the bead's A2UI surface a press reaches, in the order
-    /// the surface draws them, with the spans of the page it is drawn as.
-    pub(crate) pressable: Vec<DrawnPressable>,
+    /// Each control a press reaches, in the order the window draws them,
+    /// with the spans of the page it is drawn as.
+    pub(crate) controls: Vec<DrawnControl>,
     /// The sections that name beads, in the order they are drawn.
     pub tied: Vec<Tied>,
     /// The rows the description's and the notes' sections each take, from
@@ -622,6 +686,33 @@ pub(crate) fn wanted_pictures(
         .unwrap_or_default()
 }
 
+/// The line an answer to `node` gives each input of its surface, with what
+/// the reader has done to it, `touched`. None of them where the bead has no
+/// surface, or one the window `view` last drew had no room to draw with
+/// `pictures`.
+pub(crate) fn inputs(
+    node: &Node,
+    surface_key: Option<&str>,
+    touched: Option<&Touched>,
+    pictures: &Pictures,
+    view: &Show,
+) -> Vec<String> {
+    surface_of(node, surface_key)
+        .and_then(|stored| surface(stored, &node.id, touched).ok())
+        .filter(|surface| {
+            surface
+                .drawn_with(inside_the_indent(view.width), pictures, Takes::Answers)
+                .is_ok()
+        })
+        .map(|surface| surface.inputs())
+        .unwrap_or_default()
+}
+
+/// The columns the rows under a heading have, in a page `width` wide.
+fn inside_the_indent(width: usize) -> usize {
+    width.saturating_sub(indent().len())
+}
+
 /// The width a surface is drawn at to learn which pictures it wants, which
 /// draws the same Images at any width.
 const WANTED_AT: usize = 80;
@@ -650,25 +741,28 @@ pub(crate) enum Describing<'a> {
     /// description is empty.
     SurfaceOnThePage,
     /// The bead's A2UI surface, as its surface key stores it, the pictures
-    /// the terminal holds for its Images, and what the reader has done to
-    /// it, where they have done anything: drawn under the description where
-    /// it can be, and the description with a line saying why where not.
-    Surface(&'a str, &'a Pictures, Option<&'a Touched>),
+    /// the terminal holds for its Images, what the reader has done to it,
+    /// where they have done anything, and the response they have typed:
+    /// drawn under the description where it can be, and the description with
+    /// a line saying why where not.
+    Surface(&'a str, &'a Pictures, Option<&'a Touched>, &'a str),
 }
 
 impl<'a> Describing<'a> {
     /// What the window draws under `DESCRIPTION` for `node`, whose A2UI
     /// surface is stored under `surface_key`, with `pictures` drawn in it and
-    /// what the reader has `touched` on it. The description alone where the
-    /// bead has no surface or the configuration names no key.
+    /// what the reader has `touched` on it, and the `words` of the response
+    /// they have typed. The description alone where the bead has no surface
+    /// or the configuration names no key.
     pub(crate) fn of(
         node: &'a Node,
         surface_key: Option<&str>,
         pictures: &'a Pictures,
         touched: Option<&'a Touched>,
+        words: &'a str,
     ) -> Self {
         surface_of(node, surface_key).map_or(Describing::Description, |stored| {
-            Describing::Surface(stored, pictures, touched)
+            Describing::Surface(stored, pictures, touched, words)
         })
     }
 }
@@ -811,14 +905,14 @@ fn lay_out(
 
 /// What the window drew at one point of the screen.
 ///
-/// Everything but a Button is answered by its row alone. So `Beyond` is off
+/// Everything but a control is answered by its row alone. So `Beyond` is off
 /// the page up or down the screen — the window's own border, or the foot
 /// beneath it — and the forest showing to the left of the window, on a row
 /// the window is on, is not something this can tell from the page.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Drawn<'a> {
-    /// A Button or input of the bead's A2UI surface that a press reaches.
-    Pressable(Pressable),
+    /// A control that a press reaches.
+    Control(Control),
     /// One of the beads this one names, by its id.
     Related(&'a str),
     /// A row of the page that names none: the bead's own facts, its prose, a
@@ -859,8 +953,8 @@ pub(crate) fn drawn_at<'a>(
     }
     let at = view.from + usize::from(row - inner.y);
     let across = usize::from(column.saturating_sub(inner.x));
-    let pressed = page.pressable.iter().find(|button| {
-        button
+    let pressed = page.controls.iter().find(|drawn| {
+        drawn
             .spans
             .iter()
             .filter(|(drawn, _)| *drawn == at)
@@ -869,8 +963,8 @@ pub(crate) fn drawn_at<'a>(
                 (starts..starts + page.rows[at][span].width()).contains(&across)
             })
     });
-    if let Some(button) = pressed {
-        return Drawn::Pressable(button.pressable.clone());
+    if let Some(drawn) = pressed {
+        return Drawn::Control(drawn.control.clone());
     }
     related(node, mentioned)
         .into_iter()
@@ -1048,7 +1142,7 @@ pub(crate) fn said(
     }
     let sections = rows.len();
 
-    let room = width.saturating_sub(indent().len());
+    let room = inside_the_indent(width);
     let prose = |text: &str| {
         markdown::rows(text, room)
             .into_iter()
@@ -1069,9 +1163,9 @@ pub(crate) fn said(
     let Described {
         rows: described,
         links: mut surface_links,
-        pressable: mut surface_pressable,
+        controls: mut described_controls,
     } = described(node, describing, answering(unread, node), room, &prose);
-    let mut pressable = Vec::new();
+    let mut controls = Vec::new();
 
     let mut related = Vec::new();
     let mut lists = Vec::new();
@@ -1122,14 +1216,14 @@ pub(crate) fn said(
                             .or_insert_with(Vec::new)
                             .push(link);
                     }
-                    pressable.extend(surface_pressable.drain(..).map(|button| {
-                        DrawnPressable {
-                            spans: button
+                    controls.extend(described_controls.drain(..).map(|control| {
+                        DrawnControl {
+                            spans: control
                                 .spans
                                 .into_iter()
                                 .map(|(row, span)| (drawn.start + row, span))
                                 .collect(),
-                            ..button
+                            ..control
                         }
                     }));
                 }
@@ -1154,7 +1248,7 @@ pub(crate) fn said(
         badges: badged,
         sections,
         related,
-        pressable,
+        controls,
         tied: lists,
         prose: written,
         marks,
@@ -1185,12 +1279,37 @@ fn commented(comments: &[Comment], room: usize) -> Vec<Vec<Span<'static>>> {
 }
 
 /// The rows under `DESCRIPTION`, with the links among the surface's rows and
-/// the spans of each Button a press reaches, by the row of the section they
+/// the spans of each control a press reaches, by the row of the section they
 /// are on.
 struct Described {
     rows: Vec<Vec<Span<'static>>>,
     links: Vec<(usize, Mark)>,
-    pressable: Vec<DrawnPressable>,
+    controls: Vec<DrawnControl>,
+}
+
+/// The field for the reader's own words, holding `words`, and its Send, as
+/// rows `room` columns wide inside the indent, with the spans of each by its
+/// row among them.
+fn answering_in_words(words: &str, room: usize) -> (Vec<Vec<Span<'static>>>, Vec<DrawnControl>) {
+    let mut rows = Vec::new();
+    let controls = [
+        (Control::Words, phrase::response_field(words)),
+        (Control::Send, phrase::response_button()),
+    ]
+    .into_iter()
+    .map(|(control, said)| {
+        let first = rows.len();
+        rows.extend(markdown::wrapped(&said, room).into_iter().map(indented));
+        DrawnControl {
+            control,
+            spans: (first..rows.len())
+                // The indent is the row's first span.
+                .flat_map(|row| (1..rows[row].len()).map(move |span| (row, span)))
+                .collect(),
+        }
+    })
+    .collect();
+    (rows, controls)
 }
 
 /// The rows under `DESCRIPTION`, `room` columns wide inside the indent.
@@ -1202,7 +1321,8 @@ struct Described {
 /// rather than being cut, because the reason is what it is there to say.
 /// Where the stored surface changed under the reader and left out something
 /// they gave, a quiet line says so ahead of the description, as the page's
-/// does.
+/// does. Where the bead takes an answer, the field for the reader's own
+/// words and its Send come under the surface.
 fn described(
     node: &Node,
     describing: Describing,
@@ -1227,9 +1347,9 @@ fn described(
     let alone = |rows| Described {
         rows,
         links: Vec::new(),
-        pressable: Vec::new(),
+        controls: Vec::new(),
     };
-    let (stored, pictures, touched) = match describing {
+    let (stored, pictures, touched, words) = match describing {
         Describing::Description => return alone(description()),
         Describing::SurfaceOnThePage => {
             let rows = description();
@@ -1239,7 +1359,7 @@ fn described(
                 rows
             });
         }
-        Describing::Surface(stored, pictures, touched) => (stored, pictures, touched),
+        Describing::Surface(stored, pictures, touched, words) => (stored, pictures, touched, words),
     };
     let dropped = if touched.is_some_and(|touched| touched.dropped) {
         quiet(phrase::surface_changed_dropping_words().to_string())
@@ -1286,23 +1406,39 @@ fn described(
             (first + row, mark)
         })
         .collect();
-    let pressable = drawn
+    let mut controls: Vec<DrawnControl> = drawn
         .pressable
         .into_iter()
-        .map(|button| DrawnPressable {
+        .map(|button| DrawnControl {
+            control: Control::Surface(button.pressable),
             spans: button
                 .spans
                 .into_iter()
                 .map(|(row, span)| (first + row, span + 1))
                 .collect(),
-            ..button
         })
         .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
+    if takes == Takes::Answers {
+        rows.push(Vec::new());
+        let first = rows.len();
+        let (answering, answered_by) = answering_in_words(words, room);
+        rows.extend(answering);
+        controls.extend(answered_by.into_iter().map(|drawn| {
+            DrawnControl {
+                spans: drawn
+                    .spans
+                    .into_iter()
+                    .map(|(row, span)| (first + row, span))
+                    .collect(),
+                ..drawn
+            }
+        }));
+    }
     Described {
         rows,
         links,
-        pressable,
+        controls,
     }
 }
 
@@ -1503,10 +1639,11 @@ pub(crate) fn show(
 
     let block = window_block();
     view.fit(page.rows.len(), inner.height as usize);
-    view.pressable = page
-        .pressable
+    view.width = inner.width as usize;
+    view.controls = page
+        .controls
         .iter()
-        .map(|button| button.pressable.clone())
+        .map(|drawn| drawn.control.clone())
         .collect();
     let on = view
         .on()
@@ -1518,12 +1655,8 @@ pub(crate) fn show(
     }
     view.ring_rows = on.map(|row| (row, row));
     let mut rows = page.rows;
-    if let Some(button) = view.on_pressable().cloned() {
-        match page
-            .pressable
-            .iter()
-            .find(|drawn| drawn.pressable == button)
-        {
+    if let Some(control) = view.on_control().cloned() {
+        match page.controls.iter().find(|drawn| drawn.control == control) {
             Some(drawn) => {
                 for &(row, span) in &drawn.spans {
                     let span = &mut rows[row][span];
@@ -3979,7 +4112,7 @@ mod tests {
         ];
         wanted.extend(SURFACE_ROWS);
         assert_eq!(
-            section_describing(Describing::Surface(SURFACE, Pictures::NONE, None)),
+            section_describing(Describing::Surface(SURFACE, Pictures::NONE, None, "")),
             wanted
         );
     }
@@ -4000,7 +4133,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(SURFACE, Pictures::NONE, None)
+                Describing::Surface(SURFACE, Pictures::NONE, None, "")
             ),
             wanted
         );
@@ -4018,7 +4151,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(whole),
-                Describing::Surface(SURFACE, Pictures::NONE, None)
+                Describing::Surface(SURFACE, Pictures::NONE, None, "")
             ),
             wanted
         );
@@ -4040,7 +4173,7 @@ mod tests {
         assert_eq!(
             section_of(
                 &a_marked_bead(MARKED),
-                Describing::Surface(empty, Pictures::NONE, None)
+                Describing::Surface(empty, Pictures::NONE, None, "")
             ),
             [
                 "│ DESCRIPTION",
@@ -4059,7 +4192,7 @@ mod tests {
     fn a_surface_the_terminal_cannot_draw_falls_back_to_the_description_saying_why() {
         let gauged = SURFACE.replace(r#""component":"CheckBox""#, r#""component":"TideGauge""#);
         assert_eq!(
-            section_describing(Describing::Surface(&gauged, Pictures::NONE, None)),
+            section_describing(Describing::Surface(&gauged, Pictures::NONE, None, "")),
             [
                 "│ DESCRIPTION",
                 "│   the A2UI surface is not drawn: it uses “TideGauge”, a component bdi does not",
@@ -4076,7 +4209,7 @@ mod tests {
     fn a_surface_written_for_another_bead_falls_back_naming_that_bead() {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         assert_eq!(
-            section_describing(Describing::Surface(&elsewhere, Pictures::NONE, None))[1],
+            section_describing(Describing::Surface(&elsewhere, Pictures::NONE, None, ""))[1],
             "│   the A2UI surface is not drawn: it was written for “dun-7.4”, not this bead"
         );
     }
@@ -4088,7 +4221,7 @@ mod tests {
         let elsewhere = SURFACE.replace("dun-7.1", "dun-7.4");
         for describing in [
             Describing::Description,
-            Describing::Surface(&elsewhere, Pictures::NONE, None),
+            Describing::Surface(&elsewhere, Pictures::NONE, None, ""),
         ] {
             let section = section_of(&a_marked_bead(MARKED), describing);
             assert_eq!(
@@ -4110,7 +4243,7 @@ mod tests {
     fn an_images_url_is_a_link_in_the_window() {
         let said = symbols_describing(
             &a_bead(),
-            Describing::Surface(SURFACE, Pictures::NONE, None),
+            Describing::Surface(SURFACE, Pictures::NONE, None, ""),
             90,
             40,
         );

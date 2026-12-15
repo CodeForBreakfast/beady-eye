@@ -35,9 +35,13 @@
 //
 // A Button answers the bead only while the bead's panel offers its response,
 // which it does under `--writes` on an open bead labelled `human`. A press
-// then posts the convention's answer through the panel's own form for the
-// response, or for the dismissal where the event is `beads.dismiss`, and the
-// surface takes no second press. Everywhere else the surface's inputs, and
+// then posts A2UI's action message, how every input of the surface stands
+// and the words in the response's field, as the panel's own form for the
+// response would be posted, or for the dismissal where the event is
+// `beads.dismiss`, and the surface takes no second press. The response's own
+// form is the convention's Send: it posts the words with how every input
+// stands, and needs no words where the surface has an input. bdi's server
+// composes the answer from each. Everywhere else the surface's inputs, and
 // its Buttons whose action is an event, are greyed and take nothing. A
 // Button that calls a local function, such as `openUrl`, stays live, and a
 // Tab or a Modal opens as ever, by mouse or keyboard.
@@ -50,7 +54,7 @@
 // Enter or Space opens the Modal.
 
 import "@a2ui/lit";
-import { DataContext, MessageProcessor, isComponentNode } from "@a2ui/web_core";
+import { DataContext, MessageProcessor, ResolvedBinding, isComponentNode } from "@a2ui/web_core";
 import { A2uiButton, A2uiDateTimeInput, basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
 import { renderMarkdown } from "@a2ui/markdown-it";
 
@@ -224,8 +228,10 @@ addEventListener("unhandledrejection", () => {
 /** The event name the convention reserves for a dismissal. */
 const DISMISS = "beads.dismiss";
 
-/** The field a write's form posts its words in, as bdi's server reads it. */
+/** The fields a write's form posts the reader's words, the inputs and A2UI's action message in, as bdi's server reads them. */
 const WORDS = "text";
+const LAYOUT = "layout";
+const ACTION = "action";
 
 /** The element that draws a Button. */
 const BUTTON = "a2ui-basic-button";
@@ -344,21 +350,119 @@ addEventListener("keyup", (event) => {
   event.target.click();
 });
 
+/** The field in the bead's panel for the reader's own words, which answers the bead on its own. */
+const wordsBeside = (holder) => holder.closest("aside")?.querySelector("#write-respond textarea");
+
+/**
+ * Has the response beside `holder` need words only where the surface drawn
+ * in `holder` has no input to answer with, as one the renderer refused has
+ * none.
+ */
+const settleWords = (holder) => {
+  const words = wordsBeside(holder);
+  if (!words) return;
+  const needed = inputsIn(holder).next().done;
+  if (words.required !== needed) words.required = needed;
+};
+
+/**
+ * Every component `value`, a surface's resolved root or what a component
+ * holds, reaches, in the order the surface lays them out, a List's once for
+ * each of its rows. A tab that is not showing and a Modal that is closed are
+ * reached too, a Modal's trigger before its content.
+ */
+const laidOutFrom = function* (value) {
+  if (isComponentNode(value)) {
+    yield value;
+    const { trigger, content, ...others } = value.props.value;
+    yield* laidOutFrom([trigger, content, ...Object.values(others)]);
+  } else if (Array.isArray(value)) {
+    for (const held of value) yield* laidOutFrom(held);
+  } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    yield* laidOutFrom(Object.values(value));
+  }
+};
+
+/** What `model` holds at `path`, or null where it holds nothing or refuses the path. */
+const heldAt = (model, path) => {
+  try {
+    return model.get(path) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Each input of the surface drawn in `holder` that binds a path, in the
+ * order the surface lays them out, with the surface and the path as the
+ * input writes it.
+ */
+const inputsIn = function* (holder) {
+  const surface = drawnIn.get(holder.dataset.bead) === holder && processor.getSurface(holder.dataset.bead);
+  const root = holder.querySelector("a2ui-surface")?.rootNode;
+  if (!surface || !root) return;
+  for (const node of laidOutFrom(root)) {
+    // Of the catalog's components, an input alone has a `value`.
+    const bound = surface.componentsModel.get(node.componentId)?.properties.value?.["@path"];
+    if (typeof bound === "string") yield { surface, node, bound };
+  }
+};
+
+/** The line the convention gives an input, as the bead window writes it: its label, the path its value binds, and what the data model holds there. */
+const lineOf = ({ surface, node, bound }) => {
+  const segments = new DataContext(surface, node.dataPath || "/").resolvePath(bound).split("/").filter(Boolean);
+  const path = segments.map((segment) => `/${segment}`).join("");
+  const labelled = node.props.value.label;
+  const label = (labelled instanceof ResolvedBinding ? labelled.value : labelled) ?? "";
+  const said = (typeof label === "string" ? label : JSON.stringify(label)).replace(/\s+/g, " ").trim();
+  const at = /[\r\n]/.test(path) ? JSON.stringify(path) : path;
+  const value = JSON.stringify(heldAt(surface.dataModel, path));
+  return said === "" ? `- ${at}: ${value}` : `- ${said} (${at}): ${value}`;
+};
+
+/** The most bytes an answer may give a surface's inputs, as the bead window holds them to. */
+const MOST_GIVEN = 1024 * 1024;
+
+/** The line the convention has stand in for every input's where they are too long to send. */
+const TOO_LONG = "(its values are too long to send)";
+
+/**
+ * The line of each input of the surface drawn in `holder`, or the one that
+ * stands in for them all. It stops once they are too long, because a surface
+ * can bind one long value to thousands of inputs.
+ */
+const inputLines = (holder) => {
+  const lines = [];
+  const bytes = new TextEncoder();
+  let left = MOST_GIVEN;
+  for (const input of inputsIn(holder)) {
+    const line = lineOf(input);
+    left -= bytes.encode(line).length;
+    if (left < 0) return [TOO_LONG];
+    lines.push(line);
+  }
+  return lines;
+};
+
+// A Send and a press on a Button each post how the surface's inputs stand
+// with whatever else their form posts.
+addEventListener("formdata", ({ target: form, formData }) => {
+  if (!formData.has(ACTION) && !form.closest("#write-respond")) return;
+  const holder = form.closest("aside")?.querySelector(".a2ui[data-bead]");
+  const lines = holder ? inputLines(holder) : [];
+  if (lines.length > 0) formData.set(LAYOUT, lines.join("\n"));
+});
+
 /**
  * Answers the bead whose surface `action` came from, as the convention's
- * section 3 says: a dismissal with the action's `userMessage` as its reason,
- * or a response whose first line is the `userMessage`, or the event's name
- * where there is none, and whose second is A2UI's own action message.
+ * section 3 says: a dismissal where the event is `beads.dismiss`, or else a
+ * response.
  */
 const answer = (action) => {
   const holder = drawnIn.get(action.surfaceId);
   if (!holder || !answers(holder)) return;
-  const dismissing = action.name === DISMISS;
-  const form = offered(holder, dismissing ? "dismiss" : "respond");
+  const form = offered(holder, action.name === DISMISS ? "dismiss" : "respond");
   if (!form) return;
-  const words = dismissing
-    ? (action.userMessage ?? "")
-    : `${action.userMessage?.trim() ? action.userMessage : action.name}\na2ui-action: ${JSON.stringify({ version: "1.0", action })}`;
   holder.dataset.answering = "";
   settle(holder);
   // A form of its own, which leaves the panel's form as the reader had it.
@@ -367,11 +471,10 @@ const answer = (action) => {
   sending.method = "post";
   sending.hidden = true;
   for (const kept of form.querySelectorAll("input[type=hidden]")) sending.append(kept.cloneNode());
-  const given = document.createElement("input");
-  given.type = "hidden";
-  given.name = WORDS;
-  given.value = words;
-  sending.append(given);
+  const posted = { [WORDS]: wordsBeside(holder)?.value ?? "", [ACTION]: JSON.stringify({ version: "1.0", action }) };
+  for (const [name, value] of Object.entries(posted)) {
+    sending.append(Object.assign(document.createElement("input"), { type: "hidden", name, value }));
+  }
   form.after(sending);
   sending.requestSubmit();
 };
@@ -469,19 +572,9 @@ const boundFrom = (root, surface) => {
     if ("componentId" in value) return;
     for (const held of Object.values(value)) bindings(held, under);
   };
-  const reached = new Set();
-  const reach = (value) => {
-    if (isComponentNode(value)) {
-      if (reached.has(value)) return;
-      reached.add(value);
-      const drawnAt = new DataContext(surface, value.dataPath || "/");
-      bindings(surface.componentsModel.get(value.componentId)?.properties, drawnAt);
-      return reach(value.props.value);
-    }
-    if (Array.isArray(value)) return value.forEach(reach);
-    if (value && Object.getPrototypeOf(value) === Object.prototype) Object.values(value).forEach(reach);
-  };
-  reach(root);
+  for (const node of laidOutFrom(root)) {
+    bindings(surface.componentsModel.get(node.componentId)?.properties, new DataContext(surface, node.dataPath || "/"));
+  }
   return bound;
 };
 
@@ -684,6 +777,7 @@ const sweep = () => {
   }
   for (const holder of document.querySelectorAll(".a2ui[data-stored]")) {
     if (drawnFrom.get(holder) !== holder.dataset.stored) draw(holder);
+    settleWords(holder);
   }
   for (const holder of drawnIn.values()) settle(holder);
 };
@@ -692,6 +786,6 @@ new MutationObserver(sweep).observe(document.body, {
   subtree: true,
   childList: true,
   attributes: true,
-  attributeFilter: ["data-stored", "disabled"],
+  attributeFilter: ["data-stored", "disabled", "required"],
 });
 sweep();

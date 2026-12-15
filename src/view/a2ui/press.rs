@@ -2,11 +2,12 @@
 //! answer the bead through bd's `human` commands, open a link, or nothing at
 //! all while the Button's checks fail.
 //!
-//! `answer` is the mapping from an A2UI action message to the write that
-//! answers the bead, and is all a viewer needs where its renderer builds the
-//! message itself. `Surface::press` builds the message the way A2UI's
-//! renderer does, from the surface and its data model, for a viewer that
-//! renders the surface on its own.
+//! `answer` is the mapping from an A2UI action message, the surface's inputs
+//! and the reader's words to the write that answers the bead, and `sent` is
+//! what a Send answers with no Button. They are all a viewer needs where its
+//! renderer builds the message and reads the inputs itself. `Surface::press`
+//! builds the message the way A2UI's renderer does, from the surface and its
+//! data model, for a viewer that renders the surface on its own.
 
 use serde_json::{json, Map, Value};
 
@@ -48,28 +49,86 @@ pub(crate) struct Answer {
     pub(crate) given: String,
 }
 
-/// The write that answers a bead for the A2UI v1.0 action message `message`.
-/// An event named `beads.dismiss` dismisses the bead, with the event's
-/// `userMessage` as the reason. Any other responds, with the message's
-/// `userMessage`, or its name where it has none or it is blank, over a last
-/// line carrying the message itself.
-pub(crate) fn answer(message: &Value) -> Answer {
-    let action = &message["action"];
-    let name = action["name"].as_str().unwrap_or_default();
-    let said = action["userMessage"].as_str();
-    if name == DISMISS {
-        return Answer {
-            write: Write::Dismiss,
-            given: said.unwrap_or_default().to_string(),
-        };
-    }
-    Answer {
-        write: Write::Respond,
-        given: format!(
-            "{}\n{ACTION_LINE}{message}",
-            said.filter(|said| !said.trim().is_empty()).unwrap_or(name)
-        ),
-    }
+/// The line above an answer's inputs, which take a line each.
+const LAYOUT_HEADING: &str = "The layout as it stands:";
+
+/// The line that stands in for every input's where they are too long to send.
+pub(super) const TOO_LONG: &str = "(its values are too long to send)";
+
+/// The most bytes a dismissal's reason may take. bd takes the reason only as
+/// an argument, which Linux holds to 128 KiB with the zero byte that ends it.
+const LONGEST_REASON: usize = 128 * 1024 - 1;
+
+/// The line above the reader's own words in a Button's answer.
+const WORDS_HEADING: &str = "The reader's words:";
+
+/// The write a press on a Button answers a bead with, for the A2UI v1.0
+/// action message `message`, written as JSON, over a surface whose inputs
+/// stand as `inputs` gives them, a line each, where the reader typed `words`
+/// into the question's own field. Nothing where `message` is not such a
+/// message.
+///
+/// An event named `beads.dismiss` dismisses the bead, and its reason has no
+/// action line. Where the inputs make that reason longer than bd can be given,
+/// one line stands in for them all. Any other event responds.
+pub(crate) fn answer(message: &str, inputs: &[String], words: &str) -> Option<Answer> {
+    let read: Value = serde_json::from_str(message).ok()?;
+    let action = &read["action"];
+    let name = action["name"].as_str()?;
+    let said = action["userMessage"]
+        .as_str()
+        .filter(|said| !said.trim().is_empty());
+    let dismisses = name == DISMISS;
+    let opening = if dismisses {
+        said
+    } else {
+        Some(said.unwrap_or(name))
+    };
+    let words = words.trim_end();
+    let typed = (!words.is_empty()).then_some([WORDS_HEADING, words]);
+    let composed = |inputs: &[String]| {
+        let mut lines: Vec<&str> = opening.into_iter().collect();
+        lines.extend(layout(inputs));
+        lines.extend(typed.into_iter().flatten());
+        lines.join("\n")
+    };
+    let mut given = composed(inputs);
+    let write = if dismisses {
+        if given.len() > LONGEST_REASON && !inputs.is_empty() {
+            given = composed(&[TOO_LONG.to_string()]);
+        }
+        Write::Dismiss
+    } else {
+        given.push_str(&format!("\n{ACTION_LINE}{message}"));
+        Write::Respond
+    };
+    Some(Answer { write, given })
+}
+
+/// The plain-text response a Send answers a bead with, which chooses no
+/// Button: the reader's own `words`, then `inputs`, a line each. Nothing
+/// where there are neither. A last line that would read as an action message
+/// is quoted.
+pub(crate) fn sent(words: &str, inputs: &[String]) -> Option<String> {
+    let words = words.trim_end();
+    let mut lines: Vec<&str> = words.split('\n').filter(|_| !words.is_empty()).collect();
+    lines.extend(layout(inputs));
+    let last = lines.pop()?;
+    let quoted = if last.starts_with(ACTION_LINE) {
+        format!("> {last}")
+    } else {
+        last.to_string()
+    };
+    lines.push(&quoted);
+    Some(lines.join("\n"))
+}
+
+/// `inputs` under their heading, or nothing where there are none.
+fn layout(inputs: &[String]) -> impl Iterator<Item = &str> {
+    (!inputs.is_empty())
+        .then_some(LAYOUT_HEADING)
+        .into_iter()
+        .chain(inputs.iter().map(String::as_str))
 }
 
 /// What a Button's action does when pressed, by its kind alone.
@@ -224,8 +283,9 @@ fn string_of(value: &Value) -> String {
 
 impl Surface {
     /// What pressing the Button `button` does, at the time `at`, given as an
-    /// ISO 8601 timestamp.
-    pub(crate) fn press(&self, button: &Pressable, at: &str) -> Pressed {
+    /// ISO 8601 timestamp, where the reader has typed `words` into the
+    /// question's own field.
+    pub(crate) fn press(&self, button: &Pressable, at: &str, words: &str) -> Pressed {
         let budget = Budget::new();
         let root = Scope::root(&self.model, &budget);
         let (Some(Component::Button { action, checks, .. }), Some(scope)) = (
@@ -257,7 +317,8 @@ impl Surface {
             sent.insert("userMessage".into(), json!(said));
         }
         sent.insert("context".into(), Value::Object(context));
-        Pressed::Answers(answer(&json!({ "version": VERSION, "action": sent })))
+        let message = json!({ "version": VERSION, "action": sent }).to_string();
+        answer(&message, &self.inputs(), words).map_or(Pressed::Nothing, Pressed::Answers)
     }
 
     /// The scope the component `button` is drawn in at the place `at`, found

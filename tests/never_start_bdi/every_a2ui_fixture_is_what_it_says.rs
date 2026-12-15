@@ -173,6 +173,15 @@ const ACTION_PREFIX: &str = "a2ui-action: ";
 /// The line above an answer's inputs, which take a line each.
 const LAYOUT_HEADING: &str = "The layout as it stands:";
 
+/// The line that stands in for every input's where their values are too long
+/// to send.
+const VALUES_TOO_LONG: &str = "(its values are too long to send)";
+
+/// Where this test takes values to be too long. The convention leaves each
+/// viewer its own limit, so a fixture's values come to far less than this or
+/// to far more.
+const MOST_VALUES: usize = 1024 * 1024;
+
 /// The line above what the reader typed into the question's own field, in the
 /// answer a press gives.
 const WORDS_HEADING: &str = "The reader's words:";
@@ -1151,7 +1160,8 @@ fn given(surface: &Surface, model: &Value, words: Option<&str>) -> Result<Vec<St
 }
 
 /// The lines of an answer that hold each input the surface draws, with its
-/// value in `model`, or no lines where it draws none.
+/// value in `model`, or the one that stands in for them, or no lines where it
+/// draws none.
 fn layout(surface: &Surface, model: &Value) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for input in surface.inputs(model) {
@@ -1173,6 +1183,9 @@ fn layout(surface: &Surface, model: &Value) -> Result<Vec<String>, String> {
         };
         let value = model.pointer(&input.bound_to).unwrap_or(&Value::Null);
         lines.push(format!("- {named}: {value}"));
+    }
+    if lines.iter().map(String::len).sum::<usize>() > MOST_VALUES {
+        lines = vec![VALUES_TOO_LONG.to_owned()];
     }
     if !lines.is_empty() {
         lines.insert(0, LAYOUT_HEADING.to_owned());
@@ -1568,6 +1581,7 @@ fn the_drawn_fixtures_cover_every_component_and_function_they_promise() {
 fn the_fixtures_cover_what_a_press_and_a_send_carry() {
     let mut unnamed_input = false;
     let mut words_beside_a_press = false;
+    let mut values_too_long = BTreeSet::new();
     let mut sends_made = BTreeSet::new();
     for fixture in fixtures() {
         let bead = fixture.expect["bead"].as_str().unwrap_or_default();
@@ -1575,6 +1589,15 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
             continue;
         };
         let presses = list(&fixture.expect, "presses").unwrap();
+        for act in ["presses", "sends"] {
+            let left_out = |act: &Value| {
+                let respond = act["respond"].as_str().unwrap_or_default();
+                respond.lines().any(|line| line == VALUES_TOO_LONG)
+            };
+            if list(&fixture.expect, act).unwrap().iter().any(left_out) {
+                values_too_long.insert(act);
+            }
+        }
         for press in presses
             .iter()
             .filter(|press| press.get("respond").is_some())
@@ -1612,6 +1635,11 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
     assert!(
         words_beside_a_press,
         "no press goes with the reader's words"
+    );
+    assert_eq!(
+        values_too_long,
+        BTreeSet::from(["presses", "sends"]),
+        "not every kind of answer is given with its values too long to send"
     );
     for what in ["a Button", "an input", "words"] {
         for with in [true, false] {
