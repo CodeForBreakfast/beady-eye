@@ -5147,7 +5147,7 @@ Flags:
     /// letters outside ASCII in it, as an A2UI surface's answer has.
     fn as_long_as_the_form_takes() -> String {
         let mut answer = String::from("Award the tender I picked — gullrock\na2ui-action: ");
-        while answer.len() < crate::view::address::LARGEST_COMMENT_FORM {
+        while answer.len() < crate::view::address::LARGEST_FORM {
             answer.push('x');
         }
         answer

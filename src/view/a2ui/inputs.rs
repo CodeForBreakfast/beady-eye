@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::bound::Scope;
+use super::bound::{json_of, Scope};
 use super::drawn::ROOT;
 use super::entered::bound_value;
 use super::{Budget, Children, Component, Surface};
@@ -66,7 +66,7 @@ impl Surface {
         } else {
             pointer.to_string()
         };
-        let value = self.model.pointer(pointer).unwrap_or(&Value::Null);
+        let value = json_of(self.model.pointer(pointer).unwrap_or(&Value::Null));
         if label.is_empty() {
             format!("- {path}: {value}")
         } else {

@@ -489,7 +489,7 @@ pub(super) fn text_of(value: &Value) -> String {
 
 /// `value` written as JSON, as JavaScript's `JSON.stringify` writes it but
 /// with an object's keys in alphabetical order.
-fn json_of(value: &Value) -> String {
+pub(super) fn json_of(value: &Value) -> String {
     let mut written = String::new();
     write_json(value, &mut written);
     written

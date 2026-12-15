@@ -275,31 +275,27 @@ fn entry_named(write: Write, class: Option<&str>) -> String {
 /// The entry in the row at the end of a writable bead's page that makes
 /// `write`, posting to `action` with `token`: a button naming the write and
 /// the key that opens it, over the form, shut until the button is pressed
-/// unless it is the one the page opens on. The button only opens the form,
+/// unless `opened` says otherwise. The button only opens the form,
 /// and the one inside it makes the write. A deferral offers days to pick,
 /// each a form of its own posting bd's word for it, beside a field for any
-/// other date. An entry `typed` is open, with those words in its field.
-/// An entry for a write the bead no longer `takes` makes nothing, its
-/// buttons disabled.
+/// other date. Its field holds the words `typed`. An entry for a write the
+/// bead no longer `takes` makes nothing, its buttons disabled.
 fn entry(
     html: &mut String,
     write: Write,
     action: &str,
     token: &str,
-    opens_on: bool,
-    typed: Option<&str>,
+    opened: &str,
+    typed: &str,
     takes: bool,
 ) {
-    let opened = match (opens_on, typed) {
-        (true, _) => OPEN_AT_REST,
-        (false, Some(_)) => " open",
-        (false, None) => "",
+    let typed = escaped(typed);
+    let value = if typed.is_empty() {
+        String::new()
+    } else {
+        format!(" value=\"{typed}\"")
     };
-    let value = typed.map_or_else(String::new, |typed| {
-        format!(" value=\"{}\"", escaped(typed))
-    });
     // A textarea's content loses the newline that starts it.
-    let typed = escaped(typed.unwrap_or_default());
     let typed = if typed.starts_with(['\n', '\r']) {
         format!("\n{typed}")
     } else {
@@ -1266,19 +1262,30 @@ impl<'a> Drawing<'a> {
                 .filter(|&write| in_the_row(write))
             {
                 let takes = offered::takes(write, node);
-                let typed = refused
-                    .filter(|refused| refused.write == write)
-                    .map(|refused| refused.words.as_str());
-                if !takes && typed.is_none() {
+                let was_refused = refused.filter(|refused| refused.write == write);
+                if !takes && was_refused.is_none() {
                     continue;
                 }
+                let opened = match (was_refused, refused) {
+                    (Some(_), _) => " open",
+                    (None, None) if write == Write::Respond => OPEN_AT_REST,
+                    _ => "",
+                };
+                // A dismissal has no field of its own. The words posted with
+                // one came from the response's, with a press on a Button.
+                let typed = refused
+                    .filter(|refused| {
+                        refused.write == write
+                            || (refused.write == Write::Dismiss && write == Write::Respond)
+                    })
+                    .map_or("", |refused| refused.words.as_str());
                 let named = segment(write);
                 entry(
                     html,
                     write,
                     &self.asked.writing(&key, named),
                     &tokens.issue(&key, named),
-                    write == Write::Respond && refused.is_none(),
+                    opened,
                     typed,
                     takes,
                 );
@@ -2583,7 +2590,7 @@ const KEPT_CURRENT: &str = r##"addEventListener("DOMContentLoaded", () => {
   if (unwritten) {
     history.replaceState(null, "", unwritten.dataset.address);
     const entry = document.getElementById("write-" + unwritten.dataset.write);
-    for (const field of entry?.querySelectorAll("textarea,input:not([type=hidden])") ?? []) field.value = field.value;
+    for (const field of document.querySelectorAll("#writes :is(textarea,input:not([type=hidden]))")) field.value = field.value;
     entry?.addEventListener("toggle", () => entry.open || unwritten.remove());
   }
   const refusedTo = (entry) => unwritten?.isConnected && entry.id === "write-" + unwritten.dataset.write;

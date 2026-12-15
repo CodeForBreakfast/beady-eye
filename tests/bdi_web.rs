@@ -4316,50 +4316,55 @@ fn answers_asked(tracker: &ShimmedTracker) -> Vec<String> {
         .collect()
 }
 
-/// The answer or the dismissal's reason `given` for a `press` on a fixture's
-/// `surface`, without the lines that hold the inputs and the reader's words,
-/// which no viewer here sends yet.
-fn without_what_the_reader_gave(
-    surface: &serde_json::Value,
-    press: &serde_json::Value,
-    given: &str,
-) -> String {
-    let mut lines: Vec<&str> = given.split('\n').collect();
-    let action = press["respond"].is_string().then(|| lines.pop()).flatten();
-    let words = press["words"].as_str().unwrap_or_default().trim_end();
-    if !words.is_empty() {
-        let under_their_heading = words.split('\n').count() + 1;
-        lines.truncate(lines.len() - under_their_heading);
+/// The next answer the tracker is asked for once `before` have been, which
+/// `what` asks for.
+fn the_answer_after(tracker: &ShimmedTracker, before: usize, what: &str) -> String {
+    let giving_up = Instant::now() + GIVING_UP;
+    while answers_asked(tracker).len() == before {
+        assert!(Instant::now() < giving_up, "{what} asked bd for nothing");
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let takes_input = surface["createSurface"]["components"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|component| {
-            [
-                "CheckBox",
-                "ChoicePicker",
-                "DateTimeInput",
-                "Slider",
-                "TextField",
-            ]
-            .contains(&component["component"].as_str().unwrap_or_default())
-                && component["value"]["@path"].is_string()
-        });
-    if takes_input {
-        if let Some(heading) = lines
-            .iter()
-            .rposition(|line| *line == "The layout as it stands:")
-        {
-            lines.truncate(heading);
-        }
-    }
-    lines.extend(action);
-    lines.join("\n")
+    answers_asked(tracker)
+        .pop()
+        .expect("an answer was asked for")
 }
 
-/// Every press a shared fixture says answers its bead, made on a writable
-/// page for a bead that takes a response, asks bd for the fixture's answer.
+/// `asked`, an answer the tracker was asked for, is the respond write with
+/// the Button's answer `wanted`: every line before the last as text, and the
+/// last line's action message by value, but for the time the browser's clock
+/// gave it and the bead the surface was written for.
+fn assert_a_buttons_answer(asked: &str, wanted: &str, what: &str) {
+    let split = |answer: &str| -> (String, serde_json::Value) {
+        let (said, action) = answer
+            .rsplit_once("\na2ui-action: ")
+            .unwrap_or_else(|| panic!("{what} ends with no action: {answer}"));
+        let mut action: serde_json::Value =
+            serde_json::from_str(action).expect("an action message is JSON");
+        action["action"]["timestamp"].take();
+        action["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+        (said.to_string(), action)
+    };
+    let asked = asked
+        .strip_prefix("respond --response=")
+        .unwrap_or_else(|| panic!("{what} asked for {asked}"));
+    assert_eq!(split(asked), split(wanted), "{what}");
+}
+
+/// The condition that the page has drawn the surface `stored`, as its bead
+/// stores it, and takes an answer to it.
+fn drawn_and_live(stored: &serde_json::Value) -> String {
+    format!(
+        "document.readyState === 'complete' \
+         && document.querySelector('aside .a2ui')?.dataset.stored === {} \
+         && !!document.querySelector('aside .a2ui[data-drawn]') \
+         && !document.querySelector('aside .a2ui[data-read-only]')",
+        serde_json::to_string(&stored.to_string()).expect("a string")
+    )
+}
+
+/// Every press and every Send a shared fixture says answers its bead, made
+/// on a writable page for a bead that takes a response, asks bd for the
+/// fixture's answer.
 /// The page posts it through the bead's own form, so bd is asked as the
 /// page's actor. The renderer stamps the press with the browser's clock, so
 /// the action message is compared with the fixture's but for its timestamp.
@@ -4382,11 +4387,10 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
         };
         let expect: serde_json::Value =
             serde_json::from_str(&read(&name)).expect("an expectation is JSON");
-        let answering: Vec<serde_json::Value> = expect["presses"]
-            .as_array()
+        let answering: Vec<serde_json::Value> = ["presses", "sends"]
             .into_iter()
-            .flatten()
-            .filter(|press| press.get("respond").is_some() || press.get("dismiss").is_some())
+            .flat_map(|acts| expect[acts].as_array().into_iter().flatten())
+            .filter(|act| act.get("respond").is_some() || act.get("dismiss").is_some())
             .cloned()
             .collect();
         if answering.is_empty() {
@@ -4401,6 +4405,9 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
     assert!(pressed
         .iter()
         .any(|(_, _, presses)| presses.iter().any(|press| press.get("dismiss").is_some())));
+    assert!(pressed
+        .iter()
+        .any(|(_, _, presses)| presses.iter().any(|press| press.get("press").is_none())));
 
     let home = a_home_naming_one_project_settled(
         "web-a2ui-presses",
@@ -4417,21 +4424,12 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
     let mut page = browser::Browser::open(&home, &opened, 1200, 800);
     for (fixture, surface, presses) in &pressed {
         tracker.holds(&surfaced_needing_a_human("Described.", surface));
-        let stored = serde_json::to_string(&surface.to_string()).expect("a string");
         let components = surface["createSurface"]["components"]
             .as_array()
             .expect("a surface lists its components");
         for press in presses {
             page.go_to(&opened, GIVING_UP);
-            page.until(
-                &format!(
-                    "document.readyState === 'complete' \
-                     && document.querySelector('aside .a2ui')?.dataset.stored === {stored} \
-                     && !!document.querySelector('aside .a2ui[data-drawn]') \
-                     && !document.querySelector('aside .a2ui[data-read-only]')"
-                ),
-                GIVING_UP,
-            );
+            page.until(&drawn_and_live(surface), GIVING_UP);
             for set in press["set"].as_array().into_iter().flatten() {
                 let component = &set["component"];
                 let path = components
@@ -4445,8 +4443,26 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                     set["value"]
                 ));
             }
+            if let Some(words) = press["words"].as_str() {
+                page.evaluate(&format!(
+                    "document.querySelector('#write-respond textarea').value = {}",
+                    serde_json::json!(words)
+                ));
+            }
             let asked_before = answers_asked(&tracker).len();
-            let button = press["press"].as_str().expect("a press names its Button");
+            let Some(button) = press["press"].as_str() else {
+                click_on(&mut page, SEND);
+                let what = format!("{fixture}: a Send");
+                assert_eq!(
+                    Some(the_answer_after(&tracker, asked_before, &what).as_str()),
+                    press["respond"]
+                        .as_str()
+                        .map(|answer| format!("respond --response={answer}"))
+                        .as_deref(),
+                    "{what}"
+                );
+                continue;
+            };
             click_on(
                 &mut page,
                 &format!(
@@ -4454,48 +4470,257 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                     drawing(button, press["item"].as_u64().unwrap_or_default())
                 ),
             );
-            let giving_up = Instant::now() + GIVING_UP;
-            while answers_asked(&tracker).len() == asked_before {
-                assert!(
-                    Instant::now() < giving_up,
-                    "{fixture}: a press on {button} asked bd for nothing"
-                );
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let asked = answers_asked(&tracker)
-                .pop()
-                .expect("an answer was asked for");
+            let what = format!("{fixture}: a press on {button}");
+            let asked = the_answer_after(&tracker, asked_before, &what);
             if let Some(respond) = press["respond"].as_str() {
-                let asked = asked
-                    .strip_prefix("respond --response=")
-                    .unwrap_or_else(|| panic!("{fixture}: {button} asked for {asked}"));
-                let (said, action) = asked
-                    .rsplit_once('\n')
-                    .unwrap_or_else(|| panic!("{fixture}: {button} answered on one line: {asked}"));
-                let wanted = without_what_the_reader_gave(surface, press, respond);
-                let (wanted_said, wanted_action) = wanted.rsplit_once('\n').expect("two lines");
-                assert_eq!(said, wanted_said, "{fixture}: {button}");
-                let typed = |line: &str| -> serde_json::Value {
-                    serde_json::from_str(
-                        line.strip_prefix("a2ui-action: ")
-                            .unwrap_or_else(|| panic!("{fixture}: {line}")),
-                    )
-                    .expect("an action message is JSON")
-                };
-                let mut action = typed(action);
-                let mut wanted = typed(wanted_action);
-                wanted["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
-                action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
-                assert_eq!(action, wanted, "{fixture}: {button}");
+                assert_a_buttons_answer(&asked, respond, &what);
             } else {
                 let reason = press["dismiss"]["reason"].as_str().unwrap_or_default();
-                let wanted = format!(
-                    "dismiss {}",
-                    without_what_the_reader_gave(surface, press, reason)
+                // A reason runs over more than one line, and the last thing a
+                // call names, so `answers_asked` gives its first.
+                let first = reason.lines().next().unwrap_or_default();
+                assert_eq!(
+                    asked.trim_end(),
+                    format!("dismiss {first}").trim_end(),
+                    "{what}"
                 );
-                assert_eq!(asked.trim_end(), wanted.trim_end(), "{fixture}: {button}");
+                let called = tracker.acted_calls().join("\n");
+                assert!(called.trim_end().ends_with(reason), "{what}: {called}");
             }
         }
+    }
+}
+
+/// The response box's own button.
+const SEND: &str = "document.querySelector('#write-respond button')";
+
+/// A page on a bead that takes an answer, drawing the shared fixture
+/// `named`, with the server of the page, the tracker it reads and the
+/// surface as the bead stores it.
+#[cfg(target_os = "linux")]
+fn a_page_drawing(
+    home: &str,
+    named: &str,
+) -> (Web, ShimmedTracker, browser::Browser, serde_json::Value) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/a2ui-fixtures");
+    let stored = std::fs::read_to_string(fixtures.join(format!("{named}.surface.json")))
+        .unwrap_or_else(|e| panic!("{named}: {e}"));
+    let mut surface: serde_json::Value = serde_json::from_str(&stored).expect("JSON");
+    surface["createSurface"]["surfaceId"] = A_BEAD_BENEATH.0.into();
+    a_page_drawing_the(home, surface)
+}
+
+/// The same, drawing `surface`, which is written for the bead.
+#[cfg(target_os = "linux")]
+fn a_page_drawing_the(
+    home: &str,
+    surface: serde_json::Value,
+) -> (Web, ShimmedTracker, browser::Browser, serde_json::Value) {
+    let home = a_home_naming_one_project_settled(
+        home,
+        &format!(
+            "[tui]\nrefresh_seconds = 1\n[a2ui]\nsurface_key = \"layout\"\n{WRITES_AS_CARTER}"
+        ),
+    );
+    let (web, address, tracker) = serving(
+        &home,
+        &surfaced_needing_a_human("Described.", &surface),
+        &["--writes"],
+    );
+    let opened = format!("http://{address}/arkham/{}", A_BEAD_BENEATH.0);
+    let mut page = browser::Browser::open(&home, &opened, 1200, 800);
+    page.until(&drawn_and_live(&surface), GIVING_UP);
+    (web, tracker, page, surface)
+}
+
+/// The inputs of the shared fixture `inputs` once a reader has ticked its
+/// CheckBox and left the rest, as an answer gives them.
+const ONE_TICKED: &str = "The layout as it stands:\n\
+    - Notes for the skipper (/input/note): \"\"\n\
+    - Tow the barge in (/input/tow): true\n\
+    - Which berths? (/input/berths): []\n\
+    - Which crew? (/input/crew): [\"day\"]\n\
+    - Start (/input/start): \"2027-03-15T06:30:00\"";
+
+/// Tick the CheckBox of the shared fixture `inputs` and type `words` into the
+/// response box, as a reader does.
+#[cfg(target_os = "linux")]
+fn tick_and_type(page: &mut browser::Browser, words: &str) {
+    click_on(
+        page,
+        &format!("{}.querySelector('input')", drawing("tow", 0)),
+    );
+    click_on(page, "document.querySelector('#write-respond textarea')");
+    page.type_text(words);
+}
+
+/// A reader fills in part of a surface, types into the response box and
+/// presses a Button, and the one response carries the Button, every input
+/// and their words. The words go though the reader has folded the box away.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_press_on_an_a2ui_button_sends_every_input_and_the_response_typed() {
+    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-one-press", "inputs");
+    tick_and_type(&mut page, "Mind the moorings.");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond>summary')",
+    );
+    page.until("!document.querySelector('#write-respond').open", GIVING_UP);
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("book", 0)),
+    );
+
+    let asked = the_answer_after(&tracker, 0, "the press");
+    let (said, action) = asked
+        .rsplit_once("\na2ui-action: ")
+        .unwrap_or_else(|| panic!("no action ends {asked}"));
+    let (_, given) = said.split_once('\n').expect("the answer opens with a line");
+    assert_eq!(
+        given,
+        format!("{ONE_TICKED}\nThe reader's words:\nMind the moorings.")
+    );
+    assert!(action.contains(r#""name":"book_dredger""#), "{action}");
+    assert_eq!(answers_asked(&tracker).len(), 1);
+}
+
+/// The response box of a surface with a Button sends what the reader typed
+/// and every input as plain text, and chooses no Button.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_response_beside_an_a2ui_surface_with_buttons_sends_every_input_in_plain_text() {
+    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-send", "inputs");
+    tick_and_type(&mut page, "Neither crew will do.");
+    click_on(&mut page, SEND);
+    assert_eq!(
+        the_answer_after(&tracker, 0, "the Send"),
+        format!("respond --response=Neither crew will do.\n{ONE_TICKED}")
+    );
+}
+
+/// A surface with no Button shows the response's Send as the page opens, and
+/// it sends what the reader typed and every input as plain text.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_response_beside_an_a2ui_surface_with_no_button_is_there_from_the_start() {
+    let (_web, tracker, mut page, _) =
+        a_page_drawing("web-a2ui-send-no-button", "send-without-button");
+    assert_eq!(
+        page.evaluate(&format!("{SEND}.checkVisibility()")),
+        serde_json::json!(true)
+    );
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("On the evening tide.");
+    click_on(&mut page, SEND);
+    assert_eq!(
+        the_answer_after(&tracker, 0, "the Send"),
+        "respond --response=On the evening tide.\n\
+         The layout as it stands:\n\
+         - Which tide? (/input/tide): []\n\
+         - Send a pilot (/input/pilot): false\n\
+         - Send a tug (\"/input/tug\\nto the lock\"): null"
+    );
+}
+
+/// An input in a tab that is not showing and one in a closed Modal each have
+/// their line in the answer, where the surface lays them out: a Modal's
+/// trigger, then its content, whichever its writer wrote first. A label is
+/// given as the renderer resolves it, on one line.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_answer_gives_the_a2ui_inputs_the_reader_cannot_see() {
+    let surface = serde_json::json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": A_BEAD_BENEATH.0,
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+            "components": [
+                {"id": "root", "component": "Column", "children": ["berths", "more", "boats"]},
+                {"id": "berths", "component": "Tabs", "tabs": [
+                    {"title": "North", "child": "north"}, {"title": "South", "child": "south"}]},
+                {"id": "north", "component": "CheckBox", "label": "North", "value": {"@path": "/north"}},
+                {"id": "south", "component": "CheckBox", "label": " South \n berth ", "value": {"@path": "/south"}},
+                {"id": "more", "component": "Modal", "content": "inside", "trigger": "outside"},
+                {"id": "inside", "component": "TextField", "label": "Inside", "value": {"@path": "/inside"}},
+                {"id": "outside", "component": "TextField", "label": "  ", "value": {"@path": "/outside"}},
+                {"id": "boats", "component": "List", "children": {"componentId": "boat", "path": "/boats"}},
+                {"id": "boat", "component": "CheckBox",
+                 "label": {"@call": "formatString", "args": {"value": "Moor ${name}"}},
+                 "value": {"@path": "moored"}}
+            ],
+            "dataModel": {
+                "north": true, "inside": "the sill",
+                "boats": [{"name": "Cormorant", "moored": true}, {"name": "Kittiwake"}]
+            }
+        }
+    });
+    let (_web, tracker, mut page, _) = a_page_drawing_the("web-a2ui-unseen-inputs", surface);
+    click_on(&mut page, SEND);
+    assert_eq!(
+        the_answer_after(&tracker, 0, "the Send"),
+        "respond --response=The layout as it stands:\n\
+         - North (/north): true\n\
+         - South berth (/south): null\n\
+         - /outside: null\n\
+         - Inside (/inside): \"the sill\"\n\
+         - Moor Cormorant (/boats/0/moored): true\n\
+         - Moor Kittiwake (/boats/1/moored): null"
+    );
+}
+
+/// The response box needs words only where the surface holds no input, and
+/// goes on needing none once a change to the bead has redrawn the page.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_response_needs_no_words_where_the_a2ui_surface_holds_an_input() {
+    let needs = "document.querySelector('#write-respond textarea').required";
+    let (_web, tracker, mut page, mut surface) = a_page_drawing("web-a2ui-send-wordless", "inputs");
+    assert_eq!(page.evaluate(needs), serde_json::json!(false));
+
+    surface["createSurface"]["dataModel"]["input"]["note"] = "Two tides".into();
+    tracker.holds(&surfaced_needing_a_human("Described again.", &surface));
+    page.until(&drawn_and_live(&surface), GIVING_UP);
+    page.until(&format!("!{needs}"), GIVING_UP);
+
+    let (_web, _tracker, mut page, _) =
+        a_page_drawing("web-a2ui-send-words-only", "send-words-alone");
+    assert_eq!(page.evaluate(needs), serde_json::json!(true));
+}
+
+/// Where bd refuses the answer a press on a Button made, the reader's own
+/// words are in the response box again, and nothing the answer was composed
+/// of beside them: whether the Button responds or dismisses.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_press_bd_refuses_leaves_the_readers_own_words_in_the_response() {
+    for (home, fixture, button) in [
+        ("web-a2ui-respond-refused", "inputs", "book"),
+        ("web-a2ui-dismiss-refused", "dismiss", "drop"),
+    ] {
+        // The tracker has no answer for a write, so it refuses each.
+        let (_web, _tracker, mut page, _) = a_page_drawing(home, fixture);
+        click_on(
+            &mut page,
+            "document.querySelector('#write-respond textarea')",
+        );
+        page.type_text("Ask the harbour master.");
+        click_on(
+            &mut page,
+            &format!("{}.querySelector('button')", drawing(button, 0)),
+        );
+        page.until(
+            "document.readyState === 'complete' && !!document.getElementById('unwritten')",
+            GIVING_UP,
+        );
+        assert_eq!(
+            page.evaluate("document.querySelector('#write-respond textarea').value"),
+            serde_json::json!("Ask the harbour master."),
+            "{fixture}"
+        );
     }
 }
 
@@ -4582,37 +4807,11 @@ fn a_date_and_time_typed_into_an_a2ui_datetimeinput_reach_bd() {
         &mut page,
         &format!("{}.querySelector('button')", drawing("book", 0)),
     );
-    let giving_up = Instant::now() + GIVING_UP;
-    while answers_asked(&tracker).is_empty() {
-        assert!(
-            Instant::now() < giving_up,
-            "a press on book asked bd for nothing"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let asked = answers_asked(&tracker)
-        .pop()
-        .expect("an answer was asked for");
-    let asked = asked
-        .strip_prefix("respond --response=")
-        .unwrap_or_else(|| panic!("book asked for {asked}"));
-    let (said, action) = asked.rsplit_once('\n').expect("two lines");
-    let wanted = without_what_the_reader_gave(
-        &surface,
-        press,
+    assert_a_buttons_answer(
+        &the_answer_after(&tracker, 0, "a press on book"),
         press["respond"].as_str().expect("the press responds"),
+        "a press on book",
     );
-    let (wanted_said, wanted_action) = wanted.rsplit_once('\n').expect("two lines");
-    assert_eq!(said, wanted_said);
-    let typed = |line: &str| -> serde_json::Value {
-        serde_json::from_str(line.strip_prefix("a2ui-action: ").expect("an action line"))
-            .expect("an action message is JSON")
-    };
-    let mut action = typed(action);
-    let mut wanted = typed(wanted_action);
-    wanted["action"]["surfaceId"] = A_BEAD_BENEATH.0.into();
-    action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
-    assert_eq!(action, wanted);
 }
 
 /// A Button that a failing check disables says the first failing check's

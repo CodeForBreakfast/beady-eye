@@ -285,7 +285,10 @@ the bead's panel, which takes the focus as the page opens.
 
 A Button in the bead's A2UI surface answers the bead where its page takes a
 response. A press whose event is `beads.dismiss` dismisses it, and any other
-press responds with the Button's message and the A2UI action it sent.
+press responds. Either sends the Button's message, the value of every input in
+the surface and whatever is typed in the response, and a response ends with the
+A2UI action. The response's own button sends the words and the inputs, and
+chooses no Button.
 Everywhere else the surface's inputs, and its Buttons that would answer, are
 greyed and take nothing, while a Button that opens a link, a Tab and a Modal
 still work.
