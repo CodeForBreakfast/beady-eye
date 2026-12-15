@@ -76,8 +76,9 @@ impl Surface {
     }
 
     /// What a press on `pressable` does, at the time `at`, given as an
-    /// ISO 8601 timestamp.
-    pub(crate) fn operated(&self, pressable: &Pressable, at: &str) -> Operated {
+    /// ISO 8601 timestamp, where the reader has typed `words` into the
+    /// question's own field.
+    pub(crate) fn operated(&self, pressable: &Pressable, at: &str, words: &str) -> Operated {
         let budget = Budget::new();
         let root = Scope::root(&self.model, &budget);
         let (Some(component), Some(scope)) = (
@@ -87,7 +88,7 @@ impl Surface {
             return Operated::Nothing;
         };
         if let Component::Button { .. } = component {
-            return Operated::Pressed(self.press(pressable, at));
+            return Operated::Pressed(self.press(pressable, at, words));
         }
         if let Some(opened) = self.opens(component, pressable) {
             return Operated::Opened(opened);
@@ -218,7 +219,7 @@ pub(super) fn editable<'c>(component: &'c Component, scope: &Scope) -> Option<&'
 
 /// The value an input shows, as the surface writes it, or null for any
 /// other component.
-fn bound_value(component: &Component) -> &Value {
+pub(super) fn bound_value(component: &Component) -> &Value {
     match component {
         Component::TextField { value, .. }
         | Component::CheckBox { value, .. }
@@ -609,7 +610,7 @@ mod tests {
 
     /// The data model a press on `pressed` leaves.
     fn changed(surface: &Surface, pressed: &Pressable) -> Value {
-        match surface.operated(pressed, AT) {
+        match surface.operated(pressed, AT, "") {
             Operated::Changed(model) => model,
             other => panic!("pressing {pressed:?} gave {other:?}"),
         }
@@ -681,7 +682,7 @@ mod tests {
             json!({"berths": ["south", "north"]})
         );
         assert_eq!(
-            several.operated(&at("root", &[], Some(2)), AT),
+            several.operated(&at("root", &[], Some(2)), AT, ""),
             Operated::Nothing
         );
     }
@@ -694,7 +695,7 @@ mod tests {
         let field = surface(vec![note], json!({"note": "Mind the moorings"}));
 
         assert_eq!(
-            field.operated(&at("root", &[], None), AT),
+            field.operated(&at("root", &[], None), AT, ""),
             Operated::Asks {
                 asks: "Notes for the skipper: ".to_string(),
                 holding: "Mind the moorings".to_string(),
@@ -754,7 +755,7 @@ mod tests {
         );
 
         assert_eq!(
-            both.operated(&at("root", &[], None), AT),
+            both.operated(&at("root", &[], None), AT, ""),
             Operated::Asks {
                 asks: "Start (YYYY-MM-DD HH:MM): ".to_string(),
                 holding: "2027-03-15 06:30".to_string(),

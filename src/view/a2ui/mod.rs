@@ -15,6 +15,7 @@ mod entered;
 pub(crate) mod fixtures;
 mod flex;
 mod format;
+mod inputs;
 mod marked;
 mod opened;
 mod pattern;
@@ -32,11 +33,11 @@ use serde_json::{Map, Value};
 use flex::{Align, Justify, Placing};
 
 pub(crate) use carried::carried;
-pub(crate) use drawn::{web_address, DrawnPressable};
+pub(crate) use drawn::web_address;
 pub(crate) use entered::{NotEntered, Operated};
 pub use marked::{above_surface, without_surface};
 pub(crate) use opened::{Opened, Touched};
-pub(crate) use press::{Answer, Pressed};
+pub(crate) use press::{answer, sent, Answer, Pressed};
 
 /// Whether the bead a surface is drawn for takes an answer from a press: it
 /// is open and labelled `human`, and the viewer can write to its tracker.
