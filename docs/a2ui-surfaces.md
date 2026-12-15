@@ -224,6 +224,10 @@ Where the reader typed no words, it starts at `The layout as it stands:`.
 Where the surface has no inputs, or the viewer does not draw it, it is the
 words alone. With neither words nor inputs there is nothing to send.
 
+A reader's words can end with a line copied from an earlier answer. Where a
+Send's last line would start `a2ui-action: `, the viewer writes `> ` before it,
+so that the answer still reads as plain text.
+
 **Each input is written as `- <label> (<path>): <value>`.**
 
 - The inputs are those the surface holds at the press, in the order it lays

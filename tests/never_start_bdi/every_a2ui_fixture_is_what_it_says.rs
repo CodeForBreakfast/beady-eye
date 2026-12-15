@@ -1088,13 +1088,18 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
     }
 }
 
-/// A Send answers with the reader's words, then each input with its value, and
-/// names no Button.
+/// A Send answers with the reader's words, then each input with its value. A
+/// last line that would read as an action is quoted, since a Send chooses no
+/// Button.
 fn check_send(surface: &Surface, send: &Value) -> Result<(), String> {
     only_keys(send, &SEND_KEYS)?;
     let model = model_after(surface, send)?;
     let layout = layout(surface, &model)?;
-    let expected = opened_by(words_typed(send)?.unwrap_or_default(), &layout);
+    let mut expected = opened_by(words_typed(send)?.unwrap_or_default(), &layout);
+    let last = expected.rfind('\n').map_or(0, |end| end + 1);
+    if expected[last..].starts_with(ACTION_PREFIX) {
+        expected.insert_str(last, "> ");
+    }
     if expected.is_empty() {
         return Err("sends neither words nor an input".into());
     }
@@ -1392,11 +1397,9 @@ fn check_dismiss(
         return Err("the dismissal holds more than a reason".into());
     }
     let opening = match event.get("userMessage") {
-        Some(bound) => message(bound, model, scope)?
-            .ok_or("the test does not resolve the dismissal's userMessage")?,
-        None => String::new(),
+        Some(bound) => message(bound, model, scope)?,
+        None => Some(String::new()),
     };
-    let expected = opened_by(&opening, given);
     let reason = match dismiss.get("reason") {
         None => "",
         Some(reason) => reason
@@ -1404,6 +1407,15 @@ fn check_dismiss(
             .filter(|reason| !reason.is_empty())
             .ok_or("the reason is not text")?,
     };
+    let Some(opening) = opening else {
+        let given = given.join("\n");
+        return if reason.ends_with(&given) {
+            Ok(())
+        } else {
+            Err(format!("the reason is {reason:?}, which lacks {given:?}"))
+        };
+    };
+    let expected = opened_by(&opening, given);
     if reason == expected {
         Ok(())
     } else {

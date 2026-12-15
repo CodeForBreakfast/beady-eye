@@ -5597,9 +5597,9 @@ forms.** Where the page offers the response, a press whose event is
 `a2ui-action: ` and A2UI v1.0's action message on one line. Neither carries the
 inputs and the reader's words yet, which the convention's section 3 puts in
 both. Each goes through a form of its own with the panel's token, and leaves
-the panel's own forms as the reader had them. Like any write, the press lands the reader on a page drawn afresh, so words typed into
-the panel and not sent are gone. Once a press has posted, the surface takes
-no second one. A browser
+the panel's own forms as the reader had them. Like any write, the press lands
+the reader on a page drawn afresh, so words typed into the panel and not sent
+are gone. Once a press has posted, the surface takes no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 
