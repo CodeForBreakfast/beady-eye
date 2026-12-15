@@ -226,8 +226,8 @@ words alone. With neither words nor inputs there is nothing to send.
 
 **Each input is written as `- <label> (<path>): <value>`.**
 
-- The inputs come in the order the surface lays them out, with one line for
-  each item of a list template. An input in a tab that is not showing, or in a
+- The inputs are those the surface holds at the press, in the order it lays
+  them out, with one line for each item a list template then draws. An input in a tab that is not showing, or in a
   Modal that is closed, has its line too.
 - The label is the input's resolved `label`, with each run of spaces and line
   breaks written as one space. An input with no label, or a blank one, is

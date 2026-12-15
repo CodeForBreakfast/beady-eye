@@ -1,0 +1,15 @@
+{
+  "about": "A ChoicePicker that shortens the list a template draws an input from, so the answer holds only the inputs still drawn",
+  "bead": "ark-7ea",
+  "draws": true,
+  "presses": [
+    {
+      "set": [
+        {"component": "berths", "value": ["north"]}
+      ],
+      "press": "close",
+      "at": "2027-03-06T10:00:00Z",
+      "respond": "Close the berths\nThe layout as it stands:\n- Which berths close? (/berths): [\"north\"]\n- Notice to post (/input/notice): \"Closed for dredging\"\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"close_berths\",\"surfaceId\":\"ark-7ea\",\"sourceComponentId\":\"close\",\"timestamp\":\"2027-03-06T10:00:00Z\",\"userMessage\":\"Close the berths\",\"context\":{\"berths\":[\"north\"]}}}"
+    }
+  ]
+}

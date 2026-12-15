@@ -234,14 +234,19 @@ struct Surface {
     /// The ids a list template draws once per item, with the path the
     /// template reads.
     templated: BTreeMap<String, String>,
-    /// The inputs it draws, in the order it draws them.
-    inputs: Vec<Input>,
     model: Value,
 }
 
 impl Surface {
     fn kind(&self, id: &str) -> Option<&str> {
         self.components.get(id)?.get("component")?.as_str()
+    }
+
+    /// The inputs it draws over `model`, in the order it draws them.
+    fn inputs(&self, model: &Value) -> Vec<Input> {
+        let mut walk = Walk::over(&self.components, model);
+        walk.draws_within("root", "");
+        walk.inputs
     }
 }
 
@@ -333,20 +338,13 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     against_schemas(&message, CREATE_SURFACE_SCHEMA).map_err(|_| "malformed")?;
     let model = create.get("dataModel").cloned().unwrap_or(Value::Null);
     nesting(&components, "root", &mut Vec::new(), &mut BTreeMap::new())?;
-    let mut walk = Walk {
-        components: &components,
-        model: &model,
-        left: MOST_DRAWN,
-        inputs: Vec::new(),
-        lists: Vec::new(),
-    };
+    let mut walk = Walk::over(&components, &model);
     if !walk.draws_within("root", "") {
         return Err("too_large");
     }
     if walk.grows() {
         return Err("grows");
     }
-    let inputs = walk.inputs;
     let reachable = descendants(&components, "root".to_owned());
     components.retain(|id, _| reachable.contains(id));
     let mut templates = Vec::new();
@@ -362,7 +360,6 @@ fn read_stored(bead: &str, stored: &str) -> Result<Surface, &'static str> {
     Ok(Surface {
         components,
         templated,
-        inputs,
         model,
     })
 }
@@ -473,7 +470,18 @@ impl Writes {
     }
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
+    /// A walk that has drawn nothing yet.
+    fn over(components: &'a BTreeMap<String, Map<String, Value>>, model: &'a Value) -> Walk<'a> {
+        Walk {
+            components,
+            model,
+            left: MOST_DRAWN,
+            inputs: Vec::new(),
+            lists: Vec::new(),
+        }
+    }
+
     /// Whether the component `id`, and everything drawn inside it, take no
     /// more of the components the surface may draw than are left, where
     /// relative paths start from `base`.
@@ -1131,7 +1139,7 @@ fn given(surface: &Surface, model: &Value, words: Option<&str>) -> Result<Vec<St
 /// value in `model`, or no lines where it draws none.
 fn layout(surface: &Surface, model: &Value) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    for input in &surface.inputs {
+    for input in surface.inputs(model) {
         let label = match surface.components[&input.id].get("label") {
             Some(label) => message(label, model, &input.base)?
                 .ok_or_else(|| format!("the test does not resolve the label of {}", input.id))?,
@@ -1556,7 +1564,7 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
                 .filter_map(|bound| Some(pointer(&base, bound.get("@path")?.as_str()?)))
                 .collect();
             unnamed_input |= surface
-                .inputs
+                .inputs(&surface.model)
                 .iter()
                 .any(|input| !named.contains(&input.bound_to));
         }
@@ -1566,7 +1574,7 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
             .any(|component| component["component"] == "Button");
         for send in list(&fixture.expect, "sends").unwrap() {
             sends_made.insert((has_a_button, "a Button"));
-            sends_made.insert((!surface.inputs.is_empty(), "an input"));
+            sends_made.insert((!surface.inputs(&surface.model).is_empty(), "an input"));
             sends_made.insert((send.get("words").is_some(), "words"));
         }
     }

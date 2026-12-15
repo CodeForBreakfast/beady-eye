@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7ea",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["berths", "rows", "close"]},
+      {"id": "berths", "component": "ChoicePicker", "label": "Which berths close?", "variant": "multipleSelection", "options": [{"label": "North berth", "value": "north"}, {"label": "South berth", "value": "south"}], "value": {"@path": "/berths"}},
+      {"id": "rows", "component": "List", "children": {"componentId": "notice", "path": "/berths"}},
+      {"id": "notice", "component": "TextField", "label": "Notice to post", "value": {"@path": "/input/notice"}},
+      {"id": "close", "component": "Button", "child": "close_label", "action": {"event": {"name": "close_berths", "userMessage": "Close the berths", "context": {"berths": {"@path": "/berths"}}}}},
+      {"id": "close_label", "component": "Text", "text": "Close them"}
+    ],
+    "dataModel": {"berths": ["north", "south"], "input": {"notice": "Closed for dredging"}}
+  }
+}
