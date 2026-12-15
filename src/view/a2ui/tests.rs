@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::entered::{shown_moment, NotEntered, Operated};
-use super::fixtures::fixtures;
+use super::fixtures::{fixtures, without_what_the_reader_gave};
 use super::picture::{self, Cell, Picture, Pictures};
 use super::press::{Answer, Pressed};
 use super::{
@@ -321,21 +321,27 @@ fn every_press_a_fixture_names_does_what_it_says() {
                     given,
                 }) => assert_same_answer(
                     &given,
-                    press["respond"]
-                        .as_str()
-                        .unwrap_or_else(|| panic!("{name} responds, against {press}")),
+                    &without_what_the_reader_gave(
+                        &fixture.stored,
+                        press,
+                        press["respond"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("{name} responds, against {press}")),
+                    ),
                     &name,
                 ),
                 Pressed::Answers(Answer {
                     write: Write::Dismiss,
                     given,
                 }) => assert_eq!(
-                    Some(given.as_str()).filter(|given| !given.is_empty()),
+                    given,
                     press["dismiss"]
                         .as_object()
                         .unwrap_or_else(|| panic!("{name} dismisses, against {press}"))
                         .get("reason")
-                        .map(|reason| reason.as_str().expect("a reason is text")),
+                        .map(|reason| reason.as_str().expect("a reason is text"))
+                        .map(|reason| without_what_the_reader_gave(&fixture.stored, press, reason))
+                        .unwrap_or_default(),
                     "{name}'s reason"
                 ),
                 Pressed::Opens(url) => assert_eq!(url, press["opens"], "{name}"),

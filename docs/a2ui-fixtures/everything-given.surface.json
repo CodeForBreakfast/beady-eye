@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7e7",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["crew", "start", "depth", "terms", "berths", "award"]},
+      {"id": "crew", "component": "ChoicePicker", "label": "Which crew?", "variant": "mutuallyExclusive", "options": [{"label": "Gull Rock Dredging", "value": "gullrock"}, {"label": "Saltmarsh Marine", "value": "saltmarsh"}], "value": {"@path": "/input/crew"}},
+      {"id": "start", "component": "DateTimeInput", "label": "Start", "enableDate": true, "value": {"@path": "/input/start"}},
+      {"id": "depth", "component": "Slider", "min": 1, "max": 4, "value": {"@path": "/input/depth"}},
+      {"id": "terms", "component": "TextField", "label": "Terms to ask for", "variant": "longText", "value": {"@path": "/input/terms"}},
+      {"id": "berths", "component": "List", "children": {"componentId": "closed", "path": "/berths"}},
+      {"id": "closed", "component": "CheckBox", "label": "Close this berth meanwhile", "value": {"@path": "closed"}},
+      {"id": "award", "component": "Button", "variant": "primary", "child": "award_label", "action": {"event": {"name": "award", "userMessage": "Award the dredge", "context": {"crew": {"@path": "/input/crew"}}}}},
+      {"id": "award_label", "component": "Text", "text": "Award it"}
+    ],
+    "dataModel": {
+      "input": {"crew": [], "depth": 2},
+      "berths": [{"closed": true}, {"closed": false}]
+    }
+  }
+}

@@ -4316,6 +4316,48 @@ fn answers_asked(tracker: &ShimmedTracker) -> Vec<String> {
         .collect()
 }
 
+/// The answer or the dismissal's reason `given` for a `press` on a fixture's
+/// `surface`, without the lines that hold the inputs and the reader's words,
+/// which no viewer here sends yet.
+fn without_what_the_reader_gave(
+    surface: &serde_json::Value,
+    press: &serde_json::Value,
+    given: &str,
+) -> String {
+    let mut lines: Vec<&str> = given.split('\n').collect();
+    let action = press["respond"].is_string().then(|| lines.pop()).flatten();
+    let words = press["words"].as_str().unwrap_or_default().trim_end();
+    if !words.is_empty() {
+        let under_their_heading = words.split('\n').count() + 1;
+        lines.truncate(lines.len() - under_their_heading);
+    }
+    let takes_input = surface["createSurface"]["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|component| {
+            [
+                "CheckBox",
+                "ChoicePicker",
+                "DateTimeInput",
+                "Slider",
+                "TextField",
+            ]
+            .contains(&component["component"].as_str().unwrap_or_default())
+                && component["value"]["@path"].is_string()
+        });
+    if takes_input {
+        if let Some(heading) = lines
+            .iter()
+            .rposition(|line| *line == "The layout as it stands:")
+        {
+            lines.truncate(heading);
+        }
+    }
+    lines.extend(action);
+    lines.join("\n")
+}
+
 /// Every press a shared fixture says answers its bead, made on a writable
 /// page for a bead that takes a response, asks bd for the fixture's answer.
 /// The page posts it through the bead's own form, so bd is asked as the
@@ -4430,7 +4472,8 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                 let (said, action) = asked
                     .rsplit_once('\n')
                     .unwrap_or_else(|| panic!("{fixture}: {button} answered on one line: {asked}"));
-                let (wanted_said, wanted_action) = respond.rsplit_once('\n').expect("two lines");
+                let wanted = without_what_the_reader_gave(surface, press, respond);
+                let (wanted_said, wanted_action) = wanted.rsplit_once('\n').expect("two lines");
                 assert_eq!(said, wanted_said, "{fixture}: {button}");
                 let typed = |line: &str| -> serde_json::Value {
                     serde_json::from_str(
@@ -4445,11 +4488,12 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                 action["action"]["timestamp"] = wanted["action"]["timestamp"].clone();
                 assert_eq!(action, wanted, "{fixture}: {button}");
             } else {
-                let wanted = match press["dismiss"]["reason"].as_str() {
-                    Some(reason) => format!("dismiss {reason}"),
-                    None => "dismiss".to_string(),
-                };
-                assert_eq!(asked.trim_end(), wanted, "{fixture}: {button}");
+                let reason = press["dismiss"]["reason"].as_str().unwrap_or_default();
+                let wanted = format!(
+                    "dismiss {}",
+                    without_what_the_reader_gave(surface, press, reason)
+                );
+                assert_eq!(asked.trim_end(), wanted.trim_end(), "{fixture}: {button}");
             }
         }
     }
@@ -4553,11 +4597,12 @@ fn a_date_and_time_typed_into_an_a2ui_datetimeinput_reach_bd() {
         .strip_prefix("respond --response=")
         .unwrap_or_else(|| panic!("book asked for {asked}"));
     let (said, action) = asked.rsplit_once('\n').expect("two lines");
-    let (wanted_said, wanted_action) = press["respond"]
-        .as_str()
-        .expect("the press responds")
-        .rsplit_once('\n')
-        .expect("two lines");
+    let wanted = without_what_the_reader_gave(
+        &surface,
+        press,
+        press["respond"].as_str().expect("the press responds"),
+    );
+    let (wanted_said, wanted_action) = wanted.rsplit_once('\n').expect("two lines");
     assert_eq!(said, wanted_said);
     let typed = |line: &str| -> serde_json::Value {
         serde_json::from_str(line.strip_prefix("a2ui-action: ").expect("an action line"))

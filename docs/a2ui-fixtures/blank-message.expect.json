@@ -6,7 +6,7 @@
     {
       "press": "pass_on",
       "at": "2027-03-04T13:00:00Z",
-      "respond": "pass_on\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:00:00Z\",\"context\":{\"note\":\"\"}}}"
+      "respond": "pass_on\nThe layout as it stands:\n- For the lock keeper (/input/note): \"\"\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:00:00Z\",\"context\":{\"note\":\"\"}}}"
     },
     {
       "set": [
@@ -14,7 +14,7 @@
       ],
       "press": "pass_on",
       "at": "2027-03-04T13:01:00Z",
-      "respond": "pass_on\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:01:00Z\",\"userMessage\":\"   \",\"context\":{\"note\":\"   \"}}}"
+      "respond": "pass_on\nThe layout as it stands:\n- For the lock keeper (/input/note): \"   \"\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"pass_on\",\"surfaceId\":\"ark-7dk\",\"sourceComponentId\":\"pass_on\",\"timestamp\":\"2027-03-04T13:01:00Z\",\"userMessage\":\"   \",\"context\":{\"note\":\"   \"}}}"
     }
   ]
 }

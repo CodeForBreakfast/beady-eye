@@ -6,7 +6,7 @@
     {
       "press": "dredge",
       "at": "2027-03-03T08:00:00Z",
-      "respond": "Dredge the north berth to 2.5 m\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:00:00Z\",\"userMessage\":\"Dredge the north berth to 2.5 m\",\"context\":{\"depth\":2.5}}}"
+      "respond": "Dredge the north berth to 2.5 m\nThe layout as it stands:\n- Dredge to depth (/input/depth): 2.5\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:00:00Z\",\"userMessage\":\"Dredge the north berth to 2.5 m\",\"context\":{\"depth\":2.5}}}"
     },
     {
       "set": [
@@ -14,7 +14,7 @@
       ],
       "press": "dredge",
       "at": "2027-03-03T08:05:00Z",
-      "respond": "Dredge the north berth to 3 m\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"Dredge the north berth to 3 m\",\"context\":{\"depth\":3}}}"
+      "respond": "Dredge the north berth to 3 m\nThe layout as it stands:\n- Dredge to depth (/input/depth): 3\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"set_depth\",\"surfaceId\":\"ark-7dx\",\"sourceComponentId\":\"dredge\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"Dredge the north berth to 3 m\",\"context\":{\"depth\":3}}}"
     }
   ]
 }

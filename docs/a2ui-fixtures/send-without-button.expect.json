@@ -1,0 +1,22 @@
+{
+  "about": "Inputs with no Button, one of them bound to a path with a line break in it, answered by a Send with the reader's words and by one without",
+  "bead": "ark-7e8",
+  "draws": true,
+  "sends": [
+    {
+      "set": [
+        {"component": "tide", "value": ["evening"]},
+        {"component": "pilot", "value": true},
+        {"component": "tug", "value": true}
+      ],
+      "words": "She draws more than the sill allows at low water.",
+      "respond": "She draws more than the sill allows at low water.\nThe layout as it stands:\n- Which tide? (/input/tide): [\"evening\"]\n- Send a pilot (/input/pilot): true\n- Send a tug (\"/input/tug\\nto the lock\"): true"
+    },
+    {
+      "set": [
+        {"component": "tide", "value": ["evening"]}
+      ],
+      "respond": "The layout as it stands:\n- Which tide? (/input/tide): [\"evening\"]\n- Send a pilot (/input/pilot): false\n- Send a tug (\"/input/tug\\nto the lock\"): null"
+    }
+  ]
+}

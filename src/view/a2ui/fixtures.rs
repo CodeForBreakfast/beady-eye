@@ -90,6 +90,45 @@ pub(crate) fn modal_triggered_beside_a_button() -> String {
     )
 }
 
+/// The answer or the dismissal's reason `given` for a `press` on the surface a
+/// fixture has `stored`, without the lines that hold the inputs and the
+/// reader's words, which no viewer here sends yet.
+pub(crate) fn without_what_the_reader_gave(stored: &str, press: &Value, given: &str) -> String {
+    let surface: Value = serde_json::from_str(stored).expect("a surface is JSON");
+    let mut lines: Vec<&str> = given.split('\n').collect();
+    let action = press["respond"].is_string().then(|| lines.pop()).flatten();
+    let words = press["words"].as_str().unwrap_or_default().trim_end();
+    if !words.is_empty() {
+        let under_their_heading = words.split('\n').count() + 1;
+        lines.truncate(lines.len() - under_their_heading);
+    }
+    let takes_input = surface["createSurface"]["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|component| {
+            [
+                "CheckBox",
+                "ChoicePicker",
+                "DateTimeInput",
+                "Slider",
+                "TextField",
+            ]
+            .contains(&component["component"].as_str().unwrap_or_default())
+                && component["value"]["@path"].is_string()
+        });
+    if takes_input {
+        if let Some(heading) = lines
+            .iter()
+            .rposition(|line| *line == "The layout as it stands:")
+        {
+            lines.truncate(heading);
+        }
+    }
+    lines.extend(action);
+    lines.join("\n")
+}
+
 fn read(at: &Path, name: String) -> Fixture {
     let read = |suffix: &str| {
         fs::read_to_string(at.join(format!("{name}.{suffix}.json")))

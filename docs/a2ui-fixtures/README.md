@@ -2,8 +2,8 @@
 
 These fixtures are test data for a renderer that implements
 [A2UI surfaces on beads](../a2ui-surfaces.md). Each one is a stored surface
-and what a viewer does with it: the text a Text shows, and the answer a press
-on each Button produces. They are not rules for writers. A writer may store
+and what a viewer does with it: the text a Text shows, and the answers a press
+on each Button and a Send produce. They are not rules for writers. A writer may store
 anything A2UI v1.0 allows.
 
 Every fixture is two files:
@@ -23,6 +23,7 @@ Every fixture is two files:
 | `because` | Why a viewer draws the description, only where `draws` is `false`. |
 | `texts` | What some Text components show before the reader touches anything. |
 | `presses` | What a press on a Button does, starting each time from the surface as stored. |
+| `sends` | What a Send answers, starting each time from the surface as stored. |
 | `description` | The bead's description, as stored. |
 | `above_surface` | What a viewer draws of the description above the surface, only where `draws` is `true`. |
 | `without_surface` | What a viewer draws of the description where it draws the description alone. |
@@ -51,6 +52,8 @@ Each entry in `presses` holds these keys:
   what the input writes to the data model: a string for a TextField or a
   DateTimeInput, a boolean for a CheckBox, a number for a Slider, and the
   chosen option values for a ChoicePicker.
+- **`words`** is what the reader types into the question's own field, and is
+  left out where they type nothing.
 - **`press`** names the Button, and `item` picks its instance inside a list
   template.
 - **`at`** is the time of the press, which the action message carries as its
@@ -63,9 +66,13 @@ Each entry in `presses` holds these keys:
   nothing. `disabled` lists the messages of the Button's checks that fail, in
   the Button's order, and the press does nothing.
 
+Each entry in `sends` holds `set` and `words` as a press does, and `respond`,
+the plain-text answer that `bd human respond` is given. It names no Button,
+because a Send chooses none.
+
 A renderer builds the action message itself, so its keys can come in any
-order. Compare the answer's last line as JSON, by value, and every line
-before it as text.
+order. Compare the last line of a press's answer as JSON, by value, and every
+line before it as text. A Send's answer is text throughout.
 
 A fixture that gives a `description` gives `without_surface` too, and
 `above_surface` where a viewer draws the surface. Section 2 of the convention

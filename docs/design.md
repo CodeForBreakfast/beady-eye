@@ -4517,9 +4517,10 @@ pressed, takes what was typed.
 
 A press sending the event `beads.dismiss` makes the dismiss
 write, with the event's resolved `userMessage` as the reason. A press sending
-any other event makes the respond write, with the convention's two-line
-answer. Both go through the write path every other write from the window
-takes. A press calling `openUrl` hands the link to the system's opener,
+any other event makes the respond write, with the first and last parts of the
+convention's answer: the `userMessage` or event name, and the action line. As
+on the page, neither carries the inputs or the reader's words yet. Both go
+through the write path every other write from the window takes. A press calling `openUrl` hands the link to the system's opener,
 `xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
 open a link. It opens only an `http:` or `https:` address with a host, the
 ones an Image links, and over ssh it opens where `bdi` runs.
@@ -5592,13 +5593,13 @@ it.
 forms.** Where the page offers the response, a press whose event is
 `beads.dismiss` posts the dismissal, with the action's resolved
 `userMessage` as the reason or with none. Any other press posts the
-response the convention's section 3 gives: the `userMessage`, or the event's
-name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
-message on one line. Each goes through a form of its own with the panel's
-token, and leaves the panel's own forms as the reader had them. Like any
-write, the press lands the reader on a page drawn afresh, so words typed into
-the panel and not sent are gone. Once a press has posted, the surface takes
-no second one. A browser
+`userMessage`, or the event's name where it is missing or blank, then
+`a2ui-action: ` and A2UI v1.0's action message on one line. Neither carries the
+inputs and the reader's words yet, which the convention's section 3 puts in
+both. Each goes through a form of its own with the panel's token, and leaves
+the panel's own forms as the reader had them. Like any write, the press lands
+the reader on a page drawn afresh, so words typed into the panel and not sent
+are gone. Once a press has posted, the surface takes no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 

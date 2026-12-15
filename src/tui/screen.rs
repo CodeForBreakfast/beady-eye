@@ -2233,7 +2233,8 @@ mod tests {
     use crate::tui::keys::{action, key_row, AT_THE_PROMPT, BINDINGS};
     use crate::tui::pictured::testing::{Asked as AskedForPictures, Unfetched};
     use crate::view::a2ui::fixtures::{
-        fixture, fixtures, modal_holding_a_button, modal_triggered_beside_a_button, Fixture,
+        fixture, fixtures, modal_holding_a_button, modal_triggered_beside_a_button,
+        without_what_the_reader_gave, Fixture,
     };
     use crate::view::a2ui::Pressable;
     use crate::view::bindings::{bindings_block, bindings_window};
@@ -3991,7 +3992,8 @@ mod tests {
             };
             assert_eq!(bead.id, "ark-7d6");
             let wanted = press["respond"].as_str().expect("the press responds");
-            assert_eq!(untimed(given), untimed(wanted), "{press}");
+            let wanted = without_what_the_reader_gave(&fixture("inputs").stored, &press, wanted);
+            assert_eq!(untimed(given), untimed(&wanted), "{press}");
         }
     }
 
@@ -4023,7 +4025,8 @@ mod tests {
             panic!("one response, not {made:?}");
         };
         let wanted = presses[1]["respond"].as_str().expect("the press responds");
-        assert_eq!(untimed(given), untimed(wanted));
+        let wanted = without_what_the_reader_gave(&fixture("slider").stored, &presses[1], wanted);
+        assert_eq!(untimed(given), untimed(&wanted));
     }
 
     /// `Tab` reaches each title of the `tabs` fixture's Tabs, on a bead that
