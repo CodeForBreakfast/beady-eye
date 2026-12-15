@@ -1078,12 +1078,22 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
     let outcome_value = &press[**outcome];
     let scope = scope(surface, id, press);
     let failing = failing_checks(button, &model, &scope)?;
-    let given = given(surface, &model, words_typed(press)?)?;
+    let words = words_typed(press)?;
+    let given = || given(surface, &model, words);
     match **outcome {
         "disabled" => check_disabled(&failing, outcome_value),
         _ if !failing.is_empty() => Err(format!("{id} is disabled while {failing:?} fail")),
-        "respond" => check_respond(bead, id, at, event, outcome_value, &given, &model, &scope),
-        "dismiss" => check_dismiss(event, outcome_value, &given, &model, &scope),
+        "respond" => check_respond(
+            bead,
+            id,
+            at,
+            event,
+            outcome_value,
+            &given()?,
+            &model,
+            &scope,
+        ),
+        "dismiss" => check_dismiss(event, outcome_value, &given()?, &model, &scope),
         _ => check_opens(action, outcome_value, &model, &scope),
     }
 }
