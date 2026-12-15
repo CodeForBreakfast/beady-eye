@@ -202,8 +202,8 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
 - **The inputs** follow the line `The layout as it stands:`, one to a line. A
   surface with no inputs leaves that line out too.
 - **The reader's words** follow the line `The reader's words:`, as the reader
-  typed them, line breaks included. Where the field holds nothing but spaces,
-  that line is left out too.
+  typed them, line breaks included, but without the spaces and line breaks
+  that end them. Where that leaves nothing, that line is left out too.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
   The message's schema is A2UI's `renderer_to_agent.json`. The answer ends
@@ -211,7 +211,7 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
   it stands.
 
 **A Send's answer is plain text, with no action line.** It is the reader's
-words, then the inputs:
+words, without the spaces and line breaks that end them, then the inputs:
 
 ```
 Only if they start before the spring tides.

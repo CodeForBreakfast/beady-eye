@@ -1119,13 +1119,13 @@ fn model_after(surface: &Surface, act: &Value) -> Result<Value, String> {
     Ok(model)
 }
 
-/// What the reader typed into the question's own field before `act`, where
-/// they typed anything but spaces.
+/// What the reader typed into the question's own field before `act`, without
+/// the spaces and line breaks that end it, where that leaves anything.
 fn words_typed(act: &Value) -> Result<Option<&str>, String> {
     match act.get("words") {
         None => Ok(None),
-        Some(Value::String(words)) if !words.trim().is_empty() => Ok(Some(words)),
-        Some(other) => Err(format!("its words are {other}, which say nothing")),
+        Some(Value::String(words)) => Ok(Some(words.trim_end()).filter(|words| !words.is_empty())),
+        Some(other) => Err(format!("its words are {other}, not text")),
     }
 }
 
@@ -1569,7 +1569,7 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
             .iter()
             .filter(|press| press.get("respond").is_some())
         {
-            words_beside_a_press |= press.get("words").is_some();
+            words_beside_a_press |= words_typed(press).unwrap().is_some();
             let button = press["press"].as_str().unwrap_or_default();
             let base = scope(&surface, button, press);
             let context = &surface.components[button]["action"]["event"]["context"];
@@ -1592,7 +1592,7 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
             sends_made.insert((has_a_button, "a Button"));
             let model = model_after(&surface, send).unwrap();
             sends_made.insert((!surface.inputs(&model).is_empty(), "an input"));
-            sends_made.insert((send.get("words").is_some(), "words"));
+            sends_made.insert((words_typed(send).unwrap().is_some(), "words"));
         }
     }
     assert!(

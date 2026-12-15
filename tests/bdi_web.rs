@@ -4326,7 +4326,8 @@ fn without_what_the_reader_gave(
 ) -> String {
     let mut lines: Vec<&str> = given.split('\n').collect();
     let action = press["respond"].is_string().then(|| lines.pop()).flatten();
-    if let Some(words) = press["words"].as_str() {
+    let words = press["words"].as_str().unwrap_or_default().trim_end();
+    if !words.is_empty() {
         let under_their_heading = words.split('\n').count() + 1;
         lines.truncate(lines.len() - under_their_heading);
     }
