@@ -4909,7 +4909,8 @@ const REFUSED: &str =
     "document.readyState === 'complete' && !!document.getElementById('unwritten')";
 
 /// Where bd refuses the answer of a Button that answers, the page says so
-/// over the surface, which is still the only way to answer.
+/// over the surface, which is still the only way to answer, and one Escape
+/// closes the bead.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_a2ui_answer_bd_refuses_is_still_the_surfaces_to_give() {
@@ -4925,6 +4926,12 @@ fn an_a2ui_answer_bd_refuses_is_still_the_surfaces_to_give() {
             "[document.getElementById('unwritten').checkVisibility(), ...{RESPONSE_AND_DISMISSAL}]"
         )),
         serde_json::json!([true, false, true])
+    );
+
+    page.press("Escape", false);
+    page.until(
+        "document.readyState === 'complete' && !document.querySelector('aside>a.close')",
+        GIVING_UP,
     );
 }
 

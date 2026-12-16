@@ -2879,7 +2879,7 @@ const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
     entry.querySelector("summary").focus();
     return;
   }
-  const menu = event.target.closest?.("details[open]") ?? document.querySelector("details[open]:not([data-open-at-rest])");
+  const menu = event.target.closest?.("details[open]") ?? [...document.querySelectorAll("details[open]:not([data-open-at-rest])")].find(onThePage);
   if (menu) {
     menu.open = false;
     menu.querySelector("summary").focus();
