@@ -52,8 +52,9 @@ Each entry in `presses` holds these keys:
   what the input writes to the data model: a string for a TextField or a
   DateTimeInput, a boolean for a CheckBox, a number for a Slider, and the
   chosen option values for a ChoicePicker.
-- **`words`** is what the reader types into the question's own field, and is
-  left out where they type nothing.
+- **`words`** is what the reader types into the viewer's own field, and is
+  left out where they type nothing. A surface with a Button that answers has
+  no such field beside it, so no press on one has any.
 - **`press`** names the Button, and `item` picks its instance inside a list
   template.
 - **`at`** is the time of the press, which the action message carries as its
@@ -68,15 +69,16 @@ Each entry in `presses` holds these keys:
 
 Each entry in `sends` holds `set` and `words` as a press does, and `respond`,
 the plain-text answer that `bd human respond` is given. It names no Button,
-because a Send chooses none.
+because a Send chooses none. A fixture gives `sends` only where its surface
+has no Button that answers.
 
 A renderer builds the action message itself, so its keys can come in any
 order. Compare the last line of a press's answer as JSON, by value, and every
 line before it as text. A Send's answer is text throughout.
 
-`values-too-long` holds eight megabytes of input values. The convention
-leaves each viewer its own limit on what it sends, and that is meant to be
-past any of them.
+`values-too-long` and `send-values-too-long` each hold eight megabytes of
+input values. The convention leaves each viewer its own limit on what it
+sends, and that is meant to be past any of them.
 
 A fixture that gives a `description` gives `without_surface` too, and
 `above_surface` where a viewer draws the surface. Section 2 of the convention

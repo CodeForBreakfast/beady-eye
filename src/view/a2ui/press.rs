@@ -9,6 +9,8 @@
 //! builds the message the way A2UI's renderer does, from the surface and its
 //! data model, for a viewer that renders the surface on its own.
 
+use std::ops::ControlFlow;
+
 use serde_json::{json, Map, Value};
 
 use super::bound::{text_of, Scope};
@@ -281,10 +283,33 @@ fn string_of(value: &Value) -> String {
     }
 }
 
+/// Whether a press on a Button whose action is `action` answers the bead,
+/// rather than dismiss it or write nothing.
+fn responds(action: &Value) -> bool {
+    acts(action) == Acts::Answers && action["event"]["name"] != DISMISS
+}
+
 impl Surface {
+    /// Whether the surface lays out a Button that answers the bead, so that
+    /// a viewer drawing it offers no answer of its own. A Button its checks
+    /// disable counts, because what it asks for first is the writer's call.
+    pub(crate) fn answers_for_itself(&self) -> bool {
+        let budget = Budget::new();
+        let found = self.lay_out(
+            ROOT,
+            &Scope::root(&self.model, &budget),
+            &mut |component, _| match component {
+                Component::Button { action, .. } if responds(action) => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            },
+        );
+        found.is_break()
+    }
+
     /// What pressing the Button `button` does, at the time `at`, given as an
     /// ISO 8601 timestamp, where the reader has typed `words` into the
-    /// question's own field.
+    /// question's own field. The words go nowhere where the surface answers
+    /// for itself, because the window then draws no such field.
     pub(crate) fn press(&self, button: &Pressable, at: &str, words: &str) -> Pressed {
         let budget = Budget::new();
         let root = Scope::root(&self.model, &budget);
@@ -318,6 +343,7 @@ impl Surface {
         }
         sent.insert("context".into(), Value::Object(context));
         let message = json!({ "version": VERSION, "action": sent }).to_string();
+        let words = if self.answers_for_itself() { "" } else { words };
         answer(&message, &self.inputs(), words).map_or(Pressed::Nothing, Pressed::Answers)
     }
 

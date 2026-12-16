@@ -182,7 +182,8 @@ pub enum On {
 pub enum Control {
     /// A Button or input of the bead's A2UI surface.
     Surface(Pressable),
-    /// The field for the reader's own words under the surface.
+    /// The field for the reader's own words under a surface with no Button
+    /// that answers.
     Words,
     /// The Send beside that field, which answers with no Button.
     Send,
@@ -686,17 +687,16 @@ pub(crate) fn wanted_pictures(
         .unwrap_or_default()
 }
 
-/// The line an answer to `node` gives each input of its surface, with what
-/// the reader has done to it, `touched`. None of them where the bead has no
-/// surface, or one the window `view` last drew had no room to draw with
-/// `pictures`.
-pub(crate) fn inputs(
+/// `node`'s surface as the window draws it, with what the reader has done to
+/// it, `touched`. Nothing where the bead has no surface, or one the window
+/// `view` last drew had no room to draw with `pictures`.
+pub(crate) fn drawn_surface(
     node: &Node,
     surface_key: Option<&str>,
     touched: Option<&Touched>,
     pictures: &Pictures,
     view: &Show,
-) -> Vec<String> {
+) -> Option<Surface> {
     surface_of(node, surface_key)
         .and_then(|stored| surface(stored, &node.id, touched).ok())
         .filter(|surface| {
@@ -704,8 +704,6 @@ pub(crate) fn inputs(
                 .drawn_with(inside_the_indent(view.width), pictures, Takes::Answers)
                 .is_ok()
         })
-        .map(|surface| surface.inputs())
-        .unwrap_or_default()
 }
 
 /// The columns the rows under a heading have, in a page `width` wide.
@@ -1321,8 +1319,9 @@ fn answering_in_words(words: &str, room: usize) -> (Vec<Vec<Span<'static>>>, Vec
 /// rather than being cut, because the reason is what it is there to say.
 /// Where the stored surface changed under the reader and left out something
 /// they gave, a quiet line says so ahead of the description, as the page's
-/// does. Where the bead takes an answer, the field for the reader's own
-/// words and its Send come under the surface.
+/// does. Where the bead takes an answer and the surface has no Button that
+/// gives one, the field for the reader's own words and its Send come under
+/// the surface.
 fn described(
     node: &Node,
     describing: Describing,
@@ -1366,9 +1365,10 @@ fn described(
     } else {
         Vec::new()
     };
-    let drawn = match surface(stored, &node.id, touched)
-        .and_then(|surface| surface.drawn_with(room, pictures, takes))
-    {
+    let (drawn, answers_for_itself) = match surface(stored, &node.id, touched).and_then(|surface| {
+        let drawn = surface.drawn_with(room, pictures, takes)?;
+        Ok((drawn, surface.answers_for_itself()))
+    }) {
         Ok(drawn) => drawn,
         Err(refusal) => {
             let mut rows = quiet(phrase::surface_refused(&refusal));
@@ -1419,7 +1419,7 @@ fn described(
         })
         .collect();
     rows.extend(drawn.rows.into_iter().map(indented));
-    if takes == Takes::Answers {
+    if takes == Takes::Answers && !answers_for_itself {
         rows.push(Vec::new());
         let first = rows.len();
         let (answering, answered_by) = answering_in_words(words, room);

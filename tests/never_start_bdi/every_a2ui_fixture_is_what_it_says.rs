@@ -251,6 +251,16 @@ impl Surface {
         self.components.get(id)?.get("component")?.as_str()
     }
 
+    /// Whether a Button it draws answers the bead, rather than dismiss it or
+    /// call a function, which leaves a viewer no field or Send to offer. The
+    /// fixtures draw no Button from a template that could hold no items.
+    fn answers_for_itself(&self) -> bool {
+        self.components.values().any(|component| {
+            let event = &component.get("action").unwrap_or(&Value::Null)["event"];
+            component["component"] == "Button" && event.is_object() && event["name"] != DISMISS
+        })
+    }
+
     /// The inputs it draws over `model`, in the order it draws them.
     fn inputs(&self, model: &Value) -> Vec<Input> {
         let mut walk = Walk::over(&self.components, model);
@@ -1087,6 +1097,9 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
     let outcome_value = &press[**outcome];
     let scope = scope(surface, id, press);
     let failing = failing_checks(button, &model, &scope)?;
+    if press.get("words").is_some() && surface.answers_for_itself() {
+        return Err("has words, but its surface leaves a viewer no field for them".into());
+    }
     let words = words_typed(press)?;
     let given = || given(surface, &model, words);
     match **outcome {
@@ -1112,6 +1125,9 @@ fn check_press(bead: &str, surface: &Surface, press: &Value) -> Result<(), Strin
 /// Button.
 fn check_send(surface: &Surface, send: &Value) -> Result<(), String> {
     only_keys(send, &SEND_KEYS)?;
+    if surface.answers_for_itself() {
+        return Err("is made beside a Button that answers, where a viewer offers none".into());
+    }
     let model = model_after(surface, send)?;
     let layout = layout(surface, &model)?;
     let mut expected = opened_by(words_typed(send)?.unwrap_or_default(), &layout);
@@ -1598,11 +1614,13 @@ fn the_fixtures_cover_what_a_press_and_a_send_carry() {
                 values_too_long.insert(act);
             }
         }
+        words_beside_a_press |= presses
+            .iter()
+            .any(|press| words_typed(press).unwrap().is_some());
         for press in presses
             .iter()
             .filter(|press| press.get("respond").is_some())
         {
-            words_beside_a_press |= words_typed(press).unwrap().is_some();
             let button = press["press"].as_str().unwrap_or_default();
             let base = scope(&surface, button, press);
             let context = &surface.components[button]["action"]["event"]["context"];

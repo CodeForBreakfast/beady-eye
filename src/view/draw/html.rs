@@ -2184,6 +2184,7 @@ aside{position:static;max-height:none;overflow:visible}aside>:is(.acts,.close){b
 .written:has(.a2ui[data-faulted]) :is(.faulted,.whole){display:block}\
 .written:has(.a2ui[data-faulted]) :is(.above,.drawn){display:none}\
 .written .a2ui[data-faulted]{margin-top:12px}\
+.page:has(.a2ui[data-drawn][data-answers-for-itself]:not([data-faulted])) #write-respond{display:none}\
 .written .drawn{margin-top:12px}.a2ui :is(button,input,textarea,select){font:inherit}\
 .a2ui :is(button,select,[tabindex],input:is([type=checkbox],[type=radio],[type=range])):focus-visible{\
 outline:2px solid var(--accent);outline-offset:1px}\
@@ -2801,9 +2802,11 @@ addEventListener("DOMContentLoaded", drawSurfaces);
 /// control in the bead's panel keeps the focus through the move, and a
 /// field keeps its cursor. Where the redraw takes the control away or
 /// disables it, the panel takes the focus, so its keys still answer. Escape does not close
-/// the bead.
+/// the bead. It also says whether an entry is on the page, which the response
+/// is not beside a surface that answers for itself.
 const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
   [...entry.querySelectorAll("textarea,input:not([type=hidden])")].some((field) => field.value);
+const onThePage = (entry) => entry.querySelector("summary").checkVisibility();
 "##;
 
 /// The part of the page's script that returns the focus when a Modal of the
@@ -2857,8 +2860,8 @@ const MODAL_RETURNS_THE_FOCUS: &str = r##"const openModals = () => [...document.
 /// being typed in, but for an empty one in a write's entry, which it
 /// closes. It then closes an open menu
 /// or entry before the bead, the one the focus is in first, and never the
-/// entry the page opened on unless the focus is in it. It never closes a bead while a write's field holds
-/// words, so no words typed are lost, and an Escape held down acts once.
+/// entry the page opened on unless the focus is in it. It never closes a bead while a write's field the
+/// reader can see holds words, so no words typed are lost, and an Escape held down acts once.
 /// An Escape an input method is still composing with is the input method's.
 const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -2882,7 +2885,7 @@ const ESCAPE_CLOSES: &str = r##"addEventListener("keydown", (event) => {
     menu.querySelector("summary").focus();
     return;
   }
-  if ([...document.querySelectorAll("aside details[data-key]")].some(holdsWords)) return;
+  if ([...document.querySelectorAll("aside details[data-key]")].some((entry) => holdsWords(entry) && onThePage(entry))) return;
   const close = document.querySelector("aside>a.close");
   if (close) location.assign(close.href);
 });"##;
@@ -2934,7 +2937,7 @@ const WRITES_BY_KEY: &str = r##"const focusThePanel = () =>
     if (event.ctrlKey || event.metaKey || event.altKey || target.matches?.("input,textarea,select")) return;
     if (!target.closest?.("aside")) return;
     const entry = key.length === 1 && document.querySelector(`aside details[data-key="${CSS.escape(key)}"]`);
-    if (!entry) return;
+    if (!entry || !onThePage(entry)) return;
     event.preventDefault();
     opening = event.code;
     entry.open = true;

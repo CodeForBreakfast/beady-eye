@@ -41,7 +41,10 @@
 // `beads.dismiss`, and the surface takes no second press. The response's own
 // form is the convention's Send: it posts the words with how every input
 // stands, and needs no words where the surface has an input. bdi's server
-// composes the answer from each. Everywhere else the surface's inputs, and
+// composes the answer from each. Where the surface lays out a Button that
+// answers, its element is marked `data-answers-for-itself`, and the page
+// shows no response of its own while the surface is drawn whole. A press
+// then posts no words from it. Everywhere else the surface's inputs, and
 // its Buttons whose action is an event, are greyed and take nothing. A
 // Button that calls a local function, such as `openUrl`, stays live, and a
 // Tab or a Modal opens as ever, by mouse or keyboard.
@@ -242,6 +245,20 @@ const INPUTS = "a2ui-basic-textfield,a2ui-checkbox,a2ui-slider,a2ui-datetimeinpu
 /** Whether a press on `button` answers the bead, rather than run a local function. */
 const sendsAnAnswer = (button) => "event" in (button.node?.context.componentModel.properties.action ?? {});
 
+/**
+ * Whether the surface drawn in `holder` lays out a Button that answers the
+ * bead, rather than dismiss it or run a local function, whether its checks
+ * hold or not.
+ */
+const answersForItself = (holder) => {
+  for (const { surface, node } of laidOutIn(holder)) {
+    const component = surface.componentsModel.get(node.componentId);
+    const event = component?.type === "Button" && component.properties.action?.event;
+    if (event && event.name !== DISMISS) return true;
+  }
+  return false;
+};
+
 /** What a reader presses to open a Modal, as the renderer draws it. */
 const MODAL_TRIGGER = ".a2ui-modal-trigger";
 
@@ -353,6 +370,20 @@ addEventListener("keyup", (event) => {
 /** The field in the bead's panel for the reader's own words, which answers the bead on its own. */
 const wordsBeside = (holder) => holder.closest("aside")?.querySelector("#write-respond textarea");
 
+/** Whether the page shows no response of its own beside the surface in `holder`, as its style has it. */
+const responseLeftOut = (holder) => holder.matches("[data-drawn][data-answers-for-itself]:not([data-faulted])");
+
+/** The words in that field, or none where the page leaves the response out. */
+const wordsOffered = (holder) => (responseLeftOut(holder) ? "" : (wordsBeside(holder)?.value ?? ""));
+
+/** Gives the bead's panel the focus where the response held it and the page now leaves it out. */
+const leaveTheResponse = (holder) => {
+  const panel = holder.closest("aside");
+  if (responseLeftOut(holder) && panel?.querySelector("#write-respond")?.contains(document.activeElement)) {
+    panel.focus({ preventScroll: true });
+  }
+};
+
 /**
  * Has the response beside `holder` need words only where the surface drawn
  * in `holder` has no input to answer with, as one the renderer refused has
@@ -392,16 +423,21 @@ const heldAt = (model, path) => {
   }
 };
 
+/** Every component the surface drawn in `holder` lays out, in that order, with the surface. */
+const laidOutIn = function* (holder) {
+  const surface = drawnIn.get(holder.dataset.bead) === holder && processor.getSurface(holder.dataset.bead);
+  const root = holder.querySelector("a2ui-surface")?.rootNode;
+  if (!surface || !root) return;
+  for (const node of laidOutFrom(root)) yield { surface, node };
+};
+
 /**
  * Each input of the surface drawn in `holder` that binds a path, in the
  * order the surface lays them out, with the surface and the path as the
  * input writes it.
  */
 const inputsIn = function* (holder) {
-  const surface = drawnIn.get(holder.dataset.bead) === holder && processor.getSurface(holder.dataset.bead);
-  const root = holder.querySelector("a2ui-surface")?.rootNode;
-  if (!surface || !root) return;
-  for (const node of laidOutFrom(root)) {
+  for (const { surface, node } of laidOutIn(holder)) {
     // Of the catalog's components, an input alone has a `value`.
     const bound = surface.componentsModel.get(node.componentId)?.properties.value?.["@path"];
     if (typeof bound === "string") yield { surface, node, bound };
@@ -471,7 +507,7 @@ const answer = (action) => {
   sending.method = "post";
   sending.hidden = true;
   for (const kept of form.querySelectorAll("input[type=hidden]")) sending.append(kept.cloneNode());
-  const posted = { [WORDS]: wordsBeside(holder)?.value ?? "", [ACTION]: JSON.stringify({ version: "1.0", action }) };
+  const posted = { [WORDS]: wordsOffered(holder), [ACTION]: JSON.stringify({ version: "1.0", action }) };
   for (const [name, value] of Object.entries(posted)) {
     sending.append(Object.assign(document.createElement("input"), { type: "hidden", name, value }));
   }
@@ -767,6 +803,7 @@ const draw = (holder) => {
   rendered(shown).then(() => {
     if (!stillShown()) return;
     holder.dataset.drawn = "";
+    leaveTheResponse(holder);
     refocus(shown);
   }, failed);
 };
@@ -778,6 +815,8 @@ const sweep = () => {
   for (const holder of document.querySelectorAll(".a2ui[data-stored]")) {
     if (drawnFrom.get(holder) !== holder.dataset.stored) draw(holder);
     settleWords(holder);
+    holder.toggleAttribute("data-answers-for-itself", answersForItself(holder));
+    leaveTheResponse(holder);
   }
   for (const holder of drawnIn.values()) settle(holder);
 };

@@ -1,0 +1,11 @@
+{
+  "about": "One long value bound to two hundred inputs in a closed Modal, eight megabytes in all, which one line stands in for in a Send's answer",
+  "bead": "ark-7f4",
+  "draws": true,
+  "sends": [
+    {
+      "words": "Not while the glass is falling.",
+      "respond": "Not while the glass is falling.\nThe layout as it stands:\n(its values are too long to send)"
+    }
+  ]
+}

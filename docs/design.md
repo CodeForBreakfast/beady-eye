@@ -4518,20 +4518,28 @@ pressed, takes what was typed.
 A press sending the event `beads.dismiss` makes the dismiss write, and a
 press sending any other event makes the respond write. Each carries what
 section 3 of the convention says: the Button's `userMessage`, every input with
-its value, the reader's own words, and, on a response, the action line. Both
-go through the write path every other write from the window takes.
+its value, and, on a response, the action line. Both go through the write path
+every other write from the window takes.
 
-**A field for the reader's own words, and its Send, are drawn under the
-surface** wherever a press on it would answer the bead. The field is drawn as
-a TextField is, labelled `Response`, and the Send as a Button, `[ Respond ]`.
-`Tab` reaches both after the surface's own controls. A press on the field opens
-the entry, which `Enter` leaves holding the words for whichever press answers
-the bead, so a reader can type first and choose a Button after. The Send
-responds in plain text, with the words and every input, and chooses no Button.
-`R` opens an entry holding the same words, and its `Enter` is the Send. The
-words stay where bd refuses the answer and where another surface replaces the
-one drawn, and go once bd takes a response or a dismissal. A bead with no
-surface the window draws has no field, and its `R` sends the words alone.
+**A surface with a Button that answers is the only way to answer its bead from
+the window.** The writer decides how the question can be answered, so nothing
+is drawn under such a surface, even while the Button's checks hold it back.
+`R` opens no entry there, and the foot says that the surface's Button answers
+the bead. An entry open for a response when a collection brings such a surface
+sends nothing at `Enter`, and the foot says the same. `X` still dismisses.
+
+**A field for the reader's own words, and its Send, are drawn under a surface
+with no Button that answers,** where the bead takes an answer. The field is
+drawn as a TextField is, labelled `Response`, and the Send as a Button,
+`[ Respond ]`. `Tab` reaches both after the surface's own controls. A press on
+the field opens the entry, which `Enter` leaves holding the words for whichever
+press comes next, so a Button that dismisses sends them too. The Send responds
+in plain text, with the words and every input, and chooses no Button. `R` opens
+an entry holding the same words, and its `Enter` is the Send. The words stay
+where bd refuses the answer and where another surface replaces the one drawn,
+and go once bd takes a response or a dismissal. While a surface that answers
+for itself is drawn, they are neither shown nor sent. A bead with no surface
+the window draws has no field, and its `R` sends the words alone.
 
 A press calling `openUrl` hands the link to the system's opener,
 `xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
@@ -5569,7 +5577,8 @@ signs in, and it takes no write unless `--writes` starts it.
 applies to the bead.** Every bead takes a comment and a priority. A bead
 that is not closed takes a close and a deferral, and a closed one a reopen. A
 bead that is not closed and carries bd's `human` label takes a response and
-a dismissal, and its page opens with the response's form open. The page
+a dismissal, and its page opens with the response's form open, unless its A2UI
+surface is what answers it. The page
 reads the bead's status and labels alone, never where it sits in a tree,
 and the server takes any write it is sent whatever the page offered. The
 page never offers to release a claim, because it reads no agents and so
@@ -5604,11 +5613,20 @@ it.
 
 **A press on a Button in the bead's A2UI surface answers through the same
 forms.** Where the page offers the response, a press whose event is
-`beads.dismiss` posts the dismissal, and any other posts the response. The
-response's own form is the convention's Send. Its field is the one for the
-reader's own words, and the page opens with it showing, so a surface with no
-Button has its Send from the start. A press on a Button takes the words in
-that field too, though the reader has folded the form away.
+`beads.dismiss` posts the dismissal, and any other posts the response.
+
+**The page shows no response of its own beside a surface with a Button that
+answers.** The form stays in the page, out of sight, because a press posts to
+its address with its token. Its key opens nothing, words typed in it before
+such a surface came are kept and not sent, and they do not keep Escape from
+closing the bead. The form shows until the surface has drawn, where it is
+refused, and where a part of it fails to draw later, because the surface may
+then have no Button the reader can press.
+
+Beside a surface with no Button that answers, the response's own form is the
+convention's Send. Its field is the one for the reader's own words, and the
+page opens with it showing. A press on a Button that dismisses takes the words
+in that field too, though the reader has folded the form away.
 
 The page's script posts the inputs, a line for each, and a Button's action
 message in fields beside the words. The server composes the answer from them

@@ -4537,35 +4537,23 @@ fn a_page_drawing_the(
     (web, tracker, page, surface)
 }
 
-/// The inputs of the shared fixture `inputs` once a reader has ticked its
-/// CheckBox and left the rest, as an answer gives them.
-const ONE_TICKED: &str = "The layout as it stands:\n\
-    - Notes for the skipper (/input/note): \"\"\n\
-    - Tow the barge in (/input/tow): true\n\
-    - Which berths? (/input/berths): []\n\
-    - Which crew? (/input/crew): [\"day\"]\n\
-    - Start (/input/start): \"2027-03-15T06:30:00\"";
-
-/// Tick the CheckBox of the shared fixture `inputs` and type `words` into the
-/// response box, as a reader does.
-#[cfg(target_os = "linux")]
-fn tick_and_type(page: &mut browser::Browser, words: &str) {
-    click_on(
-        page,
-        &format!("{}.querySelector('input')", drawing("tow", 0)),
-    );
-    click_on(page, "document.querySelector('#write-respond textarea')");
-    page.type_text(words);
-}
-
-/// A reader fills in part of a surface, types into the response box and
-/// presses a Button, and the one response carries the Button, every input
+/// A reader fills in a surface whose Buttons only dismiss, types into the
+/// response box and presses one, and the one dismissal carries every input
 /// and their words. The words go though the reader has folded the box away.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_press_on_an_a2ui_button_sends_every_input_and_the_response_typed() {
-    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-one-press", "inputs");
-    tick_and_type(&mut page, "Mind the moorings.");
+fn a_press_on_an_a2ui_button_that_dismisses_sends_every_input_and_the_response_typed() {
+    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-one-press", "dismiss");
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('input')", drawing("why", 0)),
+    );
+    page.type_text("Ours to keep clear");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("Mind the moorings.");
     click_on(
         &mut page,
         "document.querySelector('#write-respond>summary')",
@@ -4573,33 +4561,173 @@ fn a_press_on_an_a2ui_button_sends_every_input_and_the_response_typed() {
     page.until("!document.querySelector('#write-respond').open", GIVING_UP);
     click_on(
         &mut page,
-        &format!("{}.querySelector('button')", drawing("book", 0)),
+        &format!("{}.querySelector('button')", drawing("drop", 0)),
     );
 
-    let asked = the_answer_after(&tracker, 0, "the press");
-    let (said, action) = asked
-        .rsplit_once("\na2ui-action: ")
-        .unwrap_or_else(|| panic!("no action ends {asked}"));
-    let (_, given) = said.split_once('\n').expect("the answer opens with a line");
-    assert_eq!(
-        given,
-        format!("{ONE_TICKED}\nThe reader's words:\nMind the moorings.")
+    the_answer_after(&tracker, 0, "the press");
+    let called = tracker.acted_calls().join("\n");
+    assert!(
+        called.trim_end().ends_with(
+            "The layout as it stands:\n\
+             - Why not? (/input/why): \"Ours to keep clear\"\n\
+             The reader's words:\n\
+             Mind the moorings."
+        ),
+        "{called}"
     );
-    assert!(action.contains(r#""name":"book_dredger""#), "{action}");
     assert_eq!(answers_asked(&tracker).len(), 1);
 }
 
-/// The response box of a surface with a Button sends what the reader typed
-/// and every input as plain text, and chooses no Button.
+/// The response box of a surface whose Buttons only dismiss sends what the
+/// reader typed and every input as plain text, and chooses no Button.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_response_beside_an_a2ui_surface_with_buttons_sends_every_input_in_plain_text() {
-    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-send", "inputs");
-    tick_and_type(&mut page, "Neither crew will do.");
+fn a_response_beside_an_a2ui_surface_that_only_dismisses_sends_every_input_in_plain_text() {
+    let (_web, tracker, mut page, _) = a_page_drawing("web-a2ui-send", "dismiss");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("Yes, before the regatta.");
     click_on(&mut page, SEND);
     assert_eq!(
         the_answer_after(&tracker, 0, "the Send"),
-        format!("respond --response=Neither crew will do.\n{ONE_TICKED}")
+        "respond --response=Yes, before the regatta.\n\
+         The layout as it stands:\n\
+         - Why not? (/input/why): null"
+    );
+}
+
+/// Whether the page shows its own response and, beside it, the dismissal.
+const RESPONSE_AND_DISMISSAL: &str = "['respond', 'dismiss'].map((write) => \
+     document.querySelector(`#write-${write}>summary`).checkVisibility())";
+
+/// A surface with a Button that answers is the only way to answer its bead
+/// from the page: the page shows no response of its own, and the response's
+/// key opens none. The other writes stay. Where the surface is refused or a
+/// part of it fails to draw, the response is there to answer with.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_drawing_an_a2ui_button_that_answers_shows_no_response_of_its_own() {
+    let (_web, tracker, mut page, mut surface) =
+        a_page_drawing("web-a2ui-answers-for-itself", "own-words");
+    assert_eq!(
+        page.evaluate(RESPONSE_AND_DISMISSAL),
+        serde_json::json!([false, true])
+    );
+    assert_eq!(
+        page.evaluate(&format!("{SEND}.checkVisibility()")),
+        serde_json::json!(false)
+    );
+    page.evaluate("document.querySelector('aside').focus()");
+    page.press("R", false);
+    assert_eq!(
+        page.evaluate("document.activeElement === document.querySelector('aside')"),
+        serde_json::json!(true),
+        "the response's key moves the focus nowhere"
+    );
+
+    // A part that fails to draw once the reader has typed leaves what may be
+    // a surface that cannot answer.
+    page.evaluate(
+        "customElements.get('a2ui-basic-text').prototype.render = () => { throw new Error('no ink'); }",
+    );
+    page.evaluate(
+        "document.querySelector('aside .a2ui a2ui-surface').surface.dataModel.set('/input/other', 'Aground'), \
+         document.querySelectorAll('aside .a2ui a2ui-basic-text').forEach((text) => text.requestUpdate())",
+    );
+    page.until(
+        "!!document.querySelector('aside .a2ui[data-faulted]')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(RESPONSE_AND_DISMISSAL),
+        serde_json::json!([true, true])
+    );
+
+    surface["createSurface"]["components"] = serde_json::json!([]);
+    tracker.holds(&surfaced_needing_a_human("Described.", &surface));
+    page.reload(GIVING_UP);
+    page.until(
+        "document.readyState === 'complete' && !document.querySelector('aside .a2ui')",
+        GIVING_UP,
+    );
+    assert_eq!(
+        page.evaluate(RESPONSE_AND_DISMISSAL),
+        serde_json::json!([true, true])
+    );
+}
+
+/// A surface with a Button that answers, stored while the reader is typing
+/// a response, takes the response off the page and gives the panel the
+/// focus. A press on its Button sends none of the words, and they are in the
+/// response again once the surface has no such Button.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_button_that_answers_takes_away_a_response_being_typed() {
+    let (_web, tracker, mut page, asking) =
+        a_page_drawing("web-a2ui-answers-meanwhile", "send-without-button");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("Not before April.");
+
+    let answering = a_surface_saying("The reflector has tarnished");
+    tracker.holds(&surfaced_needing_a_human("Described.", &answering));
+    page.until(&drawn_and_live(&answering), GIVING_UP);
+    assert_eq!(
+        page.evaluate(RESPONSE_AND_DISMISSAL),
+        serde_json::json!([false, true])
+    );
+    assert_eq!(
+        page.evaluate("document.activeElement === document.querySelector('aside')"),
+        serde_json::json!(true)
+    );
+
+    tracker.holds(&surfaced_needing_a_human("Described.", &asking));
+    page.until(&drawn_and_live(&asking), GIVING_UP);
+    assert_eq!(
+        page.evaluate(
+            "[document.querySelector('#write-respond textarea').value, \
+              document.querySelector('#write-respond textarea').checkVisibility()]"
+        ),
+        serde_json::json!(["Not before April.", true])
+    );
+
+    tracker.holds(&surfaced_needing_a_human("Described.", &answering));
+    page.until(&drawn_and_live(&answering), GIVING_UP);
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("go", 0)),
+    );
+    let asked = the_answer_after(&tracker, 0, "the press");
+    assert!(
+        asked.starts_with("respond --response=resilver\na2ui-action: "),
+        "{asked}"
+    );
+}
+
+/// Words typed into a response the page no longer shows do not keep Escape
+/// from closing the bead.
+#[cfg(target_os = "linux")]
+#[test]
+fn escape_closes_a_bead_whose_a2ui_surface_has_taken_the_response_away() {
+    let (_web, tracker, mut page, _) =
+        a_page_drawing("web-a2ui-answers-escape", "send-without-button");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("Not before April.");
+    let answering = a_surface_saying("The reflector has tarnished");
+    tracker.holds(&surfaced_needing_a_human("Described.", &answering));
+    page.until(&drawn_and_live(&answering), GIVING_UP);
+
+    page.press("Escape", false);
+    page.until(
+        "document.readyState === 'complete' && !document.querySelector('aside>a.close')",
+        GIVING_UP,
     );
 }
 
@@ -4724,10 +4852,11 @@ fn a_form_posts_a2ui_inputs_up_to_a_mebibyte_or_one_line_in_their_place() {
 #[test]
 fn a_response_needs_no_words_where_the_a2ui_surface_holds_an_input() {
     let needs = "document.querySelector('#write-respond textarea').required";
-    let (_web, tracker, mut page, mut surface) = a_page_drawing("web-a2ui-send-wordless", "inputs");
+    let (_web, tracker, mut page, mut surface) =
+        a_page_drawing("web-a2ui-send-wordless", "send-without-button");
     assert_eq!(page.evaluate(needs), serde_json::json!(false));
 
-    surface["createSurface"]["dataModel"]["input"]["note"] = "Two tides".into();
+    surface["createSurface"]["dataModel"]["input"]["pilot"] = true.into();
     tracker.holds(&surfaced_needing_a_human("Described again.", &surface));
     page.until(&drawn_and_live(&surface), GIVING_UP);
     page.until(&format!("!{needs}"), GIVING_UP);
@@ -4737,37 +4866,52 @@ fn a_response_needs_no_words_where_the_a2ui_surface_holds_an_input() {
     assert_eq!(page.evaluate(needs), serde_json::json!(true));
 }
 
-/// Where bd refuses the answer a press on a Button made, the reader's own
-/// words are in the response box again, and nothing the answer was composed
-/// of beside them: whether the Button responds or dismisses.
+/// Where bd refuses the dismissal a press on a Button made, the reader's own
+/// words are in the response box again, and nothing the reason was composed
+/// of beside them.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_press_bd_refuses_leaves_the_readers_own_words_in_the_response() {
-    for (home, fixture, button) in [
-        ("web-a2ui-respond-refused", "inputs", "book"),
-        ("web-a2ui-dismiss-refused", "dismiss", "drop"),
-    ] {
-        // The tracker has no answer for a write, so it refuses each.
-        let (_web, _tracker, mut page, _) = a_page_drawing(home, fixture);
-        click_on(
-            &mut page,
-            "document.querySelector('#write-respond textarea')",
-        );
-        page.type_text("Ask the harbour master.");
-        click_on(
-            &mut page,
-            &format!("{}.querySelector('button')", drawing(button, 0)),
-        );
-        page.until(
-            "document.readyState === 'complete' && !!document.getElementById('unwritten')",
-            GIVING_UP,
-        );
-        assert_eq!(
-            page.evaluate("document.querySelector('#write-respond textarea').value"),
-            serde_json::json!("Ask the harbour master."),
-            "{fixture}"
-        );
-    }
+    // The tracker has no answer for a write, so it refuses each.
+    let (_web, _tracker, mut page, _) = a_page_drawing("web-a2ui-dismiss-refused", "dismiss");
+    click_on(
+        &mut page,
+        "document.querySelector('#write-respond textarea')",
+    );
+    page.type_text("Ask the harbour master.");
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("drop", 0)),
+    );
+    page.until(REFUSED, GIVING_UP);
+    assert_eq!(
+        page.evaluate("document.querySelector('#write-respond textarea').value"),
+        serde_json::json!("Ask the harbour master.")
+    );
+}
+
+/// The condition that the page says bd refused a write.
+const REFUSED: &str =
+    "document.readyState === 'complete' && !!document.getElementById('unwritten')";
+
+/// Where bd refuses the answer of a Button that answers, the page says so
+/// over the surface, which is still the only way to answer.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_a2ui_answer_bd_refuses_is_still_the_surfaces_to_give() {
+    let (_web, _tracker, mut page, surface) = a_page_drawing("web-a2ui-respond-refused", "inputs");
+    click_on(
+        &mut page,
+        &format!("{}.querySelector('button')", drawing("book", 0)),
+    );
+    page.until(REFUSED, GIVING_UP);
+    page.until(&drawn_and_live(&surface), GIVING_UP);
+    assert_eq!(
+        page.evaluate(&format!(
+            "[document.getElementById('unwritten').checkVisibility(), ...{RESPONSE_AND_DISMISSAL}]"
+        )),
+        serde_json::json!([true, false, true])
+    );
 }
 
 /// A date and a time a reader types into the shared fixture `inputs`'s

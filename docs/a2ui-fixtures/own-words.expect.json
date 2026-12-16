@@ -1,0 +1,28 @@
+{
+  "about": "A surface with a TextField for the reader's own words and a Button without checks that sends them, beside a Button its check holds back until an option is picked",
+  "bead": "ark-7f3",
+  "draws": true,
+  "presses": [
+    {
+      "press": "moor",
+      "at": "2027-03-07T07:30:00Z",
+      "disabled": ["Pick a berth first"]
+    },
+    {
+      "set": [
+        {"component": "other", "value": "Swing her at anchor.\nThe pontoon is shut."}
+      ],
+      "press": "say",
+      "at": "2027-03-07T07:31:00Z",
+      "respond": "Neither berth\nThe layout as it stands:\n- Which berth? (/input/berth): []\n- Something else (/input/other): \"Swing her at anchor.\\nThe pontoon is shut.\"\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"say\",\"surfaceId\":\"ark-7f3\",\"sourceComponentId\":\"say\",\"timestamp\":\"2027-03-07T07:31:00Z\",\"userMessage\":\"Neither berth\",\"context\":{\"other\":\"Swing her at anchor.\\nThe pontoon is shut.\"}}}"
+    },
+    {
+      "set": [
+        {"component": "berth", "value": ["north"]}
+      ],
+      "press": "moor",
+      "at": "2027-03-07T07:32:00Z",
+      "respond": "Moor her where I picked\nThe layout as it stands:\n- Which berth? (/input/berth): [\"north\"]\n- Something else (/input/other): \"\"\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"moor\",\"surfaceId\":\"ark-7f3\",\"sourceComponentId\":\"moor\",\"timestamp\":\"2027-03-07T07:32:00Z\",\"userMessage\":\"Moor her where I picked\",\"context\":{\"berth\":[\"north\"]}}}"
+    }
+  ]
+}
