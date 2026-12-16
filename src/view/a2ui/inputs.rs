@@ -1,5 +1,7 @@
 //! How a surface's inputs stand, as the lines of an answer that give them.
 
+use std::ops::ControlFlow;
+
 use serde_json::Value;
 
 use super::bound::{json_of, Scope};
@@ -20,11 +22,14 @@ struct Lines {
 }
 
 impl Lines {
-    /// Give `line` as well, or nothing where it takes more than is left.
-    fn give(&mut self, line: String) -> Option<()> {
-        self.left = self.left.checked_sub(line.len())?;
+    /// Give `line` as well, or stop where it takes more than is left.
+    fn give(&mut self, line: String) -> ControlFlow<()> {
+        let Some(left) = self.left.checked_sub(line.len()) else {
+            return ControlFlow::Break(());
+        };
+        self.left = left;
         self.given.push(line);
-        Some(())
+        ControlFlow::Continue(())
     }
 }
 
@@ -40,44 +45,60 @@ impl Surface {
             given: Vec::new(),
             left: MOST_GIVEN,
         };
-        match self.lay_out_inputs(ROOT, &Scope::root(&self.model, &budget), &mut lines) {
-            Some(()) => lines.given,
-            None => vec![TOO_LONG.to_string()],
+        let given = self.lay_out(
+            ROOT,
+            &Scope::root(&self.model, &budget),
+            &mut |component, scope| match bound_value(component)
+                .get("@path")
+                .and_then(Value::as_str)
+            {
+                Some(path) => lines.give(self.line(component, &scope.pointer(path), scope)),
+                None => ControlFlow::Continue(()),
+            },
+        );
+        match given {
+            ControlFlow::Continue(()) => lines.given,
+            ControlFlow::Break(()) => vec![TOO_LONG.to_string()],
         }
     }
 
-    /// Give `lines` the line of each input the component `id` is or holds,
-    /// drawn in `scope`, stopping with nothing at one they have no room for.
-    fn lay_out_inputs(&self, id: &str, scope: &Scope, lines: &mut Lines) -> Option<()> {
+    /// Visit the component `id`, drawn in `scope`, and every one it holds, in
+    /// the order the surface lays them out, once for each item a list
+    /// template draws, until `visit` breaks off. One in a tab that is not
+    /// showing or in a closed Modal is visited too.
+    pub(super) fn lay_out(
+        &self,
+        id: &str,
+        scope: &Scope,
+        visit: &mut dyn FnMut(&Component, &Scope) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
         let Some(component) = self.components.get(id) else {
-            return Some(());
+            return ControlFlow::Continue(());
         };
-        if let Some(path) = bound_value(component).get("@path").and_then(Value::as_str) {
-            lines.give(self.line(component, &scope.pointer(path), scope))?;
-        }
+        visit(component, scope)?;
         match component {
             Component::Column(children, _)
             | Component::Row(children, _)
             | Component::List { children, .. } => match children {
                 Children::Listed(ids) => {
                     for child in ids {
-                        self.lay_out_inputs(child, scope, lines)?;
+                        self.lay_out(child, scope, visit)?;
                     }
                 }
                 Children::Template { component, path } => {
                     let list = self.model.pointer(&scope.pointer(path));
                     for item in 0..list.and_then(Value::as_array).map_or(0, Vec::len) {
-                        self.lay_out_inputs(component, &scope.item(path, item), lines)?;
+                        self.lay_out(component, &scope.item(path, item), visit)?;
                     }
                 }
             },
             _ => {
                 for child in component.children() {
-                    self.lay_out_inputs(child, scope, lines)?;
+                    self.lay_out(child, scope, visit)?;
                 }
             }
         }
-        Some(())
+        ControlFlow::Continue(())
     }
 
     /// The line for the input `component`, drawn in `scope` and bound to the

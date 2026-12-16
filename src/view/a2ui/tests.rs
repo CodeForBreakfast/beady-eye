@@ -416,6 +416,98 @@ fn a_dismissal_leaves_out_inputs_an_argument_cannot_hold() {
     assert!(given("berth", &longer).contains(&longer));
 }
 
+/// A surface answers for itself where it lays out a Button that answers the
+/// bead, whether its checks hold or not and wherever it sits: in a tab that
+/// is not showing, a closed Modal or a list's item. One that dismisses the
+/// bead or opens a link, one nothing reaches from the root and one in a list
+/// with no items leave the viewer to offer the answer.
+#[test]
+fn a_surface_answers_for_itself_where_it_lays_out_a_button_that_answers() {
+    let button = |id: &str, action: Value| json!({"id": id, "component": "Button", "child": "label", "action": action});
+    let event = |name: &str| json!({"event": {"name": name}});
+    let checked = {
+        let mut held = button("held", event("moor"));
+        held["@checks"] = json!([{
+            "condition": {"@call": "required", "args": {"value": {"@path": "/tide"}}},
+            "message": "Pick a tide first"
+        }]);
+        held
+    };
+    let link =
+        json!({"functionCall": {"@call": "openUrl", "args": {"url": "https://tides.example/"}}});
+    let cases = [
+        ("a Button", vec![button("root", event("moor"))], true),
+        (
+            "a Button its check disables",
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["held"]}),
+                checked,
+            ],
+            true,
+        ),
+        (
+            "a Button in a tab that is not showing",
+            vec![
+                json!({"id": "root", "component": "Tabs", "tabs": [{"title": "Ask", "child": "label"}, {"title": "Answer", "child": "moor"}]}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a closed Modal",
+            vec![
+                json!({"id": "root", "component": "Modal", "trigger": "label", "content": "moor"}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a list's item",
+            vec![
+                json!({"id": "root", "component": "List", "children": {"componentId": "moor", "path": "/berths"}}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a list with no items",
+            vec![
+                json!({"id": "root", "component": "List", "children": {"componentId": "moor", "path": "/tides"}}),
+                button("moor", event("moor")),
+            ],
+            false,
+        ),
+        (
+            "a Button nothing reaches",
+            vec![
+                json!({"id": "root", "component": "Text", "text": "Moor her?"}),
+                button("moor", event("moor")),
+            ],
+            false,
+        ),
+        (
+            "a Button that dismisses",
+            vec![button("root", event("beads.dismiss"))],
+            false,
+        ),
+        (
+            "a Button that opens a link",
+            vec![button("root", link)],
+            false,
+        ),
+    ];
+    for (what, mut components, answers) in cases {
+        components.push(json!({"id": "label", "component": "Text", "text": "Moor her"}));
+        let stored = stored_with(
+            "ark-7d3",
+            components,
+            json!({"berths": ["north"], "tides": []}),
+        );
+        let surface = read(&stored, "ark-7d3").unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(surface.answers_for_itself(), answers, "{what}");
+    }
+}
+
 /// Neither words nor inputs leave a Send nothing to say.
 #[test]
 fn a_send_of_nothing_is_no_answer() {

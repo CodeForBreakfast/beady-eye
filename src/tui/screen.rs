@@ -32,7 +32,7 @@ use crate::model::join::BeadKey;
 use crate::model::snapshot::{Node, Snapshot};
 use crate::model::types::{Comment, PaneKey};
 use crate::view::a2ui::picture::{Cell, Pictures};
-use crate::view::a2ui::{self, Operated, Pressable, Pressed};
+use crate::view::a2ui::{self, Operated, Pressable, Pressed, Surface};
 use crate::view::bindings::key_bindings;
 use crate::view::draw::TailBand;
 use crate::view::forest::{self, Forest};
@@ -909,6 +909,9 @@ impl Shown {
     /// any other is made at once. A write the bead does not take, as the
     /// bead stands at the press, is not started.
     ///
+    /// A response is not started where the bead's A2UI surface answers for
+    /// itself, and the foot says why.
+    ///
     /// A release names the holder of the claim, so that bd refuses it should
     /// the claim have changed hands since.
     fn begin(&mut self, write: Write) -> bool {
@@ -924,6 +927,10 @@ impl Shown {
         };
         if let Some(holder) = offered::released_from(node).filter(|_| write == Write::Release) {
             return self.make(bead, write, holder.to_string());
+        }
+        if write == Write::Respond && self.answers_for_itself(node) {
+            self.refuse_a_response(bead);
+            return true;
         }
         if write.is_typed() {
             let query = if write == Write::Respond {
@@ -943,23 +950,19 @@ impl Shown {
 
     /// Respond to `bead` with the words the reader has typed and every value
     /// in its A2UI surface, choosing none of its Buttons, or say that there
-    /// is nothing to send.
+    /// is nothing to send. Where a collection has brought the bead a surface
+    /// that answers for itself, the words are kept and not sent.
     fn send(&mut self, bead: BeadKey) {
-        let surface_key = self.drawing.surface_key.as_deref();
-        let inputs = self
+        let drawn = self
             .forest
             .snapshot()
             .node(&bead)
-            .map(|node| {
-                show::inputs(
-                    node,
-                    surface_key,
-                    self.show.touched_into(node, surface_key),
-                    self.pictured.held(),
-                    &self.show,
-                )
-            })
-            .unwrap_or_default();
+            .and_then(|node| self.drawn_surface(node));
+        if drawn.as_ref().is_some_and(Surface::answers_for_itself) {
+            self.refuse_a_response(bead);
+            return;
+        }
+        let inputs = drawn.map(|surface| surface.inputs()).unwrap_or_default();
         match a2ui::sent(self.show.words(&bead), &inputs) {
             Some(given) => {
                 self.make(bead, Write::Respond, given);
@@ -972,6 +975,34 @@ impl Shown {
                 });
             }
         }
+    }
+
+    /// `node`'s A2UI surface as the window draws it, where it draws one.
+    fn drawn_surface(&self, node: &Node) -> Option<Surface> {
+        let surface_key = self.drawing.surface_key.as_deref();
+        show::drawn_surface(
+            node,
+            surface_key,
+            self.show.touched_into(node, surface_key),
+            self.pictured.held(),
+            &self.show,
+        )
+    }
+
+    /// Whether the window draws `node` an A2UI surface with a Button that
+    /// answers it, which leaves the window no answer of its own to offer.
+    fn answers_for_itself(&self, node: &Node) -> bool {
+        self.drawn_surface(node)
+            .is_some_and(|surface| surface.answers_for_itself())
+    }
+
+    /// Say that `bead` is answered by its A2UI surface's Buttons alone.
+    fn refuse_a_response(&mut self, bead: BeadKey) {
+        self.said = Some(Said::NotWritten {
+            bead,
+            write: Write::Respond,
+            why: phrase::ANSWERED_BY_ITS_BUTTONS.to_string(),
+        });
     }
 
     /// Hand a write to the tracker of the project its bead is in, saying it
@@ -1389,6 +1420,10 @@ impl Shown {
         let (bead, answerable) = (node.key(), self.unread.of(node).awaits_a_human(node));
         let pressed = match control {
             show::Control::Surface(pressed) => pressed,
+            show::Control::Words if answerable && self.answers_for_itself(node) => {
+                self.refuse_a_response(bead);
+                return true;
+            }
             show::Control::Words if answerable => {
                 self.entry = Some(Entry {
                     takes: Takes::WordsToKeep,
@@ -3680,27 +3715,41 @@ mod tests {
         }
     }
 
+    /// The controls `Tab` stops on in `shown`, for `presses` of it.
+    fn stops_of_tab(shown: &mut Shown, presses: usize) -> Vec<show::Control> {
+        (0..presses)
+            .filter_map(|_| {
+                assert!(shown.apply(Action::NextRelated));
+                shown.show.on_control().cloned()
+            })
+            .collect()
+    }
+
     /// `Tab` steps through each Button a press reaches, in the order the
-    /// surface draws them, then the field for the reader's own words and its
-    /// Send, and comes round to the first Button past those.
+    /// surface draws them, and comes round to the first. Where none of them
+    /// answers the bead, the field for the reader's own words and its Send
+    /// come after the last.
     #[test]
     fn tab_steps_through_each_button_a_press_reaches() {
         let (mut shown, ..) = pressing("list-template", AWAITING_A_HUMAN);
-
-        let mut stops = Vec::new();
-        for _ in 0..5 {
-            assert!(shown.apply(Action::NextRelated));
-            stops.extend(shown.show.on_control().cloned());
-        }
-
         assert_eq!(
-            stops,
+            stops_of_tab(&mut shown, 3),
             [
                 show::Control::Surface(on("award", &[1, 0, 3])),
                 show::Control::Surface(on("award", &[1, 1, 3])),
+                show::Control::Surface(on("award", &[1, 0, 3])),
+            ]
+        );
+
+        let (mut shown, ..) = pressing("dismiss", AWAITING_A_HUMAN);
+        ring_on(&mut shown, &on("not_ours", &[2, 0]));
+        assert_eq!(
+            stops_of_tab(&mut shown, 4),
+            [
+                show::Control::Surface(on("drop", &[2, 1])),
                 show::Control::Words,
                 show::Control::Send,
-                show::Control::Surface(on("award", &[1, 0, 3])),
+                show::Control::Surface(on("why", &[1])),
             ]
         );
     }
@@ -4109,11 +4158,11 @@ mod tests {
         }
     }
 
-    /// Words typed into the field under the surface are drawn there, and go
-    /// with the press on a Button, after every input.
+    /// Words typed into the field under a surface whose Buttons only dismiss
+    /// are drawn there, and go with the press on a Button, after every input.
     #[test]
     fn a_press_on_a_button_sends_the_words_typed_under_the_surface() {
-        let (mut shown, writing, _) = pressing("inputs", AWAITING_A_HUMAN);
+        let (mut shown, writing, _) = pressing("dismiss", AWAITING_A_HUMAN);
         words_typed(&mut shown, "Mind the gull's nest.");
         drawn_on(
             &bead_view(&mut shown, 120, 40),
@@ -4121,27 +4170,101 @@ mod tests {
         );
         assert!(writing.made().is_empty(), "keeping the words sends nothing");
 
-        ring_on(&mut shown, &on("book", BOOK));
+        ring_on(&mut shown, &on("drop", &[2, 1]));
         assert!(shown.press());
 
-        let given = the_response(&writing);
-        let (said, _) = given.rsplit_once("\na2ui-action: ").expect("typed");
-        assert!(
-            said.ends_with("\nThe reader's words:\nMind the gull's nest."),
-            "{said}"
-        );
-        assert!(
-            said.contains("\n- Tow the barge in (/input/tow): false\n"),
-            "{said}"
+        let made = writing.made();
+        let [(_, _, Write::Dismiss, reason)] = made.as_slice() else {
+            panic!("one dismissal, not {made:?}");
+        };
+        assert_eq!(
+            reason,
+            "The layout as it stands:\n- Why not? (/input/why): null\n\
+             The reader's words:\nMind the gull's nest."
         );
     }
 
+    /// Whether the window offers an answer of its own under the surface.
+    fn offers_a_response(rows: &[String]) -> bool {
+        rows.iter()
+            .any(|row| row.contains("Response:") || row.contains("[ Respond ]"))
+    }
+
+    /// Whether the foot says the bead's surface is what answers it.
+    fn says_its_buttons_answer(shown: &Shown) -> bool {
+        matches!(
+            &shown.said,
+            Some(Said::NotWritten { write: Write::Respond, why, .. })
+                if why == phrase::ANSWERED_BY_ITS_BUTTONS
+        )
+    }
+
+    /// A surface with a Button that answers is the only way to answer its
+    /// bead from the window, even while the Button's checks hold it back:
+    /// nothing is drawn under it, and `R` opens no entry and says why. The
+    /// bead can still be dismissed.
+    #[test]
+    fn a_surface_with_a_button_that_answers_is_the_only_way_to_answer() {
+        for name in ["inputs", "checks", "own-words"] {
+            let (mut shown, writing, _) = pressing(name, AWAITING_A_HUMAN);
+            let rows = bead_view(&mut shown, 120, 60);
+            assert!(!offers_a_response(&rows), "{name}: {rows:#?}");
+
+            assert!(shown.apply(Action::Write(Write::Respond)));
+            assert!(shown.entry.is_none(), "{name} opens no entry");
+            assert!(says_its_buttons_answer(&shown), "{name}: {:?}", shown.said);
+            assert!(writing.made().is_empty(), "{name}: {:?}", writing.made());
+
+            assert!(shown.apply(Action::Write(Write::Dismiss)));
+            assert_eq!(writing.made().len(), 1, "{name} is dismissed");
+        }
+    }
+
+    /// A collection can bring a bead a surface with a Button that answers
+    /// while the reader is answering it in their own words. Neither the
+    /// entry nor the Send on the last frame then answers it, and a press on
+    /// the Button sends none of the words.
+    #[test]
+    fn a_surface_brought_with_a_button_that_answers_takes_the_response_away() {
+        let answering = || storing(fixture("inputs").stored);
+        let typed = || {
+            let (mut shown, writing, _) = pressing("inputs", AWAITING_A_HUMAN);
+            shown.collected(storing(a_surface_counting_wicks()));
+            bead_view(&mut shown, 120, 40);
+            words_typed(&mut shown, "Not before April.");
+            (shown, writing)
+        };
+
+        let (mut shown, writing) = typed();
+        assert!(shown.apply(Action::Write(Write::Respond)));
+        shown.collected(answering());
+        assert!(shown.typing(Typing::Sought));
+        assert!(says_its_buttons_answer(&shown), "{:?}", shown.said);
+        assert!(writing.made().is_empty(), "{:?}", writing.made());
+
+        for control in [show::Control::Words, show::Control::Send] {
+            let (mut shown, writing) = typed();
+            control_ringed(&mut shown, &control);
+            shown.collected(answering());
+            assert!(shown.press());
+            assert!(shown.entry.is_none(), "{control:?} opens no entry");
+            assert!(says_its_buttons_answer(&shown), "{:?}", shown.said);
+            assert!(writing.made().is_empty(), "{:?}", writing.made());
+
+            assert!(!offers_a_response(&bead_view(&mut shown, 120, 40)));
+            ring_on(&mut shown, &on("book", BOOK));
+            assert!(shown.press());
+            let given = the_response(&writing);
+            assert!(!given.contains("Not before April."), "{given}");
+        }
+    }
+
     /// A Send made with the window's keys answers with the words typed, then
-    /// every input as the surface stores it: on a surface with Buttons and on
-    /// one without.
+    /// every input as the surface stores it: on a surface with Buttons that
+    /// only dismiss and on one with none.
     #[test]
     fn a_send_answers_with_the_words_and_every_input_and_no_button() {
-        for name in ["inputs", "send-without-button"] {
+        for name in ["dismiss", "send-without-button"] {
             let (mut shown, writing, _) = pressing(name, AWAITING_A_HUMAN);
             let drawn = fixture(name);
             let inputs = read_surface(&drawn.stored, drawn.bead())
@@ -4249,22 +4372,20 @@ mod tests {
     }
 
     /// Inputs too long to send leave a Send and a Button to answer all the
-    /// same, with the words typed and one line in place of every input.
+    /// same, with one line in place of every input.
     #[test]
-    fn inputs_too_long_to_send_leave_the_words_to_answer_the_bead() {
-        let act = |act: &str| fixture("values-too-long").expect[act][0].clone();
-
-        let (send, words) = (act("sends"), "Not while the glass is falling.");
+    fn inputs_too_long_to_send_still_leave_the_bead_answered() {
+        let send = fixture("send-values-too-long").expect["sends"][0].clone();
+        let words = "Not while the glass is falling.";
         assert_eq!(send["words"], words);
-        let (mut shown, writing, _) = pressing("values-too-long", AWAITING_A_HUMAN);
+        let (mut shown, writing, _) = pressing("send-values-too-long", AWAITING_A_HUMAN);
         words_typed(&mut shown, words);
         control_ringed(&mut shown, &show::Control::Send);
         assert!(shown.press());
         assert_eq!(the_response(&writing), send["respond"]);
 
-        let press = act("presses");
+        let press = fixture("values-too-long").expect["presses"][0].clone();
         let (mut shown, writing, _) = pressing("values-too-long", AWAITING_A_HUMAN);
-        words_typed(&mut shown, press["words"].as_str().expect("words"));
         ring_on(&mut shown, &on("sail", &[1]));
         assert!(shown.press());
         assert_eq!(
@@ -4277,7 +4398,7 @@ mod tests {
     /// gone once it takes one. A bead that takes no answer draws no field.
     #[test]
     fn words_stay_until_bd_takes_the_response() {
-        let (mut shown, _, _) = pressing("inputs", AWAITING_A_HUMAN);
+        let (mut shown, _, _) = pressing("send-without-button", AWAITING_A_HUMAN);
         let bead = shown.selected_bead().cloned().expect("a bead");
         words_typed(&mut shown, "Not before April.");
         control_ringed(&mut shown, &show::Control::Send);
@@ -4305,11 +4426,17 @@ mod tests {
         assert_eq!(shown.show.words(&bead), "");
     }
 
-    /// A surface that replaces the one drawn leaves the words typed under it
-    /// where they were.
+    /// A surface that replaces the one drawn, with no Button that answers
+    /// either, leaves the words typed under it where they were.
     #[test]
     fn words_stay_when_the_surface_is_replaced() {
         let (mut shown, writing, _) = pressing("inputs", AWAITING_A_HUMAN);
+        shown.collected(storing(a_surface_for(
+            "inputs",
+            serde_json::json!([{"id": "root", "component": "Text", "text": "How many wicks?"}]),
+            serde_json::json!({}),
+        )));
+        bead_view(&mut shown, 120, 40);
         words_typed(&mut shown, "Not before April.");
         shown.collected(storing(a_surface_counting_wicks()));
         drawn_on(
@@ -5772,7 +5899,7 @@ mod tests {
         let surface = r#"{"version":"1.0","createSurface":{"surfaceId":"grv-1.1",
             "catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
             "components":[{"id":"root","component":"Button","child":"label",
-                "action":{"event":{"name":"felled"}}},
+                "action":{"event":{"name":"beads.dismiss"}}},
                 {"id":"label","component":"Text","text":"Felled"}]}}"#;
         let mut snapshot = a_grove_that_names_its_beads();
         for tree in &mut snapshot.collected {

@@ -274,7 +274,8 @@ bead:
 - A bead that is not closed takes a close and a deferral.
 - A closed bead takes a reopen.
 - A bead that is not closed and carries bd's `human` label takes a response and
-  a dismissal, and its page opens on the response.
+  a dismissal, and its page opens on the response, or on its A2UI surface where
+  that has a Button that responds.
 
 The page decides from the bead's status and labels alone. It never offers to
 release a claim, since it sees no agents. Each write rests as a button in a row
@@ -285,10 +286,11 @@ the bead's panel, which takes the focus as the page opens.
 
 A Button in the bead's A2UI surface answers the bead where its page takes a
 response. A press whose event is `beads.dismiss` dismisses it, and any other
-press responds. Either sends the Button's message, the value of every input in
-the surface and whatever is typed in the response, and a response ends with the
-A2UI action. The response's own button sends the words and the inputs, and
-chooses no Button.
+press responds. Either sends the Button's message and the value of every input
+in the surface, and a response ends with the A2UI action. Where the surface has
+a Button that responds, the page shows no response of its own beside it. Where
+it has none, the page's response stays. Its button sends the words typed in it
+and the inputs, and a press that dismisses sends those words too.
 Everywhere else the surface's inputs, and its Buttons that would answer, are
 greyed and take nothing, while a Button that opens a link, a Tab and a Modal
 still work.

@@ -1162,6 +1162,10 @@ pub fn not_configured(project: &str) -> String {
 /// with none in it.
 pub const NOTHING_TYPED: &str = "nothing was typed";
 
+/// Why a response was not made: the bead's A2UI surface has a Button that
+/// answers it, so the surface alone says how it is answered.
+pub const ANSWERED_BY_ITS_BUTTONS: &str = "a Button on its A2UI surface answers it";
+
 /// Why a link a press on a Button gave was not opened: it is not an `http:`
 /// or `https:` address with a host, which is the only kind `bdi` opens.
 pub const NOT_A_WEB_ADDRESS: &str = "not a web address";

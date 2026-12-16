@@ -1,7 +1,8 @@
 //! A click on an A2UI surface's Button or input in the bead window of a real
 //! `bdi` does what the key on it does: a CheckBox is ticked, an option is
 //! chosen, and the Button answers the bead with what they were set to. The
-//! field and the Send under the surface answer it in the reader's own words.
+//! field and the Send under a surface with no Button that answers take the
+//! reader's own words, and a surface with one gets neither.
 //!
 //! The terminal reports a click as an SGR mouse report on the wire, so this
 //! is the test that `bdi` hears one where the surface drew a control and
@@ -27,6 +28,13 @@ const SETTINGS: &str = "[a2ui]\nsurface_key = \"a2ui_surface\"\n";
 /// The shared fixture with a Notes field, a CheckBox, a ChoicePicker of each
 /// variant, a DateTimeInput and a Button sending them all.
 const INPUTS: &str = include_str!("../docs/a2ui-fixtures/inputs.surface.json");
+
+/// The shared fixture with a TextField for the reader's own words, and a
+/// Button that sends them.
+const OWN_WORDS: &str = include_str!("../docs/a2ui-fixtures/own-words.surface.json");
+
+/// The shared fixture whose Buttons only dismiss the bead.
+const DISMISSING: &str = include_str!("../docs/a2ui-fixtures/dismiss.surface.json");
 
 /// The shared fixture that takes a tide, a pilot and a tug, with no Button.
 const NO_BUTTON: &str = include_str!("../docs/a2ui-fixtures/send-without-button.surface.json");
@@ -125,25 +133,31 @@ fn type_a_response(bdi: &mut Driven, rows: u16, words: &str) {
     bdi.settle(A_SILENCE, GIVING_UP);
 }
 
-/// A CheckBox ticked, an option chosen and words typed all go with the one
-/// press on the Button, and so does every input left as it was.
+/// `screen` offers no answer but the surface's own.
+fn assert_no_response_offered(screen: &[String]) {
+    for offered in ["Response:", "[ Respond ]"] {
+        assert!(
+            !screen.iter().any(|row| row.contains(offered)),
+            "{offered:?} is drawn on {screen:#?}"
+        );
+    }
+}
+
+/// A CheckBox ticked and an option chosen go with the one press on the
+/// Button, and so does every input left as it was. The Button answers the
+/// bead, so the window draws no answer of its own under the surface.
 #[test]
-fn a_press_on_a_button_sends_every_input_and_the_words_typed() {
+fn a_press_on_a_button_sends_every_input() {
     let (mut bdi, tracker) = bdi_on("a2ui-click", THE_BEAD, INPUTS);
 
     let screen = the_screen(&mut bdi, ROWS + 1);
+    assert_no_response_offered(&screen);
     click_on(&mut bdi, &screen, "☐ Tow the barge in");
     let screen = the_screen(&mut bdi, ROWS);
     click_on(&mut bdi, &screen, "○ Night crew");
-    type_a_response(&mut bdi, ROWS + 1, "Mind the moorings.");
 
-    let screen = the_screen(&mut bdi, ROWS);
-    for changed in [
-        "☑ Tow the barge in",
-        "○ Day crew",
-        "◉ Night crew",
-        "Response: Mind the moorings.",
-    ] {
+    let screen = the_screen(&mut bdi, ROWS + 1);
+    for changed in ["☑ Tow the barge in", "○ Day crew", "◉ Night crew"] {
         where_drawn(&screen, changed);
     }
     click_on(&mut bdi, &screen, "[ Book it ]");
@@ -160,33 +174,59 @@ fn a_press_on_a_button_sends_every_input_and_the_words_typed() {
          - Tow the barge in (/input/tow): true\n\
          - Which berths? (/input/berths): []\n\
          - Which crew? (/input/crew): [\"night\"]\n\
-         - Start (/input/start): \"2027-03-15T06:30:00\"\n\
-         The reader's words:\n\
-         Mind the moorings."
+         - Start (/input/start): \"2027-03-15T06:30:00\""
     );
     for sent in [r#""tow":true"#, r#""crew":["night"]"#, r#""berths":[]"#] {
         assert!(action.contains(sent), "{sent} is not in {action}");
     }
 }
 
-/// A Send under a surface with a Button answers in plain text with the words
-/// typed and every input, and chooses no Button.
+/// A surface that gives the reader a TextField for their own words, and a
+/// Button without checks to send them, takes an answer in words though its
+/// other Button is held back.
 #[test]
-fn a_send_under_a_surface_with_a_button_answers_in_plain_text() {
-    let (mut bdi, tracker) = bdi_on("a2ui-send", THE_BEAD, INPUTS);
-    type_a_response(&mut bdi, ROWS + 1, "Neither crew will do.");
+fn words_typed_into_a_surfaces_own_field_reach_bd_with_its_button() {
+    let (mut bdi, tracker) = bdi_on("a2ui-own-words", "ark-7f3", OWN_WORDS);
+    let screen = the_screen(&mut bdi, ROWS + 1);
+    assert_no_response_offered(&screen);
+    where_drawn(&screen, "Pick a berth first");
+    click_on(&mut bdi, &screen, "Something else:");
+    bdi.send(b"Swing her at anchor.\r");
+    bdi.settle(A_SILENCE, GIVING_UP);
+    let screen = the_screen(&mut bdi, ROWS);
+    click_on(&mut bdi, &screen, "[ Answer in my own words ]");
+
+    let response = the_response(&mut bdi, &tracker, "ark-7f3");
+    assert!(
+        response.starts_with(
+            "Neither berth\n\
+             The layout as it stands:\n\
+             - Which berth? (/input/berth): []\n\
+             - Something else (/input/other): \"Swing her at anchor.\"\n\
+             a2ui-action: "
+        ),
+        "{response}"
+    );
+    assert!(
+        response.contains(r#""context":{"other":"Swing her at anchor."}"#),
+        "{response}"
+    );
+}
+
+/// A Send under a surface whose Buttons only dismiss answers in plain text
+/// with the words typed and every input, and chooses no Button.
+#[test]
+fn a_send_under_a_surface_with_a_button_that_dismisses_answers_in_plain_text() {
+    let (mut bdi, tracker) = bdi_on("a2ui-send", "ark-7d8", DISMISSING);
+    type_a_response(&mut bdi, ROWS + 1, "Yes, before the regatta.");
     let screen = the_screen(&mut bdi, ROWS);
     click_on(&mut bdi, &screen, "[ Respond ]");
 
     assert_eq!(
-        the_response(&mut bdi, &tracker, THE_BEAD),
-        "Neither crew will do.\n\
+        the_response(&mut bdi, &tracker, "ark-7d8"),
+        "Yes, before the regatta.\n\
          The layout as it stands:\n\
-         - Notes for the skipper (/input/note): \"\"\n\
-         - Tow the barge in (/input/tow): false\n\
-         - Which berths? (/input/berths): []\n\
-         - Which crew? (/input/crew): [\"day\"]\n\
-         - Start (/input/start): \"2027-03-15T06:30:00\""
+         - Why not? (/input/why): null"
     );
 }
 

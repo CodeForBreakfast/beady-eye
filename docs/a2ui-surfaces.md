@@ -140,22 +140,34 @@ in a viewer with no A2UI support and loses nothing it records.
 
 The renderer writes each input into the data model as the reader types or
 picks. Nothing the reader gives reaches the tracker until the reader presses a
-Button or a Send.
+Button, or the Send a viewer supplies where the surface has no Button that
+answers.
 
 This section is about a Button whose action is an event. A Button whose action
 calls a local function, such as `openUrl`, writes nothing, so none of this
 section applies to it and it stays live.
 
-**Every question also has a field for the reader's own words, with a Send
-beside it.** The viewer supplies both, whatever the surface holds, and Send
-chooses no Button. A viewer may keep the field out of sight until the reader
-wants it. Where the surface has no Button that answers, the viewer shows Send
-from the start.
+**A surface with a Button that answers says by itself how the question is
+answered.** A Button answers where its event is any but `beads.dismiss`, which
+dismisses. A viewer that draws such a surface adds no field, Send or other way
+to answer, and the Buttons' own `@checks` hold. A Button counts while its
+checks fail, and while it sits in a tab that is not showing or a closed Modal.
+One the root does not reach, or in a list with no items, does not count. A
+writer who wants to let the reader answer in their own words puts a TextField
+and a Button without checks in the surface. One who wants only the answers the
+surface offers leaves them out.
+
+**Anywhere else the viewer supplies a field for the reader's own words, with a
+Send beside it,** because the question could not be answered otherwise. That
+is a question with no surface, one whose surface the viewer cannot draw whole,
+and one whose surface has no Button that answers. Send chooses no Button. The
+viewer shows Send from the start.
 
 **One press sends everything the reader gave.** A Button and a Send each carry
-the value of every input as it stands, and any words in the field. A viewer
-submits a surface the reader left empty or filled in part. Only a Button's own
-`@checks` hold it back, and they never hold back a Send.
+the value of every input as it stands, and any words in the viewer's field
+where it supplies one. A viewer submits a surface the reader left empty or
+filled in part. Only a Button's own `@checks` hold it back, and they never
+hold back a Send.
 
 **Through bd, a press answers only on a bead labelled `human` that is not
 closed,** because bd's `human` commands are the only home bd gives an answer.
@@ -184,15 +196,13 @@ argument, `--response <answer>`, which meets the same limit on an argument's
 length that section 1 describes. No argument can carry a NUL character.
 
 **A Button's answer is human-readable first and typed second.** Here the reader
-picked a tender, left the start date empty and typed some words:
+picked a tender and left the start date empty:
 
 ```
 Award the tender I picked
 The layout as it stands:
 - Which one? (/input/choice): ["gullrock"]
 - Start (/input/start): null
-The reader's words:
-Only if they start before the spring tides.
 a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","sourceComponentId":"award","timestamp":"2026-11-30T16:40:00Z","userMessage":"Award the tender I picked","context":{"choice":["gullrock"]}}}
 ```
 
@@ -201,8 +211,9 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
   `userMessage` with line breaks in it is written as it stands.
 - **The inputs** follow the line `The layout as it stands:`, one to a line. A
   surface with no inputs leaves that line out too.
-- **The reader's words** follow the line `The reader's words:`, as the reader
-  typed them, line breaks included, but without the spaces and line breaks
+- **The reader's words** are those in the viewer's field, so a Button has some
+  to send only where the viewer supplies one, such as beside a Button that
+  dismisses. They follow the line `The reader's words:`, as the reader typed them, line breaks included, but without the spaces and line breaks
   that end them. Where that leaves nothing, that line is left out too.
 - **The last line** is `a2ui-action: ` followed by A2UI v1.0's own
   renderer-to-agent `action` message, on one line, as the renderer built it.
@@ -211,7 +222,8 @@ a2ui-action: {"version":"1.0","action":{"name":"award","surfaceId":"ark-7d2","so
   it stands.
 
 **A Send's answer is plain text, with no action line.** It is the reader's
-words, without the spaces and line breaks that end them, then the inputs:
+words, without the spaces and line breaks that end them, then the inputs. Here
+the surface above has no Button:
 
 ```
 Only if they start before the spring tides.
@@ -267,10 +279,10 @@ the rest of that line parses as a v1.0 `action` message, and the message's
 `context` there, and the other inputs and the reader's words in the lines
 above.
 
-**Any other answer is plain text, and the asking agent always accepts one,**
-whatever the surface holds. A Send gives one, `bd human respond` can be typed
-by hand, and a viewer without A2UI sends only words. No plain-text answer
-chose a Button.
+**Any other answer is plain text, which chose no Button.** A Send gives one.
+So can a question whose surface has a Button that answers, because
+`bd human respond` can be typed by hand, and a viewer that does not draw the
+surface sends only words. What the asking agent does with one is its own call.
 
 **A dismissal leaves no comment.** Its close reason is all it says:
 `Dismissed` alone, or `Dismissed: ` and the reason where there is one.
