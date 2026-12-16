@@ -30,8 +30,8 @@ command = ["sh", "herdr/open.sh"]
 # release builds after the version bump, so `nix run .#pin-bdi <version>`
 # writes this in a pull request once the release has published.
 [bdi]
-version = "0.52.0"
-x86_64-unknown-linux-musl = "059072ef9700e1b00470a6c29f29e2b26fcbcb5d3c92719565eae46f7fe2d531"
-aarch64-unknown-linux-musl = "83fad70f30d86cf95148abc61ad455cf027c146d20eeda2ef243c60010c937f0"
-x86_64-apple-darwin = "fae7e14fdc24c61843500a27aa3bdc418485248f622dbe15cea9d5620508be0e"
-aarch64-apple-darwin = "b16b4e616a5861eb1c96ef480c6b87f07aadf301bf33c278d2a87eb1eb24408e"
+version = "0.52.1"
+x86_64-unknown-linux-musl = "1e5d30a3a4598f0597fe15c9968394810e8aec9fa9a194ff2554fb4157420384"
+aarch64-unknown-linux-musl = "43bb53deda2eb5099e47572d2f1b5e5c5faac6728950ee17d7385631881b8280"
+x86_64-apple-darwin = "09aee07b5c1d25503f8e3804d3083e2ba172dd98621012f832d16dc547f49833"
+aarch64-apple-darwin = "d0319777b1a85e95ea87528e1c2c09cfb1effbee2de6f2d06dbe0b40ae72680b"
