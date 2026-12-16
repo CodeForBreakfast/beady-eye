@@ -2806,7 +2806,7 @@ addEventListener("DOMContentLoaded", drawSurfaces);
 /// is not beside a surface that answers for itself.
 const WORDS_TYPED: &str = r##"const holdsWords = (entry) =>
   [...entry.querySelectorAll("textarea,input:not([type=hidden])")].some((field) => field.value);
-const onThePage = (entry) => entry.querySelector("summary").checkVisibility();
+const onThePage = (entry) => entry.querySelector("summary").getClientRects().length > 0;
 "##;
 
 /// The part of the page's script that returns the focus when a Modal of the
