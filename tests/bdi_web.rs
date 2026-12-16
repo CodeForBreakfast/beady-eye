@@ -4333,6 +4333,23 @@ fn the_answer_after(tracker: &ShimmedTracker, before: usize, what: &str) -> Stri
         .expect("an answer was asked for")
 }
 
+/// The last dismissal the tracker was asked for gives `reason` and no more,
+/// every line of it. bdi may have read the tracker again since, and each such
+/// read asks for `--json`, which no line of a reason does.
+fn assert_dismissed_giving(tracker: &ShimmedTracker, reason: &str, what: &str) {
+    let called = tracker.acted_calls().join("\n");
+    let dismissing = format!("carter human dismiss -- {}", A_BEAD_BENEATH.0);
+    let given = called
+        .rsplit_once(&dismissing)
+        .map(|(_, given)| given)
+        .unwrap_or_else(|| panic!("{what} dismissed nothing: {called}"));
+    let given: Vec<&str> = given
+        .lines()
+        .take_while(|line| !line.contains(" --json"))
+        .collect();
+    assert_eq!(given.join("\n").trim(), reason, "{what}");
+}
+
 /// `asked`, an answer the tracker was asked for, is the respond write with
 /// the Button's answer `wanted`: every line before the last as text, and the
 /// last line's action message by value, but for the time the browser's clock
@@ -4488,8 +4505,7 @@ fn a_press_on_an_a2ui_surface_asks_bd_for_each_fixtures_answer() {
                     format!("dismiss {first}").trim_end(),
                     "{what}"
                 );
-                let called = tracker.acted_calls().join("\n");
-                assert!(called.trim_end().ends_with(reason), "{what}: {called}");
+                assert_dismissed_giving(&tracker, reason, &what);
             }
         }
     }
@@ -4565,15 +4581,13 @@ fn a_press_on_an_a2ui_button_that_dismisses_sends_every_input_and_the_response_t
     );
 
     the_answer_after(&tracker, 0, "the press");
-    let called = tracker.acted_calls().join("\n");
-    assert!(
-        called.trim_end().ends_with(
-            "The layout as it stands:\n\
-             - Why not? (/input/why): \"Ours to keep clear\"\n\
-             The reader's words:\n\
-             Mind the moorings."
-        ),
-        "{called}"
+    assert_dismissed_giving(
+        &tracker,
+        "The layout as it stands:\n\
+         - Why not? (/input/why): \"Ours to keep clear\"\n\
+         The reader's words:\n\
+         Mind the moorings.",
+        "the press",
     );
     assert_eq!(answers_asked(&tracker).len(), 1);
 }
