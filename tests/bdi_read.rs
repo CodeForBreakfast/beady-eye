@@ -131,7 +131,11 @@ fn the_events_after_a_sequence_number_are_read_where_the_config_says_a_journal_i
     let asked = "events tail --json --since=2";
     tracker.answers_for("kadath", asked, THE_EVENTS);
 
-    let out = bdi(&home, &tracker, &["read", "kadath", "events", "--since", "2"]);
+    let out = bdi(
+        &home,
+        &tracker,
+        &["read", "kadath", "events", "--since", "2"],
+    );
 
     assert!(out.status.success(), "{}", said(&out.stderr));
     assert_eq!(said(&out.stdout), THE_EVENTS);
@@ -146,7 +150,11 @@ fn the_events_of_a_project_not_said_to_keep_a_journal_are_refused_before_bd_is_r
     let home = a_home_naming_two_projects("events-unkept", "");
     let tracker = ShimmedTracker::beside(&home);
 
-    let out = bdi(&home, &tracker, &["read", "kadath", "events", "--since", "0"]);
+    let out = bdi(
+        &home,
+        &tracker,
+        &["read", "kadath", "events", "--since", "0"],
+    );
 
     assert!(!out.status.success());
     assert_eq!(said(&out.stdout), "");
