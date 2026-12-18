@@ -1,11 +1,15 @@
 //! `bdi --json` emits the contract in `docs/design.md`. These drive the whole
 //! binary's model through the one public entry point a consumer sees.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use beady_eye::collect::bd::parse_beads;
 use beady_eye::collect::herdr::Herdr;
 use beady_eye::collect::run::{FailureKind, RunFailure};
 use beady_eye::collect::tracker::testing::{Asked, Fake, Fakes};
+use beady_eye::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
 use beady_eye::config::Config;
+use beady_eye::config::Project;
 use beady_eye::model::snapshot::{Filter, Listing, Only};
 use beady_eye::model::types::Bead;
 use chrono::{DateTime, Utc};
@@ -276,6 +280,7 @@ fn the_json_carries_the_contract_fields() {
     assert_eq!(emitted["projects_named_without_git"], json!([]));
     assert_eq!(emitted["unanswered_by_the_watcher"], json!([]));
     assert_eq!(emitted["watcher_down"], json!(false));
+    assert_eq!(emitted["watched_by_unknown"], json!(["dunwich"]));
 
     // `w:p3` sits on a closed bead the one tree already draws, so a second
     // tree here is that pane rooting the bead beside its own tree.
@@ -322,6 +327,7 @@ fn a_node_carries_every_field_the_contract_names() {
                 "drawn_on": "own",
             }],
             "agent": null,
+            "watched_by": null,
             "anomalies": [],
             "orphaned_dependencies": [],
         })
@@ -1061,7 +1067,7 @@ fn panes_across() -> Canned {
     Canned::default().herdr_holding(PANES_ACROSS)
 }
 
-fn emit_over(cfg: &Config, runner: &Canned, trackers: &Fakes, filter: Filter) -> Value {
+fn emit_over(cfg: &Config, runner: &Canned, trackers: &dyn Trackers, filter: Filter) -> Value {
     let snapshot = beady_eye::app::run(cfg, &Herdr::new(runner), trackers, filter, now());
     serde_json::to_value(&snapshot).expect("the snapshot serialises")
 }
@@ -1738,7 +1744,7 @@ fn a_bead_waiting_on_an_id_two_trackers_hold_is_as_ready_as_bd_says_once_both_ar
 
 /// The listing of the collection a run over `cfg` makes of `trackers`, under
 /// the default filter, which hides every tree with no live agent.
-fn listing_over(cfg: &Config, runner: &Canned, trackers: &Fakes) -> Value {
+fn listing_over(cfg: &Config, runner: &Canned, trackers: &dyn Trackers) -> Value {
     let snapshot = beady_eye::app::run(
         cfg,
         &Herdr::new(runner),
@@ -1751,7 +1757,7 @@ fn listing_over(cfg: &Config, runner: &Canned, trackers: &Fakes) -> Value {
 }
 
 /// The one project's listing.
-fn listing(trackers: &Fakes) -> Value {
+fn listing(trackers: &dyn Trackers) -> Value {
     listing_over(&cfg(), &panes(), trackers)
 }
 
@@ -2124,5 +2130,109 @@ fn a_listed_bead_lists_every_edge_it_has_with_its_type_and_the_other_beads_statu
     assert_eq!(
         listed_once(&listed, "arkham", "ark-4")["dependencies"],
         json!([])
+    );
+}
+
+/// Trackers whose watcher says which agent sessions watch dunwich's beads,
+/// and says it of all of them where `whole`.
+struct WatchedBy {
+    inner: Fakes,
+    agent_sessions: BTreeMap<String, BTreeSet<String>>,
+    whole: bool,
+}
+
+impl WatchedBy {
+    /// dunwich, whose watcher says `dun-7.1` is watched by a keeper and a
+    /// ferryman, and nothing of any other bead.
+    fn dunwich(whole: bool) -> Self {
+        WatchedBy {
+            inner: dunwich(),
+            agent_sessions: BTreeMap::from([(
+                "dun-7.1".to_string(),
+                ["9a2e-ferryman", "4f1c-keeper"].map(str::to_string).into(),
+            )]),
+            whole,
+        }
+    }
+}
+
+impl Trackers for WatchedBy {
+    fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+        self.inner.of(project)
+    }
+
+    fn watches(&self, project: &str) -> Option<Watches> {
+        (project == "dunwich").then(|| Watches {
+            agent_sessions: self.agent_sessions.clone(),
+            whole: self.whole,
+        })
+    }
+}
+
+/// A run no watcher answers for cannot say that nobody watches a bead, so it
+/// says it does not know, of the project and of each of its beads.
+#[test]
+fn a_run_no_watcher_answers_marks_every_project_and_bead_unknown_rather_than_unwatched() {
+    let emitted = emit(&panes(), &dunwich(), Filter::All);
+    let listed = listing(&dunwich());
+
+    assert_eq!(emitted["watched_by_unknown"], json!(["dunwich"]));
+    for drawn in emitted["trees"][0]["nodes"]
+        .as_array()
+        .expect("nodes is an array")
+    {
+        assert_eq!(drawn["watched_by"], Value::Null, "{drawn}");
+    }
+    assert_eq!(listed["watched_by_unknown"], json!(["dunwich"]));
+    for bead in listed["beads"].as_array().expect("beads is an array") {
+        assert_eq!(bead["watched_by"], Value::Null, "{bead}");
+    }
+}
+
+/// A watcher that has said who watches every bead names each bead's agent
+/// sessions, and a bead it names none for is watched by nobody.
+#[test]
+fn a_watcher_that_says_who_watches_every_bead_names_the_sessions_and_the_beads_nobody_watches() {
+    let watched = WatchedBy::dunwich(true);
+    let emitted = emit_over(&cfg(), &panes(), &watched, Filter::All);
+    let listed = listing(&watched);
+
+    assert_eq!(emitted["watched_by_unknown"], json!([]));
+    let tree = &emitted["trees"][0];
+    assert_eq!(
+        node(tree, "dun-7.1")["watched_by"],
+        json!(["4f1c-keeper", "9a2e-ferryman"])
+    );
+    assert_eq!(node(tree, "dun-7.4")["watched_by"], json!([]));
+    assert_eq!(listed["watched_by_unknown"], json!([]));
+    assert_eq!(
+        listed_once(&listed, "dunwich", "dun-7.1")["watched_by"],
+        json!(["4f1c-keeper", "9a2e-ferryman"])
+    );
+    assert_eq!(
+        listed_once(&listed, "dunwich", "dun-7.4")["watched_by"],
+        json!([])
+    );
+}
+
+/// A watcher that may say more later knows who watches the beads it has
+/// named, and nothing of the rest.
+#[test]
+fn a_watcher_that_has_not_said_who_watches_every_bead_leaves_the_rest_unknown() {
+    let watched = WatchedBy::dunwich(false);
+    let emitted = emit_over(&cfg(), &panes(), &watched, Filter::All);
+    let listed = listing(&watched);
+
+    assert_eq!(emitted["watched_by_unknown"], json!(["dunwich"]));
+    let tree = &emitted["trees"][0];
+    assert_eq!(
+        node(tree, "dun-7.1")["watched_by"],
+        json!(["4f1c-keeper", "9a2e-ferryman"])
+    );
+    assert_eq!(node(tree, "dun-7.4")["watched_by"], Value::Null);
+    assert_eq!(listed["watched_by_unknown"], json!(["dunwich"]));
+    assert_eq!(
+        listed_once(&listed, "dunwich", "dun-7.4")["watched_by"],
+        Value::Null
     );
 }

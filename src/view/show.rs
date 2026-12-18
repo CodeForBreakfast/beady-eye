@@ -1771,6 +1771,7 @@ mod tests {
             badges: Vec::new(),
             undrawn: Vec::new(),
             watching: crate::model::watching::Watching::nobody(),
+            watched_by: Some(Vec::new()),
             agent: Some(AgentRef {
                 pane: key("w:p1"),
                 pane_status: PaneStatus::Working,

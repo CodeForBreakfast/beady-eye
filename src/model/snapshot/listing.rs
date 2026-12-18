@@ -31,6 +31,7 @@ pub struct Listing<'a> {
     beads: Vec<Listed<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    watched_by_unknown: &'a [String],
 }
 
 /// One bead, as its tree draws it, less what belongs to a place in a tree.
@@ -46,6 +47,7 @@ struct Listed<'a> {
     blocked_by: &'a [String],
     orphaned_dependencies: &'a [OrphanedDependency],
     agent: Option<&'a AgentRef>,
+    watched_by: Option<&'a [String]>,
     anomalies: &'a [Anomaly],
     badges: &'a [Badged],
     labels: &'a [String],
@@ -82,6 +84,7 @@ impl<'a> Listed<'a> {
             blocked_by: &node.blocked_by,
             orphaned_dependencies: &node.orphaned_dependencies,
             agent: node.agent.as_ref(),
+            watched_by: node.watched_by.as_deref(),
             anomalies: &node.anomalies,
             badges: &node.badges,
             labels: &node.labels,
@@ -164,6 +167,7 @@ impl<'a> Listing<'a> {
             beads,
             failed_projects: &snapshot.failed_projects,
             unread_trees: unread_trees(snapshot),
+            watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }
 }
@@ -179,6 +183,7 @@ pub struct ReadyListing<'a> {
     ready: Vec<Listed<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    watched_by_unknown: &'a [String],
 }
 
 impl<'a> ReadyListing<'a> {
@@ -204,6 +209,7 @@ impl<'a> ReadyListing<'a> {
             ready,
             failed_projects: &snapshot.failed_projects,
             unread_trees: unread_trees(snapshot),
+            watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }
 }
@@ -230,6 +236,7 @@ pub struct DependencyListing<'a> {
     waiting: Vec<Waiting<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    watched_by_unknown: &'a [String],
 }
 
 /// One bead in a dependency tree, with what it awaits where it is a gate.
@@ -493,6 +500,7 @@ impl<'a> DependencyListing<'a> {
                         .any(|key| key.project == tree.project && key.id == tree.root)
                 })
                 .collect(),
+            watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }
 }

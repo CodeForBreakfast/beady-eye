@@ -3461,6 +3461,7 @@ freshness line's `protocol` is what keeps them honest.
             "source": "agent_session",
             "agent_session": "5b8e2c4d-1f07-4a39-9d6e-3c2a7f1e0b54"
           },
+          "watched_by": ["5b8e2c4d-1f07-4a39-9d6e-3c2a7f1e0b54"],
           "anomalies": [],
           "orphaned_dependencies": []
         },
@@ -3479,6 +3480,7 @@ freshness line's `protocol` is what keeps them honest.
           "closed_at": null,
           "badges": [],
           "agent": null,
+          "watched_by": [],
           "anomalies": [{ "rule": "orphan-claim" }],
           "orphaned_dependencies": [{ "id": "mdw-9", "reason": "not-read", "projects": ["meadow"] }]
         }
@@ -3494,7 +3496,8 @@ freshness line's `protocol` is what keeps them honest.
   "conflicts": [],
   "projects_named_without_git": [],
   "unanswered_by_the_watcher": [],
-  "watcher_down": false
+  "watcher_down": false,
+  "watched_by_unknown": []
 }
 ```
 
@@ -3602,6 +3605,16 @@ every project and where no watcher was running.
 has answered since, so each project it answered for is drawn as it last said
 until the run reads the project itself. A one-shot reads once and does not
 stay to lose its watcher, so it is false there.
+A node's `watched_by` is every agent session the watcher says watches the
+bead, sorted, the one on its claim among them. It is `[]` where the watcher
+says nobody watches the bead, and `null` where no watcher could say.
+`watched_by_unknown` names each project here, in config order, whose watchers
+the watcher did not wholly tell: no watcher was answering, the watcher would
+not answer for the project, or it had said who watches only some of its
+beads. A bead of any other project never carries `null`. A run with no
+watcher names every project, so it never reads as every bead unwatched. The
+watcher asked is the one on the machine `bdi` runs on, so a reader wanting
+every machine's watches runs `bdi` on each.
 
 `unattributed` and `unconfigured` are the two ways a live pane resolves to no
 bead, and a consumer tells them apart by the `project` key: an `unattributed`
@@ -3642,6 +3655,7 @@ choosing what to start rather than drawing a tree:
       "blocked_by": ["smt-4kd3p.13"],
       "orphaned_dependencies": [ { "id": "mdw-9", "reason": "not-read", "projects": ["meadow"] } ],
       "agent": null,
+      "watched_by": [],
       "anomalies": [],
       "badges": [],
       "labels": ["human"],
@@ -3655,7 +3669,8 @@ choosing what to start rather than drawing a tree:
     }
   ],
   "failed_projects": [ { "project": "meadow", "tracker": { "reason": "auth" } } ],
-  "unread_trees": [ { "project": "summit-works", "root": "smt-9zz", "tracker": "root-not-found" } ]
+  "unread_trees": [ { "project": "summit-works", "root": "smt-9zz", "tracker": "root-not-found" } ],
+  "watched_by_unknown": ["meadow"]
 }
 ```
 
@@ -3716,6 +3731,8 @@ the machine where it runs.
 A list that is short says so. `failed_projects` is the forest's, and
 `unread_trees` names each root whose tracker gave no rows, with the `tracker`
 state its tree would carry, since the beads beneath it are missing.
+`watched_by` and `watched_by_unknown` are the forest's too, so a bead's
+`watched_by` is `null` only in a project `watched_by_unknown` names.
 
 ### One bead's dependency tree
 
@@ -3756,7 +3773,8 @@ trees of all of them, each bead once.
     }
   ],
   "failed_projects": [],
-  "unread_trees": []
+  "unread_trees": [],
+  "watched_by_unknown": []
 }
 ```
 
