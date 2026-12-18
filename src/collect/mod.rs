@@ -12,8 +12,8 @@
 //! issue or a release, one for GitHub's webhook deliveries about pull
 //! requests, one for answering HTTP requests, which both those deliveries and
 //! the web view arrive by, one for the writes the terminal makes, one for
-//! the comments its bead window reads, and one for the pictures the bead
-//! window fetches.
+//! the comments its bead window reads, one for the pictures the bead window
+//! fetches, and one for the reads of any bead a caller asks for.
 
 pub mod agents;
 pub mod bd;
@@ -29,6 +29,7 @@ pub mod http;
 pub mod panes;
 pub mod picture;
 pub mod pr_events;
+pub mod reads;
 pub mod run;
 pub mod stream;
 pub mod tracker;

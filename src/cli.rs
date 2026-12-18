@@ -24,6 +24,7 @@ use crate::collect::discovery;
 use crate::collect::environment::{self, EnvironmentCache};
 use crate::collect::hc;
 use crate::collect::herdr;
+use crate::collect::reads;
 use crate::collect::run::{self, RealRunner, Runner};
 use crate::collect::stream;
 use crate::collect::tracker::Trackers;
@@ -223,6 +224,21 @@ enum Passing {
         )]
         asked: Vec<String>,
     },
+    /// Read a configured project's tracker as bdi bd enters it, and print
+    /// bd's JSON as bd wrote it: any bead whatever its status, a list of
+    /// beads, or the tracker's events. Made only when asked, never by a view.
+    /// A tracker bd cannot read exits non-zero with bd's error, never with an
+    /// empty answer.
+    Read {
+        /// The configured project whose tracker is read.
+        project: String,
+        /// Read the configuration from this file, rather than
+        /// ~/.config/beady-eye/config.toml.
+        #[arg(long)]
+        config: Option<String>,
+        #[command(subcommand)]
+        read: ReadCommand,
+    },
     /// Hold every configured project's beads as last read, reading each
     /// tracker as a view does, and take producers' reports on a socket of its
     /// own. One per machine, run under whatever supervises your processes.
@@ -313,6 +329,57 @@ enum Passing {
         #[command(flatten)]
         polling: PollSwitch,
     },
+}
+
+/// What `bdi read` reads.
+#[derive(Subcommand)]
+enum ReadCommand {
+    /// One bead, whatever its status, with its comments and the beads that
+    /// depend on it, as bd show --json --include-comments
+    /// --include-dependents prints it.
+    Show {
+        /// The bead's id.
+        id: String,
+    },
+    /// Every bead in the statuses named, or in any status where none is
+    /// named, gates included, as bd list --json prints them.
+    List {
+        /// List only the beads in one of these statuses, as bd stores them,
+        /// repeating the option or naming them between commas.
+        #[arg(long = "status", value_name = "STATUS", value_delimiter = ',')]
+        statuses: Vec<String>,
+        /// List only the beads carrying every label named, repeating the
+        /// option or naming them between commas.
+        #[arg(long = "label", value_name = "LABEL", value_delimiter = ',')]
+        labels: Vec<String>,
+    },
+    /// The tracker's events journal after a sequence number, one record per
+    /// line, as bd events tail --json prints it. Read only from a project
+    /// whose config sets events_journal = true.
+    Events {
+        /// Print the records numbered after this one.
+        #[arg(long, value_name = "SEQ")]
+        since: u64,
+        /// Print at most this many records.
+        #[arg(long, value_name = "N")]
+        limit: Option<u64>,
+    },
+}
+
+impl ReadCommand {
+    fn read(&self) -> reads::Read {
+        match self {
+            ReadCommand::Show { id } => reads::Read::Bead { id: id.clone() },
+            ReadCommand::List { statuses, labels } => reads::Read::Beads {
+                statuses: statuses.clone(),
+                labels: labels.clone(),
+            },
+            ReadCommand::Events { since, limit } => reads::Read::Events {
+                since: *since,
+                limit: *limit,
+            },
+        }
+    }
 }
 
 /// The run-level switch `Polling` is read from.
@@ -434,6 +501,14 @@ pub fn run() -> anyhow::Result<ExitCode> {
     match &cli.passing {
         Some(Passing::Bd { project, asked }) => {
             return passed_to_bd(&expand_tilde(DEFAULT_CONFIG, home), project, asked);
+        }
+        Some(Passing::Read {
+            project,
+            config,
+            read,
+        }) => {
+            let config = expand_tilde(config.as_deref().unwrap_or(DEFAULT_CONFIG), home);
+            return read_for_the_caller(&config, project, &read.read());
         }
         Some(Passing::Watch { socket, config }) => {
             let config = expand_tilde(config.as_deref().unwrap_or(DEFAULT_CONFIG), home);
@@ -1028,20 +1103,10 @@ const CHANGES_TAKEN_BACK_EVERY: Duration = Duration::from_secs(2);
 /// project coming first is what a permission rule limiting a seat to one
 /// relies on.
 fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Result<ExitCode> {
-    let text = std::fs::read_to_string(config)
-        .with_context(|| format!("reading the config at {}", config.display()))?;
-    let cfg = Config::from_toml(&text)?
-        .keeping_trackers_in(environment::trackers_kept_here().as_deref())?;
-    let Some(project) = cfg.projects.iter().find(|p| p.name == project) else {
-        anyhow::bail!(
-            "{project} is not a project the config at {} names",
-            config.display()
-        );
-    };
-    environment::forget_the_callers_tracker();
+    let (cfg, project) = the_configured_project(config, project)?;
     let exited = bd::make(
         &RealRunner,
-        project,
+        &project,
         asked,
         cfg.a2ui.surface_key.as_deref(),
         None,
@@ -1049,10 +1114,49 @@ fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Resul
         |argv, env| Ok(run::handed_over("bd", argv, Some(&project.path), env)?),
         ExitStatus::success,
     )?;
-    Ok(exited
+    Ok(exited_as(exited))
+}
+
+/// `bdi read`: bd run on `bdi`'s own stdout and stderr, so its JSON and its
+/// error reach the caller as bd wrote them, and its exit is `bdi`'s.
+fn read_for_the_caller(
+    config: &Path,
+    project: &str,
+    read: &reads::Read,
+) -> anyhow::Result<ExitCode> {
+    let (_, project) = the_configured_project(config, project)?;
+    let exited = reads::read(&RealRunner, &project, read, |argv, env| {
+        Ok(run::handed_over("bd", argv, Some(&project.path), env)?)
+    })?;
+    Ok(exited_as(exited))
+}
+
+/// The config at `config`, and the project in it named `project`, for a
+/// command run against that one project's tracker on a caller's behalf.
+///
+/// The caller's own choice of tracker is forgotten here, so that nothing but
+/// the project named can say which tracker bd reaches.
+fn the_configured_project(config: &Path, project: &str) -> anyhow::Result<(Config, Project)> {
+    let text = std::fs::read_to_string(config)
+        .with_context(|| format!("reading the config at {}", config.display()))?;
+    let cfg = Config::from_toml(&text)?
+        .keeping_trackers_in(environment::trackers_kept_here().as_deref())?;
+    let Some(named) = cfg.projects.iter().find(|p| p.name == project).cloned() else {
+        anyhow::bail!(
+            "{project} is not a project the config at {} names",
+            config.display()
+        );
+    };
+    environment::forget_the_callers_tracker();
+    Ok((cfg, named))
+}
+
+/// `bdi`'s exit for a bd that exited `exited`.
+fn exited_as(exited: ExitStatus) -> ExitCode {
+    exited
         .code()
         .and_then(|code| u8::try_from(code).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from))
+        .map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 /// A path the user named is read as written: a config that is not there is an
