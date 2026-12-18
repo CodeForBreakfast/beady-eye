@@ -64,6 +64,7 @@ pub(in crate::tui) fn a_snapshot() -> Snapshot {
         projects_named_without_git: Vec::new(),
         unanswered_by_the_watcher: Vec::new(),
         watcher_down: false,
+        watched_by_unknown: Vec::new(),
         read_at: BTreeMap::new(),
         vouched_elsewhere: Default::default(),
         speaks_until: BTreeMap::new(),

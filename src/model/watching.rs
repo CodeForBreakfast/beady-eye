@@ -96,12 +96,26 @@ impl Watching {
 /// when the bead moves. Nothing where nothing could say who watches, and
 /// where `id` has no watcher and the watchers are not whole.
 pub fn anyone_watches(project: Option<&ProjectWatchers>, id: &str) -> Option<bool> {
+    sessions_watching(project, id).map(|sessions| !sessions.is_empty())
+}
+
+/// Every agent session watching bead `id`, sorted, of the watchers of each
+/// bead in its project, the agent on its claim among them. Nothing where
+/// nothing could say who watches, and where `id` has no watcher and the
+/// watchers are not whole.
+pub fn sessions_watching<'p>(
+    project: Option<&'p ProjectWatchers>,
+    id: &str,
+) -> Option<Vec<&'p str>> {
     let project = project?;
-    let watched = project
+    let sessions: Vec<&str> = project
         .by_bead
         .get(id)
-        .is_some_and(|watchers| !watchers.is_empty());
-    (watched || project.whole).then_some(watched)
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .map(String::as_str)
+        .collect();
+    (!sessions.is_empty() || project.whole).then_some(sessions)
 }
 
 /// Each bead's watchers, found among `panes`. herdr keeps a pane's agent
@@ -285,6 +299,31 @@ mod tests {
             Watching::of(Some(&found), "dun-7", Some("4f1c-keeper")),
             Watching::Unknown
         );
+    }
+
+    /// The agent on the claim is among the sessions, since it too is woken
+    /// when the bead moves.
+    #[test]
+    fn the_sessions_watching_a_bead_are_every_one_the_watcher_names() {
+        let found = whole(watched_by(&["9a2e-ferryman", "4f1c-keeper"]), &[]);
+
+        assert_eq!(
+            sessions_watching(Some(&found), "dun-7"),
+            Some(vec!["4f1c-keeper", "9a2e-ferryman"])
+        );
+        assert_eq!(sessions_watching(Some(&found), "dun-8"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_sessions_watching_a_bead_the_watcher_left_out_are_unknown_where_it_may_say_more() {
+        let found = partial(watched_by(&["4f1c-keeper"]));
+
+        assert_eq!(
+            sessions_watching(Some(&found), "dun-7"),
+            Some(vec!["4f1c-keeper"])
+        );
+        assert_eq!(sessions_watching(Some(&found), "dun-8"), None);
+        assert_eq!(sessions_watching(None, "dun-7"), None);
     }
 
     #[test]

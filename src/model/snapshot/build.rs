@@ -173,6 +173,8 @@ pub fn build_tree(
                         .as_ref()
                         .and_then(|agent| agent.agent_session.as_deref()),
                 ),
+                watched_by: watching::sessions_watching(watched_by, &bead.id)
+                    .map(|sessions| sessions.into_iter().map(str::to_string).collect()),
                 agent,
                 orphaned_dependencies: orphaned,
                 row: bead.row.clone(),
@@ -339,6 +341,7 @@ pub fn build(
         projects_named_without_git: cfg.projects_named_without_git(),
         unanswered_by_the_watcher: Vec::new(),
         watcher_down: false,
+        watched_by_unknown: Vec::new(),
         collected: trees,
         out_of_focus: BTreeSet::new(),
         read_at,

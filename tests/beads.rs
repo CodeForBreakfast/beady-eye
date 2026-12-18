@@ -135,6 +135,36 @@ fn a_bead_named_beside_beads_is_delivered_as_the_config_says() {
     assert_eq!(tree["delivered"][0]["id"], "ark-1", "{tree}");
 }
 
+/// A run on a machine with no watcher running cannot say that nobody watches
+/// a bead, so the listing says it does not know, of the project and the bead.
+#[test]
+fn a_listing_no_watcher_answers_for_says_who_watches_is_unknown() {
+    let home = a_home_naming_one_project_settled("beads-watched-by-unknown", "");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(
+        r#"[{"id":"ark-1","title":"lay the rugs","status":"open","priority":2,"issue_type":"task",
+   "labels":["human"]}]"#,
+    );
+
+    let out = bdi_on_pipes(&home)
+        .arg("--beads")
+        .current_dir(&home)
+        .envs(tracker.environment())
+        .output()
+        .expect("bdi runs");
+    assert!(
+        out.status.success(),
+        "bdi exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed: Value = serde_json::from_slice(&out.stdout).expect("bdi --beads writes JSON");
+
+    assert_eq!(listed["watched_by_unknown"], json!(["arkham"]), "{listed}");
+    assert_eq!(listed["beads"][0]["id"], "ark-1", "{listed}");
+    assert_eq!(listed["beads"][0]["watched_by"], Value::Null, "{listed}");
+}
+
 /// The tree's document already gives its ready beads, so the ready list's
 /// is a second answer to one question, and bdi refuses to pick between them.
 #[test]
