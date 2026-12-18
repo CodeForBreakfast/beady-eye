@@ -214,6 +214,51 @@ known:
 - `bdi` builds no login, so whatever fronts the page in a deployment decides
   who reaches it.
 
+## Reading any bead
+
+**`bdi read <project>` reads one project's tracker for a caller, whatever
+the bead's status or labels.** The view, the watcher and `--beads` say
+what unfinished work there is and what it waits on, so a closed bead outside
+that work is not among what they say. A script that audits finished work needs the closed bead, its
+comments, the beads that depend on it and what happened to the tracker. It
+would otherwise reach into each tracker with its own map of paths and
+credentials. Each read is one bd command, built in `collect/reads.rs`:
+
+| read | bd runs |
+|---|---|
+| `show <bead>` | `bd show --json --include-comments --include-dependents --id=<bead>` |
+| `list`, with `--status` and `--label` | `bd list --json --include-gates --limit 0`, with `--all` where no status is named |
+| `events --since <seq>`, with `--limit` | `bd events tail --json --since=<seq>` |
+
+bd's JSON goes to stdout as bd wrote it, and `bdi` parses none of it. Every value is joined to its flag, so
+none can stand as a flag of its own.
+
+**The reads run bd's command line, not bd serve and not the watcher.** bd
+serve's v0 API serves each of them, but only a project whose config names
+`serve` has one, and the reads have to answer for any configured project.
+The watcher holds unfinished work only, and reading closed history through
+it would make every view's tracker read heavier. So each read enters the
+project's tracker as `bdi bd` enters it, through `collect::bd::entered`, with
+the same environment and credential, and runs bd with `--readonly` on
+`bdi`'s own stdout and stderr.
+
+**Nothing reads this way unasked.** The reads run only under `bdi read`,
+never in the view, `bdi web`, the watcher or `bdi gates`. A list of every
+closed bead in a large tracker is a heavy read of a shared server.
+
+**An unreachable tracker is an error, never an empty answer.** bd exits
+non-zero with nothing on stdout when it cannot open its tracker, and `bdi`
+exits as bd exits. The events are the one read where bd answers an empty
+success that means nothing: a tracker that keeps no journal has no records,
+and bd says so only in a note on stderr. So `events` is refused before bd is
+asked unless the project's config sets `events_journal`, the claim that every
+writer keeps the journal. A `--since` below the oldest record bd kept is
+bd's refusal, with its `events_journal_truncated` answer on stdout.
+
+**The reads know no labels or processes.** A status or label is passed to bd
+as the caller wrote it, and `bdi` gives none a meaning. The reads write
+nothing.
+
 ## Non-goals for v1
 
 - **No Noctalia widget.** The JSON contract is specified here; no widget ships
@@ -612,7 +657,9 @@ Verified against a live herdr session, 2026-08-30.
 
 Every call `bdi` makes to bd is spelled in one place, `collect::bd::asked`, and
 the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked`, one
-`bd sql` probe, and `bd comments` for the bead window. `bd dep tree` is not among them. An earlier draft of
+`bd sql` probe, and `bd comments` for the bead window. `bdi read`'s three
+calls, `bd show`, `bd list` and `bd events tail`, are spelled in
+`collect::reads` instead, and *Reading any bead* says why. `bd dep tree` is not among them. An earlier draft of
 this section described a per-root `bd dep tree <root> --direction=up --json`
 walk as the tree source; that call was replaced and its row shape survives
 nowhere in `bdi` (`bdi-r95`, `bdi-7ao.12`).

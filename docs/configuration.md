@@ -244,7 +244,8 @@ cannot tell a reader whether every other writer has done the same. So the key
 is your word for it, and a writer without the journal leaves a gap that
 nothing reports. bdi's own writes, through `bdi bd` and `bdi gates`, keep the
 journal wherever the key is set. Without the key the watcher sends no records,
-and tells each consumer `"events": "off"`.
+and tells each consumer `"events": "off"`. [`bdi read <project>
+events`](#reading-any-bead) reads the journal only where the key is set.
 
 When it starts, the watcher asks bd where the journal ends and sends nothing
 from before then. On a tracker in bd's embedded Dolt, which answers no
@@ -1715,6 +1716,43 @@ settles a pull request whose delivery was lost.
 
 `bdi gates` speaks plain HTTP. Where it is reached from the internet, put it
 behind something that terminates TLS.
+
+## Reading any bead
+
+`bdi read <project>` reads one project's tracker when a caller asks, and
+prints bd's JSON as bd wrote it. The view, the watcher and `bdi gates` never
+make these reads, because a read of closed history is a heavy read of a shared
+server. The project is any one the config names, wherever `bdi` is started:
+
+| read | `bdi read <project> …` | bd runs |
+|---|---|---|
+| one bead, whatever its status, with its comments and the beads that depend on it | `show <bead>` | `bd show --json --include-comments --include-dependents` |
+| every bead in any status, gates included | `list` | `bd list --json --include-gates --limit 0 --all` |
+| every bead in the statuses named, carrying every label named | `list --status closed,deferred --label survey` | the same, with `--status` and `--label` in place of `--all` |
+| the events journal after a sequence number | `events --since <seq> [--limit <n>]` | `bd events tail --json` |
+
+```console
+$ bdi read kadath show kad-1
+$ bdi read kadath list --status closed --label survey
+$ bdi read kadath events --since 41
+```
+
+Each read enters the project's tracker as `bdi bd` does, with the same
+environment and credential, and runs bd with `--readonly`. bd's exit is
+`bdi`'s. A tracker bd cannot reach makes `bdi` exit non-zero with bd's error
+on stderr and nothing on stdout, so an empty answer always comes from a
+tracker that answered. A bead the tracker does not hold is bd's refusal too.
+
+`events` reads only a project whose entry sets
+[`events_journal = true`](#projects), and refuses any other before bd is
+asked. bd answers an empty success from a tracker that keeps no journal, so
+without the key an empty answer would not mean that nothing happened. Each
+line is one of bd's journal records, and its `seq` is what the next read's
+`--since` names. bd refuses a `--since` below the oldest record it kept, and
+`bdi` then exits non-zero with bd's answer.
+
+`bdi` passes each status and label to bd as written. `--config` names another config file, as it does for `bdi
+gates`.
 
 ## Server and embedded trackers
 

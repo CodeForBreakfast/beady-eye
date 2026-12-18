@@ -489,6 +489,23 @@ never told of a change:
 $ claude --dangerously-load-development-channels plugin:beady-eye@beady-eye
 ```
 
+## Reading any bead
+
+`bdi read <project>` reads one bead whatever its status, a list of beads, or
+the tracker's events, and prints `bd`'s JSON. It reads any project the config
+names, from anywhere, as `bdi bd` enters it, so a script needs no map of
+trackers or credentials:
+
+```console
+$ bdi read kadath show kad-1                  # with its comments and the beads that depend on it
+$ bdi read kadath list --status closed --label survey
+$ bdi read kadath events --since 41
+```
+
+A tracker `bd` cannot reach is an error, never an empty answer. `events` needs
+the project's `events_journal = true`.
+[Reading any bead](docs/configuration.md#reading-any-bead) has the rest.
+
 ## Writing back
 
 beady-eye writes to a tracker in two ways.
