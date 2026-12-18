@@ -91,9 +91,9 @@ fn a_closed_bead_in_another_project_is_read_with_its_comments_and_dependents() {
 fn beads_are_listed_in_every_status_unless_one_is_named() {
     let home = a_home_naming_two_projects("list", "");
     let tracker = ShimmedTracker::beside(&home);
-    let every_status = "list --json --include-gates --limit 0 --all";
+    let every_status = "list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0 --all";
     let closed_and_labelled =
-        "list --json --include-gates --limit 0 --status=closed,deferred --label=survey --label=deep";
+        "list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0 --status=closed,deferred --label=survey --label=deep";
     tracker.answers_for("kadath", every_status, "[]\n");
     tracker.answers_for("kadath", closed_and_labelled, A_CLOSED_BEAD);
 
@@ -167,6 +167,28 @@ fn the_events_of_a_project_not_said_to_keep_a_journal_are_refused_before_bd_is_r
     std::fs::remove_dir_all(home).expect("the home is ours to remove");
 }
 
+/// bd reads a limit of 0 as no limit at all.
+#[test]
+fn an_events_limit_of_none_is_refused_before_bd_is_reached() {
+    let home = a_home_naming_two_projects("events-limit", "events_journal = true\n");
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        &["read", "kadath", "events", "--since", "0", "--limit", "0"],
+    );
+
+    assert!(!out.status.success());
+    assert!(
+        said(&out.stderr).contains("--limit"),
+        "{}",
+        said(&out.stderr)
+    );
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+    std::fs::remove_dir_all(home).expect("the home is ours to remove");
+}
+
 #[test]
 fn a_tracker_bd_cannot_reach_is_an_error_with_bds_words_and_no_answer() {
     let home = a_home_naming_two_projects("unreachable", "events_journal = true\n");
@@ -176,7 +198,7 @@ fn a_tracker_bd_cannot_reach_is_an_error_with_bds_words_and_no_answer() {
             &["show", "kad-1"],
             "show --json --include-comments --include-dependents --id=kad-1",
         ),
-        (&["list"], "list --json --include-gates --limit 0 --all"),
+        (&["list"], "list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0 --all"),
         (&["events", "--since", "0"], "events tail --json --since=0"),
     ];
     for (_, asked) in reads {

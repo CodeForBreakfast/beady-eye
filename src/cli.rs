@@ -342,7 +342,8 @@ enum ReadCommand {
         id: String,
     },
     /// Every bead in the statuses named, or in any status where none is
-    /// named, gates included, as bd list --json prints them.
+    /// named, gates, infrastructure beads, templates and wisps included, as
+    /// bd list --json prints them.
     List {
         /// List only the beads in one of these statuses, as bd stores them,
         /// repeating the option or naming them between commas.
@@ -360,8 +361,8 @@ enum ReadCommand {
         /// Print the records numbered after this one.
         #[arg(long, value_name = "SEQ")]
         since: u64,
-        /// Print at most this many records.
-        #[arg(long, value_name = "N")]
+        /// Print at most this many records, and at least one.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         limit: Option<u64>,
     },
 }

@@ -1727,7 +1727,7 @@ server. The project is any one the config names, wherever `bdi` is started:
 | read | `bdi read <project> …` | bd runs |
 |---|---|---|
 | one bead, whatever its status, with its comments and the beads that depend on it | `show <bead>` | `bd show --json --include-comments --include-dependents` |
-| every bead in any status, gates included | `list` | `bd list --json --include-gates --limit 0 --all` |
+| every bead in any status, of every kind: gates, infrastructure beads, templates and wisps included | `list` | `bd list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0 --all` |
 | every bead in the statuses named, carrying every label named | `list --status closed,deferred --label survey` | the same, with `--status` and `--label` in place of `--all` |
 | the events journal after a sequence number | `events --since <seq> [--limit <n>]` | `bd events tail --json` |
 
@@ -1748,7 +1748,8 @@ tracker that answered. A bead the tracker does not hold is bd's refusal too.
 asked. bd answers an empty success from a tracker that keeps no journal, so
 without the key an empty answer would not mean that nothing happened. Each
 line is one of bd's journal records, and its `seq` is what the next read's
-`--since` names. bd refuses a `--since` below the oldest record it kept, and
+`--since` names, and `--limit` is at least 1. `events` needs bd 1.2.0 or
+newer, the first with `bd events tail`. bd refuses a `--since` below the oldest record it kept, and
 `bdi` then exits non-zero with bd's answer.
 
 `bdi` passes each status and label to bd as written. `--config` names another config file, as it does for `bdi

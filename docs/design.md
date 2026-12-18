@@ -227,11 +227,13 @@ credentials. Each read is one bd command, built in `collect/reads.rs`:
 | read | bd runs |
 |---|---|
 | `show <bead>` | `bd show --json --include-comments --include-dependents --id=<bead>` |
-| `list`, with `--status` and `--label` | `bd list --json --include-gates --limit 0`, with `--all` where no status is named |
+| `list`, with `--status` and `--label` | `bd list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0`, with `--all` where no status is named |
 | `events --since <seq>`, with `--limit` | `bd events tail --json --since=<seq>` |
 
 bd's JSON goes to stdout as bd wrote it, and `bdi` parses none of it. Every value is joined to its flag, so
-none can stand as a flag of its own.
+none can stand as a flag of its own. `bd list` leaves gates, infrastructure
+beads, templates and wisps out unless it is told to include each, so the list
+names all four and filters only by what the caller names.
 
 **The reads run bd's command line, not bd serve and not the watcher.** bd
 serve's v0 API serves each of them, but only a project whose config names

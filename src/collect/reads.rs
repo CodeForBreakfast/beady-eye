@@ -14,8 +14,8 @@ use crate::config::Project;
 pub enum Read {
     /// One bead, with its comments and the beads that depend on it.
     Bead { id: String },
-    /// Every bead in one of `statuses`, or in any status where none is named,
-    /// that carries every label in `labels`.
+    /// Every bead of every kind in one of `statuses`, or in any status where
+    /// none is named, that carries every label in `labels`.
     Beads {
         statuses: Vec<String>,
         labels: Vec<String>,
@@ -43,7 +43,7 @@ impl Read {
                 } else {
                     format!("--status={}", statuses.join(","))
                 };
-                ["list", "--json", "--include-gates", "--limit", "0"]
+                LISTING_EVERY_KIND
                     .into_iter()
                     .map(String::from)
                     .chain([which])
@@ -59,6 +59,19 @@ impl Read {
         }
     }
 }
+
+/// `bd list` and what it is told to list beside the beads it lists unasked:
+/// gates, infrastructure beads, templates and wisps.
+const LISTING_EVERY_KIND: [&str; 8] = [
+    "list",
+    "--json",
+    "--include-gates",
+    "--include-infra",
+    "--include-templates",
+    "--include-ephemeral",
+    "--limit",
+    "0",
+];
 
 /// bd's argv for `read` against the tracker in `path` and no other, under
 /// bd's `--readonly`.
@@ -160,7 +173,10 @@ mod tests {
 
         assert_eq!(
             handed(&kadath(false), &asked).unwrap(),
-            words("-C /srv/kadath --readonly list --json --include-gates --limit 0 --all")
+            words(
+                "-C /srv/kadath --readonly list --json --include-gates --include-infra \
+                 --include-templates --include-ephemeral --limit 0 --all"
+            )
         );
     }
 
@@ -174,8 +190,8 @@ mod tests {
         assert_eq!(
             handed(&kadath(false), &asked).unwrap(),
             words(
-                "-C /srv/kadath --readonly list --json --include-gates --limit 0 \
-                 --status=closed,deferred --label=human --label=-odd"
+                "-C /srv/kadath --readonly list --json --include-gates --include-infra \
+                 --include-templates --include-ephemeral --limit 0 --status=closed,deferred --label=human --label=-odd"
             )
         );
     }
