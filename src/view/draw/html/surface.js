@@ -231,7 +231,7 @@ SOFTWARE.
 
 ----------------------------------------
 
-@a2ui/markdown-it 0.2.5 (Apache-2.0)
+@a2ui/markdown-it 0.2.6 (Apache-2.0)
 
 Apache License
                            Version 2.0, January 2004
