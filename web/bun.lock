@@ -5,14 +5,14 @@
     "": {
       "name": "@codeforbreakfast/beady-eye-web",
       "dependencies": {
-        "@a2ui/lit": "0.17.0",
+        "@a2ui/lit": "0.17.1",
         "@a2ui/markdown-it": "0.2.5",
         "@a2ui/web_core": "0.17.0",
       },
     },
   },
   "packages": {
-    "@a2ui/lit": ["@a2ui/lit@0.17.0", "", { "dependencies": { "@a2ui/web_core": "^0.17.0", "@lit-labs/signals": "^0.3.0", "@lit/context": "^1.1.6", "lit": "^3.3.3", "signal-utils": "^0.21.1", "zod": "^3.25.76" }, "peerDependencies": { "@a2ui/markdown-it": "^0.2.5" }, "optionalPeers": ["@a2ui/markdown-it"] }, "sha512-NcpYfxG3qezZC7gC4eMx88aVO08ZHu8F9K2lv8UL2Qz7P7vvY8myRuM3ATgTPvLE0CC/Kd5fJ2NmPLgJWmuTxA=="],
+    "@a2ui/lit": ["@a2ui/lit@0.17.1", "", { "dependencies": { "@a2ui/web_core": "^0.18.0", "@lit-labs/signals": "^0.3.0", "@lit/context": "^1.1.6", "lit": "^3.3.3", "signal-utils": "^0.21.1", "zod": "^3.25.76" }, "peerDependencies": { "@a2ui/markdown-it": "^0.2.6" }, "optionalPeers": ["@a2ui/markdown-it"] }, "sha512-igJcHrAcEDjgVe0AmBjd0h0qHZfiIr3pqg4ZkKctiUMLVFBewEx1YSYObyhGz+2JE7338Q12P0mhpJ7Gp1ulWg=="],
 
     "@a2ui/markdown-it": ["@a2ui/markdown-it@0.2.5", "", { "dependencies": { "dompurify": "^3.4.17", "markdown-it": "^14.2.0" }, "peerDependencies": { "@a2ui/web_core": "^0.17.0" } }, "sha512-BXB9JRgRBj+EGXdKF+2R+DpTUMBdoV8PfXHpu+ET6aYe7nrq02ds7ynXmVCLLgFsy1BQwDm+LMU1A2zuPHv4sw=="],
 
@@ -61,5 +61,7 @@
     "zod": ["zod@3.25.76", "", {}, "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ=="],
 
     "zod-to-json-schema": ["zod-to-json-schema@3.25.2", "", { "peerDependencies": { "zod": "^3.25.28 || ^4" } }, "sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA=="],
+
+    "@a2ui/lit/@a2ui/web_core": ["@a2ui/web_core@0.18.0", "", { "dependencies": { "@lit/context": "^1.1.6", "@preact/signals-core": "^1.14.2", "lit": "^3.3.3", "validate-color": "^2.2.4", "zod": "^3.25.76", "zod-to-json-schema": "^3.25.2" } }, "sha512-XI8RDE73v3y2PrIlJBbpwWEoi2tlqgrlsJpK0vt/OkK3YTnymerp42N/N47sXLU9S1nDWO/m02UK8npnr91ibQ=="],
   }
 }
