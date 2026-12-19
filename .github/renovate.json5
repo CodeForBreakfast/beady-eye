@@ -77,6 +77,13 @@
       groupName: "effect",
     },
     {
+      // A2UI releases these together, and each new version requires the
+      // others at the same release, so a bump of one alone bundles a second
+      // web_core or leaves a peer unmet.
+      matchPackageNames: ["@a2ui/lit", "@a2ui/markdown-it", "@a2ui/web_core"],
+      groupName: "a2ui",
+    },
+    {
       // A bump here moves plugin/bun.lock, so the bundle bot commits onto its
       // branch. Renovate's automerge would take that commit unchecked, so the
       // bump waits for a merge that first checks each commit on the branch is
