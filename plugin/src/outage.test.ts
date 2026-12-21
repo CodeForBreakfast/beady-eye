@@ -57,8 +57,9 @@ const seeded = (seed: number) => {
 const aSession = (seed: number) => {
   const connections = new Map<Bead, Connection>(beads.map((bead) => [bead, connecting]))
   const believed = new Map<Bead, Down>()
-  /** When a message saying each bead is down was last lost. */
-  const lostAt = new Map<Bead, number>()
+  /** When the message saying each bead is down that was last lost went out,
+   * so that only a message from the outage it is in excuses its silence. */
+  const lostFrom = new Map<Bead, number>()
   /** Beads whose message saying the watcher is back could not be sent, so
    * the session goes on believing them down. */
   const backLost = new Set<Bead>()
@@ -229,9 +230,11 @@ const aSession = (seed: number) => {
     for (const [bead, why] of message.downs) {
       const connection = connections.get(bead) as Connection
       if (!reaches) {
-        lostAt.set(bead, now)
+        lostFrom.set(bead, message.at)
         const last = lastOffered.get(bead)
         if (last !== undefined && Equal.equals(last.why, why)) last.lost = true
+        const fromAnEarlierOutage = connection.is === 'down' && message.at < connection.since
+        if (fromAnEarlierOutage && willBelieve(bead) === undefined) lastOffered.delete(bead)
         connections.set(bead, lost(connection))
         continue
       }
@@ -257,7 +260,7 @@ const aSession = (seed: number) => {
       if (connection.is !== 'down') continue
       const { since, reasonSince, telling, why } = connection
       const told = willBelieve(bead) !== undefined
-      const lostInOutage = (lostAt.get(bead) ?? -1) >= since
+      const lostInOutage = (lostFrom.get(bead) ?? -1) >= since
       if (now >= since + quietFor && !told && !lostInOutage) {
         fail(`${bead} has been down a minute and the session was told nothing`)
       }

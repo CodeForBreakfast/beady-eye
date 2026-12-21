@@ -106,10 +106,17 @@ export const offered = (connection: Connection): Connection => {
 
 /** The connection once the message on its way telling of it has reached the
  * session or been lost. A new outage's telling starts only once no message
- * is on its way, so the message is always the latest. */
+ * is on its way, so the message is always the latest. A lost message from an
+ * earlier outage, where none reached the session, leaves it told nothing of
+ * this one. */
 const settled = (connection: Connection, fate: 'sent' | 'lost'): Connection => {
   if (connection.is === 'connecting' || connection.telling === undefined) return connection
   const { telling } = connection
+  const fromAnEarlierOutage =
+    connection.is === 'down' && telling.latest.reasonSince < connection.since
+  if (fate === 'lost' && telling.sent === undefined && fromAnEarlierOutage) {
+    return { ...connection, telling: undefined }
+  }
   const latest = { ...telling.latest, fate }
   const sent = fate === 'sent' ? latest.why : telling.sent
   return { ...connection, telling: { latest, sent } }

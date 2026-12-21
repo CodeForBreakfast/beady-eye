@@ -31995,6 +31995,10 @@ var settled = (connection, fate) => {
   if (connection.is === "connecting" || connection.telling === undefined)
     return connection;
   const { telling } = connection;
+  const fromAnEarlierOutage = connection.is === "down" && telling.latest.reasonSince < connection.since;
+  if (fate === "lost" && telling.sent === undefined && fromAnEarlierOutage) {
+    return { ...connection, telling: undefined };
+  }
   const latest = { ...telling.latest, fate };
   const sent = fate === "sent" ? latest.why : telling.sent;
   return { ...connection, telling: { latest, sent } };
