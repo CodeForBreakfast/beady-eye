@@ -635,6 +635,21 @@ export const makeWatches: Effect.Effect<
       })
     })
 
+  /** The times a check for a message saying the watcher is down is set for,
+   * so the watches one failure lets down share one check. */
+  const checksDue = new Set<number>()
+
+  /** Tell the session of the beads the watcher cannot watch once one of them
+   * falls due at `due`, with one check for every watch due then. */
+  const tellDownOnceDue = (due: number) =>
+    Effect.suspend(() => {
+      if (checksDue.has(due)) return Effect.void
+      checksDue.add(due)
+      return inAMinute(
+        tellDownAt(due).pipe(Effect.ensuring(Effect.sync(() => checksDue.delete(due)))),
+      )
+    })
+
   /** Tell the session what waited for a message about the outage to reach
    * it or be lost: each bead that fell due meanwhile, and that the watcher is
    * back. */
@@ -760,7 +775,7 @@ export const makeWatches: Effect.Effect<
         const was = known.connection
         known.connection = wentDown(was, why, at)
         if (known.connection === was) return
-        yield* inAMinute(tellDownAt(at + Duration.toMillis(timing.quietFor)))
+        yield* tellDownOnceDue(at + Duration.toMillis(timing.quietFor))
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {
