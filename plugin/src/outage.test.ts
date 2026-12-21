@@ -41,13 +41,25 @@ type Message =
     }
   | { readonly is: 'back'; readonly beads: readonly Bead[] }
 
-/** Two watched beads and a session, driven as the plugin drives them: a
- * timer runs at each moment a bead could fall due, a message about an
- * outage goes out whenever one does, and the session is told the watcher is
- * back whenever a bead answers. Every step checks what the session has been
- * told against what the beads have been through. */
-const aSession = (seed: number) => {
+/** What a bead's watch hears from the one connection to the watcher. */
+type Heard =
+  | { readonly is: 'down'; readonly why: Down; readonly at: number }
+  | { readonly is: 'answer'; readonly aboutTheBead: boolean }
+
+/** Two watched beads and a session, driven as the plugin drives them: the
+ * one connection fails for both, each bead hears what the connection says
+ * in its own turn, a timer runs at each moment a bead could fall due, a
+ * message about an outage goes out whenever one does, and the session is
+ * told the watcher is back whenever a bead answers. Every step checks what
+ * the session has been told against what the beads have been through. */
+const aSession = (seed: number, random: () => number) => {
   const connections = new Map<Bead, Connection>(beads.map((bead) => [bead, connecting]))
+  /** What each bead has yet to hear, and when it hears it, in order. */
+  const pending = new Map<Bead, { heard: Heard; at: number }[]>(beads.map((bead) => [bead, []]))
+  let lastDown: Down | undefined
+  /** When each bead, down past its minute with the session told nothing,
+   * was first seen so while it had yet to hear all the connection said. */
+  const owedWhileBehind = new Map<Bead, number>()
   const believed = new Map<Bead, Down>()
   /** The outage each bead is in or last was, numbered in the order they
    * began, since several can begin and end in one moment. */
@@ -110,8 +122,10 @@ const aSession = (seed: number) => {
     )
   }
 
+  const isBehind = (bead: Bead) => (pending.get(bead)?.length ?? 0) > 0
+
   const tellDue = () => {
-    const told = toTellAt(connections, now, quietFor)
+    const told = toTellAt(connections, now, quietFor, lastDown)
     if (told.length === 0) return
     /** Whether the bead was told of in this outage and its reason has since
      * changed, and not held a minute. */
@@ -135,7 +149,7 @@ const aSession = (seed: number) => {
       if (told.includes(bead) && onItsWay(bead)) {
         fail(`${bead} was told of while a message telling of it is on its way`)
       }
-      if (onItsWay(bead)) continue
+      if (onItsWay(bead) || isBehind(bead)) continue
       const knows = Equal.equals(willBelieve(bead), connection.why)
       if (told.includes(bead) && !knows && settling(bead)) {
         fail(`${bead} was told of a reason that has not held a minute`)
@@ -149,6 +163,9 @@ const aSession = (seed: number) => {
     for (const bead of told) {
       const connection = connections.get(bead) as Connection
       if (connection.is !== 'down') return fail(`${bead} was told of while not down`)
+      if (!Equal.equals(connection.why, lastDown)) {
+        fail(`${bead} was told the reason the connection last went down for before it heard it`)
+      }
       downs.set(bead, connection.why)
       lastOffered.set(bead, {
         why: connection.why,
@@ -180,16 +197,36 @@ const aSession = (seed: number) => {
     history.push(`back for ${back.join(' and ')}`)
   }
 
-  /** Let `millis` pass, running each timer that falls due in it. */
+  /** The bead whose turn to hear comes first, and when. */
+  const nextHeard = () =>
+    beads.reduce<{ bead: Bead; at: number } | undefined>((first, bead) => {
+      const at = pending.get(bead)?.[0]?.at
+      return at === undefined || (first !== undefined && first.at <= at) ? first : { bead, at }
+    }, undefined)
+
+  /** Let `millis` pass, running each timer that falls due in it and letting
+   * each bead hear what it is due to, in an order the seed picks where they
+   * fall in one moment. */
   const wait = (millis: number) => {
     const until = now + millis
     for (;;) {
       timers.sort((a, b) => a - b)
-      const next = timers[0]
-      if (next === undefined || next > until) break
-      timers.shift()
-      now = Math.max(now, next)
-      tellDue()
+      const timer = timers[0]
+      const heard = nextHeard()
+      const timerFirst =
+        timer !== undefined &&
+        (heard === undefined || timer < heard.at || (timer === heard.at && random() < 0.5))
+      if (timerFirst) {
+        if (timer > until) break
+        timers.shift()
+        now = Math.max(now, timer)
+        tellDue()
+        continue
+      }
+      if (heard === undefined || heard.at > until) break
+      now = Math.max(now, heard.at)
+      const queued = pending.get(heard.bead) as { heard: Heard; at: number }[]
+      take(heard.bead, (queued.shift() as { heard: Heard }).heard)
     }
     now = until
     history.push(`waited to ${now}`)
@@ -203,26 +240,50 @@ const aSession = (seed: number) => {
         ? connection.ending?.since
         : undefined
 
-  const goDown = (bead: Bead, why: Down) => {
+  /** The bead hears the connection go down at `at`, or the watcher answer. */
+  const take = (bead: Bead, heard: Heard) => {
     const was = connections.get(bead) as Connection
+    if (heard.is === 'answer') {
+      connections.set(bead, answered(was, heard.aboutTheBead))
+      history.push(heard.aboutTheBead ? `${bead} answers` : `${bead}'s project answers`)
+      tellBack()
+      return
+    }
+    const { why, at } = heard
     const goesOn = outageSince(was) !== undefined
     if (!goesOn) outages.set(bead, outagesBegun++)
     if (!goesOn && willBelieve(bead) === undefined) lastOffered.delete(bead)
-    const is = wentDown(was, why, now)
+    const is = wentDown(was, why, at)
     connections.set(bead, is)
-    history.push(`${bead} down: ${reasons.indexOf(why)}`)
+    history.push(`${bead} hears down: ${reasons.indexOf(why)} from ${at}`)
     if (is === was) return
-    const due = dueAt(is, quietFor) ?? now + quietFor
-    timers.push(due)
-    if (due <= now) wait(0)
+    timers.push(dueAt(is, quietFor) ?? at + quietFor)
+  }
+
+  /** Queue `heard` for `bead` to hear after `lag`, and after all it has yet to
+   * hear. */
+  const toHear = (bead: Bead, heard: Heard, lag: number) => {
+    const queued = pending.get(bead) as { heard: Heard; at: number }[]
+    queued.push({ heard, at: Math.max(now + lag, queued.at(-1)?.at ?? now) })
+  }
+
+  /** The connection goes down `why`, and each bead hears it within half a
+   * minute. */
+  const goDown = (why: Down) => {
+    lastDown = why
+    history.push(`down: ${reasons.indexOf(why)}`)
+    for (const bead of beads) {
+      const lag = random() < 0.5 ? 0 : Math.floor((random() * quietFor) / 2)
+      toHear(bead, { is: 'down', why, at: now }, lag)
+    }
+    wait(0)
   }
 
   /** The watcher answers on the bead's connection, for the bead or only for
    * its project. */
   const answer = (bead: Bead, aboutTheBead = true) => {
-    connections.set(bead, answered(connections.get(bead) as Connection, aboutTheBead))
-    history.push(aboutTheBead ? `${bead} answers` : `${bead}'s project answers`)
-    tellBack()
+    toHear(bead, { is: 'answer', aboutTheBead }, 0)
+    wait(0)
   }
 
   /** Send the session the oldest message on its way, or lose it. */
@@ -271,13 +332,26 @@ const aSession = (seed: number) => {
     if (owed.length > 0) fail(`the session was not told ${owed.join(' and ')} is back`)
     for (const bead of beads) {
       const connection = connections.get(bead) as Connection
-      if (connection.is !== 'down') continue
+      if (connection.is !== 'down') {
+        owedWhileBehind.delete(bead)
+        continue
+      }
       const { since, reasonSince, telling, why } = connection
       const told = willBelieve(bead) !== undefined
       const lostInOutage = lostFrom.get(bead) === outages.get(bead)
-      if (now >= since + quietFor && !told && !lostInOutage) {
+      const untold = now >= since + quietFor && !told && !lostInOutage
+      if (!untold) owedWhileBehind.delete(bead)
+      if (untold && !isBehind(bead)) {
         fail(`${bead} has been down a minute and the session was told nothing`)
       }
+      if (untold && isBehind(bead)) {
+        const from = owedWhileBehind.get(bead) ?? now
+        owedWhileBehind.set(bead, from)
+        if (now >= from + quietFor) {
+          fail(`${bead} has been down past its minute and was told nothing in one more`)
+        }
+      }
+      if (isBehind(bead)) continue
       if (now < reasonSince + quietFor || telling === undefined || onItsWay(bead)) continue
       if (!Equal.equals(willBelieve(bead), why) && !lostWithItsReason(bead, why)) {
         fail(`${bead}'s reason has held a minute and the session was not told it`)
@@ -288,7 +362,8 @@ const aSession = (seed: number) => {
   /** Once every bead answers and every message has been sent, the session
    * believes no bead down but one whose message saying it is back was lost. */
   const checkAllBack = () => {
-    for (const bead of beads) answer(bead)
+    for (const bead of beads) toHear(bead, { is: 'answer', aboutTheBead: true }, 0)
+    wait(quietFor)
     while (queue.length > 0) settle(true)
     for (const bead of believed.keys()) {
       if (!backLost.has(bead)) fail(`the session still believes ${bead} down once it answers`)
@@ -298,14 +373,14 @@ const aSession = (seed: number) => {
   return { goDown, answer, wait, settle, check, checkAllBack }
 }
 
-test('the session is told of every outage once it has lasted a minute, and never sooner, though the watcher answers only for a bead’s project', () => {
+test('the session is told of every outage once it has lasted a minute, and never sooner, though the watcher answers only for a bead’s project and a bead hears the connection late', () => {
   for (let seed = 1; seed <= 2_000; seed++) {
     const random = seeded(seed)
     const pick = <T>(from: readonly T[]) => from[Math.floor(random() * from.length)] as T
-    const session = aSession(seed)
+    const session = aSession(seed, random)
     for (let step = 0; step < 80; step++) {
       const roll = random()
-      if (roll < 0.3) session.goDown(pick(beads), pick(reasons))
+      if (roll < 0.3) session.goDown(pick(reasons))
       else if (roll < 0.4) session.answer(pick(beads))
       else if (roll < 0.45) session.answer(pick(beads), false)
       else if (roll < 0.75) session.wait(Math.floor(random() * quietFor * 1.5))
@@ -322,7 +397,7 @@ test('an outage a connection ended by answering only for the bead’s project go
   const down = wentDown(connecting, why, 0)
   const resumed = wentDown(answered(down, false), why, quietFor / 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor, quietFor)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor, quietFor, why)).toEqual([
     'smt-4kd3p.20',
   ])
 })
@@ -332,7 +407,7 @@ test('an outage a connection ended by answering for the bead starts again where 
   const down = wentDown(connecting, why, 0)
   const again = wentDown(answered(down, true), why, quietFor / 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor)).toEqual([])
+  expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor, why)).toEqual([])
 })
 
 test('an outage whose only message was lost sends none again where it goes on after the watcher answered only for the bead’s project', () => {
@@ -341,7 +416,7 @@ test('an outage whose only message was lost sends none again where it goes on af
   const unsent = lost(offered(down))
   const resumed = wentDown(answered(unsent, false), why, quietFor * 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor)).toEqual([])
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, why)).toEqual([])
 })
 
 test('a lost message from an earlier outage does not put off the first message of one that goes on after the watcher answered only for the bead’s project', () => {
@@ -351,9 +426,30 @@ test('a lost message from an earlier outage does not put off the first message o
   const unsent = lost(answered(again, false))
   const resumed = wentDown(unsent, second, quietFor * 1.5)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, second)).toEqual([
     'smt-4kd3p.20',
   ])
+})
+
+test('a watch that has yet to hear a newer failure is told of it once it does, and never of the reason it held before', () => {
+  const [older, newer] = reasons as [Down, Down]
+  const leads = wentDown(wentDown(connecting, older, 0), newer, quietFor / 2)
+  const lags = wentDown(connecting, older, 0)
+  const both = (lead: Connection, lag: Connection) =>
+    new Map([
+      ['smt-4kd3p.20', lead],
+      ['hbr-2m7.4', lag],
+    ])
+
+  const first = both(leads, lags)
+  expect(toTellAt(first, quietFor, quietFor, newer)).toEqual(['smt-4kd3p.20'])
+
+  const leadTold = sent(offered(leads))
+  const caughtUp = wentDown(lags, newer, quietFor / 2)
+  expect(toTellAt(both(leadTold, caughtUp), quietFor + 1, quietFor, newer)).toEqual(['hbr-2m7.4'])
+
+  const lagTold = sent(offered(caughtUp))
+  expect(toTellAt(both(leadTold, lagTold), quietFor * 3, quietFor, newer)).toEqual([])
 })
 
 test('a lost message from an earlier outage does not hold back the first message of one that began in the same moment', () => {
@@ -363,7 +459,7 @@ test('a lost message from an earlier outage does not hold back the first message
   const again = wentDown(answered(pending, true), second, quietFor * 2)
   const unsent = lost(again)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor, second)).toEqual([
     'smt-4kd3p.20',
   ])
 })

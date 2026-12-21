@@ -545,10 +545,9 @@ export const makeWatches: Effect.Effect<
       const now = Math.max(yield* steadyNow, at)
       const accepted = [...watches.values()].filter(isAccepted)
       const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]))
-      const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor))
-      if (told.length === 0) return
-      const why = latestDown(told.map(({ known }) => known.connection))
-      if (why === undefined) return
+      const why = yield* theWatcher.lastDown
+      const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor), why)
+      if (why === undefined || told.length === 0) return
       const downs = told.flatMap(({ bead, known }) => {
         const { connection } = known
         if (connection.is !== 'down') return []

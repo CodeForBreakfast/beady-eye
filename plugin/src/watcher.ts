@@ -597,6 +597,9 @@ export interface TheWatcher {
   /** What the watcher says of every project it reads, starting from each
    * project's beads that are not closed. */
   readonly everyProject: Stream.Stream<Heard>
+  /** Why the connection last went down, where it has. Every watch it carried
+   * then hears the same, each in its own turn. */
+  readonly lastDown: Effect.Effect<Down | undefined>
 }
 
 /**
@@ -626,6 +629,7 @@ export const shareTheWatcher = (
      * it on, which cuts short a pause before connecting again. */
     const wanted = yield* Queue.sliding<void>(1)
     const failures = yield* Ref.make(0)
+    const lastDown = yield* Ref.make<Down | undefined>(undefined)
 
     const keyOf = ({ project, id }: Bead) => `${project} ${id}`
     const lineFor = ({ bead }: Carried, session: SessionId | undefined) => {
@@ -781,6 +785,7 @@ export const shareTheWatcher = (
       const ended = yield* Effect.result(connectOnce)
       if (Result.isSuccess(ended)) return
       const letDown: LetDown = { why: ended.failure.why, at: yield* steadyNow }
+      yield* Ref.set(lastDown, letDown.why)
       for (const watching of carried.values())
         yield* Queue.offer(watching.hears, Result.fail(letDown))
       const failed = yield* Ref.updateAndGet(failures, Num.increment)
@@ -810,7 +815,7 @@ export const shareTheWatcher = (
         }),
       )
 
-    return { bead: watching, everyProject: watching(undefined) }
+    return { bead: watching, everyProject: watching(undefined), lastDown: Ref.get(lastDown) }
   })
 
 /** What one project answered when asked about a bead: it holds the bead, the

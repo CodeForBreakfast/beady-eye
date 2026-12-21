@@ -177,15 +177,20 @@ export const lost = (connection: Connection) => settled(connection, 'lost')
  * them is due, and then every one with something new to tell, except a bead
  * the session was told of whose new reason has not yet held as long. So beads
  * the watcher let down together are told of in one message, and a reason that
- * comes and goes while another bead falls due is not. */
+ * comes and goes while another bead falls due is not. A bead yet to hear
+ * `lastDown`, why the connection last went down, waits until it has, so a
+ * message tells each bead it lists the one reason it records. */
 export const toTellAt = <K>(
   connections: ReadonlyMap<K, Connection>,
   now: number,
   quietFor: number,
+  lastDown: Down | undefined,
 ): readonly K[] => {
+  const hasHeardTheLatest = (connection: Connection) =>
+    connection.is === 'down' && Equal.equals(connection.why, lastDown)
   const isDue = (connection: Connection) => {
     const at = dueAt(connection, quietFor)
-    return at !== undefined && at <= now
+    return at !== undefined && at <= now && hasHeardTheLatest(connection)
   }
   const isSettling = (connection: Connection) => {
     const at = dueAt(connection, quietFor)
@@ -195,7 +200,10 @@ export const toTellAt = <K>(
   }
   if (![...connections.values()].some(isDue)) return []
   return [...connections]
-    .filter(([, connection]) => toTell(connection) && !isSettling(connection))
+    .filter(
+      ([, connection]) =>
+        toTell(connection) && !isSettling(connection) && hasHeardTheLatest(connection),
+    )
     .map(([key]) => key)
 }
 

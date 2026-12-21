@@ -28951,6 +28951,7 @@ var makeUnsafe7 = (value) => {
   return self;
 };
 var make32 = (value) => sync2(() => makeUnsafe7(value));
+var get5 = (self) => sync2(() => self.ref.current);
 var set2 = /* @__PURE__ */ dual(2, (self, value) => sync2(() => set(self.ref, value)));
 var updateAndGet = /* @__PURE__ */ dual(2, (self, f) => sync2(() => self.ref.current = f(self.ref.current)));
 // node_modules/effect/dist/SubscriptionRef.js
@@ -28978,7 +28979,7 @@ var make33 = (value) => map6(unbounded({
   return self;
 });
 var changes = (self) => fromPubSub(self.pubsub);
-var get5 = (self) => sync2(() => self.value);
+var get6 = (self) => sync2(() => self.value);
 var setUnsafe = (self, value) => {
   self.value = value;
   publishUnsafe(self.pubsub, value);
@@ -30206,6 +30207,7 @@ var shareTheWatcher = (session) => gen2(function* () {
   let live;
   const wanted = yield* sliding(1);
   const failures = yield* make32(0);
+  const lastDown = yield* make32(undefined);
   const keyOf = ({ project, id }) => `${project} ${id}`;
   const lineFor = ({ bead }, session) => {
     if (bead === undefined)
@@ -30303,7 +30305,7 @@ var shareTheWatcher = (session) => gen2(function* () {
     }
   });
   const connectOnce = gen2(function* () {
-    const naming = yield* get5(session);
+    const naming = yield* get6(session);
     const sending = yield* unbounded2();
     const again = yield* make5();
     const order = [...carried].sort(([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined));
@@ -30333,6 +30335,7 @@ var shareTheWatcher = (session) => gen2(function* () {
     if (isSuccess2(ended))
       return;
     const letDown = { why: ended.failure.why, at: yield* steadyNow };
+    yield* set2(lastDown, letDown.why);
     for (const watching of carried.values())
       yield* offer(watching.hears, fail2(letDown));
     const failed = yield* updateAndGet(failures, increment);
@@ -30350,7 +30353,7 @@ var shareTheWatcher = (session) => gen2(function* () {
     yield* acquireRelease2(carry(watch, { bead, hears, seeds: [] }), () => drop(watch));
     return fromQueue(hears);
   }));
-  return { bead: watching, everyProject: watching(undefined) };
+  return { bead: watching, everyProject: watching(undefined), lastDown: get5(lastDown) };
 });
 var ProjectAnswer = taggedEnum();
 var askAbout = (id, projects) => {
@@ -32092,10 +32095,11 @@ var settled = (connection, fate) => {
 };
 var sent = (connection) => settled(connection, "sent");
 var lost = (connection) => settled(connection, "lost");
-var toTellAt = (connections, now, quietFor) => {
+var toTellAt = (connections, now, quietFor, lastDown) => {
+  const hasHeardTheLatest = (connection) => connection.is === "down" && equals(connection.why, lastDown);
   const isDue = (connection) => {
     const at = dueAt(connection, quietFor);
-    return at !== undefined && at <= now;
+    return at !== undefined && at <= now && hasHeardTheLatest(connection);
   };
   const isSettling = (connection) => {
     const at = dueAt(connection, quietFor);
@@ -32103,7 +32107,7 @@ var toTellAt = (connections, now, quietFor) => {
   };
   if (![...connections.values()].some(isDue))
     return [];
-  return [...connections].filter(([, connection]) => toTell(connection) && !isSettling(connection)).map(([key]) => key);
+  return [...connections].filter(([, connection]) => toTell(connection) && !isSettling(connection) && hasHeardTheLatest(connection)).map(([key]) => key);
 };
 var backNow = (connections) => {
   const owing = [...connections].filter(([, connection]) => owesBack(connection));
@@ -32356,11 +32360,9 @@ var makeWatches = gen2(function* () {
     const now = Math.max(yield* steadyNow, at);
     const accepted = [...watches.values()].filter(isAccepted);
     const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]));
-    const told = toTellAt(connections, now, toMillis(timing.quietFor));
-    if (told.length === 0)
-      return;
-    const why = latestDown(told.map(({ known }) => known.connection));
-    if (why === undefined)
+    const why = yield* theWatcher.lastDown;
+    const told = toTellAt(connections, now, toMillis(timing.quietFor), why);
+    if (why === undefined || told.length === 0)
       return;
     const downs = told.flatMap(({ bead, known }) => {
       const { connection } = known;
@@ -32669,7 +32671,7 @@ var makeWatches = gen2(function* () {
   return {
     news: fromQueue(news),
     learn: (given) => learning.withPermit(gen2(function* () {
-      if (given === undefined || given === (yield* get5(session)))
+      if (given === undefined || given === (yield* get6(session)))
         return;
       yield* set3(session, given);
       yield* restore(given);
