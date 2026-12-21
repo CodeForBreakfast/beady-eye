@@ -31859,7 +31859,7 @@ class Server extends Protocol {
   }
 }
 // package.json
-var version2 = "0.5.0";
+var version2 = "0.5.1";
 
 // src/server.ts
 var aBead = {
