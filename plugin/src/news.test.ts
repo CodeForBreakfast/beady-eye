@@ -57,7 +57,8 @@ const describe = (told: Told | undefined) =>
  * never where the project keeps no journal. News of the bead is held back
  * while a message saying the watcher is down is on its way or has reached
  * the session, until the session is told the watcher is back or the only
- * such message is lost. A server started again keeps only what the session
+ * such message is lost. Messages reach the session in the order they were
+ * sent, some time after. A server started again keeps only what the session
  * was told. Every message is checked against what the session already
  * believes and the comments the bead has been given. Each comment is to
  * reach the session once, as its text or within a count, except that a text
@@ -94,6 +95,13 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
    * the plugin first heard of it where it was watched from when the watcher
    * answers. */
   let believed: Told | undefined = hearing.told
+  /** What the session will believe once each message on its way reaches
+   * it. Comments are counted in the order messages are sent, so the counts
+   * below follow it. */
+  let toBelieve: Told | undefined = hearing.told
+  /** Each message on its way to the session, oldest first: the news it
+   * tells, or the bead as a message saying the watcher is back keeps it. */
+  const onItsWay: { readonly news: BeadNews | undefined; readonly keeps: Told | undefined }[] = []
   /** The last comment the session's count of comments covers, where it
    * counts them. A session that believes the bead gone counts them again from
    * the next bead line this server hears. */
@@ -108,16 +116,10 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
    * gives, so it may tell the comment within a count as well. */
   const lateWhereGone = new Set<number>()
 
-  /** The session is sent `news`, which must be of a change from what it
-   * believes, and must tell each comment it has not been told of exactly
-   * once, as its text or within a count, but for the two kinds of late text
-   * named below. */
+  /** The session is sent `news`, which must tell each comment it will not
+   * have been told of exactly once, as its text or within a count, but for
+   * the two kinds of late text named below. */
   const tell = (news: BeadNews) => {
-    if (!sameStanding(news.before, believed)) {
-      fail(
-        `a change from ${describe(news.before)} was told to a session that believes ${describe(believed)}`,
-      )
-    }
     const carried = news.comments.map(numberOf)
     for (const number of carried) {
       if (texted.has(number)) fail(`the text of comment ${number} was told twice`)
@@ -150,10 +152,31 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
     }
     for (const number of carried) texted.add(number)
     lateWhereGone.clear()
-    believed = news.now
+    toBelieve = news.now
     covered = news.now.is === 'bead' ? latestCount : undefined
-    hearing = { ...hearing, told: news.now }
-    history.push(`told ${describe(news.now)}, ${carried.length} texts, ${news.uncarried} more`)
+    onItsWay.push({ news, keeps: news.now })
+    history.push(`sent ${describe(news.now)}, ${carried.length} texts, ${news.uncarried} more`)
+  }
+
+  /** The oldest message on its way reaches the session, and must be of a
+   * change from what it believes. */
+  const deliver = () => {
+    const message = onItsWay.shift()
+    if (message === undefined) return
+    const { news, keeps } = message
+    if (news !== undefined && !sameStanding(news.before, believed)) {
+      fail(
+        `a change from ${describe(news.before)} was told to a session that believes ${describe(believed)}`,
+      )
+    }
+    believed = keeps
+    hearing = { ...hearing, told: keeps }
+    history.push(`reached the session`)
+  }
+
+  /** Every message on its way reaches the session. */
+  const deliverAll = () => {
+    while (onItsWay.length > 0) deliver()
   }
 
   const holding = () => down !== 'none'
@@ -179,6 +202,7 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
     }
     const after = standingOf(bead)
     if (believed === undefined) believed = after
+    toBelieve ??= after
     if (after.is === 'bead') {
       latestCount = after.comments ?? latestCount
       covered ??= latestCount
@@ -203,8 +227,11 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
     const released = release(hearing, standing)
     hearing = released.hearing
     if (released.news !== undefined) tell(released.news)
-    else if (back) hearing = { ...hearing, told: standing }
-    if (believed?.is !== 'bead') covered = undefined
+    else if (back) {
+      toBelieve = standing
+      onItsWay.push({ news: undefined, keeps: standing })
+    }
+    if (toBelieve?.is !== 'bead') covered = undefined
     down = 'none'
     reachedInOutage = false
   }
@@ -243,13 +270,14 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
       textedUpTo = bead.comments
       history.push('connected')
     },
+    deliver,
     tellDown: () => {
       if (connected || down === 'pending') return
       down = 'pending'
       history.push('down on its way')
     },
     settleDown: () => {
-      if (down !== 'pending') return
+      if (down !== 'pending' || onItsWay.length > 0) return
       if (random() < 0.7) {
         down = 'sent'
         reachedInOutage = true
@@ -266,6 +294,7 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
       releaseHeld(true)
     },
     restart: () => {
+      deliverAll()
       hearing = { told: hearing.told, held: undefined }
       standing = hearing.told
       covered = believed?.is === 'bead' ? believed.comments : undefined
@@ -283,6 +312,7 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
    * count shows. */
   const checkSettled = () => {
     steps.connect()
+    deliverAll()
     if (down === 'pending') {
       down = 'sent'
       reachedInOutage = true
@@ -290,6 +320,7 @@ const aSession = (seed: number, random: () => number, outage: boolean) => {
     batch()
     steps.tellBack()
     batch()
+    deliverAll()
     if (!sameStanding(believed, standingOf(bead))) {
       fail(
         `the session believes ${describe(believed)} of a bead that is ${describe(standingOf(bead))}`,
@@ -314,4 +345,27 @@ test('a session is told each comment once, and each change to its bead, however 
     session.checkSettled()
   }
   expect(true).toBe(true)
+})
+
+test('a comment told live by a message that reaches the session after its news is held back is not told again', () => {
+  const bead = (comments: number): Told => ({
+    is: 'bead',
+    title: 'the daily wallpaper timer calls dms',
+    status: statuses[0] as StatusWord,
+    ready: false,
+    comments,
+  })
+  const live = hear(
+    { told: bead(0), held: undefined },
+    bead(0),
+    bead(1),
+    [commentNumbered(1)],
+    false,
+  )
+  const heldBack = hear(connectionDown(live.hearing), bead(1), bead(1), [], true)
+
+  const released = release({ ...heldBack.hearing, told: live.news?.now }, bead(1))
+
+  expect(live.news?.comments).toEqual([commentNumbered(1)])
+  expect(released.news).toBeUndefined()
 })

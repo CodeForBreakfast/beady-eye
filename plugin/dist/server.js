@@ -31972,9 +31972,9 @@ var newsOfBatch = (before, now, comments) => ({
   dropped: 0,
   uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length)
 });
-var hold = (held, told, after, comments) => {
+var hold = (held, from, after, comments) => {
   const was = held ?? {
-    counted: countOf(told),
+    counted: countOf(from),
     comments: [],
     dropped: 0,
     uncarried: 0,
@@ -32005,9 +32005,10 @@ var connectionDown = (hearing) => hearing.held === undefined ? hearing : { ...he
 var hear = (hearing, before, after, comments, holding) => {
   if (holding) {
     const told = hearing.told ?? before ?? after;
-    if (told === undefined || after === undefined)
+    const from = before ?? told;
+    if (from === undefined || after === undefined)
       return { hearing, news: undefined };
-    return { hearing: { told, held: hold(hearing.held, told, after, comments) }, news: undefined };
+    return { hearing: { told, held: hold(hearing.held, from, after, comments) }, news: undefined };
   }
   const news = before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments);
   if (news !== undefined && isNews(news))

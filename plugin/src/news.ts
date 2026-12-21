@@ -97,20 +97,19 @@ const newsOfBatch = (before: Told, now: Told, comments: readonly Comment[]): Bea
 })
 
 /** Keep the comments the session would have been told live of a batch that
- * took the bead to `after`, counting from `told`, what the session was last
- * told, where nothing is held yet. The watcher sends a comment's text with
+ * took the bead to `after`, counting from `from` where nothing is held yet. The watcher sends a comment's text with
  * the count that gives it or after it, so a text beyond what a count gave is
  * late, and pays for a comment counted without one on its connection where
  * there is one. A text heard where the bead has gone is taken as one of a
  * comment the next count gives. */
 const hold = (
   held: Held | undefined,
-  told: Told,
+  from: Told,
   after: Told,
   comments: readonly Comment[],
 ): Held => {
   const was = held ?? {
-    counted: countOf(told),
+    counted: countOf(from),
     comments: [],
     dropped: 0,
     uncarried: 0,
@@ -145,7 +144,9 @@ export const connectionDown = (hearing: Hearing): Hearing =>
  * with `comments`, and the news for the session where it is told live and
  * something it acts on changed. Where news of the bead is `holding` back,
  * the batch is held for the message that carries that news, and a bead first
- * heard then is kept as what the session was told. */
+ * heard then is kept as what the session was told. Holding counts from the
+ * bead as last heard, which is what the session believes once each message
+ * on its way has reached it. */
 export const hear = (
   hearing: Hearing,
   before: Told | undefined,
@@ -155,8 +156,9 @@ export const hear = (
 ): { readonly hearing: Hearing; readonly news: BeadNews | undefined } => {
   if (holding) {
     const told = hearing.told ?? before ?? after
-    if (told === undefined || after === undefined) return { hearing, news: undefined }
-    return { hearing: { told, held: hold(hearing.held, told, after, comments) }, news: undefined }
+    const from = before ?? told
+    if (from === undefined || after === undefined) return { hearing, news: undefined }
+    return { hearing: { told, held: hold(hearing.held, from, after, comments) }, news: undefined }
   }
   const news =
     before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments)
