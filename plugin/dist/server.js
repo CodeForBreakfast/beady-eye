@@ -32097,7 +32097,9 @@ var commentsIn = (lines, bead) => filterMap(lines, (said) => said.line === "even
 var quoted = (text) => JSON.stringify(text);
 var plural = (count, one, many) => count === 1 ? one : many;
 var commentLine = ({ author, text }) => `${quoted(author)} commented: ${quoted(text)}`;
-var uncarriedBy = (before, now, carried) => before.is === "gone" || now.is === "gone" || before.comments === undefined || now.comments === undefined ? 0 : Math.max(0, now.comments - before.comments - carried);
+var countedFrom = (before, now) => before.is === "gone" || now.is === "gone" || before.comments === undefined || now.comments === undefined ? undefined : now.comments - before.comments;
+var uncarriedBy = (before, now, carried) => Math.max(0, (countedFrom(before, now) ?? carried) - carried);
+var carriedLateBy = (before, now, carried) => Math.max(0, carried - (countedFrom(before, now) ?? carried));
 var uncarriedLine = (uncarried, more) => uncarried === 0 ? [] : [
   `${uncarried} ${more ? "more " : ""}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`
 ];
@@ -32150,7 +32152,8 @@ var hold = (known, bead, before, after, lines) => {
   const comments = commentsIn(lines, bead);
   held.comments.push(...comments);
   if (before !== undefined && after !== undefined) {
-    held.uncarried += uncarriedBy(before, after, comments.length);
+    const counted = held.uncarried + uncarriedBy(before, after, comments.length);
+    held.uncarried = Math.max(0, counted - carriedLateBy(before, after, comments.length));
   }
   const over = held.comments.length - heldCommentsKept;
   if (over > 0) {

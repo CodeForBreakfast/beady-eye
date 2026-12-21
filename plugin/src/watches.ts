@@ -275,16 +275,27 @@ type Comment = ReturnType<typeof commentsIn>[number]
 
 const commentLine = ({ author, text }: Comment) => `${quoted(author)} commented: ${quoted(text)}`
 
-/** How many comments the bead's count says arrived from `before` to `now`
- * beyond the `carried` whose text the session is told, or none where either
- * gives no count. */
-const uncarriedBy = (before: Told, now: Told, carried: number) =>
+/** How many comments the bead's count says arrived from `before` to `now`,
+ * where both give a count. */
+const countedFrom = (before: Told, now: Told) =>
   before.is === 'gone' ||
   now.is === 'gone' ||
   before.comments === undefined ||
   now.comments === undefined
-    ? 0
-    : Math.max(0, now.comments - before.comments - carried)
+    ? undefined
+    : now.comments - before.comments
+
+/** How many comments the bead's count says arrived from `before` to `now`
+ * beyond the `carried` whose text the session is told, or none where either
+ * gives no count. */
+const uncarriedBy = (before: Told, now: Told, carried: number) =>
+  Math.max(0, (countedFrom(before, now) ?? carried) - carried)
+
+/** How many of the `carried` comments whose text a batch from `before` to
+ * `now` carries the bead's count gave before the batch, or none where either
+ * gives no count. */
+const carriedLateBy = (before: Told, now: Told, carried: number) =>
+  Math.max(0, carried - (countedFrom(before, now) ?? carried))
 
 /** The line telling the session that `uncarried` comments arrived whose text
  * it is not told, `more` than those whose text it is, where any did. */
@@ -384,7 +395,8 @@ const hold = (
   const comments = commentsIn(lines, bead)
   held.comments.push(...comments)
   if (before !== undefined && after !== undefined) {
-    held.uncarried += uncarriedBy(before, after, comments.length)
+    const counted = held.uncarried + uncarriedBy(before, after, comments.length)
+    held.uncarried = Math.max(0, counted - carriedLateBy(before, after, comments.length))
   }
   const over = held.comments.length - heldCommentsKept
   if (over > 0) {

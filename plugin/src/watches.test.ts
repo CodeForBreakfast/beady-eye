@@ -2519,6 +2519,29 @@ test('a comment counted before the watcher went down, whose text arrives while n
   )
 })
 
+test('a comment counted while news is held back, whose text arrives after, is told by its text alone', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(
+      theBead({ row: { comment_count: 1 } }),
+      { ...freshness('summit-works'), events: { unreadable: 'timeout' } },
+      commented('Mira Vance', 'Ship it.'),
+      journalled,
+    ),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+  const told = (await next)?.content ?? ''
+
+  expect(told).toContain(`${heading}\n- "Mira Vance" commented: "Ship it."\n`)
+  expect(told).not.toContain('arrived')
+})
+
 test('a bead first heard while a message saying the watcher is down is on its way is told what changed after', async () => {
   const place = aPlace()
   const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
