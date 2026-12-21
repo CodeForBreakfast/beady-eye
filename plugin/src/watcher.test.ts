@@ -31,6 +31,7 @@ import {
   askAbout,
   BeadId,
   ConfigUnreadable,
+  type Down,
   type Heard,
   othersMayTakeANameIn,
   ProjectAnswer,
@@ -107,8 +108,11 @@ const answerHeard = Result.succeed({
 } as const)
 
 /** What a watch hears when the socket at `path` lets it down `why`. */
-const downAt = (path: string, why: SocketDown['why']) =>
-  Result.fail(new SocketDown({ at: path, why }))
+const downAt = (path: string, why: SocketDown['why']) => letDown(new SocketDown({ at: path, why }))
+
+/** What a watch hears when the connection lets it down `why`, at whatever
+ * time it went down. */
+const letDown = (why: Down) => Result.fail({ why, at: expect.any(Number) })
 
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
   Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
@@ -588,7 +592,7 @@ test('a link to nothing is not believed', async () => {
 test('with nowhere to find a watcher the watcher is down', async () => {
   const session = watching(undefined)
 
-  expect(await session.next()).toEqual(Result.fail('nowhere'))
+  expect(await session.next()).toEqual(letDown('nowhere'))
 })
 
 test('the pause before connecting again grows to a limit', () => {
@@ -785,6 +789,26 @@ test('every watch a session makes shares one connection to the watcher', async (
   expect(second.connection).toBe(first.connection)
   expect(everyProject.connection).toBe(first.connection)
   expect(watcher.connections()).toBe(1)
+})
+
+test('every watch the shared connection lets down hears that it went down at one time', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  connection.end()
+  const one = await summitWorks.next()
+  const other = await harbour.next()
+
+  const when = (heard: Heard) => (Result.isFailure(heard) ? heard.failure.at : undefined)
+  expect(one).toEqual(downAt(path, 'closed'))
+  expect(other).toEqual(downAt(path, 'closed'))
+  expect(when(one)).toBeNumber()
+  expect(when(other)).toBe(when(one) as number)
 })
 
 test("each bead hears only what is said of it, closed by its own project's freshness line", async () => {

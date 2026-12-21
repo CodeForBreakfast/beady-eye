@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   Array as Arr,
   Cause,
+  Clock,
   Config,
   Context,
   Data,
@@ -195,8 +196,18 @@ export type Batch =
   | { readonly is: 'answer'; readonly lines: readonly AnswerLine[]; readonly freshness: Freshness }
   | { readonly is: 'refused'; readonly refused: RefusedLine }
 
+/** Milliseconds by a clock that setting the system's clock cannot move. */
+export const steadyNow = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+
+/** That the connection went down `why` at `at`, by `steadyNow`. Every watch
+ * the connection lets down hears the one time. */
+export interface LetDown {
+  readonly why: Down
+  readonly at: number
+}
+
 /** What a watch hears: a batch, or that the watcher is down. */
-export type Heard = Result.Result<Batch, Down>
+export type Heard = Result.Result<Batch, LetDown>
 
 export const Bead = Schema.Struct({ project: ProjectName, id: BeadId })
 export type Bead = typeof Bead.Type
@@ -769,8 +780,9 @@ export const shareTheWatcher = (
       while (carried.size === 0) yield* Queue.take(wanted)
       const ended = yield* Effect.result(connectOnce)
       if (Result.isSuccess(ended)) return
-      const { why } = ended.failure
-      for (const watching of carried.values()) yield* Queue.offer(watching.hears, Result.fail(why))
+      const letDown: LetDown = { why: ended.failure.why, at: yield* steadyNow }
+      for (const watching of carried.values())
+        yield* Queue.offer(watching.hears, Result.fail(letDown))
       const failed = yield* Ref.updateAndGet(failures, Num.increment)
       yield* Queue.take(wanted).pipe(
         Effect.timeoutOrElse({ duration: pauseAfter(failed, timing), orElse: () => Effect.void }),

@@ -51,6 +51,7 @@ import {
   type Down,
   type Freshness,
   type Heard,
+  type LetDown,
   type ProjectAnswer,
   type ProjectName,
   type Row,
@@ -59,6 +60,7 @@ import {
   SocketDown,
   StatusWord,
   shareTheWatcher,
+  steadyNow,
   type Unreachable,
   WatchedProjects,
   type WatcherLocation,
@@ -590,10 +592,6 @@ export const makeWatches: Effect.Effect<
   const tell = (said: Omit<News, 'told'>, unsent: Effect.Effect<void> = Effect.void) =>
     Queue.offer(news, { ...said, told: Effect.void, unsent })
 
-  /** Milliseconds by a clock that setting the system's clock cannot move, so
-   * an outage's minute is a minute. */
-  const steadyNow = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
-
   /** Run `check` once the watcher or a tracker has had a minute to come
    * back. */
   const inAMinute = (check: Effect.Effect<void>) =>
@@ -744,13 +742,12 @@ export const makeWatches: Effect.Effect<
       connection: connecting,
     }
     const firstHeard = Deferred.makeUnsafe<void>()
-    const goDown = (why: Down) =>
+    const goDown = ({ why, at }: LetDown) =>
       Effect.gen(function* () {
-        const now = yield* steadyNow
         const was = known.connection
-        known.connection = wentDown(was, why, now)
+        known.connection = wentDown(was, why, at)
         if (known.connection === was) return
-        yield* inAMinute(tellDownAt(now + Duration.toMillis(timing.quietFor)))
+        yield* inAMinute(tellDownAt(at + Duration.toMillis(timing.quietFor)))
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {

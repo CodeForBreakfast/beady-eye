@@ -30029,6 +30029,7 @@ var SaidLine = Union2([
   Struct({ line: Literal2("event"), project: ProjectName, event: EventRecord }),
   Struct({ line: Literal2("refused"), asked: String6, reason: String6 })
 ]).pipe(toTaggedUnion("line"));
+var steadyNow = map6(monotonicTimeNanos2, (nanos) => Number(nanos / 1000000n));
 var Bead = Struct({ project: ProjectName, id: BeadId });
 
 class ConfigUnreadable extends TaggedError2("ConfigUnreadable") {
@@ -30331,9 +30332,9 @@ var shareTheWatcher = (session) => gen2(function* () {
     const ended = yield* result2(connectOnce);
     if (isSuccess2(ended))
       return;
-    const { why } = ended.failure;
+    const letDown = { why: ended.failure.why, at: yield* steadyNow };
     for (const watching of carried.values())
-      yield* offer(watching.hears, fail2(why));
+      yield* offer(watching.hears, fail2(letDown));
     const failed = yield* updateAndGet(failures, increment);
     yield* take2(wanted).pipe(timeoutOrElse2({ duration: pauseAfter(failed, timing), orElse: () => void_3 }));
   });
@@ -32295,7 +32296,6 @@ var makeWatches = gen2(function* () {
     return;
   });
   const tell = (said, unsent = void_3) => offer(news, { ...said, told: void_3, unsent });
-  const steadyNow = map6(monotonicTimeNanos2, (nanos) => Number(nanos / 1000000n));
   const inAMinute = (check) => check.pipe(delay2(timing.quietFor), forkIn2(scope));
   const tellDownAt = (at) => gen2(function* () {
     const now = Math.max(yield* steadyNow, at);
@@ -32395,13 +32395,12 @@ var makeWatches = gen2(function* () {
       connection: connecting
     };
     const firstHeard = makeUnsafe2();
-    const goDown = (why) => gen2(function* () {
-      const now = yield* steadyNow;
+    const goDown = ({ why, at }) => gen2(function* () {
       const was = known.connection;
-      known.connection = wentDown(was, why, now);
+      known.connection = wentDown(was, why, at);
       if (known.connection === was)
         return;
-      yield* inAMinute(tellDownAt(now + toMillis(timing.quietFor)));
+      yield* inAMinute(tellDownAt(at + toMillis(timing.quietFor)));
     });
     const hearBatch = (batch) => gen2(function* () {
       known.connection = answered(known.connection);
