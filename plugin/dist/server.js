@@ -30334,8 +30334,13 @@ var shareTheWatcher = (session) => gen2(function* () {
     const ended = yield* result2(connectOnce);
     if (isSuccess2(ended))
       return;
-    const letDown = { why: ended.failure.why, at: yield* steadyNow };
-    yield* set2(lastDown, letDown.why);
+    const previous = yield* get5(lastDown);
+    const letDown = {
+      why: ended.failure.why,
+      at: yield* steadyNow,
+      failure: (previous?.failure ?? 0) + 1
+    };
+    yield* set2(lastDown, letDown);
     for (const watching of carried.values())
       yield* offer(watching.hears, fail2(letDown));
     const failed = yield* updateAndGet(failures, increment);
@@ -32034,17 +32039,19 @@ var owesBack = (connection) => {
   const telling = tellingOf(connection);
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === "pending");
 };
-var wentDown = (connection, why, now) => {
+var wentDown = (connection, why, now, failure) => {
   if (connection.is === "down") {
-    return equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now };
+    const heard = { ...connection, heard: failure };
+    return equals(connection.why, why) ? heard : { ...heard, why, reasonSince: now };
   }
   const ending = outageOf(connection);
   if (ending !== undefined) {
-    return wentDown({ is: "down", ...ending, telling: tellingOf(connection) }, why, now);
+    const telling = tellingOf(connection);
+    return wentDown({ is: "down", ...ending, heard: failure, telling }, why, now, failure);
   }
   const owed = owesBack(connection) ? tellingOf(connection) : undefined;
   const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } };
-  return { is: "down", why, since: now, reasonSince: now, telling };
+  return { is: "down", why, since: now, reasonSince: now, heard: failure, telling };
 };
 var answered = (connection, aboutTheBead) => ({
   is: "answering",
@@ -32095,8 +32102,8 @@ var settled = (connection, fate) => {
 };
 var sent = (connection) => settled(connection, "sent");
 var lost = (connection) => settled(connection, "lost");
-var toTellAt = (connections, now, quietFor, lastDown) => {
-  const hasHeardTheLatest = (connection) => connection.is === "down" && equals(connection.why, lastDown);
+var toTellAt = (connections, now, quietFor, lastFailure) => {
+  const hasHeardTheLatest = (connection) => connection.is === "down" && connection.heard === lastFailure;
   const isDue = (connection) => {
     const at = dueAt(connection, quietFor);
     return at !== undefined && at <= now && hasHeardTheLatest(connection);
@@ -32360,10 +32367,12 @@ var makeWatches = gen2(function* () {
     const now = Math.max(yield* steadyNow, at);
     const accepted = [...watches.values()].filter(isAccepted);
     const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]));
-    const why = yield* theWatcher.lastDown;
-    const told = toTellAt(connections, now, toMillis(timing.quietFor), why);
-    if (why === undefined || told.length === 0)
+    const lastDown = yield* theWatcher.lastDown;
+    const quietFor = toMillis(timing.quietFor);
+    const told = toTellAt(connections, now, quietFor, lastDown?.failure);
+    if (lastDown === undefined || told.length === 0)
       return;
+    const { why } = lastDown;
     const downs = told.flatMap(({ bead, known }) => {
       const { connection } = known;
       if (connection.is !== "down")
@@ -32457,9 +32466,9 @@ var makeWatches = gen2(function* () {
       connection: connecting
     };
     const firstHeard = makeUnsafe2();
-    const goDown = ({ why, at }) => gen2(function* () {
+    const goDown = ({ why, at, failure }) => gen2(function* () {
       const was = known.connection;
-      known.connection = wentDown(was, why, at);
+      known.connection = wentDown(was, why, at, failure);
       if (known.connection === was)
         return;
       const quietFor = toMillis(timing.quietFor);
