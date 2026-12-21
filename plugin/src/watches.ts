@@ -267,11 +267,18 @@ const changesFrom = (
   lines: readonly AnswerLine[],
   bead: Bead,
 ): string[] => {
+  const comments = commentsIn(lines, bead)
+  const commentLines = comments.map(
+    ({ author, text }) => `${quoted(author)} commented: ${quoted(text)}`,
+  )
   if (before.is === 'gone' || now.is === 'gone') {
-    if (before.is === now.is) return []
-    return now.is === 'gone'
-      ? ['It has gone from its tracker.']
-      : [`It is back in its tracker, ${now.status}.`]
+    const going =
+      before.is === now.is
+        ? []
+        : now.is === 'gone'
+          ? ['It has gone from its tracker.']
+          : [`It is back in its tracker, ${now.status}.`]
+    return [...going, ...commentLines]
   }
   const changes: string[] = []
   if (now.status !== before.status) {
@@ -284,10 +291,7 @@ const changesFrom = (
   if (now.ready !== before.ready) {
     changes.push(now.ready ? 'It became ready.' : 'It is no longer ready.')
   }
-  const comments = commentsIn(lines, bead)
-  for (const { author, text } of comments) {
-    changes.push(`${quoted(author)} commented: ${quoted(text)}`)
-  }
+  changes.push(...commentLines)
   const uncarried =
     now.comments === undefined || before.comments === undefined
       ? 0

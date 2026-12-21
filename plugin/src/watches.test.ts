@@ -2447,6 +2447,20 @@ test('a comment that changes nothing else, heard while the only message saying t
   expect(told?.content).toBe(`${heading}\n- "Mira Vance" commented: "Ship it."`)
 })
 
+test('a comment heard while a message saying the watcher is down is on its way is told with its text even where the bead then goes from its tracker', async () => {
+  const { watches, refused, connection, next } = await backWhileDownIsOnItsWay(
+    commented('Mira Vance', 'Ship it.'),
+  )
+
+  connection.write(said(gone('summit-works'), journalled))
+  await until(async () => (await Effect.runPromise(watches.watching)).text.includes('gone'))
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(
+    `- It has gone from its tracker.\n- "Mira Vance" commented: "Ship it."\n`,
+  )
+})
+
 test('a bead unwatched while a message saying the watcher is down is on its way is not told of once that message is lost', async () => {
   const { watches, refused, next } = await backWhileDownIsOnItsWay(startedLine)
 

@@ -32093,10 +32093,11 @@ var commentsIn = (lines, bead) => filterMap(lines, (said) => said.line === "even
 var quoted = (text) => JSON.stringify(text);
 var plural = (count, one, many) => count === 1 ? one : many;
 var changesFrom = (before, now, lines, bead) => {
+  const comments = commentsIn(lines, bead);
+  const commentLines = comments.map(({ author, text }) => `${quoted(author)} commented: ${quoted(text)}`);
   if (before.is === "gone" || now.is === "gone") {
-    if (before.is === now.is)
-      return [];
-    return now.is === "gone" ? ["It has gone from its tracker."] : [`It is back in its tracker, ${now.status}.`];
+    const going = before.is === now.is ? [] : now.is === "gone" ? ["It has gone from its tracker."] : [`It is back in its tracker, ${now.status}.`];
+    return [...going, ...commentLines];
   }
   const changes = [];
   if (now.status !== before.status) {
@@ -32106,10 +32107,7 @@ var changesFrom = (before, now, lines, bead) => {
   if (now.ready !== before.ready) {
     changes.push(now.ready ? "It became ready." : "It is no longer ready.");
   }
-  const comments = commentsIn(lines, bead);
-  for (const { author, text } of comments) {
-    changes.push(`${quoted(author)} commented: ${quoted(text)}`);
-  }
+  changes.push(...commentLines);
   const uncarried = now.comments === undefined || before.comments === undefined ? 0 : now.comments - before.comments - comments.length;
   if (uncarried > 0) {
     const more = comments.length > 0 ? "more " : "";
