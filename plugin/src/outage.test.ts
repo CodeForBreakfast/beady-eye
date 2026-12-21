@@ -5,6 +5,7 @@ import {
   backNow,
   type Connection,
   connecting,
+  dueAt,
   lost,
   offered,
   sent,
@@ -34,8 +35,9 @@ type Message =
   | {
       readonly is: 'down'
       readonly id: number
-      readonly at: number
       readonly downs: ReadonlyMap<Bead, Down>
+      /** The outage each bead it tells of is in. */
+      readonly outages: ReadonlyMap<Bead, number>
     }
   | { readonly is: 'back'; readonly beads: readonly Bead[] }
 
@@ -47,7 +49,11 @@ type Message =
 const aSession = (seed: number) => {
   const connections = new Map<Bead, Connection>(beads.map((bead) => [bead, connecting]))
   const believed = new Map<Bead, Down>()
-  /** When the message saying each bead is down that was last lost went out,
+  /** The outage each bead is in or last was, numbered in the order they
+   * began, since several can begin and end in one moment. */
+  const outages = new Map<Bead, number>()
+  let outagesBegun = 0
+  /** The outage of the message saying each bead is down that was last lost,
    * so that only a message from the outage it is in excuses its silence. */
   const lostFrom = new Map<Bead, number>()
   /** Beads whose message saying the watcher is back could not be sent, so
@@ -151,7 +157,8 @@ const aSession = (seed: number) => {
       })
       connections.set(bead, offered(connection))
     }
-    queue.push({ is: 'down', id, at: now, downs })
+    const inOutages = new Map([...downs.keys()].map((bead) => [bead, outages.get(bead) ?? -1]))
+    queue.push({ is: 'down', id, downs, outages: inOutages })
     history.push(`message ${id} tells of ${told.join(' and ')}`)
   }
 
@@ -188,18 +195,33 @@ const aSession = (seed: number) => {
     history.push(`waited to ${now}`)
   }
 
+  /** When the outage the bead is in or carries began, where it is in one. */
+  const outageSince = (connection: Connection) =>
+    connection.is === 'down'
+      ? connection.since
+      : connection.is === 'answering'
+        ? connection.ending?.since
+        : undefined
+
   const goDown = (bead: Bead, why: Down) => {
     const was = connections.get(bead) as Connection
-    if (was.is !== 'down' && willBelieve(bead) === undefined) lastOffered.delete(bead)
+    const goesOn = outageSince(was) !== undefined
+    if (!goesOn) outages.set(bead, outagesBegun++)
+    if (!goesOn && willBelieve(bead) === undefined) lastOffered.delete(bead)
     const is = wentDown(was, why, now)
     connections.set(bead, is)
-    if (is !== was) timers.push(now + quietFor)
     history.push(`${bead} down: ${reasons.indexOf(why)}`)
+    if (is === was) return
+    const due = dueAt(is, quietFor) ?? now + quietFor
+    timers.push(due)
+    if (due <= now) wait(0)
   }
 
-  const answer = (bead: Bead) => {
-    connections.set(bead, answered(connections.get(bead) as Connection, true))
-    history.push(`${bead} answers`)
+  /** The watcher answers on the bead's connection, for the bead or only for
+   * its project. */
+  const answer = (bead: Bead, aboutTheBead = true) => {
+    connections.set(bead, answered(connections.get(bead) as Connection, aboutTheBead))
+    history.push(aboutTheBead ? `${bead} answers` : `${bead}'s project answers`)
     tellBack()
   }
 
@@ -220,10 +242,12 @@ const aSession = (seed: number) => {
     for (const [bead, why] of message.downs) {
       const connection = connections.get(bead) as Connection
       if (!reaches) {
-        lostFrom.set(bead, message.at)
+        const outage = message.outages.get(bead) ?? -1
+        lostFrom.set(bead, outage)
         const last = lastOffered.get(bead)
         if (last !== undefined && Equal.equals(last.why, why)) last.lost = true
-        const fromAnEarlierOutage = connection.is === 'down' && message.at < connection.since
+        const fromAnEarlierOutage =
+          outageSince(connection) !== undefined && outage !== outages.get(bead)
         if (fromAnEarlierOutage && willBelieve(bead) === undefined) lastOffered.delete(bead)
         connections.set(bead, lost(connection))
         continue
@@ -250,7 +274,7 @@ const aSession = (seed: number) => {
       if (connection.is !== 'down') continue
       const { since, reasonSince, telling, why } = connection
       const told = willBelieve(bead) !== undefined
-      const lostInOutage = (lostFrom.get(bead) ?? -1) >= since
+      const lostInOutage = lostFrom.get(bead) === outages.get(bead)
       if (now >= since + quietFor && !told && !lostInOutage) {
         fail(`${bead} has been down a minute and the session was told nothing`)
       }
@@ -274,7 +298,7 @@ const aSession = (seed: number) => {
   return { goDown, answer, wait, settle, check, checkAllBack }
 }
 
-test('the session is told of every outage once it has lasted a minute, and never sooner', () => {
+test('the session is told of every outage once it has lasted a minute, and never sooner, though the watcher answers only for a bead’s project', () => {
   for (let seed = 1; seed <= 2_000; seed++) {
     const random = seeded(seed)
     const pick = <T>(from: readonly T[]) => from[Math.floor(random() * from.length)] as T
@@ -282,7 +306,8 @@ test('the session is told of every outage once it has lasted a minute, and never
     for (let step = 0; step < 80; step++) {
       const roll = random()
       if (roll < 0.3) session.goDown(pick(beads), pick(reasons))
-      else if (roll < 0.45) session.answer(pick(beads))
+      else if (roll < 0.4) session.answer(pick(beads))
+      else if (roll < 0.45) session.answer(pick(beads), false)
       else if (roll < 0.75) session.wait(Math.floor(random() * quietFor * 1.5))
       else session.settle(random() < 0.8)
       session.check()
