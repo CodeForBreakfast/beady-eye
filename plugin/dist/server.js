@@ -31958,7 +31958,6 @@ var Told = Union2([
   }),
   Struct({ is: Literal2("gone") })
 ]);
-var heldCommentsKept = 50;
 var countOf = (told) => told.is === "bead" ? told.comments : undefined;
 var countedSince = (from, now) => {
   const count = countOf(now);
@@ -31968,67 +31967,23 @@ var uncarriedOf = (gained, carried) => Math.max(0, (gained ?? carried) - carried
 var newsOfBatch = (before, now, comments) => ({
   before,
   now,
-  comments,
-  dropped: 0,
+  comments: before.is === "gone" || now.is === "gone" ? [] : comments,
   uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length)
 });
-var hold = (held, from, after, comments) => {
-  const was = held ?? {
-    counted: countOf(from),
-    comments: [],
-    dropped: 0,
-    uncarried: 0,
-    textDue: 0,
-    ahead: 0
-  };
-  const kept = [...was.comments, ...comments];
-  const over = Math.max(0, kept.length - heldCommentsKept);
-  const texts = { comments: kept.slice(over), dropped: was.dropped + over };
-  const count = countOf(after);
-  const carried = was.ahead + comments.length;
-  if (count === undefined)
-    return { ...was, ...texts, ahead: carried };
-  if (was.counted === undefined)
-    return { ...was, ...texts, counted: count, ahead: 0 };
-  const gained = Math.max(0, count - was.counted);
-  const untexted = uncarriedOf(gained, carried);
-  const late = Math.min(Math.max(0, carried - gained), was.textDue);
-  return {
-    ...texts,
-    counted: count,
-    uncarried: was.uncarried + untexted - late,
-    textDue: was.textDue + untexted - late,
-    ahead: 0
-  };
-};
-var connectionDown = (hearing) => hearing.held === undefined ? hearing : { ...hearing, held: { ...hearing.held, textDue: 0 } };
-var hear = (hearing, before, after, comments, holding) => {
-  if (holding) {
-    const told = hearing.told ?? before ?? after;
-    const from = before ?? told;
-    if (from === undefined || after === undefined)
-      return { hearing, news: undefined };
-    return { hearing: { told, held: hold(hearing.held, from, after, comments) }, news: undefined };
-  }
+var hear = (told, before, after, comments, holding) => {
+  if (holding)
+    return { told: told ?? before ?? after, news: undefined };
   const news = before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments);
   if (news !== undefined && isNews(news))
-    return { hearing, news };
-  const keep = equals(hearing.told, before) && !equals(before, after);
-  return { hearing: keep ? { ...hearing, told: after } : hearing, news: undefined };
+    return { told, news };
+  const keep = equals(told, before) && !equals(before, after);
+  return { told: keep ? after : told, news: undefined };
 };
-var release2 = (hearing, heard) => {
-  const { told, held } = hearing;
-  const kept = { ...hearing, held: undefined };
+var release2 = (told, heard) => {
   if (told === undefined || heard === undefined)
-    return { hearing: kept, news: undefined };
-  const news = held === undefined ? newsOfBatch(told, heard, []) : {
-    before: told,
-    now: heard,
-    comments: held.comments,
-    dropped: held.dropped,
-    uncarried: held.uncarried
-  };
-  return { hearing: kept, news: isNews(news) ? news : undefined };
+    return;
+  const news = newsOfBatch(told, heard, []);
+  return isNews(news) ? news : undefined;
 };
 var quoted = (text) => JSON.stringify(text);
 var plural = (count, one, many) => count === 1 ? one : many;
@@ -32048,19 +32003,15 @@ var standingChangesFrom = (before, now) => {
   }
   return changes;
 };
-var isNews = (news) => standingChangesFrom(news.before, news.now).length > 0 || news.comments.length > 0 || news.dropped > 0 || news.uncarried > 0;
-var linesOf = (named, news) => {
-  const { before, now, comments, dropped, uncarried } = news;
-  const droppedLine = dropped === 0 ? [] : [
-    `${dropped} earlier ${plural(dropped, "comment", "comments")} on ${named} ${plural(dropped, "was", "were")} not kept. Read ${plural(dropped, "it", "them")} with bd.`
-  ];
-  const more = comments.length + dropped > 0;
+var isNews = (news) => standingChangesFrom(news.before, news.now).length > 0 || news.comments.length > 0 || news.uncarried > 0;
+var linesOf = (news) => {
+  const { before, now, comments, uncarried } = news;
+  const more = comments.length > 0;
   const uncarriedLine = uncarried === 0 ? [] : [
     `${uncarried} ${more ? "more " : ""}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`
   ];
   return [
     ...standingChangesFrom(before, now),
-    ...droppedLine,
     ...comments.map(({ author, text }) => `${quoted(author)} commented: ${quoted(text)}`),
     ...uncarriedLine
   ];
@@ -32224,7 +32175,7 @@ var newsTelling = (bead, news) => {
   return {
     content: [
       `${named(bead)}, ${quoted(title)}, has changed.`,
-      ...linesOf(named(bead), news).map((change) => `- ${change}`)
+      ...linesOf(news).map((change) => `- ${change}`)
     ].join(`
 `),
     block: now.is === "bead" ? { is: "bead", project: bead.project, id: bead.id, status: now.status, ready: now.ready } : { is: "gone", project: bead.project, id: bead.id }
@@ -32387,13 +32338,12 @@ var makeWatches = gen2(function* () {
       const again = was.is === "refused" && was.reason === batch.refused.reason;
       return again ? undefined : { ...watchRefused(bead, batch.refused.reason), told: void_3 };
     }
-    const { hearing, news } = hear(known, before, after, commentsIn(batch.lines, bead), owesBack(known.connection));
-    known.held = hearing.held;
+    const { told, news } = hear(known.told, before, after, commentsIn(batch.lines, bead), owesBack(known.connection));
     const said = newsTelling(bead, news);
     if (said !== undefined)
       return { ...said, told: keep };
-    if (hearing.told !== known.told)
-      yield* keepTold(known, hearing.told);
+    if (told !== known.told)
+      yield* keepTold(known, told);
     return;
   });
   const tell = (said, unsent = void_3) => offer(news, { ...said, told: void_3, unsent });
@@ -32436,11 +32386,7 @@ var makeWatches = gen2(function* () {
     yield* tellDownAt(due).pipe(ensuring2(sync2(() => checksDue.delete(due))), delay2(wait), forkIn2(scope));
   });
   const tellWhatWasHeld = suspend2(() => flatMap3(steadyNow, tellDownAt).pipe(andThen2(tellBackOnceAllAre)));
-  const takeHeld = (bead, known) => {
-    const { hearing, news } = release2(known, heardOf(known.standing));
-    known.held = hearing.held;
-    return newsTelling(bead, news);
-  };
+  const takeHeld = (bead, known) => newsTelling(bead, release2(known.told, heardOf(known.standing)));
   const releaseHeld = (downs) => forEach2(downs, ({ bead, known }) => suspend2(() => {
     if (watches.get(keyOf(bead))?.known !== known || owesBack(known.connection)) {
       return void_3;
@@ -32502,13 +32448,11 @@ var makeWatches = gen2(function* () {
     const known = {
       standing: told ?? { is: "unheard" },
       told,
-      connection: connecting,
-      held: undefined
+      connection: connecting
     };
     const firstHeard = makeUnsafe2();
     const goDown = ({ why, at }) => gen2(function* () {
       const was = known.connection;
-      known.held = connectionDown(known).held;
       known.connection = wentDown(was, why, at);
       if (known.connection === was)
         return;

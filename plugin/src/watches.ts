@@ -26,16 +26,7 @@ import {
   Stream,
   SubscriptionRef,
 } from 'effect'
-import {
-  type BeadNews,
-  connectionDown,
-  type Held,
-  hear,
-  linesOf,
-  quoted,
-  release,
-  Told,
-} from './news'
+import { type BeadNews, hear, linesOf, quoted, release, Told } from './news'
 import {
   answered,
   backNow,
@@ -127,9 +118,6 @@ interface Known {
    * disk, so a change a server never told is told by the next. */
   told: Told | undefined
   connection: Connection
-  /** The comments heard while news of the bead is held back, for the
-   * message that carries that news. */
-  held: Held | undefined
 }
 
 /** Why the watcher cannot watch the bead, where it cannot. */
@@ -261,7 +249,7 @@ const newsTelling = (bead: Bead, news: BeadNews | undefined): Omit<News, 'told'>
   return {
     content: [
       `${named(bead)}, ${quoted(title)}, has changed.`,
-      ...linesOf(named(bead), news).map((change) => `- ${change}`),
+      ...linesOf(news).map((change) => `- ${change}`),
     ].join('\n'),
     block:
       now.is === 'bead'
@@ -529,17 +517,16 @@ export const makeWatches: Effect.Effect<
           ? undefined
           : { ...watchRefused(bead, batch.refused.reason), told: Effect.void }
       }
-      const { hearing, news } = hear(
-        known,
+      const { told, news } = hear(
+        known.told,
         before,
         after,
         commentsIn(batch.lines, bead),
         owesBack(known.connection),
       )
-      known.held = hearing.held
       const said = newsTelling(bead, news)
       if (said !== undefined) return { ...said, told: keep }
-      if (hearing.told !== known.told) yield* keepTold(known, hearing.told)
+      if (told !== known.told) yield* keepTold(known, told)
       return undefined
     })
 
@@ -607,13 +594,9 @@ export const makeWatches: Effect.Effect<
     Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
-  /** What changed in `bead` since the session was last told of it, with
-   * each comment held while its news was held back. */
-  const takeHeld = (bead: Bead, known: Known) => {
-    const { hearing, news } = release(known, heardOf(known.standing))
-    known.held = hearing.held
-    return newsTelling(bead, news)
-  }
+  /** What changed in `bead` since the session was last told of it. */
+  const takeHeld = (bead: Bead, known: Known) =>
+    newsTelling(bead, release(known.told, heardOf(known.standing)))
 
   /** Tell the session what each of `downs` it still watches heard while the
    * message saying it was down held its news back, where that message was
@@ -716,13 +699,11 @@ export const makeWatches: Effect.Effect<
       standing: told ?? { is: 'unheard' },
       told,
       connection: connecting,
-      held: undefined,
     }
     const firstHeard = Deferred.makeUnsafe<void>()
     const goDown = ({ why, at }: LetDown) =>
       Effect.gen(function* () {
         const was = known.connection
-        known.held = connectionDown(known).held
         known.connection = wentDown(was, why, at)
         if (known.connection === was) return
         const quietFor = Duration.toMillis(timing.quietFor)
