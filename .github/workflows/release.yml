@@ -869,15 +869,22 @@ jobs:
       # publishes that way.
       #
       # The dist-tag comes from the plan, so a candidate never moves `latest`.
+      #
+      # This job holds the right to publish, so it runs no dependency's code.
+      # It installs nothing, builds nothing and runs none of the package's
+      # own scripts. It publishes the committed bundle. The flake's
+      # plugin-bundle check, in the CI verdict awaited above, proves that
+      # bundle is what the source and the fixed-output modules build. The
+      # detect job rebuilds a candidate's bundle from those modules when it
+      # stamps the candidate.
       - name: npm publish
         if: github.event.inputs.from != 'announce'
         run: |
-          nix develop -c sh -c 'cd plugin && bun install --frozen-lockfile && bun run build'
           package=$(jq -r .name plugin/package.json)
           if [ -n "$(nix develop -c npm view "$package@$VERSION" version 2> /dev/null)" ]; then
             echo "$package@$VERSION is already on npm"
           else
-            nix develop -c npm publish ./plugin --access public --tag "$NPM_TAG"
+            nix develop -c npm publish ./plugin --access public --tag "$NPM_TAG" --ignore-scripts
           fi
         env:
           NPM_TAG: ${{ steps.plan.outputs.npm_tag }}
