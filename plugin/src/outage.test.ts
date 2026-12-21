@@ -6,6 +6,7 @@ import {
   type Connection,
   connecting,
   dueAt,
+  latestReason,
   lost,
   offered,
   sent,
@@ -80,7 +81,11 @@ const aSession = (seed: number, random: () => number) => {
   /** The reason in the latest message saying each bead is down, when the
    * bead went down for it, and whether it was lost, until the session is told
    * the bead is back. */
-  const lastOffered = new Map<Bead, { why: Down; reasonSince: number; lost: boolean }>()
+  const lastOffered = new Map<Bead, { why: Down; reasonFrom: number; lost: boolean }>()
+  /** Each bead's reason in the outage it is in or carries, and the number
+   * of the failure that began it, since several failures can fall in one
+   * moment. */
+  const reasonOf = new Map<Bead, { why: Down; from: number }>()
   const queue: Message[] = []
   const history: string[] = []
   const timers: number[] = []
@@ -124,7 +129,7 @@ const aSession = (seed: number, random: () => number) => {
       last?.lost === true &&
       Equal.equals(last.why, why) &&
       connection.is === 'down' &&
-      connection.reasonSince === last.reasonSince
+      reasonOf.get(bead)?.from === last.reasonFrom
     )
   }
 
@@ -175,7 +180,7 @@ const aSession = (seed: number, random: () => number) => {
       downs.set(bead, connection.why)
       lastOffered.set(bead, {
         why: connection.why,
-        reasonSince: connection.reasonSince,
+        reasonFrom: reasonOf.get(bead)?.from ?? -1,
         lost: false,
       })
       connections.set(bead, offered(connection))
@@ -266,6 +271,10 @@ const aSession = (seed: number, random: () => number) => {
     const goesOn = outageSince(was) !== undefined
     if (!goesOn) outages.set(bead, outagesBegun++)
     if (!goesOn && willBelieve(bead) === undefined) lastOffered.delete(bead)
+    const reason = reasonOf.get(bead)
+    if (!goesOn || reason === undefined || !Equal.equals(reason.why, why)) {
+      reasonOf.set(bead, { why, from: failure })
+    }
     const is = wentDown(was, why, at, failure)
     connections.set(bead, is)
     history.push(`${bead} hears down: ${reasons.indexOf(why)} from ${at}`)
@@ -501,4 +510,21 @@ test('a lost message from an earlier outage does not hold back the first message
   expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor, 3)).toEqual([
     'smt-4kd3p.20',
   ])
+})
+
+test('a reason that clears and returns in the moment a message gave it falls due a minute on once that message is lost', () => {
+  const [returning, between] = reasons as [Down, Down]
+  const pending = offered(wentDown(connecting, returning, 0, 1))
+  const unsent = lost(wentDown(wentDown(pending, between, 0, 2), returning, 0, 3))
+
+  expect(dueAt(unsent, quietFor)).toBe(quietFor)
+})
+
+test('the reason the watcher is down is the one a bead heard last, though a bead yet to hear it went down in the same moment', () => {
+  const [older, newer] = reasons as [Down, Down]
+  const lags = wentDown(connecting, older, 0, 1)
+  const leads = wentDown(lags, newer, 0, 2)
+
+  expect(latestReason([lags, leads])).toBe(newer)
+  expect(latestReason([leads, lags])).toBe(newer)
 })

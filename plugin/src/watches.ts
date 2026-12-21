@@ -33,6 +33,7 @@ import {
   type Connection,
   connecting,
   dueAt,
+  latestReason,
   lost,
   offered,
   owesBack,
@@ -123,18 +124,6 @@ interface Known {
 /** Why the watcher cannot watch the bead, where it cannot. */
 const downBecause = (connection: Connection) =>
   connection.is === 'down' ? connection.why : undefined
-
-/** Why the watcher is down, as the latest of `connections` to be let down
- * gives it. Every watch hears the one connection to the watcher, so the
- * latest reason is the one that holds now. */
-const latestDown = (connections: readonly Connection[]) => {
-  const down = connections.filter((connection) => connection.is === 'down')
-  return down.reduce<(typeof down)[number] | undefined>(
-    (latest, connection) =>
-      latest === undefined || connection.reasonSince > latest.reasonSince ? connection : latest,
-    undefined,
-  )?.why
-}
 
 /** Whether the session has been told it watches a bead. Only a watch it has
  * not been told of can still be refused. An accepting watch's `answer` is done
@@ -1093,7 +1082,7 @@ export const makeWatches: Effect.Effect<
     watching: Effect.sync(() => {
       const all = [...watches.values()]
       if (all.length === 0) return told('This session watches no beads.')
-      const down = latestDown(all.map(({ known }) => known.connection))
+      const down = latestReason(all.map(({ known }) => known.connection))
       const answered = all.some(({ known }) => known.connection.is === 'answering')
       return told(
         [
