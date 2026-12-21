@@ -12,6 +12,7 @@ import {
   toTellAt,
   wentDown,
 } from './outage'
+import { seeded } from './seeded'
 import { ConfigUnreadable, type Down, SocketDown } from './watcher'
 
 const quietFor = 60_000
@@ -37,17 +38,6 @@ type Message =
       readonly downs: ReadonlyMap<Bead, Down>
     }
   | { readonly is: 'back'; readonly beads: readonly Bead[] }
-
-/** Numbers in [0, 1), the same run of them from the same seed. */
-const seeded = (seed: number) => {
-  let state = seed
-  return () => {
-    state = (state + 0x6d2b79f5) | 0
-    let t = Math.imul(state ^ (state >>> 15), 1 | state)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
 
 /** Two watched beads and a session, driven as the plugin drives them: a
  * timer runs at each moment a bead could fall due, a message about an

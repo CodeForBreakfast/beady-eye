@@ -15,6 +15,7 @@ import { NodeFileSystem } from '@effect/platform-node'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Duration, Effect, FileSystem, Layer, Scheduler, Schema, Stream } from 'effect'
+import { heldCommentsKept } from './news'
 import { buildServer } from './server'
 import {
   anId,
@@ -29,7 +30,6 @@ import {
   watchesReading,
 } from './test-watcher'
 import { SessionId, type Timing } from './watcher'
-import { heldCommentsKept } from './watches'
 
 afterEach(cleanUpAfterEach)
 

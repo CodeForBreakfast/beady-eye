@@ -12,7 +12,6 @@ import {
   Deferred,
   Duration,
   Effect,
-  Equal,
   Fiber,
   FiberSet,
   FileSystem,
@@ -27,6 +26,7 @@ import {
   Stream,
   SubscriptionRef,
 } from 'effect'
+import { type BeadNews, type Held, hear, linesOf, quoted, release, Told } from './news'
 import {
   answered,
   backNow,
@@ -47,7 +47,6 @@ import {
   type Batch,
   Bead,
   type BeadId,
-  CommentCount,
   type Down,
   type Freshness,
   type Heard,
@@ -58,7 +57,7 @@ import {
   type Said,
   type SessionId,
   SocketDown,
-  StatusWord,
+  type StatusWord,
   shareTheWatcher,
   steadyNow,
   type Unreachable,
@@ -104,22 +103,6 @@ export interface News {
   readonly unsent?: Effect.Effect<void>
 }
 
-const Told = Schema.Union([
-  Schema.Struct({
-    is: Schema.Literal('bead'),
-    title: Schema.String,
-    status: StatusWord,
-    ready: Schema.Boolean,
-    comments: Schema.optionalKey(CommentCount),
-    closeReason: Schema.optionalKey(Schema.String),
-  }),
-  Schema.Struct({ is: Schema.Literal('gone') }),
-])
-
-/** What the session was last told of a bead, which is what the watcher last
- * said of it but for a refusal. */
-type Told = typeof Told.Type
-
 /** What the watcher last said of a watched bead. A refusal keeps what was
  * heard of the bead before it, which the next batch is compared with. */
 type Standing =
@@ -137,18 +120,6 @@ interface Known {
   /** The comments heard while news of the bead is held back, for the
    * message that carries that news. */
   held: Held | undefined
-}
-
-/** The comments heard on a bead while news of it was held back, as the
- * session would have been told them: the bead as it was heard when holding
- * began, each comment whose text was heard, how many more its count says
- * arrived, and how many of the oldest texts were dropped to keep
- * `heldCommentsKept`. */
-interface Held {
-  readonly from: Told
-  readonly comments: Comment[]
-  uncarried: number
-  dropped: number
 }
 
 /** Why the watcher cannot watch the bead, where it cannot. */
@@ -272,105 +243,16 @@ const commentsIn = (lines: readonly AnswerLine[], bead: Bead) =>
       : Result.failVoid,
   )
 
-/** Text a tracker's writer chose, on one line in quotes, so it cannot pass
- * for a line of the message. */
-const quoted = (text: string) => JSON.stringify(text)
-
-const plural = (count: number, one: string, many: string) => (count === 1 ? one : many)
-
-type Comment = ReturnType<typeof commentsIn>[number]
-
-const commentLine = ({ author, text }: Comment) => `${quoted(author)} commented: ${quoted(text)}`
-
-/** How many comments the bead's count says arrived from `before` to `now`,
- * where both give a count. */
-const countedFrom = (before: Told, now: Told) =>
-  before.is === 'gone' ||
-  now.is === 'gone' ||
-  before.comments === undefined ||
-  now.comments === undefined
-    ? undefined
-    : now.comments - before.comments
-
-/** How many comments the bead's count says arrived from `before` to `now`
- * beyond the `carried` whose text the session is told, or none where either
- * gives no count. */
-const uncarriedBy = (before: Told, now: Told, carried: number) =>
-  Math.max(0, (countedFrom(before, now) ?? carried) - carried)
-
-/** How many of the `carried` comments whose text a batch from `before` to
- * `now` carries the bead's count gave before the batch, or none where either
- * gives no count. */
-const carriedLateBy = (before: Told, now: Told, carried: number) =>
-  Math.max(0, carried - (countedFrom(before, now) ?? carried))
-
-/** The line telling the session that `uncarried` comments arrived whose text
- * it is not told, `more` than those whose text it is, where any did. */
-const uncarriedLine = (uncarried: number, more: boolean) =>
-  uncarried === 0
-    ? []
-    : [
-        `${uncarried} ${more ? 'more ' : ''}${plural(uncarried, 'comment', 'comments')} arrived. Read ${plural(uncarried, 'it', 'them')} with bd.`,
-      ]
-
-/** What the session is told of the bead itself going from `before` to `now`:
- * its status, its readiness, and its going from its tracker or coming back. */
-const standingChangesFrom = (before: Told, now: Told): string[] => {
-  if (before.is === 'gone' || now.is === 'gone') {
-    if (before.is === now.is) return []
-    return now.is === 'gone'
-      ? ['It has gone from its tracker.']
-      : [`It is back in its tracker, ${now.status}.`]
-  }
-  const changes: string[] = []
-  if (now.status !== before.status) {
-    const reason =
-      now.status === 'closed' && now.closeReason !== undefined
-        ? `, with the reason ${quoted(now.closeReason)}`
-        : ''
-    changes.push(`Its status went from ${before.status} to ${now.status}${reason}.`)
-  }
-  if (now.ready !== before.ready) {
-    changes.push(now.ready ? 'It became ready.' : 'It is no longer ready.')
-  }
-  return changes
-}
-
-/** What the session is told of the change from `before` to `now`, line by
- * line: a status, readiness, the bead going or coming back, and comments. */
-const changesFrom = (
-  before: Told,
-  now: Told,
-  lines: readonly AnswerLine[],
-  bead: Bead,
-): string[] => {
-  const comments = commentsIn(lines, bead)
-  return [
-    ...standingChangesFrom(before, now),
-    ...comments.map(commentLine),
-    ...uncarriedLine(uncarriedBy(before, now, comments.length), comments.length > 0),
-  ]
-}
-
-/** The message for the session where `bead` went from `before` to `now`
- * with something a waiting session acts on. */
-const newsOf = (bead: Bead, before: Told, now: Told, lines: readonly AnswerLine[]) =>
-  newsTelling(bead, before, now, changesFrom(before, now, lines, bead))
-
-/** The message for the session telling `changes` to `bead`, which went from
- * `before` to `now`, where there are any. */
-const newsTelling = (
-  bead: Bead,
-  before: Told,
-  now: Told,
-  changes: readonly string[],
-): Omit<News, 'told'> | undefined => {
-  if (changes.length === 0) return undefined
+/** The message for the session telling it `news` of `bead`, where there is
+ * any. */
+const newsTelling = (bead: Bead, news: BeadNews | undefined): Omit<News, 'told'> | undefined => {
+  if (news === undefined) return undefined
+  const { before, now } = news
   const title = now.is === 'bead' ? now.title : before.is === 'bead' ? before.title : ''
   return {
     content: [
       `${named(bead)}, ${quoted(title)}, has changed.`,
-      ...changes.map((change) => `- ${change}`),
+      ...linesOf(named(bead), news).map((change) => `- ${change}`),
     ].join('\n'),
     block:
       now.is === 'bead'
@@ -380,54 +262,6 @@ const newsTelling = (
 }
 
 const named = ({ project, id }: Bead) => `${id} in ${project}`
-
-/** The most comments on a bead whose text is kept while news of it is held
- * back from the session. A message telling the rest says how many earlier
- * ones were dropped. */
-export const heldCommentsKept = 50
-
-/** Keep in `known` the comments the session would have been told live of a
- * batch that took `bead` from `before` to `after`. */
-const hold = (
-  known: Known,
-  bead: Bead,
-  before: Told | undefined,
-  after: Told | undefined,
-  lines: readonly AnswerLine[],
-) => {
-  const from = before ?? after
-  if (from === undefined) return
-  const held = known.held ?? { from, comments: [], uncarried: 0, dropped: 0 }
-  known.held = held
-  const comments = commentsIn(lines, bead)
-  held.comments.push(...comments)
-  if (before !== undefined && after !== undefined) {
-    const counted = held.uncarried + uncarriedBy(before, after, comments.length)
-    held.uncarried = Math.max(0, counted - carriedLateBy(before, after, comments.length))
-  }
-  const over = held.comments.length - heldCommentsKept
-  if (over > 0) {
-    held.comments.splice(0, over)
-    held.dropped += over
-  }
-}
-
-/** What the session is told of the comments held on `bead` since `told`, the
- * bead as the session was last told of it. */
-const heldCommentLines = (bead: Bead, told: Told, held: Held) => {
-  const { from, comments, uncarried, dropped } = held
-  const droppedLine =
-    dropped === 0
-      ? []
-      : [
-          `${dropped} earlier ${plural(dropped, 'comment', 'comments')} on ${named(bead)} ${plural(dropped, 'was', 'were')} not kept. Read ${plural(dropped, 'it', 'them')} with bd.`,
-        ]
-  return [
-    ...droppedLine,
-    ...comments.map(commentLine),
-    ...uncarriedLine(uncarriedBy(told, from, 0) + uncarried, comments.length + dropped > 0),
-  ]
-}
 
 const whyDown = (why: Down) => {
   if (why === 'nowhere') {
@@ -686,16 +520,17 @@ export const makeWatches: Effect.Effect<
           ? undefined
           : { ...watchRefused(bead, batch.refused.reason), told: Effect.void }
       }
-      if (owesBack(known.connection)) {
-        hold(known, bead, before, after, batch.lines)
-        return
-      }
-      const said =
-        before === undefined || after === undefined
-          ? undefined
-          : newsOf(bead, before, after, batch.lines)
+      const { hearing, news } = hear(
+        known,
+        before,
+        after,
+        commentsIn(batch.lines, bead),
+        owesBack(known.connection),
+      )
+      known.held = hearing.held
+      const said = newsTelling(bead, news)
       if (said !== undefined) return { ...said, told: keep }
-      if (Equal.equals(known.told, before) && !Equal.equals(before, after)) yield* keep
+      if (hearing.told !== known.told) yield* keepTold(known, hearing.told)
       return undefined
     })
 
@@ -760,20 +595,12 @@ export const makeWatches: Effect.Effect<
     Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
-  /** What changed in `bead` since the session was last told of it, or since
-   * it was first heard of where it was first heard while its news was held
-   * back, with each comment held meanwhile. */
+  /** What changed in `bead` since the session was last told of it, with
+   * each comment held while its news was held back. */
   const takeHeld = (bead: Bead, known: Known) => {
-    const { standing, held } = known
-    known.held = undefined
-    const told = known.told ?? held?.from
-    const heard = heardOf(standing)
-    if (told === undefined || heard === undefined) return undefined
-    if (held === undefined) return newsOf(bead, told, heard, [])
-    return newsTelling(bead, told, heard, [
-      ...standingChangesFrom(told, heard),
-      ...heldCommentLines(bead, told, held),
-    ])
+    const { hearing, news } = release(known, heardOf(known.standing))
+    known.held = hearing.held
+    return newsTelling(bead, news)
   }
 
   /** Tell the session what each of `downs` it still watches heard while the
