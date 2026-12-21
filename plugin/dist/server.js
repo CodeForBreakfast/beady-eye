@@ -32514,7 +32514,8 @@ var makeWatches = gen2(function* () {
       yield* tellDownOnceDue(at + toMillis(timing.quietFor));
     });
     const hearBatch = (batch) => gen2(function* () {
-      known.connection = answered(known.connection, answersForTheBead(batch));
+      const was = known.connection;
+      known.connection = answered(was, answersForTheBead(batch));
       if (batch.is === "answer")
         yield* trackerIn(batch.freshness, bead.project);
       const said = yield* takeIn(batch, bead, known);
@@ -32525,7 +32526,8 @@ var makeWatches = gen2(function* () {
       }
       if (said?.block.is === "refusal")
         yield* offer(news, said);
-      yield* tellBackOnceAllAre;
+      if (was.is === "down")
+        yield* tellBackOnceAllAre;
     }).pipe(andThen2(letGoOnceSettled(bead, known)));
     const hear = (heard) => match2(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(andThen2(succeed5(firstHeard, undefined)));
     const connection = withTheWatcher(theWatcher.bead(bead).pipe(runForEach2(hear)));

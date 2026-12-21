@@ -637,7 +637,9 @@ export const makeWatches: Effect.Effect<
 
   /** Once every bead the session was told is down is back, tell the session
    * so in one message, with what changed in each since it was last told, and
-   * let go of each it is done with. */
+   * let go of each it is done with. Only a watch leaving down, a message
+   * about the outage reaching the session or being lost, and a watch
+   * stopping can make that so, so only they check. */
   const tellBackOnceAllAre: Effect.Effect<void> = Effect.suspend(() => {
     const back = backNow(
       new Map([...watches.values()].map((watch) => [watch, watch.known.connection])),
@@ -723,7 +725,8 @@ export const makeWatches: Effect.Effect<
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {
-        known.connection = answered(known.connection, answersForTheBead(batch))
+        const was = known.connection
+        known.connection = answered(was, answersForTheBead(batch))
         if (batch.is === 'answer') yield* trackerIn(batch.freshness, bead.project)
         const said = yield* takeIn(batch, bead, known)
         if (!owesBack(known.connection)) {
@@ -731,7 +734,7 @@ export const makeWatches: Effect.Effect<
           return
         }
         if (said?.block.is === 'refusal') yield* Queue.offer(news, said)
-        yield* tellBackOnceAllAre
+        if (was.is === 'down') yield* tellBackOnceAllAre
       }).pipe(Effect.andThen(letGoOnceSettled(bead, known)))
     const hear = (heard: Heard) =>
       Result.match(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(
