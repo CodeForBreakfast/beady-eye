@@ -32476,6 +32476,7 @@ var makeWatches = gen2(function* () {
       const kept = yield* result2(write([...watches.values()].filter((kept) => isAccepted(kept) || kept === watch)));
       if (isSuccess2(kept)) {
         watch.acceptance = { is: "accepted" };
+        yield* flatMap3(steadyNow, tellDownAt);
         return yield* tellUnreachable(watch.bead.project);
       }
       forget(watch);

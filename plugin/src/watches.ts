@@ -856,6 +856,7 @@ export const makeWatches: Effect.Effect<
             )
             if (Result.isSuccess(kept)) {
               watch.acceptance = { is: 'accepted' }
+              yield* Effect.flatMap(steadyNow, tellDownAt)
               return yield* tellUnreachable(watch.bead.project)
             }
             forget(watch)

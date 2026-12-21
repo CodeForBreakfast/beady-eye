@@ -1916,6 +1916,37 @@ test('a watcher speaking a protocol the plugin does not know is told once it has
   expect(performance.now() - spoken).toBeGreaterThanOrEqual(Duration.toMillis(timing.quietFor))
 })
 
+test('a watch that takes longer to keep than the watcher has to come back is told the watcher is down once it is kept', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const quietFor = Duration.toMillis(timing.quietFor)
+  const slowly = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      writeFileString: (path: string, data: string) =>
+        fs.writeFileString(path, data).pipe(Effect.delay(Duration.millis(quietFor * 2))),
+    })),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing, slowly)
+  await Effect.runPromise(watches.learn(session))
+  const speakingAnother = async () => {
+    for (;;) {
+      const { connection } = await watcher.next()
+      connection.write(said(theBead(), { ...freshness('summit-works'), protocol: 2 }))
+    }
+  }
+  speakingAnother()
+
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(quietFor * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toContain('it speaks a protocol this plugin does not know')
+})
+
 test('a line without a field its kind carries is a watcher speaking another protocol', async () => {
   const { row, ...noRow } = startedLine
   const { status: _, ...noStatus } = row
