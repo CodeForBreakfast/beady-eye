@@ -2519,6 +2519,61 @@ test('a bead that changes while a message saying the watcher is down is on its w
   expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
 })
 
+test('the watcher answering again is not told while a bead has yet to hear that it went down since', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  let writesWaitFor: Promise<void> | undefined
+  let writesWaiting = 0
+  const heldBack = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      writeFileString: (path: string, data: string) =>
+        Effect.promise(async () => {
+          writesWaiting += 1
+          await writesWaitFor
+          writesWaiting -= 1
+        }).pipe(Effect.andThen(fs.writeFileString(path, data))),
+    })),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+  const { watches } = await someWatches(
+    place.directory,
+    place.at,
+    ['summit-works'],
+    timing,
+    heldBack,
+  )
+  await Effect.runPromise(watches.learn(session))
+  const answer = Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  let letWritesThrough = () => {}
+  writesWaitFor = new Promise((through) => {
+    letWritesThrough = through
+  })
+  const retitled = theBead({ row: { title: 'the daily wallpaper timer calls dms twice' } })
+  ;(await back.next()).connection.write(said(retitled, journalled))
+  await until(() => writesWaiting > 0)
+  back.hangUp()
+  const { connection } = await back.next()
+
+  await run(refused?.told)
+  const next = nextNews(watches)
+  const early = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) / 3).then(() => 'nothing yet'),
+  ])
+  letWritesThrough()
+  writesWaitFor = undefined
+  connection.write(said(retitled, journalled))
+
+  expect(early).toBe('nothing yet')
+  expect((await next)?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
 test('a bead first heard while a message saying the watcher is down is on its way is told what changed after', async () => {
   const place = aPlace()
   const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)

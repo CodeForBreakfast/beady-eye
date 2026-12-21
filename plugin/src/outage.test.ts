@@ -185,8 +185,11 @@ const aSession = (seed: number, random: () => number) => {
     history.push(`message ${id} tells of ${told.join(' and ')}`)
   }
 
+  /** The number of the connection's latest failure, where it has failed. */
+  const latestFailure = () => (failures === 0 ? undefined : failures)
+
   const tellBack = () => {
-    const back = backNow(connections)
+    const back = backNow(connections, latestFailure())
     if (back.length === 0) return
     const stillDown = beads.filter((bead) => {
       const told = willBelieve(bead) !== undefined
@@ -196,6 +199,9 @@ const aSession = (seed: number, random: () => number) => {
       fail(`the watcher was told back while ${stillDown.join(' and ')} is down`)
     for (const bead of back) {
       if (!believed.has(bead)) fail(`${bead} was told back without being told down`)
+      if (heardFailure.get(bead) !== failures) {
+        fail(`${bead} was told back before it heard the connection's latest failure`)
+      }
       lastOffered.delete(bead)
       connections.set(bead, toldBack(connections.get(bead) as Connection))
     }
@@ -335,7 +341,7 @@ const aSession = (seed: number, random: () => number) => {
 
   /** What must hold of each bead whatever has happened. */
   const check = () => {
-    const owed = backNow(connections)
+    const owed = backNow(connections, latestFailure())
     if (owed.length > 0) fail(`the session was not told ${owed.join(' and ')} is back`)
     for (const bead of beads) {
       const connection = connections.get(bead) as Connection

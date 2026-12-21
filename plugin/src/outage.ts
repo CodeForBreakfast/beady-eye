@@ -30,6 +30,9 @@ export type Connection =
   | {
       readonly is: 'answering'
       readonly telling: Telling | undefined
+      /** The number of the connection's latest failure the bead has heard,
+       * where it has heard one. */
+      readonly heard: number | undefined
       /** The outage a new connection ended before the watcher said anything
        * of the bead, which goes on where the connection fails before it
        * does. */
@@ -68,6 +71,9 @@ const outageOf = (connection: Connection): Outage | undefined => {
 
 const tellingOf = (connection: Connection) =>
   connection.is === 'connecting' ? undefined : connection.telling
+
+const failureHeardOf = (connection: Connection) =>
+  connection.is === 'connecting' ? undefined : connection.heard
 
 /** Whether the session is to be told the watcher is back once the bead
  * answers: it was sent a message saying the bead is down, or one is on its
@@ -110,13 +116,14 @@ export const wentDown = (
 export const answered = (connection: Connection, aboutTheBead: boolean): Connection => ({
   is: 'answering',
   telling: tellingOf(connection),
+  heard: failureHeardOf(connection),
   ending: aboutTheBead ? undefined : outageOf(connection),
 })
 
 /** The connection once the session has been told the watcher is back. */
 export const toldBack = (connection: Connection): Connection =>
   connection.is === 'answering'
-    ? { is: 'answering', telling: undefined, ending: undefined }
+    ? { is: 'answering', telling: undefined, heard: connection.heard, ending: undefined }
     : connection
 
 /** Whether a message would tell the session something new of why the bead
@@ -219,14 +226,20 @@ export const toTellAt = <K>(
 }
 
 /** Which of `connections` the session is now to be told are back: every one
- * it was told is down, once none of those is still down or has a message on
- * its way, so the session is never told the watcher is back by a message
- * that overtakes one it could not be sent. */
-export const backNow = <K>(connections: ReadonlyMap<K, Connection>): readonly K[] => {
+ * it was told is down, once none of those is still down, has a message on
+ * its way or has yet to hear the connection's `lastFailure`. So the session
+ * is never told the watcher is back by a message that overtakes one it
+ * could not be sent, nor once the connection has gone down again. */
+export const backNow = <K>(
+  connections: ReadonlyMap<K, Connection>,
+  lastFailure: number | undefined,
+): readonly K[] => {
   const owing = [...connections].filter(([, connection]) => owesBack(connection))
   const waiting = owing.some(
     ([, connection]) =>
-      connection.is === 'down' || tellingOf(connection)?.latest.fate === 'pending',
+      connection.is === 'down' ||
+      tellingOf(connection)?.latest.fate === 'pending' ||
+      failureHeardOf(connection) !== lastFailure,
   )
   return waiting ? [] : owing.map(([key]) => key)
 }

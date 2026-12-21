@@ -628,22 +628,26 @@ export const makeWatches: Effect.Effect<
    * let go of each it is done with. Only a watch leaving down, a message
    * about the outage reaching the session or being lost, and a watch
    * stopping can make that so, so only they check. */
-  const tellBackOnceAllAre: Effect.Effect<void> = Effect.suspend(() => {
-    const back = backNow(
-      new Map([...watches.values()].map((watch) => [watch, watch.known.connection])),
-    )
-    if (back.length === 0) return Effect.void
-    const changed = back.flatMap(({ bead, known }) => {
-      known.connection = toldBack(known.connection)
-      const said = takeHeld(bead, known)
-      return said === undefined ? [] : [said]
-    })
-    const heard = back.map(({ known }) => [known, heardOf(known.standing)] as const)
-    return Queue.offer(news, {
-      ...watcherBack(changed),
-      told: Effect.forEach(heard, ([known, now]) => keepTold(known, now), { discard: true }),
-    }).pipe(Effect.andThen(Effect.suspend(() => letGo(back.filter(doneWith)))))
-  })
+  const tellBackOnceAllAre: Effect.Effect<void> = Effect.flatMap(
+    theWatcher.lastDown,
+    (lastDown) => {
+      const back = backNow(
+        new Map([...watches.values()].map((watch) => [watch, watch.known.connection])),
+        lastDown?.failure,
+      )
+      if (back.length === 0) return Effect.void
+      const changed = back.flatMap(({ bead, known }) => {
+        known.connection = toldBack(known.connection)
+        const said = takeHeld(bead, known)
+        return said === undefined ? [] : [said]
+      })
+      const heard = back.map(({ known }) => [known, heardOf(known.standing)] as const)
+      return Queue.offer(news, {
+        ...watcherBack(changed),
+        told: Effect.forEach(heard, ([known, now]) => keepTold(known, now), { discard: true }),
+      }).pipe(Effect.andThen(Effect.suspend(() => letGo(back.filter(doneWith)))))
+    },
+  )
 
   /** Each project whose tracker the watcher cannot reach, why, whether it
    * has been a minute, and whether the session has been told. */
