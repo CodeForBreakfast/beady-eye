@@ -545,9 +545,11 @@ export const makeWatches: Effect.Effect<
       const now = Math.max(yield* steadyNow, at)
       const accepted = [...watches.values()].filter(isAccepted)
       const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]))
-      const why = yield* theWatcher.lastDown
-      const told = toTellAt(connections, now, Duration.toMillis(timing.quietFor), why)
-      if (why === undefined || told.length === 0) return
+      const lastDown = yield* theWatcher.lastDown
+      const quietFor = Duration.toMillis(timing.quietFor)
+      const told = toTellAt(connections, now, quietFor, lastDown?.failure)
+      if (lastDown === undefined || told.length === 0) return
+      const { why } = lastDown
       const downs = told.flatMap(({ bead, known }) => {
         const { connection } = known
         if (connection.is !== 'down') return []
@@ -700,10 +702,10 @@ export const makeWatches: Effect.Effect<
       connection: connecting,
     }
     const firstHeard = Deferred.makeUnsafe<void>()
-    const goDown = ({ why, at }: LetDown) =>
+    const goDown = ({ why, at, failure }: LetDown) =>
       Effect.gen(function* () {
         const was = known.connection
-        known.connection = wentDown(was, why, at)
+        known.connection = wentDown(was, why, at, failure)
         if (known.connection === was) return
         const quietFor = Duration.toMillis(timing.quietFor)
         yield* tellDownOnceDue(dueAt(known.connection, quietFor) ?? at + quietFor)

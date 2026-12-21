@@ -42,6 +42,9 @@ export type Connection =
       readonly since: number
       /** When the connection went down for `why`, in milliseconds. */
       readonly reasonSince: number
+      /** The number of the connection's latest failure the bead has heard,
+       * so that one yet to hear a newer failure waits until it has. */
+      readonly heard: number
       readonly telling: Telling | undefined
     }
 
@@ -74,21 +77,29 @@ export const owesBack = (connection: Connection) => {
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === 'pending')
 }
 
-/** The connection once it has failed for `why` at `now`. An outage that goes
+/** The connection once it has failed for `why` at `now`, the connection's
+ * `failure`th failure. An outage that goes
  * on keeps all it told the session, a lost message included. A new one keeps
  * only what the session is owed the news that the watcher is back for, as
  * told of an earlier outage. */
-export const wentDown = (connection: Connection, why: Down, now: number): Connection => {
+export const wentDown = (
+  connection: Connection,
+  why: Down,
+  now: number,
+  failure: number,
+): Connection => {
   if (connection.is === 'down') {
-    return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
+    const heard = { ...connection, heard: failure }
+    return Equal.equals(connection.why, why) ? heard : { ...heard, why, reasonSince: now }
   }
   const ending = outageOf(connection)
   if (ending !== undefined) {
-    return wentDown({ is: 'down', ...ending, telling: tellingOf(connection) }, why, now)
+    const telling = tellingOf(connection)
+    return wentDown({ is: 'down', ...ending, heard: failure, telling }, why, now, failure)
   }
   const owed = owesBack(connection) ? tellingOf(connection) : undefined
   const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } }
-  return { is: 'down', why, since: now, reasonSince: now, telling }
+  return { is: 'down', why, since: now, reasonSince: now, heard: failure, telling }
 }
 
 /** The connection once the watcher answers on it, `aboutTheBead` or only
@@ -178,16 +189,16 @@ export const lost = (connection: Connection) => settled(connection, 'lost')
  * the session was told of whose new reason has not yet held as long. So beads
  * the watcher let down together are told of in one message, and a reason that
  * comes and goes while another bead falls due is not. A bead yet to hear
- * `lastDown`, why the connection last went down, waits until it has, so a
- * message tells each bead it lists the one reason it records. */
+ * the connection's `lastFailure` waits until it has, so a message tells each
+ * bead it lists the one reason it records, and has held as long. */
 export const toTellAt = <K>(
   connections: ReadonlyMap<K, Connection>,
   now: number,
   quietFor: number,
-  lastDown: Down | undefined,
+  lastFailure: number | undefined,
 ): readonly K[] => {
   const hasHeardTheLatest = (connection: Connection) =>
-    connection.is === 'down' && Equal.equals(connection.why, lastDown)
+    connection.is === 'down' && connection.heard === lastFailure
   const isDue = (connection: Connection) => {
     const at = dueAt(connection, quietFor)
     return at !== undefined && at <= now && hasHeardTheLatest(connection)

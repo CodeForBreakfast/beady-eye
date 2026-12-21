@@ -112,7 +112,8 @@ const downAt = (path: string, why: SocketDown['why']) => letDown(new SocketDown(
 
 /** What a watch hears when the connection lets it down `why`, at whatever
  * time it went down. */
-const letDown = (why: Down) => Result.fail({ why, at: expect.any(Number) })
+const letDown = (why: Down) =>
+  Result.fail({ why, at: expect.any(Number), failure: expect.any(Number) })
 
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
   Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
@@ -809,6 +810,28 @@ test('every watch the shared connection lets down hears that it went down at one
   expect(other).toEqual(downAt(path, 'closed'))
   expect(when(one)).toBeNumber()
   expect(when(other)).toBe(when(one) as number)
+})
+
+test('the shared connection numbers each time it goes down, in order, and keeps the latest', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const numberOf = (heard: Heard) => (Result.isFailure(heard) ? heard.failure.failure : undefined)
+  const refused = [numberOf(await summitWorks.next())]
+  const watcher = await aWatcherAt(path)
+  const { connection } = await watcher.next()
+  connection.end()
+  for (;;) {
+    const heard = await summitWorks.next()
+    refused.push(numberOf(heard))
+    if (Result.isFailure(heard) && heard.failure.why instanceof SocketDown) {
+      if (heard.failure.why.why === 'closed') break
+    }
+  }
+  await watcher.next()
+
+  expect(refused).toEqual(refused.map((_, index) => index + 1))
+  expect((await Effect.runPromise(theWatcher.lastDown))?.failure).toBe(refused.length)
 })
 
 test("each bead hears only what is said of it, closed by its own project's freshness line", async () => {

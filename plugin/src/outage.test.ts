@@ -28,6 +28,9 @@ const reasons: readonly Down[] = [
   'nowhere',
 ]
 
+/** Two reasons, so that the property often sees one return after another. */
+const returning = reasons.slice(0, 2)
+
 const beads = ['smt-4kd3p.20', 'hbr-2m7.4'] as const
 type Bead = (typeof beads)[number]
 
@@ -43,7 +46,7 @@ type Message =
 
 /** What a bead's watch hears from the one connection to the watcher. */
 type Heard =
-  | { readonly is: 'down'; readonly why: Down; readonly at: number }
+  | { readonly is: 'down'; readonly why: Down; readonly at: number; readonly failure: number }
   | { readonly is: 'answer'; readonly aboutTheBead: boolean }
 
 /** Two watched beads and a session, driven as the plugin drives them: the
@@ -56,7 +59,10 @@ const aSession = (seed: number, random: () => number) => {
   const connections = new Map<Bead, Connection>(beads.map((bead) => [bead, connecting]))
   /** What each bead has yet to hear, and when it hears it, in order. */
   const pending = new Map<Bead, { heard: Heard; at: number }[]>(beads.map((bead) => [bead, []]))
-  let lastDown: Down | undefined
+  /** How many times the connection has gone down, and the latest of those
+   * failures each bead has heard. */
+  let failures = 0
+  const heardFailure = new Map<Bead, number>()
   /** When each bead, down past its minute with the session told nothing,
    * was first seen so while it had yet to hear all the connection said. */
   const owedWhileBehind = new Map<Bead, number>()
@@ -125,7 +131,7 @@ const aSession = (seed: number, random: () => number) => {
   const isBehind = (bead: Bead) => (pending.get(bead)?.length ?? 0) > 0
 
   const tellDue = () => {
-    const told = toTellAt(connections, now, quietFor, lastDown)
+    const told = toTellAt(connections, now, quietFor, failures)
     if (told.length === 0) return
     /** Whether the bead was told of in this outage and its reason has since
      * changed, and not held a minute. */
@@ -163,8 +169,8 @@ const aSession = (seed: number, random: () => number) => {
     for (const bead of told) {
       const connection = connections.get(bead) as Connection
       if (connection.is !== 'down') return fail(`${bead} was told of while not down`)
-      if (!Equal.equals(connection.why, lastDown)) {
-        fail(`${bead} was told the reason the connection last went down for before it heard it`)
+      if (heardFailure.get(bead) !== failures) {
+        fail(`${bead} was told of before it heard the connection's latest failure`)
       }
       downs.set(bead, connection.why)
       lastOffered.set(bead, {
@@ -249,11 +255,12 @@ const aSession = (seed: number, random: () => number) => {
       tellBack()
       return
     }
-    const { why, at } = heard
+    const { why, at, failure } = heard
+    heardFailure.set(bead, failure)
     const goesOn = outageSince(was) !== undefined
     if (!goesOn) outages.set(bead, outagesBegun++)
     if (!goesOn && willBelieve(bead) === undefined) lastOffered.delete(bead)
-    const is = wentDown(was, why, at)
+    const is = wentDown(was, why, at, failure)
     connections.set(bead, is)
     history.push(`${bead} hears down: ${reasons.indexOf(why)} from ${at}`)
     if (is === was) return
@@ -270,11 +277,11 @@ const aSession = (seed: number, random: () => number) => {
   /** The connection goes down `why`, and each bead hears it within half a
    * minute. */
   const goDown = (why: Down) => {
-    lastDown = why
-    history.push(`down: ${reasons.indexOf(why)}`)
+    failures += 1
+    history.push(`down ${failures}: ${reasons.indexOf(why)}`)
     for (const bead of beads) {
       const lag = random() < 0.5 ? 0 : Math.floor((random() * quietFor) / 2)
-      toHear(bead, { is: 'down', why, at: now }, lag)
+      toHear(bead, { is: 'down', why, at: now, failure: failures }, lag)
     }
     wait(0)
   }
@@ -380,7 +387,7 @@ test('the session is told of every outage once it has lasted a minute, and never
     const session = aSession(seed, random)
     for (let step = 0; step < 80; step++) {
       const roll = random()
-      if (roll < 0.3) session.goDown(pick(reasons))
+      if (roll < 0.3) session.goDown(pick(returning))
       else if (roll < 0.4) session.answer(pick(beads))
       else if (roll < 0.45) session.answer(pick(beads), false)
       else if (roll < 0.75) session.wait(Math.floor(random() * quietFor * 1.5))
@@ -394,47 +401,47 @@ test('the session is told of every outage once it has lasted a minute, and never
 
 test('an outage a connection ended by answering only for the bead’s project goes on from its start where the connection fails before answering for the bead', () => {
   const why = reasons[0] as Down
-  const down = wentDown(connecting, why, 0)
-  const resumed = wentDown(answered(down, false), why, quietFor / 2)
+  const down = wentDown(connecting, why, 0, 1)
+  const resumed = wentDown(answered(down, false), why, quietFor / 2, 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor, quietFor, why)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor, quietFor, 2)).toEqual([
     'smt-4kd3p.20',
   ])
 })
 
 test('an outage a connection ended by answering for the bead starts again where the connection fails', () => {
   const why = reasons[0] as Down
-  const down = wentDown(connecting, why, 0)
-  const again = wentDown(answered(down, true), why, quietFor / 2)
+  const down = wentDown(connecting, why, 0, 1)
+  const again = wentDown(answered(down, true), why, quietFor / 2, 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor, why)).toEqual([])
+  expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor, 2)).toEqual([])
 })
 
 test('an outage whose only message was lost sends none again where it goes on after the watcher answered only for the bead’s project', () => {
   const why = reasons[0] as Down
-  const down = wentDown(connecting, why, 0)
+  const down = wentDown(connecting, why, 0, 1)
   const unsent = lost(offered(down))
-  const resumed = wentDown(answered(unsent, false), why, quietFor * 2)
+  const resumed = wentDown(answered(unsent, false), why, quietFor * 2, 2)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, why)).toEqual([])
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, 2)).toEqual([])
 })
 
 test('a lost message from an earlier outage does not put off the first message of one that goes on after the watcher answered only for the bead’s project', () => {
   const [first, second] = reasons as [Down, Down]
-  const pending = offered(wentDown(connecting, first, 0))
-  const again = wentDown(answered(pending, true), first, quietFor)
+  const pending = offered(wentDown(connecting, first, 0, 1))
+  const again = wentDown(answered(pending, true), first, quietFor, 2)
   const unsent = lost(answered(again, false))
-  const resumed = wentDown(unsent, second, quietFor * 1.5)
+  const resumed = wentDown(unsent, second, quietFor * 1.5, 3)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, second)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor, 3)).toEqual([
     'smt-4kd3p.20',
   ])
 })
 
 test('a watch that has yet to hear a newer failure is told of it once it does, and never of the reason it held before', () => {
   const [older, newer] = reasons as [Down, Down]
-  const leads = wentDown(wentDown(connecting, older, 0), newer, quietFor / 2)
-  const lags = wentDown(connecting, older, 0)
+  const leads = wentDown(wentDown(connecting, older, 0, 1), newer, quietFor / 2, 2)
+  const lags = wentDown(connecting, older, 0, 1)
   const both = (lead: Connection, lag: Connection) =>
     new Map([
       ['smt-4kd3p.20', lead],
@@ -442,24 +449,50 @@ test('a watch that has yet to hear a newer failure is told of it once it does, a
     ])
 
   const first = both(leads, lags)
-  expect(toTellAt(first, quietFor, quietFor, newer)).toEqual(['smt-4kd3p.20'])
+  expect(toTellAt(first, quietFor, quietFor, 2)).toEqual(['smt-4kd3p.20'])
 
   const leadTold = sent(offered(leads))
-  const caughtUp = wentDown(lags, newer, quietFor / 2)
-  expect(toTellAt(both(leadTold, caughtUp), quietFor + 1, quietFor, newer)).toEqual(['hbr-2m7.4'])
+  const caughtUp = wentDown(lags, newer, quietFor / 2, 2)
+  expect(toTellAt(both(leadTold, caughtUp), quietFor + 1, quietFor, 2)).toEqual(['hbr-2m7.4'])
 
   const lagTold = sent(offered(caughtUp))
-  expect(toTellAt(both(leadTold, lagTold), quietFor * 3, quietFor, newer)).toEqual([])
+  expect(toTellAt(both(leadTold, lagTold), quietFor * 3, quietFor, 2)).toEqual([])
+})
+
+test('a watch yet to hear a reason come and go and return is told of it only once it has held a minute since it returned', () => {
+  const [returning, between, before] = reasons as [Down, Down, Down]
+  const told = sent(offered(wentDown(connecting, before, -quietFor * 2, 1)))
+  const lags = wentDown(told, returning, 0, 2)
+  const leads = wentDown(wentDown(lags, between, quietFor * 0.66, 3), returning, quietFor * 0.91, 4)
+  const both = (lag: Connection) =>
+    new Map([
+      ['smt-4kd3p.20', leads],
+      ['hbr-2m7.4', lag],
+    ])
+
+  expect(toTellAt(both(lags), quietFor, quietFor, 4)).toEqual([])
+
+  const caughtUp = wentDown(
+    wentDown(lags, between, quietFor * 0.66, 3),
+    returning,
+    quietFor * 0.91,
+    4,
+  )
+  expect(toTellAt(both(caughtUp), quietFor * 1.9, quietFor, 4)).toEqual([])
+  expect(toTellAt(both(caughtUp), quietFor * 1.91, quietFor, 4)).toEqual([
+    'smt-4kd3p.20',
+    'hbr-2m7.4',
+  ])
 })
 
 test('a lost message from an earlier outage does not hold back the first message of one that began in the same moment', () => {
   const [first, second] = reasons as [Down, Down]
-  const carried = answered(wentDown(connecting, first, 0), false)
-  const pending = offered(wentDown(carried, second, quietFor * 2))
-  const again = wentDown(answered(pending, true), second, quietFor * 2)
+  const carried = answered(wentDown(connecting, first, 0, 1), false)
+  const pending = offered(wentDown(carried, second, quietFor * 2, 2))
+  const again = wentDown(answered(pending, true), second, quietFor * 2, 3)
   const unsent = lost(again)
 
-  expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor, second)).toEqual([
+  expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor, 3)).toEqual([
     'smt-4kd3p.20',
   ])
 })
