@@ -41,6 +41,7 @@ import {
   backNow,
   type Connection,
   connecting,
+  dueAt,
   lost,
   offered,
   owesBack,
@@ -588,11 +589,14 @@ export const makeWatches: Effect.Effect<
   /** Tell the session of the beads the watcher cannot watch once one of them
    * falls due at `due`, with one check for every watch due then. */
   const tellDownOnceDue = (due: number) =>
-    Effect.suspend(() => {
-      if (checksDue.has(due)) return Effect.void
+    Effect.gen(function* () {
+      if (checksDue.has(due)) return
       checksDue.add(due)
-      return inAMinute(
-        tellDownAt(due).pipe(Effect.ensuring(Effect.sync(() => checksDue.delete(due)))),
+      const wait = Duration.millis(Math.max(0, due - (yield* steadyNow)))
+      yield* tellDownAt(due).pipe(
+        Effect.ensuring(Effect.sync(() => checksDue.delete(due))),
+        Effect.delay(wait),
+        Effect.forkIn(scope),
       )
     })
 
@@ -721,7 +725,8 @@ export const makeWatches: Effect.Effect<
         known.held = connectionDown(known).held
         known.connection = wentDown(was, why, at)
         if (known.connection === was) return
-        yield* tellDownOnceDue(at + Duration.toMillis(timing.quietFor))
+        const quietFor = Duration.toMillis(timing.quietFor)
+        yield* tellDownOnceDue(dueAt(known.connection, quietFor) ?? at + quietFor)
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {

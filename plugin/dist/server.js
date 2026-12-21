@@ -32428,11 +32428,12 @@ var makeWatches = gen2(function* () {
     });
   });
   const checksDue = new Set;
-  const tellDownOnceDue = (due) => suspend2(() => {
+  const tellDownOnceDue = (due) => gen2(function* () {
     if (checksDue.has(due))
-      return void_3;
+      return;
     checksDue.add(due);
-    return inAMinute(tellDownAt(due).pipe(ensuring2(sync2(() => checksDue.delete(due)))));
+    const wait = millis(Math.max(0, due - (yield* steadyNow)));
+    yield* tellDownAt(due).pipe(ensuring2(sync2(() => checksDue.delete(due))), delay2(wait), forkIn2(scope));
   });
   const tellWhatWasHeld = suspend2(() => flatMap3(steadyNow, tellDownAt).pipe(andThen2(tellBackOnceAllAre)));
   const takeHeld = (bead, known) => {
@@ -32511,7 +32512,8 @@ var makeWatches = gen2(function* () {
       known.connection = wentDown(was, why, at);
       if (known.connection === was)
         return;
-      yield* tellDownOnceDue(at + toMillis(timing.quietFor));
+      const quietFor = toMillis(timing.quietFor);
+      yield* tellDownOnceDue(dueAt(known.connection, quietFor) ?? at + quietFor);
     });
     const hearBatch = (batch) => gen2(function* () {
       const was = known.connection;

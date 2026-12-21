@@ -1624,6 +1624,28 @@ test('a watcher down again soon after a restart is given a minute of its own', a
   expect(down.meta).toEqual({ watcher: 'down' })
 })
 
+test('a watcher that answers only for the project and goes down again past the minute is told of at once', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const quietFor = Duration.seconds(1)
+  const use = await aServer(place, ['summit-works'], { ...timing, quietFor })
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  const { connection } = await watcher.next()
+  connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  connection.end()
+  const again = (await watcher.next()).connection
+  again.write(said(freshness('summit-works')))
+  await Bun.sleep(Duration.toMillis(quietFor) * 1.2)
+  const stopped = performance.now()
+  again.end()
+  const down = await use.nextMessage()
+
+  expect(down.meta).toEqual({ watcher: 'down' })
+  expect(performance.now() - stopped).toBeLessThan(Duration.toMillis(quietFor) * 0.5)
+})
+
 test('a watcher down for a minute wakes the session once, naming the beads it cannot watch', async () => {
   const place = aPlace()
   const { use, watcher } = await twoWatchedBeads(place)
