@@ -1842,9 +1842,9 @@ refused, exit 1, with `BD_ALLOW_MIGRATE=1` set and without it, and left the
 schema at v66. A plain `bd comments add` with `BD_ALLOW_MIGRATE=1` set
 migrated its store to v74 and wrote the comment. The same write through `bdi
 bd`, run with that variable exported, was refused and migrated nothing,
-because `bdi` drops every `BD_` variable its caller exported. A variable that
-entering the project's directory sets still reaches bd, as any project config
-does. The refusal reads:
+because `bdi` drops every `BD_` variable its caller exported bar the actor,
+`BD_ACTOR`. A variable that entering the project's directory sets still
+reaches bd, as any project config does. The refusal reads:
 
     Error: failed to open database: schema version mismatch: database is at v66, binary expects v74; bd does not migrate a database without explicit consent — run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v66, or set BD_IGNORE_SCHEMA_SKEW=1 to open it anyway (queries that need what the pending migrations add still fail)
 
