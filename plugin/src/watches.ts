@@ -741,11 +741,13 @@ export const makeWatches: Effect.Effect<
     Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
-  /** What changed in `bead` since the session was last told of it, with
-   * each comment held while its news was held back. */
+  /** What changed in `bead` since the session was last told of it, or since
+   * it was first heard of where it was first heard while its news was held
+   * back, with each comment held meanwhile. */
   const takeHeld = (bead: Bead, known: Known) => {
-    const { told, standing, held } = known
+    const { standing, held } = known
     known.held = undefined
+    const told = known.told ?? held?.from
     const heard = heardOf(standing)
     if (told === undefined || heard === undefined) return undefined
     if (held === undefined) return newsOf(bead, told, heard, [])

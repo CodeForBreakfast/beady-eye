@@ -32376,8 +32376,9 @@ var makeWatches = gen2(function* () {
   });
   const tellWhatWasHeld = suspend2(() => flatMap3(steadyNow, tellDownAt).pipe(andThen2(tellBackOnceAllAre)));
   const takeHeld = (bead, known) => {
-    const { told, standing, held } = known;
+    const { standing, held } = known;
     known.held = undefined;
+    const told = known.told ?? held?.from;
     const heard = heardOf(standing);
     if (told === undefined || heard === undefined)
       return;

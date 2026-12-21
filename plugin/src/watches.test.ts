@@ -2519,6 +2519,26 @@ test('a comment counted before the watcher went down, whose text arrives while n
   )
 })
 
+test('a bead first heard while a message saying the watcher is down is on its way is told what changed after', async () => {
+  const place = aPlace()
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(theBead(), freshness('summit-works'), startedLine, freshness('summit-works')),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(
+    `${heading}\n- Its status went from blocked to in_progress.`,
+  )
+})
+
 test('a bead held back through more comments than are kept is told how many earlier ones were dropped', async () => {
   const dropped = 3
   const comments = Array.from({ length: heldCommentsKept + dropped }, (_, comment) =>
