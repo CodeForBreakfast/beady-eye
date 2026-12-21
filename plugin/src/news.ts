@@ -64,9 +64,9 @@ const newsOfBatch = (before: Told, now: Told, comments: readonly Comment[]): Bea
 /** What the session is to have been told of a bead once a batch takes it
  * from `before` to `after` with `comments`, where the session was `told` it,
  * and the news for the session where it is told live and something it acts
- * on changed. Where news of the bead is `holding` back, the batch is left for
- * the message that carries that news, and a bead first heard then is kept as
- * what the session was told. */
+ * on changed. Where news of the bead is `holding` back, the news is left for
+ * the message that carries it, and a batch with nothing to tell is kept as
+ * told just as it is live. */
 export const hear = (
   told: Told | undefined,
   before: Told | undefined,
@@ -74,10 +74,11 @@ export const hear = (
   comments: readonly Comment[],
   holding: boolean,
 ): { readonly told: Told | undefined; readonly news: BeadNews | undefined } => {
-  if (holding) return { told: told ?? before ?? after, news: undefined }
   const news =
     before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments)
-  if (news !== undefined && isNews(news)) return { told, news }
+  if (news !== undefined && isNews(news)) {
+    return holding ? { told: told ?? before, news: undefined } : { told, news }
+  }
   const keep = Equal.equals(told, before) && !Equal.equals(before, after)
   return { told: keep ? after : told, news: undefined }
 }

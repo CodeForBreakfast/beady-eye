@@ -31971,11 +31971,10 @@ var newsOfBatch = (before, now, comments) => ({
   uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length)
 });
 var hear = (told, before, after, comments, holding) => {
-  if (holding)
-    return { told: told ?? before ?? after, news: undefined };
   const news = before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments);
-  if (news !== undefined && isNews(news))
-    return { told, news };
+  if (news !== undefined && isNews(news)) {
+    return holding ? { told: told ?? before, news: undefined } : { told, news };
+  }
   const keep = equals(told, before) && !equals(before, after);
   return { told: keep ? after : told, news: undefined };
 };
