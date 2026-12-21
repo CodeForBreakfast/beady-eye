@@ -12,6 +12,10 @@ export interface Telling {
      * clears and returns is told of as a new one. */
     readonly reasonSince: number
     readonly fate: 'pending' | 'sent' | 'lost'
+    /** Whether it told of an outage before the one the connection is in or
+     * carries, which a time cannot say, since one outage can end and another
+     * begin in the same moment. */
+    readonly ofAnEarlierOutage: boolean
   }
   /** The reason in the latest message that reached the session. */
   readonly sent: Down | undefined
@@ -71,7 +75,9 @@ export const owesBack = (connection: Connection) => {
 }
 
 /** The connection once it has failed for `why` at `now`. An outage that goes
- * on keeps all it told the session, a lost message included. */
+ * on keeps all it told the session, a lost message included. A new one keeps
+ * only what the session is owed the news that the watcher is back for, as
+ * told of an earlier outage. */
 export const wentDown = (connection: Connection, why: Down, now: number): Connection => {
   if (connection.is === 'down') {
     return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
@@ -80,7 +86,8 @@ export const wentDown = (connection: Connection, why: Down, now: number): Connec
   if (ending !== undefined) {
     return wentDown({ is: 'down', ...ending, telling: tellingOf(connection) }, why, now)
   }
-  const telling = owesBack(connection) ? tellingOf(connection) : undefined
+  const owed = owesBack(connection) ? tellingOf(connection) : undefined
+  const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } }
   return { is: 'down', why, since: now, reasonSince: now, telling }
 }
 
@@ -135,7 +142,10 @@ export const offered = (connection: Connection): Connection => {
   const { why, reasonSince, telling } = connection
   return {
     ...connection,
-    telling: { latest: { why, reasonSince, fate: 'pending' }, sent: telling?.sent },
+    telling: {
+      latest: { why, reasonSince, fate: 'pending', ofAnEarlierOutage: false },
+      sent: telling?.sent,
+    },
   }
 }
 
@@ -147,8 +157,7 @@ export const offered = (connection: Connection): Connection => {
 const settled = (connection: Connection, fate: 'sent' | 'lost'): Connection => {
   if (connection.is === 'connecting' || connection.telling === undefined) return connection
   const { telling } = connection
-  const outage = outageOf(connection)
-  const fromAnEarlierOutage = outage !== undefined && telling.latest.reasonSince < outage.since
+  const fromAnEarlierOutage = outageOf(connection) !== undefined && telling.latest.ofAnEarlierOutage
   if (fate === 'lost' && telling.sent === undefined && fromAnEarlierOutage) {
     return { ...connection, telling: undefined }
   }

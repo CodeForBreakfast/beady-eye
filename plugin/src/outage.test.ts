@@ -355,3 +355,15 @@ test('a lost message from an earlier outage does not put off the first message o
     'smt-4kd3p.20',
   ])
 })
+
+test('a lost message from an earlier outage does not hold back the first message of one that began in the same moment', () => {
+  const [first, second] = reasons as [Down, Down]
+  const carried = answered(wentDown(connecting, first, 0), false)
+  const pending = offered(wentDown(carried, second, quietFor * 2))
+  const again = wentDown(answered(pending, true), second, quietFor * 2)
+  const unsent = lost(again)
+
+  expect(toTellAt(new Map([['smt-4kd3p.20', unsent]]), quietFor * 3, quietFor)).toEqual([
+    'smt-4kd3p.20',
+  ])
+})

@@ -32039,7 +32039,8 @@ var wentDown = (connection, why, now) => {
   if (ending !== undefined) {
     return wentDown({ is: "down", ...ending, telling: tellingOf(connection) }, why, now);
   }
-  const telling = owesBack(connection) ? tellingOf(connection) : undefined;
+  const owed = owesBack(connection) ? tellingOf(connection) : undefined;
+  const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } };
   return { is: "down", why, since: now, reasonSince: now, telling };
 };
 var answered = (connection, aboutTheBead) => ({
@@ -32071,15 +32072,17 @@ var offered = (connection) => {
   const { why, reasonSince, telling } = connection;
   return {
     ...connection,
-    telling: { latest: { why, reasonSince, fate: "pending" }, sent: telling?.sent }
+    telling: {
+      latest: { why, reasonSince, fate: "pending", ofAnEarlierOutage: false },
+      sent: telling?.sent
+    }
   };
 };
 var settled = (connection, fate) => {
   if (connection.is === "connecting" || connection.telling === undefined)
     return connection;
   const { telling } = connection;
-  const outage = outageOf(connection);
-  const fromAnEarlierOutage = outage !== undefined && telling.latest.reasonSince < outage.since;
+  const fromAnEarlierOutage = outageOf(connection) !== undefined && telling.latest.ofAnEarlierOutage;
   if (fate === "lost" && telling.sent === undefined && fromAnEarlierOutage) {
     return { ...connection, telling: undefined };
   }
