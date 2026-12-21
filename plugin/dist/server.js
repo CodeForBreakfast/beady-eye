@@ -32031,8 +32031,8 @@ var outageOf = (connection) => {
     return connection.ending;
   if (connection.is !== "down")
     return;
-  const { why, since, reasonSince } = connection;
-  return { why, since, reasonSince };
+  const { why, since, reasonSince, reasonFrom } = connection;
+  return { why, since, reasonSince, reasonFrom };
 };
 var tellingOf = (connection) => connection.is === "connecting" ? undefined : connection.telling;
 var failureHeardOf = (connection) => connection.is === "connecting" ? undefined : connection.heard;
@@ -32043,7 +32043,7 @@ var owesBack = (connection) => {
 var wentDown = (connection, why, now, failure) => {
   if (connection.is === "down") {
     const heard = { ...connection, heard: failure };
-    return equals(connection.why, why) ? heard : { ...heard, why, reasonSince: now };
+    return equals(connection.why, why) ? heard : { ...heard, why, reasonSince: now, reasonFrom: failure };
   }
   const ending = outageOf(connection);
   if (ending !== undefined) {
@@ -32052,7 +32052,15 @@ var wentDown = (connection, why, now, failure) => {
   }
   const owed = owesBack(connection) ? tellingOf(connection) : undefined;
   const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } };
-  return { is: "down", why, since: now, reasonSince: now, heard: failure, telling };
+  return {
+    is: "down",
+    why,
+    since: now,
+    reasonSince: now,
+    reasonFrom: failure,
+    heard: failure,
+    telling
+  };
 };
 var answered = (connection, aboutTheBead) => ({
   is: "answering",
@@ -32072,20 +32080,20 @@ var toTell = (connection) => {
 var dueAt = (connection, quietFor) => {
   if (!toTell(connection) || connection.is !== "down")
     return;
-  const { telling, why, since, reasonSince } = connection;
+  const { telling, why, since, reasonSince, reasonFrom } = connection;
   if (telling === undefined)
     return since + quietFor;
   const { latest } = telling;
-  return equals(latest.why, why) && latest.reasonSince === reasonSince ? undefined : reasonSince + quietFor;
+  return equals(latest.why, why) && latest.reasonFrom === reasonFrom ? undefined : reasonSince + quietFor;
 };
 var offered = (connection) => {
   if (connection.is !== "down")
     return connection;
-  const { why, reasonSince, telling } = connection;
+  const { why, reasonFrom, telling } = connection;
   return {
     ...connection,
     telling: {
-      latest: { why, reasonSince, fate: "pending", ofAnEarlierOutage: false },
+      latest: { why, reasonFrom, fate: "pending", ofAnEarlierOutage: false },
       sent: telling?.sent
     }
   };
@@ -32123,13 +32131,13 @@ var backNow = (connections, lastFailure) => {
   const waiting = owing.some(([, connection]) => connection.is === "down" || tellingOf(connection)?.latest.fate === "pending" || failureHeardOf(connection) !== lastFailure);
   return waiting ? [] : owing.map(([key]) => key);
 };
+var latestReason = (connections) => {
+  const down = connections.filter((connection) => connection.is === "down");
+  return down.reduce((latest, connection) => latest === undefined || connection.heard > latest.heard ? connection : latest, undefined)?.why;
+};
 
 // src/watches.ts
 var downBecause = (connection) => connection.is === "down" ? connection.why : undefined;
-var latestDown = (connections) => {
-  const down = connections.filter((connection) => connection.is === "down");
-  return down.reduce((latest, connection) => latest === undefined || connection.reasonSince > latest.reasonSince ? connection : latest, undefined)?.why;
-};
 var isAccepted = ({ acceptance }) => acceptance.is === "accepted";
 var answersForTheBead = (batch) => batch.is === "refused" || batch.lines.length > 0 || batch.freshness.tracker !== "ok";
 var watchesDirectory = NonEmptyString2("XDG_STATE_HOME").pipe(withDefault3(join6(homedir(), ".local", "state")), map9((state) => join6(state, "beady-eye", "watches")));
@@ -32736,7 +32744,7 @@ var makeWatches = gen2(function* () {
       const all = [...watches.values()];
       if (all.length === 0)
         return told("This session watches no beads.");
-      const down = latestDown(all.map(({ known }) => known.connection));
+      const down = latestReason(all.map(({ known }) => known.connection));
       const answered = all.some(({ known }) => known.connection.is === "answering");
       return told([
         down !== undefined ? `${isDown(down)} Each bead's status is the last one known.` : answered ? "The watcher is answering." : "The watcher has not answered yet. Each bead's status is the last one known.",
