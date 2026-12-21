@@ -32327,15 +32327,17 @@ var makeWatches = gen2(function* () {
     });
   });
   const tellWhatWasHeld = suspend2(() => flatMap3(steadyNow, tellDownAt).pipe(andThen2(tellBackOnceAllAre)));
-  const changedSince = (bead, { told, standing }) => {
+  const takeHeld = (bead, known) => {
+    const { told, standing, heldBack } = known;
+    known.heldBack = [];
     const heard = heardOf(standing);
-    return told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, []);
+    return told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, heldBack);
   };
   const releaseHeld = (downs) => forEach2(downs, ({ bead, known }) => suspend2(() => {
     if (watches.get(keyOf(bead))?.known !== known || owesBack(known.connection)) {
       return void_3;
     }
-    const said = changedSince(bead, known);
+    const said = takeHeld(bead, known);
     const telling = said === undefined ? void_3 : offer(news, { ...said, told: keepTold(known, heardOf(known.standing)) });
     return telling.pipe(andThen2(letGoOnceSettled(bead, known)));
   }), { discard: true });
@@ -32345,7 +32347,7 @@ var makeWatches = gen2(function* () {
       return void_3;
     const changed = back.flatMap(({ bead, known }) => {
       known.connection = toldBack(known.connection);
-      const said = changedSince(bead, known);
+      const said = takeHeld(bead, known);
       return said === undefined ? [] : [said];
     });
     const heard = back.map(({ known }) => [known, heardOf(known.standing)]);
@@ -32392,7 +32394,8 @@ var makeWatches = gen2(function* () {
     const known = {
       standing: told ?? { is: "unheard" },
       told,
-      connection: connecting
+      connection: connecting,
+      heldBack: []
     };
     const firstHeard = makeUnsafe2();
     const goDown = ({ why, at }) => gen2(function* () {
@@ -32411,6 +32414,9 @@ var makeWatches = gen2(function* () {
         if (said !== undefined)
           yield* offer(news, said);
         return;
+      }
+      if (batch.is === "answer") {
+        known.heldBack.push(...batch.lines.filter(({ line }) => line === "event"));
       }
       if (said?.block.is === "refusal")
         yield* offer(news, said);

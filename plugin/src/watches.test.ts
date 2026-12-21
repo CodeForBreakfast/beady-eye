@@ -2370,15 +2370,16 @@ test('an outage none of whose reasons the session could be sent is not told as o
 })
 
 /** A session told the watcher is down by a message still on its way when the
- * watcher answers again with `row`, with the watcher that answers, the
- * connection it answers on and the session's next message. */
-const backWhileDownIsOnItsWay = async (row: object = theBead()) => {
+ * watcher answers again with `lines`, or with the bead as it was where it
+ * gives none, with the watcher that answers, the connection it answers on and
+ * the session's next message. */
+const backWhileDownIsOnItsWay = async (...lines: object[]) => {
   const { place, watches, watcher } = await aSessionWatchingBead()
   watcher.stop()
   const refused = await nextNews(watches)
   const back = await aWatcherAt(place.at as string)
   const { connection } = await back.next()
-  connection.write(said(row, freshness('summit-works')))
+  connection.write(said(...(lines.length > 0 ? lines : [theBead()]), journalled))
   const next = nextNews(watches)
   const early = await Promise.race([
     next,
@@ -2421,6 +2422,29 @@ test('a bead that changes while a message saying the watcher is down is on its w
   await run(refused?.unsent)
 
   expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a comment heard while a message saying the watcher is down is on its way is told with its text once the watcher is told back', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay(
+    commented('Mira Vance', 'Ship it.'),
+    theBead({ row: { comment_count: 1 } }),
+  )
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(`${heading}\n- "Mira Vance" commented: "Ship it."\n`)
+})
+
+test('a comment that changes nothing else, heard while the only message saying the watcher is down is on its way, is told with its text once that message is lost', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay(commented('Mira Vance', 'Ship it.'))
+
+  await run(refused?.unsent)
+  const told = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toBe(`${heading}\n- "Mira Vance" commented: "Ship it."`)
 })
 
 test('a bead unwatched while a message saying the watcher is down is on its way is not told of once that message is lost', async () => {

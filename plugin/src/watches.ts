@@ -134,6 +134,9 @@ interface Known {
    * disk, so a change a server never told is told by the next. */
   told: Told | undefined
   connection: Connection
+  /** The event lines heard while news of the bead was held back from the
+   * session, for the message that carries that news. */
+  heldBack: AnswerLine[]
 }
 
 /** Why the watcher cannot watch the bead, where it cannot. */
@@ -635,10 +638,15 @@ export const makeWatches: Effect.Effect<
     Effect.flatMap(steadyNow, tellDownAt).pipe(Effect.andThen(tellBackOnceAllAre)),
   )
 
-  /** What changed in `bead` since the session was last told of it. */
-  const changedSince = (bead: Bead, { told, standing }: Known) => {
+  /** What changed in `bead` since the session was last told of it, taking
+   * into it the comments heard while that news was held back. */
+  const takeHeld = (bead: Bead, known: Known) => {
+    const { told, standing, heldBack } = known
+    known.heldBack = []
     const heard = heardOf(standing)
-    return told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, [])
+    return told === undefined || heard === undefined
+      ? undefined
+      : newsOf(bead, told, heard, heldBack)
   }
 
   /** Tell the session what each of `downs` it still watches heard while the
@@ -655,7 +663,7 @@ export const makeWatches: Effect.Effect<
           if (watches.get(keyOf(bead))?.known !== known || owesBack(known.connection)) {
             return Effect.void
           }
-          const said = changedSince(bead, known)
+          const said = takeHeld(bead, known)
           const telling =
             said === undefined
               ? Effect.void
@@ -675,7 +683,7 @@ export const makeWatches: Effect.Effect<
     if (back.length === 0) return Effect.void
     const changed = back.flatMap(({ bead, known }) => {
       known.connection = toldBack(known.connection)
-      const said = changedSince(bead, known)
+      const said = takeHeld(bead, known)
       return said === undefined ? [] : [said]
     })
     const heard = back.map(({ known }) => [known, heardOf(known.standing)] as const)
@@ -740,6 +748,7 @@ export const makeWatches: Effect.Effect<
       standing: told ?? { is: 'unheard' },
       told,
       connection: connecting,
+      heldBack: [],
     }
     const firstHeard = Deferred.makeUnsafe<void>()
     const goDown = ({ why, at }: LetDown) =>
@@ -757,6 +766,9 @@ export const makeWatches: Effect.Effect<
         if (!owesBack(known.connection)) {
           if (said !== undefined) yield* Queue.offer(news, said)
           return
+        }
+        if (batch.is === 'answer') {
+          known.heldBack.push(...batch.lines.filter(({ line }) => line === 'event'))
         }
         if (said?.block.is === 'refusal') yield* Queue.offer(news, said)
         yield* tellBackOnceAllAre
