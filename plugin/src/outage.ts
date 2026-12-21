@@ -23,7 +23,14 @@ export interface Telling {
  * other beads the session was told of. */
 export type Connection =
   | { readonly is: 'connecting' }
-  | { readonly is: 'answering'; readonly telling: Telling | undefined }
+  | {
+      readonly is: 'answering'
+      readonly telling: Telling | undefined
+      /** The outage a new connection ended before the watcher said anything
+       * of the bead, which goes on where the connection fails before it
+       * does. */
+      readonly ending: Outage | undefined
+    }
   | {
       readonly is: 'down'
       readonly why: Down
@@ -34,7 +41,23 @@ export type Connection =
       readonly telling: Telling | undefined
     }
 
+/** Why the watcher cannot watch a bead, and since when. */
+interface Outage {
+  readonly why: Down
+  /** When the outage began, in milliseconds. */
+  readonly since: number
+  /** When the connection went down for `why`, in milliseconds. */
+  readonly reasonSince: number
+}
+
 export const connecting: Connection = { is: 'connecting' }
+
+const outageOf = (connection: Connection): Outage | undefined => {
+  if (connection.is === 'answering') return connection.ending
+  if (connection.is !== 'down') return undefined
+  const { why, since, reasonSince } = connection
+  return { why, since, reasonSince }
+}
 
 const tellingOf = (connection: Connection) =>
   connection.is === 'connecting' ? undefined : connection.telling
@@ -53,18 +76,27 @@ export const wentDown = (connection: Connection, why: Down, now: number): Connec
     return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
   }
   const telling = owesBack(connection) ? tellingOf(connection) : undefined
+  const ending = outageOf(connection)
+  if (ending !== undefined) return wentDown({ is: 'down', ...ending, telling }, why, now)
   return { is: 'down', why, since: now, reasonSince: now, telling }
 }
 
-/** The connection once the watcher answers on it. */
-export const answered = (connection: Connection): Connection => ({
+/** The connection once the watcher answers on it, `aboutTheBead` or only
+ * about its project. The watcher can say nothing of a bead for as long as
+ * it does not read the bead's project again, so an answer about the project
+ * alone ends an outage, but one that resumes if the connection fails before
+ * the watcher says anything of the bead. */
+export const answered = (connection: Connection, aboutTheBead: boolean): Connection => ({
   is: 'answering',
   telling: tellingOf(connection),
+  ending: aboutTheBead ? undefined : outageOf(connection),
 })
 
 /** The connection once the session has been told the watcher is back. */
 export const toldBack = (connection: Connection): Connection =>
-  connection.is === 'answering' ? { is: 'answering', telling: undefined } : connection
+  connection.is === 'answering'
+    ? { is: 'answering', telling: undefined, ending: undefined }
+    : connection
 
 /** Whether a message would tell the session something new of why the bead
  * is down: it was told nothing of the outage, or the last message to reach

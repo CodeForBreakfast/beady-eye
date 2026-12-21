@@ -198,7 +198,7 @@ const aSession = (seed: number) => {
   }
 
   const answer = (bead: Bead) => {
-    connections.set(bead, answered(connections.get(bead) as Connection))
+    connections.set(bead, answered(connections.get(bead) as Connection, true))
     history.push(`${bead} answers`)
     tellBack()
   }
@@ -290,4 +290,22 @@ test('the session is told of every outage once it has lasted a minute, and never
     session.checkAllBack()
   }
   expect(true).toBe(true)
+})
+
+test('an outage a connection ended by answering only for the bead’s project goes on from its start where the connection fails before answering for the bead', () => {
+  const why = reasons[0] as Down
+  const down = wentDown(connecting, why, 0)
+  const resumed = wentDown(answered(down, false), why, quietFor / 2)
+
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor, quietFor)).toEqual([
+    'smt-4kd3p.20',
+  ])
+})
+
+test('an outage a connection ended by answering for the bead starts again where the connection fails', () => {
+  const why = reasons[0] as Down
+  const down = wentDown(connecting, why, 0)
+  const again = wentDown(answered(down, true), why, quietFor / 2)
+
+  expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor)).toEqual([])
 })

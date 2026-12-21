@@ -2373,6 +2373,22 @@ test('a bead whose answer speaks another protocol on every connection is told of
   )
 })
 
+test('a session told the watcher is down is told it is back once the watcher answers for a quiet project that has not yet answered for its bead', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  await run(refused?.told)
+  const back = await aWatcherAt(place.at as string)
+
+  ;(await back.next()).connection.write(said(freshness('summit-works')))
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
 test('a new reason for an outage the session could not be sent leaves it told of the outage', async () => {
   const session = await aSessionWatchingBead()
   const { closed, answering } = await downOneWayThenAnother(session, true)

@@ -32067,6 +32067,14 @@ var linesOf = (named, news) => {
 
 // src/outage.ts
 var connecting = { is: "connecting" };
+var outageOf = (connection) => {
+  if (connection.is === "answering")
+    return connection.ending;
+  if (connection.is !== "down")
+    return;
+  const { why, since, reasonSince } = connection;
+  return { why, since, reasonSince };
+};
 var tellingOf = (connection) => connection.is === "connecting" ? undefined : connection.telling;
 var owesBack = (connection) => {
   const telling = tellingOf(connection);
@@ -32077,13 +32085,17 @@ var wentDown = (connection, why, now) => {
     return equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now };
   }
   const telling = owesBack(connection) ? tellingOf(connection) : undefined;
+  const ending = outageOf(connection);
+  if (ending !== undefined)
+    return wentDown({ is: "down", ...ending, telling }, why, now);
   return { is: "down", why, since: now, reasonSince: now, telling };
 };
-var answered = (connection) => ({
+var answered = (connection, aboutTheBead) => ({
   is: "answering",
-  telling: tellingOf(connection)
+  telling: tellingOf(connection),
+  ending: aboutTheBead ? undefined : outageOf(connection)
 });
-var toldBack = (connection) => connection.is === "answering" ? { is: "answering", telling: undefined } : connection;
+var toldBack = (connection) => connection.is === "answering" ? { is: "answering", telling: undefined, ending: undefined } : connection;
 var toTell = (connection) => {
   if (connection.is !== "down")
     return false;
@@ -32501,9 +32513,7 @@ var makeWatches = gen2(function* () {
       yield* tellDownOnceDue(at + toMillis(timing.quietFor));
     });
     const hearBatch = (batch) => gen2(function* () {
-      if (known.connection.is !== "down" || answersForTheBead(batch)) {
-        known.connection = answered(known.connection);
-      }
+      known.connection = answered(known.connection, answersForTheBead(batch));
       if (batch.is === "answer")
         yield* trackerIn(batch.freshness, bead.project);
       const said = yield* takeIn(batch, bead, known);
