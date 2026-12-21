@@ -309,3 +309,12 @@ test('an outage a connection ended by answering for the bead starts again where 
 
   expect(toTellAt(new Map([['smt-4kd3p.20', again]]), quietFor, quietFor)).toEqual([])
 })
+
+test('an outage whose only message was lost sends none again where it goes on after the watcher answered only for the bead’s project', () => {
+  const why = reasons[0] as Down
+  const down = wentDown(connecting, why, 0)
+  const unsent = lost(offered(down))
+  const resumed = wentDown(answered(unsent, false), why, quietFor * 2)
+
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor)).toEqual([])
+})

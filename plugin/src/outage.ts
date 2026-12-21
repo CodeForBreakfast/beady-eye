@@ -70,14 +70,17 @@ export const owesBack = (connection: Connection) => {
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === 'pending')
 }
 
-/** The connection once it has failed for `why` at `now`. */
+/** The connection once it has failed for `why` at `now`. An outage that goes
+ * on keeps all it told the session, a lost message included. */
 export const wentDown = (connection: Connection, why: Down, now: number): Connection => {
   if (connection.is === 'down') {
     return Equal.equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now }
   }
-  const telling = owesBack(connection) ? tellingOf(connection) : undefined
   const ending = outageOf(connection)
-  if (ending !== undefined) return wentDown({ is: 'down', ...ending, telling }, why, now)
+  if (ending !== undefined) {
+    return wentDown({ is: 'down', ...ending, telling: tellingOf(connection) }, why, now)
+  }
+  const telling = owesBack(connection) ? tellingOf(connection) : undefined
   return { is: 'down', why, since: now, reasonSince: now, telling }
 }
 

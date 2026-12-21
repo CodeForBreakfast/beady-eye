@@ -32036,10 +32036,11 @@ var wentDown = (connection, why, now) => {
   if (connection.is === "down") {
     return equals(connection.why, why) ? connection : { ...connection, why, reasonSince: now };
   }
-  const telling = owesBack(connection) ? tellingOf(connection) : undefined;
   const ending = outageOf(connection);
-  if (ending !== undefined)
-    return wentDown({ is: "down", ...ending, telling }, why, now);
+  if (ending !== undefined) {
+    return wentDown({ is: "down", ...ending, telling: tellingOf(connection) }, why, now);
+  }
+  const telling = owesBack(connection) ? tellingOf(connection) : undefined;
   return { is: "down", why, since: now, reasonSince: now, telling };
 };
 var answered = (connection, aboutTheBead) => ({
