@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   Array as Arr,
   Cause,
+  Clock,
   Config,
   Context,
   Data,
@@ -60,20 +61,22 @@ export const WatcherTiming = Context.Reference<Timing>('beady-eye/WatcherTiming'
 })
 
 /**
- * Why the connection to the watcher is not watching: the bdi config that says where the
- * watcher is cannot be read, there is no path to look for a watcher at,
- * nothing at the path would take the connection, what is at the path could
- * not be believed, the watcher closed it, it carried no line for too long, or
- * it spoke a protocol this plugin does not know.
+ * Why the connection to the watcher is not watching: the bdi config that says
+ * where the watcher is cannot be read, there is no path to look for a watcher
+ * at, or the socket the plugin dialled let it down.
  */
-export type Down =
-  | ConfigUnreadable
-  | 'nowhere'
-  | 'refused'
-  | 'untrusted'
-  | 'closed'
-  | 'wedged'
-  | 'protocol'
+export type Down = ConfigUnreadable | 'nowhere' | SocketDown
+
+/**
+ * How the watcher's socket at `at` let a connection down: nothing there
+ * would take the connection, what is there could not be believed, the
+ * watcher closed it, it carried no line for too long, or it spoke a protocol
+ * this plugin does not know.
+ */
+export class SocketDown extends Data.TaggedClass('SocketDown')<{
+  readonly at: string
+  readonly why: 'refused' | 'untrusted' | 'closed' | 'wedged' | 'protocol'
+}> {}
 
 export class WatcherDown extends Data.TaggedError('WatcherDown')<{
   readonly why: Down
@@ -193,8 +196,21 @@ export type Batch =
   | { readonly is: 'answer'; readonly lines: readonly AnswerLine[]; readonly freshness: Freshness }
   | { readonly is: 'refused'; readonly refused: RefusedLine }
 
+/** Milliseconds by a clock that setting the system's clock cannot move. */
+export const steadyNow = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n))
+
+/** That the connection went down `why` at `at`, by `steadyNow`. Every watch
+ * the connection lets down hears the one time. */
+export interface LetDown {
+  readonly why: Down
+  readonly at: number
+  /** How many times the connection has gone down, this time included, so a
+   * watch can tell whether it has heard the latest. */
+  readonly failure: number
+}
+
 /** What a watch hears: a batch, or that the watcher is down. */
-export type Heard = Result.Result<Batch, Down>
+export type Heard = Result.Result<Batch, LetDown>
 
 export const Bead = Schema.Struct({ project: ProjectName, id: BeadId })
 export type Bead = typeof Bead.Type
@@ -385,10 +401,10 @@ const directoriesOn = (way: string): string[] => {
  */
 const whyNotBelieved = (
   at: string,
-): Effect.Effect<Option.Option<Down>, never, FileSystem.FileSystem> =>
+): Effect.Effect<Option.Option<SocketDown['why']>, never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const untrusted = Option.some<Down>('untrusted')
+    const untrusted = Option.some<SocketDown['why']>('untrusted')
     if (yield* Effect.isSuccess(fs.readLink(at))) return untrusted
     const socket = yield* fs.stat(at)
     const user = process.geteuid?.()
@@ -407,8 +423,8 @@ const whyNotBelieved = (
     Effect.catchReason(
       'PlatformError',
       'NotFound',
-      () => Effect.succeedSome<Down>('refused'),
-      () => Effect.succeedSome<Down>('untrusted'),
+      () => Effect.succeedSome<SocketDown['why']>('refused'),
+      () => Effect.succeedSome<SocketDown['why']>('untrusted'),
     ),
   )
 
@@ -416,6 +432,9 @@ export const pauseAfter = (failures: number, timing: Timing): Duration.Duration 
   Duration.min(Duration.times(timing.firstPause, 2 ** (failures - 1)), timing.longestPause)
 
 const down = (why: Down) => new WatcherDown({ why })
+
+/** How the socket at `at` let a connection down. */
+const downAt = (at: string) => (why: SocketDown['why']) => down(new SocketDown({ at, why }))
 
 const AnyLine = Schema.fromJsonString(
   Schema.StructWithRest(Schema.Struct({ line: Schema.String }), [
@@ -429,14 +448,14 @@ const KINDS_READ = new Set<string>(SaidLine.discriminants)
  * watcher may send a kind this plugin does not know, which is passed over,
  * but a kind it does know without the fields that kind carries is a watcher
  * speaking another protocol. */
-const saidIn = (text: string) =>
+const saidIn = (at: string) => (text: string) =>
   Schema.decodeEffect(AnyLine)(text).pipe(
     Effect.flatMap((line) =>
       KINDS_READ.has(line.line)
         ? Effect.asSome(Schema.decodeUnknownEffect(SaidLine)(line))
         : Effect.succeedNone,
     ),
-    Effect.mapError(() => down('protocol')),
+    Effect.mapError(() => downAt(at)('protocol')),
   )
 
 /** Every line the watcher sends after it is sent `asking`, until the
@@ -463,10 +482,11 @@ const linesFrom = (at: string, asking: readonly string[], sending: Queue.Dequeue
         pending = arrived.pop() ?? ''
         Queue.offerAllUnsafe(lines, arrived)
       })
+      const downHere = downAt(at)
       connection.on('error', () =>
-        Queue.failCauseUnsafe(lines, Cause.fail(down(connected ? 'closed' : 'refused'))),
+        Queue.failCauseUnsafe(lines, Cause.fail(downHere(connected ? 'closed' : 'refused'))),
       )
-      connection.on('close', () => Queue.failCauseUnsafe(lines, Cause.fail(down('closed'))))
+      connection.on('close', () => Queue.failCauseUnsafe(lines, Cause.fail(downHere('closed'))))
       yield* Effect.addFinalizer(() => Effect.sync(() => connection.destroy()))
     }),
   )
@@ -482,14 +502,15 @@ const talkTo = (asking: readonly string[], sending?: Queue.Dequeue<string>) =>
       const timing = yield* WatcherTiming
       const at = yield* (yield* WatcherLocation).find.pipe(Effect.mapError(down))
       if (Option.isNone(at)) return yield* down('nowhere')
+      const downHere = downAt(at.value)
       const notBelieved = yield* whyNotBelieved(at.value)
-      if (Option.isSome(notBelieved)) return yield* down(notBelieved.value)
+      if (Option.isSome(notBelieved)) return yield* downHere(notBelieved.value)
       return linesFrom(at.value, asking, sending ?? (yield* Queue.unbounded<string>())).pipe(
         Stream.timeoutOrElse({
           duration: timing.wedgedAfter,
-          orElse: () => Stream.fail(down('wedged')),
+          orElse: () => Stream.fail(downHere('wedged')),
         }),
-        Stream.mapEffect(saidIn),
+        Stream.mapEffect(saidIn(at.value)),
         Stream.filterMap(Filter.fromPredicateOption(identity)),
       )
     }),
@@ -579,6 +600,9 @@ export interface TheWatcher {
   /** What the watcher says of every project it reads, starting from each
    * project's beads that are not closed. */
   readonly everyProject: Stream.Stream<Heard>
+  /** How the connection last went down, where it has. Every watch it
+   * carried then hears the same, each in its own turn. */
+  readonly lastDown: Effect.Effect<LetDown | undefined>
 }
 
 /**
@@ -608,6 +632,7 @@ export const shareTheWatcher = (
      * it on, which cuts short a pause before connecting again. */
     const wanted = yield* Queue.sliding<void>(1)
     const failures = yield* Ref.make(0)
+    const lastDown = yield* Ref.make<LetDown | undefined>(undefined)
 
     const keyOf = ({ project, id }: Bead) => `${project} ${id}`
     const lineFor = ({ bead }: Carried, session: SessionId | undefined) => {
@@ -762,8 +787,15 @@ export const shareTheWatcher = (
       while (carried.size === 0) yield* Queue.take(wanted)
       const ended = yield* Effect.result(connectOnce)
       if (Result.isSuccess(ended)) return
-      const { why } = ended.failure
-      for (const watching of carried.values()) yield* Queue.offer(watching.hears, Result.fail(why))
+      const previous = yield* Ref.get(lastDown)
+      const letDown: LetDown = {
+        why: ended.failure.why,
+        at: yield* steadyNow,
+        failure: (previous?.failure ?? 0) + 1,
+      }
+      yield* Ref.set(lastDown, letDown)
+      for (const watching of carried.values())
+        yield* Queue.offer(watching.hears, Result.fail(letDown))
       const failed = yield* Ref.updateAndGet(failures, Num.increment)
       yield* Queue.take(wanted).pipe(
         Effect.timeoutOrElse({ duration: pauseAfter(failed, timing), orElse: () => Effect.void }),
@@ -791,7 +823,7 @@ export const shareTheWatcher = (
         }),
       )
 
-    return { bead: watching, everyProject: watching(undefined) }
+    return { bead: watching, everyProject: watching(undefined), lastDown: Ref.get(lastDown) }
   })
 
 /** What one project answered when asked about a bead: it holds the bead, the

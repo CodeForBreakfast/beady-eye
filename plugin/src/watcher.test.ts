@@ -31,6 +31,7 @@ import {
   askAbout,
   BeadId,
   ConfigUnreadable,
+  type Down,
   type Heard,
   othersMayTakeANameIn,
   ProjectAnswer,
@@ -38,6 +39,7 @@ import {
   pauseAfter,
   projectsNamedIn,
   SessionId,
+  SocketDown,
   shareTheWatcher,
   type Timing,
   WatcherLocation,
@@ -104,6 +106,14 @@ const answerHeard = Result.succeed({
   lines: [beadHeard],
   freshness: freshnessHeard,
 } as const)
+
+/** What a watch hears when the socket at `path` lets it down `why`. */
+const downAt = (path: string, why: SocketDown['why']) => letDown(new SocketDown({ at: path, why }))
+
+/** What a watch hears when the connection lets it down `why`, at whatever
+ * time it went down. */
+const letDown = (why: Down) =>
+  Result.fail({ why, at: expect.any(Number), failure: expect.any(Number) })
 
 const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
   Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
@@ -367,7 +377,7 @@ test('the connection after one to a watcher predating agent sessions names the s
   expect(await session.next()).toEqual(answerHeard)
 
   older.stop()
-  expect(await session.next()).toEqual(Result.fail('closed'))
+  expect(await session.next()).toEqual(downAt(path, 'closed'))
   const newer = await aWatcherAt(path)
 
   expect((await newer.next()).asked).toBe(askedFrom(agentSession))
@@ -415,14 +425,14 @@ test('a refused connection is a watcher that is down', async () => {
   expect(lstatSync(path).isSocket()).toBe(true)
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('refused'))
+  expect(await session.next()).toEqual(downAt(path, 'refused'))
 })
 
 test('a watcher that is not there yet is tried again until it answers', async () => {
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('refused'))
+  expect(await session.next()).toEqual(downAt(path, 'refused'))
   const watcher = await aWatcherAt(path)
   const { connection, asked: line } = await watcher.next()
   connection.write(said(beadLine, freshness))
@@ -438,7 +448,7 @@ test('a connection the watcher closes is down, and the bead is watched again', a
 
   ;(await watcher.next()).connection.end()
 
-  expect(await session.next()).toEqual(Result.fail('closed'))
+  expect(await session.next()).toEqual(downAt(path, 'closed'))
   expect((await watcher.next()).asked).toBe(asked)
 })
 
@@ -450,7 +460,7 @@ test('a connection with no line for a minute has wedged and is closed', async ()
   const { connection } = await watcher.next()
   const closed = new Promise((resolve) => connection.on('close', resolve))
 
-  expect(await session.next()).toEqual(Result.fail('wedged'))
+  expect(await session.next()).toEqual(downAt(path, 'wedged'))
   await closed
   expect((await watcher.next()).asked).toBe(asked)
 })
@@ -485,7 +495,7 @@ test('a protocol the plugin does not know is a watcher that is down', async () =
 
     ;(await watcher.next()).connection.write(answer)
 
-    expect(await session.next()).toEqual(Result.fail('protocol'))
+    expect(await session.next()).toEqual(downAt(path, 'protocol'))
     await session.stop()
   }
 })
@@ -500,7 +510,7 @@ test('a bead whose status is not a word bd accepts is a watcher speaking another
       said({ ...beadLine, row: { ...beadLine.row, status } }, freshness),
     )
 
-    expect(await session.next()).toEqual(Result.fail('protocol'))
+    expect(await session.next()).toEqual(downAt(path, 'protocol'))
     await session.stop()
   }
 })
@@ -526,7 +536,7 @@ test('a line naming a project or bead id that is not one word is a watcher speak
 
     ;(await watcher.next()).connection.write(answer)
 
-    expect(await session.next()).toEqual(Result.fail('protocol'))
+    expect(await session.next()).toEqual(downAt(path, 'protocol'))
     await session.stop()
   }
 })
@@ -543,7 +553,7 @@ test("a socket that is not the user's own is not believed", async () => {
   })
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('untrusted'))
+  expect(await session.next()).toEqual(downAt(path, 'untrusted'))
   expect(connections).toBe(0)
 })
 
@@ -552,7 +562,7 @@ test('something other than a socket at the path is not believed', async () => {
   writeFileSync(path, '')
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('untrusted'))
+  expect(await session.next()).toEqual(downAt(path, 'untrusted'))
 })
 
 test("a link to the user's own socket is not believed", async () => {
@@ -567,7 +577,7 @@ test("a link to the user's own socket is not believed", async () => {
   symlinkSync(socket, path)
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('untrusted'))
+  expect(await session.next()).toEqual(downAt(path, 'untrusted'))
   expect(connections).toBe(0)
 })
 
@@ -577,13 +587,13 @@ test('a link to nothing is not believed', async () => {
   symlinkSync(join(directory, 'watcher.sock'), path)
   const session = watching(path)
 
-  expect(await session.next()).toEqual(Result.fail('untrusted'))
+  expect(await session.next()).toEqual(downAt(path, 'untrusted'))
 })
 
 test('with nowhere to find a watcher the watcher is down', async () => {
   const session = watching(undefined)
 
-  expect(await session.next()).toEqual(Result.fail('nowhere'))
+  expect(await session.next()).toEqual(letDown('nowhere'))
 })
 
 test('the pause before connecting again grows to a limit', () => {
@@ -601,17 +611,17 @@ test('a watcher that answered is tried again after the shortest pause', async ()
   const path = join(aPrivateDirectory(), 'watcher.sock')
   const session = watching(path, slowly)
   for (let refused = 0; refused < 4; refused += 1) {
-    expect(await session.next()).toEqual(Result.fail('refused'))
+    expect(await session.next()).toEqual(downAt(path, 'refused'))
   }
 
   const watcher = await aWatcherAt(path)
   ;(await watcher.next()).connection.end(said(beadLine, freshness))
   expect(await session.next()).toEqual(answerHeard)
-  expect(await session.next()).toEqual(Result.fail('closed'))
-  const downAt = Date.now()
+  expect(await session.next()).toEqual(downAt(path, 'closed'))
+  const wentDown = Date.now()
   await watcher.next()
 
-  expect(Date.now() - downAt).toBeLessThan(200)
+  expect(Date.now() - wentDown).toBeLessThan(200)
 })
 
 test('a watcher that hangs up before answering every watch is tried again after a growing pause', async () => {
@@ -687,11 +697,11 @@ test('the watch that opened the shared connection does not cut short the pause o
   )
 
   ;(await watcher.next()).connection.end()
-  expect(await Effect.runPromise(Queue.take(told))).toEqual(Result.fail('closed'))
-  const downAt = Date.now()
+  expect(await Effect.runPromise(Queue.take(told))).toEqual(downAt(path, 'closed'))
+  const wentDown = Date.now()
   await watcher.next()
 
-  expect(Date.now() - downAt).toBeGreaterThanOrEqual(250)
+  expect(Date.now() - wentDown).toBeGreaterThanOrEqual(250)
 })
 
 test('a watch that stops closes its connection and is not tried again', async () => {
@@ -718,7 +728,7 @@ test('a watch stopped as it hears its watcher is down is not tried again', async
 
   const told = firstHeard(path, 1)
   ;(await watcher.next()).connection.end()
-  expect(await told).toEqual([Result.fail('closed')])
+  expect(await told).toEqual([downAt(path, 'closed')])
   await pause(Duration.toMillis(timing.longestPause) * 3)
 
   expect(connections).toBe(1)
@@ -780,6 +790,48 @@ test('every watch a session makes shares one connection to the watcher', async (
   expect(second.connection).toBe(first.connection)
   expect(everyProject.connection).toBe(first.connection)
   expect(watcher.connections()).toBe(1)
+})
+
+test('every watch the shared connection lets down hears that it went down at one time', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const watcher = await aWatcherAt(path)
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const { connection } = await watcher.next()
+  const harbour = watching(theWatcher.bead(harbourBead))
+  await watcher.next()
+
+  connection.end()
+  const one = await summitWorks.next()
+  const other = await harbour.next()
+
+  const when = (heard: Heard) => (Result.isFailure(heard) ? heard.failure.at : undefined)
+  expect(one).toEqual(downAt(path, 'closed'))
+  expect(other).toEqual(downAt(path, 'closed'))
+  expect(when(one)).toBeNumber()
+  expect(when(other)).toBe(when(one) as number)
+})
+
+test('the shared connection numbers each time it goes down, in order, and keeps the latest', async () => {
+  const path = join(aPrivateDirectory(), 'watcher.sock')
+  const { theWatcher, watching } = aSharedConnection(path)
+  const summitWorks = watching()
+  const numberOf = (heard: Heard) => (Result.isFailure(heard) ? heard.failure.failure : undefined)
+  const refused = [numberOf(await summitWorks.next())]
+  const watcher = await aWatcherAt(path)
+  const { connection } = await watcher.next()
+  connection.end()
+  for (;;) {
+    const heard = await summitWorks.next()
+    refused.push(numberOf(heard))
+    if (Result.isFailure(heard) && heard.failure.why instanceof SocketDown) {
+      if (heard.failure.why.why === 'closed') break
+    }
+  }
+  await watcher.next()
+
+  expect(refused).toEqual(refused.map((_, index) => index + 1))
+  expect((await Effect.runPromise(theWatcher.lastDown))?.failure).toBe(refused.length)
 })
 
 test("each bead hears only what is said of it, closed by its own project's freshness line", async () => {
@@ -960,7 +1012,7 @@ test('a bead heard on a connection that closed is not handed to the next one', a
   await watcher.next()
 
   connection.end()
-  expect(await session.next()).toEqual(Result.fail('closed'))
+  expect(await session.next()).toEqual(downAt(path, 'closed'))
   const again = await watcher.next()
   again.connection.write(said(freshness))
 
@@ -1109,7 +1161,7 @@ test('asking a watcher that is down answers why', async () => {
   const watcher = await aWatcherAt(path)
   const answer = asking(path, ['summit-works'])
   ;(await watcher.next()).connection.end(said(beadLine))
-  expect(await answer).toBe('closed')
+  expect(await answer).toEqual(new SocketDown({ at: path, why: 'closed' }))
 })
 
 test('asking a watcher whose refusal does not say what it refused answers that it speaks another protocol', async () => {
@@ -1119,7 +1171,7 @@ test('asking a watcher whose refusal does not say what it refused answers that i
   const answer = asking(path, ['summit-works'])
   ;(await watcher.next()).connection.write(said({ line: 'refused', reason: 'unknown-project' }))
 
-  expect(await answer).toBe('protocol')
+  expect(await answer).toEqual(new SocketDown({ at: path, why: 'protocol' }))
 })
 
 test('asking about a bead in no project asks nothing', async () => {
