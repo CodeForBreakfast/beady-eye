@@ -32035,6 +32035,7 @@ var outageOf = (connection) => {
   return { why, since, reasonSince };
 };
 var tellingOf = (connection) => connection.is === "connecting" ? undefined : connection.telling;
+var failureHeardOf = (connection) => connection.is === "connecting" ? undefined : connection.heard;
 var owesBack = (connection) => {
   const telling = tellingOf(connection);
   return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === "pending");
@@ -32056,9 +32057,10 @@ var wentDown = (connection, why, now, failure) => {
 var answered = (connection, aboutTheBead) => ({
   is: "answering",
   telling: tellingOf(connection),
+  heard: failureHeardOf(connection),
   ending: aboutTheBead ? undefined : outageOf(connection)
 });
-var toldBack = (connection) => connection.is === "answering" ? { is: "answering", telling: undefined, ending: undefined } : connection;
+var toldBack = (connection) => connection.is === "answering" ? { is: "answering", telling: undefined, heard: connection.heard, ending: undefined } : connection;
 var toTell = (connection) => {
   if (connection.is !== "down")
     return false;
@@ -32116,9 +32118,9 @@ var toTellAt = (connections, now, quietFor, lastFailure) => {
     return [];
   return [...connections].filter(([, connection]) => toTell(connection) && !isSettling(connection) && hasHeardTheLatest(connection)).map(([key]) => key);
 };
-var backNow = (connections) => {
+var backNow = (connections, lastFailure) => {
   const owing = [...connections].filter(([, connection]) => owesBack(connection));
-  const waiting = owing.some(([, connection]) => connection.is === "down" || tellingOf(connection)?.latest.fate === "pending");
+  const waiting = owing.some(([, connection]) => connection.is === "down" || tellingOf(connection)?.latest.fate === "pending" || failureHeardOf(connection) !== lastFailure);
   return waiting ? [] : owing.map(([key]) => key);
 };
 
@@ -32410,8 +32412,8 @@ var makeWatches = gen2(function* () {
     const telling = said === undefined ? void_3 : offer(news, { ...said, told: keepTold(known, heardOf(known.standing)) });
     return telling.pipe(andThen2(letGoOnceSettled(bead, known)));
   }), { discard: true });
-  const tellBackOnceAllAre = suspend2(() => {
-    const back = backNow(new Map([...watches.values()].map((watch) => [watch, watch.known.connection])));
+  const tellBackOnceAllAre = flatMap3(theWatcher.lastDown, (lastDown) => {
+    const back = backNow(new Map([...watches.values()].map((watch) => [watch, watch.known.connection])), lastDown?.failure);
     if (back.length === 0)
       return void_3;
     const changed = back.flatMap(({ bead, known }) => {
