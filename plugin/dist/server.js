@@ -32079,7 +32079,8 @@ var settled = (connection, fate) => {
   if (connection.is === "connecting" || connection.telling === undefined)
     return connection;
   const { telling } = connection;
-  const fromAnEarlierOutage = connection.is === "down" && telling.latest.reasonSince < connection.since;
+  const outage = outageOf(connection);
+  const fromAnEarlierOutage = outage !== undefined && telling.latest.reasonSince < outage.since;
   if (fate === "lost" && telling.sent === undefined && fromAnEarlierOutage) {
     return { ...connection, telling: undefined };
   }

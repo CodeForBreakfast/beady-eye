@@ -318,3 +318,15 @@ test('an outage whose only message was lost sends none again where it goes on af
 
   expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor)).toEqual([])
 })
+
+test('a lost message from an earlier outage does not put off the first message of one that goes on after the watcher answered only for the bead’s project', () => {
+  const [first, second] = reasons as [Down, Down]
+  const pending = offered(wentDown(connecting, first, 0))
+  const again = wentDown(answered(pending, true), first, quietFor)
+  const unsent = lost(answered(again, false))
+  const resumed = wentDown(unsent, second, quietFor * 1.5)
+
+  expect(toTellAt(new Map([['smt-4kd3p.20', resumed]]), quietFor * 2, quietFor)).toEqual([
+    'smt-4kd3p.20',
+  ])
+})
