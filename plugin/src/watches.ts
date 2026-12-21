@@ -26,7 +26,16 @@ import {
   Stream,
   SubscriptionRef,
 } from 'effect'
-import { type BeadNews, type Held, hear, linesOf, quoted, release, Told } from './news'
+import {
+  type BeadNews,
+  connectionDown,
+  type Held,
+  hear,
+  linesOf,
+  quoted,
+  release,
+  Told,
+} from './news'
 import {
   answered,
   backNow,
@@ -708,6 +717,7 @@ export const makeWatches: Effect.Effect<
     const goDown = ({ why, at }: LetDown) =>
       Effect.gen(function* () {
         const was = known.connection
+        known.held = connectionDown(known).held
         known.connection = wentDown(was, why, at)
         if (known.connection === was) return
         yield* tellDownOnceDue(at + Duration.toMillis(timing.quietFor))

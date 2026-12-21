@@ -31959,37 +31959,55 @@ var Told = Union2([
   Struct({ is: Literal2("gone") })
 ]);
 var heldCommentsKept = 50;
-var countedFrom = (before, now) => before.is === "gone" || now.is === "gone" || before.comments === undefined || now.comments === undefined ? undefined : now.comments - before.comments;
-var uncarriedBy = (before, now, carried) => Math.max(0, (countedFrom(before, now) ?? carried) - carried);
-var carriedLateBy = (before, now, carried) => Math.max(0, carried - (countedFrom(before, now) ?? carried));
+var countOf = (told) => told.is === "bead" ? told.comments : undefined;
+var countedSince = (from, now) => {
+  const count = countOf(now);
+  return from === undefined || count === undefined ? undefined : count - from;
+};
+var uncarriedOf = (gained, carried) => Math.max(0, (gained ?? carried) - carried);
 var newsOfBatch = (before, now, comments) => ({
   before,
   now,
   comments,
   dropped: 0,
-  uncarried: uncarriedBy(before, now, comments.length)
+  uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length)
 });
-var hold = (held, before, after, comments) => {
-  const from = before ?? after;
-  if (from === undefined)
-    return held;
-  const was = held ?? { from, comments: [], uncarried: 0, dropped: 0 };
-  const counted = before === undefined || after === undefined ? was.uncarried : Math.max(0, was.uncarried + uncarriedBy(before, after, comments.length) - carriedLateBy(before, after, comments.length));
+var hold = (held, told, after, comments) => {
+  const was = held ?? {
+    counted: countOf(told),
+    comments: [],
+    dropped: 0,
+    uncarried: 0,
+    textDue: 0,
+    ahead: 0
+  };
   const kept = [...was.comments, ...comments];
   const over = Math.max(0, kept.length - heldCommentsKept);
+  const texts = { comments: kept.slice(over), dropped: was.dropped + over };
+  const count = countOf(after);
+  const carried = was.ahead + comments.length;
+  if (count === undefined)
+    return { ...was, ...texts, ahead: carried };
+  if (was.counted === undefined)
+    return { ...was, ...texts, counted: count, ahead: 0 };
+  const gained = Math.max(0, count - was.counted);
+  const untexted = uncarriedOf(gained, carried);
+  const late = Math.min(Math.max(0, carried - gained), was.textDue);
   return {
-    from: was.from,
-    comments: kept.slice(over),
-    uncarried: counted,
-    dropped: was.dropped + over
+    ...texts,
+    counted: count,
+    uncarried: was.uncarried + untexted - late,
+    textDue: was.textDue + untexted - late,
+    ahead: 0
   };
 };
+var connectionDown = (hearing) => hearing.held === undefined ? hearing : { ...hearing, held: { ...hearing.held, textDue: 0 } };
 var hear = (hearing, before, after, comments, holding) => {
   if (holding) {
-    return {
-      hearing: { ...hearing, held: hold(hearing.held, before, after, comments) },
-      news: undefined
-    };
+    const told = hearing.told ?? before ?? after;
+    if (told === undefined || after === undefined)
+      return { hearing, news: undefined };
+    return { hearing: { told, held: hold(hearing.held, told, after, comments) }, news: undefined };
   }
   const news = before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments);
   if (news !== undefined && isNews(news))
@@ -31998,8 +32016,7 @@ var hear = (hearing, before, after, comments, holding) => {
   return { hearing: keep ? { ...hearing, told: after } : hearing, news: undefined };
 };
 var release2 = (hearing, heard) => {
-  const { held } = hearing;
-  const told = hearing.told ?? held?.from;
+  const { told, held } = hearing;
   const kept = { ...hearing, held: undefined };
   if (told === undefined || heard === undefined)
     return { hearing: kept, news: undefined };
@@ -32008,7 +32025,7 @@ var release2 = (hearing, heard) => {
     now: heard,
     comments: held.comments,
     dropped: held.dropped,
-    uncarried: uncarriedBy(told, held.from, 0) + held.uncarried
+    uncarried: held.uncarried
   };
   return { hearing: kept, news: isNews(news) ? news : undefined };
 };
@@ -32477,6 +32494,7 @@ var makeWatches = gen2(function* () {
     const firstHeard = makeUnsafe2();
     const goDown = ({ why, at }) => gen2(function* () {
       const was = known.connection;
+      known.held = connectionDown(known).held;
       known.connection = wentDown(was, why, at);
       if (known.connection === was)
         return;

@@ -2588,6 +2588,51 @@ test('a bead first heard while a message saying the watcher is down is on its wa
   )
 })
 
+test('a comment made while a bead held back went from its tracker and came back is counted', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(
+      gone('summit-works'),
+      freshness('summit-works'),
+      theBead({ row: { comment_count: 1 } }),
+      freshness('summit-works'),
+    ),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(`${heading}\n- 1 comment arrived. Read it with bd.`)
+})
+
+test('a bead first heard while the only message saying the watcher is down is on its way is kept as told once that message is lost', async () => {
+  const place = aPlace()
+  const first = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(first.watches.learn(session))
+  await Effect.runPromise(first.watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const refused = await nextNews(first.watches)
+  const watcher = await aWatcherAt(place.at as string)
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await run(refused?.unsent)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await first.close()
+
+  const second = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(second.watches.learn(session))
+  ;(await watcher.next()).connection.write(said(startedLine, freshness('summit-works')))
+  const told = await Promise.race([
+    nextNews(second.watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toBe(started.content)
+})
+
 test('a bead held back through more comments than are kept is told how many earlier ones were dropped', async () => {
   const dropped = 3
   const comments = Array.from({ length: heldCommentsKept + dropped }, (_, comment) =>

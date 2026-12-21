@@ -40,15 +40,24 @@ export interface BeadNews {
 }
 
 /** The comments heard on a bead while news of it was held back, as the
- * session would have been told them: the bead as it was heard when holding
- * began, each comment whose text was heard, how many more its count says
- * arrived, and how many of the oldest texts were dropped to keep
- * `heldCommentsKept`. */
+ * session would have been told them. */
 export interface Held {
-  readonly from: Told
+  /** The comment count of the last bead line heard with one, counting from
+   * what the session was last told. */
+  readonly counted: number | undefined
+  /** Each comment whose text was heard, but for the oldest dropped to keep
+   * `heldCommentsKept`, and how many those were. */
   readonly comments: readonly Comment[]
-  readonly uncarried: number
   readonly dropped: number
+  /** How many comments the count gave whose text has not been heard. */
+  readonly uncarried: number
+  /** How many of those were counted on the connection the bead is on, so
+   * that the watcher may yet send their text. It sends no text for a comment
+   * made before a connection opened. */
+  readonly textDue: number
+  /** How many texts were heard since the last count, of comments the next
+   * count will give. */
+  readonly ahead: number
 }
 
 /** What is kept of a watched bead between batches: what the session was last
@@ -63,27 +72,20 @@ export interface Hearing {
  * ones were dropped. */
 export const heldCommentsKept = 50
 
-/** How many comments the bead's count says arrived from `before` to `now`,
- * where both give a count. */
-const countedFrom = (before: Told, now: Told) =>
-  before.is === 'gone' ||
-  now.is === 'gone' ||
-  before.comments === undefined ||
-  now.comments === undefined
-    ? undefined
-    : now.comments - before.comments
+/** The bead's comment count, where it gives one. */
+const countOf = (told: Told) => (told.is === 'bead' ? told.comments : undefined)
 
-/** How many comments the bead's count says arrived from `before` to `now`
- * beyond the `carried` whose text the session is told, or none where either
- * gives no count. */
-const uncarriedBy = (before: Told, now: Told, carried: number) =>
-  Math.max(0, (countedFrom(before, now) ?? carried) - carried)
+/** How many comments the count gives beyond `from`, the count before, where
+ * both give one. */
+const countedSince = (from: number | undefined, now: Told) => {
+  const count = countOf(now)
+  return from === undefined || count === undefined ? undefined : count - from
+}
 
-/** How many of the `carried` comments whose text a batch from `before` to
- * `now` carries the bead's count gave before the batch, or none where either
- * gives no count. */
-const carriedLateBy = (before: Told, now: Told, carried: number) =>
-  Math.max(0, carried - (countedFrom(before, now) ?? carried))
+/** How many of `gained` comments the count gave arrived beyond the `carried`
+ * whose text the session is told, or none where the count gave none. */
+const uncarriedOf = (gained: number | undefined, carried: number) =>
+  Math.max(0, (gained ?? carried) - carried)
 
 /** The news of a batch from `before` to `now` carrying `comments`. */
 const newsOfBatch = (before: Told, now: Told, comments: readonly Comment[]): BeadNews => ({
@@ -91,43 +93,59 @@ const newsOfBatch = (before: Told, now: Told, comments: readonly Comment[]): Bea
   now,
   comments,
   dropped: 0,
-  uncarried: uncarriedBy(before, now, comments.length),
+  uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length),
 })
 
 /** Keep the comments the session would have been told live of a batch that
- * took the bead from `before` to `after`. */
+ * took the bead to `after`, counting from `told`, what the session was last
+ * told, where nothing is held yet. The watcher sends a comment's text with
+ * the count that gives it or after it, so a text beyond what a count gave is
+ * late, and pays for a comment counted without one on its connection where
+ * there is one. A text heard where the bead has gone is taken as one of a
+ * comment the next count gives. */
 const hold = (
   held: Held | undefined,
-  before: Told | undefined,
-  after: Told | undefined,
+  told: Told,
+  after: Told,
   comments: readonly Comment[],
-): Held | undefined => {
-  const from = before ?? after
-  if (from === undefined) return held
-  const was = held ?? { from, comments: [], uncarried: 0, dropped: 0 }
-  const counted =
-    before === undefined || after === undefined
-      ? was.uncarried
-      : Math.max(
-          0,
-          was.uncarried +
-            uncarriedBy(before, after, comments.length) -
-            carriedLateBy(before, after, comments.length),
-        )
+): Held => {
+  const was = held ?? {
+    counted: countOf(told),
+    comments: [],
+    dropped: 0,
+    uncarried: 0,
+    textDue: 0,
+    ahead: 0,
+  }
   const kept = [...was.comments, ...comments]
   const over = Math.max(0, kept.length - heldCommentsKept)
+  const texts = { comments: kept.slice(over), dropped: was.dropped + over }
+  const count = countOf(after)
+  const carried = was.ahead + comments.length
+  if (count === undefined) return { ...was, ...texts, ahead: carried }
+  if (was.counted === undefined) return { ...was, ...texts, counted: count, ahead: 0 }
+  const gained = Math.max(0, count - was.counted)
+  const untexted = uncarriedOf(gained, carried)
+  const late = Math.min(Math.max(0, carried - gained), was.textDue)
   return {
-    from: was.from,
-    comments: kept.slice(over),
-    uncarried: counted,
-    dropped: was.dropped + over,
+    ...texts,
+    counted: count,
+    uncarried: was.uncarried + untexted - late,
+    textDue: was.textDue + untexted - late,
+    ahead: 0,
   }
 }
+
+/** What is kept of a bead once its connection is down. The watcher sends no
+ * text for a comment counted on another connection. */
+export const connectionDown = (hearing: Hearing): Hearing =>
+  hearing.held === undefined ? hearing : { ...hearing, held: { ...hearing.held, textDue: 0 } }
 
 /** What is kept of a bead once a batch takes it from `before` to `after`
  * with `comments`, and the news for the session where it is told live and
  * something it acts on changed. Where news of the bead is `holding` back,
- * the batch is held for the message that carries that news. */
+ * the batch is held for the message that carries that news, and a bead first
+ * heard then is kept as what the session was told. */
 export const hear = (
   hearing: Hearing,
   before: Told | undefined,
@@ -136,10 +154,9 @@ export const hear = (
   holding: boolean,
 ): { readonly hearing: Hearing; readonly news: BeadNews | undefined } => {
   if (holding) {
-    return {
-      hearing: { ...hearing, held: hold(hearing.held, before, after, comments) },
-      news: undefined,
-    }
+    const told = hearing.told ?? before ?? after
+    if (told === undefined || after === undefined) return { hearing, news: undefined }
+    return { hearing: { told, held: hold(hearing.held, told, after, comments) }, news: undefined }
   }
   const news =
     before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments)
@@ -155,8 +172,7 @@ export const release = (
   hearing: Hearing,
   heard: Told | undefined,
 ): { readonly hearing: Hearing; readonly news: BeadNews | undefined } => {
-  const { held } = hearing
-  const told = hearing.told ?? held?.from
+  const { told, held } = hearing
   const kept = { ...hearing, held: undefined }
   if (told === undefined || heard === undefined) return { hearing: kept, news: undefined }
   const news =
@@ -167,7 +183,7 @@ export const release = (
           now: heard,
           comments: held.comments,
           dropped: held.dropped,
-          uncarried: uncarriedBy(told, held.from, 0) + held.uncarried,
+          uncarried: held.uncarried,
         }
   return { hearing: kept, news: isNews(news) ? news : undefined }
 }
