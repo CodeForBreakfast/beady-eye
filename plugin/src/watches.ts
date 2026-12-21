@@ -190,6 +190,13 @@ interface Watch {
 
 const isAccepted = ({ acceptance }: Watch) => acceptance.is === 'accepted'
 
+/** Whether `batch`, handed to a bead's watch, is the watcher answering for
+ * that bead: it refuses the watch, says something of the bead, or says its
+ * tracker cannot be read. An answer for its project that says none of these
+ * leaves a bead the watcher is not watching still down. */
+const answersForTheBead = (batch: Batch) =>
+  batch.is === 'refused' || batch.lines.length > 0 || batch.freshness.tracker !== 'ok'
+
 const watchesDirectory = Config.NonEmptyString('XDG_STATE_HOME').pipe(
   Config.withDefault(join(homedir(), '.local', 'state')),
   Config.map((state) => join(state, 'beady-eye', 'watches')),
@@ -880,7 +887,9 @@ export const makeWatches: Effect.Effect<
       })
     const hearBatch = (batch: Batch) =>
       Effect.gen(function* () {
-        known.connection = answered(known.connection)
+        if (known.connection.is !== 'down' || answersForTheBead(batch)) {
+          known.connection = answered(known.connection)
+        }
         if (batch.is === 'answer') yield* trackerIn(batch.freshness, bead.project)
         const said = yield* takeIn(batch, bead, known)
         if (!owesBack(known.connection)) {

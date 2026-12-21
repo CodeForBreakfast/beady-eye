@@ -2347,6 +2347,32 @@ const downOneWayThenAnother = async (
 const run = (...steps: (Effect.Effect<void> | undefined)[]) =>
   Effect.runPromise(Effect.forEach(steps, (step) => step ?? Effect.void, { discard: true }))
 
+test('a bead whose answer speaks another protocol on every connection is told of, though its project answers first each time', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  void Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const answerEachConnection = async () => {
+    for (;;) {
+      ;(await watcher.nextEveryProject()).connection.write(said(freshness('summit-works')))
+      ;(await watcher.next()).connection.write(
+        said(theBead({ row: { comment_count: 2.5 } }), freshness('summit-works')),
+      )
+    }
+  }
+  void answerEachConnection()
+
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 5).then(() => undefined),
+  ])
+
+  expect(told?.content).toStartWith(
+    `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know`,
+  )
+})
+
 test('a new reason for an outage the session could not be sent leaves it told of the outage', async () => {
   const session = await aSessionWatchingBead()
   const { closed, answering } = await downOneWayThenAnother(session, true)

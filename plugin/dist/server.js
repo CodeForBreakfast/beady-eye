@@ -32042,6 +32042,7 @@ var latestDown = (connections) => {
   return down.reduce((latest, connection) => latest === undefined || connection.reasonSince > latest.reasonSince ? connection : latest, undefined)?.why;
 };
 var isAccepted = ({ acceptance }) => acceptance.is === "accepted";
+var answersForTheBead = (batch) => batch.is === "refused" || batch.lines.length > 0 || batch.freshness.tracker !== "ok";
 var watchesDirectory = NonEmptyString2("XDG_STATE_HOME").pipe(withDefault3(join6(homedir(), ".local", "state")), map9((state) => join6(state, "beady-eye", "watches")));
 var KeptWatches = fromJsonString2(ArraySchema(Struct({
   ...Bead.fields,
@@ -32465,7 +32466,9 @@ var makeWatches = gen2(function* () {
       yield* tellDownOnceDue(at + toMillis(timing.quietFor));
     });
     const hearBatch = (batch) => gen2(function* () {
-      known.connection = answered(known.connection);
+      if (known.connection.is !== "down" || answersForTheBead(batch)) {
+        known.connection = answered(known.connection);
+      }
       if (batch.is === "answer")
         yield* trackerIn(batch.freshness, bead.project);
       const said = yield* takeIn(batch, bead, known);
