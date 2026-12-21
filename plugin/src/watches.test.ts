@@ -29,6 +29,7 @@ import {
   watchesReading,
 } from './test-watcher'
 import { SessionId, type Timing } from './watcher'
+import { heldCommentsKept } from './watches'
 
 afterEach(cleanUpAfterEach)
 
@@ -2489,6 +2490,50 @@ test('a comment heard while a message saying the watcher is down is on its way i
 
   expect((await next)?.content).toContain(
     `- It has gone from its tracker.\n- "Mira Vance" commented: "Ship it."\n`,
+  )
+})
+
+test('a comment counted before the watcher went down, whose text arrives while news is held back, leaves a comment counted since told', async () => {
+  const { place, watches, watcher, connection } = await aSessionWatchingBead()
+  connection.write(said(theBead({ row: { comment_count: 1 } }), freshness('summit-works')))
+  await run((await nextNews(watches))?.told)
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(
+      commented('Mira Vance', 'Ship it.'),
+      theBead({ row: { comment_count: 1 } }),
+      journalled,
+      theBead({ row: { comment_count: 2 } }),
+      journalled,
+    ),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(
+    `${heading}\n- "Mira Vance" commented: "Ship it."\n- 1 more comment arrived. Read it with bd.\n`,
+  )
+})
+
+test('a bead held back through more comments than are kept is told how many earlier ones were dropped', async () => {
+  const dropped = 3
+  const comments = Array.from({ length: heldCommentsKept + dropped }, (_, comment) =>
+    commented('Mira Vance', `Ship it, take ${comment}.`),
+  )
+  const { refused, next } = await backWhileDownIsOnItsWay(...comments)
+
+  await run(refused?.told)
+  const told = (await next)?.content ?? ''
+
+  expect(told).toContain(
+    `${heading}\n- ${dropped} earlier comments on smt-4kd3p.20 in summit-works were not kept. Read them with bd.\n- "Mira Vance" commented: "Ship it, take ${dropped}."\n`,
+  )
+  expect(told.split('\n').filter((line) => line.includes(' commented: '))).toHaveLength(
+    heldCommentsKept,
   )
 })
 
