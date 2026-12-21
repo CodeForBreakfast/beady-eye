@@ -1453,7 +1453,7 @@ fn tables_of(fingerprint: &str) -> BTreeMap<&str, &str> {
 /// nothing a row prints. A table outside this, such as `config` or
 /// `custom_statuses`, can change how every row reads, so its move is a read
 /// in full.
-const ACCOUNTED_FOR: [&str; 18] = [
+const ACCOUNTED_FOR: [&str; 23] = [
     "issues",
     "labels",
     "comments",
@@ -1464,6 +1464,7 @@ const ACCOUNTED_FOR: [&str; 18] = [
     "wisp_dependencies",
     "wisp_events",
     "wisp_child_counters",
+    "wisp_id_tombstones",
     "events",
     "bd_events_journal",
     "bd_events_seq",
@@ -1472,6 +1473,10 @@ const ACCOUNTED_FOR: [&str; 18] = [
     "issue_counter",
     "child_counters",
     "local_metadata",
+    "issue_versions",
+    "store_epoch",
+    "epoch_minted_addresses",
+    "id_tombstones",
 ];
 
 /// The SQL naming every bead whose row may differ between `commit` and the
@@ -2240,6 +2245,33 @@ mod tests {
             "dun-2e7",
         ),
     ];
+
+    /// `bd list --all --include-gates --limit 0 --json` on one tracker, by bd
+    /// 1.3.4 and then by bd 1.4.0 once its migration had run, with nothing
+    /// written between. The tracker holds an epic, its open work, a closed
+    /// and a deferred bead, a question labelled `human`, a claim, a comment,
+    /// agent metadata, and a gh:pr and a timer gate.
+    ///
+    /// bd 1.4.0 adds `comments_omitted` to a row whose bead has comments the
+    /// listing leaves out, and differs in nothing else.
+    #[test]
+    fn a_tracker_migrated_to_bd_1_4_0_reads_as_it_did_before() {
+        const COMMENTS_OMITTED: &str = ",\n    \"comments_omitted\": true";
+        let migrated = include_str!("../../tests/fixtures/bd_1.4.0_list_all_migrated.json");
+        assert_eq!(migrated.matches(COMMENTS_OMITTED).count(), 1);
+
+        let before = parse_beads(include_str!(
+            "../../tests/fixtures/bd_1.3.4_list_all_before_migrating.json"
+        ))
+        .expect("bd 1.3.4's rows parse");
+        let after = parse_beads(migrated).expect("bd 1.4.0's rows parse");
+        let after_but_the_new_field =
+            parse_beads(&migrated.replace(COMMENTS_OMITTED, "")).expect("the rows still parse");
+
+        assert_eq!(before.len(), 8, "the capture holds the whole tracker");
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after_but_the_new_field, before);
+    }
 
     #[test]
     fn a_dependency_on_another_projects_bead_is_read_as_any_other_edge() {
@@ -4151,6 +4183,32 @@ mod tests {
 
         assert_eq!(
             tracker.changed_since("c1", "issues=a,local_metadata=a"),
+            Some(BTreeSet::from(["p-1".to_string()]))
+        );
+    }
+
+    /// bd 1.4.0 keeps each bead's past versions, and the store's epoch, in
+    /// tables of their own once `versioned-history.enabled` is set, and
+    /// nothing in them is drawn on a row. Measured with bd 1.4.0: a create
+    /// moved `issue_versions` and `store_epoch` beside `issues`, and a close,
+    /// a claim and a dependency each moved `issue_versions` beside `issues`.
+    #[test]
+    fn a_write_that_records_a_version_is_still_read_as_what_changed() {
+        let runner = FakeRunner::default()
+            .with(
+                &spelled(PROBE_CALL),
+                &probed(&[
+                    ("issue_versions", "b"),
+                    ("issues", "b"),
+                    ("store_epoch", "b"),
+                ]),
+            )
+            .with(&spelled(DIFF_CALL), r#"[{"id":"p-1"}]"#);
+        let tracker = opened(&runner);
+        tracker.fingerprint();
+
+        assert_eq!(
+            tracker.changed_since("c1", "issue_versions=a,issues=a,store_epoch=a"),
             Some(BTreeSet::from(["p-1".to_string()]))
         );
     }

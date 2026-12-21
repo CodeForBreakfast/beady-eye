@@ -1834,6 +1834,20 @@ A refused read says so on stderr, with stdout empty:
 
     Error: failed to open database: schema version mismatch: database is at v53, binary expects v66, and the read-only open cannot migrate it; run any bd write command in that workspace to migrate, or set BD_IGNORE_SCHEMA_SKEW=1 to read anyway (queries touching newer schema may fail)
 
+bd 1.4.0 migrates only with consent, which is `bd migrate schema` in the
+workspace or `BD_ALLOW_MIGRATE=1` beside any command, and it refuses every
+other open of a store whose schema is behind, a write included. Measured
+2026-12-19 in the same way, on stores 1.3.4 built at v66: the reads were
+refused, exit 1, with `BD_ALLOW_MIGRATE=1` set and without it, and left the
+schema at v66. A plain `bd comments add` with `BD_ALLOW_MIGRATE=1` set
+migrated its store to v74 and wrote the comment. The same write through `bdi
+bd`, run with that variable exported, was refused and migrated nothing,
+because `bdi` drops every `BD_` variable its caller exported bar the actor,
+`BD_ACTOR`. A variable that entering the project's directory sets still
+reaches bd, as any project config does. The refusal reads:
+
+    Error: failed to open database: schema version mismatch: database is at v66, binary expects v74; bd does not migrate a database without explicit consent — run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v66, or set BD_IGNORE_SCHEMA_SKEW=1 to open it anyway (queries that need what the pending migrations add still fail)
+
 `bdi` sets no such variable. `bd sql` is refused on an embedded store, so on
 a throwaway the hash probe measures no further than its refusal. On a
 store whose schema is behind, that refusal is the schema one above, which comes
