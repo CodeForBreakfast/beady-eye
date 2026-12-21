@@ -489,6 +489,7 @@ mod tests {
             undrawn: Vec::new(),
             agent: None,
             watching: crate::model::watching::Watching::nobody(),
+            watched_by: Some(Vec::new()),
             anomalies: Vec::new(),
             orphaned_dependencies: Vec::new(),
             row: Printed::saying("", ""),

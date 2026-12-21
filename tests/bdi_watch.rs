@@ -1200,8 +1200,36 @@ fn one_shot(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> (Value, Val
     (written, dated)
 }
 
+/// Who `written` says watches its beads, taken out of it: the projects it
+/// does not know of, and each bead's `watched_by`, wherever a bead is written.
+fn who_watches_taken_out(written: &mut Value) -> (Value, Vec<Value>) {
+    fn each_watched_by(value: &mut Value, found: &mut Vec<Value>) {
+        match value {
+            Value::Object(fields) => {
+                found.extend(fields.remove("watched_by"));
+                fields
+                    .values_mut()
+                    .for_each(|field| each_watched_by(field, found));
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|item| each_watched_by(item, found)),
+            _ => {}
+        }
+    }
+    let unknown = written["watched_by_unknown"].take();
+    written
+        .as_object_mut()
+        .expect("bdi writes an object")
+        .remove("watched_by_unknown");
+    let mut watched_by = Vec::new();
+    each_watched_by(written, &mut watched_by);
+    (unknown, watched_by)
+}
+
 /// Both one-shots, each beside a watcher and then with none, so the two
-/// answers can be set side by side.
+/// answers can be set side by side. Only the watcher can say that nobody
+/// watches a bead, so that is where they differ.
 #[test]
 fn a_one_shot_beside_a_watcher_reads_no_tracker_and_says_what_its_own_read_says() {
     for (named, args) in [
@@ -1212,12 +1240,26 @@ fn a_one_shot_beside_a_watcher_reads_no_tracker_and_says_what_its_own_read_says(
         let watcher = watching_in(&home, &tracker);
         let asked_before = tracker.calls();
 
-        let (through_the_watcher, dated) = one_shot(&home, &tracker, args);
+        let (mut through_the_watcher, dated) = one_shot(&home, &tracker, args);
 
         let asked_after = tracker.calls();
         stopped(watcher);
-        let (read_for_itself, _) = one_shot(&home, &tracker, args);
+        let (mut read_for_itself, _) = one_shot(&home, &tracker, args);
         assert_eq!(asked_after, asked_before, "{args:?} asked bd nothing");
+        let (known_of, watched_by) = who_watches_taken_out(&mut through_the_watcher);
+        let (unknown_of, unknown_by) = who_watches_taken_out(&mut read_for_itself);
+        assert_eq!(known_of, json!([]), "{args:?}");
+        assert!(!watched_by.is_empty(), "{args:?} writes beads");
+        assert!(
+            watched_by.iter().all(|by| by == &json!([])),
+            "{args:?}: {watched_by:?}"
+        );
+        assert_eq!(unknown_of, json!(["arkham"]), "{args:?}");
+        assert_eq!(unknown_by.len(), watched_by.len(), "{args:?}");
+        assert!(
+            unknown_by.iter().all(Value::is_null),
+            "{args:?}: {unknown_by:?}"
+        );
         assert_eq!(through_the_watcher, read_for_itself, "{args:?}");
         assert!(dated.is_string(), "{args:?} is dated: {dated}");
     }

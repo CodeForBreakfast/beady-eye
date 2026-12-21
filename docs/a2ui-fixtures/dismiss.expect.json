@@ -1,5 +1,5 @@
 {
-  "about": "The reserved event name beads.dismiss, with a resolved userMessage as the reason and without one",
+  "about": "The reserved event name beads.dismiss, with a resolved userMessage that opens the reason and without one, over an input and the reader's words, and the Send beside Buttons that only dismiss",
   "bead": "ark-7d8",
   "draws": true,
   "presses": [
@@ -7,14 +7,26 @@
       "set": [
         {"component": "why", "value": "the council dredges the slipway"}
       ],
+      "words": "Ask them before you book anyone.",
       "press": "not_ours",
       "at": "2027-03-04T11:20:00Z",
-      "dismiss": {"reason": "Not ours: the council dredges the slipway"}
+      "dismiss": {"reason": "Not ours: the council dredges the slipway\nThe layout as it stands:\n- Why not? (/input/why): \"the council dredges the slipway\"\nThe reader's words:\nAsk them before you book anyone."}
     },
     {
+      "words": " \n",
       "press": "drop",
       "at": "2027-03-04T11:21:00Z",
-      "dismiss": {}
+      "dismiss": {"reason": "The layout as it stands:\n- Why not? (/input/why): null"}
+    }
+  ],
+  "sends": [
+    {
+      "words": "Yes, before the regatta.",
+      "respond": "Yes, before the regatta.\nThe layout as it stands:\n- Why not? (/input/why): null"
+    },
+    {
+      "words": " \n",
+      "respond": "The layout as it stands:\n- Why not? (/input/why): null"
     }
   ]
 }

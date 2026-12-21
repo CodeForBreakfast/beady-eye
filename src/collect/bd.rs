@@ -1792,7 +1792,13 @@ fn writing(
         .into_iter()
         .chain(passed_through(&project.path, asked, surface_key)?)
         .collect();
-    let env = environment::tracker_env(
+    Ok((argv, entered(runner, project)?))
+}
+
+/// The environment `project`'s tracker is written and read in on a caller's
+/// behalf, by `bdi bd` and `bdi read`.
+pub fn entered(runner: &dyn Runner, project: &Project) -> anyhow::Result<Env> {
+    environment::tracker_env(
         runner,
         project,
         environment::ambient_credential().as_deref(),
@@ -1809,8 +1815,7 @@ fn writing(
             anyhow::anyhow!("{}'s credential command failed", project.name)
         }
         OpenFailure::Refused(failure) => failure.into(),
-    })?;
-    Ok((argv, env))
+    })
 }
 
 /// `argv` with the answer a response gives on the command line handed to bd
@@ -5147,7 +5152,7 @@ Flags:
     /// letters outside ASCII in it, as an A2UI surface's answer has.
     fn as_long_as_the_form_takes() -> String {
         let mut answer = String::from("Award the tender I picked — gullrock\na2ui-action: ");
-        while answer.len() < crate::view::address::LARGEST_COMMENT_FORM {
+        while answer.len() < crate::view::address::LARGEST_FORM {
             answer.push('x');
         }
         answer

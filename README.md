@@ -112,7 +112,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.51.1";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.54.0";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -274,7 +274,8 @@ bead:
 - A bead that is not closed takes a close and a deferral.
 - A closed bead takes a reopen.
 - A bead that is not closed and carries bd's `human` label takes a response and
-  a dismissal, and its page opens on the response.
+  a dismissal, and its page opens on the response, or on its A2UI surface where
+  that has a Button that responds.
 
 The page decides from the bead's status and labels alone. It never offers to
 release a claim, since it sees no agents. Each write rests as a button in a row
@@ -285,7 +286,11 @@ the bead's panel, which takes the focus as the page opens.
 
 A Button in the bead's A2UI surface answers the bead where its page takes a
 response. A press whose event is `beads.dismiss` dismisses it, and any other
-press responds with the Button's message and the A2UI action it sent.
+press responds. Either sends the Button's message and the value of every input
+in the surface, and a response ends with the A2UI action. Where the surface has
+a Button that responds, the page shows no response of its own beside it. Where
+it has none, the page's response stays. Its button sends the words typed in it
+and the inputs, and a press that dismisses sends those words too.
 Everywhere else the surface's inputs, and its Buttons that would answer, are
 greyed and take nothing, while a Button that opens a link, a Tab and a Modal
 still work.
@@ -483,6 +488,23 @@ never told of a change:
 ```console
 $ claude --dangerously-load-development-channels plugin:beady-eye@beady-eye
 ```
+
+## Reading any bead
+
+`bdi read <project>` reads one bead whatever its status, a list of beads, or
+the tracker's events, and prints `bd`'s JSON. It reads any project the config
+names, from anywhere, as `bdi bd` enters it, so a script needs no map of
+trackers or credentials:
+
+```console
+$ bdi read kadath show kad-1                  # with its comments and the beads that depend on it
+$ bdi read kadath list --status closed --label survey
+$ bdi read kadath events --since 41
+```
+
+A tracker `bd` cannot reach is an error, never an empty answer. `events` needs
+the project's `events_journal = true`.
+[Reading any bead](docs/configuration.md#reading-any-bead) has the rest.
 
 ## Writing back
 

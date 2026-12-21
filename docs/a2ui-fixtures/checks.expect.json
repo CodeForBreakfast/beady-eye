@@ -62,7 +62,7 @@
       ],
       "press": "file",
       "at": "2027-03-03T08:05:00Z",
-      "respond": "File Kittiwake under MP-0042\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"file_movement\",\"surfaceId\":\"ark-7d7\",\"sourceComponentId\":\"file\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"File Kittiwake under MP-0042\",\"context\":{\"vessel\":\"Kittiwake\",\"permit\":\"MP-0042\",\"towed\":true}}}"
+      "respond": "File Kittiwake under MP-0042\nThe layout as it stands:\n- Vessel (/input/vessel): \"Kittiwake\"\n- Permit (/input/permit): \"MP-0042\"\n- Engine (/input/engine): \"\"\n- Towed in (/input/towed): true\n- Arrives after dark (/input/after_dark): false\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"file_movement\",\"surfaceId\":\"ark-7d7\",\"sourceComponentId\":\"file\",\"timestamp\":\"2027-03-03T08:05:00Z\",\"userMessage\":\"File Kittiwake under MP-0042\",\"context\":{\"vessel\":\"Kittiwake\",\"permit\":\"MP-0042\",\"towed\":true}}}"
     }
   ]
 }

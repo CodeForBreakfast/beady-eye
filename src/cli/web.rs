@@ -30,7 +30,8 @@ use crate::collect::tracker::Trackers;
 use crate::collect::watched::{self, Through};
 use crate::config::Config;
 use crate::model::snapshot::{Filter, Snapshot};
-use crate::view::address::{self, Asked, Start, Tokens, TEXT as TEXT_FIELD, TOKEN};
+use crate::view::a2ui;
+use crate::view::address::{self, Asked, Start, Tokens, ACTION, LAYOUT, TEXT as TEXT_FIELD, TOKEN};
 use crate::view::draw::html;
 use crate::view::forest::listed;
 use crate::view::{phrase, Notice};
@@ -59,8 +60,8 @@ const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 
 const UNAVAILABLE: &str = "503 Service Unavailable";
 
-/// The most of a write's form read: whatever the comment form lets through.
-const LARGEST_WRITE: usize = address::LARGEST_COMMENT_FORM;
+/// The most of a write's form read.
+const LARGEST_WRITE: usize = address::LARGEST_FORM;
 
 /// Which trees a page draws: every one, since `bdi web` asks no agent
 /// provider and so cannot tell a tree with a live agent from one without.
@@ -779,17 +780,30 @@ fn from_its_own_page(head: &Head) -> bool {
 }
 
 /// The write a post to an address ending in `named` asks for with the form
-/// `form`, and the words it posted, trimmed as the terminal trims what is
-/// typed. A browser posts each line break as CRLF, and the words keep the
-/// line feed alone, as the terminal's do. Nothing where it asks for no write
-/// a page offers, or posts no words for one made only with words.
+/// `form`, and what it is given: the words posted, trimmed as the terminal
+/// trims what is typed. A browser posts each line break as CRLF, and the
+/// words keep the line feed alone, as the terminal's do. A press on a Button
+/// in the bead's A2UI surface is given the Button's answer, and any other
+/// response the one a Send gives, each with the surface's inputs as posted.
+/// Nothing where it asks for no write a page offers, posts no words for one
+/// made only with words, or posts an action that asks for another write.
 fn asked(named: &str, form: &str) -> Option<(Write, String)> {
     let write = address::offered(named)?;
-    let given = address::field(form, TEXT_FIELD)
-        .unwrap_or_default()
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string();
+    let posted = |field: &str| {
+        address::field(form, field)
+            .unwrap_or_default()
+            .replace("\r\n", "\n")
+    };
+    let words = posted(TEXT_FIELD);
+    let inputs: Vec<String> = posted(LAYOUT).lines().map(str::to_string).collect();
+    if let Some(message) = address::field(form, ACTION) {
+        let answer = a2ui::answer(&message, &inputs, &words)?;
+        return (answer.write == write).then_some((write, answer.given));
+    }
+    if write == Write::Respond {
+        return a2ui::sent(&words, &inputs).map(|given| (write, given));
+    }
+    let given = words.trim().to_string();
     (!(given.is_empty() && write.needs_words())).then_some((write, given))
 }
 
@@ -2236,6 +2250,96 @@ mod tests {
             );
             runner.call(&made);
         }
+    }
+
+    /// A press on a Button in the bead's A2UI surface is given the Button's
+    /// answer, and a Send the plain-text one, each composed of the words, the
+    /// inputs and the action as the page posts them. Words with no action
+    /// that end as one does are quoted.
+    #[test]
+    fn a_press_and_a_send_are_given_the_answers_the_convention_gives() {
+        let latest = arkham_held();
+        let layout = "layout=-+Tide+%28%2Ftide%29%3A+%22ebb%22%0D%0A-+%2Fdepth%3A+2";
+        let moor = r#"{"version":"1.0","action":{"name":"moor","userMessage":"Moor her"}}"#;
+        let drop = r#"{"version":"1.0","action":{"name":"beads.dismiss"}}"#;
+        let inputs = "The layout as it stands:\n- Tide (/tide): \"ebb\"\n- /depth: 2";
+        for (named, form, write, given) in [
+            (
+                "respond",
+                format!("text=At+noon.%0D%0A&{layout}&action={moor}"),
+                Write::Respond,
+                format!("Moor her\n{inputs}\nThe reader's words:\nAt noon.\na2ui-action: {moor}"),
+            ),
+            (
+                "respond",
+                format!("text=&action={moor}"),
+                Write::Respond,
+                format!("Moor her\na2ui-action: {moor}"),
+            ),
+            (
+                "dismiss",
+                format!("text=Ask+Ann.&{layout}&action={drop}"),
+                Write::Dismiss,
+                format!("{inputs}\nThe reader's words:\nAsk Ann."),
+            ),
+            (
+                "respond",
+                format!("text=At+noon.&{layout}"),
+                Write::Respond,
+                format!("At noon.\n{inputs}"),
+            ),
+            (
+                "respond",
+                format!("text=&{layout}"),
+                Write::Respond,
+                inputs.to_string(),
+            ),
+            (
+                "respond",
+                format!("text=a2ui-action:+{moor}"),
+                Write::Respond,
+                format!("> a2ui-action: {moor}"),
+            ),
+        ] {
+            let made = format!(
+                "bd --actor=carter -C /nowhere/arkham {}",
+                write.asked("ark-1", &given).join(" ")
+            );
+            let runner = FakeRunner::default()
+                .with(&made, "")
+                .with("bd -C /nowhere/arkham human respond --help", "");
+            let reply = replied(
+                &posted(&format!("/arkham/ark-1/{named}"), &form),
+                &latest,
+                Some(&runner),
+            );
+            assert_eq!(reply.status, "303 See Other", "{form}: {}", reply.body);
+            runner.call(&made);
+        }
+    }
+
+    /// An action posted to a write it does not ask for, or one that is no
+    /// action, runs nothing.
+    #[test]
+    fn an_action_that_asks_for_another_write_runs_nothing() {
+        let latest = arkham_held();
+        let runner = FakeRunner::default();
+        for (named, action) in [
+            ("respond", r#"{"action":{"name":"beads.dismiss"}}"#),
+            ("dismiss", r#"{"action":{"name":"moor"}}"#),
+            ("respond", "moor"),
+        ] {
+            let reply = replied(
+                &posted(
+                    &format!("/arkham/ark-1/{named}"),
+                    &format!("text=yes&action={action}"),
+                ),
+                &latest,
+                Some(&runner),
+            );
+            assert_eq!(reply.status, "400 Bad Request", "{named} {action}");
+        }
+        assert_eq!(runner.calls(), []);
     }
 
     /// A write that bd made has the bead's project read again, as the

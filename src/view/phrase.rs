@@ -1105,6 +1105,22 @@ pub fn asks(write: Write) -> &'static str {
     }
 }
 
+/// What the entry asks for the reader's own words, which it keeps for the
+/// press that answers the bead.
+pub const RESPONSE_TO_KEEP: &str = "response, kept for the next press: ";
+
+/// The field under a bead's A2UI surface for the reader's own words, holding
+/// `words`, or a dash where they have typed none.
+pub fn response_field(words: &str) -> String {
+    let words = if words.is_empty() { "—" } else { words };
+    format!("Response: {words}")
+}
+
+/// The Send beside that field.
+pub fn response_button() -> String {
+    format!("[ {} ]", make(Write::Respond))
+}
+
 /// What the entry asks for the value of an A2UI input labelled `label`,
 /// with the form a date or a time is written in where the input takes one.
 pub fn entering(label: &str, form: Option<&str>) -> String {
@@ -1145,6 +1161,10 @@ pub fn not_configured(project: &str) -> String {
 /// Why a write that is made only with words was not made: the entry was left
 /// with none in it.
 pub const NOTHING_TYPED: &str = "nothing was typed";
+
+/// Why a response was not made: the bead's A2UI surface has a Button that
+/// answers it, so the surface alone says how it is answered.
+pub const ANSWERED_BY_ITS_BUTTONS: &str = "a Button on its A2UI surface answers it";
 
 /// Why a link a press on a Button gave was not opened: it is not an `http:`
 /// or `https:` address with a host, which is the only kind `bdi` opens.

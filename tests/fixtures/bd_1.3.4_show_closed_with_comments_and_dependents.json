@@ -1,0 +1,44 @@
+[
+  {
+    "id": "kad-1",
+    "title": "chart the stair to the onyx castle",
+    "description": "The stair is unmapped past the seventh landing.",
+    "status": "closed",
+    "priority": 1,
+    "issue_type": "task",
+    "owner": "carter@example.invalid",
+    "created_at": "2026-11-02T09:14:05Z",
+    "created_by": "carter",
+    "updated_at": "2026-11-03T16:40:12Z",
+    "closed_at": "2026-11-03T16:40:12Z",
+    "close_reason": "Charted to the gate",
+    "labels": [
+      "survey"
+    ],
+    "dependents": [
+      {
+        "id": "kad-2",
+        "title": "cross the cold waste",
+        "status": "open",
+        "priority": 2,
+        "issue_type": "task",
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z",
+        "dependency_type": "blocks"
+      }
+    ],
+    "comments": [
+      {
+        "id": "3f6c1d2a-8b7e-5c4d-9a1f-2e0b7d6c5a43",
+        "issue_id": "kad-1",
+        "author": "carter",
+        "text": "The seventh landing holds a door, not a turn.",
+        "created_at": "2026-11-03T16:38:50Z"
+      }
+    ],
+    "dependent_count": 1,
+    "dependency_count": 0,
+    "comment_count": 1,
+    "revision": "443372259377374648"
+  }
+]

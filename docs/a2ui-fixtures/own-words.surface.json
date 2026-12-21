@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "ark-7f3",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {"id": "root", "component": "Column", "children": ["berth", "moor", "other", "say"]},
+      {"id": "berth", "component": "ChoicePicker", "label": "Which berth?", "variant": "mutuallyExclusive", "options": [{"label": "North berth", "value": "north"}, {"label": "Fuel pontoon", "value": "fuel"}], "value": {"@path": "/input/berth"}},
+      {"id": "moor", "component": "Button", "variant": "primary", "child": "moor_label", "@checks": [{"condition": {"@call": "required", "args": {"value": {"@path": "/input/berth"}}}, "message": "Pick a berth first"}], "action": {"event": {"name": "moor", "userMessage": "Moor her where I picked", "context": {"berth": {"@path": "/input/berth"}}}}},
+      {"id": "moor_label", "component": "Text", "text": "Moor her there"},
+      {"id": "other", "component": "TextField", "label": "Something else", "variant": "longText", "value": {"@path": "/input/other"}},
+      {"id": "say", "component": "Button", "child": "say_label", "action": {"event": {"name": "say", "userMessage": "Neither berth", "context": {"other": {"@path": "/input/other"}}}}},
+      {"id": "say_label", "component": "Text", "text": "Answer in my own words"}
+    ],
+    "dataModel": {"input": {"berth": [], "other": ""}}
+  }
+}

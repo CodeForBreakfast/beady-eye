@@ -214,6 +214,53 @@ known:
 - `bdi` builds no login, so whatever fronts the page in a deployment decides
   who reaches it.
 
+## Reading any bead
+
+**`bdi read <project>` reads one project's tracker for a caller, whatever
+the bead's status or labels.** The view, the watcher and `--beads` say
+what unfinished work there is and what it waits on, so a closed bead outside
+that work is not among what they say. A script that audits finished work needs the closed bead, its
+comments, the beads that depend on it and what happened to the tracker. It
+would otherwise reach into each tracker with its own map of paths and
+credentials. Each read is one bd command, built in `collect/reads.rs`:
+
+| read | bd runs |
+|---|---|
+| `show <bead>` | `bd show --json --include-comments --include-dependents --id=<bead>` |
+| `list`, with `--status` and `--label` | `bd list --json --include-gates --include-infra --include-templates --include-ephemeral --limit 0`, with `--all` where no status is named |
+| `events --since <seq>`, with `--limit` | `bd events tail --json --since=<seq>` |
+
+bd's JSON goes to stdout as bd wrote it, and `bdi` parses none of it. Every value is joined to its flag, so
+none can stand as a flag of its own. `bd list` leaves gates, infrastructure
+beads, templates and wisps out unless it is told to include each, so the list
+names all four and filters only by what the caller names.
+
+**The reads run bd's command line, not bd serve and not the watcher.** bd
+serve's v0 API serves each of them, but only a project whose config names
+`serve` has one, and the reads have to answer for any configured project.
+The watcher holds unfinished work only, and reading closed history through
+it would make every view's tracker read heavier. So each read enters the
+project's tracker as `bdi bd` enters it, through `collect::bd::entered`, with
+the same environment and credential, and runs bd with `--readonly` on
+`bdi`'s own stdout and stderr.
+
+**Nothing reads this way unasked.** The reads run only under `bdi read`,
+never in the view, `bdi web`, the watcher or `bdi gates`. A list of every
+closed bead in a large tracker is a heavy read of a shared server.
+
+**An unreachable tracker is an error, never an empty answer.** bd exits
+non-zero with nothing on stdout when it cannot open its tracker, and `bdi`
+exits as bd exits. The events are the one read where bd answers an empty
+success that means nothing: a tracker that keeps no journal has no records,
+and bd says so only in a note on stderr. So `events` is refused before bd is
+asked unless the project's config sets `events_journal`, the claim that every
+writer keeps the journal. A `--since` below the oldest record bd kept is
+bd's refusal, with its `events_journal_truncated` answer on stdout.
+
+**The reads know no labels or processes.** A status or label is passed to bd
+as the caller wrote it, and `bdi` gives none a meaning. The reads write
+nothing.
+
 ## Non-goals for v1
 
 - **No Noctalia widget.** The JSON contract is specified here; no widget ships
@@ -612,7 +659,9 @@ Verified against a live herdr session, 2026-08-30.
 
 Every call `bdi` makes to bd is spelled in one place, `collect::bd::asked`, and
 the roster is short: `bd list`, `bd query`, `bd ready`, `bd blocked`, one
-`bd sql` probe, and `bd comments` for the bead window. `bd dep tree` is not among them. An earlier draft of
+`bd sql` probe, and `bd comments` for the bead window. `bdi read`'s three
+calls, `bd show`, `bd list` and `bd events tail`, are spelled in
+`collect::reads` instead, and *Reading any bead* says why. `bd dep tree` is not among them. An earlier draft of
 this section described a per-root `bd dep tree <root> --direction=up --json`
 walk as the tree source; that call was replaced and its row shape survives
 nowhere in `bdi` (`bdi-r95`, `bdi-7ao.12`).
@@ -3484,6 +3533,7 @@ freshness line's `protocol` is what keeps them honest.
             "source": "agent_session",
             "agent_session": "5b8e2c4d-1f07-4a39-9d6e-3c2a7f1e0b54"
           },
+          "watched_by": ["5b8e2c4d-1f07-4a39-9d6e-3c2a7f1e0b54"],
           "anomalies": [],
           "orphaned_dependencies": []
         },
@@ -3502,6 +3552,7 @@ freshness line's `protocol` is what keeps them honest.
           "closed_at": null,
           "badges": [],
           "agent": null,
+          "watched_by": [],
           "anomalies": [{ "rule": "orphan-claim" }],
           "orphaned_dependencies": [{ "id": "mdw-9", "reason": "not-read", "projects": ["meadow"] }]
         }
@@ -3517,7 +3568,8 @@ freshness line's `protocol` is what keeps them honest.
   "conflicts": [],
   "projects_named_without_git": [],
   "unanswered_by_the_watcher": [],
-  "watcher_down": false
+  "watcher_down": false,
+  "watched_by_unknown": []
 }
 ```
 
@@ -3625,6 +3677,16 @@ every project and where no watcher was running.
 has answered since, so each project it answered for is drawn as it last said
 until the run reads the project itself. A one-shot reads once and does not
 stay to lose its watcher, so it is false there.
+A node's `watched_by` is every agent session the watcher says watches the
+bead, sorted, the one on its claim among them. It is `[]` where the watcher
+says nobody watches the bead, and `null` where no watcher could say.
+`watched_by_unknown` names each project here, in config order, whose watchers
+the watcher did not wholly tell: no watcher was answering, the watcher would
+not answer for the project, or it had said who watches only some of its
+beads. A bead of any other project never carries `null`. A run with no
+watcher names every project, so it never reads as every bead unwatched. The
+watcher asked is the one on the machine `bdi` runs on, so a reader wanting
+every machine's watches runs `bdi` on each.
 
 `unattributed` and `unconfigured` are the two ways a live pane resolves to no
 bead, and a consumer tells them apart by the `project` key: an `unattributed`
@@ -3665,6 +3727,7 @@ choosing what to start rather than drawing a tree:
       "blocked_by": ["smt-4kd3p.13"],
       "orphaned_dependencies": [ { "id": "mdw-9", "reason": "not-read", "projects": ["meadow"] } ],
       "agent": null,
+      "watched_by": [],
       "anomalies": [],
       "badges": [],
       "labels": ["human"],
@@ -3678,7 +3741,8 @@ choosing what to start rather than drawing a tree:
     }
   ],
   "failed_projects": [ { "project": "meadow", "tracker": { "reason": "auth" } } ],
-  "unread_trees": [ { "project": "summit-works", "root": "smt-9zz", "tracker": "root-not-found" } ]
+  "unread_trees": [ { "project": "summit-works", "root": "smt-9zz", "tracker": "root-not-found" } ],
+  "watched_by_unknown": ["meadow"]
 }
 ```
 
@@ -3739,6 +3803,8 @@ the machine where it runs.
 A list that is short says so. `failed_projects` is the forest's, and
 `unread_trees` names each root whose tracker gave no rows, with the `tracker`
 state its tree would carry, since the beads beneath it are missing.
+`watched_by` and `watched_by_unknown` are the forest's too, so a bead's
+`watched_by` is `null` only in a project `watched_by_unknown` names.
 
 ### One bead's dependency tree
 
@@ -3779,7 +3845,8 @@ trees of all of them, each bead once.
     }
   ],
   "failed_projects": [],
-  "unread_trees": []
+  "unread_trees": [],
+  "watched_by_unknown": []
 }
 ```
 
@@ -4538,11 +4605,33 @@ the entry opened on, and the foot says so. A key that held another surface
 while the entry was open, and holds the first one again by the time Enter is
 pressed, takes what was typed.
 
-A press sending the event `beads.dismiss` makes the dismiss
-write, with the event's resolved `userMessage` as the reason. A press sending
-any other event makes the respond write, with the convention's two-line
-answer. Both go through the write path every other write from the window
-takes. A press calling `openUrl` hands the link to the system's opener,
+A press sending the event `beads.dismiss` makes the dismiss write, and a
+press sending any other event makes the respond write. Each carries what
+section 3 of the convention says: the Button's `userMessage`, every input with
+its value, and, on a response, the action line. Both go through the write path
+every other write from the window takes.
+
+**A surface with a Button that answers is the only way to answer its bead from
+the window.** The writer decides how the question can be answered, so nothing
+is drawn under such a surface, even while the Button's checks hold it back.
+`R` opens no entry there, and the foot says that the surface's Button answers
+the bead. An entry open for a response when a collection brings such a surface
+sends nothing at `Enter`, and the foot says the same. `X` still dismisses.
+
+**A field for the reader's own words, and its Send, are drawn under a surface
+with no Button that answers,** where the bead takes an answer. The field is
+drawn as a TextField is, labelled `Response`, and the Send as a Button,
+`[ Respond ]`. `Tab` reaches both after the surface's own controls. A press on
+the field opens the entry, which `Enter` leaves holding the words for whichever
+press comes next, so a Button that dismisses sends them too. The Send responds
+in plain text, with the words and every input, and chooses no Button. `R` opens
+an entry holding the same words, and its `Enter` is the Send. The words stay
+where bd refuses the answer and where another surface replaces the one drawn,
+and go once bd takes a response or a dismissal. While a surface that answers
+for itself is drawn, they are neither shown nor sent. A bead with no surface
+the window draws has no field, and its `R` sends the words alone.
+
+A press calling `openUrl` hands the link to the system's opener,
 `xdg-open`, or `open` on macOS, because no escape sequence asks a terminal to
 open a link. It opens only an `http:` or `https:` address with a host, the
 ones an Image links, and over ssh it opens where `bdi` runs.
@@ -5578,7 +5667,8 @@ signs in, and it takes no write unless `--writes` starts it.
 applies to the bead.** Every bead takes a comment and a priority. A bead
 that is not closed takes a close and a deferral, and a closed one a reopen. A
 bead that is not closed and carries bd's `human` label takes a response and
-a dismissal, and its page opens with the response's form open. The page
+a dismissal, and its page opens with the response's form open, unless its A2UI
+surface is what answers it. The page
 reads the bead's status and labels alone, never where it sits in a tree,
 and the server takes any write it is sent whatever the page offered. The
 page never offers to release a claim, because it reads no agents and so
@@ -5613,15 +5703,40 @@ it.
 
 **A press on a Button in the bead's A2UI surface answers through the same
 forms.** Where the page offers the response, a press whose event is
-`beads.dismiss` posts the dismissal, with the action's resolved
-`userMessage` as the reason or with none. Any other press posts the
-response the convention's section 3 gives: the `userMessage`, or the event's
-name where it is missing or blank, then `a2ui-action: ` and A2UI v1.0's action
-message on one line. Each goes through a form of its own with the panel's
-token, and leaves the panel's own forms as the reader had them. Like any
-write, the press lands the reader on a page drawn afresh, so words typed into
-the panel and not sent are gone. Once a press has posted, the surface takes
-no second one. A browser
+`beads.dismiss` posts the dismissal, and any other posts the response.
+
+**The page shows no response of its own beside a surface with a Button that
+answers.** The form stays in the page, out of sight, because a press posts to
+its address with its token. Its key opens nothing, words typed in it before
+such a surface came are kept and not sent, and they do not keep Escape from
+closing the bead. The form shows until the surface has drawn, where it is
+refused, and where a part of it fails to draw later, because the surface may
+then have no Button the reader can press.
+
+Beside a surface with no Button that answers, the response's own form is the
+convention's Send. Its field is the one for the reader's own words, and the
+page opens with it showing. A press on a Button that dismisses takes the words
+in that field too, though the reader has folded the form away.
+
+The page's script posts the inputs, a line for each, and a Button's action
+message in fields beside the words. The server composes the answer from them
+with the code the bead window composes its own with, so the two viewers
+cannot differ in how an answer reads. It also leaves the words on their own,
+so where bd refuses the answer the response's field holds what the reader
+typed. The field needs words only where the surface has no input. With no
+script, the surface is not drawn, and the form sends the words alone.
+
+A surface can bind one long value to thousands of inputs, so both viewers stop
+at a mebibyte of inputs, past which the convention's one line stands in for
+them all. The server reads a form that holds that much, with a mebibyte over
+for the action message. A dismissal gives up its inputs sooner, where its
+whole reason would pass the 128 KiB Linux gives an argument, because bd takes
+a reason only as one.
+
+A press on a Button goes through a form of its own with the panel's token, and
+leaves the panel's own forms as the reader had them. Like any write, the press
+lands the reader on a page drawn afresh, so words typed into a comment and not
+sent are gone. Once a press has posted, the surface takes no second one. A browser
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 

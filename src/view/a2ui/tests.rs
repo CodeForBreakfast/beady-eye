@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 
 use super::drawn::Shown;
 use super::entered::{shown_moment, NotEntered, Operated};
-use super::fixtures::fixtures;
+use super::fixtures::{fixtures, Fixture};
 use super::picture::{self, Cell, Picture, Pictures};
-use super::press::{Answer, Pressed};
+use super::press::{answer, sent, Answer, Pressed};
 use super::{
     above_surface, on_the_page, read, without_surface, Budget, Component, Opened, Pressable,
     Refusal, Surface, Takes, MOST_DRAWN, MOST_WORK,
@@ -210,7 +210,7 @@ fn set(surface: Surface, component: &str, value: &Value) -> Surface {
             choice,
             ..input.clone()
         };
-        match surface.operated(&pressed, "2027-03-02T15:00:00Z") {
+        match surface.operated(&pressed, "2027-03-02T15:00:00Z", "") {
             Operated::Changed(model) => surface.with_model(model),
             other => panic!("pressing {component} gave {other:?}"),
         }
@@ -307,15 +307,12 @@ fn every_press_a_fixture_names_does_what_it_says() {
         };
         for press in presses {
             pressed += 1;
-            let mut surface = read(&fixture.stored, fixture.bead()).expect("a fixture is drawn");
-            for setting in press["set"].as_array().into_iter().flatten() {
-                let component = setting["component"].as_str().expect("names an input");
-                surface = set(surface, component, &setting["value"]);
-            }
+            let surface = with_its_inputs_set(&fixture, press);
             let button = press["press"].as_str().expect("names a Button");
             let at = press["at"].as_str().expect("gives its time");
             let name = format!("{} pressing {button} at {at}", fixture.name);
-            match surface.press(&instance(&surface, button, &press["item"]), at) {
+            let words = press["words"].as_str().unwrap_or_default();
+            match surface.press(&instance(&surface, button, &press["item"]), at, words) {
                 Pressed::Answers(Answer {
                     write: Write::Respond,
                     given,
@@ -330,12 +327,13 @@ fn every_press_a_fixture_names_does_what_it_says() {
                     write: Write::Dismiss,
                     given,
                 }) => assert_eq!(
-                    Some(given.as_str()).filter(|given| !given.is_empty()),
+                    given,
                     press["dismiss"]
                         .as_object()
                         .unwrap_or_else(|| panic!("{name} dismisses, against {press}"))
                         .get("reason")
-                        .map(|reason| reason.as_str().expect("a reason is text")),
+                        .map(|reason| reason.as_str().expect("a reason is text"))
+                        .unwrap_or_default(),
                     "{name}'s reason"
                 ),
                 Pressed::Opens(url) => assert_eq!(url, press["opens"], "{name}"),
@@ -347,6 +345,205 @@ fn every_press_a_fixture_names_does_what_it_says() {
         }
     }
     assert!(pressed > 0, "no fixture names a press");
+}
+
+/// The surface `fixture` stores, with the inputs `act`, one of its presses or
+/// its sends, sets.
+fn with_its_inputs_set(fixture: &Fixture, act: &Value) -> Surface {
+    let mut surface = read(&fixture.stored, fixture.bead()).expect("a fixture is drawn");
+    for setting in act["set"].as_array().into_iter().flatten() {
+        let component = setting["component"].as_str().expect("names an input");
+        surface = set(surface, component, &setting["value"]);
+    }
+    surface
+}
+
+/// Each Send a fixture names, with the inputs it sets and the words it types,
+/// answers the bead with the fixture's plain text.
+#[test]
+fn every_send_a_fixture_names_answers_with_what_it_says() {
+    let mut sends = 0;
+    for fixture in fixtures() {
+        for (at, send) in fixture.expect["sends"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            sends += 1;
+            let surface = with_its_inputs_set(&fixture, send);
+            let words = send["words"].as_str().unwrap_or_default();
+            assert_eq!(
+                sent(words, &surface.inputs()).as_deref(),
+                send["respond"].as_str(),
+                "{}'s send {at}",
+                fixture.name
+            );
+        }
+    }
+    assert!(sends > 0, "no fixture names a send");
+}
+
+/// A dismissal's reason is one argument to bd, so it gives every input where
+/// the whole reason fits in one, and one line in their place where it does not.
+/// A response has no such limit.
+#[test]
+fn a_dismissal_leaves_out_inputs_an_argument_cannot_hold() {
+    const LONGEST_ARGUMENT: usize = 128 * 1024 - 1;
+    let given = |name: &str, log: &str| {
+        let message = json!({
+            "version": "1.0",
+            "action": {"name": name, "userMessage": "Leave her moored"}
+        })
+        .to_string();
+        let input = format!("- Log (/log): \"{log}\"");
+        answer(&message, &[input], "Let it lie.")
+            .expect("an action message")
+            .given
+    };
+    let around = given("beads.dismiss", "").len();
+    let fits = "x".repeat(LONGEST_ARGUMENT - around);
+    let reason = given("beads.dismiss", &fits);
+    assert!(reason.contains(&fits), "every input is given");
+    assert_eq!(reason.len(), LONGEST_ARGUMENT);
+
+    let longer = format!("{fits}x");
+    assert_eq!(
+        given("beads.dismiss", &longer),
+        "Leave her moored\nThe layout as it stands:\n(its values are too long to send)\n\
+         The reader's words:\nLet it lie."
+    );
+    assert!(given("berth", &longer).contains(&longer));
+}
+
+/// A surface answers for itself where it lays out a Button that answers the
+/// bead, whether its checks hold or not and wherever it sits: in a tab that
+/// is not showing, a closed Modal or a list's item. One that dismisses the
+/// bead or opens a link, one nothing reaches from the root and one in a list
+/// with no items leave the viewer to offer the answer.
+#[test]
+fn a_surface_answers_for_itself_where_it_lays_out_a_button_that_answers() {
+    let button = |id: &str, action: Value| json!({"id": id, "component": "Button", "child": "label", "action": action});
+    let event = |name: &str| json!({"event": {"name": name}});
+    let checked = {
+        let mut held = button("held", event("moor"));
+        held["@checks"] = json!([{
+            "condition": {"@call": "required", "args": {"value": {"@path": "/tide"}}},
+            "message": "Pick a tide first"
+        }]);
+        held
+    };
+    let link =
+        json!({"functionCall": {"@call": "openUrl", "args": {"url": "https://tides.example/"}}});
+    let cases = [
+        ("a Button", vec![button("root", event("moor"))], true),
+        (
+            "a Button its check disables",
+            vec![
+                json!({"id": "root", "component": "Column", "children": ["held"]}),
+                checked,
+            ],
+            true,
+        ),
+        (
+            "a Button in a tab that is not showing",
+            vec![
+                json!({"id": "root", "component": "Tabs", "tabs": [{"title": "Ask", "child": "label"}, {"title": "Answer", "child": "moor"}]}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a closed Modal",
+            vec![
+                json!({"id": "root", "component": "Modal", "trigger": "label", "content": "moor"}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a list's item",
+            vec![
+                json!({"id": "root", "component": "List", "children": {"componentId": "moor", "path": "/berths"}}),
+                button("moor", event("moor")),
+            ],
+            true,
+        ),
+        (
+            "a Button in a list with no items",
+            vec![
+                json!({"id": "root", "component": "List", "children": {"componentId": "moor", "path": "/tides"}}),
+                button("moor", event("moor")),
+            ],
+            false,
+        ),
+        (
+            "a Button nothing reaches",
+            vec![
+                json!({"id": "root", "component": "Text", "text": "Moor her?"}),
+                button("moor", event("moor")),
+            ],
+            false,
+        ),
+        (
+            "a Button that dismisses",
+            vec![button("root", event("beads.dismiss"))],
+            false,
+        ),
+        (
+            "a Button that opens a link",
+            vec![button("root", link)],
+            false,
+        ),
+    ];
+    for (what, mut components, answers) in cases {
+        components.push(json!({"id": "label", "component": "Text", "text": "Moor her"}));
+        let stored = stored_with(
+            "ark-7d3",
+            components,
+            json!({"berths": ["north"], "tides": []}),
+        );
+        let surface = read(&stored, "ark-7d3").unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(surface.answers_for_itself(), answers, "{what}");
+    }
+}
+
+/// Neither words nor inputs leave a Send nothing to say.
+#[test]
+fn a_send_of_nothing_is_no_answer() {
+    assert_eq!(sent(" \n", &[]), None);
+}
+
+/// An input in a tab that is not showing and one in a closed Modal each have
+/// their line, where the surface lays them out: a Modal's trigger, then its
+/// content. An input bound to no path has none.
+#[test]
+fn an_input_the_reader_cannot_see_has_its_line() {
+    let surface = stored_with(
+        "ark-7d3",
+        vec![
+            json!({"id": "root", "component": "Column", "children": ["berths", "more", "loose"]}),
+            json!({"id": "berths", "component": "Tabs", "tabs": [{"title": "North", "child": "north"}, {"title": "South", "child": "south"}]}),
+            json!({"id": "north", "component": "CheckBox", "label": "North", "value": {"@path": "/north"}}),
+            json!({"id": "south", "component": "CheckBox", "label": " South \n berth ", "value": {"@path": "/south"}}),
+            json!({"id": "more", "component": "Modal", "content": "inside", "trigger": "outside"}),
+            json!({"id": "inside", "component": "TextField", "label": "Inside", "value": {"@path": "/inside"}}),
+            json!({"id": "outside", "component": "TextField", "label": "  ", "value": {"@path": "/outside"}}),
+            json!({"id": "loose", "component": "CheckBox", "label": "Loose", "value": true}),
+        ],
+        json!({"north": true, "inside": "the sill"}),
+    );
+    let surface = read(&surface, "ark-7d3").expect("it is read");
+
+    assert_eq!(
+        surface.inputs(),
+        [
+            "- North (/north): true",
+            "- South berth (/south): null",
+            "- /outside: null",
+            "- Inside (/inside): \"the sill\"",
+        ]
+    );
 }
 
 /// The instance of the Button `button` a fixture's press names by `item`,
@@ -387,7 +584,7 @@ fn a_button_in_nested_templates_is_pressed_with_its_own_items_context() {
         .iter()
         .map(|button| {
             let pressable = &button.pressable;
-            match surface.press(pressable, "2026-03-02T09:00:00.000Z") {
+            match surface.press(pressable, "2026-03-02T09:00:00.000Z", "") {
                 Pressed::Answers(Answer { given, .. }) => given,
                 other => panic!("{pressable:?} gave {other:?}"),
             }
@@ -460,7 +657,7 @@ fn one_button_drawn_by_two_lists_is_pressed_as_the_list_drew_it() {
         .pressable
         .iter()
         .map(
-            |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z") {
+            |button| match surface.press(&button.pressable, "2026-03-02T09:00:00.000Z", "") {
                 Pressed::Answers(Answer { given, .. }) => given,
                 other => panic!("{:?} gave {other:?}", button.pressable),
             },
@@ -495,7 +692,7 @@ fn a_press_on_a_place_that_draws_another_button_presses_nothing() {
     );
     let surface = read(&surface, "ark-7d3").expect("it is read");
     let pressing =
-        |at: &[usize]| surface.press(&a_press_on("moor", at), "2026-03-02T09:00:00.000Z");
+        |at: &[usize]| surface.press(&a_press_on("moor", at), "2026-03-02T09:00:00.000Z", "");
 
     assert!(
         matches!(pressing(&[0]), Pressed::Answers(_)),
@@ -542,7 +739,7 @@ fn a_button_whose_action_does_not_resolve_is_malformed_and_sends_nothing() {
         );
         let surface = read(&stored, "ark-7d3").expect("it is read");
         assert_eq!(
-            surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+            surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z", ""),
             Pressed::Nothing,
             "{event}"
         );
@@ -872,7 +1069,7 @@ fn a_press_on_a_slider_asks_for_a_number_between_its_ends() {
     let fixture = super::fixtures::fixture("slider");
     let surface = read(&fixture.stored, fixture.bead()).expect("the fixture is drawn");
     assert_eq!(
-        surface.operated(&a_press_on("depth", &[0]), "2027-03-03T08:00:00Z"),
+        surface.operated(&a_press_on("depth", &[0]), "2027-03-03T08:00:00Z", ""),
         Operated::Asks {
             asks: "Dredge to depth (1 to 4): ".to_string(),
             holding: "2.5".to_string(),
@@ -989,7 +1186,7 @@ fn rows_of(surface: &Surface, width: usize) -> Vec<String> {
 /// `surface` with what a press on `pressable` opens or closes, where it
 /// opens or closes anything.
 fn opened_by(surface: Surface, pressable: &Pressable) -> Surface {
-    match surface.operated(pressable, "2027-03-04T10:00:00Z") {
+    match surface.operated(pressable, "2027-03-04T10:00:00Z", "") {
         Operated::Opened(opened) => surface.with_opened(opened),
         other => panic!("pressing {pressable:?} gave {other:?}"),
     }
@@ -1072,7 +1269,7 @@ fn a_button_on_a_tab_is_pressed_where_the_tab_draws_it() {
         "the Button is drawn at {award:?}"
     );
     assert!(matches!(
-        surface.press(&award, "2027-03-04T10:00:00Z"),
+        surface.press(&award, "2027-03-04T10:00:00Z", ""),
         Pressed::Answers(_)
     ));
 }
@@ -1206,7 +1403,7 @@ fn a_button_inside_an_open_modal_is_pressed_where_it_is_drawn() {
     let open = opened_by(surface, &modal);
     assert_eq!(reached(&open), [modal, noted.clone()]);
     assert!(matches!(
-        open.press(&noted, "2027-03-04T10:00:00Z"),
+        open.press(&noted, "2027-03-04T10:00:00Z", ""),
         Pressed::Answers(_)
     ));
 }
@@ -1865,7 +2062,7 @@ fn a_check_holds_where_the_page_reads_its_condition_as_true() {
         let surface = read(&stored, "ark-7d3").expect("it is drawn");
         assert_eq!(
             matches!(
-                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z", ""),
                 Pressed::Answers(_)
             ),
             holds,
@@ -1894,7 +2091,7 @@ fn a_check_result_of_warning_or_info_severity_lets_the_press_through() {
         assert_eq!(answering_rows(&surface), ["[ Moor her ]"], "{severity}");
         assert!(
             matches!(
-                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z"),
+                surface.press(&a_press_on("root", &[]), "2026-03-02T09:00:00.000Z", ""),
                 Pressed::Answers(_)
             ),
             "{severity}"
@@ -2052,7 +2249,7 @@ fn an_input_bound_to_no_path_takes_no_edit() {
 
     assert!(drawn.pressable.is_empty(), "{:?}", drawn.pressable);
     assert_eq!(
-        surface.operated(&a_press_on("root", &[]), "2027-03-02T15:00:00Z"),
+        surface.operated(&a_press_on("root", &[]), "2027-03-02T15:00:00Z", ""),
         Operated::Nothing
     );
 }

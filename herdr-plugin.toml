@@ -1,6 +1,6 @@
 id = "codeforbreakfast.beady-eye"
 name = "beady-eye"
-version = "0.51.1"
+version = "0.54.0"
 min_herdr_version = "0.9.1"
 platforms = ["linux", "macos"]
 description = "Opens bdi in a split beside the focused pane: the trees of work in that pane's project, with what each agent is doing beside its bead. Part of beady-eye."
@@ -30,8 +30,8 @@ command = ["sh", "herdr/open.sh"]
 # release builds after the version bump, so `nix run .#pin-bdi <version>`
 # writes this in a pull request once the release has published.
 [bdi]
-version = "0.51.1"
-x86_64-unknown-linux-musl = "a65c58b7cbd8802f8b0b9120320979e626e0ee9be19b168f5dfb4df941813029"
-aarch64-unknown-linux-musl = "491440a8f8427a07dbefc80716c5367b83fad109a5a47c661faf4222e7576e0b"
-x86_64-apple-darwin = "9000c1832ba08f5a6a1bfee72607f54493376bb934471ed51ea9ec79a6d8ef65"
-aarch64-apple-darwin = "5db9327aec4e2cf1ef65bc9f3554df570a8799a66a40370b43ec4587d3595e4f"
+version = "0.54.0"
+x86_64-unknown-linux-musl = "2086c6b6fa7552435086482d730141b1720d6b373e220a0313a0d1e4c86907d1"
+aarch64-unknown-linux-musl = "9b865dbe204f58948f3a8852a74c70c2ad9e80ac226b9f2707cc4db4062e72c4"
+x86_64-apple-darwin = "ba0b07202ef7c34d589e7cfb724dba867842972eece7450e737aeb7b8c84dd3d"
+aarch64-apple-darwin = "a8f1c4105a8aae59034eef179aad97ec52d6e59d0e4086c00866a4bf2295b21d"

@@ -402,6 +402,9 @@ pub struct Node {
     /// Who watches the bead besides `agent`. Not part of the JSON contract.
     #[serde(skip)]
     pub watching: Watching,
+    /// Every agent session the watcher says watches the bead, sorted, the
+    /// one on its claim among them. Nothing where no watcher could say.
+    pub watched_by: Option<Vec<String>>,
     pub anomalies: Vec<Anomaly>,
     /// The blockers the bead waits on that no tracker holds a bead for, each
     /// drawn beneath it with why.
@@ -567,6 +570,7 @@ struct Drawn<'a> {
     closed_at: Option<DateTime<Utc>>,
     badges: &'a [Badged],
     agent: Option<&'a AgentRef>,
+    watched_by: Option<&'a [String]>,
     anomalies: &'a [Anomaly],
     orphaned_dependencies: &'a [OrphanedDependency],
 }
@@ -592,6 +596,7 @@ impl Tree {
                     closed_at: node.closed_at,
                     badges: &node.badges,
                     agent: node.agent.as_ref(),
+                    watched_by: node.watched_by.as_deref(),
                     anomalies: &node.anomalies,
                     orphaned_dependencies: &node.orphaned_dependencies,
                 }
@@ -715,6 +720,10 @@ pub struct Snapshot {
     /// until the run reads it itself. False where a watcher is answering and
     /// where none was ever found.
     pub watcher_down: bool,
+    /// The projects here whose beads' watchers the watcher did not wholly
+    /// say, so that a bead of theirs may carry no `watched_by`. Every
+    /// project where no watcher was answering.
+    pub watched_by_unknown: Vec<String>,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -818,6 +827,7 @@ impl Snapshot {
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
             watcher_down: false,
+            watched_by_unknown: Vec::new(),
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             read_at: BTreeMap::new(),

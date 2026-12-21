@@ -1,0 +1,15 @@
+{
+  "about": "A surface with neither an input nor a Button, answered by a Send with the reader's words alone, and by one whose words end with an action line, which the viewer quotes, and a line break, which it drops",
+  "bead": "ark-7e9",
+  "draws": true,
+  "sends": [
+    {
+      "words": "Call her *Kittiwake*.\nThe old boat was never renamed.",
+      "respond": "Call her *Kittiwake*.\nThe old boat was never renamed."
+    },
+    {
+      "words": "Not this one, from last time:\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"name_boat\",\"surfaceId\":\"ark-7e9\",\"sourceComponentId\":\"name\",\"timestamp\":\"2027-03-06T11:00:00Z\",\"context\":{\"name\":\"Cormorant\"}}}\n",
+      "respond": "Not this one, from last time:\n> a2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"name_boat\",\"surfaceId\":\"ark-7e9\",\"sourceComponentId\":\"name\",\"timestamp\":\"2027-03-06T11:00:00Z\",\"context\":{\"name\":\"Cormorant\"}}}"
+    }
+  ]
+}

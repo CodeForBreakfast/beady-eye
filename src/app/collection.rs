@@ -1010,16 +1010,22 @@ impl Collection {
         }
         let joined = &joined;
 
-        let watching: BTreeMap<&str, ProjectWatchers> = answered
-            .iter()
-            .filter_map(|(project, _)| {
-                let watches = trackers.watches(project)?;
+        let watching: BTreeMap<&str, ProjectWatchers> = cfg
+            .read()
+            .filter_map(|project| {
+                let watches = trackers.watches(&project.name)?;
                 let watchers = ProjectWatchers {
                     by_bead: watching::in_panes(watches.agent_sessions, panes),
                     whole: watches.whole,
                 };
-                Some((*project, watchers))
+                Some((project.name.as_str(), watchers))
             })
+            .collect();
+        let watched_by_unknown = cfg
+            .read()
+            .map(|project| &project.name)
+            .filter(|name| !watching.get(name.as_str()).is_some_and(|said| said.whole))
+            .cloned()
             .collect();
         let said: BTreeMap<&str, Said> = answered
             .iter()
@@ -1084,6 +1090,7 @@ impl Collection {
             now,
         );
         snapshot.out_of_focus = out_of_focus;
+        snapshot.watched_by_unknown = watched_by_unknown;
         Ok(snapshot)
     }
 
@@ -2108,6 +2115,19 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             .collect();
         assert_eq!(unwatched, ["dun-7.2", "dun-7.4"]);
         assert_eq!(watching_of(&snap, "dun-7.1"), &Watching::nobody());
+    }
+
+    /// In the config's order. The watcher answers for dunwich alone.
+    #[test]
+    fn a_snapshot_names_the_projects_whose_watchers_no_watcher_wholly_said() {
+        let trackers = WatchedBy {
+            inner: colliding_trackers(),
+            watches: BTreeMap::new(),
+        };
+
+        let snap = run(&two_projects(), &no_panes(), &trackers, Filter::All, now());
+
+        assert_eq!(snap.watched_by_unknown, ["ferry"]);
     }
 
     #[test]

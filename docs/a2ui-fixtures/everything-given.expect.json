@@ -1,0 +1,21 @@
+{
+  "about": "A surface whose Button's context names one input of several, with an input that has no label and two drawn from a template under the same label, answered by a press once it is partly filled and by one on it as stored",
+  "bead": "ark-7e7",
+  "draws": true,
+  "presses": [
+    {
+      "set": [
+        {"component": "crew", "value": ["gullrock"]},
+        {"component": "terms", "value": "Half on arrival\nHalf once surveyed"}
+      ],
+      "press": "award",
+      "at": "2027-03-06T09:00:00Z",
+      "respond": "Award the dredge\nThe layout as it stands:\n- Which crew? (/input/crew): [\"gullrock\"]\n- Start (/input/start): null\n- /input/depth: 2\n- Terms to ask for (/input/terms): \"Half on arrival\\nHalf once surveyed\"\n- Close this berth meanwhile (/berths/0/closed): true\n- Close this berth meanwhile (/berths/1/closed): false\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7e7\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-06T09:00:00Z\",\"userMessage\":\"Award the dredge\",\"context\":{\"crew\":[\"gullrock\"]}}}"
+    },
+    {
+      "press": "award",
+      "at": "2027-03-06T09:05:00Z",
+      "respond": "Award the dredge\nThe layout as it stands:\n- Which crew? (/input/crew): []\n- Start (/input/start): null\n- /input/depth: 2\n- Terms to ask for (/input/terms): null\n- Close this berth meanwhile (/berths/0/closed): true\n- Close this berth meanwhile (/berths/1/closed): false\na2ui-action: {\"version\":\"1.0\",\"action\":{\"name\":\"award\",\"surfaceId\":\"ark-7e7\",\"sourceComponentId\":\"award\",\"timestamp\":\"2027-03-06T09:05:00Z\",\"userMessage\":\"Award the dredge\",\"context\":{\"crew\":[]}}}"
+    }
+  ]
+}
