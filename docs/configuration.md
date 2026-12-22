@@ -895,6 +895,12 @@ app's window, in whatever space and tab holds it. `bdi` asks the window through
 `hc`. Where the window is closed, or no pane in it shows the terminal, the foot
 says so and nothing moves.
 
+Where you run more than one of the app's windows, each on an `hc` session of
+its own, `bdi` reads the session its environment names and asks the window
+`HERDR_APP_HOME` names. Set that wherever you start `bdi`, to the home of the
+window on that session. Two sessions can each hold a `t7`, so the wrong window
+may bring forward another terminal.
+
 A terminal belongs to the project whose `path` holds its working directory,
 as for a herdr pane. A terminal on a machine the app has added is placed by
 that machine's directory, so it joins a bead only where its checkout sits at
