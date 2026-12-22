@@ -3058,22 +3058,23 @@ and `bd`. The run's own trees work out `bdi`'s readiness again, so the screen
 and `--json` say what a read of their own would say, whichever projects it
 read itself.
 
-**A one-shot waits for the watcher to catch up with a write.** A run that
-reads once asks each project's bd serve, where its entry names one, where the
-journal ends. It takes the watcher's answer for that project once its
-freshness line's `seq` has reached that head, so a read made straight after a
-write takes the write in. The watcher hears of the write on the stream and
-reads the project in a few seconds, which is sooner than the one-shot could
-read the tracker itself. A project the watcher has answered and not caught
-up on within 15 seconds of the run starting is behind, and the run gives it as
-it stands and says so. One
+**A one-shot waits for the watcher to catch up with a write.** A run that reads
+once asks each project's bd serve, where its entry names one, where the journal
+ends. It takes the watcher's answer for that project once its freshness line's
+`seq` has reached that head, so a read made straight after a write takes the
+write in. The watcher hears of the write on the stream and reads the project in
+a few seconds, which is sooner than the one-shot could read the tracker itself.
+A project the watcher has answered and not caught up on within 15 seconds of
+the run starting is behind, and the run gives it as it stands and says so. One
 whose bd serve gives no head is taken as it stands, as is an answer with no
-`seq`, such as one for a project that does not claim `events_journal`,
-because nothing says how far behind it is. The 15 seconds are the run's and
-not each project's, so several projects behind cost the run one wait. Asking
-bd serve for the head is given up on after 2 seconds, and a project asked for
-once the 15 seconds are up still has its head asked for. The wait for the
-watcher's first answer is still the minute above.
+`seq`, such as one for a project that does not claim `events_journal`, because
+nothing says how far behind it is. So a project that names no `serve` is never
+waited on or said to be behind, and a write to it may be missing until the
+watcher next reads it. The 15 seconds are the run's and not each project's, so
+several projects behind cost the run one wait. Asking bd serve for the head is
+given up on after 2 seconds, and a project asked for once the 15 seconds are up
+still has its head asked for. The wait for the watcher's first answer is still
+the minute above.
 
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So
@@ -3718,8 +3719,9 @@ every project and where no watcher was running.
 before the last write in the project's events journal, because the watcher had
 not caught up when the run stopped waiting. What the document says of such a
 project may be out of date, and a write made just before the run may be
-missing from it. A project whose bd serve did not say where its journal ends is
-never named, since nothing says whether its rows are old.
+missing from it. A project that names no `serve`, or whose bd serve did not say
+where its journal ends, is never named, since nothing says whether its rows are
+old.
 `watcher_down` is true where a watcher the run read through has gone and none
 has answered since, so each project it answered for is drawn as it last said
 until the run reads the project itself. A one-shot reads once and does not

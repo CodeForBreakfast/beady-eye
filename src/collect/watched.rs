@@ -8,8 +8,8 @@
 //! wedged or reading other projects costs a run what it would have saved and
 //! never its answer. A project a one-shot finds the watcher slow to read is
 //! not read again: the run says so of it, because a second read would slow
-//! the tracker's server further. `docs/design.md`'s *A view reads through the watcher*
-//! has the design.
+//! the tracker's server further. `docs/design.md`'s *A view reads through
+//! the watcher* has the design.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,7 +84,7 @@ enum Reply {
 impl Reply {
     /// This reply where it is about the tracker `project`'s own config
     /// reaches.
-    fn from_the_tracker_of(self, project: &Project) -> Self {
+    fn if_from_the_tracker_of(self, project: &Project) -> Self {
         match &self {
             Reply::Told(told) | Reply::Behind(told)
                 if told.reach.as_ref() != Some(&project.reach()) =>
@@ -481,7 +481,7 @@ impl<O: Trackers> Trackers for Through<O> {
         let reply = self
             .watcher
             .answer_for(&project.name)
-            .from_the_tracker_of(project);
+            .if_from_the_tracker_of(project);
         let reply = match (reply, &self.catching_up) {
             (Reply::Told(told), Some(catching_up)) if told.seq.is_some() => {
                 match (catching_up.head)(project) {
@@ -490,7 +490,7 @@ impl<O: Trackers> Trackers for Through<O> {
                         .caught_up(&project.name, head, catching_up.until),
                     None => self.watcher.answer_for(&project.name),
                 }
-                .from_the_tracker_of(project)
+                .if_from_the_tracker_of(project)
             }
             (reply, _) => reply,
         };
@@ -563,9 +563,10 @@ struct Watcher {
     /// Whether the first connection is still being made, which an ask waits
     /// out.
     connecting: bool,
-    /// Whether the watcher has sent a line on this connection. A connection
-    /// is given up on once it has carried none for as long as the patience,
-    /// so one still up that has carried any is a watcher that is alive.
+    /// Whether the watcher has sent this run a line. A connection is given
+    /// up on once it has carried none for as long as the patience, so for a
+    /// run that connects once, one still up that has carried any is a
+    /// watcher that is alive.
     heard: bool,
     /// Whether the run has finished with the watcher.
     stopped: bool,
@@ -873,7 +874,6 @@ impl Watcher {
             return false;
         }
         self.writing = Some(to);
-        self.heard = false;
         for project in self.asked.clone() {
             self.watch(&project);
         }
@@ -3112,6 +3112,34 @@ path = "/srv/work/dunwich"
             assert_eq!(run, (Some(OpenFailure::StillReading), BTreeSet::new()));
         }
         assert_eq!(own.tracker("dunwich").asked(), []);
+    }
+
+    #[test]
+    fn a_run_that_stays_reads_for_itself_a_project_the_watcher_is_slow_to_answer_for() {
+        let at = a_watcher_slow_to_read("watched-slow-staying", Vec::new());
+        let own = own_trackers();
+        let cfg = projects();
+        let (telling, _told) = mpsc::channel();
+        let staying = Staying {
+            report: Box::new(telling),
+            tells: Tells::EveryMove(A_LONG_HOLD),
+            again_every: A_MOMENT,
+        };
+
+        let through = Through::hearing(
+            Some(&at),
+            ["dunwich", "ferry"],
+            Finished::Whole,
+            &own,
+            A_SLOW_READS_WAIT,
+            Some(staying),
+        );
+        let read = through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()));
+
+        assert_eq!(read, Ok(Vec::new()), "read for itself");
+        assert!(!own.tracker("dunwich").asked().is_empty());
     }
 
     #[test]

@@ -1914,16 +1914,21 @@ const EVERY_SECOND: &str = "[tui]\nrefresh_seconds = 1\n";
 fn the_described_subtree_after_a_delete_and_a_create() -> String {
     the_described_subtree_with(|rows| {
         rows.retain(|row| row["id"] != DELETED);
-        let mut created = rows
-            .iter()
-            .find(|row| row["id"] == "dun-0tp.9")
-            .expect("the capture holds the bead")
-            .clone();
-        created["id"] = json!(CREATED);
-        created["title"] = json!("Filed after the watcher last read the tracker");
-        created["dependencies"][0]["issue_id"] = json!(CREATED);
-        rows.push(created);
+        creating(rows);
     })
+}
+
+/// File `CREATED` beneath the subtree's root.
+fn creating(rows: &mut Vec<Value>) {
+    let mut created = rows
+        .iter()
+        .find(|row| row["id"] == "dun-0tp.9")
+        .expect("the capture holds the bead")
+        .clone();
+    created["id"] = json!(CREATED);
+    created["title"] = json!("Filed after the watcher last read the tracker");
+    created["dependencies"][0]["issue_id"] = json!(CREATED);
+    rows.push(created);
 }
 
 /// Which of `DELETED` and `CREATED` a one-shot `bdi --beads` run in `home`
@@ -1933,6 +1938,12 @@ fn not_found_by_beads(home: &Path, tracker: &ShimmedTracker) -> Vec<String> {
     let deleted = format!("arkham:{DELETED}");
     let created = format!("arkham:{CREATED}");
     let (listing, _) = one_shot(home, tracker, &["--beads", "--brief", &deleted, &created]);
+    not_found_in(&listing)
+}
+
+/// The beads the `--beads` document `listing` could not find. Any other
+/// unread tree fails the test.
+fn not_found_in(listing: &Value) -> Vec<String> {
     listing["unread_trees"]
         .as_array()
         .expect("--beads says which trees it could not read")
@@ -2056,11 +2067,12 @@ fn a_write_the_stream_never_carries_reaches_a_web_through_the_watcher() {
 }
 
 /// One of each document a one-shot writes, asked for together.
-const EACH_ONE_SHOT: [&[&str]; 4] = [
+const EACH_ONE_SHOT: [&[&str]; 5] = [
     &["--json", "--all"],
     &["--beads"],
     &["--beads", "--ready"],
     &["--beads", "--brief", "arkham:dun-0tp"],
+    &["--beads", "--brief", "arkham:dun-0tp.10"],
 ];
 
 /// A deadline on each `bd` call longer than either wait a one-shot makes on
@@ -2096,11 +2108,12 @@ fn each_document(running: Vec<Child>) -> Vec<(Value, String)> {
         .collect()
 }
 
-/// The bead closes after the watcher's last read, and the watcher's next read
-/// outlasts the wait for it. Every one-shot gives the bead as it was before
-/// the close, says the project is behind, and leaves the tracker alone.
+/// One bead closes and another is created after the watcher's last read, and
+/// the watcher's next read outlasts the wait for it. Every one-shot gives the
+/// first as it was before the close, does not find the second, says the
+/// project is behind, and leaves the tracker alone.
 #[test]
-fn one_shots_beside_a_watcher_slow_to_read_a_close_say_the_project_is_behind() {
+fn one_shots_beside_a_watcher_slow_to_read_a_write_say_the_project_is_behind() {
     let mut serve = BdServe::listening();
     let settings = format!(
         "{}{NOT_POLLED}events_journal = true\n{A_LONG_DEADLINE}",
@@ -2114,7 +2127,8 @@ fn one_shots_beside_a_watcher_slow_to_read_a_close_say_the_project_is_behind() {
     serve.opens_the_stream_after(7);
     tracker.hang_on(READ_IN_FULL);
     tracker.holds(&the_described_subtree_with(|rows| {
-        closing(rows, "dun-0tp.7")
+        closing(rows, "dun-0tp.7");
+        creating(rows);
     }));
     serve.sends("id: 8\ndata: {\"seq\":8}\n\n");
     tracker.wait_until_holding(GIVING_UP);
@@ -2141,6 +2155,12 @@ fn one_shots_beside_a_watcher_slow_to_read_a_close_say_the_project_is_behind() {
     let (whole, _) = &documents[0];
     let before_the_close = status_in(whole, "dun-0tp.7").expect("the bead is still given");
     assert_ne!(before_the_close, "closed");
+    let (naming_the_created, _) = documents.last().expect("the last names the created bead");
+    assert_eq!(
+        not_found_in(naming_the_created),
+        [CREATED],
+        "said beside the project being behind"
+    );
     assert!(
         !answering_nothing.read_the_tracker(),
         "{:?}",
