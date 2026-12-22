@@ -5,8 +5,8 @@
 #   nix develop -c cargo build --release
 #   nix develop .#maintainer -c tools/capture/still.sh
 #
-# The maintainer shell brings the bd the ground is laid with, and Chromium on
-# Linux. curl comes from the system.
+# The maintainer shell brings Chromium on Linux. curl comes from the system, and
+# so does the bd the ground is laid with.
 #
 # Run it after a change to what the page draws, because nothing else in this
 # repository checks the still against the binary.
