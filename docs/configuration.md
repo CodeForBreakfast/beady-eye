@@ -887,9 +887,13 @@ one `hc` prints, such as `t7`, or `vps/t7` for a terminal on a machine the
 app has added.
 
 A terminal is drawn as a pane once its program has reported a status to the
-app. Its state is the one the program last reported. The app has no way to be
-asked to bring a terminal to the front, so focusing one says so rather than
-moving anything.
+app. Its state is the one the program last reported.
+
+`f` on a terminal, and `Enter` in the bead window, bring it to the front of the
+app's window, in whatever space and tab holds it. `bdi` asks the window through
+`herdr-app`, the app's other command, so that has to be on the `PATH` beside
+`hc`. Where the window is closed, or no pane in it shows the terminal, the foot
+says so and nothing moves.
 
 A terminal belongs to the project whose `path` holds its working directory,
 as for a herdr pane. A terminal on a machine the app has added is placed by
@@ -1079,7 +1083,10 @@ or dark, and the page follows it.
 Where the tail cuts a pane's screen, for each agent. A key is the name herdr
 gives the agent in a pane, which `herdr agent list` prints as `agent`. A value
 is one of the crops `bdi` ships, and the tail shows the rows above where it
-cuts:
+cuts. The same key serves an agent in the herdr app. Claude Code calls itself
+`claude-code` there, and its key is still `claude`. Any other agent in the app
+goes by the name it gives itself, which `hc get <address>` prints as `app`
+under `status`.
 
 | crop | where it cuts |
 |---|---|

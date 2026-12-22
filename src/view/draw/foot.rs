@@ -131,7 +131,7 @@ pub(super) fn status_bar(
         .collect();
     let refused = matches!(
         said,
-        Some(Said::NotWritten { .. } | Said::CommentsNotRead(_))
+        Some(Said::NotWritten { .. } | Said::CommentsNotRead(_) | Said::NotFocused { .. })
     );
     let crowded =
         |room: usize| columns(&answer) + GAP + columns(&[Span::raw(fullest(keys, room))]) > room;

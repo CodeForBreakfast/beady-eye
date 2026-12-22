@@ -66,6 +66,10 @@ pub enum FailureKind {
     /// GitHub refused gh for the rate limit of the login it runs as, so the
     /// same call answers only once the limit resets.
     RateLimited,
+    /// The herdr app has no window open to show a terminal in.
+    NoWindow,
+    /// The herdr app's window is open, and no pane in it shows the terminal.
+    NoPane,
 }
 
 /// The seqs a pruned events journal still holds, from `floor` to `head`.
@@ -430,6 +434,15 @@ pub const PATH: &str = "PATH";
 const NO_SUCH_PANE: &str = "agent_not_found";
 const PANE_BUSY: &str = "agent_not_idle";
 
+/// The herdr app's own command line, which drives its window.
+pub(crate) const HERDR_APP: &str = "herdr-app";
+
+/// What `herdr-app` says on stderr where no window answers its socket, and
+/// what the window answers on stdout for a terminal no pane shows. Measured
+/// against herdr-app 0.1.18 on 2026-12-22.
+const NO_WINDOW: &str = "no herdr window";
+const NO_PANE: &str = "no such pane";
+
 /// What gh says when GitHub has no repository or pull request by the name
 /// asked. Measured against gh 2.102.0 on `gh api graphql`: `gh: Could not
 /// resolve to a PullRequest with the number of <n>.` and `gh: Could not
@@ -669,7 +682,17 @@ impl RunFailure {
     /// answering is the one it places as `Unavailable`.
     fn placed(program: &str, stderr: &str) -> Option<Self> {
         let said = stderr.to_lowercase();
-        let (kind, detail) = if said.contains(REFUSAL) {
+        let (kind, detail) = if program == HERDR_APP && said.contains(NO_WINDOW) {
+            (
+                FailureKind::NoWindow,
+                format!("{program} found no window open"),
+            )
+        } else if program == HERDR_APP && said.contains(NO_PANE) {
+            (
+                FailureKind::NoPane,
+                format!("{program} has no pane showing that terminal"),
+            )
+        } else if said.contains(REFUSAL) {
             (
                 FailureKind::Auth,
                 format!("{program} was refused the tracker's credential"),
@@ -1141,7 +1164,8 @@ impl Runner for RealRunner {
 fn answered(program: &str, args: &[&str], env: &Env, out: Output) -> Result<String, Box<Printed>> {
     if !out.status.success() {
         let mut said = String::from_utf8_lossy(&out.stderr).into_owned();
-        if let Some(error) = (program == BD)
+        if let Some(error) = [BD, HERDR_APP]
+            .contains(&program)
             .then(|| error_on_stdout(&out.stdout))
             .flatten()
         {
@@ -1155,8 +1179,9 @@ fn answered(program: &str, args: &[&str], env: &Env, out: Output) -> Result<Stri
     String::from_utf8(out.stdout).map_err(|e| Printed::nothing(RunFailure::parse(program, e)))
 }
 
-/// The error bd prints as an object on stdout, and not on stderr, where a
-/// query run with `--json` fails.
+/// The error printed as an object on stdout, and not on stderr: bd's where a
+/// query run with `--json` fails, and the herdr app's window's for a command
+/// it refused.
 fn error_on_stdout(stdout: &[u8]) -> Option<String> {
     let printed: serde_json::Value = serde_json::from_slice(stdout).ok()?;
     printed["error"].as_str().map(str::to_string)
@@ -1616,7 +1641,9 @@ pub mod testing {
             FailureKind::Unsupported => Some(FailureKind::UnknownFlag),
             FailureKind::UnknownFlag => Some(FailureKind::Pruned(Retained { floor: 1, head: 1 })),
             FailureKind::Pruned(_) => Some(FailureKind::RateLimited),
-            FailureKind::RateLimited => None,
+            FailureKind::RateLimited => Some(FailureKind::NoWindow),
+            FailureKind::NoWindow => Some(FailureKind::NoPane),
+            FailureKind::NoPane => None,
         })
     }
 }
@@ -2171,6 +2198,50 @@ mod tests {
                 RunFailure::from_exit(program, Some(1), NO_SUCH_COMMAND).kind,
                 FailureKind::Unavailable,
                 "from {program}"
+            );
+        }
+    }
+
+    /// What `herdr-app do` prints where it moves nothing, measured against
+    /// 0.1.18 on 2026-12-22: no window, exit 2, and a window that went
+    /// without taking its socket with it, both on stderr; then a terminal no
+    /// pane shows and a command the app lacks, exit 1, both on stdout.
+    #[test]
+    fn what_the_herdr_apps_window_refuses_is_placed_by_its_words() {
+        let stderr = |said: &str| (String::new(), format!("herdr-app: {said}\n"));
+        let stdout = |said: &str| (format!("{{\n  \"error\": \"{said}\"\n}}\n"), String::new());
+        for ((printed, said), kind) in [
+            (
+                stderr("no Herdr window at /tmp/innsmouth/herdr-app.sock: No such file or directory (os error 2)"),
+                FailureKind::NoWindow,
+            ),
+            (
+                stderr("no Herdr window at /tmp/innsmouth/herdr-app.sock: Connection refused (os error 111)"),
+                FailureKind::NoWindow,
+            ),
+            (stdout("no such pane"), FailureKind::NoPane),
+            (stdout("unknown command pane.focus"), FailureKind::Unavailable),
+        ] {
+            let out = Output {
+                status: ExitStatus::from_raw(1 << 8),
+                stdout: printed.clone().into_bytes(),
+                stderr: said.clone().into_bytes(),
+            };
+
+            let failure = answered("herdr-app", &["do"], &Env::new(), out)
+                .expect_err("it exited 1")
+                .failure;
+
+            assert_eq!(failure.kind, kind, "{printed}{said}");
+        }
+    }
+
+    #[test]
+    fn the_herdr_apps_words_from_another_program_are_not_its_window() {
+        for said in ["no Herdr window at /tmp", "no such pane"] {
+            assert_eq!(
+                RunFailure::from_exit("herdr", Some(1), said).kind,
+                FailureKind::Unavailable
             );
         }
     }

@@ -1575,7 +1575,9 @@ fn unlistable(kind: FailureKind) -> ProviderState {
         | FailureKind::Unsupported
         | FailureKind::UnknownFlag
         | FailureKind::Pruned(_)
-        | FailureKind::RateLimited => ProviderState::NotAnswering,
+        | FailureKind::RateLimited
+        | FailureKind::NoWindow
+        | FailureKind::NoPane => ProviderState::NotAnswering,
     }
 }
 

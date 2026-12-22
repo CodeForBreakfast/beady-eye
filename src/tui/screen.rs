@@ -612,16 +612,15 @@ impl Shown {
                 self.due = due_after(now, self.drawing.tail_every);
                 changed
             }
-            // A focus that would not come says so where the tail is, and only
-            // while the tail is still that pane's: the rule above the band
-            // names the pane, so a refusal about one the reader has left
-            // would be drawn as a refusal about the one they are on.
-            Answer::Focused { pane, focused } => match tail::focused(focused) {
-                Some(said) if self.tailing.as_ref() == Some(&pane) => {
-                    self.tail = said;
+            // A focus that worked is its own report: the pane is in front of
+            // the reader. A refusal is said at the foot rather than on the
+            // tail, whose next read of a pane still running would take it off.
+            Answer::Focused { pane, focused } => match focused {
+                Ok(()) => false,
+                Err(why) => {
+                    self.said = Some(Said::NotFocused { pane, why });
                     true
                 }
-                _ => false,
             },
         }
     }
@@ -3205,13 +3204,17 @@ mod tests {
     fn refused(pane: &str) -> Answer {
         Answer::Focused {
             pane: pane_key(pane),
-            focused: Err(RunFailure {
-                kind: FailureKind::Gone,
-                program: "a provider".to_string(),
-                detail: "the test said so".to_string(),
-                unreadable: None,
-                ran: None,
-            }),
+            focused: Err(a_refusal()),
+        }
+    }
+
+    fn a_refusal() -> RunFailure {
+        RunFailure {
+            kind: FailureKind::NoPane,
+            program: "a provider".to_string(),
+            detail: "the test said so".to_string(),
+            unreadable: None,
+            ran: None,
         }
     }
 
@@ -7461,30 +7464,66 @@ mod tests {
         assert_eq!(panes.focuses(), [A_SELECTED_PANE]);
     }
 
+    /// The tail is read again four times a second, and a terminal no pane
+    /// shows still reads, so a refusal said there would be gone before the
+    /// reader saw it.
     #[test]
-    fn a_pane_that_will_not_come_to_the_front_says_so_where_the_tail_is() {
+    fn a_pane_that_will_not_come_to_the_front_says_so_until_the_next_key() {
         let (mut shown, _) = shown_asking(a_staffed_grove(6));
+        shown.tailed(read(A_SELECTED_PANE, &["one"]), an_instant());
+        press(&mut shown, KeyCode::Char('f'));
 
         assert!(shown.tailed(refused(A_SELECTED_PANE), an_instant()));
+        shown.tailed(read(A_SELECTED_PANE, &["two"]), an_instant());
 
         assert_eq!(
-            shown.tail,
-            Tail::Silent(phrase::pane_unreadable(FailureKind::Gone))
+            shown.said,
+            Some(Said::NotFocused {
+                pane: pane_key(A_SELECTED_PANE),
+                why: a_refusal(),
+            })
         );
+        assert_eq!(
+            shown.tail,
+            Tail::Pane {
+                pane: pane_key(A_SELECTED_PANE),
+                lines: vec!["two".to_string()],
+            }
+        );
+        assert!(shown.pressed());
+        assert_eq!(shown.said, None);
     }
 
-    /// The rule above the band names the pane the band is about, so a refusal
-    /// about a pane the reader has left would read as a refusal about the one
-    /// they are on. It is dropped instead.
     #[test]
-    fn a_focus_refused_for_a_pane_the_reader_has_left_is_not_drawn_over_the_one_they_are_on() {
+    fn a_pane_that_came_to_the_front_says_nothing() {
+        let (mut shown, _) = shown_asking(a_staffed_grove(6));
+
+        assert!(!shown.tailed(
+            Answer::Focused {
+                pane: pane_key(A_SELECTED_PANE),
+                focused: Ok(()),
+            },
+            an_instant()
+        ));
+
+        assert_eq!(shown.said, None);
+    }
+
+    /// The reader may have moved on before the provider answers, so what is
+    /// said names the pane they asked for.
+    #[test]
+    fn a_focus_refused_for_a_pane_the_reader_has_left_names_that_pane() {
         let (mut shown, _) = shown_asking(a_staffed_grove(6));
         assert!(shown.apply(Action::Move(Motion::NextRow)));
         let was = shown.tail.clone();
 
-        assert!(!shown.tailed(refused(A_SELECTED_PANE), an_instant()));
+        assert!(shown.tailed(refused(A_SELECTED_PANE), an_instant()));
 
         assert_eq!(shown.tail, was);
+        assert!(matches!(
+            &shown.said,
+            Some(Said::NotFocused { pane, .. }) if *pane == pane_key(A_SELECTED_PANE)
+        ));
     }
 
     /// What the terminal was handed for its clipboard, byte for byte.

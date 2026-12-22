@@ -1,6 +1,6 @@
-//! The herdr app's terminals, through its `hc` command line.
+//! The herdr app's terminals, through its `hc` and `herdr-app` command lines.
 //!
-//! The one module that spells an `hc` command or reads what it answers. The
+//! The one module that spells either command or reads what it answers. The
 //! app runs one core per machine, and the core lists the terminals of every
 //! machine it has added beside its own, each by its address: `t7` here,
 //! `vps/t7` on a machine called `vps`. A seat writes that address as its pane.
@@ -11,6 +11,10 @@
 //!
 //! Every `hc` command starts the core where none is running, this one
 //! included. So `bdi` asks `hc` nothing unless the reader's config asks it to.
+//!
+//! `hc` knows the terminals and nothing of the window that shows them, so
+//! bringing one to the front is asked of `herdr-app`, which does not open the
+//! window where it is closed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,7 +22,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::collect::agents::Agents;
-use crate::collect::run::{Env, FailureKind, RunFailure, Runner};
+use crate::collect::run::{Env, FailureKind, RunFailure, Runner, HERDR_APP};
 use crate::model::types::{AgentSession, Pane, PaneKey, PaneStatus};
 
 /// The session `bdi` holds the app's terminals in. The app has sessions of
@@ -79,14 +83,15 @@ struct Status {
 impl Terminal {
     /// This terminal as a pane, where its program has reported a status.
     ///
-    /// The agent is the program's own name for itself, else the name of the
-    /// process in front, as `hc ls` names it. The message the program gave
-    /// is the label for the state it gave it with.
+    /// The agent is the program's own name for itself, in herdr's word for
+    /// it, else the name of the process in front, as `hc ls` names it. The
+    /// message the program gave is the label for the state it gave it with.
     fn into_pane(self, session_label: Option<&str>) -> Option<Pane> {
         let status = self.status?;
+        let named = status.app.map(in_herdrs_word);
         let (agent, cwd) = match self.foreground {
-            Some(front) => (status.app.or(Some(front.name)), front.cwd),
-            None => (status.app, self.cwd),
+            Some(front) => (named.or(Some(front.name)), front.cwd),
+            None => (named, self.cwd),
         };
         let agent_session = session_label.and_then(|key| {
             Some(AgentSession {
@@ -105,6 +110,15 @@ impl Terminal {
         pane.agent_session = agent_session;
         pane.title = status.title.filter(|title| !title.is_empty());
         Some(pane)
+    }
+}
+
+/// What herdr calls the agent that calls itself `app`. The two differ for
+/// Claude Code alone among the agents `bdi` has seen in both.
+fn in_herdrs_word(app: String) -> String {
+    match app.as_str() {
+        "claude-code" => "claude".to_string(),
+        _ => app,
     }
 }
 
@@ -175,15 +189,17 @@ impl Agents for Hc<'_> {
         Ok(rows[from..].iter().map(|row| row.to_string()).collect())
     }
 
-    /// The app has no way to be asked to bring a terminal to the front.
-    fn focus(&self, _pane: &PaneKey) -> Result<(), RunFailure> {
-        Err(RunFailure {
-            kind: FailureKind::Unsupported,
-            program: "hc".to_string(),
-            detail: "the herdr app cannot be asked to bring a terminal to the front".to_string(),
-            unreadable: None,
-            ran: None,
-        })
+    /// `herdr-app do pane.focus --terminal <address>`, which shows the space
+    /// and the tab holding the pane. `agent.focus` is not the one to ask: for
+    /// a terminal no pane shows, it answers that it worked and moves nothing.
+    fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure> {
+        self.runner.run(
+            HERDR_APP,
+            &["do", "pane.focus", "--terminal", &pane.id],
+            None,
+            &Env::new(),
+        )?;
+        Ok(())
     }
 }
 
@@ -295,6 +311,27 @@ mod tests {
         assert_eq!(p.title.as_deref(), Some("reading the trailers"));
         assert_eq!(p.caption(), Some("parsing the log"));
         assert_eq!(p.display_agent, None);
+    }
+
+    /// Claude Code calls itself `claude-code` in the app and herdr calls it
+    /// `claude`. An agent is held by herdr's name whichever provider named it.
+    #[test]
+    fn claude_code_is_called_what_herdr_calls_it() {
+        assert!(FIXTURE.contains(r#""app": "claude-code""#));
+
+        let panes = parse_terminal_list(FIXTURE, LABEL).unwrap();
+
+        assert!(panes.iter().all(|p| p.agent.as_deref() == Some("claude")));
+    }
+
+    #[test]
+    fn an_agent_the_two_name_alike_keeps_its_name() {
+        let list = r#"{"result":{"terminals":[{"address":"t1","cwd":"/tmp","labels":{},
+            "status":{"state":"working","app":"codex"}}]}}"#;
+
+        let panes = parse_terminal_list(list, None).unwrap();
+
+        assert_eq!(panes[0].agent.as_deref(), Some("codex"));
     }
 
     /// Where the program is working now, rather than where the terminal
@@ -455,15 +492,29 @@ mod tests {
         assert_eq!(lines, ["one"]);
     }
 
+    /// The command answers `{"ok": true}`, and a terminal on another machine
+    /// is named with that machine as it is everywhere else.
     #[test]
-    fn a_focus_is_refused_with_its_reason_and_runs_nothing() {
-        let runner = FakeRunner::default();
+    fn a_focus_asks_the_window_for_the_pane_showing_the_terminal() {
+        for address in ["t4", "kadath/t3"] {
+            let argv = format!("herdr-app do pane.focus --terminal {address}");
+            let runner = FakeRunner::default().with(&argv, "{\n  \"ok\": true\n}\n");
 
-        let refused = Hc::new(&runner, None).focus(&in_hc("t4")).unwrap_err();
+            assert_eq!(Hc::new(&runner, None).focus(&in_hc(address)), Ok(()));
 
-        assert_eq!(refused.kind, FailureKind::Unsupported);
-        assert!(refused.detail.contains("front"));
-        assert!(runner.calls().is_empty());
+            let call = runner.call(&argv);
+            assert_eq!(call.cwd, None);
+            assert!(call.env.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_focus_the_window_refuses_is_the_failure() {
+        let argv = "herdr-app do pane.focus --terminal t4";
+        let refusal = RunFailure::not_installed("herdr-app", "not there");
+        let runner = FakeRunner::default().failing(argv, refusal.clone());
+
+        assert_eq!(Hc::new(&runner, None).focus(&in_hc("t4")), Err(refusal));
     }
 
     #[test]
@@ -509,7 +560,8 @@ mod tests {
     fn each_question_goes_to_the_provider_holding_its_session() {
         let runner = FakeRunner::default()
             .with(CONNECT, FIXTURE)
-            .with("hc read t4", "the app's screen\n");
+            .with("hc read t4", "the app's screen\n")
+            .with("herdr-app do pane.focus --terminal t4", "{}");
         let other = Fake::holding(vec![pane("w:p1", "/tmp", PaneStatus::Idle)])
             .showing("w:p1", ["herdr's screen"]);
         let both = WithHc::new(other, Hc::new(&runner, None));
@@ -519,10 +571,7 @@ mod tests {
         assert_eq!(both.read(&in_herdr("w:p1"), 1).unwrap(), ["herdr's screen"]);
         assert_eq!(both.read(&in_hc("t4"), 1).unwrap(), ["the app's screen"]);
         assert_eq!(both.focus(&in_herdr("w:p1")), Ok(()));
-        assert_eq!(
-            both.focus(&in_hc("t4")).unwrap_err().kind,
-            FailureKind::Unsupported
-        );
+        assert_eq!(both.focus(&in_hc("t4")), Ok(()));
         assert_eq!(
             both.others.asked(),
             [
