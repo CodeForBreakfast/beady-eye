@@ -1513,8 +1513,9 @@ const ACCOUNTED_FOR: [&str; 23] = [
     "id_tombstones",
 ];
 
-/// The longest id bd's schema holds, `VARCHAR(255)`.
-const LONGEST_ID: usize = 255;
+/// The most bytes in an id bd's schema holds, a `VARCHAR(255)` of characters
+/// that take up to four each.
+const LONGEST_ID: usize = 255 * 4;
 
 /// The most bytes Linux takes in one argument, `MAX_ARG_STRLEN`, counting the
 /// one that ends it.
@@ -4369,7 +4370,7 @@ mod tests {
     #[test]
     fn more_changed_beads_than_one_listing_takes_are_listed_in_several() {
         let ids: Vec<String> = (0..=LISTED_AT_ONCE)
-            .map(|n| format!("p-{n:0253}"))
+            .map(|n| format!("p-{}{n:03}", "🦀".repeat(250)))
             .collect();
         let listing = |ids: &[String]| {
             spelled(&format!(
@@ -4378,7 +4379,11 @@ mod tests {
             ))
         };
         let (first, last) = ids.split_at(LISTED_AT_ONCE);
-        assert_eq!(first[0].len(), 255, "bd's schema keeps an id this long");
+        assert_eq!(
+            first[0].chars().count(),
+            255,
+            "bd's schema keeps an id this long"
+        );
         assert!(
             first.join(",").len() < 128 * 1024,
             "Linux takes no argument this long"

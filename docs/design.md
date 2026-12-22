@@ -2220,7 +2220,7 @@ where a bd's schema has renamed them, and every refresh is then a read in
 full.
 
 A bulk write can change more beads than one argument has room to name, so
-they are listed 512 at a time, one listing after another. That many always
+they are listed 128 at a time, one listing after another. That many always
 fit, because bd keeps no id longer than 255 characters.
 
 **A call that fails is never answered with a larger one.** A server too slow
