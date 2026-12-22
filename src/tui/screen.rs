@@ -615,12 +615,19 @@ impl Shown {
             // A focus that worked is its own report: the pane is in front of
             // the reader. A refusal is said at the foot rather than on the
             // tail, whose next read of a pane still running would take it off.
+            // The press that asked emptied the foot, so an answer on it now
+            // came after that press and stays.
             Answer::Focused { pane, focused } => match focused {
-                Ok(()) => false,
-                Err(why) => {
+                Err(why)
+                    if matches!(
+                        self.said,
+                        None | Some(Said::CommentsNotRead(_) | Said::NotFocused { .. })
+                    ) =>
+                {
                     self.said = Some(Said::NotFocused { pane, why });
                     true
                 }
+                Ok(()) | Err(_) => false,
             },
         }
     }
@@ -7524,6 +7531,48 @@ mod tests {
             &shown.said,
             Some(Said::NotFocused { pane, .. }) if *pane == pane_key(A_SELECTED_PANE)
         ));
+    }
+
+    /// The provider can take seconds to refuse, and the reader may have had an
+    /// answer to a later press by then.
+    #[test]
+    fn a_late_refusal_leaves_the_answer_to_a_later_press_on_the_foot() {
+        let (mut shown, _) = shown_asking(a_staffed_grove(6));
+        press(&mut shown, KeyCode::Char('f'));
+        let not_written = Said::NotWritten {
+            bead: bead("grove", "grv-1"),
+            write: Write::Close,
+            why: "bd would not".to_string(),
+        };
+        shown.said = Some(not_written.clone());
+
+        assert!(!shown.tailed(refused(A_SELECTED_PANE), an_instant()));
+
+        assert_eq!(shown.said, Some(not_written));
+    }
+
+    #[test]
+    fn a_second_refusal_takes_the_foot_from_the_first() {
+        let (mut shown, _) = shown_asking(a_staffed_grove(6));
+        shown.tailed(refused("w:p1"), an_instant());
+
+        assert!(shown.tailed(refused("w:p2"), an_instant()));
+
+        assert!(matches!(
+            &shown.said,
+            Some(Said::NotFocused { pane, .. }) if *pane == pane_key("w:p2")
+        ));
+    }
+
+    #[test]
+    fn a_late_refusal_takes_the_foot_from_what_no_press_asked_for() {
+        let (mut shown, _) = shown_asking(a_staffed_grove(6));
+        press(&mut shown, KeyCode::Char('f'));
+        shown.said = Some(Said::CommentsNotRead(bead("grove", "grv-1")));
+
+        assert!(shown.tailed(refused(A_SELECTED_PANE), an_instant()));
+
+        assert!(matches!(shown.said, Some(Said::NotFocused { .. })));
     }
 
     /// What the terminal was handed for its clipboard, byte for byte.
