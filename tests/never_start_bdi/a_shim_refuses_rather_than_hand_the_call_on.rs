@@ -311,14 +311,10 @@ fn what_the_shim_has_learned_it_still_answers() {
 /// machine somebody runs the suite by hand on and on no other.
 const NAMES_NO_TRACKER: [&str; 2] = ["where", "--json"];
 
-/// The statement `bdi` probes the tracker with, spelled as
-/// `src/collect/bd.rs` composes it.
-const THE_PROBE: &str = "SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
-     dolt_hashof('HEAD') AS head \
-     FROM information_schema.tables WHERE table_schema = database() \
-     AND table_type = 'BASE TABLE' AND table_name NOT IN ('leases', 'config') \
-     UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') \
-     FROM config WHERE `key` NOT LIKE 'kv.%' ORDER BY name";
+/// A statement asking what `bdi` probes a tracker for, whether a table has
+/// moved. The probe itself, in `src/collect/bd.rs`, is longer than a file's
+/// name may be, and the shim's answers are files named for their calls.
+const A_PROBE: &str = "SELECT dolt_hashof_table('issues') AS h";
 
 /// The bead: the one call that names no tracker is refused, and the bd that
 /// would have answered for the maintainer's own never hears it.
@@ -354,19 +350,19 @@ fn the_bd_call_that_names_no_tracker_is_refused_and_not_handed_on() {
 /// `a_collection_that_drops_the_shown_bead_takes_the_window_down` is the row
 /// that goes red when one does.
 #[test]
-fn the_probe_is_refused_even_where_a_file_answers_it() {
+fn a_probe_is_refused_even_where_a_file_answers_it() {
     let ours = a_directory_for("bd-sql-answered");
     let stand_in = AStandIn::called("bd", &ours);
     let answers = ours.join("bd-answers");
     std::fs::create_dir_all(&answers).expect("the answers are ours to write");
     let a_constant = r#"[{"h":"a hash that never moves"}]"#;
-    std::fs::write(answers.join(format!("sql --json {THE_PROBE}")), a_constant)
+    std::fs::write(answers.join(format!("sql --json {A_PROBE}")), a_constant)
         .expect("the answer is ours to write");
 
     let ran = stand_in
         .asking(&shim("bd"))
         .args(["-C", "/nowhere", "--readonly", "sql", "--json"])
-        .arg(THE_PROBE)
+        .arg(A_PROBE)
         .env("BDI_SHIM_BD_ANSWERS", &answers)
         .output()
         .expect("the shim runs");

@@ -2134,11 +2134,10 @@ worth the plumbing for an edge case.
 
 **`config` is hashed a setting at a time because not everything in it is a
 setting.** bd stores what `bd kv set` and `bd remember` keep in that table,
-under keys starting `kv.`, and nothing there changes how a row reads. Hashed
-whole, the table moved on every such write, and a move in `config` is a read
-in full. So the probe hashes each key outside `kv.` with its value, and a
-write under `kv.` moves nothing. The hashing is done in the server because a
-setting may hold a credential.
+under keys starting `kv.`, and nothing there changes how a row reads. So the
+probe hashes each key outside `kv.` with its value, and a write under `kv.`
+moves nothing. The hashing is done in the server because a setting may hold a
+credential.
 
 The hashes come back a row each rather than as one `GROUP_CONCAT`, because
 Dolt cuts that at `group_concat_max_len`, 1024 bytes by default, and ignores
@@ -2226,19 +2225,19 @@ another.
 
 **A call that fails is never answered with a larger one.** A server too slow
 to answer the probe, a diff or a listing by id would be slower still to list
-every bead, and several watchers doing that at once can fill its memory. So
-over a standing read, any of those failing ends the refresh, and the project
-is reported as failing, with bd's words. The standing read is kept to compare with. The
-next refresh that is answered asks for what changed since that read, however
-many failed in between, and reads again though nothing has moved. With no
-read standing that a diff can start from, a server that does not answer the
-probe or the diff ends the refresh too, and it is read in full once it
-answers them. One that answers them with something `bdi` cannot read is read
-in full there and then.
+every bead. So over a standing read, any of those failing ends the refresh,
+and the project is reported as failing, with bd's words. The standing read is
+kept to compare with. The next refresh that is answered asks for what changed
+since that read, and reads again though nothing has moved.
+
+With no read standing that a diff can start from, a server that does not
+answer the probe or the diff ends the refresh too, and it is read in full
+once it answers them. One that refuses them, or answers with something `bdi`
+cannot read, is read in full there and then.
 
 A journal that fails does not end the refresh, because the beads can still be
-read without it. The read is kept to compare with, and the next refresh reads
-again so that the journal is asked again.
+read without it. The next refresh compares with that read, and reads again so
+that the journal is asked again.
 
 **What it leaves stale.** A wisp's dependency on a bead outside the wisps
 moves that bead's `dependent_count` without naming it, since the wisp tables

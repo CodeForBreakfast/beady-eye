@@ -133,13 +133,21 @@ const REFUSAL: &str = "error 1045";
 /// `Dolt server unreachable at <host>: dial tcp: lookup <host>: no such host`.
 /// A server at its cap also drops a connection it has just taken, and bd's
 /// driver says `invalid connection` after `unexpected EOF`. Measured
-/// 2026-11-28 against a server at its 200 connections.
-const NO_ANSWER: [&str; 5] = [
+/// 2026-11-28 against a server at its 200 connections. The rest are what bd
+/// itself takes for a lost connection, in its `isConnectionError`, and what
+/// Go says of a call that ran out of time.
+const NO_ANSWER: [&str; 11] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
     "invalid connection",
+    "bad connection",
+    "connection reset",
+    "lost connection",
+    "broken pipe",
+    "gone away",
+    "deadline exceeded",
 ];
 
 /// What a server at its cap says when it turns a connection away rather
@@ -209,6 +217,15 @@ const WINDOW: &str = "retained window [";
 /// 1: `Error: query error: Error 1105 (HY000): target commit not found`.
 const REFUSED_QUERY: &str = "query error:";
 const NOT_IN_THE_STORE: [&str; 2] = ["not found", "could not be found"];
+
+/// Whether `said`, lowercased, is a query refused for naming something the
+/// store has not got. Only the server's error is read, because bd prints
+/// warnings beside it.
+fn says_not_in_the_store(said: &str) -> bool {
+    said.lines()
+        .filter_map(|line| line.split_once(REFUSED_QUERY))
+        .any(|(_, error)| NOT_IN_THE_STORE.iter().any(|words| error.contains(words)))
+}
 
 fn retained(said: &str) -> Option<Retained> {
     let window = &said[said.find(WINDOW)? + WINDOW.len()..];
@@ -677,10 +694,7 @@ impl RunFailure {
             .flatten()
         {
             return Some(Self::pruned(window));
-        } else if program == BD
-            && said.contains(REFUSED_QUERY)
-            && NOT_IN_THE_STORE.iter().any(|phrase| said.contains(phrase))
-        {
+        } else if program == BD && says_not_in_the_store(&said) {
             (
                 FailureKind::Gone,
                 format!("{program} was asked for something the tracker's store does not hold"),
@@ -2191,7 +2205,7 @@ mod tests {
         let object = format!("{{\n  \"error\": \"{says}\",\n  \"schema_version\": 1\n}}\n");
         [
             output(object.clone(), String::new()),
-            output(object, "Warning: a hook is out of date\n".to_string()),
+            output(object, "Warning: a hook was not found\n".to_string()),
             output(String::new(), format!("Error: {says}\n")),
         ]
     }
@@ -2199,11 +2213,25 @@ mod tests {
     #[test]
     fn a_failed_query_is_placed_by_its_words_whichever_stream_they_are_on() {
         let gone = "query error: Error 1105 (HY000): target commit not found";
-        let dropped = "query error: invalid connection";
-        for (says, kind, unanswered) in [
+        let dropped = [
+            "invalid connection",
+            "driver: bad connection",
+            "read tcp 192.0.2.7:3306: connection reset by peer",
+            "write tcp 192.0.2.7:3306: broken pipe",
+            "Lost connection to MySQL server during query",
+            "MySQL server has gone away",
+            "context deadline exceeded",
+        ]
+        .map(|words| format!("query error: {words}"));
+        let placed = [
             (gone, FailureKind::Gone, false),
-            (dropped, FailureKind::Unavailable, true),
-        ] {
+            ("query error: killed", FailureKind::Unavailable, false),
+        ];
+        for (says, kind, unanswered) in placed.into_iter().chain(
+            dropped
+                .iter()
+                .map(|says| (says.as_str(), FailureKind::Unavailable, true)),
+        ) {
             for out in a_failed_query(says) {
                 let failure = answered("bd", &["sql"], &Env::new(), out)
                     .expect_err("bd exited 1")
