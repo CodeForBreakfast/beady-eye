@@ -6,8 +6,10 @@
 //! arrives. A project the watcher does not answer for is
 //! read as it would be with no watcher at all, so a watcher that is down,
 //! wedged or reading other projects costs a run what it would have saved and
-//! never its answer. `docs/design.md`'s *A view reads through the watcher*
-//! has the design.
+//! never its answer. A project a one-shot finds the watcher slow to read is
+//! not read again: the run says so of it, because a second read would slow
+//! the tracker's server further. `docs/design.md`'s *A view reads through
+//! the watcher* has the design.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,9 +62,45 @@ type JournalHead = dyn Fn(&Project) -> Option<u64> + Send + Sync;
 /// the write in.
 struct CatchingUp {
     head: Box<JournalHead>,
-    /// When the run stops waiting, and reads for itself each project the
-    /// watcher has not caught up on.
+    /// When the run stops waiting, and takes each project the watcher has
+    /// not caught up on as it stands.
     until: Instant,
+    /// The projects taken that way.
+    behind: Mutex<BTreeSet<String>>,
+}
+
+/// What a run reading one project through the watcher is to make of it.
+enum Reply {
+    Told(Arc<Told>),
+    /// The watcher answered, and had not caught up with the project's
+    /// journal when the run stopped waiting.
+    Behind(Arc<Told>),
+    /// The watcher is there and has not answered for the project yet.
+    StillReading,
+    /// The watcher will not answer for the project, or has gone.
+    Unanswered,
+}
+
+impl Reply {
+    /// This reply where it is about the tracker `project`'s own config
+    /// reaches.
+    fn if_from_the_tracker_of(self, project: &Project) -> Self {
+        match &self {
+            Reply::Told(told) | Reply::Behind(told)
+                if told.reach.as_ref() != Some(&project.reach()) =>
+            {
+                Reply::Unanswered
+            }
+            _ => self,
+        }
+    }
+
+    fn told(self) -> Option<Arc<Told>> {
+        match self {
+            Reply::Told(told) | Reply::Behind(told) => Some(told),
+            Reply::StillReading | Reply::Unanswered => None,
+        }
+    }
 }
 
 /// What the watcher has said, shared between whoever asks for a project and
@@ -255,6 +293,7 @@ impl AsAProducer {
         let told = self
             .watcher
             .answer_within(&project.name, waiting_at_most)
+            .told()
             .filter(|told| !told.lapsed && told.reach.as_ref() == Some(&project.reach()))?;
         Some(match &told.unreachable {
             Some(failure) => Err(reached_as(failure)),
@@ -297,9 +336,11 @@ impl<O: Trackers> Through<O> {
 
     /// Take a project's answer only once it is as new as where `head` says
     /// its journal ends, waiting up to `for_at_most` from now across the
-    /// whole run. A project the watcher has not caught up on by then is read
-    /// through `otherwise`. One whose journal gives no head, or whose answer
-    /// says no `seq`, is taken as it stands.
+    /// whole run. A project the watcher has not caught up on by then is taken
+    /// as it stands and named by [`Trackers::behind_the_journal`], since a
+    /// read through `otherwise` would add to what the watcher is slow under.
+    /// One whose journal gives no head, or whose answer says no `seq`, is
+    /// taken as it stands too.
     pub fn catching_up(
         mut self,
         head: impl Fn(&Project) -> Option<u64> + Send + Sync + 'static,
@@ -308,6 +349,7 @@ impl<O: Trackers> Through<O> {
         self.catching_up = Some(CatchingUp {
             head: Box::new(head),
             until: Instant::now() + for_at_most,
+            behind: Mutex::default(),
         });
         self
     }
@@ -417,6 +459,7 @@ fn listening<'p>(
     let watcher = Arc::new(Shared {
         said: Mutex::new(Watcher {
             connecting: at.is_some(),
+            stays: staying.is_some(),
             finished,
             patience,
             asked: projects.into_iter().map(str::to_string).collect(),
@@ -435,34 +478,49 @@ fn listening<'p>(
 
 impl<O: Trackers> Trackers for Through<O> {
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
-        let reaches = |told: &Arc<Told>| told.reach.as_ref() == Some(&project.reach());
-        let answered = self.watcher.answer_for(&project.name).filter(reaches);
-        let answered = match (answered, &self.catching_up) {
-            (Some(told), Some(catching_up)) if told.seq.is_some() => {
+        let reply = self
+            .watcher
+            .answer_for(&project.name)
+            .if_from_the_tracker_of(project);
+        let reply = match (reply, &self.catching_up) {
+            (Reply::Told(told), Some(catching_up)) if told.seq.is_some() => {
                 match (catching_up.head)(project) {
                     Some(head) => self
                         .watcher
                         .caught_up(&project.name, head, catching_up.until),
                     None => self.watcher.answer_for(&project.name),
                 }
-                .filter(reaches)
+                .if_from_the_tracker_of(project)
             }
-            (answered, _) => answered,
+            (reply, _) => reply,
         };
         self.watcher
             .said()
-            .answered_around(&project.name, answered.is_none());
-        match answered {
-            Some(told) => match &told.unreachable {
+            .answered_around(&project.name, matches!(reply, Reply::Unanswered));
+        if let Some(catching_up) = &self.catching_up {
+            let gives_old_rows =
+                matches!(&reply, Reply::Behind(told) if told.unreachable.is_none());
+            catching_up.took(&project.name, gives_old_rows);
+        }
+        match reply {
+            Reply::Told(told) | Reply::Behind(told) => match &told.unreachable {
                 Some(failure) => Err(reached_as(failure)),
                 None => Ok(Box::new(Answered(told))),
             },
-            None => self.otherwise.of(project),
+            Reply::StillReading => Err(OpenFailure::StillReading),
+            Reply::Unanswered => self.otherwise.of(project),
         }
     }
 
     fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
         self.watcher.said().unanswered()
+    }
+
+    fn behind_the_journal(&self) -> BTreeSet<String> {
+        self.catching_up
+            .as_ref()
+            .map(|catching_up| catching_up.behind().clone())
+            .unwrap_or_default()
     }
 
     fn watches(&self, project: &str) -> Option<Watches> {
@@ -480,6 +538,21 @@ impl<O: Trackers> Trackers for Through<O> {
     }
 }
 
+impl CatchingUp {
+    fn behind(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.behind.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Note whether the rows last taken for `project` are `old`.
+    fn took(&self, project: &str, old: bool) {
+        if old {
+            self.behind().insert(project.to_string());
+        } else {
+            self.behind().remove(project);
+        }
+    }
+}
+
 /// What the watcher has said on the connection to it.
 #[derive(Default)]
 struct Watcher {
@@ -490,8 +563,15 @@ struct Watcher {
     /// Whether the first connection is still being made, which an ask waits
     /// out.
     connecting: bool,
+    /// Whether the watcher has sent this run a line. A connection is given
+    /// up on once it has carried none for as long as the patience, so for a
+    /// run that connects once, one still up that has carried any is a
+    /// watcher that is alive.
+    heard: bool,
     /// Whether the run has finished with the watcher.
     stopped: bool,
+    /// Whether the run goes on listening once it has its answers.
+    stays: bool,
     /// How the run asks to be sent a finished bead.
     finished: Finished,
     patience: Duration,
@@ -645,28 +725,34 @@ impl Shared {
         said.hang_up();
     }
 
-    /// What the watcher says of `project`, waiting until it has said it.
-    /// Nothing where it will not say, which leaves the project to be read
-    /// some other way.
-    fn answer_for(&self, project: &str) -> Option<Arc<Told>> {
+    /// What the watcher says of `project`, waiting until it has said it, or
+    /// for as long as the watcher's patience.
+    fn answer_for(&self, project: &str) -> Reply {
         self.answer_within(project, Duration::MAX)
     }
 
     /// What the watcher says of `project` once it is as new as `head` in
     /// the project's journal, or says no `seq` to tell, waiting until
-    /// `until`. Nothing where the watcher has not caught up by then, or
-    /// stops answering first.
-    fn caught_up(&self, project: &str, head: u64, until: Instant) -> Option<Arc<Told>> {
+    /// `until`. What it last said is behind where it has not caught up by
+    /// then, and unanswered where it stops answering first.
+    fn caught_up(&self, project: &str, head: u64, until: Instant) -> Reply {
         let mut said = self.said();
         loop {
-            let told = said.current.get(project)?;
+            let Some(told) = said.current.get(project) else {
+                return Reply::Unanswered;
+            };
             if told.seq.is_none_or(|seq| seq >= head) {
-                return Some(Arc::clone(told));
+                return Reply::Told(Arc::clone(told));
             }
-            said.writing.as_ref()?;
-            let left = until
+            if said.writing.is_none() {
+                return Reply::Unanswered;
+            }
+            let Some(left) = until
                 .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())?;
+                .filter(|left| !left.is_zero())
+            else {
+                return Reply::Behind(Arc::clone(told));
+            };
             said = self
                 .moved
                 .wait_timeout(said, left)
@@ -677,37 +763,41 @@ impl Shared {
 
     /// As [`Self::answer_for`], waiting no longer than `waiting_at_most`
     /// where that is less than the watcher's patience. A wait that ends
-    /// before the patience runs out leaves the watcher connected, and one
-    /// that lasts it hangs up. Either way, no wait is spent on the project
-    /// again until a watcher answers for it.
-    fn answer_within(&self, project: &str, waiting_at_most: Duration) -> Option<Arc<Told>> {
+    /// before the patience runs out leaves the watcher connected. One that
+    /// lasts it hangs up, unless the run reads once and the watcher is alive,
+    /// which is then still reading the project. Either way, no wait is spent
+    /// on the project again until a watcher answers for it.
+    fn answer_within(&self, project: &str, waiting_at_most: Duration) -> Reply {
         let mut said = self.said();
         said.ask(project);
         if said.given_up.contains(project) {
-            return None;
+            return Reply::Unanswered;
         }
-        let wedged = waiting_at_most >= said.patience;
+        let whole_patience = waiting_at_most >= said.patience;
         let giving_up = Instant::now() + waiting_at_most.min(said.patience);
         loop {
             if let Some(told) = said.current.get(project) {
-                return Some(Arc::clone(told));
+                return Reply::Told(Arc::clone(told));
             }
             let watching = said.connecting || said.writing.is_some();
-            if said.refused.contains(project) || said.slow_to_answer.contains(project) || !watching
-            {
-                return None;
+            if said.refused.contains(project) || !watching {
+                return Reply::Unanswered;
+            }
+            if said.slow_to_answer.contains(project) {
+                return said.slow();
             }
             let Some(left) = giving_up
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
                 said.slow_to_answer.insert(project.to_string());
+                let slow = said.slow();
                 // A wait shorter than the patience does not say the watcher
                 // is wedged.
-                if wedged {
+                if whole_patience && matches!(slow, Reply::Unanswered) {
                     said.hang_up();
                 }
-                return None;
+                return slow;
             };
             said = self
                 .moved
@@ -742,6 +832,17 @@ impl Watcher {
             unanswered.extend(self.given_up.iter().cloned());
         }
         unanswered
+    }
+
+    /// What a wait that ran out on a project says of it. A run that stays
+    /// reads the project for itself, and so does one whose watcher has said
+    /// nothing at all.
+    fn slow(&self) -> Reply {
+        if self.heard && !self.stays {
+            Reply::StillReading
+        } else {
+            Reply::Unanswered
+        }
     }
 
     /// Watch `project` from now on, sending its watch line once.
@@ -862,6 +963,7 @@ impl Watcher {
     /// answer it closed or whose watches it moved. Nothing where it cannot be
     /// taken, which is a watcher this run cannot read.
     fn take(&mut self, line: Line) -> Option<Option<Moved>> {
+        self.heard = true;
         match line {
             Line::Bead { project, bd, bead } => {
                 let listed = Listed { bead, bd };
@@ -1248,6 +1350,7 @@ fn reached_as(failure: &TrackerFailure) -> OpenFailure {
             }
         }
         TrackerFailure::NoCredential => return OpenFailure::NoCredential,
+        TrackerFailure::StillReading => return OpenFailure::StillReading,
         TrackerFailure::Auth { command } => (FailureKind::Auth, command, &None),
         TrackerFailure::Unavailable { command, said, .. } => {
             (FailureKind::Unavailable, command, said)
@@ -2190,6 +2293,40 @@ path = "/srv/work/ferry"
         at
     }
 
+    /// How many one-shots a test runs beside one slow watcher.
+    const ONE_SHOTS_AT_ONCE: usize = 5;
+
+    /// A wait a slow watcher outlasts, with room for its alive lines to be
+    /// heard on a busy machine.
+    const A_SLOW_READS_WAIT: Duration = Duration::from_millis(500);
+
+    /// A watcher that is alive and gets no further than `said`, on every
+    /// connection it takes.
+    fn a_watcher_slow_to_read(named: &str, said: Vec<String>) -> PathBuf {
+        let at = a_socket(named);
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        thread::spawn(move || {
+            for mut connection in watcher.incoming().map_while(Result::ok) {
+                let said = said.clone();
+                thread::spawn(move || {
+                    let mut lines = said.into_iter();
+                    while writeln!(
+                        connection,
+                        "{}",
+                        lines
+                            .next()
+                            .unwrap_or_else(|| json!({ "line": "alive" }).to_string())
+                    )
+                    .is_ok()
+                    {
+                        thread::sleep(A_SLOW_READS_WAIT / 20);
+                    }
+                });
+            }
+        });
+        at
+    }
+
     /// A one-shot reading dunwich and ferry through the watcher at `at`,
     /// whose journals both end at `head`, waiting `for_at_most` for the
     /// watcher to reach it.
@@ -2229,12 +2366,11 @@ path = "/srv/work/ferry"
         assert!(own.tracker("dunwich").asked().is_empty());
     }
 
-    /// The watcher may be slow to read the tracker, or never hear of the
-    /// write at all, so the wait is bounded and the run reads the tracker
-    /// itself once it is up.
+    /// The watcher is still reading, so a read of this run's own would only
+    /// add to what the tracker's server is slow under.
     #[test]
-    fn a_one_shot_reads_for_itself_a_project_the_watcher_has_not_caught_up_on_in_time() {
-        let at = a_watcher_saying(
+    fn one_shots_take_an_answer_not_caught_up_in_time_and_say_it_is_behind() {
+        let at = a_watcher_slow_to_read(
             "watched-behind",
             vec![
                 bead("dunwich", "dun-1", true, &[]),
@@ -2244,23 +2380,104 @@ path = "/srv/work/ferry"
         let own = own_trackers();
         let cfg = projects();
 
-        let through = catching_up_to(&at, &own, 3, SHORT_PATIENCE);
-        let asked = Instant::now();
-        let read = through
-            .of(project(&cfg, "dunwich"))
-            .map(|tracker| ids(tracker.as_ref()));
+        let read = thread::scope(|runs| {
+            let running: Vec<_> = (0..ONE_SHOTS_AT_ONCE)
+                .map(|_| {
+                    runs.spawn(|| {
+                        let through = catching_up_to(&at, &own, 3, SHORT_PATIENCE);
+                        let read = through
+                            .of(project(&cfg, "dunwich"))
+                            .map(|tracker| ids(tracker.as_ref()));
+                        (
+                            read,
+                            through.behind_the_journal(),
+                            through.unanswered_by_the_watcher(),
+                        )
+                    })
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|run| run.join().expect("the run ends"))
+                .collect::<Vec<_>>()
+        });
 
-        assert_eq!(read, Ok(Vec::new()), "read for itself");
+        for run in read {
+            assert_eq!(
+                run,
+                (
+                    Ok(vec!["dun-1".to_string()]),
+                    named(&["dunwich"]),
+                    BTreeSet::new()
+                )
+            );
+        }
+        assert_eq!(own.tracker("dunwich").asked(), []);
+    }
+
+    #[test]
+    fn a_project_the_watcher_catches_up_on_is_not_said_to_be_behind() {
+        let at = a_watcher_saying("watched-level", vec![fresh_as_of_seq(Some(3))]);
+        let own = own_trackers();
+        let cfg = projects();
+
+        let through = catching_up_to(&at, &own, 3, A_MOMENT);
+        through
+            .of(project(&cfg, "dunwich"))
+            .unwrap_or_else(|_| panic!("the watcher answers"));
+
+        assert_eq!(through.behind_the_journal(), BTreeSet::new());
+    }
+
+    /// A project that gives no rows is not one whose rows are old.
+    #[test]
+    fn a_project_behind_that_the_watcher_cannot_reach_fails_and_is_not_said_to_be_behind() {
+        let mut unreachable: serde_json::Value =
+            serde_json::from_str(&fresh_as_of_seq(Some(2))).expect("JSON");
+        unreachable["tracker"] = json!({ "unreachable": { "reason": "auth" } });
+        let at = a_watcher_saying("watched-behind-unreachable", vec![unreachable.to_string()]);
+        let own = own_trackers();
+        let cfg = projects();
+
+        let through = catching_up_to(&at, &own, 3, SHORT_PATIENCE);
+        let failed = through.of(project(&cfg, "dunwich")).err();
+
+        assert_eq!(
+            failed,
+            Some(reached_as(&TrackerFailure::Auth { command: None }))
+        );
+        assert_eq!(through.behind_the_journal(), BTreeSet::new());
+        assert_eq!(own.tracker("dunwich").asked(), []);
+    }
+
+    /// Nothing is left to catch up once the watcher has gone.
+    #[test]
+    fn a_project_behind_is_read_for_itself_once_the_watcher_goes() {
+        let at = a_socket("watched-behind-then-gone");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        thread::spawn(move || {
+            let (mut connection, _) = watcher.accept().expect("the run connects");
+            let _ = writeln!(connection, "{}", fresh_as_of_seq(Some(2)));
+            thread::sleep(SHORT_PATIENCE);
+        });
+        let own = own_trackers();
+        let cfg = projects();
+
+        let through = catching_up_to(&at, &own, 3, A_MOMENT);
+        through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()))
+            .expect("read for itself");
+
         assert!(!own.tracker("dunwich").asked().is_empty());
-        assert!(asked.elapsed() < A_MOMENT, "waited {:?}", asked.elapsed());
-        assert_eq!(through.unanswered_by_the_watcher(), named(&["dunwich"]));
+        assert_eq!(through.behind_the_journal(), BTreeSet::new());
     }
 
     /// A project read once the wait is up, such as one holding a blocker
-    /// found late, still has its head asked for, and is read for itself if
-    /// the watcher is behind it.
+    /// found late, still has its head asked for, so it is said to be behind
+    /// where the watcher is.
     #[test]
-    fn a_project_asked_for_after_the_wait_is_up_is_read_for_itself_if_the_watcher_is_behind() {
+    fn a_project_asked_for_after_the_wait_is_up_is_said_to_be_behind_if_the_watcher_is() {
         let at = a_watcher_saying(
             "watched-behind-late",
             vec![
@@ -2276,8 +2493,9 @@ path = "/srv/work/ferry"
             .of(project(&cfg, "dunwich"))
             .map(|tracker| ids(tracker.as_ref()));
 
-        assert_eq!(read, Ok(Vec::new()), "read for itself");
-        assert!(!own.tracker("dunwich").asked().is_empty());
+        assert_eq!(read, Ok(vec!["dun-1".to_string()]));
+        assert_eq!(through.behind_the_journal(), named(&["dunwich"]));
+        assert_eq!(own.tracker("dunwich").asked(), []);
     }
 
     /// The wait is the run's, not each project's, so two projects behind
@@ -2302,7 +2520,7 @@ path = "/srv/work/ferry"
             through
                 .of(project(&cfg, named))
                 .map(|tracker| ids(tracker.as_ref()))
-                .expect("read for itself");
+                .expect("the watcher answers");
         }
 
         let waited = asked.elapsed();
@@ -2635,6 +2853,7 @@ path = "/srv/work/ferry"
                 error: Some("Too many open files (os error 24)".to_string()),
             },
             TrackerFailure::NoCredential,
+            TrackerFailure::StillReading,
             TrackerFailure::Auth { command: None },
             TrackerFailure::Auth {
                 command: Some(A_COMMAND.to_string()),
@@ -2865,6 +3084,101 @@ path = "/srv/work/dunwich"
         assert!(!own.tracker("dunwich").asked().is_empty());
     }
 
+    /// The watcher is reading the tracker already, so a read of this run's
+    /// own would only add to what its server is slow under.
+    #[test]
+    fn one_shots_say_the_watcher_is_still_reading_a_project_it_is_slow_to_answer_for() {
+        let at = a_watcher_slow_to_read("watched-still-reading", Vec::new());
+        let own = own_trackers();
+        let cfg = projects();
+
+        let read = thread::scope(|runs| {
+            let running: Vec<_> = (0..ONE_SHOTS_AT_ONCE)
+                .map(|_| {
+                    runs.spawn(|| {
+                        let through = through(&at, &own, A_SLOW_READS_WAIT);
+                        let failed = through.of(project(&cfg, "dunwich")).err();
+                        (failed, through.unanswered_by_the_watcher())
+                    })
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|run| run.join().expect("the run ends"))
+                .collect::<Vec<_>>()
+        });
+
+        for run in read {
+            assert_eq!(run, (Some(OpenFailure::StillReading), BTreeSet::new()));
+        }
+        assert_eq!(own.tracker("dunwich").asked(), []);
+    }
+
+    #[test]
+    fn a_run_that_stays_reads_for_itself_a_project_the_watcher_is_slow_to_answer_for() {
+        let at = a_watcher_slow_to_read("watched-slow-staying", Vec::new());
+        let own = own_trackers();
+        let cfg = projects();
+        let (telling, _told) = mpsc::channel();
+        let staying = Staying {
+            report: Box::new(telling),
+            tells: Tells::EveryMove(A_LONG_HOLD),
+            again_every: A_MOMENT,
+        };
+
+        let through = Through::hearing(
+            Some(&at),
+            ["dunwich", "ferry"],
+            Finished::Whole,
+            &own,
+            A_SLOW_READS_WAIT,
+            Some(staying),
+        );
+        let read = through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()));
+
+        assert_eq!(read, Ok(Vec::new()), "read for itself");
+        assert!(!own.tracker("dunwich").asked().is_empty());
+    }
+
+    #[test]
+    fn a_project_the_watcher_is_still_reading_is_not_waited_on_twice() {
+        let at = a_watcher_slow_to_read("watched-still-reading-twice", Vec::new());
+        let own = own_trackers();
+        let cfg = projects();
+        let through = through(&at, &own, A_SLOW_READS_WAIT);
+        assert!(through.of(project(&cfg, "dunwich")).is_err());
+
+        let asked = Instant::now();
+        let again = through.of(project(&cfg, "dunwich")).err();
+
+        let waited = asked.elapsed();
+        assert_eq!(again, Some(OpenFailure::StillReading));
+        assert!(waited < A_SLOW_READS_WAIT / 2, "waited {waited:?}");
+    }
+
+    #[test]
+    fn a_project_the_watcher_is_still_reading_leaves_it_answering_for_the_rest() {
+        let ferry = fresh("ferry", json!("ok"));
+        let at = a_watcher_slow_to_read(
+            "watched-one-still-reading",
+            vec![bead("ferry", "fer-1", true, &[]), ferry],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+
+        let through = through(&at, &own, A_SLOW_READS_WAIT);
+        let dunwich = through.of(project(&cfg, "dunwich")).err();
+        let ferry = through
+            .of(project(&cfg, "ferry"))
+            .map(|tracker| ids(tracker.as_ref()));
+
+        assert_eq!(dunwich, Some(OpenFailure::StillReading));
+        assert_eq!(ferry, Ok(vec!["fer-1".to_string()]));
+        assert!(through.watcher.said().writing.is_some(), "hung up");
+    }
+
     /// A patience short enough for a test to wait it out.
     const SHORT_PATIENCE: Duration = Duration::from_millis(100);
 
@@ -2930,7 +3244,10 @@ path = "/srv/work/dunwich"
         });
         let shared = staying_at(&at);
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
-        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE)
+            .told()
+            .is_none());
         assert_eq!(
             connections.recv_timeout(A_MOMENT),
             Ok(()),
@@ -2938,7 +3255,10 @@ path = "/srv/work/dunwich"
         );
 
         let asked = Instant::now();
-        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE)
+            .told()
+            .is_none());
 
         let waited = asked.elapsed();
         assert!(waited < SHORT_PATIENCE / 2, "waited {waited:?}");
@@ -2953,11 +3273,13 @@ path = "/srv/work/dunwich"
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
         assert!(shared
             .answer_within("dunwich", SHORT_PATIENCE / 2)
+            .told()
             .is_none());
 
         let asked = Instant::now();
         assert!(shared
             .answer_within("dunwich", SHORT_PATIENCE / 2)
+            .told()
             .is_none());
 
         let waited = asked.elapsed();
@@ -2979,7 +3301,10 @@ path = "/srv/work/dunwich"
             });
         let shared = staying_at(&at);
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
-        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_none());
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE)
+            .told()
+            .is_none());
         assert_eq!(
             connections.recv_timeout(A_MOMENT),
             Ok(()),
@@ -2991,7 +3316,10 @@ path = "/srv/work/dunwich"
             "connected again"
         );
 
-        assert!(shared.answer_within("dunwich", SHORT_PATIENCE).is_some());
+        assert!(shared
+            .answer_within("dunwich", SHORT_PATIENCE)
+            .told()
+            .is_some());
         shared.stop();
     }
 
@@ -3739,7 +4067,10 @@ path = "/srv/work/dunwich"
         let watcher = listening(Some(&at), ["dunwich"], Finished::Whole, 4 * A_MOMENT, None);
         let asked = Instant::now();
 
-        assert!(watcher.answer_within("dunwich", A_MOMENT / 10).is_none());
+        assert!(watcher
+            .answer_within("dunwich", A_MOMENT / 10)
+            .told()
+            .is_none());
         assert!(asked.elapsed() < A_MOMENT, "waited {:?}", asked.elapsed());
         let said = watcher.said();
         assert!(said.connecting || said.writing.is_some());

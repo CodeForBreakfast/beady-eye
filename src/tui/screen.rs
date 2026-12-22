@@ -2823,6 +2823,7 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            behind_the_journal: Vec::new(),
             watcher_down: false,
             watched_by_unknown: Vec::new(),
             read_at: BTreeMap::new(),

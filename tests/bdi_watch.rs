@@ -1176,19 +1176,24 @@ fn watching_in(home: &Path, tracker: &ShimmedTracker) -> Watcher {
     watcher
 }
 
-/// What a one-shot `bdi` run in `home` with `args` wrote, read as JSON, with
-/// the instant it is dated to taken out to be looked at on its own.
-fn one_shot(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> (Value, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_bdi"))
+/// A one-shot `bdi` to be run in `home` with `args`.
+fn a_one_shot(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bdi"));
+    command
         .args(args)
         .current_dir(home)
         .env("HOME", home)
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
-        .envs(tracker.environment())
-        .output()
-        .expect("bdi runs");
+        .envs(tracker.environment());
+    command
+}
+
+/// What a one-shot `bdi` run in `home` with `args` wrote, read as JSON, with
+/// the instant it is dated to taken out to be looked at on its own.
+fn one_shot(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> (Value, Value) {
+    let out = a_one_shot(home, tracker, args).output().expect("bdi runs");
     assert!(
         out.status.success(),
         "bdi exited {}: {}",
@@ -1570,14 +1575,7 @@ fn a_one_shot_straight_after_a_write_through_bdi_bd_shows_the_write_while_its_re
     );
     tracker.wait_until_holding(GIVING_UP);
     let read_by_the_watcher = reads_in_full(&tracker);
-    let mut reading = Command::new(env!("CARGO_BIN_EXE_bdi"))
-        .args(["--json", "--all"])
-        .current_dir(&home)
-        .env("HOME", &home)
-        .env_remove("BEADS_DIR")
-        .env_remove("BEADS_DOLT_PASSWORD")
-        .env_remove("BDI_PROJECT")
-        .envs(tracker.environment())
+    let mut reading = a_one_shot(&home, &tracker, &["--json", "--all"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1916,16 +1914,21 @@ const EVERY_SECOND: &str = "[tui]\nrefresh_seconds = 1\n";
 fn the_described_subtree_after_a_delete_and_a_create() -> String {
     the_described_subtree_with(|rows| {
         rows.retain(|row| row["id"] != DELETED);
-        let mut created = rows
-            .iter()
-            .find(|row| row["id"] == "dun-0tp.9")
-            .expect("the capture holds the bead")
-            .clone();
-        created["id"] = json!(CREATED);
-        created["title"] = json!("Filed after the watcher last read the tracker");
-        created["dependencies"][0]["issue_id"] = json!(CREATED);
-        rows.push(created);
+        creating(rows);
     })
+}
+
+/// File `CREATED` beneath the subtree's root.
+fn creating(rows: &mut Vec<Value>) {
+    let mut created = rows
+        .iter()
+        .find(|row| row["id"] == "dun-0tp.9")
+        .expect("the capture holds the bead")
+        .clone();
+    created["id"] = json!(CREATED);
+    created["title"] = json!("Filed after the watcher last read the tracker");
+    created["dependencies"][0]["issue_id"] = json!(CREATED);
+    rows.push(created);
 }
 
 /// Which of `DELETED` and `CREATED` a one-shot `bdi --beads` run in `home`
@@ -1935,6 +1938,12 @@ fn not_found_by_beads(home: &Path, tracker: &ShimmedTracker) -> Vec<String> {
     let deleted = format!("arkham:{DELETED}");
     let created = format!("arkham:{CREATED}");
     let (listing, _) = one_shot(home, tracker, &["--beads", "--brief", &deleted, &created]);
+    not_found_in(&listing)
+}
+
+/// The beads the `--beads` document `listing` could not find. Any other
+/// unread tree fails the test.
+fn not_found_in(listing: &Value) -> Vec<String> {
     listing["unread_trees"]
         .as_array()
         .expect("--beads says which trees it could not read")
@@ -2050,6 +2059,143 @@ fn a_write_the_stream_never_carries_reaches_a_web_through_the_watcher() {
     the_write_is_read_in_full(&tracker, || not_found_by_web(&address));
 
     stopped(watcher);
+    assert!(
+        !answering_nothing.read_the_tracker(),
+        "{:?}",
+        answering_nothing.calls()
+    );
+}
+
+/// One of each document a one-shot writes, asked for together.
+const EACH_ONE_SHOT: [&[&str]; 5] = [
+    &["--json", "--all"],
+    &["--beads"],
+    &["--beads", "--ready"],
+    &["--beads", "--brief", "arkham:dun-0tp"],
+    &["--beads", "--brief", "arkham:dun-0tp.10"],
+];
+
+/// A deadline on each `bd` call longer than either wait a one-shot makes on
+/// the watcher, so a read held up outlasts both.
+const A_LONG_DEADLINE: &str = "[bd]\ndeadline_seconds = 300\n";
+
+/// Each of [`EACH_ONE_SHOT`] started at once in `home`, with `tracker` for
+/// any read it makes itself.
+fn one_shots_at_once(home: &Path, tracker: &ShimmedTracker) -> Vec<Child> {
+    EACH_ONE_SHOT
+        .iter()
+        .map(|args| {
+            a_one_shot(home, tracker, args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("bdi runs")
+        })
+        .collect()
+}
+
+/// The document each of `running` wrote, and what it said on stderr.
+fn each_document(running: Vec<Child>) -> Vec<(Value, String)> {
+    running
+        .into_iter()
+        .map(|run| {
+            let out = run.wait_with_output().expect("the one-shot finishes");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "bdi exited {}: {said}", out.status);
+            let written = serde_json::from_slice(&out.stdout).expect("bdi writes JSON");
+            (written, said)
+        })
+        .collect()
+}
+
+/// One bead closes and another is created after the watcher's last read, and
+/// the watcher's next read outlasts the wait for it. Every one-shot gives the
+/// first as it was before the close, does not find the second, says the
+/// project is behind, and leaves the tracker alone.
+#[test]
+fn one_shots_beside_a_watcher_slow_to_read_a_write_say_the_project_is_behind() {
+    let mut serve = BdServe::listening();
+    let settings = format!(
+        "{}{NOT_POLLED}events_journal = true\n{A_LONG_DEADLINE}",
+        serve.named()
+    );
+    let (home, tracker) = a_home_with_a_watcher_configured_over("behind-the-journal", &settings);
+    tracker.answers_with(WHERE_THE_JOURNAL_ENDS, &the_journal_ends_at(7));
+    tracker.answers_with("events tail --since 7", "");
+    let watcher = watching_in(&home, &tracker);
+    serve.answers_the_head(7);
+    serve.opens_the_stream_after(7);
+    tracker.hang_on(READ_IN_FULL);
+    tracker.holds(&the_described_subtree_with(|rows| {
+        closing(rows, "dun-0tp.7");
+        creating(rows);
+    }));
+    serve.sends("id: 8\ndata: {\"seq\":8}\n\n");
+    tracker.wait_until_holding(GIVING_UP);
+    let answering_nothing = a_tracker_answering_nothing_beside(&home);
+
+    let running = one_shots_at_once(&home, &answering_nothing);
+    for _ in &running {
+        serve.answers_the_head(8);
+    }
+    let documents = each_document(running);
+
+    tracker.let_go();
+    stopped(watcher);
+    for ((written, said), args) in documents.iter().zip(EACH_ONE_SHOT) {
+        assert_eq!(written["behind_the_journal"], json!(["arkham"]), "{args:?}");
+        assert_eq!(written["failed_projects"], json!([]), "{args:?}");
+        assert_eq!(
+            said,
+            "bdi: the watcher has not read the latest writes to arkham, \
+             so what is said of it may be out of date\n",
+            "{args:?}"
+        );
+    }
+    let (whole, _) = &documents[0];
+    let before_the_close = status_in(whole, "dun-0tp.7").expect("the bead is still given");
+    assert_ne!(before_the_close, "closed");
+    let (naming_the_created, _) = documents.last().expect("the last names the created bead");
+    assert_eq!(
+        not_found_in(naming_the_created),
+        [CREATED],
+        "said beside the project being behind"
+    );
+    assert!(
+        !answering_nothing.read_the_tracker(),
+        "{:?}",
+        answering_nothing.calls()
+    );
+}
+
+/// The watcher's first read outlasts the minute a one-shot waits for it.
+#[test]
+fn one_shots_beside_a_watcher_slow_to_make_its_first_read_say_it_is_still_reading() {
+    let settings = format!("{NOT_POLLED}{A_LONG_DEADLINE}");
+    let (home, tracker) = a_home_with_a_watcher_configured_over("still-reading", &settings);
+    tracker.hang_on(READ_IN_FULL);
+    let watcher = Watcher(Some(
+        bdi_watch(&home, &tracker)
+            .spawn()
+            .expect("bdi watch starts"),
+    ));
+    until(|| watching_at(&home).exists(), "the socket");
+    tracker.wait_until_holding(GIVING_UP);
+    let answering_nothing = a_tracker_answering_nothing_beside(&home);
+
+    let documents = each_document(one_shots_at_once(&home, &answering_nothing));
+
+    tracker.let_go();
+    stopped(watcher);
+    for ((written, said), args) in documents.iter().zip(EACH_ONE_SHOT) {
+        assert_eq!(
+            written["failed_projects"],
+            json!([{ "project": "arkham", "tracker": { "reason": "still-reading" } }]),
+            "{args:?}"
+        );
+        assert_eq!(written["behind_the_journal"], json!([]), "{args:?}");
+        assert_eq!(said, "", "{args:?}");
+    }
     assert!(
         !answering_nothing.read_the_tracker(),
         "{:?}",

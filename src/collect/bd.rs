@@ -1819,6 +1819,9 @@ pub fn entered(runner: &dyn Runner, project: &Project) -> anyhow::Result<Env> {
         OpenFailure::NoCredential => {
             anyhow::anyhow!("{}'s credential command failed", project.name)
         }
+        OpenFailure::StillReading => {
+            anyhow::anyhow!("the watcher is still reading {}'s tracker", project.name)
+        }
         OpenFailure::Refused(failure) => failure.into(),
     })
 }

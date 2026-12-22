@@ -110,6 +110,7 @@ coin one — and say so.**
 | **mentions** | *coined* | the beads a bead's description names in prose, listed in the bead window under a section of that name. beads has the dependency, which is an edge a person recorded; a mention is a bead the prose names and no edge holds. |
 | **aside** | *coined* | the agent provider held off the loop: the tail asks by sending, and the answer arrives later on the channel every other event arrives on. A provider that has wedged therefore costs one waiting thread rather than a keyboard that has stopped answering. Neither project names it, because neither is the thing being kept waiting. |
 | **block** | *coined* | one of the three parts a row is fitted from: the identity, left-aligned and yielding last; the title, filling the middle and cut first; the state, right-justified and cut from its own end. Neither project has a word for it, because neither fits a row to a width. |
+| **behind** | *coined* | a project whose rows a one-shot took from the watcher before the watcher had read as far as the project's journal reached. The document names it in `behind_the_journal`. Neither project has a word for it: bd's journal has a head and knows nothing of who has read to it. |
 | **watcher** | *coined* | `bdi watch`, the one process per machine that holds each project's beads as last read and sends them, and each change to them, to whoever watches. Neither project names it: bd's events journal records changes, and nothing in either project routes them to whoever asked. |
 | **change source** | *coined* | what hands the watcher each project's beads, how current they are, and bd's event records where the project keeps them. The first reads trackers, and another can replace it. Distinct from a *producer*, which only says a project changed. |
 | **watching** | *coined* | an `agent_session` named on a watch of one bead, for as long as a connection naming it on that bead stays open. The watcher tells views which agent sessions are watching each bead. Neither project names it: herdr knows nothing of beads, and bd keeps no record of who is waiting on one. |
@@ -1740,9 +1741,11 @@ environment_command = "nix develop -c"
   to produce.
 - **An authentication failure is distinguished from the others.**
   `TrackerState::Unreachable` carries a reason: `no-environment`,
-  `no-credential`, `auth`, `unavailable`, `not-installed`, `unstartable`,
+  `no-credential`, `still-reading`, `auth`, `unavailable`, `not-installed`, `unstartable`,
   `installed-unstartable`, `parse`, or `unknown-flag`. The first two are the
-  two ways opening fails, and neither has reached bd; the rest are bd. They
+  two ways opening fails, and neither has reached bd. The third is a one-shot
+  whose watcher has not answered yet, and it runs no bd either. The rest are
+  bd. They
   want different responses and reporting them as one string does not help
   anyone. The middle three are the ways bd never ran, and
   they are three different things to do about it: install bd, repair the bd or
@@ -2257,7 +2260,8 @@ back, it tells no watch of the project how current the project is, so no
 consumer closes its answer on the beads as they stood before the write. A
 read through the watcher made after the write therefore shows it, and a view
 shows it when that read comes back. A consumer still gives up on a watcher
-that leaves a project unanswered for a minute, and reads the tracker itself. A read
+that leaves a project unanswered for a minute. A view then reads the tracker
+itself, and a one-shot does as *A view reads through the watcher* says. A read
 that finds nothing moved answers too, since a write can change nothing a read
 sees, and so does one that fails to reach the tracker. A producer's `covered` line
 does not, because it vouches that nothing has moved. A write bd refused tells
@@ -3011,18 +3015,36 @@ a project read by the view itself waits for its next poll. A view that
 started with no watcher looks for one the same way, and reads every project
 itself from the start, since it holds nothing a watcher said.
 
-**A one-shot reads for itself every project the watcher does not answer
+**A one-shot reads for itself every project the watcher will not answer
 for.** The watcher answers for a project when its freshness line arrives
 with the `reach` the run's own config gives the project. A config that names
 no socket finds the one watcher its session runs, whatever config that
 watcher read, so a run under another config, or under one changed since the
 watcher started, can find the name answered from another tracker. A
 different `reach`, a refused or closed connection, a refused watch line, a line
-the run cannot read, a protocol it does not know, or a minute with no answer
-for a project leaves that project to bd, and a connection that has gone
+the run cannot read, a protocol it does not know, or a minute in which the
+connection carries no line leaves that project to bd, and a connection that has gone
 leaves every project still unanswered to bd as well. The projects already
-answered stand, so the run gives a whole answer either way, each project read
-once by one of the two.
+answered stand, each project read once by one of the two.
+
+**A one-shot never reads a tracker the watcher is slow to read.** The watcher
+is slow because the tracker's server is, and every one-shot reading the whole
+tracker as well would slow it further, for the watcher and for each other. So
+a run that has waited as long as it will says what it lacks instead:
+
+- **A project with no answer after a minute is named in `failed_projects`,**
+  with the reason `still-reading`, where the connection has carried any line
+  in that minute. An alive line is due every 20 seconds however long a read
+  takes, so a watcher that sent one is reading, and one that sent nothing has
+  wedged. The run stays connected, so the watcher still answers it for every
+  other project.
+- **A project answered but not caught up on is given as the watcher last read
+  it, and named in `behind_the_journal`.** Leaving it out would take the
+  blockers it holds from every other project's beads at the moment the server
+  is slow. The run names the project on stderr too.
+
+A view reads for itself a project the watcher has not answered for in a
+minute, whether the watcher is slow or wedged.
 
 **A view says which projects it reads itself while a watcher reads the rest.**
 The same rule leaves a project to a view's own reads with `bd`, for as long as
@@ -3036,21 +3058,23 @@ and `bd`. The run's own trees work out `bdi`'s readiness again, so the screen
 and `--json` say what a read of their own would say, whichever projects it
 read itself.
 
-**A one-shot waits for the watcher to catch up with a write.** A run that
-reads once asks each project's bd serve, where its entry names one, where the
-journal ends. It takes the watcher's answer for that project once its
-freshness line's `seq` has reached that head, so a read made straight after a
-write takes the write in. The watcher hears of the write on the stream and
-reads the project in a few seconds, which is sooner than the one-shot could
-read the tracker itself. A project the watcher has answered and not caught
-up on within 15 seconds of the run starting is read by the run itself. One
+**A one-shot waits for the watcher to catch up with a write.** A run that reads
+once asks each project's bd serve, where its entry names one, where the journal
+ends. It takes the watcher's answer for that project once its freshness line's
+`seq` has reached that head, so a read made straight after a write takes the
+write in. The watcher hears of the write on the stream and reads the project in
+a few seconds, which is sooner than the one-shot could read the tracker itself.
+A project the watcher has answered and not caught up on within 15 seconds of
+the run starting is behind, and the run gives it as it stands and says so. One
 whose bd serve gives no head is taken as it stands, as is an answer with no
-`seq`, such as one for a project that does not claim `events_journal`,
-because nothing says how far behind it is. The 15 seconds are the run's and
-not each project's, so several projects behind cost the run one wait. Asking
-bd serve for the head is given up on after 2 seconds, and a project asked for
-once the 15 seconds are up still has its head asked for. The wait for the
-watcher's first answer is still the minute above.
+`seq`, such as one for a project that does not claim `events_journal`, because
+nothing says how far behind it is. So a project that names no `serve` is never
+waited on or said to be behind, and a write to it may be missing until the
+watcher next reads it. The 15 seconds are the run's and not each project's, so
+several projects behind cost the run one wait. Asking bd serve for the head is
+given up on after 2 seconds, and a project asked for once the 15 seconds are up
+still has its head asked for. The wait for the watcher's first answer is still
+the minute above.
 
 **A one-shot is dated to the oldest read it was drawn from.** For a project
 the watcher answered, that read is the freshness line's `as_of`. So
@@ -3582,6 +3606,7 @@ freshness line's `protocol` is what keeps them honest.
   "conflicts": [],
   "projects_named_without_git": [],
   "unanswered_by_the_watcher": [],
+  "behind_the_journal": [],
   "watcher_down": false,
   "watched_by_unknown": []
 }
@@ -3673,7 +3698,10 @@ command, it carries `error`, the system's refusal, as `unstartable` does.
 Nothing the command wrote is kept, because it may produce the password
 itself, and `bdi` cannot take out a password it was never handed.
 `no-credential` is a project whose
-`credential_command` would not run. **No bd was run for either.** Every other
+`credential_command` would not run. **No bd was run for either.** `still-reading` is
+a project the watcher had given no answer for when the run stopped waiting,
+though the watcher was still there. No bd was run for it either, and the same
+run made again once the watcher has read the project gives its beads. Every other
 reason is a program that ran and would not answer, and a consumer that treats
 them alike will report a bd fault on a machine whose bd is fine.
 `projects_named_without_git` names each project here whose name git did not
@@ -3687,6 +3715,13 @@ run.
 answered from a tracker it reaches another way, or would not answer for at
 all, so the run read it with bd itself. It is `[]` where the watcher answered
 every project and where no watcher was running.
+`behind_the_journal` names each project here whose rows are the watcher's from
+before the last write in the project's events journal, because the watcher had
+not caught up when the run stopped waiting. What the document says of such a
+project may be out of date, and a write made just before the run may be
+missing from it. A project that names no `serve`, or whose bd serve did not say
+where its journal ends, is never named, since nothing says whether its rows are
+old.
 `watcher_down` is true where a watcher the run read through has gone and none
 has answered since, so each project it answered for is drawn as it last said
 until the run reads the project itself. A one-shot reads once and does not
@@ -3756,6 +3791,7 @@ choosing what to start rather than drawing a tree:
   ],
   "failed_projects": [ { "project": "meadow", "tracker": { "reason": "auth" } } ],
   "unread_trees": [ { "project": "summit-works", "root": "smt-9zz", "tracker": "root-not-found" } ],
+  "behind_the_journal": [],
   "watched_by_unknown": ["meadow"]
 }
 ```
@@ -3816,7 +3852,8 @@ the machine where it runs.
 
 A list that is short says so. `failed_projects` is the forest's, and
 `unread_trees` names each root whose tracker gave no rows, with the `tracker`
-state its tree would carry, since the beads beneath it are missing.
+state its tree would carry, since the beads beneath it are missing. A list that
+may be old says so as well: `behind_the_journal` is the forest's too.
 `watched_by` and `watched_by_unknown` are the forest's too, so a bead's
 `watched_by` is `null` only in a project `watched_by_unknown` names.
 
@@ -3860,6 +3897,7 @@ trees of all of them, each bead once.
   ],
   "failed_projects": [],
   "unread_trees": [],
+  "behind_the_journal": [],
   "watched_by_unknown": []
 }
 ```

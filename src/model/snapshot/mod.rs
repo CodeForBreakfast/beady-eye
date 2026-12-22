@@ -207,6 +207,10 @@ pub enum TrackerFailure {
     /// whose own words happen to match one arrives as `Auth` claiming a
     /// tracker refused a credential it was never offered.
     NoCredential,
+    /// The watcher the run read through had given no answer for the project
+    /// when the run stopped waiting, and was still there. The run asked bd
+    /// nothing, because the watcher is reading the tracker already.
+    StillReading,
     /// The tracker refused the credential it was given.
     ///
     /// This and every kind after it but `Parse` carries the `command` bd
@@ -279,7 +283,7 @@ impl TrackerFailure {
     fn as_failed(&self) -> Self {
         let mut failed = self.clone();
         match &mut failed {
-            Self::NoCredential | Self::Parse(_) => {}
+            Self::NoCredential | Self::StillReading | Self::Parse(_) => {}
             Self::NoEnvironment { error } => *error = None,
             Self::Auth { command }
             | Self::NotInstalled { command }
@@ -715,6 +719,11 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// The projects here whose rows are the watcher's from before the last
+    /// record in the project's journal, because it had not caught up when
+    /// the run stopped waiting. A run that stays never waits, so it names
+    /// none.
+    pub behind_the_journal: Vec<String>,
     /// Whether a watcher this run read through has gone, with none answering
     /// since, so that each project it answered for is drawn as it last said
     /// until the run reads it itself. False where a watcher is answering and
@@ -826,6 +835,7 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            behind_the_journal: Vec::new(),
             watcher_down: false,
             watched_by_unknown: Vec::new(),
             collected: Vec::new(),

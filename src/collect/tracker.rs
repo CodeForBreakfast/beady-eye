@@ -124,6 +124,9 @@ pub enum OpenFailure {
     /// to; what the reader does about any of them is look at the command their
     /// config names.
     NoCredential,
+    /// The watcher this run reads through is alive and has not answered for
+    /// the project yet, so nothing was opened and no bd ran.
+    StillReading,
     /// A program bd's own read ran would not answer, which is every failure
     /// that happens after the tracker is open.
     Refused(RunFailure),
@@ -153,6 +156,13 @@ pub trait Trackers: Sync {
     /// all, so that this run reads them itself while the watcher reads the
     /// rest. Empty where no watcher is answering.
     fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    /// The projects whose rows this run took from a running watcher that had
+    /// not read as far as the project's journal reached. Empty for a run
+    /// that does not ask where a journal ends.
+    fn behind_the_journal(&self) -> BTreeSet<String> {
         BTreeSet::new()
     }
 
@@ -188,6 +198,10 @@ impl<T: Trackers + ?Sized> Trackers for &T {
 
     fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
         (**self).unanswered_by_the_watcher()
+    }
+
+    fn behind_the_journal(&self) -> BTreeSet<String> {
+        (**self).behind_the_journal()
     }
 
     fn watches(&self, project: &str) -> Option<Watches> {

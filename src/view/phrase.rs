@@ -52,7 +52,7 @@ macro_rules! bd_floor {
 pub fn tracker_failure(failure: &TrackerFailure) -> String {
     let (command, why) = match failure {
         TrackerFailure::NoEnvironment { error } => (None, error.as_deref()),
-        TrackerFailure::NoCredential => (None, None),
+        TrackerFailure::NoCredential | TrackerFailure::StillReading => (None, None),
         TrackerFailure::Auth { command }
         | TrackerFailure::NotInstalled { command }
         | TrackerFailure::UnknownFlag { command } => (command.as_deref(), None),
@@ -104,6 +104,16 @@ pub fn tracker_reached(project: &str, failure: Option<&TrackerFailure>) -> Strin
     }
 }
 
+/// What a run that prints a document says beside it of the `projects` it
+/// names as behind their journals.
+pub fn behind_the_journal(projects: &[String]) -> String {
+    format!(
+        "the watcher has not read the latest writes to {}, so what is said of {} may be out of date",
+        spelled_out(&projects.join(", ")),
+        if projects.len() == 1 { "it" } else { "them" }
+    )
+}
+
 /// `line` with each control character written as its escape. A name from
 /// config and an id, repo or await id a tracker's writers chose, printed raw,
 /// could move the terminal or start a log line of its own.
@@ -136,6 +146,7 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
             "this project's credential command failed · ",
             "nothing was read"
         ),
+        TrackerFailure::StillReading => "the watcher is still reading the tracker",
         TrackerFailure::Auth { .. } => "the tracker rejected the credential",
         TrackerFailure::Unavailable {
             said: Some(_),
@@ -1858,6 +1869,8 @@ mod tests {
             }));
         }
 
+        said.push(behind_the_journal(&["summit-works".to_string()]));
+
         for fact in every_notice() {
             said.push(notice(&fact));
             said.push(brief_notice(&fact));
@@ -2560,6 +2573,24 @@ mod tests {
         says(&said, "bd list");
         says(&said, "expected a string");
         says(&said, "line 1 column 25");
+    }
+
+    #[test]
+    fn every_project_behind_its_journal_is_named() {
+        let named = |projects: &[&str]| {
+            behind_the_journal(&projects.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+
+        assert_eq!(
+            named(&["dunwich"]),
+            "the watcher has not read the latest writes to dunwich, \
+             so what is said of it may be out of date"
+        );
+        assert_eq!(
+            named(&["dunwich", "ferry"]),
+            "the watcher has not read the latest writes to dunwich, ferry, \
+             so what is said of them may be out of date"
+        );
     }
 
     /// A failure `bdi` cannot place says which bd command failed and what bd

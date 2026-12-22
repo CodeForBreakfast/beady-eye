@@ -560,7 +560,8 @@ mod tests {
             Some(TrackerFailure::NoEnvironment { error: None }),
             |failure| match failure {
                 TrackerFailure::NoEnvironment { .. } => Some(TrackerFailure::NoCredential),
-                TrackerFailure::NoCredential => Some(TrackerFailure::Auth { command: None }),
+                TrackerFailure::NoCredential => Some(TrackerFailure::StillReading),
+                TrackerFailure::StillReading => Some(TrackerFailure::Auth { command: None }),
                 TrackerFailure::Auth { .. } => Some(TrackerFailure::Unavailable {
                     command: None,
                     said: None,
