@@ -4,9 +4,12 @@
 mod terminal;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
+use beady_eye::collect::changes::testing::socket_temp_dir;
 use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
+use terminal::web::{bdi_web, bdi_web_saying_into, get, until_it_has_read};
 
 /// A directory in no repository, with no beads workspace and no config under
 /// the `HOME` the child is given — so a fallback there has nothing to find.
@@ -319,6 +322,128 @@ fn a_config_the_user_named_and_has_not_written_is_an_error() {
     assert!(
         !said.contains("beads tracks"),
         "a path the user named fell back to the current directory: {said}"
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// Longer than a run that watches its config file leaves between looks at it.
+const PAST_A_LOOK_AT_THE_CONFIG: Duration = Duration::from_secs(4);
+
+/// The first page a new user serves: no config, in a directory bd tracks.
+/// The missing config is no fault, so nothing is said of it while it serves.
+#[test]
+fn a_web_with_no_config_serves_the_directory_bd_tracks_and_says_nothing_of_it() {
+    // Short enough for the socket the run opens under it, which would be
+    // something to say on stderr were it refused.
+    let cwd = socket_temp_dir().join(format!("bdi-web-tracked-{}", std::process::id()));
+    std::fs::create_dir_all(&cwd).expect("the directory is ours to make");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.tracks(&cwd);
+    tracker.holds(THE_TRACKER);
+    let stderr = cwd.join("stderr");
+    let into = std::fs::File::create(&stderr).expect("the file is ours to make");
+
+    let (web, address) =
+        bdi_web_saying_into(&cwd, &tracker, &[], Some(&cwd), &[], Stdio::from(into));
+    until_it_has_read(&address);
+    std::thread::sleep(PAST_A_LOOK_AT_THE_CONFIG);
+    let (status, page) = get(&address, "/");
+    drop(web);
+
+    let project = cwd
+        .file_name()
+        .expect("the directory has a name")
+        .to_string_lossy();
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(
+        page.contains(&format!("/{project}/{THE_ROOT}")),
+        "the page does not draw the tracker's root: {page}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&stderr).expect("its stderr is text"),
+        ""
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// The run settled what it reads from the directory, so a config written
+/// later waits for the next start, as it does for the view.
+#[test]
+fn a_web_with_no_config_does_not_take_up_one_written_later() {
+    let cwd = nowhere("web-config-later");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.tracks(&cwd);
+    tracker.holds(THE_TRACKER);
+
+    let (web, address) = bdi_web(&cwd, &tracker, &[], None, &[]);
+    until_it_has_read(&address);
+    std::fs::create_dir_all(cwd.join(".config/beady-eye")).expect("the directory is ours to make");
+    std::fs::write(
+        cwd.join(".config/beady-eye/config.toml"),
+        format!(
+            "[[projects]]\nname = \"innsmouth\"\npath = \"{}\"\n",
+            cwd.display()
+        ),
+    )
+    .expect("the config is ours to write");
+    std::thread::sleep(PAST_A_LOOK_AT_THE_CONFIG);
+    let (_, page) = get(&address, "/");
+    drop(web);
+
+    let project = cwd
+        .file_name()
+        .expect("the directory has a name")
+        .to_string_lossy();
+    assert!(
+        page.contains(&format!("/{project}/{THE_ROOT}")),
+        "the page stopped drawing the directory's project: {page}"
+    );
+    assert!(
+        !page.contains("innsmouth"),
+        "the config written later was taken up: {page}"
+    );
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+#[test]
+fn a_web_with_no_tracker_and_no_config_says_so_as_the_view_does() {
+    let cwd = nowhere("web-untracked");
+
+    let web = bdi(&cwd, &["web", "--listen", "127.0.0.1:0"]);
+    let view = bdi(&cwd, &["--json"]);
+    let said = String::from_utf8_lossy(&web.stderr).to_string();
+
+    assert!(!web.status.success(), "bdi web exited {}", web.status);
+    assert!(said.contains("not inside a beads project"), "got: {said}");
+    assert_eq!(said, String::from_utf8_lossy(&view.stderr));
+
+    std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
+}
+
+/// Stood in a directory bd tracks, so a fallback would have found a project
+/// to serve.
+#[test]
+fn a_web_given_a_config_the_user_has_not_written_is_an_error() {
+    let cwd = nowhere("web-named-config");
+    let tracker = ShimmedTracker::beside(&cwd);
+    tracker.tracks(&cwd);
+    tracker.holds(THE_TRACKER);
+    let absent = cwd.join("beady-eye.toml").display().to_string();
+
+    let out = bdi_in(
+        &cwd,
+        &["web", "--listen", "not-an-address:0", "--config", &absent],
+        &tracker.environment(),
+    );
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+
+    assert!(!out.status.success(), "bdi web exited {}", out.status);
+    assert!(
+        said.contains(&format!("reading the config at {absent}")),
+        "got: {said}"
     );
 
     std::fs::remove_dir_all(&cwd).expect("the directory is ours to remove");
