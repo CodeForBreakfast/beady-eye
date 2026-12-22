@@ -1015,9 +1015,9 @@ impl Reader<'_> {
             .run_within("bd", argv, Some(&self.path), &self.env, left)
     }
 
-    /// Every table's hash in the Dolt working set bar `leases`, folded into
-    /// one string: it moves when anything `bdi` reads is written, committed
-    /// or not.
+    /// The hash of every table in the Dolt working set bar `leases`, with
+    /// `config`'s a setting at a time, folded into one string: it moves when
+    /// anything `bdi` reads is written, committed or not.
     ///
     /// Not the committed head, because `bdi` reads wisps and the head cannot
     /// see them. `wisps` and `wisp_%` are in `dolt_ignore`, so they live in
@@ -1182,13 +1182,19 @@ impl Reader<'_> {
     }
 
     /// Every bead Dolt's diff names between `commit` and the working set, or
-    /// `None` where the diff fails.
-    fn named_by_diff(&self, commit: &str) -> Option<BTreeSet<String>> {
-        let out = self
-            .asked(&["sql", "--json", &changed_since(commit)?])
-            .ok()?;
-        let rows: Vec<ChangedId> = serde_json::from_str(&out).ok()?;
-        Some(rows.into_iter().filter_map(|row| row.id).collect())
+    /// `None` where the store has no such commit, or no table or column the
+    /// diff names.
+    fn named_by_diff(&self, commit: &str) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        let Some(diff) = changed_since(commit) else {
+            return Ok(None);
+        };
+        let out = match self.asked(&["sql", "--json", &diff]) {
+            Err(failure) if failure.kind == FailureKind::Gone => return Ok(None),
+            answer => answer?,
+        };
+        let rows: Vec<ChangedId> =
+            serde_json::from_str(&out).map_err(|e| RunFailure::parse("bd", e).reading("sql"))?;
+        Ok(Some(rows.into_iter().filter_map(|row| row.id).collect()))
     }
 
     /// Every comment on `bead`, oldest first.
@@ -1242,10 +1248,13 @@ impl Tracker for Reader<'_> {
     /// bd over a Dolt server has a probe. bd over its embedded Dolt refuses
     /// it, and that refusal is what tells a tracker with no probe from a
     /// server that did not answer: the second is asked again next refresh,
-    /// the first is remembered and never asked again this run.
+    /// the first is remembered and never asked again this run. A store
+    /// without a function or table the probe names has none either.
     fn fingerprint(&self) -> Option<Result<String, RunFailure>> {
-        let out = self.sql("--json", TABLE_HASHES)?;
-        Some(out.and_then(|out| self.tables_hashed(&out)))
+        match self.sql("--json", TABLE_HASHES)? {
+            Err(failure) if failure.kind == FailureKind::Gone => None,
+            out => Some(out.and_then(|out| self.tables_hashed(&out))),
+        }
     }
 
     fn commit(&self) -> Option<String> {
@@ -1254,45 +1263,63 @@ impl Tracker for Reader<'_> {
 
     /// The beads Dolt's diff names between `commit` and the working set,
     /// where every table that moved since `fingerprint` is one the diff
-    /// accounts for. Any other table moving, or the diff failing, is a
-    /// tracker read in full: degrade, never disappear.
-    fn changed_since(&self, commit: &str, fingerprint: &str) -> Option<BTreeSet<String>> {
-        let probed = self.probed.lock().unwrap().as_ref()?.fingerprint.clone();
+    /// accounts for. Any other table moving, or a commit the store no longer
+    /// has, is a tracker read in full: degrade, never disappear.
+    fn changed_since(
+        &self,
+        commit: &str,
+        fingerprint: &str,
+    ) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        let Some(probed) = self
+            .probed
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|probed| probed.fingerprint.clone())
+        else {
+            return Ok(None);
+        };
         let (then, now) = (tables_of(fingerprint), tables_of(&probed));
         let moved = now
             .keys()
             .chain(then.keys())
             .filter(|table| now.get(*table) != then.get(*table));
         if !moved.into_iter().all(|table| ACCOUNTED_FOR.contains(table)) {
-            return None;
+            return Ok(None);
         }
         self.named_by_diff(commit)
     }
 
-    fn uncommitted(&self) -> Option<BTreeSet<String>> {
-        self.named_by_diff(&self.commit()?)
+    fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        match self.commit() {
+            Some(commit) => self.named_by_diff(&commit),
+            None => Ok(None),
+        }
     }
 
-    /// One listing of `ids` asked as the whole tracker's listing is, so the
-    /// rows are the ones it would have answered with, beside every wisp.
+    /// `ids` listed as the whole tracker is, so the rows are the ones it
+    /// would have answered with, beside every wisp. More ids than one listing
+    /// takes are listed in turn, so that the server holds one answer at a
+    /// time.
     fn among(&self, ids: &BTreeSet<String>) -> Result<Vec<Arc<Bead>>, RunFailure> {
-        let ids = ids.iter().map(String::as_str).collect::<Vec<_>>().join(",");
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
         let (listed, wisps) = together(
             || {
-                if ids.is_empty() {
-                    return Ok(Vec::new());
+                let mut listed = Vec::new();
+                for ids in ids.chunks(LISTED_AT_ONCE) {
+                    let out = self.asked(&[
+                        "list",
+                        "--id",
+                        &ids.join(","),
+                        "--all",
+                        "--include-gates",
+                        "--limit",
+                        "0",
+                        "--json",
+                    ])?;
+                    listed.extend(rows(&out, "list")?);
                 }
-                let listed = self.asked(&[
-                    "list",
-                    "--id",
-                    &ids,
-                    "--all",
-                    "--include-gates",
-                    "--limit",
-                    "0",
-                    "--json",
-                ])?;
-                rows(&listed, "list")
+                Ok(listed)
             },
             || self.wisps(),
         );
@@ -1424,10 +1451,17 @@ fn records(out: &str) -> Result<Vec<Value>, RunFailure> {
 /// `database()` is the one bd is already connected to. Views are left out
 /// because they hold nothing of their own: bd's `ready_issues` and
 /// `blocked_issues` are drawn from tables this already hashes.
+///
+/// `config` is hashed a setting at a time, because bd keeps what
+/// `bd kv set` and `bd remember` store beside the settings, under `kv.`, and
+/// nothing there changes how a row reads. Key and value are both hashed in
+/// the server, because a setting may hold a credential.
 const TABLE_HASHES: &str = "SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
      dolt_hashof('HEAD') AS head \
      FROM information_schema.tables WHERE table_schema = database() \
-     AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+     AND table_type = 'BASE TABLE' AND table_name NOT IN ('leases', 'config') \
+     UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') \
+     FROM config WHERE `key` NOT LIKE 'kv.%' ORDER BY name";
 
 /// Where the events journal ends, as bd reads it.
 const JOURNAL_HEAD: &str = "SELECT next_seq AS head FROM bd_events_seq WHERE id = 0";
@@ -1450,7 +1484,7 @@ fn tables_of(fingerprint: &str) -> BTreeMap<&str, &str> {
 
 /// The tables whose moves `changed_since` accounts for. The diff reads the
 /// first four; the wisp tables are read whole on every read; the rest hold
-/// nothing a row prints. A table outside this, such as `config` or
+/// nothing a row prints. Anything outside this, such as a setting or
 /// `custom_statuses`, can change how every row reads, so its move is a read
 /// in full.
 const ACCOUNTED_FOR: [&str; 23] = [
@@ -1478,6 +1512,10 @@ const ACCOUNTED_FOR: [&str; 23] = [
     "epoch_minted_addresses",
     "id_tombstones",
 ];
+
+/// The most beads one listing by id names, so that their ids fit easily on
+/// one command line.
+const LISTED_AT_ONCE: usize = 1000;
 
 /// The SQL naming every bead whose row may differ between `commit` and the
 /// working set, or `None` for a commit that is not a Dolt hash.
@@ -3414,7 +3452,9 @@ mod tests {
         "sql --json SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
          dolt_hashof('HEAD') AS head \
          FROM information_schema.tables WHERE table_schema = database() \
-         AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+         AND table_type = 'BASE TABLE' AND table_name NOT IN ('leases', 'config') \
+         UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') \
+         FROM config WHERE `key` NOT LIKE 'kv.%' ORDER BY name";
 
     /// An answer to the probe from a tracker holding `count` tables, with
     /// the one at `moved` hashing differently from the rest.
@@ -4146,7 +4186,7 @@ mod tests {
 
         assert_eq!(
             changed,
-            Some(BTreeSet::from(["p-1".to_string(), "p-2".to_string()]))
+            Ok(Some(BTreeSet::from(["p-1".to_string(), "p-2".to_string()])))
         );
     }
 
@@ -4161,12 +4201,12 @@ mod tests {
             )
             .with(&spelled(DIFF_CALL), r#"[{"id":"p-1"}]"#);
         let tracker = opened(&runner);
-        assert_eq!(tracker.uncommitted(), None, "nothing has been probed");
+        assert_eq!(tracker.uncommitted(), Ok(None), "nothing has been probed");
         tracker.fingerprint();
 
         assert_eq!(
             tracker.uncommitted(),
-            Some(BTreeSet::from(["p-1".to_string()]))
+            Ok(Some(BTreeSet::from(["p-1".to_string()])))
         );
     }
 
@@ -4186,7 +4226,7 @@ mod tests {
 
         assert_eq!(
             tracker.changed_since("c1", "issues=a,local_metadata=a"),
-            Some(BTreeSet::from(["p-1".to_string()]))
+            Ok(Some(BTreeSet::from(["p-1".to_string()])))
         );
     }
 
@@ -4212,7 +4252,7 @@ mod tests {
 
         assert_eq!(
             tracker.changed_since("c1", "issue_versions=a,issues=a,store_epoch=a"),
-            Some(BTreeSet::from(["p-1".to_string()]))
+            Ok(Some(BTreeSet::from(["p-1".to_string()])))
         );
     }
 
@@ -4222,24 +4262,24 @@ mod tests {
     fn a_tracker_the_diff_cannot_speak_for_says_nothing_changed_by_it() {
         let runner = FakeRunner::default().with(
             &spelled(PROBE_CALL),
-            &probed(&[("config", "b"), ("issues", "b")]),
+            &probed(&[("config k", "b"), ("issues", "b")]),
         );
         let tracker = opened(&runner);
         assert_eq!(
-            tracker.changed_since("c1", "config=b,issues=a"),
-            None,
+            tracker.changed_since("c1", "config k=b,issues=a"),
+            Ok(None),
             "nothing has been probed"
         );
         tracker.fingerprint();
 
         assert_eq!(
-            tracker.changed_since("c1", "config=a,issues=a"),
-            None,
-            "config moved, which can change how every row reads"
+            tracker.changed_since("c1", "config k=a,issues=a"),
+            Ok(None),
+            "a setting moved, which can change how every row reads"
         );
         assert_eq!(
-            tracker.changed_since("c1' OR 'x", "config=b,issues=a"),
-            None,
+            tracker.changed_since("c1' OR 'x", "config k=b,issues=a"),
+            Ok(None),
             "a commit that is not a hash is never composed into SQL"
         );
         assert!(
@@ -4251,15 +4291,84 @@ mod tests {
         );
     }
 
+    /// A commit `bd compact` or `bd flatten` has rewritten is one the tracker
+    /// cannot say anything since, however often it is asked. A server that
+    /// does not answer has said nothing of what it holds.
     #[test]
-    fn a_diff_that_fails_says_nothing_changed_by_it() {
-        let runner = FakeRunner::default()
-            .with(&spelled(PROBE_CALL), &probed(&[("issues", "b")]))
-            .failing(&spelled(DIFF_CALL), did_not_answer_the_probe());
-        let tracker = opened(&runner);
-        tracker.fingerprint();
+    fn a_diff_from_a_commit_that_is_gone_is_told_from_one_that_was_not_answered() {
+        let diffing = |failure: RunFailure| {
+            let runner = FakeRunner::default()
+                .with(&spelled(PROBE_CALL), &probed(&[("issues", "b")]))
+                .failing(&spelled(DIFF_CALL), failure);
+            let tracker = opened(&runner);
+            tracker.fingerprint();
+            [
+                tracker.changed_since("c1", "issues=a"),
+                tracker.uncommitted(),
+            ]
+        };
+        let gone = RunFailure::from_exit(
+            "bd",
+            Some(1),
+            "Error: query error: Error 1105 (HY000): target commit not found",
+        );
 
-        assert_eq!(tracker.changed_since("c1", "issues=a"), None);
+        assert_eq!(diffing(gone), [Ok(None), Ok(None)]);
+        let unanswered = did_not_answer_the_probe();
+        assert_eq!(
+            diffing(unanswered.clone()),
+            [Err(unanswered.clone()), Err(unanswered)]
+        );
+    }
+
+    /// A store without what the probe asks for has no probe to offer.
+    #[test]
+    fn a_store_without_the_probes_function_offers_no_fingerprint() {
+        let runner = FakeRunner::default().failing(
+            &spelled(PROBE_CALL),
+            RunFailure::from_exit(
+                "bd",
+                Some(1),
+                "Error: query error: Error 1105 (HY000): function: 'dolt_hashof_table' not found",
+            ),
+        );
+
+        assert_eq!(opened(&runner).fingerprint(), None);
+    }
+
+    /// A bulk write's beads are listed a command line's worth at a time.
+    #[test]
+    fn more_changed_beads_than_one_listing_takes_are_listed_in_several() {
+        let ids: Vec<String> = (0..=LISTED_AT_ONCE).map(|n| format!("p-{n:05}")).collect();
+        let listing = |ids: &[String]| {
+            spelled(&format!(
+                "list --id {} --all --include-gates --limit 0 --json",
+                ids.join(",")
+            ))
+        };
+        let (first, last) = ids.split_at(LISTED_AT_ONCE);
+        let runner = FakeRunner::default()
+            .with(
+                &listing(first),
+                r#"[{"id":"p-00000","title":"a","status":"open"}]"#,
+            )
+            .with(
+                &listing(last),
+                r#"[{"id":"p-01000","title":"b","status":"open"}]"#,
+            )
+            .with(&spelled(WISP_CALL), "[]");
+
+        let beads = opened(&runner)
+            .among(&ids.iter().cloned().collect())
+            .expect("the tracker answered");
+
+        assert_eq!(
+            beads
+                .iter()
+                .map(|bead| bead.id.as_str())
+                .collect::<Vec<_>>(),
+            ["p-00000", "p-01000"]
+        );
     }
 
     /// The changed beads are asked for with the whole listing's flags, so a

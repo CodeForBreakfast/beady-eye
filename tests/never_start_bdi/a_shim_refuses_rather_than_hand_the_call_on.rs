@@ -316,7 +316,9 @@ const NAMES_NO_TRACKER: [&str; 2] = ["where", "--json"];
 const THE_PROBE: &str = "SELECT table_name AS name, dolt_hashof_table(table_name) AS h, \
      dolt_hashof('HEAD') AS head \
      FROM information_schema.tables WHERE table_schema = database() \
-     AND table_type = 'BASE TABLE' AND table_name <> 'leases' ORDER BY table_name";
+     AND table_type = 'BASE TABLE' AND table_name NOT IN ('leases', 'config') \
+     UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') \
+     FROM config WHERE `key` NOT LIKE 'kv.%' ORDER BY name";
 
 /// The bead: the one call that names no tracker is refused, and the bd that
 /// would have answered for the maintainer's own never hears it.

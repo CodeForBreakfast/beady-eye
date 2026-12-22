@@ -1169,7 +1169,7 @@ blocks in full, with their glyph and id, whatever `[row]` says.
 
 `bdi` polls, and most polls find nothing moved. A poll first asks the tracker
 whether anything has changed (one `bd sql` for a hash of its Dolt tables) and only
-reads in full if it has. That probe needs a Dolt server; bd's embedded store
+reads its beads if it has. That probe needs a Dolt server; bd's embedded store
 refuses it, and `bdi` then reads in full on every poll.
 
 Anything that already knows a tracker changed can skip the wait. `bdi` watches

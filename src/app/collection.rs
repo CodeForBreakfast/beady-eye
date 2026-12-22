@@ -49,9 +49,9 @@ struct Read {
     /// rather than when this run read it.
     vouched_elsewhere: bool,
     work: Result<ProjectWork, TrackerFailure>,
-    /// What `work` was read against, where that could be established. The
-    /// next refresh of this project skips the cascade only against this, so
-    /// a `None` here is what has a failure retried rather than kept.
+    /// What the last read that answered was read against, where that could
+    /// be established. The next refresh of this project skips the cascade, or
+    /// asks only for what changed, against this alone.
     taken_at: Option<ReadAt>,
 }
 
@@ -829,10 +829,15 @@ impl Collection {
             }
             Err(failure) => {
                 self.found.insert(project.name.clone(), Found::Moved);
-                // Storing what the probe just read would make this
-                // failure sticky: the next probe would match it, the
-                // cascade that would have recovered is skipped, and the
-                // project keeps whatever partial state the failure left.
+                // Storing what the probe just read, or the standing read as
+                // it was, would make this failure sticky: the next probe
+                // would match it, and the read that would have recovered is
+                // skipped.
+                let taken_at = self
+                    .read
+                    .remove(&project.name)
+                    .and_then(|read| read.taken_at)
+                    .map(ReadAt::after_a_failure);
                 self.reads_taken += 1;
                 self.read.insert(
                     project.name.clone(),
@@ -840,7 +845,7 @@ impl Collection {
                         at: now,
                         vouched_elsewhere: false,
                         work: Err(open_failure(&failure)),
-                        taken_at: None,
+                        taken_at,
                     },
                 );
             }
@@ -2704,40 +2709,65 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert!(!trees_of(&after, "dunwich").is_empty());
     }
 
-    /// The same rule where a fingerprint *is* standing to skip against, which
-    /// is the way round it can silently go wrong: a tracker read once and
-    /// answering, then stopping. An unanswered fingerprint is not the answer
-    /// "the read you hold is still current", and reading it as one would
-    /// freeze the project on that read for as long as it stayed broken.
+    /// A tracker read once and answering, then stopping, is said not to
+    /// answer rather than drawn as the read that stands. However many reads
+    /// fail, the one that answers asks only for what changed since the last
+    /// that did, whether or not anything has.
     #[test]
-    fn a_tracker_that_stops_answering_its_fingerprint_is_read_in_full_again() {
+    fn a_tracker_that_stops_answering_is_read_by_what_changed_once_it_answers() {
         let cfg = one_project();
-        let mut standing = Collection::default();
-        standing.collect(
-            &cfg,
-            &panes(),
-            &dunwich(),
-            &Wanted::Everything,
-            Filter::All,
-            now(),
-        );
+        let read = |standing: &mut Collection, trackers: &Fakes| {
+            standing.collect(
+                &cfg,
+                &panes(),
+                trackers,
+                &dunwich_alone(),
+                Filter::All,
+                now(),
+            )
+        };
+        for stopped_at in [
+            Asked::Fingerprint,
+            Asked::Changed,
+            Asked::Uncommitted,
+            Asked::Among,
+            Asked::Ready,
+            Asked::Blocked,
+        ] {
+            let unmoved = || dunwich_tracker().at_commit("c1").changing(&[]);
+            let moved = || {
+                dunwich_tracker()
+                    .moved()
+                    .at_commit("c2")
+                    .changing(&["dun-7.2"])
+            };
+            for (why, recovered) in [("unmoved", unmoved()), ("moved", moved())] {
+                let mut standing = Collection::default();
+                read(&mut standing, &dunwich_with(unmoved()));
+                let blind =
+                    dunwich_with(moved().failing(stopped_at, failing(FailureKind::Unavailable)));
+                let recovered = dunwich_with(recovered);
 
-        let blind = dunwich_with(
-            dunwich_tracker().failing(Asked::Fingerprint, failing(FailureKind::Unavailable)),
-        );
-        standing.collect(&cfg, &panes(), &blind, &dunwich_alone(), Filter::All, now());
-        let first = asked_of(&blind, "dunwich");
-        standing.collect(&cfg, &panes(), &blind, &dunwich_alone(), Filter::All, now());
+                for _ in 0..2 {
+                    let failed = read(&mut standing, &blind);
+                    assert_eq!(failed.failed_projects.len(), 1, "{stopped_at:?}, {why}");
+                }
+                let after = read(&mut standing, &recovered);
 
-        assert_eq!(
-            first, 4,
-            "the fingerprint went unanswered, so the cascade ran rather than the standing one being kept"
-        );
-        assert_eq!(
-            asked_of(&blind, "dunwich") - first,
-            4,
-            "and the read it just took left nothing for the next interval to skip against either"
-        );
+                assert_eq!(after.failed_projects, vec![], "{stopped_at:?}, {why}");
+                assert!(
+                    !trees_of(&after, "dunwich").is_empty(),
+                    "{stopped_at:?}, {why}"
+                );
+                for trackers in [&blind, &recovered] {
+                    let asked = trackers.tracker("dunwich").asked();
+                    assert!(
+                        !asked.contains(&Asked::All),
+                        "{stopped_at:?}, {why}: {asked:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// A skipped read is a successful read: `bdi` knows the tracker has not
