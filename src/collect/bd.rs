@@ -1513,9 +1513,17 @@ const ACCOUNTED_FOR: [&str; 23] = [
     "id_tombstones",
 ];
 
-/// The most beads one listing by id names, so that their ids fit easily on
-/// one command line.
-const LISTED_AT_ONCE: usize = 1000;
+/// The longest id bd's schema holds, `VARCHAR(255)`.
+const LONGEST_ID: usize = 255;
+
+/// The most bytes Linux takes in one argument, `MAX_ARG_STRLEN`, counting the
+/// one that ends it.
+const LONGEST_ARGUMENT: usize = 128 * 1024;
+
+/// The most beads one listing by id names, so that the argument naming them
+/// fits however long their ids are. Each takes a byte more than its id, for
+/// the comma after it or the end of the argument.
+const LISTED_AT_ONCE: usize = LONGEST_ARGUMENT / (LONGEST_ID + 1);
 
 /// The SQL naming every bead whose row may differ between `commit` and the
 /// working set, or `None` for a commit that is not a Dolt hash.
@@ -4356,10 +4364,13 @@ mod tests {
         assert_eq!(opened(&runner).fingerprint(), None);
     }
 
-    /// A bulk write's beads are listed a command line's worth at a time.
+    /// A bulk write's beads are listed an argument's worth at a time, even
+    /// where each id is the longest bd keeps.
     #[test]
     fn more_changed_beads_than_one_listing_takes_are_listed_in_several() {
-        let ids: Vec<String> = (0..=LISTED_AT_ONCE).map(|n| format!("p-{n:05}")).collect();
+        let ids: Vec<String> = (0..=LISTED_AT_ONCE)
+            .map(|n| format!("p-{n:0253}"))
+            .collect();
         let listing = |ids: &[String]| {
             spelled(&format!(
                 "list --id {} --all --include-gates --limit 0 --json",
@@ -4367,6 +4378,11 @@ mod tests {
             ))
         };
         let (first, last) = ids.split_at(LISTED_AT_ONCE);
+        assert_eq!(first[0].len(), 255, "bd's schema keeps an id this long");
+        assert!(
+            first.join(",").len() < 128 * 1024,
+            "Linux takes no argument this long"
+        );
         let runner = FakeRunner::default()
             .with(
                 &listing(first),
