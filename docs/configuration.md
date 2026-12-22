@@ -286,7 +286,8 @@ reaches them as soon as the watcher has read it. For a project that also
 sets `events_journal`, `bdi --json` and `bdi --beads` ask bd serve where the
 journal ends, and wait up to 15 seconds for the watcher to have read that
 far, so a run straight after a journalled write shows it. Past that, the run
-reads the project itself.
+gives the project as the watcher last read it, and names it in
+`behind_the_journal` and on stderr.
 
 ### A project with no checkout
 

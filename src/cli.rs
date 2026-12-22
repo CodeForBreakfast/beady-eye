@@ -854,8 +854,8 @@ fn through_the_watcher<O: Trackers>(cfg: &Config, watcher_at: Option<&Path>, own
 
 /// How long a run that reads once waits for the watcher to have read each
 /// project as far as its journal reached, before taking the project as the
-/// watcher last read it and saying so. A watcher following the project's stream has usually caught up
-/// within a few seconds of a write.
+/// watcher last read it and saying so. A watcher following the project's
+/// stream has usually caught up within a few seconds of a write.
 const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
 
 /// How long the project's bd serve has to say where its journal ends.

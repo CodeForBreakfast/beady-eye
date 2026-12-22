@@ -124,8 +124,8 @@ pub enum OpenFailure {
     /// to; what the reader does about any of them is look at the command their
     /// config names.
     NoCredential,
-    /// The watcher this run reads through is still making its first read of
-    /// the tracker, so nothing was opened and no bd ran.
+    /// The watcher this run reads through is alive and has not answered for
+    /// the project yet, so nothing was opened and no bd ran.
     StillReading,
     /// A program bd's own read ran would not answer, which is every failure
     /// that happens after the tracker is open.
