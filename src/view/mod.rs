@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 
 use crate::app::Awaited;
 pub use crate::collect::bd::Write;
+use crate::collect::run::RunFailure;
 use crate::model::join::BeadKey;
+use crate::model::types::PaneKey;
 
 pub mod a2ui;
 pub mod address;
@@ -243,6 +245,8 @@ pub enum Said {
     NotEntered(String),
     /// The bead whose comments bd would not read for the bead window.
     CommentsNotRead(BeadKey),
+    /// A pane the provider would not bring to the front, and why.
+    NotFocused { pane: PaneKey, why: RunFailure },
 }
 
 /// What the foot says about where a search got to. The forest reports what
@@ -550,7 +554,9 @@ mod tests {
             FailureKind::Unsupported => Some(FailureKind::UnknownFlag),
             FailureKind::UnknownFlag => Some(FailureKind::Pruned(Retained { floor: 1, head: 1 })),
             FailureKind::Pruned(_) => Some(FailureKind::RateLimited),
-            FailureKind::RateLimited => None,
+            FailureKind::RateLimited => Some(FailureKind::NoWindow),
+            FailureKind::NoWindow => Some(FailureKind::NoPane),
+            FailureKind::NoPane => None,
         })
     }
 
@@ -655,7 +661,14 @@ mod tests {
             Said::NotOpened { .. } => {
                 Some(Said::NotEntered("write it as YYYY-MM-DD HH:MM".to_string()))
             }
-            Said::NotEntered(_) => None,
+            Said::NotEntered(_) => Some(Said::NotFocused {
+                pane: PaneKey {
+                    session: "default".to_string(),
+                    id: "w:p1".to_string(),
+                },
+                why: RunFailure::not_installed("herdr", "not there"),
+            }),
+            Said::NotFocused { .. } => None,
         })
     }
 

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 
-use crate::collect::run::FailureKind;
+use crate::collect::run::{FailureKind, RunFailure};
 use crate::model::anomaly::Anomaly;
 use crate::model::badges::Undrawn;
 use crate::model::join::{BeadKey, Conflict, JoinSource};
@@ -1022,14 +1022,30 @@ pub fn pane_unreadable(kind: FailureKind) -> &'static str {
         | FailureKind::Unsupported
         | FailureKind::UnknownFlag
         | FailureKind::Pruned(_)
-        | FailureKind::RateLimited => "that pane could not be read",
+        | FailureKind::RateLimited
+        | FailureKind::NoWindow
+        | FailureKind::NoPane => "that pane could not be read",
     }
 }
 
-/// Why the pane the selection points at was not brought to the front: its
-/// provider has no way to be asked to.
-pub fn pane_unfocusable() -> &'static str {
-    "that pane cannot be brought to the front"
+/// Why a pane was not brought to the front.
+fn not_focused(why: &RunFailure) -> String {
+    match why.kind {
+        FailureKind::Gone => "the pane has gone".to_string(),
+        FailureKind::NoWindow => "the herdr app's window is closed".to_string(),
+        FailureKind::NoPane => "no pane in the herdr app shows it".to_string(),
+        FailureKind::NotInstalled => format!("{} is not installed", why.program),
+        FailureKind::Busy
+        | FailureKind::Auth
+        | FailureKind::Unavailable
+        | FailureKind::Unstartable
+        | FailureKind::InstalledUnstartable
+        | FailureKind::Parse
+        | FailureKind::Unsupported
+        | FailureKind::UnknownFlag
+        | FailureKind::Pruned(_)
+        | FailureKind::RateLimited => format!("asking {} failed", why.program),
+    }
 }
 
 /// What an agent was resolved by, where that is worth saying: an agent the
@@ -1070,6 +1086,11 @@ pub fn said(said: &Said) -> String {
         Said::CommentsNotRead(bead) => {
             format!("{} · its comments could not be read", bead_key(bead))
         }
+        Said::NotFocused { pane, why } => format!(
+            "{} · not brought to the front: {}",
+            pane_key(pane),
+            not_focused(why)
+        ),
     }
 }
 
@@ -1782,7 +1803,6 @@ fn saying(caption: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collect::run::RunFailure;
 
     /// A name the surface wrote is quoted whole where it is short, and cut
     /// short where it is long, so the line saying why stays a line or two
@@ -2548,10 +2568,50 @@ mod tests {
                 | FailureKind::Unsupported
                 | FailureKind::UnknownFlag
                 | FailureKind::Pruned(_)
-                | FailureKind::RateLimited => "could not be read",
+                | FailureKind::RateLimited
+                | FailureKind::NoWindow
+                | FailureKind::NoPane => "could not be read",
             };
 
             says(pane_unreadable(kind), words);
+        }
+    }
+
+    /// The foot under a pane that would not come to the front names the pane
+    /// and says why in words the reader can act on: open the window, give the
+    /// terminal a pane, install the command.
+    #[test]
+    fn a_pane_not_brought_to_the_front_is_named_with_why() {
+        for kind in every_failure_kind() {
+            let why = match kind {
+                FailureKind::Gone => "the pane has gone",
+                FailureKind::NoWindow => "the herdr app's window is closed",
+                FailureKind::NoPane => "no pane in the herdr app shows it",
+                FailureKind::NotInstalled => "herdr-app is not installed",
+                FailureKind::Busy
+                | FailureKind::Auth
+                | FailureKind::Unavailable
+                | FailureKind::Unstartable
+                | FailureKind::InstalledUnstartable
+                | FailureKind::Parse
+                | FailureKind::Unsupported
+                | FailureKind::UnknownFlag
+                | FailureKind::Pruned(_)
+                | FailureKind::RateLimited => "asking herdr-app failed",
+            };
+
+            let said = said(&Said::NotFocused {
+                pane: pane_key("t7"),
+                why: RunFailure {
+                    kind,
+                    ..RunFailure::not_installed("herdr-app", "not there")
+                },
+            });
+
+            assert_eq!(
+                said,
+                format!("t7 in default · not brought to the front: {why}")
+            );
         }
     }
 

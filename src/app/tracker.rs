@@ -759,7 +759,9 @@ pub(super) fn tracker_failure(failure: &RunFailure) -> TrackerFailure {
         | FailureKind::Busy
         | FailureKind::Unsupported
         | FailureKind::Pruned(_)
-        | FailureKind::RateLimited => TrackerFailure::Unavailable {
+        | FailureKind::RateLimited
+        | FailureKind::NoWindow
+        | FailureKind::NoPane => TrackerFailure::Unavailable {
             command,
             said: why,
             unanswered: failure.ran.as_ref().is_some_and(|ran| ran.unanswered),

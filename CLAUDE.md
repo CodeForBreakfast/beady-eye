@@ -11,8 +11,8 @@ measurements.
 ## What beady-eye owns
 
 - `bdi`, the terminal view that joins a beads tracker to a herdr session.
-- The reading side: which `bd`, `herdr`, `hc` and `gh` command lines it spells, and
-  how it parses what they print.
+- The reading side: which `bd`, `herdr`, `hc`, `herdr-app` and `gh` command lines it
+  spells, and how it parses what they print.
 - The light-touch writes, which carry a person's small decision to the right
   tracker: a comment, a close, a reopen, a response to a
   human-needed bead or its dismissal, a deferral, releasing the claim of an
@@ -114,7 +114,7 @@ a subject carrying the reason wraps in `git log --oneline`, blame and bisect.
 
 `src/` is five layers:
 
-- `collect/` runs `bd`, `herdr` and `hc` and parses what they say.
+- `collect/` runs `bd`, `herdr`, `hc` and `herdr-app` and parses what they say.
 - `app/` decides what each tracker is asked for and keeps what came back
   between asks — `tracker.rs` is one project's read, `collection.rs` the
   standing set of them.

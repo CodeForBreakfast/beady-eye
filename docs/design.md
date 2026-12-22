@@ -106,7 +106,7 @@ coin one — and say so.**
 | **unanswered** | *coined* | a read of a project that has been outstanding longer than one may be and has produced nothing. Neither project names it: the read is `bdi`'s own, and neither `bd` nor `herdr` knows it is being waited on. Not *refused*, which is a read that came back and said no. Whether the read is the collection `bdi` is running or one queued behind it is not part of it — the reader's question is how long their rows have been on their way, and both answers to *why* are the same wait. |
 | **tail** | *coined* | the band under the forest showing the selected pane's last rows, in the pane's own colour, read again on a clock of its own (`[tui] tail_refresh_millis`). herdr has `agent read`, which is the read; neither project names the band or its clock. |
 | **crop** | *coined* | where the tail cuts a pane's screen, so that it shows the rows above the cut: a strategy `bdi` ships, which the reader's `[tail.crop]` names for each agent. herdr names the agent in a pane and reads its screen; neither project cuts one. |
-| **agent provider** | *coined* | whatever answers which panes are alive, in which directory and showing what, and can bring one to the front. herdr is one, and the herdr app's `hc` is another, whose terminals are its panes and which cannot bring one to the front; tmux, zellij and wezterm could each be another. Neither project names the category, because herdr is one of these rather than one that has one. |
+| **agent provider** | *coined* | whatever answers which panes are alive, in which directory and showing what, and can bring one to the front. herdr is one, and the herdr app is another, whose `hc` lists the terminals that are its panes and whose `herdr-app` brings one to the front; tmux, zellij and wezterm could each be another. Neither project names the category, because herdr is one of these rather than one that has one. |
 | **mentions** | *coined* | the beads a bead's description names in prose, listed in the bead window under a section of that name. beads has the dependency, which is an edge a person recorded; a mention is a bead the prose names and no edge holds. |
 | **aside** | *coined* | the agent provider held off the loop: the tail asks by sending, and the answer arrives later on the channel every other event arrives on. A provider that has wedged therefore costs one waiting thread rather than a keyboard that has stopped answering. Neither project names it, because neither is the thing being kept waiting. |
 | **block** | *coined* | one of the three parts a row is fitted from: the identity, left-aligned and yielding last; the title, filling the middle and cut first; the state, right-justified and cut from its own end. Neither project has a word for it, because neither fits a row to a width. |
@@ -4248,8 +4248,9 @@ mode line, so a tail of its bottom rows says nothing about the work. In the
 tail, the suggestion it greys into the box reads as if the reader had typed
 it. So the reader can say where the tail cuts each agent's screen.
 `[tail.crop]` maps the name herdr gives the agent in a pane, its `agent`
-field, to a crop `bdi` ships. The tail then shows the rows above the cut,
-newest at the bottom. A crop is chosen by name rather than spelled out in the
+field, to a crop `bdi` ships. An agent the herdr app names differently is held
+under herdr's name, so one entry serves both. The tail then shows the rows
+above the cut, newest at the bottom. A crop is chosen by name rather than spelled out in the
 config, because what an agent draws at the foot of its screen is that agent's
 layout. The model knows no agent, and the strategy is the one place that
 knowledge lives. One ships:
@@ -4292,11 +4293,13 @@ its answer is thrown away when it finally arrives, and none is asked while one
 is still out, so a wedged herdr costs one waiting thread rather than one per
 poll.
 
-`f` focuses the selected pane in herdr — the only write `bdi` makes to herdr,
-which is not a system of record. On a row with no pane
+`f` focuses the selected pane in its provider — the only write `bdi` makes to
+one, which is not a system of record. On a row with no pane
 it is a no-op, not an error: there is nothing to focus and nothing has gone
-wrong. On a pane that will not come, the tail says so where the tail is. From
-the bead view, `Enter` does the same — see *The bead*.
+wrong. On a pane that will not come, the foot names the pane and says why until
+the reader's next key or click. The tail is no place for it, because a pane that
+will not come may still be read, and the next read would take the words off.
+From the bead view, `Enter` does the same — see *The bead*.
 
 `y` puts the selected bead's id on the clipboard — the id alone, exactly as
 `bd` takes it — and the foot says *copied bdi-2bb.42* until the reader's next
