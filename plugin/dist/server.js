@@ -9403,6 +9403,17 @@ class MixedSchedulerDispatcher {
 }
 
 // node_modules/effect/dist/Data.js
+var Class2 = class extends Class {
+  constructor(props) {
+    super();
+    if (props) {
+      assignProperties(this, props);
+    }
+  }
+};
+var TaggedClass = (tag) => class extends Class2 {
+  _tag = tag;
+};
 var taggedEnum = () => new Proxy({}, {
   get(_target, tag, _receiver) {
     if (tag === "$is") {
@@ -11656,6 +11667,7 @@ var wallTimeNanos = /* @__PURE__ */ function() {
 var clockWith = (f) => withFiber((fiber) => f(fiber.getRef(ClockRef)));
 var sleep = (duration) => clockWith((clock) => clock.sleep(fromInputUnsafe(duration)));
 var currentTimeMillis = /* @__PURE__ */ clockWith((clock) => clock.currentTimeMillis);
+var monotonicTimeNanos = /* @__PURE__ */ clockWith((clock) => clock.monotonicTimeNanos);
 var AsyncFiberErrorTypeId = "~effect/Cause/AsyncFiberError";
 class AsyncFiberError extends (/* @__PURE__ */ TaggedError("AsyncFiberError")) {
   [AsyncFiberErrorTypeId] = AsyncFiberErrorTypeId;
@@ -12060,6 +12072,7 @@ var provideMerge = /* @__PURE__ */ dual(2, (self, that) => provideWith(self, tha
 // node_modules/effect/dist/Clock.js
 var Clock = ClockRef;
 var currentTimeMillis2 = currentTimeMillis;
+var monotonicTimeNanos2 = monotonicTimeNanos;
 
 // node_modules/effect/dist/Number.js
 var Number3 = globalThis.Number;
@@ -28938,6 +28951,7 @@ var makeUnsafe7 = (value) => {
   return self;
 };
 var make32 = (value) => sync2(() => makeUnsafe7(value));
+var get5 = (self) => sync2(() => self.ref.current);
 var set2 = /* @__PURE__ */ dual(2, (self, value) => sync2(() => set(self.ref, value)));
 var updateAndGet = /* @__PURE__ */ dual(2, (self, f) => sync2(() => self.ref.current = f(self.ref.current)));
 // node_modules/effect/dist/SubscriptionRef.js
@@ -28965,7 +28979,7 @@ var make33 = (value) => map6(unbounded({
   return self;
 });
 var changes = (self) => fromPubSub(self.pubsub);
-var get5 = (self) => sync2(() => self.value);
+var get6 = (self) => sync2(() => self.value);
 var setUnsafe = (self, value) => {
   self.value = value;
   publishUnsafe(self.pubsub, value);
@@ -29966,6 +29980,9 @@ var WatcherTiming = Reference("beady-eye/WatcherTiming", {
   defaultValue: () => WATCHER_TIMING
 });
 
+class SocketDown extends TaggedClass("SocketDown") {
+}
+
 class WatcherDown extends TaggedError2("WatcherDown") {
 }
 var aWord = String6.check(isPattern2(/^[^\s\u0085]+$/));
@@ -30013,6 +30030,7 @@ var SaidLine = Union2([
   Struct({ line: Literal2("event"), project: ProjectName, event: EventRecord }),
   Struct({ line: Literal2("refused"), asked: String6, reason: String6 })
 ]).pipe(toTaggedUnion("line"));
+var steadyNow = map6(monotonicTimeNanos2, (nanos) => Number(nanos / 1000000n));
 var Bead = Struct({ project: ProjectName, id: BeadId });
 
 class ConfigUnreadable extends TaggedError2("ConfigUnreadable") {
@@ -30117,11 +30135,12 @@ var whyNotBelieved = (at) => gen2(function* () {
 }).pipe(catchReason2("PlatformError", "NotFound", () => succeedSome2("refused"), () => succeedSome2("untrusted")));
 var pauseAfter = (failures, timing) => min2(times(timing.firstPause, 2 ** (failures - 1)), timing.longestPause);
 var down = (why) => new WatcherDown({ why });
+var downAt = (at) => (why) => down(new SocketDown({ at, why }));
 var AnyLine = fromJsonString2(StructWithRest(Struct({ line: String6 }), [
   Record(String6, Unknown2)
 ]));
 var KINDS_READ = new Set(SaidLine.discriminants);
-var saidIn = (text) => decodeEffect2(AnyLine)(text).pipe(flatMap3((line) => KINDS_READ.has(line.line) ? asSome2(decodeUnknownEffect2(SaidLine)(line)) : succeedNone2), mapError3(() => down("protocol")));
+var saidIn = (at) => (text) => decodeEffect2(AnyLine)(text).pipe(flatMap3((line) => KINDS_READ.has(line.line) ? asSome2(decodeUnknownEffect2(SaidLine)(line)) : succeedNone2), mapError3(() => downAt(at)("protocol")));
 var linesFrom = (at, asking, sending) => callback3((lines) => gen2(function* () {
   const connection = createConnection(at);
   let connected = false;
@@ -30140,8 +30159,9 @@ var linesFrom = (at, asking, sending) => callback3((lines) => gen2(function* () 
     pending = arrived.pop() ?? "";
     offerAllUnsafe(lines, arrived);
   });
-  connection.on("error", () => failCauseUnsafe(lines, fail4(down(connected ? "closed" : "refused"))));
-  connection.on("close", () => failCauseUnsafe(lines, fail4(down("closed"))));
+  const downHere = downAt(at);
+  connection.on("error", () => failCauseUnsafe(lines, fail4(downHere(connected ? "closed" : "refused"))));
+  connection.on("close", () => failCauseUnsafe(lines, fail4(downHere("closed"))));
   yield* addFinalizer3(() => sync2(() => connection.destroy()));
 }));
 var talkTo = (asking, sending) => unwrap3(gen2(function* () {
@@ -30149,13 +30169,14 @@ var talkTo = (asking, sending) => unwrap3(gen2(function* () {
   const at = yield* (yield* WatcherLocation).find.pipe(mapError3(down));
   if (isNone2(at))
     return yield* down("nowhere");
+  const downHere = downAt(at.value);
   const notBelieved = yield* whyNotBelieved(at.value);
   if (isSome2(notBelieved))
-    return yield* down(notBelieved.value);
+    return yield* downHere(notBelieved.value);
   return linesFrom(at.value, asking, sending ?? (yield* unbounded2())).pipe(timeoutOrElse3({
     duration: timing.wedgedAfter,
-    orElse: () => fail9(down("wedged"))
-  }), mapEffect2(saidIn), filterMap3(fromPredicateOption(identity)));
+    orElse: () => fail9(downHere("wedged"))
+  }), mapEffect2(saidIn(at.value)), filterMap3(fromPredicateOption(identity)));
 }));
 var answersIn = (lines) => lines.pipe(mapAccum2(() => new Map, (pending, said) => {
   if (said.line === "refused")
@@ -30186,6 +30207,7 @@ var shareTheWatcher = (session) => gen2(function* () {
   let live;
   const wanted = yield* sliding(1);
   const failures = yield* make32(0);
+  const lastDown = yield* make32(undefined);
   const keyOf = ({ project, id }) => `${project} ${id}`;
   const lineFor = ({ bead }, session) => {
     if (bead === undefined)
@@ -30283,7 +30305,7 @@ var shareTheWatcher = (session) => gen2(function* () {
     }
   });
   const connectOnce = gen2(function* () {
-    const naming = yield* get5(session);
+    const naming = yield* get6(session);
     const sending = yield* unbounded2();
     const again = yield* make5();
     const order = [...carried].sort(([, one], [, other]) => Number(other.bead === undefined) - Number(one.bead === undefined));
@@ -30312,9 +30334,15 @@ var shareTheWatcher = (session) => gen2(function* () {
     const ended = yield* result2(connectOnce);
     if (isSuccess2(ended))
       return;
-    const { why } = ended.failure;
+    const previous = yield* get5(lastDown);
+    const letDown = {
+      why: ended.failure.why,
+      at: yield* steadyNow,
+      failure: (previous?.failure ?? 0) + 1
+    };
+    yield* set2(lastDown, letDown);
     for (const watching of carried.values())
-      yield* offer(watching.hears, fail2(why));
+      yield* offer(watching.hears, fail2(letDown));
     const failed = yield* updateAndGet(failures, increment);
     yield* take2(wanted).pipe(timeoutOrElse2({ duration: pauseAfter(failed, timing), orElse: () => void_3 }));
   });
@@ -30330,7 +30358,7 @@ var shareTheWatcher = (session) => gen2(function* () {
     yield* acquireRelease2(carry(watch, { bead, hears, seeds: [] }), () => drop(watch));
     return fromQueue(hears);
   }));
-  return { bead: watching, everyProject: watching(undefined) };
+  return { bead: watching, everyProject: watching(undefined), lastDown: get5(lastDown) };
 });
 var ProjectAnswer = taggedEnum();
 var askAbout = (id, projects) => {
@@ -31831,7 +31859,7 @@ class Server extends Protocol {
   }
 }
 // package.json
-var version2 = "0.5.0";
+var version2 = "0.5.1";
 
 // src/server.ts
 var aBead = {
@@ -31925,6 +31953,8 @@ var tellSession = (server, content, block) => tryPromise2({
 // src/watches.ts
 import { homedir } from "node:os";
 import { join as join6 } from "node:path";
+
+// src/news.ts
 var Told = Union2([
   Struct({
     is: Literal2("bead"),
@@ -31936,9 +31966,180 @@ var Told = Union2([
   }),
   Struct({ is: Literal2("gone") })
 ]);
+var countOf = (told) => told.is === "bead" ? told.comments : undefined;
+var countedSince = (from, now) => {
+  const count = countOf(now);
+  return from === undefined || count === undefined ? undefined : count - from;
+};
+var uncarriedOf = (gained, carried) => Math.max(0, (gained ?? carried) - carried);
+var newsOfBatch = (before, now, comments) => ({
+  before,
+  now,
+  comments: before.is === "gone" || now.is === "gone" ? [] : comments,
+  uncarried: uncarriedOf(countedSince(countOf(before), now), comments.length)
+});
+var hear = (told, before, after, comments, holding) => {
+  const news = before === undefined || after === undefined ? undefined : newsOfBatch(before, after, comments);
+  if (news !== undefined && isNews(news)) {
+    return holding ? { told: told ?? before, news: undefined } : { told, news };
+  }
+  const keep = equals(told, before) && !equals(before, after);
+  return { told: keep ? after : told, news: undefined };
+};
+var release2 = (told, heard) => {
+  if (told === undefined || heard === undefined)
+    return;
+  const news = newsOfBatch(told, heard, []);
+  return isNews(news) ? news : undefined;
+};
+var quoted = (text) => JSON.stringify(text);
+var plural = (count, one, many) => count === 1 ? one : many;
+var standingChangesFrom = (before, now) => {
+  if (before.is === "gone" || now.is === "gone") {
+    if (before.is === now.is)
+      return [];
+    return now.is === "gone" ? ["It has gone from its tracker."] : [`It is back in its tracker, ${now.status}.`];
+  }
+  const changes = [];
+  if (now.status !== before.status) {
+    const reason = now.status === "closed" && now.closeReason !== undefined ? `, with the reason ${quoted(now.closeReason)}` : "";
+    changes.push(`Its status went from ${before.status} to ${now.status}${reason}.`);
+  }
+  if (now.ready !== before.ready) {
+    changes.push(now.ready ? "It became ready." : "It is no longer ready.");
+  }
+  return changes;
+};
+var isNews = (news) => standingChangesFrom(news.before, news.now).length > 0 || news.comments.length > 0 || news.uncarried > 0;
+var linesOf = (news) => {
+  const { before, now, comments, uncarried } = news;
+  const more = comments.length > 0;
+  const uncarriedLine = uncarried === 0 ? [] : [
+    `${uncarried} ${more ? "more " : ""}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`
+  ];
+  return [
+    ...standingChangesFrom(before, now),
+    ...comments.map(({ author, text }) => `${quoted(author)} commented: ${quoted(text)}`),
+    ...uncarriedLine
+  ];
+};
+
+// src/outage.ts
+var connecting = { is: "connecting" };
+var outageOf = (connection) => {
+  if (connection.is === "answering")
+    return connection.ending;
+  if (connection.is !== "down")
+    return;
+  const { why, since, reasonSince, reasonFrom } = connection;
+  return { why, since, reasonSince, reasonFrom };
+};
+var tellingOf = (connection) => connection.is === "connecting" ? undefined : connection.telling;
+var failureHeardOf = (connection) => connection.is === "connecting" ? undefined : connection.heard;
+var owesBack = (connection) => {
+  const telling = tellingOf(connection);
+  return telling !== undefined && (telling.sent !== undefined || telling.latest.fate === "pending");
+};
+var wentDown = (connection, why, now, failure) => {
+  if (connection.is === "down") {
+    const heard = { ...connection, heard: failure };
+    return equals(connection.why, why) ? heard : { ...heard, why, reasonSince: now, reasonFrom: failure };
+  }
+  const ending = outageOf(connection);
+  if (ending !== undefined) {
+    const telling = tellingOf(connection);
+    return wentDown({ is: "down", ...ending, heard: failure, telling }, why, now, failure);
+  }
+  const owed = owesBack(connection) ? tellingOf(connection) : undefined;
+  const telling = owed && { ...owed, latest: { ...owed.latest, ofAnEarlierOutage: true } };
+  return {
+    is: "down",
+    why,
+    since: now,
+    reasonSince: now,
+    reasonFrom: failure,
+    heard: failure,
+    telling
+  };
+};
+var answered = (connection, aboutTheBead) => ({
+  is: "answering",
+  telling: tellingOf(connection),
+  heard: failureHeardOf(connection),
+  ending: aboutTheBead ? undefined : outageOf(connection)
+});
+var toldBack = (connection) => connection.is === "answering" ? { is: "answering", telling: undefined, heard: connection.heard, ending: undefined } : connection;
+var toTell = (connection) => {
+  if (connection.is !== "down")
+    return false;
+  const { telling, why } = connection;
+  if (telling === undefined)
+    return true;
+  return telling.latest.fate !== "pending" && !equals(telling.sent, why);
+};
+var dueAt = (connection, quietFor) => {
+  if (!toTell(connection) || connection.is !== "down")
+    return;
+  const { telling, why, since, reasonSince, reasonFrom } = connection;
+  if (telling === undefined)
+    return since + quietFor;
+  const { latest } = telling;
+  return equals(latest.why, why) && latest.reasonFrom === reasonFrom ? undefined : reasonSince + quietFor;
+};
+var offered = (connection) => {
+  if (connection.is !== "down")
+    return connection;
+  const { why, reasonFrom, telling } = connection;
+  return {
+    ...connection,
+    telling: {
+      latest: { why, reasonFrom, fate: "pending", ofAnEarlierOutage: false },
+      sent: telling?.sent
+    }
+  };
+};
+var settled = (connection, fate) => {
+  if (connection.is === "connecting" || connection.telling === undefined)
+    return connection;
+  const { telling } = connection;
+  const fromAnEarlierOutage = outageOf(connection) !== undefined && telling.latest.ofAnEarlierOutage;
+  if (fate === "lost" && telling.sent === undefined && fromAnEarlierOutage) {
+    return { ...connection, telling: undefined };
+  }
+  const latest = { ...telling.latest, fate };
+  const sent = fate === "sent" ? latest.why : telling.sent;
+  return { ...connection, telling: { latest, sent } };
+};
+var sent = (connection) => settled(connection, "sent");
+var lost = (connection) => settled(connection, "lost");
+var toTellAt = (connections, now, quietFor, lastFailure) => {
+  const hasHeardTheLatest = (connection) => connection.is === "down" && connection.heard === lastFailure;
+  const isDue = (connection) => {
+    const at = dueAt(connection, quietFor);
+    return at !== undefined && at <= now && hasHeardTheLatest(connection);
+  };
+  const isSettling = (connection) => {
+    const at = dueAt(connection, quietFor);
+    return connection.is === "down" && connection.telling !== undefined && at !== undefined && at > now;
+  };
+  if (![...connections.values()].some(isDue))
+    return [];
+  return [...connections].filter(([, connection]) => toTell(connection) && !isSettling(connection) && hasHeardTheLatest(connection)).map(([key]) => key);
+};
+var backNow = (connections, lastFailure) => {
+  const owing = [...connections].filter(([, connection]) => owesBack(connection));
+  const waiting = owing.some(([, connection]) => connection.is === "down" || tellingOf(connection)?.latest.fate === "pending" || failureHeardOf(connection) !== lastFailure);
+  return waiting ? [] : owing.map(([key]) => key);
+};
+var latestReason = (connections) => {
+  const down = connections.filter((connection) => connection.is === "down");
+  return down.reduce((latest, connection) => latest === undefined || connection.heard > latest.heard ? connection : latest, undefined)?.why;
+};
+
+// src/watches.ts
 var downBecause = (connection) => connection.is === "down" ? connection.why : undefined;
-var toldDownOf = (connection) => connection.is !== "connecting" && connection.toldDown;
 var isAccepted = ({ acceptance }) => acceptance.is === "accepted";
+var answersForTheBead = (batch) => batch.is === "refused" || batch.lines.length > 0 || batch.freshness.tracker !== "ok";
 var watchesDirectory = NonEmptyString2("XDG_STATE_HOME").pipe(withDefault3(join6(homedir(), ".local", "state")), map9((state) => join6(state, "beady-eye", "watches")));
 var KeptWatches = fromJsonString2(ArraySchema(Struct({
   ...Bead.fields,
@@ -31991,65 +32192,51 @@ var standingIn = (batch, bead, was) => {
   };
 };
 var commentsIn = (lines, bead) => filterMap(lines, (said) => said.line === "event" && said.project === bead.project && said.event.issue_id === bead.id && said.event.comment !== undefined ? succeed2(said.event.comment) : failVoid);
-var quoted = (text) => JSON.stringify(text);
-var plural = (count, one, many) => count === 1 ? one : many;
-var changesFrom = (before, now, lines, bead) => {
-  if (before.is === "gone" || now.is === "gone") {
-    if (before.is === now.is)
-      return [];
-    return now.is === "gone" ? ["It has gone from its tracker."] : [`It is back in its tracker, ${now.status}.`];
-  }
-  const changes = [];
-  if (now.status !== before.status) {
-    const reason = now.status === "closed" && now.closeReason !== undefined ? `, with the reason ${quoted(now.closeReason)}` : "";
-    changes.push(`Its status went from ${before.status} to ${now.status}${reason}.`);
-  }
-  if (now.ready !== before.ready) {
-    changes.push(now.ready ? "It became ready." : "It is no longer ready.");
-  }
-  const comments = commentsIn(lines, bead);
-  for (const { author, text } of comments) {
-    changes.push(`${quoted(author)} commented: ${quoted(text)}`);
-  }
-  const uncarried = now.comments === undefined || before.comments === undefined ? 0 : now.comments - before.comments - comments.length;
-  if (uncarried > 0) {
-    const more = comments.length > 0 ? "more " : "";
-    changes.push(`${uncarried} ${more}${plural(uncarried, "comment", "comments")} arrived. Read ${plural(uncarried, "it", "them")} with bd.`);
-  }
-  return changes;
-};
-var newsOf = (bead, before, now, lines) => {
-  const changes = changesFrom(before, now, lines, bead);
-  if (changes.length === 0)
+var newsTelling = (bead, news) => {
+  if (news === undefined)
     return;
+  const { before, now } = news;
   const title = now.is === "bead" ? now.title : before.is === "bead" ? before.title : "";
   return {
     content: [
       `${named(bead)}, ${quoted(title)}, has changed.`,
-      ...changes.map((change) => `- ${change}`)
+      ...linesOf(news).map((change) => `- ${change}`)
     ].join(`
 `),
     block: now.is === "bead" ? { is: "bead", project: bead.project, id: bead.id, status: now.status, ready: now.ready } : { is: "gone", project: bead.project, id: bead.id }
   };
 };
 var named = ({ project, id }) => `${id} in ${project}`;
-var whyDown = (why) => typeof why === "string" ? whyTheWatcherIsDown[why] : `the bdi config at ${why.config} cannot be read: ${why.reason}`;
-var whyTheWatcherIsDown = {
-  nowhere: "the bdi config names no watcher socket, and there is no runtime directory to look for one in",
-  refused: "nothing at its socket took the connection",
-  untrusted: "the file at its socket is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
+var whyDown = (why) => {
+  if (why === "nowhere") {
+    return "the bdi config names no watcher socket, and there is no runtime directory to look for one in";
+  }
+  if (why instanceof SocketDown)
+    return howTheSocketLetItDown[why.why];
+  return `the bdi config at ${why.config} cannot be read: ${why.reason}`;
+};
+var howTheSocketLetItDown = {
+  refused: "nothing there took the connection",
+  untrusted: "the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
   closed: "it closed the connection",
   wedged: "it stopped sending lines",
   protocol: "it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one"
 };
+var theWatcherNamed = (why) => why instanceof SocketDown ? `The watcher at ${why.at}` : "The watcher";
+var isDown = (why) => `${theWatcherNamed(why)} is down: ${whyDown(why)}.`;
+var mendingWays = ["refused", "closed", "wedged"];
+var mendsItself = (why) => why instanceof SocketDown && mendingWays.includes(why.why);
 var whyRefused = (bead, reason) => reason === "unknown-project" ? `The watcher does not read a project ${bead.project}.` : `The watcher refused to watch ${named(bead)}: ${reason}.`;
 var listed = (beads) => beads.map((bead) => `- ${named(bead)}`);
+var whatToDo = (why) => mendsItself(why) ? "Nothing needs doing, since the plugin keeps trying to connect." : "Connecting again will not mend this, so tell the user.";
 var watcherDown = (why, beads) => ({
   content: [
-    `The watcher is down: ${whyDown(why)}.`,
+    isDown(why),
     "These beads are not watched until it is back:",
     ...listed(beads),
-    "Their watches are kept, and this session will be told when the watcher is back."
+    "Their watches are kept, and this session will be told when the watcher is back.",
+    whatToDo(why),
+    "Until it is back, a change to these beads reaches this session only when it reads them with bd."
   ].join(`
 `),
   block: { is: "watcher", watcher: "down" }
@@ -32079,7 +32266,8 @@ var trackerUnreachable = (project, why, beads) => ({
     ...whatBdSaid(why),
     "These beads keep their last known status until it can:",
     ...listed(beads),
-    "This session will be told when it can."
+    "This session will be told when it can.",
+    "Nothing needs doing, since the watcher keeps trying. Until then bd may not reach the tracker either."
   ].join(`
 `),
   block: { is: "tracker", project, tracker: "unreachable" }
@@ -32175,54 +32363,77 @@ var makeWatches = gen2(function* () {
       const again = was.is === "refused" && was.reason === batch.refused.reason;
       return again ? undefined : { ...watchRefused(bead, batch.refused.reason), told: void_3 };
     }
-    const said = before === undefined || after === undefined ? undefined : newsOf(bead, before, after, batch.is === "answer" ? batch.lines : []);
+    const { told, news } = hear(known.told, before, after, commentsIn(batch.lines, bead), owesBack(known.connection));
+    const said = newsTelling(bead, news);
     if (said !== undefined)
       return { ...said, told: keep };
-    if (equals(known.told, before) && !equals(before, after))
-      yield* keep;
+    if (told !== known.told)
+      yield* keepTold(known, told);
     return;
   });
   const tell = (said, unsent = void_3) => offer(news, { ...said, told: void_3, unsent });
   const inAMinute = (check) => check.pipe(delay2(timing.quietFor), forkIn2(scope));
-  const outages = yield* make32(0);
-  const tellDown = suspend2(() => {
-    const untold = [...watches.values()].flatMap((watch) => {
-      const { bead, known } = watch;
+  const tellDownAt = (at) => gen2(function* () {
+    const now = Math.max(yield* steadyNow, at);
+    const accepted = [...watches.values()].filter(isAccepted);
+    const connections = new Map(accepted.map((watch) => [watch, watch.known.connection]));
+    const lastDown = yield* theWatcher.lastDown;
+    const quietFor = toMillis(timing.quietFor);
+    const told = toTellAt(connections, now, quietFor, lastDown?.failure);
+    if (lastDown === undefined || told.length === 0)
+      return;
+    const { why } = lastDown;
+    const downs = told.flatMap(({ bead, known }) => {
       const { connection } = known;
-      return isAccepted(watch) && connection.is === "down" && !connection.toldDown ? [{ bead, known, connection }] : [];
+      if (connection.is !== "down")
+        return [];
+      known.connection = offered(connection);
+      return [{ bead, known }];
     });
-    const why = untold.find(({ connection }) => connection.why === "protocol")?.connection.why ?? untold[0]?.connection.why;
-    if (why === undefined)
-      return void_3;
-    for (const { known, connection } of untold)
-      known.connection = { ...connection, toldDown: true };
-    return tell(watcherDown(why, untold.map(({ bead }) => bead)), sync2(() => {
-      for (const { known, connection } of untold) {
-        const now = known.connection;
-        if (now.is === "answering" || now.is === "down" && now.outage === connection.outage) {
-          known.connection = { ...now, toldDown: false };
-        }
-      }
-    }));
+    yield* offer(news, {
+      ...watcherDown(why, downs.map(({ bead }) => bead)),
+      told: sync2(() => {
+        for (const { known } of downs)
+          known.connection = sent(known.connection);
+      }).pipe(andThen2(tellWhatWasHeld)),
+      unsent: sync2(() => {
+        for (const { known } of downs)
+          known.connection = lost(known.connection);
+      }).pipe(andThen2(releaseHeld(downs)), andThen2(tellWhatWasHeld))
+    });
   });
-  const tellBackOnceAllAre = suspend2(() => {
-    const all = [...watches.values()];
-    const back = all.filter(({ known }) => toldDownOf(known.connection));
-    if (back.length === 0 || back.some(({ known }) => known.connection.is === "down")) {
+  const checksDue = new Set;
+  const tellDownOnceDue = (due) => gen2(function* () {
+    if (checksDue.has(due))
+      return;
+    checksDue.add(due);
+    const wait = millis(Math.max(0, due - (yield* steadyNow)));
+    yield* tellDownAt(due).pipe(ensuring2(sync2(() => checksDue.delete(due))), delay2(wait), forkIn2(scope));
+  });
+  const tellWhatWasHeld = suspend2(() => flatMap3(steadyNow, tellDownAt).pipe(andThen2(tellBackOnceAllAre)));
+  const takeHeld = (bead, known) => newsTelling(bead, release2(known.told, heardOf(known.standing)));
+  const releaseHeld = (downs) => forEach2(downs, ({ bead, known }) => suspend2(() => {
+    if (watches.get(keyOf(bead))?.known !== known || owesBack(known.connection)) {
       return void_3;
     }
+    const said = takeHeld(bead, known);
+    const telling = said === undefined ? void_3 : offer(news, { ...said, told: keepTold(known, heardOf(known.standing)) });
+    return telling.pipe(andThen2(letGoOnceSettled(bead, known)));
+  }), { discard: true });
+  const tellBackOnceAllAre = flatMap3(theWatcher.lastDown, (lastDown) => {
+    const back = backNow(new Map([...watches.values()].map((watch) => [watch, watch.known.connection])), lastDown?.failure);
+    if (back.length === 0)
+      return void_3;
     const changed = back.flatMap(({ bead, known }) => {
-      known.connection = { is: "answering", toldDown: false };
-      const { told } = known;
-      const heard = heardOf(known.standing);
-      const said = told === undefined || heard === undefined ? undefined : newsOf(bead, told, heard, []);
+      known.connection = toldBack(known.connection);
+      const said = takeHeld(bead, known);
       return said === undefined ? [] : [said];
     });
     const heard = back.map(({ known }) => [known, heardOf(known.standing)]);
     return offer(news, {
       ...watcherBack(changed),
       told: forEach2(heard, ([known, now]) => keepTold(known, now), { discard: true })
-    });
+    }).pipe(andThen2(suspend2(() => letGo(back.filter(doneWith)))));
   });
   const unreachable = new Map;
   const tellUnreachable = (project) => suspend2(() => {
@@ -32262,39 +32473,32 @@ var makeWatches = gen2(function* () {
     const known = {
       standing: told ?? { is: "unheard" },
       told,
-      connection: { is: "connecting" }
+      connection: connecting
     };
     const firstHeard = makeUnsafe2();
-    const stillDownIn = (outage) => {
-      const { connection } = known;
-      const held = watches.get(keyOf(bead))?.known === known;
-      return held && connection.is === "down" && connection.outage === outage;
-    };
-    const goDown = (why) => gen2(function* () {
+    const goDown = ({ why, at, failure }) => gen2(function* () {
       const was = known.connection;
-      if (was.is === "down") {
-        known.connection = { ...was, why };
-      } else {
-        const outage = yield* updateAndGet(outages, increment);
-        known.connection = { is: "down", why, outage, toldDown: toldDownOf(was) };
-        yield* inAMinute(suspend2(() => stillDownIn(outage) ? tellDown : void_3));
-      }
-      if (why === "protocol")
-        yield* tellDown;
+      known.connection = wentDown(was, why, at, failure);
+      if (known.connection === was)
+        return;
+      const quietFor = toMillis(timing.quietFor);
+      yield* tellDownOnceDue(dueAt(known.connection, quietFor) ?? at + quietFor);
     });
     const hearBatch = (batch) => gen2(function* () {
-      known.connection = { is: "answering", toldDown: toldDownOf(known.connection) };
+      const was = known.connection;
+      known.connection = answered(was, answersForTheBead(batch));
       if (batch.is === "answer")
         yield* trackerIn(batch.freshness, bead.project);
       const said = yield* takeIn(batch, bead, known);
-      if (!toldDownOf(known.connection)) {
+      if (!owesBack(known.connection)) {
         if (said !== undefined)
           yield* offer(news, said);
         return;
       }
       if (said?.block.is === "refusal")
         yield* offer(news, said);
-      yield* tellBackOnceAllAre;
+      if (was.is === "down")
+        yield* tellBackOnceAllAre;
     }).pipe(andThen2(letGoOnceSettled(bead, known)));
     const hear = (heard) => match2(heard, { onSuccess: hearBatch, onFailure: goDown }).pipe(andThen2(succeed5(firstHeard, undefined)));
     const connection = withTheWatcher(theWatcher.bead(bead).pipe(runForEach2(hear)));
@@ -32352,6 +32556,7 @@ var makeWatches = gen2(function* () {
       const kept = yield* result2(write([...watches.values()].filter((kept) => isAccepted(kept) || kept === watch)));
       if (isSuccess2(kept)) {
         watch.acceptance = { is: "accepted" };
+        yield* flatMap3(steadyNow, tellDownAt);
         return yield* tellUnreachable(watch.bead.project);
       }
       forget(watch);
@@ -32391,8 +32596,8 @@ var makeWatches = gen2(function* () {
   let wanted = new Set;
   let following;
   const letGo = (gone) => gone.length === 0 ? void_3 : forEach2(gone, stop, { discard: true }).pipe(andThen2(ignore2(persist)), forkIn2(scope));
-  const doneWith = ({ bead, asked, known: { standing } }) => {
-    if (asked || wanted.has(keyOf(bead)))
+  const doneWith = ({ bead, asked, known: { standing, connection } }) => {
+    if (asked || wanted.has(keyOf(bead)) || owesBack(connection))
       return false;
     if (standing.is === "gone" || standing.is === "bead" && standing.status === "closed") {
       return true;
@@ -32456,7 +32661,7 @@ var makeWatches = gen2(function* () {
     }
     const asked = yield* join(withTheWatcher(askAbout(id, listed.success))).pipe(result2);
     if (isFailure2(asked)) {
-      return yield* refuse(`The watcher is down, so the project holding ${id} cannot be found: ${whyDown(asked.failure.why)}. Name its project to watch it from when the watcher answers.`);
+      return yield* refuse(`${theWatcherNamed(asked.failure.why)} is down, so the project holding ${id} cannot be found: ${whyDown(asked.failure.why)}. Name its project to watch it from when the watcher answers.`);
     }
     const answers = [...asked.success];
     const answered = (...tags) => answers.filter(([, answer]) => tags.includes(answer._tag)).map(([project]) => project);
@@ -32485,7 +32690,7 @@ var makeWatches = gen2(function* () {
   return {
     news: fromQueue(news),
     learn: (given) => learning.withPermit(gen2(function* () {
-      if (given === undefined || given === (yield* get5(session)))
+      if (given === undefined || given === (yield* get6(session)))
         return;
       yield* set3(session, given);
       yield* restore(given);
@@ -32512,11 +32717,10 @@ var makeWatches = gen2(function* () {
       if (down === undefined) {
         return told(`Watching ${named(bead)}: ${describe2(watch)}.`);
       }
-      const isDown = `The watcher is down: ${whyDown(down)}.`;
       if (standing.is === "unheard") {
-        return told(`Watching ${named(bead)} from when the watcher answers. ${isDown}`);
+        return told(`Watching ${named(bead)} from when the watcher answers. ${isDown(down)}`);
       }
-      return told(`Watching ${named(bead)}: ${describe2(watch)}, as last known. ${isDown}`);
+      return told(`Watching ${named(bead)}: ${describe2(watch)}, as last known. ${isDown(down)}`);
     }).pipe(answering2),
     unwatch: (id, project) => gen2(function* () {
       const matching = [...watches.values()].filter(({ bead }) => bead.id === id && (project === undefined || bead.project === project));
@@ -32540,10 +32744,10 @@ var makeWatches = gen2(function* () {
       const all = [...watches.values()];
       if (all.length === 0)
         return told("This session watches no beads.");
-      const down = all.map(({ known }) => downBecause(known.connection)).find(isNotUndefined);
+      const down = latestReason(all.map(({ known }) => known.connection));
       const answered = all.some(({ known }) => known.connection.is === "answering");
       return told([
-        down !== undefined ? `The watcher is down: ${whyDown(down)}. Each bead's status is the last one known.` : answered ? "The watcher is answering." : "The watcher has not answered yet. Each bead's status is the last one known.",
+        down !== undefined ? `${isDown(down)} Each bead's status is the last one known.` : answered ? "The watcher is answering." : "The watcher has not answered yet. Each bead's status is the last one known.",
         ...all.map((watch) => `- ${named(watch.bead)}: ${describe2(watch)}`)
       ].join(`
 `));

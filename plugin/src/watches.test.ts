@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -38,6 +39,24 @@ const timing: Timing = {
   answeredWithin: Duration.seconds(30),
   quietFor: Duration.millis(300),
 }
+/** How a message saying the watcher is down ends where connecting again can
+ * mend it, and where it cannot. */
+const keptTrying = [
+  'Their watches are kept, and this session will be told when the watcher is back.',
+  'Nothing needs doing, since the plugin keeps trying to connect.',
+  'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
+]
+const tellTheUser = [
+  'Their watches are kept, and this session will be told when the watcher is back.',
+  'Connecting again will not mend this, so tell the user.',
+  'Until it is back, a change to these beads reaches this session only when it reads them with bd.',
+]
+/** How a message saying the watcher cannot reach a tracker ends. */
+const trackerKeptTrying = [
+  'This session will be told when it can.',
+  'Nothing needs doing, since the watcher keeps trying. Until then bd may not reach the tracker either.',
+]
+
 /** A deadline short enough to wait out, for a test about the deadline. */
 const answeringWithin = { ...timing, answeredWithin: Duration.seconds(2) }
 const session = Schema.decodeSync(SessionId)('6f1c2d3e-4a5b-4c6d-8e7f-901234567890')
@@ -92,8 +111,8 @@ const aServer = async (
 ) => serving(await someWatches(directory, at, projects, timed))
 
 /** A server for a session whose watches read a bdi config that says `text`. */
-const aServerReading = async ({ directory }: Place, text: string) => {
-  const reading = await watchesReading(directory, text, timing)
+const aServerReading = async ({ directory }: Place, text: string, timed: Timing = timing) => {
+  const reading = await watchesReading(directory, text, timed)
   return Object.assign(await serving(reading), { config: reading.config })
 }
 
@@ -328,15 +347,15 @@ test('a socket nobody listens at and one nobody could believe are told apart', a
   writeFileSync(notASocket.at as string, '')
 
   for (const [place, why] of [
-    [nothing, 'nothing at its socket took the connection'],
+    [nothing, 'nothing there took the connection'],
     [
       notASocket,
-      "the file at its socket is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
+      "the file there is not believed, because it is a link, is not a socket, is not the user's own, or is under a directory somebody else may write to",
     ],
   ] as const) {
     const use = await aServer(place)
     expect(await use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })).toEqual({
-      text: `Watching ${watched} from when the watcher answers. The watcher is down: ${why}.`,
+      text: `Watching ${watched} from when the watcher answers. The watcher at ${place.at} is down: ${why}.`,
       refused: false,
     })
   }
@@ -1501,15 +1520,73 @@ const twoWatchedBeads = async (place: Place) => {
   return { use, watcher }
 }
 
-const watcherDown = {
+/** What the session is told when the watcher at `place` cannot watch either
+ * of the beads `twoWatchedBeads` watches, and why. */
+const watcherDown = ({ at }: Place, why: string) => ({
   content: [
-    'The watcher is down: nothing at its socket took the connection.',
+    `The watcher at ${at} is down: ${why}.`,
     'These beads are not watched until it is back:',
     '- smt-4kd3p.20 in summit-works',
     '- smt-4kd3p.20 in harbour',
-    'Their watches are kept, and this session will be told when the watcher is back.',
+    ...keptTrying,
   ].join('\n'),
   meta: { watcher: 'down' },
+})
+
+/** What the session is told once the watcher is back and nothing changed
+ * while it was away. */
+const answeringAgain = {
+  content: [
+    'The watcher is answering again.',
+    'A comment made while it was down arrives as a count, without its text.',
+  ].join('\n'),
+  meta: { watcher: 'answering' },
+}
+
+/** Answer each bead `twoWatchedBeads` watches on every connection that asks
+ * for it once `told` settles, and keep each answered connection alive. Each
+ * connection that arrives before then is hung up on. Settles once both
+ * projects are answered, with the latest open connection to answer each,
+ * since one taken from before the session was told may be about to close. */
+const answerOnceTold = async (
+  watcher: Awaited<ReturnType<typeof aWatcherAt>>,
+  told: Promise<unknown> = Promise.resolve(),
+) => {
+  let isTold = false
+  told.then(() => {
+    isTold = true
+  })
+  const answered = new Map<string, Connection['connection']>()
+  const kept = new WeakSet<Connection['connection']>()
+  const { promise: bothAnswered, resolve } = Promise.withResolvers<void>()
+  const answerEach = async () => {
+    for (;;) {
+      const { connection, asked } = await watcher.next()
+      if (!isTold || connection.destroyed) {
+        connection.end()
+        continue
+      }
+      if (!kept.has(connection)) {
+        kept.add(connection)
+        const alive = setInterval(() => connection.write(said({ line: 'alive' })), 25)
+        connection.on('close', () => {
+          clearInterval(alive)
+          for (const [project, answering] of answered) {
+            if (answering === connection) answered.delete(project)
+          }
+        })
+      }
+      for (const line of [theBead(), inHarbour]) {
+        if (!asked.includes(`watch ${line.project} `)) continue
+        connection.write(said(line, freshness(line.project)))
+        answered.set(line.project, connection)
+      }
+      if (answered.size === 2) resolve()
+    }
+  }
+  void answerEach()
+  await bothAnswered
+  return answered
 }
 
 test('a watcher restarting inside the minute sends nothing', async () => {
@@ -1546,6 +1623,28 @@ test('a watcher down again soon after a restart is given a minute of its own', a
   expect(down.meta).toEqual({ watcher: 'down' })
 })
 
+test('a watcher that answers only for the project and goes down again past the minute is told of at once', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const quietFor = Duration.seconds(1)
+  const use = await aServer(place, ['summit-works'], { ...timing, quietFor })
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  const { connection } = await watcher.next()
+  connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  connection.end()
+  const again = (await watcher.next()).connection
+  again.write(said(freshness('summit-works')))
+  await Bun.sleep(Duration.toMillis(quietFor) * 1.2)
+  const stopped = performance.now()
+  again.end()
+  const down = await use.nextMessage()
+
+  expect(down.meta).toEqual({ watcher: 'down' })
+  expect(performance.now() - stopped).toBeLessThan(Duration.toMillis(quietFor) * 0.5)
+})
+
 test('a watcher down for a minute wakes the session once, naming the beads it cannot watch', async () => {
   const place = aPlace()
   const { use, watcher } = await twoWatchedBeads(place)
@@ -1557,8 +1656,219 @@ test('a watcher down for a minute wakes the session once, naming the beads it ca
   const { connection } = await back.next()
   for (const line of [theBead(), inHarbour]) connection.write(said(line, freshness(line.project)))
 
-  expect(down).toEqual(watcherDown)
+  expect(down).toEqual(watcherDown(place, 'nothing there took the connection'))
   expect((await use.nextMessage()).meta).toEqual({ watcher: 'answering' })
+})
+
+test('a running watcher that hangs up on every connection for a minute wakes the session, and again once it answers', async () => {
+  const place = aPlace()
+  const { use, watcher } = await twoWatchedBeads(place)
+
+  watcher.hangUp()
+  const down = use.nextMessage()
+  const answered = await answerOnceTold(watcher, down)
+
+  expect(await down).toEqual(watcherDown(place, 'it closed the connection'))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+  answered.get('summit-works')?.write(said(startedLine, freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(started)
+})
+
+test("a running watcher whose socket's name goes for a minute wakes the session, and again once the name is back", async () => {
+  const place = aPlace()
+  const at = place.at as string
+  const { use, watcher } = await twoWatchedBeads(place)
+
+  renameSync(at, `${at}.away`)
+  watcher.hangUp()
+  const down = await use.nextMessage()
+  renameSync(`${at}.away`, at)
+  const answered = await answerOnceTold(watcher)
+
+  expect(down).toEqual(watcherDown(place, 'nothing there took the connection'))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+  answered.get('summit-works')?.write(said(startedLine, freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(started)
+})
+
+test('a running watcher that takes connections and never answers them wakes the session, and again once it answers', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const wedgesSoon = { ...timing, wedgedAfter: Duration.millis(500) }
+  const use = await aServer(place, ['summit-works', 'harbour'], wedgesSoon)
+  const alive: ReturnType<typeof setInterval>[] = []
+  for (const line of [theBead(), inHarbour]) {
+    const answer = use('watch', { id: 'smt-4kd3p.20', project: line.project })
+    const { connection } = await watcher.next()
+    const interval = setInterval(() => connection.write(said({ line: 'alive' })), 25)
+    cleanUp.push(() => clearInterval(interval))
+    alive.push(interval)
+    connection.write(said(line, freshness(line.project)))
+    await answer
+  }
+
+  for (const interval of alive) clearInterval(interval)
+  const down = await use.nextMessage()
+  const answered = await answerOnceTold(watcher)
+
+  expect(down).toEqual(watcherDown(place, 'it stopped sending lines'))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+  answered.get('summit-works')?.write(said(startedLine, freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(started)
+})
+
+/** What the session is told when the watcher at `place` cannot watch
+ * smt-4kd3p.20 in summit-works, and why. */
+const oneBeadDown = ({ at }: Place, why: string, ending = keptTrying) => ({
+  content: [
+    `The watcher at ${at} is down: ${why}.`,
+    'These beads are not watched until it is back:',
+    `- ${watched}`,
+    ...ending,
+  ].join('\n'),
+  meta: { watcher: 'down' },
+})
+
+/** A bdi config naming the socket `at` and summit-works. */
+const naming = (at: string) =>
+  `[watcher]\nsocket = ${JSON.stringify(at)}\n\n[[projects]]\nname = "summit-works"\n`
+
+/** A session reading a config that names the watcher at `place`, watching
+ * smt-4kd3p.20 in summit-works there. */
+const aBeadWatchedThroughConfig = async (place: Place, timed: Timing = timing) => {
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServerReading(place, naming(place.at as string), timed)
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+  return { use, watcher }
+}
+
+/** Hang up on each connection `watcher` takes until `told` settles, and give
+ * back the first connection after it. */
+const hangUpUntil = async (
+  watcher: Awaited<ReturnType<typeof aWatcherAt>>,
+  told: Promise<unknown>,
+) => {
+  let isTold = false
+  told.then(() => {
+    isTold = true
+  })
+  for (;;) {
+    const { connection } = await watcher.next()
+    if (isTold && !connection.destroyed) return connection
+    connection.end()
+  }
+}
+
+test('a bead told of as down at one socket is told of again once a config edit has it dial another', async () => {
+  const first = aPlace()
+  const second = aPlace()
+  const { use, watcher } = await aBeadWatchedThroughConfig(first)
+
+  watcher.stop()
+  expect(await use.nextMessage()).toEqual(oneBeadDown(first, 'nothing there took the connection'))
+  writeFileSync(use.config, naming(second.at as string))
+  expect(await use.nextMessage()).toEqual(oneBeadDown(second, 'nothing there took the connection'))
+  const back = await aWatcherAt(second.at as string)
+  ;(await back.next()).connection.write(said(theBead(), freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+})
+
+test('a bead told of as down is told of again once the watcher lets it down another way', async () => {
+  const place = aPlace()
+  const { use, watcher } = await aWatchedBead(place)
+
+  watcher.stop()
+  expect(await use.nextMessage()).toEqual(oneBeadDown(place, 'nothing there took the connection'))
+  const told = use.nextMessage()
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), told)
+  expect(await told).toEqual(oneBeadDown(place, 'it closed the connection'))
+  ;(await answering).write(said(theBead(), freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+})
+
+test('a bead told of as down is told that the watcher now speaks another protocol once it has for a minute', async () => {
+  const place = aPlace()
+  const quietFor = Duration.seconds(1)
+  const watcher = await aWatcherAt(place.at as string)
+  const use = await aServer(place, ['summit-works'], { ...timing, quietFor })
+  const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  watcher.stop()
+  expect(await use.nextMessage()).toEqual(oneBeadDown(place, 'nothing there took the connection'))
+  const back = await aWatcherAt(place.at as string)
+  const { connection } = await back.next()
+  const spoken = performance.now()
+  connection.write(said(theBead(), { ...freshness('summit-works'), protocol: 2 }))
+
+  expect(await use.nextMessage()).toEqual(
+    oneBeadDown(
+      place,
+      'it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one',
+      tellTheUser,
+    ),
+  )
+  expect(performance.now() - spoken).toBeGreaterThanOrEqual(Duration.toMillis(quietFor))
+})
+
+test('a reason is told once it has held for a minute, whatever came before it', async () => {
+  const place = aPlace()
+  const quietFor = Duration.seconds(1)
+  const { use, watcher } = await aBeadWatchedThroughConfig(place, { ...timing, quietFor })
+
+  watcher.stop()
+  expect(await use.nextMessage()).toEqual(oneBeadDown(place, 'nothing there took the connection'))
+  const told = use.nextMessage()
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), told)
+  await Bun.sleep(Duration.toMillis(quietFor) * 0.7)
+  writeFileSync(use.config, notToml)
+  await Bun.sleep(Duration.toMillis(quietFor) * 0.6)
+  writeFileSync(use.config, naming(place.at as string))
+
+  expect(await told).toEqual(oneBeadDown(place, 'it closed the connection'))
+  ;(await answering).write(said(theBead(), freshness('summit-works')))
+  expect(await use.nextMessage()).toEqual(answeringAgain)
+})
+
+test('a bead let down one way after another is told of once the outage has lasted a minute', async () => {
+  const place = aPlace()
+  const quietFor = Duration.seconds(1)
+  const { use, watcher } = await aBeadWatchedThroughConfig(place, { ...timing, quietFor })
+
+  watcher.stop()
+  const stopped = performance.now()
+  let readable = true
+  const flipping = setInterval(() => {
+    readable = !readable
+    writeFileSync(use.config, readable ? naming(place.at as string) : notToml)
+  }, Duration.toMillis(quietFor) * 0.3)
+  cleanUp.push(() => clearInterval(flipping))
+  const told = await Promise.race([
+    use.nextMessage(),
+    Bun.sleep(Duration.toMillis(quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.meta).toEqual({ watcher: 'down' })
+  expect(performance.now() - stopped).toBeLessThan(Duration.toMillis(quietFor) * 1.5)
+})
+
+test('a config that cannot be read for a moment while a bead is down tells the session nothing more', async () => {
+  const place = aPlace()
+  const { use, watcher } = await aBeadWatchedThroughConfig(place)
+
+  watcher.stop()
+  expect(await use.nextMessage()).toEqual(oneBeadDown(place, 'nothing there took the connection'))
+  writeFileSync(use.config, notToml)
+  await Bun.sleep(Duration.toMillis(timing.longestPause) * 3)
+  writeFileSync(use.config, naming(place.at as string))
+  await Bun.sleep(Duration.toMillis(timing.quietFor) * 2)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(said(theBead(), freshness('summit-works')))
+
+  expect(await use.nextMessage()).toEqual(answeringAgain)
 })
 
 test('a watcher back after an outage that refuses a watch tells the session so before it says it is back', async () => {
@@ -1604,26 +1914,59 @@ test('a watcher back after an outage wakes the session once, with what changed m
   )
 })
 
-test('a watcher speaking a protocol the plugin does not know is said at once', async () => {
+test('a watcher speaking a protocol the plugin does not know is told once it has for a minute', async () => {
   const place = aPlace()
   const watcher = await aWatcherAt(place.at as string)
-  const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+  const use = await aServer(place, ['summit-works'], timing)
   const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
   const { connection } = await watcher.next()
   connection.write(said(theBead(), freshness('summit-works')))
   await answer
 
+  const spoken = performance.now()
   connection.write(said(startedLine, { ...freshness('summit-works'), protocol: 2 }))
 
   expect(await use.nextMessage()).toEqual({
     content: [
-      'The watcher is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one.',
+      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know, so the plugin and the watcher need releases that speak the same one.`,
       'These beads are not watched until it is back:',
       '- smt-4kd3p.20 in summit-works',
-      'Their watches are kept, and this session will be told when the watcher is back.',
+      ...tellTheUser,
     ].join('\n'),
     meta: { watcher: 'down' },
   })
+  expect(performance.now() - spoken).toBeGreaterThanOrEqual(Duration.toMillis(timing.quietFor))
+})
+
+test('a watch that takes longer to keep than the watcher has to come back is told the watcher is down once it is kept', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const quietFor = Duration.toMillis(timing.quietFor)
+  const slowly = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      writeFileString: (path: string, data: string) =>
+        fs.writeFileString(path, data).pipe(Effect.delay(Duration.millis(quietFor * 2))),
+    })),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing, slowly)
+  await Effect.runPromise(watches.learn(session))
+  const speakingAnother = async () => {
+    for (;;) {
+      const { connection } = await watcher.next()
+      connection.write(said(theBead(), { ...freshness('summit-works'), protocol: 2 }))
+    }
+  }
+  speakingAnother()
+
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(quietFor * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toContain('it speaks a protocol this plugin does not know')
 })
 
 test('a line without a field its kind carries is a watcher speaking another protocol', async () => {
@@ -1639,7 +1982,7 @@ test('a line without a field its kind carries is a watcher speaking another prot
   ]) {
     const place = aPlace()
     const watcher = await aWatcherAt(place.at as string)
-    const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+    const use = await aServer(place, ['summit-works'], timing)
     const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
     const { connection } = await watcher.next()
     connection.write(said(theBead(), freshness('summit-works')))
@@ -1648,7 +1991,7 @@ test('a line without a field its kind carries is a watcher speaking another prot
     connection.write(said(malformed, freshness('summit-works')))
 
     expect((await use.nextMessage()).content).toStartWith(
-      'The watcher is down: it speaks a protocol this plugin does not know',
+      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know`,
     )
     await use.exit()
   }
@@ -1658,7 +2001,7 @@ test('a comment count that is not a whole number of comments is a watcher speaki
   for (const comment_count of [-3, 2.5]) {
     const place = aPlace()
     const watcher = await aWatcherAt(place.at as string)
-    const use = await aServer(place, ['summit-works'], { ...timing, quietFor: Duration.minutes(1) })
+    const use = await aServer(place, ['summit-works'], timing)
     const answer = use('watch', { id: 'smt-4kd3p.20', project: 'summit-works' })
     const { connection } = await watcher.next()
     connection.write(said(theBead(), freshness('summit-works')))
@@ -1667,7 +2010,7 @@ test('a comment count that is not a whole number of comments is a watcher speaki
     connection.write(said(theBead({ row: { comment_count } }), freshness('summit-works')))
 
     expect((await use.nextMessage()).content).toStartWith(
-      'The watcher is down: it speaks a protocol this plugin does not know',
+      `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know`,
     )
     await use.exit()
   }
@@ -1702,7 +2045,7 @@ test('a tracker the watcher cannot reach for a minute wakes the session, and aga
       'The watcher cannot reach the tracker of summit-works: auth.',
       'These beads keep their last known status until it can:',
       '- smt-4kd3p.20 in summit-works',
-      'This session will be told when it can.',
+      ...trackerKeptTrying,
     ].join('\n'),
     meta: { project: 'summit-works', tracker: 'unreachable' },
   })
@@ -1726,7 +2069,7 @@ const toldUnreachable = (reason: string, bd: string) => ({
     bd,
     'These beads keep their last known status until it can:',
     '- smt-4kd3p.20 in summit-works',
-    'This session will be told when it can.',
+    ...trackerKeptTrying,
   ].join('\n'),
   meta: { project: 'summit-works', tracker: 'unreachable' },
 })
@@ -2000,6 +2343,437 @@ test('a watcher outage the session could not be sent is told again with the next
   await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('harbour')))
 
   expect((await nextNews(watches))?.content).toContain('- smt-4kd3p.20 in summit-works')
+})
+
+/** In a session `aSessionWatchingBead` made, take the watcher down, and once
+ * the session has heard so, have it hang up instead. Gives back the two
+ * messages, and the first connection after the second. */
+const downOneWayThenAnother = async (
+  { place, watches, watcher }: Awaited<ReturnType<typeof aSessionWatchingBead>>,
+  refusedReaches: boolean,
+) => {
+  watcher.stop()
+  const refused = await nextNews(watches)
+  await run(refusedReaches ? refused?.told : refused?.unsent)
+  const told = nextNews(watches)
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), told)
+  const closed = await told
+  expect(refused?.content).toContain('nothing there took the connection')
+  expect(closed?.content).toContain('it closed the connection')
+  return { closed, answering: await answering }
+}
+
+/** Run each of `steps`, as the server does once it has sent a message or
+ * could not send it. */
+const run = (...steps: (Effect.Effect<void> | undefined)[]) =>
+  Effect.runPromise(Effect.forEach(steps, (step) => step ?? Effect.void, { discard: true }))
+
+test('a bead whose answer speaks another protocol on every connection is told of, though its project answers first each time', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  void Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const answerEachConnection = async () => {
+    for (;;) {
+      ;(await watcher.nextEveryProject()).connection.write(said(freshness('summit-works')))
+      ;(await watcher.next()).connection.write(
+        said(theBead({ row: { comment_count: 2.5 } }), freshness('summit-works')),
+      )
+    }
+  }
+  void answerEachConnection()
+
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 5).then(() => undefined),
+  ])
+
+  expect(told?.content).toStartWith(
+    `The watcher at ${place.at} is down: it speaks a protocol this plugin does not know`,
+  )
+})
+
+test('a session told the watcher is down is told it is back once the watcher answers for a quiet project that has not yet answered for its bead', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  await run(refused?.told)
+  const back = await aWatcherAt(place.at as string)
+
+  ;(await back.next()).connection.write(said(freshness('summit-works')))
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('a new reason for an outage the session could not be sent leaves it told of the outage', async () => {
+  const session = await aSessionWatchingBead()
+  const { closed, answering } = await downOneWayThenAnother(session, true)
+
+  await run(closed?.unsent)
+  answering.write(said(theBead(), freshness('summit-works')))
+
+  expect((await nextNews(session.watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('a message the session could not be sent leaves it to be told of the reason that followed', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const told = nextNews(watches)
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), told)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await run(refused?.unsent)
+  const closed = await Promise.race([
+    told,
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(closed?.content).toContain('it closed the connection')
+  await run(closed?.told)
+  ;(await answering).write(said(theBead(), freshness('summit-works')))
+  expect((await nextNews(watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('an older reason for an outage the session could not be sent does not undo a newer one', async () => {
+  const session = await aSessionWatchingBead()
+  const { closed, answering } = await downOneWayThenAnother(session, false)
+
+  await run(closed?.told)
+  answering.write(said(theBead(), freshness('summit-works')))
+
+  expect((await nextNews(session.watches))?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('an outage none of whose reasons the session could be sent is not told as over', async () => {
+  const session = await aSessionWatchingBead()
+  const { closed, answering } = await downOneWayThenAnother(session, false)
+
+  await run(closed?.unsent)
+  answering.write(said(theBead(), freshness('summit-works')))
+  answering.write(said(startedLine, freshness('summit-works')))
+
+  expect((await nextNews(session.watches))?.block).toMatchObject({
+    is: 'bead',
+    status: 'in_progress',
+  })
+})
+
+/** A session told the watcher is down by a message still on its way when the
+ * watcher answers again with `lines`, or with the bead as it was where it
+ * gives none, with the watcher that answers, the connection it answers on and
+ * the session's next message. */
+const backWhileDownIsOnItsWay = async (...lines: object[]) => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  const { connection } = await back.next()
+  connection.write(said(...(lines.length > 0 ? lines : [theBead()]), journalled))
+  const next = nextNews(watches)
+  const early = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) / 3).then(() => 'nothing yet'),
+  ])
+  expect(early).toBe('nothing yet')
+  return { watches, refused, back, connection, next }
+}
+
+test('the watcher answering again while a message saying it is down is on its way is told once that message reaches the session', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay()
+
+  await run(refused?.told)
+
+  expect((await next)?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('the watcher answering again while the only message saying it is down is on its way is not told once that message is lost', async () => {
+  const { refused, connection, next } = await backWhileDownIsOnItsWay()
+
+  await run(refused?.unsent)
+  connection.write(said(startedLine, freshness('summit-works')))
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a bead that changes while the only message saying the watcher is down is on its way is told of once that message is lost', async () => {
+  const { refused, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  await run(refused?.unsent)
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('a bead that changes while a message saying the watcher is down is on its way, then goes down again before that message is lost, is told of the change', async () => {
+  const { watches, refused, back, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  back.stop()
+  await until(async () => (await Effect.runPromise(watches.watching)).text.includes('is down'))
+  await run(refused?.unsent)
+
+  expect((await next)?.block).toMatchObject({ is: 'bead', status: 'in_progress' })
+})
+
+test('the watcher answering again is not told while a bead has yet to hear that it went down since', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  let writesWaitFor: Promise<void> | undefined
+  let writesWaiting = 0
+  const heldBack = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      writeFileString: (path: string, data: string) =>
+        Effect.promise(async () => {
+          writesWaiting += 1
+          await writesWaitFor
+          writesWaiting -= 1
+        }).pipe(Effect.andThen(fs.writeFileString(path, data))),
+    })),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+  const { watches } = await someWatches(
+    place.directory,
+    place.at,
+    ['summit-works'],
+    timing,
+    heldBack,
+  )
+  await Effect.runPromise(watches.learn(session))
+  const answer = Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  let letWritesThrough = () => {}
+  writesWaitFor = new Promise((through) => {
+    letWritesThrough = through
+  })
+  const retitled = theBead({ row: { title: 'the daily wallpaper timer calls dms twice' } })
+  ;(await back.next()).connection.write(said(retitled, journalled))
+  await until(() => writesWaiting > 0)
+  back.hangUp()
+  const { connection } = await back.next()
+
+  await run(refused?.told)
+  const next = nextNews(watches)
+  const early = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) / 3).then(() => 'nothing yet'),
+  ])
+  letWritesThrough()
+  writesWaitFor = undefined
+  connection.write(said(retitled, journalled))
+
+  expect(early).toBe('nothing yet')
+  expect((await next)?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+})
+
+test('a bead first heard while a message saying the watcher is down is on its way is told what changed after', async () => {
+  const place = aPlace()
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(theBead(), freshness('summit-works'), startedLine, freshness('summit-works')),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(
+    `${heading}\n- Its status went from blocked to in_progress.`,
+  )
+})
+
+test('a comment made while a bead held back went from its tracker and came back is counted', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  ;(await back.next()).connection.write(
+    said(
+      gone('summit-works'),
+      freshness('summit-works'),
+      theBead({ row: { comment_count: 1 } }),
+      freshness('summit-works'),
+    ),
+  )
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+
+  await run(refused?.told)
+
+  expect((await next)?.content).toContain(`${heading}\n- 1 comment arrived. Read it with bd.`)
+})
+
+test('a bead first heard while the only message saying the watcher is down is on its way is kept as told once that message is lost', async () => {
+  const place = aPlace()
+  const first = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(first.watches.learn(session))
+  await Effect.runPromise(first.watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  const refused = await nextNews(first.watches)
+  const watcher = await aWatcherAt(place.at as string)
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await run(refused?.unsent)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await first.close()
+
+  const second = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(second.watches.learn(session))
+  ;(await watcher.next()).connection.write(said(startedLine, freshness('summit-works')))
+  const told = await Promise.race([
+    nextNews(second.watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toBe(started.content)
+})
+
+test('a bead unwatched while a message saying the watcher is down is on its way is not told of once that message is lost', async () => {
+  const { watches, refused, next } = await backWhileDownIsOnItsWay(startedLine)
+
+  await Effect.runPromise(watches.unwatch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  await run(refused?.unsent)
+  const told = await Promise.race([
+    next,
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => 'nothing'),
+  ])
+
+  expect(told).toBe('nothing')
+})
+
+/** A session holding a bead that closes and stops naming it while a message
+ * saying the watcher is down is on its way, with that message, the session's
+ * next message and the bead's connection hanging up. */
+const heldBeadClosesWhileDownIsOnItsWay = async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(place.directory, place.at, ['summit-works'], timing)
+  await Effect.runPromise(watches.learn(session))
+  const held = said(aRow('smt-4kd3p.20', holding), freshness('summit-works'))
+  ;(await watcher.nextEveryProject()).connection.write(held)
+  ;(await watcher.next()).connection.write(held)
+  await until(async () => (await Effect.runPromise(watches.watching)).text.includes('in_progress'))
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const back = await aWatcherAt(place.at as string)
+  const closedRow = said(
+    aRow('smt-4kd3p.20', { ...letGo, status: 'closed' }),
+    freshness('summit-works'),
+  )
+  ;(await back.nextEveryProject()).connection.write(closedRow)
+  const { connection } = await back.next()
+  const unwatched = back.nextUnwatch()
+  connection.write(closedRow)
+  const next = nextNews(watches)
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  return { refused, next, unwatched }
+}
+
+test('a bead the session holds that closes while a message saying the watcher is down is on its way is told of as the watcher answers again, then let go', async () => {
+  const { refused, next, unwatched } = await heldBeadClosesWhileDownIsOnItsWay()
+
+  await run(refused?.told)
+  const told = await next
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
+  expect(told?.content).toContain('Its status went from in_progress to closed.')
+  expect((await unwatched).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
+})
+
+test('a bead the session holds that closes while the only message saying the watcher is down is on its way is told of once that message is lost, then let go', async () => {
+  const { refused, next, unwatched } = await heldBeadClosesWhileDownIsOnItsWay()
+
+  await run(refused?.unsent)
+  const told = await next
+
+  expect(told?.block).toMatchObject({ is: 'bead', status: 'closed' })
+  expect((await unwatched).asked).toBe('unwatch summit-works smt-4kd3p.20\n')
+})
+
+test('a reason that holds a minute while a message is on its way is told once that message reaches the session', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  const quietFor = Duration.toMillis(timing.quietFor)
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  const aWhile = Bun.sleep(quietFor * 1.5)
+  const answering = hangUpUntil(await aWatcherAt(place.at as string), aWhile)
+  await aWhile
+  await run(refused?.told)
+  const told = await Promise.race([nextNews(watches), Bun.sleep(quietFor).then(() => undefined)])
+  ;(await answering).end()
+
+  expect(told?.content).toContain('it closed the connection')
+})
+
+test('a reason that returns while a message giving it is on its way is told once that message is lost', async () => {
+  const { place, watches, watcher } = await aSessionWatchingBead()
+  const quietFor = Duration.toMillis(timing.quietFor)
+
+  watcher.stop()
+  const refused = await nextNews(watches)
+  expect(refused?.content).toContain('nothing there took the connection')
+  const hangingUp = await aWatcherAt(place.at as string)
+  const aMoment = Bun.sleep(quietFor / 3)
+  hangUpUntil(hangingUp, aMoment)
+  await aMoment
+  hangingUp.stop()
+  await Bun.sleep(quietFor * 1.5)
+  await run(refused?.unsent)
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(quietFor * 3).then(() => undefined),
+  ])
+
+  expect(told?.content).toContain('nothing there took the connection')
+})
+
+test('a bead whose every message was lost stops holding back the news that the watcher is back', async () => {
+  const place = aPlace()
+  const watcher = await aWatcherAt(place.at as string)
+  const { watches } = await someWatches(
+    place.directory,
+    place.at,
+    ['summit-works', 'harbour'],
+    timing,
+  )
+  await Effect.runPromise(watches.learn(session))
+  const answer = Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('summit-works')))
+  ;(await watcher.next()).connection.write(said(theBead(), freshness('summit-works')))
+  await answer
+
+  watcher.stop()
+  await run((await nextNews(watches))?.told)
+  await Effect.runPromise(watches.watch(anId('smt-4kd3p.20'), aProject('harbour')))
+  const inHarbourDown = await nextNews(watches)
+  expect(inHarbourDown?.content).toContain('- smt-4kd3p.20 in harbour')
+  const back = await aWatcherAt(place.at as string)
+  for (;;) {
+    const { connection, asked } = await back.next()
+    if (!asked.includes('summit-works')) continue
+    connection.write(said(theBead(), freshness('summit-works')))
+    break
+  }
+  await Bun.sleep(Duration.toMillis(timing.quietFor) / 3)
+  await run(inHarbourDown?.unsent)
+  const told = await Promise.race([
+    nextNews(watches),
+    Bun.sleep(Duration.toMillis(timing.quietFor) * 3).then(() => undefined),
+  ])
+
+  expect(told?.block).toEqual({ is: 'watcher', watcher: 'answering' })
 })
 
 test('a tracker outage the session could not be told of is not told as over', async () => {
