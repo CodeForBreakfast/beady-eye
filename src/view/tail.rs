@@ -3,7 +3,7 @@
 use ratatui::text::Line;
 
 use crate::collect::panes::Panes;
-use crate::collect::run::{FailureKind, RunFailure};
+use crate::collect::run::RunFailure;
 use crate::config::Crop;
 use crate::model::join::{AgentRef, BeadKey, Conflict};
 use crate::model::snapshot::{ProviderState, Snapshot};
@@ -227,24 +227,11 @@ pub fn moved_on(forest: &Forest, showing: Option<&PaneKey>) -> bool {
 ///
 /// Most rows carry no pane, so `⏎` on one is not a mistake and there is
 /// nothing to report: there is simply nothing to focus. A pane that is named
-/// and will not come is a different thing, and says so where the tail is when
-/// herdr gets round to answering.
+/// and will not come is a different thing, and the foot says so when the
+/// provider gets round to answering.
 pub fn focus(forest: &Forest, panes: &dyn Panes) {
     if let Some(pane) = target(forest).pane() {
         panes.focus(pane);
-    }
-}
-
-/// The tail for what herdr said about a pane it was asked to focus, where
-/// that is worth saying at all. A focus that worked is its own report — the
-/// pane is in front of the reader — so only a refusal reaches the band.
-pub fn focused(focused: Result<(), RunFailure>) -> Option<Tail> {
-    match focused {
-        Ok(()) => None,
-        Err(failure) if failure.kind == FailureKind::Unsupported => {
-            Some(Tail::Silent(phrase::pane_unfocusable()))
-        }
-        Err(failure) => Some(Tail::Silent(phrase::pane_unreadable(failure.kind))),
     }
 }
 
@@ -275,7 +262,7 @@ mod tests {
 
     /// A herdr that remembers what it was asked. It answers nothing, because
     /// nothing here waits for an answer: what herdr said arrives later, and
-    /// [`read`] and [`focused`] are what turn it into a band.
+    /// [`read`] is what turns it into a band.
     #[derive(Default)]
     struct Fake {
         asked: RefCell<Vec<String>>,
@@ -621,27 +608,6 @@ mod tests {
         }
 
         assert!(panes.focused.borrow().is_empty());
-    }
-
-    /// A focus that worked is its own report — the pane is in front of the
-    /// reader — so only a refusal reaches the band.
-    #[test]
-    fn a_pane_that_will_not_come_to_the_front_says_so_where_the_tail_is() {
-        assert_eq!(focused(Ok(())), None);
-        assert_eq!(
-            focused(Err(failure(FailureKind::Gone))),
-            Some(Tail::Silent(phrase::pane_unreadable(FailureKind::Gone)))
-        );
-    }
-
-    /// A provider that cannot bring any pane to the front says so, rather
-    /// than leave the reader thinking the pane could not be read.
-    #[test]
-    fn a_provider_that_cannot_focus_says_that_rather_than_unreadable() {
-        assert_eq!(
-            focused(Err(failure(FailureKind::Unsupported))),
-            Some(Tail::Silent("that pane cannot be brought to the front"))
-        );
     }
 
     #[test]

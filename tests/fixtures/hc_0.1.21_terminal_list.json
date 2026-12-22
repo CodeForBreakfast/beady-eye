@@ -94,7 +94,7 @@
         "signal": null,
         "state": "live",
         "status": {
-          "app": "claude",
+          "app": "claude-code",
           "msg": "parsing the log",
           "state": "working",
           "title": "reading the trailers"
@@ -138,7 +138,7 @@
         "signal": null,
         "state": "live",
         "status": {
-          "app": "claude",
+          "app": "claude-code",
           "kind": "permission",
           "state": "blocked"
         },
@@ -183,7 +183,7 @@
         "signal": null,
         "state": "live",
         "status": {
-          "app": "claude",
+          "app": "claude-code",
           "state": "idle",
           "title": "waiting on review"
         },
