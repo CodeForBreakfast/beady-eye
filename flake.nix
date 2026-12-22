@@ -7,11 +7,11 @@
     # bd is built from beads' overlay on this flake's nixpkgs, so beads' own
     # nixpkgs pin is never read.
     #
-    # Every check builds bd, so this pin reaches every shell. A bd on a schema
-    # other than the tracker's cannot read it: an older one refuses a newer
-    # schema, and 1.3.0 fails every issue read on a v53 server for want of its
-    # `leases` table. So the pin and the tracker's schema move together — treat
-    # it as a schema decision, not a version bump.
+    # The checks and the container image run this bd. A bd on a schema other
+    # than the tracker's cannot read it: an older one refuses a newer schema,
+    # and 1.3.0 fails every issue read on a v53 server for want of its `leases`
+    # table. So for the image, the pin and the tracker's schema move together —
+    # treat it as a schema decision, not a version bump.
     beads.url = "github:gastownhall/beads/v1.3.4";
     beads.inputs.nixpkgs.follows = "nixpkgs";
     # The dependency build is its own derivation here, and crane is what makes
@@ -3686,8 +3686,8 @@ and a second line"
 
         # bdi as homelab runs it, with what it shells out to: gh and bd, git for
         # finding a project's worktrees, and a shell with coreutils for a
-        # `credential_command`. The bd is the one every shell here gets. It is
-        # built for Linux hosts only, because the cluster that runs it is amd64.
+        # `credential_command`. It is built for Linux hosts only, because the
+        # cluster that runs it is amd64.
         #
         # git there only reads a local repository, so it is built without the
         # http and https transports, which are all that bring openssl into the
@@ -4852,11 +4852,11 @@ and a second line"
           '';
         };
 
-        # The default shell plus `bd`, and everything that points it at a
-        # tracker. Entering this shell is opt-in: select it locally with an
+        # The default shell plus everything that points the caller's own bd at
+        # a tracker. Entering this shell is opt-in: select it locally with an
         # untracked `.envrc.local` containing `devshell=maintainer`.
         devShells.maintainer = pkgs.mkShell {
-          buildInputs = rustTools ++ pluginTools ++ browser ++ [ bd ];
+          buildInputs = rustTools ++ pluginTools ++ browser;
 
           shellHook = ''
             # Neither the tracker's coordinates nor its password are checked
@@ -4878,8 +4878,12 @@ and a second line"
 
             echo "👁  beady-eye maintainer shell" >&2
             # Print where bd resolved from, not just what it claims to be — a
-            # version alone cannot distinguish this shell's bd from PATH's.
-            echo "beads: $(bd --version) ($(command -v bd))" >&2
+            # version alone cannot distinguish one build from another.
+            if command -v bd >/dev/null; then
+              echo "beads: $(bd --version) ($(command -v bd))" >&2
+            else
+              echo "⚠️  no bd on PATH — install beads to reach the tracker" >&2
+            fi
 
             if [ -f "$main_checkout/.env.local" ]; then
               set -a
@@ -4954,6 +4958,20 @@ and a second line"
           documentation-is-not-source = documentationIsNotSource;
           fmt = checkOf "fmt" null [ pkgs.rustfmt ] "cargo fmt --check";
           limit-the-job-exceeded-test = limitTheJobExceededTest;
+
+          # The maintainer shell is for a real tracker, so its bd is the
+          # caller's. One of its own would come first on PATH and hide that.
+          maintainer-shell-ships-no-bd = pkgs.runCommand "maintainer-shell-ships-no-bd"
+            {
+              nativeBuildInputs = with self.devShells.${system}.maintainer;
+                nativeBuildInputs ++ buildInputs;
+            } ''
+            if command -v bd; then
+              echo "the maintainer shell puts a bd of its own on PATH"
+              exit 1
+            fi
+            touch $out
+          '';
           pick-run-per-workflow-test = pickRunPerWorkflowTest;
           module-concerns = checkOf "module-concerns" null [ modulesStateTheirConcern ]
             "modules-state-their-concern";

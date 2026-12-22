@@ -25,6 +25,10 @@ same shell on every `cd` into the tree.
 
 Inside it, `cargo build` and `cargo test` work as usual.
 
+The shell has no `bd`, and a few tests run a real one, so `cargo test` fails
+until you [install beads](https://github.com/gastownhall/beads), at the release
+`flake.nix` pins. `nix flake check` builds its own.
+
 ## Tests
 
 Unit tests live in `#[cfg(test)]` modules inside the file they cover. `tests/`
