@@ -45,16 +45,21 @@ pub trait Tracker: Sync {
 
     /// Every bead that may differ from what the tracker held when it stood at
     /// `commit` with `fingerprint`, wisps aside. `None` where the tracker
-    /// cannot say, which is then read in full.
-    fn changed_since(&self, _commit: &str, _fingerprint: &str) -> Option<BTreeSet<String>> {
-        None
+    /// cannot say, which is then read in full. An error is a tracker that did
+    /// not answer, which says nothing about whether it could.
+    fn changed_since(
+        &self,
+        _commit: &str,
+        _fingerprint: &str,
+    ) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        Ok(None)
     }
 
     /// Every bead whose rows in the working set differ from those of the
-    /// commit `commit` answers with, wisps aside. `None` where the tracker
-    /// cannot say.
-    fn uncommitted(&self) -> Option<BTreeSet<String>> {
-        None
+    /// commit `commit` answers with, wisps aside. `None` and an error are as
+    /// `changed_since` gives them.
+    fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        Ok(None)
     }
 
     /// Of the beads `all` answers with, each of `ids` the tracker holds, and
@@ -234,11 +239,15 @@ impl<T: Tracker + ?Sized> Tracker for &T {
         (**self).commit()
     }
 
-    fn changed_since(&self, commit: &str, fingerprint: &str) -> Option<BTreeSet<String>> {
+    fn changed_since(
+        &self,
+        commit: &str,
+        fingerprint: &str,
+    ) -> Result<Option<BTreeSet<String>>, RunFailure> {
         (**self).changed_since(commit, fingerprint)
     }
 
-    fn uncommitted(&self) -> Option<BTreeSet<String>> {
+    fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
         (**self).uncommitted()
     }
 
@@ -309,10 +318,13 @@ pub mod testing {
         commit: Option<String>,
         /// The beads that differ since the last commit, where the tracker
         /// can say.
-        changed: Option<BTreeSet<String>>,
+        changed: Result<Option<BTreeSet<String>>, RunFailure>,
         /// The beads that differ from the commit it stands at, where the
         /// tracker can say.
-        uncommitted: Option<BTreeSet<String>>,
+        uncommitted: Result<Option<BTreeSet<String>>, RunFailure>,
+        /// Why the beads asked for by id are not answered with, where they
+        /// are not.
+        among: Option<RunFailure>,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -332,8 +344,9 @@ pub mod testing {
                 head: Mutex::new(0),
                 as_of: None,
                 commit: None,
-                changed: None,
-                uncommitted: None,
+                changed: Ok(None),
+                uncommitted: Ok(None),
+                among: None,
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -396,21 +409,30 @@ pub mod testing {
         /// The same tracker, standing at `commit` with nothing uncommitted.
         pub fn at_commit(mut self, commit: &str) -> Self {
             self.commit = Some(commit.to_string());
-            self.uncommitted.get_or_insert_default();
+            if let Ok(uncommitted) = &mut self.uncommitted {
+                uncommitted.get_or_insert_default();
+            }
+            self
+        }
+
+        /// The same tracker, unable to say what differs from the commit it
+        /// stands at.
+        pub fn without_a_diff_from_its_commit(mut self) -> Self {
+            self.uncommitted = Ok(None);
             self
         }
 
         /// The same tracker, saying `ids` differ from the commit it stands
         /// at.
         pub fn with_uncommitted(mut self, ids: &[&str]) -> Self {
-            self.uncommitted = Some(ids.iter().map(|id| id.to_string()).collect());
+            self.uncommitted = Ok(Some(ids.iter().map(|id| id.to_string()).collect()));
             self
         }
 
         /// The same tracker, saying `ids` are what differ since the commit a
         /// read last stood at.
         pub fn changing(mut self, ids: &[&str]) -> Self {
-            self.changed = Some(ids.iter().map(|id| id.to_string()).collect());
+            self.changed = Ok(Some(ids.iter().map(|id| id.to_string()).collect()));
             self
         }
 
@@ -439,9 +461,9 @@ pub mod testing {
                 Asked::Events(_) | Asked::EventsHead => {
                     self.journal = Mutex::new(Some(Err(failure)))
                 }
-                Asked::Changed => self.changed = None,
-                Asked::Uncommitted => self.uncommitted = None,
-                Asked::Among => self.all = Err(failure),
+                Asked::Changed => self.changed = Err(failure),
+                Asked::Uncommitted => self.uncommitted = Err(failure),
+                Asked::Among => self.among = Some(failure),
             }
             self
         }
@@ -483,18 +505,25 @@ pub mod testing {
             self.commit.clone()
         }
 
-        fn changed_since(&self, _commit: &str, _fingerprint: &str) -> Option<BTreeSet<String>> {
+        fn changed_since(
+            &self,
+            _commit: &str,
+            _fingerprint: &str,
+        ) -> Result<Option<BTreeSet<String>>, RunFailure> {
             self.note(Asked::Changed);
             self.changed.clone()
         }
 
-        fn uncommitted(&self) -> Option<BTreeSet<String>> {
+        fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
             self.note(Asked::Uncommitted);
             self.uncommitted.clone()
         }
 
         fn among(&self, ids: &BTreeSet<String>) -> Result<Vec<Arc<Bead>>, RunFailure> {
             self.note(Asked::Among);
+            if let Some(failure) = &self.among {
+                return Err(failure.clone());
+            }
             Ok(self
                 .all
                 .clone()?

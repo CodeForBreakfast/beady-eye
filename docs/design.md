@@ -738,8 +738,8 @@ candidate. **The climb to a root is answered from the rows already read**:
 every `bd list` row carries the bead's own `parent`, so a closed bead above
 open work — the shape discovery never names — costs no further call.
 
-**One `bd sql --json` hashing every table but `leases` is the probe** that gates all
-of the above — see *Reading a tracker only when it has changed*.
+**One `bd sql --json` hashing every table but `leases`, and `config` a setting
+at a time, is the probe** that gates all of the above — see *Reading a tracker only when it has changed*.
 
 What we still redo is the **rendering**. bd's text tree emits broken glyphs —
 vertical connectors missing under a node that has following siblings, and child
@@ -2046,10 +2046,10 @@ out, shows only then.
 Almost every poll finds nothing has moved. So a refresh asks the tracker
 whether it has before asking it anything else: one `bd sql --json` that
 answers `dolt_hashof_table` for **every base table in the Dolt working set
-except `leases`**, a row each, which `bdi` folds into one fingerprint. The
-working set holds everything the database does, committed or not — including
-the wisps, which live in `dolt_ignore`d tables and never move the committed
-head. A project whose fingerprint is where the last successful read left it
+except `leases` and `config`**, a row each, and a hash of each setting in
+`config`, which `bdi` folds into one fingerprint. The working set holds
+everything the database does, committed or not — including the wisps, which
+live in `dolt_ignore`d tables and never move the committed head. A project whose fingerprint is where the last successful read left it
 is done there, and its freshness is as good as if the cascade had run: a
 skipped read is a successful read, and the project line says so. A project
 whose fingerprint has moved is read again, and *Reading only what changed*
@@ -2132,6 +2132,13 @@ redrawn only when something else in the tracker moves, and
 badges name a lease field was weighed and turned down, because it is not
 worth the plumbing for an edge case.
 
+**`config` is hashed a setting at a time because not everything in it is a
+setting.** bd stores what `bd kv set` and `bd remember` keep in that table,
+under keys starting `kv.`, and nothing there changes how a row reads. So the
+probe hashes each key outside `kv.` with its value, and a write under `kv.`
+moves nothing. The hashing is done in the server because a setting may hold a
+credential.
+
 The hashes come back a row each rather than as one `GROUP_CONCAT`, because
 Dolt cuts that at `group_concat_max_len`, 1024 bytes by default, and ignores
 a `SET_VAR` hint raising it. A 1.3.0 tracker's hashes already come to 956
@@ -2139,7 +2146,7 @@ bytes, and a cut would leave every table past it unable to move the probe.
 
 Three things it has to get right. The fingerprint is stored only after the
 cascade that followed it succeeded, or a failed read would be sticky. A
-tracker that cannot answer the probe — a SQLite-backed one has no
+tracker that has no probe to answer — a SQLite-backed one has no
 `dolt_hashof_table` — gets the cascade, never "nothing changed": degrade,
 never disappear. Within that,
 a tracker that *refuses* the probe is told from a server that did not answer
@@ -2148,9 +2155,9 @@ embedded Dolt, and `bd sql` there is refused with `'bd sql' is not yet
 supported in embedded mode` on every bd from 1.0.4 to 1.2.2 (measured
 2026-09-02): the adapter remembers that refusal per project for the run, and
 the tracker is read in full from then on with no probe process in front of
-it. A server that did not answer is asked again next refresh, so an outage
-never costs the fast path once the server is back. And where a
-producer's message arrives for a project whose fingerprint has not moved, the
+it. A server that did not answer is reported as not answering and asked again
+next refresh, as *A call that fails is never answered with a larger one*
+says. And where a producer's message arrives for a project whose fingerprint has not moved, the
 probe wins and the cascade is skipped: bd commits before it returns and a
 wrapper pings after, so a real write has already moved the fingerprint by the
 time the message lands, and an unmoved fingerprint means the write was a no-op
@@ -2200,17 +2207,37 @@ the change.
 
 - a project with no read standing, or one taken under a different project
   entry
-- a tracker that answers no probe, which an embedded store does not
+- a tracker that has no probe, as an embedded store has none
 - a move in a table outside those the diff reads, the wisps' and those that
-  hold nothing a row prints. `config`, `custom_statuses` and `custom_types`
-  can change how every row reads
-- a diff that fails, as it does once `bd compact` or `bd flatten` has
-  rewritten the commit it starts from
-- more than a thousand changed beads, which would not fit one command line
-  comfortably
+  hold nothing a row prints, or in a setting in `config`. Settings,
+  `custom_statuses` and `custom_types` can change how every row reads
+- a diff the server refuses because the store has not got what it names, as
+  happens once `bd compact` or `bd flatten` has rewritten the commit it
+  starts from
 
-The diff names bd's tables and columns. A bd whose schema renames them fails
-the diff, and every refresh is then a read in full.
+The diff names bd's tables and columns. The server refuses it the same way
+where a bd's schema has renamed them, and every refresh is then a read in
+full.
+
+A bulk write can change more beads than one argument has room to name, so
+they are listed 128 at a time, one listing after another. That many always
+fit, because bd keeps no id longer than 255 characters.
+
+**A call that fails is never answered with a larger one.** A server too slow
+to answer the probe, a diff or a listing by id would be slower still to list
+every bead. So over a standing read, any of those failing ends the refresh,
+and the project is reported as failing, with bd's words. The standing read is
+kept to compare with. The next refresh that is answered asks for what changed
+since that read, and reads again though nothing has moved.
+
+With no read standing that a diff can start from, a server that does not
+answer the probe or the diff ends the refresh too, and it is read in full
+once it answers them. One that refuses them, or answers with something `bdi`
+cannot read, is read in full there and then.
+
+A journal that fails does not end the refresh, because the beads can still be
+read without it. The next refresh compares with that read, and reads again so
+that the journal is asked again.
 
 **What it leaves stale.** A wisp's dependency on a bead outside the wisps
 moves that bead's `dependent_count` without naming it, since the wisp tables

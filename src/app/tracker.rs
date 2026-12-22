@@ -88,6 +88,8 @@ impl From<RootUnread> for TrackerState {
 ///
 /// The commit the tracker stood at and the beads the read found are kept as
 /// well, so that a read once the tracker moves asks only for what changed.
+/// They are kept through every refresh that fails, so that a tracker too slow
+/// to answer is not asked for everything it holds once it does.
 #[derive(Clone)]
 pub(super) struct ReadAt {
     project: Project,
@@ -98,9 +100,26 @@ pub(super) struct ReadAt {
     draws_trees: bool,
     speaks_until: Option<DateTime<Utc>>,
     beads: Vec<Arc<Bead>>,
+    /// A refresh since has failed, or this read's journal did, so the next
+    /// one reads again though nothing has moved.
+    must_read_again: bool,
 }
 
 impl ReadAt {
+    /// This read, once a refresh made over it has failed.
+    pub(super) fn after_a_failure(self) -> Self {
+        Self {
+            must_read_again: true,
+            ..self
+        }
+    }
+
+    /// Whether what `project`'s tracker holds now can be had from this read
+    /// and what changed since.
+    fn can_be_moved_on(&self, project: &Project) -> bool {
+        self.stood_at.is_some() && self.project == *project
+    }
+
     /// Whether a read taken against this still says what the tracker would
     /// say now.
     fn still_speaks_for(
@@ -112,7 +131,8 @@ impl ReadAt {
         draws_trees: bool,
         now: DateTime<Utc>,
     ) -> bool {
-        self.project == *project
+        !self.must_read_again
+            && self.project == *project
             && self.fingerprint == fingerprint
             && self.named == *named
             && self.roots == *roots
@@ -122,38 +142,40 @@ impl ReadAt {
 
     /// Every bead the tracker says may have changed since this read, where it
     /// can say.
-    fn changed_since(&self, tracker: &dyn Tracker, project: &Project) -> Option<BTreeSet<String>> {
-        if self.project != *project {
-            return None;
+    fn changed_since(
+        &self,
+        tracker: &dyn Tracker,
+        project: &Project,
+    ) -> Result<Option<BTreeSet<String>>, RunFailure> {
+        match &self.stood_at {
+            Some(then) if self.project == *project => {
+                tracker.changed_since(&then.commit, &self.fingerprint)
+            }
+            _ => Ok(None),
         }
-        let then = self.stood_at.as_ref()?;
-        tracker.changed_since(&then.commit, &self.fingerprint)
     }
 
     /// Every bead the tracker holds now, as this read with each of `changed`
-    /// read again. A bead apart from either commit is read again too, since
-    /// a diff between the commits and the working set says nothing of a
-    /// change made and undone there.
+    /// read again, or `None` where this read cannot be moved on. A bead apart
+    /// from either commit is read again too, since a diff between the commits
+    /// and the working set says nothing of a change made and undone there.
     fn moved_on(
         &self,
         tracker: &dyn Tracker,
         mut changed: BTreeSet<String>,
         now: &StoodAt,
-    ) -> Option<Vec<Arc<Bead>>> {
+    ) -> Option<Result<Vec<Arc<Bead>>, RunFailure>> {
         let then = self.stood_at.as_ref()?;
         changed.extend(then.uncommitted.iter().cloned());
         changed.extend(now.uncommitted.iter().cloned());
-        if changed.len() > MOST_CHANGED {
-            return None;
-        }
-        let mut beads: Vec<Arc<Bead>> = self
-            .beads
-            .iter()
-            .filter(|bead| !changed.contains(&bead.id) && !bead.is_wisp())
-            .cloned()
-            .collect();
-        beads.extend(tracker.among(&changed).ok()?);
-        Some(beads)
+        Some(tracker.among(&changed).map(|read_again| {
+            self.beads
+                .iter()
+                .filter(|bead| !changed.contains(&bead.id) && !bead.is_wisp())
+                .cloned()
+                .chain(read_again)
+                .collect()
+        }))
     }
 }
 
@@ -165,12 +187,36 @@ struct StoodAt {
     uncommitted: BTreeSet<String>,
 }
 
-/// The most changed beads read by id rather than with the whole tracker.
+impl StoodAt {
+    /// Where `tracker` stood when it was last probed, where it can say.
+    fn of(tracker: &dyn Tracker) -> Result<Option<Self>, RunFailure> {
+        let Some(commit) = tracker.commit() else {
+            return Ok(None);
+        };
+        Ok(tracker.uncommitted()?.map(|uncommitted| Self {
+            commit,
+            uncommitted,
+        }))
+    }
+}
+
+/// What `answer` says of a tracker, where a failure to answer is not one to
+/// end the refresh for.
 ///
-/// ponytail: a fixed count, chosen so their ids fit easily on one command
-/// line. Size it from the standing read if a bulk write ever makes the
-/// difference matter.
-const MOST_CHANGED: usize = 1000;
+/// Over a read that can be moved on, every failure ends it, because the next
+/// refresh asks only for what changed since that read, and the whole tracker
+/// is the heaviest thing to ask of a server that has just failed at something
+/// small. Otherwise the whole tracker has to be read whatever this says, so
+/// only a server that did not answer ends it.
+fn said<T>(
+    answer: Result<Option<T>, RunFailure>,
+    can_be_moved_on: bool,
+) -> Result<Option<T>, RunFailure> {
+    match answer {
+        Err(failure) if !can_be_moved_on && !failure.went_unanswered() => Ok(None),
+        answer => answer,
+    }
+}
 
 /// The soonest instant after `read_at` at which this tracker would answer
 /// differently with nothing written, or `None` where it holds nothing back.
@@ -189,11 +235,11 @@ pub(super) enum Refresh {
     /// to replace it with. `as_of` is as `Read` gives it.
     Unchanged { as_of: Option<DateTime<Utc>> },
     /// What the tracker says now, and what it was read against. `None` where
-    /// the probe could not answer, which has every later refresh read in full
-    /// rather than compare against a state nobody established. `as_of` is
-    /// when another process last vouched for what it says, where the tracker
-    /// answered from what that process read, and nothing where it was read
-    /// as it was asked.
+    /// the tracker has no probe or its answer could not be read, which has
+    /// every later refresh read in full rather than compare against a state
+    /// nobody established. `as_of` is when another process last vouched for
+    /// what it says, where the tracker answered from what that process read,
+    /// and nothing where it was read as it was asked.
     ///
     /// `at` and `work` are behind a box because `Unchanged` is the usual
     /// answer and carries only its date: a project that has not moved would
@@ -227,11 +273,11 @@ pub(super) enum Tailed {
 /// plus whatever opening the tracker costs, against the four a changed one
 /// still costs on top of them.
 ///
-/// A tracker that cannot answer its fingerprint is read the slow way: an
-/// error there means "read it the slow way", never "nothing changed". A
-/// tracker with no fingerprint to offer says so with `None` and is read the
-/// slow way every time. A refresh nothing will be compared with later does
-/// not ask for one at all.
+/// A tracker with no fingerprint to offer says so with `None` and is read the
+/// slow way every time. One that failed to answer is never taken for one that
+/// has not moved, and `said` gives when the failure ends the refresh. A
+/// refresh nothing will be compared with later does not ask for a fingerprint
+/// at all.
 ///
 /// The journal is read after `since` before the beads are, so every record
 /// read has a bead read at least as new as it. The diffs naming the beads to
@@ -257,9 +303,11 @@ pub(super) fn refresh_project(
     let tracker = trackers.of(project)?;
     let as_of = tracker.as_of();
 
-    let probed = probing
-        .then(|| tracker.fingerprint().and_then(Result::ok))
-        .flatten();
+    let can_be_moved_on = standing.is_some_and(|standing| standing.can_be_moved_on(project));
+    let probed = said(
+        probing.then(|| tracker.fingerprint()).flatten().transpose(),
+        can_be_moved_on,
+    )?;
     let named: BTreeSet<String> = beads_named_here(panes, project, cfg)
         .map(str::to_string)
         .collect();
@@ -275,15 +323,14 @@ pub(super) fn refresh_project(
     let ((stood_at, changed), journal) = together(
         || {
             together(
-                || {
-                    probed.as_ref().and_then(|_| {
-                        Some(StoodAt {
-                            commit: tracker.commit()?,
-                            uncommitted: tracker.uncommitted()?,
-                        })
-                    })
+                || match probed {
+                    Some(_) => StoodAt::of(tracker.as_ref()),
+                    None => Ok(None),
                 },
-                || laid_over.and_then(|standing| standing.changed_since(tracker.as_ref(), project)),
+                || match laid_over {
+                    Some(standing) => standing.changed_since(tracker.as_ref(), project),
+                    None => Ok(None),
+                },
             )
         },
         || match since {
@@ -291,7 +338,8 @@ pub(super) fn refresh_project(
             None => tracker.events_head().map(|read| read.map(Tailed::Head)),
         },
     );
-    let changed = changed.map(|mut changed| {
+    let stood_at = said(stood_at, can_be_moved_on)?;
+    let changed = said(changed, can_be_moved_on)?.map(|mut changed| {
         changed.extend(journalled(&journal));
         changed
     });
@@ -300,7 +348,7 @@ pub(super) fn refresh_project(
         || match laid_over.zip(stood_at.as_ref()).zip(changed).and_then(
             |((standing, now), changed)| standing.moved_on(tracker.as_ref(), changed, now),
         ) {
-            Some(beads) => Ok(beads),
+            Some(moved_on) => moved_on,
             None => tracker.all(),
         },
         project,
@@ -309,8 +357,8 @@ pub(super) fn refresh_project(
         draws_trees,
         now,
     )?;
-    let journal_answered = !matches!(journal, Some(Err(_)));
-    let at = probed.filter(|_| journal_answered).map(|fingerprint| {
+    let journal_failed = matches!(journal, Some(Err(_)));
+    let at = probed.map(|fingerprint| {
         Box::new(ReadAt {
             project: project.clone(),
             fingerprint,
@@ -320,6 +368,7 @@ pub(super) fn refresh_project(
             draws_trees,
             speaks_until: work.speaks_until,
             beads: work.beads.clone(),
+            must_read_again: journal_failed,
         })
     });
     Ok(Refresh::Read {
@@ -740,7 +789,7 @@ mod tests {
     use crate::app::run;
     use crate::app::{Collection, Wanted};
     use crate::collect::agents::testing::{named, pane, Fake as Provider};
-    use crate::collect::run::testing::Rendezvous;
+    use crate::collect::run::testing::{a_failed_dial, Rendezvous};
     use crate::collect::run::{Ran, Retained};
     use crate::collect::tracker::testing::{Asked, Fake, Fakes};
     use crate::model::snapshot::{FailedProject, Filter, Snapshot, TrackerState, Tree};
@@ -1605,6 +1654,27 @@ dunwich = ["dun-c3"]
         *work
     }
 
+    /// One refresh of `trackers` over `standing`, its journal asked only for
+    /// its end.
+    fn refreshed_over(trackers: &Fakes, standing: Option<&ReadAt>) -> Result<Refresh, OpenFailure> {
+        let cfg = one_project();
+        refresh_project(
+            trackers,
+            &cfg.projects[0],
+            &cfg,
+            &[],
+            true,
+            standing,
+            true,
+            None,
+            now(),
+        )
+    }
+
+    fn torn() -> RunFailure {
+        RunFailure::parse("bd", "a torn line")
+    }
+
     fn titles(work: &ProjectWork) -> BTreeMap<&str, &str> {
         work.beads
             .iter()
@@ -1894,18 +1964,22 @@ dunwich = ["dun-c3"]
             Some(commit.to_string())
         }
 
-        fn changed_since(&self, commit: &str, _fingerprint: &str) -> Option<BTreeSet<String>> {
+        fn changed_since(
+            &self,
+            commit: &str,
+            _fingerprint: &str,
+        ) -> Result<Option<BTreeSet<String>>, RunFailure> {
             let before_the_write = ["c1", "c2"].contains(&commit);
-            Some(
+            Ok(Some(
                 (self.written.load(Ordering::SeqCst) && before_the_write)
                     .then(|| "dun-7.1".to_string())
                     .into_iter()
                     .collect(),
-            )
+            ))
         }
 
-        fn uncommitted(&self) -> Option<BTreeSet<String>> {
-            Some(BTreeSet::new())
+        fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
+            Ok(Some(BTreeSet::new()))
         }
 
         fn among(&self, ids: &BTreeSet<String>) -> Result<Vec<Arc<Bead>>, RunFailure> {
@@ -1931,8 +2005,6 @@ dunwich = ["dun-c3"]
     /// Whatever stops the tracker saying what changed has it read in full.
     #[test]
     fn a_tracker_that_cannot_say_what_changed_is_read_in_full() {
-        let too_many: Vec<String> = (0..=MOST_CHANGED).map(|n| format!("dun-x{n}")).collect();
-        let too_many: Vec<&str> = too_many.iter().map(String::as_str).collect();
         let cases = [
             (
                 "no commit stood",
@@ -1951,22 +2023,14 @@ dunwich = ["dun-c3"]
                     .moved()
                     .at_commit("c2")
                     .changing(&[])
-                    .failing(Asked::Uncommitted, RunFailure::parse("bd", "a torn line")),
+                    .without_a_diff_from_its_commit(),
             ),
             (
                 "the standing read could not say what differed from its commit",
                 dunwich_tracker()
                     .at_commit("c1")
-                    .failing(Asked::Uncommitted, RunFailure::parse("bd", "a torn line")),
+                    .without_a_diff_from_its_commit(),
                 dunwich_tracker().moved().at_commit("c2").changing(&[]),
-            ),
-            (
-                "too many changed",
-                dunwich_tracker().at_commit("c1"),
-                dunwich_tracker()
-                    .moved()
-                    .at_commit("c2")
-                    .changing(&too_many),
             ),
         ];
         for (why, before, after) in cases {
@@ -1981,33 +2045,148 @@ dunwich = ["dun-c3"]
         }
     }
 
-    /// Kept, the fingerprint would skip every later read while nothing else
-    /// moved, and the journal would go unread and unreadable that long.
+    /// A server too slow to answer a small question is not asked the largest
+    /// one instead.
     #[test]
-    fn a_read_whose_journal_would_not_answer_is_not_compared_against() {
+    fn a_call_that_fails_over_a_standing_read_ends_the_read() {
+        for question in [
+            Asked::Fingerprint,
+            Asked::Changed,
+            Asked::Uncommitted,
+            Asked::Among,
+        ] {
+            let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+            let failure = failing(FailureKind::Unavailable);
+            let trackers = dunwich_with(
+                dunwich_tracker()
+                    .moved()
+                    .at_commit("c2")
+                    .changing(&["dun-7.1"])
+                    .failing(question, failure.clone()),
+            );
+
+            let ended = refreshed_over(&trackers, Some(&standing)).err();
+
+            assert_eq!(ended, Some(OpenFailure::Refused(failure)), "{question:?}");
+            let asked = trackers.tracker("dunwich").asked();
+            assert!(!asked.contains(&Asked::All), "{question:?}: {asked:?}");
+        }
+    }
+
+    /// Read whole here, the tracker would leave nothing to compare with and
+    /// be read whole again at the next refresh.
+    #[test]
+    fn a_first_read_whose_server_does_not_answer_a_small_question_is_not_made() {
+        for question in [Asked::Fingerprint, Asked::Uncommitted] {
+            let unanswered = a_failed_dial("bd sql");
+            let trackers = dunwich_with(
+                dunwich_tracker()
+                    .at_commit("c1")
+                    .failing(question, unanswered.clone()),
+            );
+
+            let ended = refreshed_over(&trackers, None).err();
+
+            assert_eq!(
+                ended,
+                Some(OpenFailure::Refused(unanswered)),
+                "{question:?}"
+            );
+            let asked = trackers.tracker("dunwich").asked();
+            assert!(!asked.contains(&Asked::All), "{question:?}: {asked:?}");
+        }
+    }
+
+    /// A tracker that answers the diff with something `bdi` cannot read is
+    /// read whole each time it moves, and never lost for want of the diff.
+    #[test]
+    fn a_tracker_whose_diff_cannot_be_read_is_read_in_full_each_time_it_moves() {
+        let unreadable = |tracker: Fake| dunwich_with(tracker.failing(Asked::Uncommitted, torn()));
+        let first = unreadable(dunwich_tracker().at_commit("c1"));
+        let Ok(Refresh::Read { at, .. }) = refreshed_over(&first, None) else {
+            panic!("a project nothing has read is read in full")
+        };
+
+        let moved = unreadable(dunwich_tracker().moved().at_commit("c2").changing(&[]));
+        let again = refreshed_over(&moved, at.as_deref());
+
+        assert!(matches!(again, Ok(Refresh::Read { .. })));
+        for trackers in [first, moved] {
+            assert!(trackers.tracker("dunwich").asked().contains(&Asked::All));
+        }
+    }
+
+    /// A read of the tracker the config named before says nothing of the one
+    /// it names now, so that one's first read is judged as any first read is.
+    #[test]
+    fn a_project_moved_to_another_tracker_is_read_in_full_where_its_diff_cannot_be_read() {
+        let mut elsewhere = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        elsewhere.project.path = "/srv/elsewhere".into();
         let trackers = dunwich_with(
-            dunwich_tracker().failing(Asked::EventsHead, RunFailure::parse("bd", "a torn line")),
+            dunwich_tracker()
+                .at_commit("c2")
+                .failing(Asked::Uncommitted, torn()),
         );
-        let cfg = one_project();
 
-        let refreshed = refresh_project(
-            &trackers,
-            &cfg.projects[0],
-            &cfg,
-            &[],
-            true,
-            None,
-            true,
-            None,
-            now(),
-        )
-        .expect("the beads are read");
+        let read = refreshed_over(&trackers, Some(&elsewhere));
 
-        let Refresh::Read { at, journal, .. } = refreshed else {
+        assert!(matches!(read, Ok(Refresh::Read { .. })));
+        assert!(trackers.tracker("dunwich").asked().contains(&Asked::All));
+    }
+
+    /// The beads were read, so the next refresh asks for what changed since
+    /// them, and asks the journal again though nothing has moved.
+    #[test]
+    fn a_read_whose_journal_would_not_answer_is_compared_with_and_never_stood_on() {
+        let standing = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        let at_c2 = || {
+            dunwich_holding(DUNWICH_MOVED)
+                .moved()
+                .at_commit("c2")
+                .changing(&["dun-7.2"])
+        };
+        let unread = dunwich_with(at_c2().failing(Asked::Events(3), torn()));
+        let Refresh::Read { at, journal, .. } = read_over_since(&unread, &standing, 3) else {
+            panic!("a moved tracker is read")
+        };
+        assert!(matches!(journal, Some(Err(_))));
+
+        let answering = dunwich_with(at_c2().journalling(Vec::new()));
+        let again = read_over_since(&answering, &at.expect("the beads were read"), 3);
+
+        assert!(matches!(
+            again,
+            Refresh::Read {
+                journal: Some(Ok(_)),
+                ..
+            }
+        ));
+        for trackers in [unread, answering] {
+            let asked = trackers.tracker("dunwich").asked();
+            assert!(!asked.contains(&Asked::All), "{asked:?}");
+        }
+    }
+
+    /// The same for a first read, whose journal is asked only for its end.
+    #[test]
+    fn a_first_read_whose_journal_would_not_answer_is_not_stood_on() {
+        let trackers = dunwich_with(
+            dunwich_tracker()
+                .at_commit("c1")
+                .changing(&[])
+                .failing(Asked::EventsHead, torn()),
+        );
+        let Ok(Refresh::Read { at, journal, .. }) = refreshed_over(&trackers, None) else {
             panic!("a project nothing has read is read in full")
         };
         assert!(matches!(journal, Some(Err(_))));
-        assert!(at.is_none(), "the next refresh reads in full");
+
+        let again = refreshed_over(&trackers, at.as_deref());
+
+        assert!(matches!(again, Ok(Refresh::Read { .. })));
+        let asked = trackers.tracker("dunwich").asked();
+        let in_full = asked.iter().filter(|was| **was == Asked::All).count();
+        assert_eq!(in_full, 1, "{asked:?}");
     }
 
     /// The defect this rule replaces. Every seat stood down, so nothing was
@@ -2685,12 +2864,16 @@ dunwich = ["dun-404"]
             Tracker::commit(&self.inner)
         }
 
-        fn changed_since(&self, commit: &str, fingerprint: &str) -> Option<BTreeSet<String>> {
+        fn changed_since(
+            &self,
+            commit: &str,
+            fingerprint: &str,
+        ) -> Result<Option<BTreeSet<String>>, RunFailure> {
             self.at.arrive("changed_since");
             Tracker::changed_since(&self.inner, commit, fingerprint)
         }
 
-        fn uncommitted(&self) -> Option<BTreeSet<String>> {
+        fn uncommitted(&self) -> Result<Option<BTreeSet<String>>, RunFailure> {
             self.at.arrive("uncommitted");
             Tracker::uncommitted(&self.inner)
         }
