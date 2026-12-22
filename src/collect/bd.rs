@@ -4190,6 +4190,26 @@ mod tests {
         );
     }
 
+    /// A setting is compared with what the standing read saw. One never
+    /// committed differs from every commit, and holding still it has moved
+    /// nothing.
+    #[test]
+    fn a_setting_that_holds_still_leaves_the_diff_to_say_what_changed() {
+        let runner = FakeRunner::default()
+            .with(
+                &spelled(PROBE_CALL),
+                &probed(&[("config k", "a"), ("issues", "b")]),
+            )
+            .with(&spelled(DIFF_CALL), r#"[{"id":"p-1"}]"#);
+        let tracker = opened(&runner);
+        tracker.fingerprint();
+
+        assert_eq!(
+            tracker.changed_since("c1", "config k=a,issues=a"),
+            Ok(Some(BTreeSet::from(["p-1".to_string()])))
+        );
+    }
+
     /// What differs from the commit is the diff from the commit the probe
     /// stood at, whatever moved since.
     #[test]
