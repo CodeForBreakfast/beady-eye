@@ -227,9 +227,12 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use crate::collect::bd::Write;
+    use crate::collect::hc;
+    use crate::collect::run::{FailureKind, RunFailure};
     use crate::config::Scope;
     use crate::model::join::BeadKey;
     use crate::model::snapshot::{a_provider, Filter, ProviderState as State, A_PROVIDER};
+    use crate::model::types::PaneKey;
     use crate::view::draw::tests::*;
     use crate::view::Action;
 
@@ -631,6 +634,37 @@ mod tests {
             drawn[0].trim_end(),
             "arkham · ark-1 · not closed: ark-1 is already closed"
         );
+    }
+
+    #[test]
+    fn a_focus_refused_with_no_room_beside_the_keys_takes_the_foot() {
+        let not_focused = Said::NotFocused {
+            pane: PaneKey {
+                session: hc::SESSION.to_string(),
+                id: "t7".to_string(),
+            },
+            why: RunFailure {
+                kind: FailureKind::NoWindow,
+                ..RunFailure::not_installed("herdr-app", "not there")
+            },
+        };
+
+        let drawn = Painted::of(
+            status_bar(
+                &[],
+                Some(&not_focused),
+                None,
+                &a_key_row(),
+                Spine::default(),
+                false,
+                80,
+            ),
+            80,
+            1,
+        )
+        .rows();
+
+        assert_eq!(drawn[0].trim_end(), phrase::said(&not_focused));
     }
 
     /// Beside a notice the refusal keeps what the notice leaves it, cut
