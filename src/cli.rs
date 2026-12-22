@@ -2121,6 +2121,49 @@ detached
         );
     }
 
+    /// Refused as the arguments are parsed, so before any config is read.
+    #[test]
+    fn bdi_web_refuses_an_address_with_no_port_and_shows_one_that_has_it() {
+        for portless in [
+            "127.0.0.1",
+            "localhost",
+            "localhost:",
+            "8000",
+            "::1",
+            "[::1]",
+            "[::1]:",
+        ] {
+            for after in [&[][..], &["8000"]] {
+                let asked = [&["bdi", "web", "--listen", portless][..], after].concat();
+                let refused = Cli::try_parse_from(&asked)
+                    .err()
+                    .unwrap_or_else(|| panic!("{asked:?} was taken"))
+                    .to_string();
+                assert!(
+                    refused.contains(portless)
+                        && refused.contains("the port is missing")
+                        && refused.contains("127.0.0.1:8000"),
+                    "{asked:?} said: {refused}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bdi_web_takes_an_address_or_a_host_name_with_a_port() {
+        for address in [
+            "127.0.0.1:8000",
+            "127.0.0.1:0",
+            "localhost:8000",
+            "[::1]:8000",
+        ] {
+            match Cli::parse_from(["bdi", "web", "--listen", address]).passing {
+                Some(Passing::Web { listen, .. }) => assert_eq!(listen, address),
+                _ => panic!("bdi web parsed as something else"),
+            }
+        }
+    }
+
     /// `bdi web` takes writes only where `--writes` turns them on.
     #[test]
     fn bdi_web_takes_writes_only_when_told_to() {
