@@ -31,6 +31,7 @@ pub struct Listing<'a> {
     beads: Vec<Listed<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    behind_the_journal: &'a [String],
     watched_by_unknown: &'a [String],
 }
 
@@ -167,6 +168,7 @@ impl<'a> Listing<'a> {
             beads,
             failed_projects: &snapshot.failed_projects,
             unread_trees: unread_trees(snapshot),
+            behind_the_journal: &snapshot.behind_the_journal,
             watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }
@@ -183,6 +185,7 @@ pub struct ReadyListing<'a> {
     ready: Vec<Listed<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    behind_the_journal: &'a [String],
     watched_by_unknown: &'a [String],
 }
 
@@ -209,6 +212,7 @@ impl<'a> ReadyListing<'a> {
             ready,
             failed_projects: &snapshot.failed_projects,
             unread_trees: unread_trees(snapshot),
+            behind_the_journal: &snapshot.behind_the_journal,
             watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }
@@ -236,6 +240,7 @@ pub struct DependencyListing<'a> {
     waiting: Vec<Waiting<'a>>,
     failed_projects: &'a [FailedProject],
     unread_trees: Vec<UnreadTree<'a>>,
+    behind_the_journal: &'a [String],
     watched_by_unknown: &'a [String],
 }
 
@@ -500,6 +505,7 @@ impl<'a> DependencyListing<'a> {
                         .any(|key| key.project == tree.project && key.id == tree.root)
                 })
                 .collect(),
+            behind_the_journal: &snapshot.behind_the_journal,
             watched_by_unknown: &snapshot.watched_by_unknown,
         }
     }

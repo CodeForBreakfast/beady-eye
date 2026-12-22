@@ -695,6 +695,7 @@ pub(super) fn open_failure(failure: &OpenFailure) -> TrackerFailure {
             error: error.clone(),
         },
         OpenFailure::NoCredential => TrackerFailure::NoCredential,
+        OpenFailure::StillReading => TrackerFailure::StillReading,
         OpenFailure::Refused(refusal) => tracker_failure(refusal),
     }
 }

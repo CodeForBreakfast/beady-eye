@@ -532,14 +532,18 @@ impl Collection {
             self.reach_across(cfg);
             match self.draw(cfg, trackers, panes, out_of_reach, provider, filter, now) {
                 Ok(mut snapshot) => {
-                    let unanswered = trackers.unanswered_by_the_watcher();
-                    snapshot.unanswered_by_the_watcher = self
-                        .widened(cfg)
-                        .read()
-                        .map(|project| &project.name)
-                        .filter(|name| unanswered.contains(*name))
-                        .cloned()
-                        .collect();
+                    let read_here = self.widened(cfg);
+                    let in_config_order = |named: BTreeSet<String>| {
+                        read_here
+                            .read()
+                            .map(|project| &project.name)
+                            .filter(|name| named.contains(*name))
+                            .cloned()
+                            .collect()
+                    };
+                    snapshot.unanswered_by_the_watcher =
+                        in_config_order(trackers.unanswered_by_the_watcher());
+                    snapshot.behind_the_journal = in_config_order(trackers.behind_the_journal());
                     snapshot.watcher_down = trackers.the_watcher_is_down();
                     return snapshot;
                 }
@@ -1897,6 +1901,37 @@ mod tests {
         let snap = run(&two_projects(), &no_panes(), &trackers, Filter::All, now());
 
         assert_eq!(snap.unanswered_by_the_watcher, ["dunwich", "ferry"]);
+    }
+
+    /// Trackers whose watcher has not caught up on `projects`.
+    struct Behind {
+        inner: Fakes,
+        projects: BTreeSet<String>,
+    }
+
+    impl Trackers for Behind {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.inner.of(project)
+        }
+
+        fn behind_the_journal(&self) -> BTreeSet<String> {
+            self.projects.clone()
+        }
+    }
+
+    #[test]
+    fn a_snapshot_names_the_projects_behind_their_journal() {
+        let trackers = Behind {
+            inner: Fakes::default()
+                .with("dunwich", Fake::holding(Vec::new()))
+                .with("ferry", Fake::holding(Vec::new())),
+            projects: ["ferry".to_string()].into(),
+        };
+
+        let snap = run(&two_projects(), &no_panes(), &&trackers, Filter::All, now());
+
+        assert_eq!(snap.behind_the_journal, ["ferry"]);
+        assert_eq!(snap.unanswered_by_the_watcher, Vec::<String>::new());
     }
 
     /// Trackers whose watcher has gone.

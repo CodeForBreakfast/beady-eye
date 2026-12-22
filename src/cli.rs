@@ -596,6 +596,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             Utc::now(),
         );
         snapshot.narrow_to(&cfg.roots.named_beads());
+        say_what_is_behind(&snapshot);
         print_document(&serde_json::to_string_pretty(&snapshot)?)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -608,6 +609,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             EnvironmentCache::here(),
             Utc::now(),
         );
+        say_what_is_behind(&snapshot);
         print_document(&beads_document(
             &snapshot,
             cli.view.ready,
@@ -780,6 +782,15 @@ fn print_document(document: &str) -> std::io::Result<()> {
     }
 }
 
+/// Name on stderr each project whose rows are older than its last write, for
+/// a reader who takes the document without looking at the list naming them.
+fn say_what_is_behind(snapshot: &Snapshot) {
+    if !snapshot.behind_the_journal.is_empty() {
+        let said = crate::view::phrase::behind_the_journal(&snapshot.behind_the_journal);
+        let _ = writeln!(std::io::stderr(), "bdi: {said}");
+    }
+}
+
 /// What `bdi --beads` writes: the dependency trees of the beads `named`
 /// where it names any, or else every unfinished bead, or under `--ready`
 /// the beads the ready list draws, in its order, each kept as `only` says
@@ -842,8 +853,8 @@ fn through_the_watcher<O: Trackers>(cfg: &Config, watcher_at: Option<&Path>, own
 }
 
 /// How long a run that reads once waits for the watcher to have read each
-/// project as far as its journal reached, before reading the project
-/// itself. A watcher following the project's stream has usually caught up
+/// project as far as its journal reached, before taking the project as the
+/// watcher last read it and saying so. A watcher following the project's stream has usually caught up
 /// within a few seconds of a write.
 const CATCHING_UP_FOR: Duration = Duration::from_secs(15);
 

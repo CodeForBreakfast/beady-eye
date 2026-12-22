@@ -340,6 +340,7 @@ pub fn build(
         conflicts: joined.conflicts.clone(),
         projects_named_without_git: cfg.projects_named_without_git(),
         unanswered_by_the_watcher: Vec::new(),
+        behind_the_journal: Vec::new(),
         watcher_down: false,
         watched_by_unknown: Vec::new(),
         collected: trees,
