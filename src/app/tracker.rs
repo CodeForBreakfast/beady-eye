@@ -2116,6 +2116,24 @@ dunwich = ["dun-c3"]
         }
     }
 
+    /// A read of the tracker the config named before says nothing of the one
+    /// it names now, so that one's first read is judged as any first read is.
+    #[test]
+    fn a_project_moved_to_another_tracker_is_read_in_full_where_its_diff_cannot_be_read() {
+        let mut elsewhere = standing_after(&dunwich_with(dunwich_tracker().at_commit("c1")));
+        elsewhere.project.path = "/srv/elsewhere".into();
+        let trackers = dunwich_with(
+            dunwich_tracker()
+                .at_commit("c2")
+                .failing(Asked::Uncommitted, torn()),
+        );
+
+        let read = refreshed_over(&trackers, Some(&elsewhere));
+
+        assert!(matches!(read, Ok(Refresh::Read { .. })));
+        assert!(trackers.tracker("dunwich").asked().contains(&Asked::All));
+    }
+
     /// The beads were read, so the next refresh asks for what changed since
     /// them, and asks the journal again though nothing has moved.
     #[test]
