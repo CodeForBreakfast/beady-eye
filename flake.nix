@@ -175,7 +175,7 @@
               buildGoModule = args: prevArgs.buildGoModule (args // {
                 patches = (args.patches or [ ])
                   ++ [ ./nix/bd-modules-past-their-fixes.patch ];
-                vendorHash = "sha256-x2Q/cDQRLmErqkl8kB1phZklKZzEXh0BP0LcE5uqAsI=";
+                vendorHash = "sha256-121rFtTwMUS/MPjAZ4I8wy57GgMPGytyZaBIVU1Ivbc=";
               });
             });
           }))).beads;
@@ -3697,11 +3697,29 @@ and a second line"
             git.buildInputs;
           makeFlags = git.makeFlags ++ [ "NO_OPENSSL=1" "NO_CURL=1" ];
         });
+        # nixpkgs' Go and gh are both behind the fixes of known CVEs, so the
+        # image's gh is built with a later Go and with its modules moved, by a
+        # patch made the way bd's is. The Go goes once nixpkgs carries 1.27.5,
+        # and the patch once its gh requires golang.org/x/net v0.64.0.
+        imageGo = pkgs.go_1_27.overrideAttrs {
+          version = "1.27.5";
+          src = pkgs.fetchurl {
+            url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+            hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+          };
+        };
+        imageGh = (pkgs.gh.override {
+          buildGoModule = pkgs.buildGo127Module.override { go = imageGo; };
+        }).overrideAttrs (gh: {
+          patches = (gh.patches or [ ])
+            ++ [ ./nix/gh-modules-past-their-fixes.patch ];
+          vendorHash = "sha256-3Wg83fmfeiGVzxoDcsdVCaqhk30t38H2CbD2t8ZrS9g=";
+        });
         imageRoot = pkgs.buildEnv {
           name = "beady-eye-image-root";
           paths = [
             beady-eye
-            pkgs.gh
+            imageGh
             bd
             imageGit
             pkgs.bash
