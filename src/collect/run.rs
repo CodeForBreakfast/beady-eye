@@ -1126,26 +1126,23 @@ impl Runner for RealRunner {
 /// whatever it printed first.
 fn answered(program: &str, args: &[&str], env: &Env, out: Output) -> Result<String, Box<Printed>> {
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let said = (program == BD && stderr.trim().is_empty())
+        let mut said = String::from_utf8_lossy(&out.stderr).into_owned();
+        if let Some(error) = (program == BD)
             .then(|| error_on_stdout(&out.stdout))
-            .flatten();
+            .flatten()
+        {
+            said.push_str(&error);
+        }
         return Err(Box::new(Printed {
-            failure: RunFailure::exited(
-                program,
-                args,
-                env,
-                out.status.code(),
-                said.as_deref().unwrap_or(&stderr),
-            ),
+            failure: RunFailure::exited(program, args, env, out.status.code(), &said),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         }));
     }
     String::from_utf8(out.stdout).map_err(|e| Printed::nothing(RunFailure::parse(program, e)))
 }
 
-/// The error bd prints as an object on stdout, with nothing on stderr, where
-/// a query run with `--json` fails.
+/// The error bd prints as an object on stdout, and not on stderr, where a
+/// query run with `--json` fails.
 fn error_on_stdout(stdout: &[u8]) -> Option<String> {
     let printed: serde_json::Value = serde_json::from_slice(stdout).ok()?;
     printed["error"].as_str().map(str::to_string)
@@ -2183,19 +2180,18 @@ mod tests {
     }
 
     /// Measured 2026-12-22 on bd 1.3.4: under `--json` a query's error is an
-    /// object on stdout with nothing on stderr, and without it the same words
-    /// are on stderr.
-    fn a_failed_query(says: &str) -> [Output; 2] {
+    /// object on stdout and not on stderr, where bd still prints its warnings.
+    /// Without it the same words are on stderr.
+    fn a_failed_query(says: &str) -> [Output; 3] {
         let output = |stdout: String, stderr: String| Output {
             status: ExitStatus::from_raw(1 << 8),
             stdout: stdout.into_bytes(),
             stderr: stderr.into_bytes(),
         };
+        let object = format!("{{\n  \"error\": \"{says}\",\n  \"schema_version\": 1\n}}\n");
         [
-            output(
-                format!("{{\n  \"error\": \"{says}\",\n  \"schema_version\": 1\n}}\n"),
-                String::new(),
-            ),
+            output(object.clone(), String::new()),
+            output(object, "Warning: a hook is out of date\n".to_string()),
             output(String::new(), format!("Error: {says}\n")),
         ]
     }
