@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use beady_eye::collect::changes::testing::socket_temp_dir;
 use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
 use terminal::web::{bdi_web, bdi_web_saying_into, get, until_it_has_read};
 
@@ -333,7 +334,10 @@ const PAST_A_LOOK_AT_THE_CONFIG: Duration = Duration::from_secs(4);
 /// The missing config is no fault, so nothing is said of it while it serves.
 #[test]
 fn a_web_with_no_config_serves_the_directory_bd_tracks_and_says_nothing_of_it() {
-    let cwd = nowhere("web-tracked");
+    // Short enough for the socket the run opens under it, which would be
+    // something to say on stderr were it refused.
+    let cwd = socket_temp_dir().join(format!("bdi-web-tracked-{}", std::process::id()));
+    std::fs::create_dir_all(&cwd).expect("the directory is ours to make");
     let tracker = ShimmedTracker::beside(&cwd);
     tracker.tracks(&cwd);
     tracker.holds(THE_TRACKER);
@@ -373,7 +377,7 @@ fn a_web_with_no_config_does_not_take_up_one_written_later() {
     tracker.tracks(&cwd);
     tracker.holds(THE_TRACKER);
 
-    let (web, address) = bdi_web(&cwd, &tracker, &[], Some(&cwd), &[]);
+    let (web, address) = bdi_web(&cwd, &tracker, &[], None, &[]);
     until_it_has_read(&address);
     std::fs::create_dir_all(cwd.join(".config/beady-eye")).expect("the directory is ours to make");
     std::fs::write(
