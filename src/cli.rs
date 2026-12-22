@@ -254,9 +254,10 @@ enum Passing {
     },
     /// Answer HTTP on an address, such as 0.0.0.0:8080, with the forest as a
     /// read-only web page, and each bead's own page at /<project>/<bead-id>.
-    /// Every configured project is read unless --project names some. Trackers
-    /// are read as the view reads them, through the watcher where one answers,
-    /// and no agent provider is asked, so every tree is drawn.
+    /// Every configured project is read unless --project names some, and with
+    /// no config file, the project bdi web was started in. Trackers are read
+    /// as the view reads them, through the watcher where one answers, and no
+    /// agent provider is asked, so every tree is drawn.
     // Without these resets, a --beads filter given without --beads, or
     // --json or --beads beside an option they conflict with, would be a parse
     // error rather than a refusal.
@@ -270,8 +271,9 @@ enum Passing {
         mut_arg("ready", |arg| arg.conflicts_with(Resettable::Reset))
     )]
     Web {
-        /// The address to take requests on.
-        #[arg(long, value_name = "ADDRESS")]
+        /// The address to take requests on, with its port, such as
+        /// 127.0.0.1:8000.
+        #[arg(long, value_name = "ADDRESS", value_parser = an_address_with_a_port)]
         listen: String,
         /// Answer requests sent to this host name, spelled as a request's Host
         /// header spells it, on any port. Give it once for each name. Requests sent to
@@ -529,9 +531,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     refused.join("\n")
                 );
             }
-            let config = expand_tilde(config.as_deref().unwrap_or(DEFAULT_CONFIG), home);
             return web::web(
-                &config,
+                config.as_deref(),
+                home,
                 listen,
                 web::Hosts(allow_hosts.clone()),
                 *writes,
@@ -571,14 +573,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
     let Settled {
         config: mut cfg,
         read_from,
-    } = match &cli.config {
-        Some(named) => read_config(&RealRunner, &expand_tilde(named, home), &launch),
-        None => config_for_wherever_bdi_was_run(
-            &RealRunner,
-            &expand_tilde(DEFAULT_CONFIG, home),
-            &launch,
-        ),
-    }?;
+    } = named_config_or_wherever_bdi_was_run(cli.config.as_deref(), home, &launch)?;
 
     let filter = cli.view.filter();
     if cli.view.json {
@@ -1249,6 +1244,23 @@ fn scoped(cfg: Config, runner: &dyn Runner, launch: &Launch<'_>) -> anyhow::Resu
     }
 }
 
+/// The config at the path the command line `named`, or where it named none,
+/// the one found where bdi looks or the repository bdi was run in.
+fn named_config_or_wherever_bdi_was_run(
+    named: Option<&str>,
+    home: Option<PathBuf>,
+    launch: &Launch<'_>,
+) -> anyhow::Result<Settled> {
+    match named {
+        Some(named) => read_config(&RealRunner, &expand_tilde(named, home), launch),
+        None => config_for_wherever_bdi_was_run(
+            &RealRunner,
+            &expand_tilde(DEFAULT_CONFIG, home),
+            launch,
+        ),
+    }
+}
+
 /// The config, or — where there is no config file at all — the repository the
 /// current directory sits in. Only an absent file falls back; one that is
 /// there and will not open is still an error.
@@ -1298,6 +1310,21 @@ fn config_for_wherever_bdi_was_run(
         Err(unreadable) => {
             Err(unreadable).with_context(|| format!("reading the config at {}", path.display()))
         }
+    }
+}
+
+/// `address` as written, refused where it has no port. Whether the rest of it
+/// can be listened on is the system's to say, since it may be a host name.
+fn an_address_with_a_port(address: &str) -> Result<String, String> {
+    let bare_ipv6 = address.parse::<std::net::Ipv6Addr>().is_ok();
+    match address.rsplit_once(':') {
+        Some((_, port)) if !bare_ipv6 && !port.is_empty() && !port.ends_with(']') => {
+            Ok(address.to_string())
+        }
+        _ => Err(
+            "the port is missing; write it after the address and a colon, as in 127.0.0.1:8000"
+                .to_string(),
+        ),
     }
 }
 

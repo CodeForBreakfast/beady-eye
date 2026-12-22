@@ -226,15 +226,20 @@ so does every bead that bead names. Each bead has a page of its own at
 `/<project>/<bead-id>`, with the project as the config names it, so anything
 that knows a bead can link to it.
 
-It reads every configured project, through the watcher where one runs.
-Watching, below, has the watcher. `--project <name>`, given once for each, reads only the projects named, as it
-does for the view, so a page can show one tracker without a second config
-file. `--all-projects` reads every project, as no flag does here. It keeps
-each project current as the view does: it polls as `poll`, `--poll` and
+Like the view, it needs no config. Started in a repository beads tracks, with
+no config file, it reads that project, and a config file written while it runs
+waits for the next start.
+
+With a config file, it reads every configured project wherever it was started.
+It reads through the watcher where one runs, and Watching, below, has the
+watcher. `--project <name>`, given once for each, reads only the projects
+named, as it does for the view, so a page can show one tracker without a second
+config file. `--all-projects` reads every project, as no flag does here. It
+keeps each project current as the view does: it polls as `poll`, `--poll` and
 `--no-poll` say, and hears producers on the socket `[changes]` or `--socket`
 names. It takes up an edit to the config as the view does. It asks no agent
-provider, so it shows no agents and no pane, and it draws every tree. That is what `--all` asks of the view, so `--all` is taken
-and changes nothing.
+provider, so it shows no agents and no pane, and it draws every tree. That is
+what `--all` asks of the view, so `--all` is taken and changes nothing.
 
 ```console
 $ bdi web --listen 127.0.0.1:8080 --project arkham

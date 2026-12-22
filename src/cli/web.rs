@@ -7,7 +7,7 @@
 
 use std::io::Read;
 use std::net::{IpAddr, Ipv6Addr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -37,8 +37,9 @@ use crate::view::forest::listed;
 use crate::view::{phrase, Notice};
 
 use super::{
-    arming, not_taking_connections, parses_as_launched, read_config, where_producers_find_this_run,
-    where_this_machine_watches, Launch, Polling, Reading, ViewOptions,
+    arming, named_config_or_wherever_bdi_was_run, not_taking_connections, parses_as_launched,
+    where_producers_find_this_run, where_this_machine_watches, Launch, Polling, Reading, Settled,
+    ViewOptions,
 };
 
 mod live;
@@ -267,8 +268,8 @@ pub(super) fn refusals(view: &ViewOptions) -> Vec<String> {
 }
 
 /// Which projects `bdi web` reads: the ones `view` names, as the view reads
-/// them, and every configured project where it names none, since a page has
-/// no directory it was started in.
+/// them, and every configured project where it names none, since a page is
+/// opened from no directory.
 pub(super) fn reading(view: &ViewOptions) -> Reading {
     match Reading::asked_for(view) {
         Reading::WhereBdiWasStarted => Reading::EveryProject,
@@ -277,15 +278,17 @@ pub(super) fn reading(view: &ViewOptions) -> Reading {
 }
 
 /// Answer requests on `listen` until a signal ends the process, drawing each
-/// from the latest read of the projects `config` and `view` name, for
+/// from the latest read of the projects the config and `view` name, for
 /// requests sent to a name `hosts` allows. Each project is polled, and heard
 /// from, as `view` says. A write is taken only where `writable`, and every
 /// other run refuses it.
 ///
-/// The config is read again as the terminal view reads it, and an edit is
-/// taken up a couple of seconds after it is saved.
+/// The config is the one the terminal view reads for the same `named` file
+/// and `home`. Where that is a file, it is read again as the view reads it,
+/// and an edit is taken up a couple of seconds after it is saved.
 pub(super) fn web(
-    config: &Path,
+    named: Option<&str>,
+    home: Option<PathBuf>,
     listen: &str,
     hosts: Hosts,
     writable: bool,
@@ -297,18 +300,16 @@ pub(super) fn web(
         environment::forget_the_callers_tracker();
     }
     let cwd = std::env::current_dir().context("finding the current directory")?;
-    let cfg = addressable(
-        read_config(
-            &RealRunner,
-            config,
-            &Launch {
-                cwd: &cwd,
-                reading: reading(view),
-                roots: &view.beads,
-            },
-        )?
-        .config,
+    let Settled { config, read_from } = named_config_or_wherever_bdi_was_run(
+        named,
+        home,
+        &Launch {
+            cwd: &cwd,
+            reading: reading(view),
+            roots: &view.beads,
+        },
     )?;
+    let cfg = addressable(config)?;
     let writes_as = match writable {
         true => Some(cfg.web.actor()?.to_string()),
         false => None,
@@ -317,13 +318,15 @@ pub(super) fn web(
         list: listed(None, view.ready),
         roots: cfg.roots.named_beads(),
     };
-    let reload = Reload::watching(
-        config.to_path_buf(),
-        CHECKED_EVERY,
-        cfg.clone(),
-        each_addressable(parses_as_launched(cwd, reading(view), view.beads.clone())),
-        Utc::now(),
-    );
+    let reload = read_from.map(|path| {
+        Reload::watching(
+            path,
+            CHECKED_EVERY,
+            cfg.clone(),
+            each_addressable(parses_as_launched(cwd, reading(view), view.beads.clone())),
+            Utc::now(),
+        )
+    });
     let listener = TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
     let taken = listener
         .local_addr()
@@ -499,24 +502,27 @@ impl<F: Fn(&Heard) + Send + Sync + 'static> Report for PassingOn<F> {
 /// Read each project as `refreshing` says, through `trackers`, holding each
 /// snapshot and the projects that have lapsed as the latest. A config the
 /// reader writes where `reload` looks is held and read under from then on,
-/// each project armed by `arms`. Returns only once nothing can be heard any
-/// longer.
+/// each project armed by `arms`. A run with no `reload` started from no config
+/// file and looks for none. Returns only once nothing can be heard any longer.
 fn keep_reading(
     latest: &Latest,
     trackers: &dyn Trackers,
     mut refreshing: Refreshing,
-    mut reload: Reload,
+    mut reload: Option<Reload>,
     arms: &Arming,
 ) {
     let mut collection = Collection::default();
     let mut broken = false;
     loop {
         let now = Utc::now();
-        taken_up(latest, &mut refreshing, &mut reload, arms, &mut broken, now);
+        if let Some(reload) = &mut reload {
+            taken_up(latest, &mut refreshing, reload, arms, &mut broken, now);
+        }
         if read_what_is_due(latest, trackers, &mut refreshing, &mut collection, now) {
             continue;
         }
-        if !refreshing.wait(now, reload.checks_in(now)) {
+        let checks_in = reload.as_ref().and_then(|reload| reload.checks_in(now));
+        if !refreshing.wait(now, checks_in) {
             return;
         }
     }
@@ -1019,6 +1025,7 @@ fn reply(stream: &TcpStream, status: &str, kind: &str, body: &[u8]) {
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Read;
+    use std::path::Path;
     use std::thread;
 
     use clap::Parser;
@@ -1293,17 +1300,6 @@ mod tests {
         )
     }
 
-    /// A reload that never falls due, so a run reads under `cfg` alone.
-    fn never_reloading(cfg: &Config) -> Reload {
-        Reload::watching(
-            PathBuf::new(),
-            Duration::MAX,
-            cfg.clone(),
-            Box::new(Config::from_toml),
-            Utc::now(),
-        )
-    }
-
     /// A socket path no other test takes.
     fn a_socket(named: &str) -> PathBuf {
         crate::collect::changes::testing::socket_temp_dir()
@@ -1557,8 +1553,7 @@ mod tests {
             let latest = Arc::new(Latest::new(cfg.clone()));
             let trackers = Arc::new(arkhams_tracker());
             {
-                let (cfg, latest, trackers) =
-                    (cfg.clone(), Arc::clone(&latest), Arc::clone(&trackers));
+                let (latest, trackers) = (Arc::clone(&latest), Arc::clone(&trackers));
                 // ponytail: left blocked on the socket once the test is done,
                 // since nothing polls and the socket's writer is never dropped.
                 thread::spawn(move || {
@@ -1566,7 +1561,7 @@ mod tests {
                         &latest,
                         &*trackers,
                         refresh,
-                        never_reloading(&cfg),
+                        None,
                         &arming(Polling::AsConfigured),
                     )
                 });
@@ -1630,7 +1625,7 @@ mod tests {
                     &latest,
                     &*trackers,
                     refresh,
-                    reload,
+                    Some(reload),
                     &arming(Polling::AsConfigured),
                 );
             })
