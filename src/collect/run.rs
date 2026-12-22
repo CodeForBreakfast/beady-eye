@@ -34,7 +34,8 @@ pub enum FailureKind {
     Auth,
     /// The tracker did not answer, or answered in a way we cannot place.
     Unavailable,
-    /// What the command was asked about is not there.
+    /// What the command was asked about is not there: a pane, something on
+    /// GitHub, or what a query of the tracker's store names.
     Gone,
     /// It is there, but too busy to answer; the same command may work later.
     Busy,
@@ -132,13 +133,21 @@ const REFUSAL: &str = "error 1045";
 /// `Dolt server unreachable at <host>: dial tcp: lookup <host>: no such host`.
 /// A server at its cap also drops a connection it has just taken, and bd's
 /// driver says `invalid connection` after `unexpected EOF`. Measured
-/// 2026-11-28 against a server at its 200 connections.
-const NO_ANSWER: [&str; 5] = [
+/// 2026-11-28 against a server at its 200 connections. The rest are what bd
+/// itself takes for a lost connection, in its `isConnectionError`, and what
+/// Go says of a call that ran out of time.
+const NO_ANSWER: [&str; 11] = [
     "unreachable",
     "dial tcp",
     "connection refused",
     "i/o timeout",
     "invalid connection",
+    "bad connection",
+    "connection reset",
+    "lost connection",
+    "broken pipe",
+    "gone away",
+    "deadline exceeded",
 ];
 
 /// What a server at its cap says when it turns a connection away rather
@@ -201,6 +210,22 @@ const RATE_LIMIT: &str = "rate limit";
 /// `--json` absent.
 const TRUNCATED: &str = "events journal truncated";
 const WINDOW: &str = "retained window [";
+
+/// What `bd sql` says before the server's own error for a query it refused,
+/// and how that error ends for a query naming a table, a column, a function
+/// or a commit the store has not got. Measured 2026-12-22 on bd 1.3.4, exit
+/// 1: `Error: query error: Error 1105 (HY000): target commit not found`.
+const REFUSED_QUERY: &str = "query error:";
+const NOT_IN_THE_STORE: [&str; 2] = ["not found", "could not be found"];
+
+/// Whether `said`, lowercased, is a query refused for naming something the
+/// store has not got. Only the server's error is read, because bd prints
+/// warnings beside it.
+fn says_not_in_the_store(said: &str) -> bool {
+    said.lines()
+        .filter_map(|line| line.split_once(REFUSED_QUERY))
+        .any(|(_, error)| NOT_IN_THE_STORE.iter().any(|words| error.contains(words)))
+}
 
 fn retained(said: &str) -> Option<Retained> {
     let window = &said[said.find(WINDOW)? + WINDOW.len()..];
@@ -539,6 +564,12 @@ impl RunFailure {
         self
     }
 
+    /// Whether the tracker did not answer, as opposed to answering in a way
+    /// `bdi` cannot place.
+    pub fn went_unanswered(&self) -> bool {
+        self.ran.as_ref().is_some_and(|ran| ran.unanswered)
+    }
+
     /// The read is left blank here and named by `reading`, because the two
     /// places a parse failure arises know different halves of it. A caller
     /// deserialising an answer it asked for knows both; the runner decoding
@@ -585,6 +616,9 @@ impl RunFailure {
                     ran.at_cap = says_at_cap(&stderr.to_lowercase());
                 }
                 failure
+            }
+            Some(placed) if program == BD && placed.kind == FailureKind::Gone => {
+                placed.ran_as(args, env, Some(stderr))
             }
             Some(placed) => placed.ran_as(args, env, None),
             None if stderr.trim().is_empty() => {
@@ -660,6 +694,11 @@ impl RunFailure {
             .flatten()
         {
             return Some(Self::pruned(window));
+        } else if program == BD && says_not_in_the_store(&said) {
+            (
+                FailureKind::Gone,
+                format!("{program} was asked for something the tracker's store does not hold"),
+            )
         } else if program == GH && said.contains(NOT_ON_GITHUB) {
             (
                 FailureKind::Gone,
@@ -1101,18 +1140,26 @@ impl Runner for RealRunner {
 /// whatever it printed first.
 fn answered(program: &str, args: &[&str], env: &Env, out: Output) -> Result<String, Box<Printed>> {
     if !out.status.success() {
+        let mut said = String::from_utf8_lossy(&out.stderr).into_owned();
+        if let Some(error) = (program == BD)
+            .then(|| error_on_stdout(&out.stdout))
+            .flatten()
+        {
+            said.push_str(&error);
+        }
         return Err(Box::new(Printed {
-            failure: RunFailure::exited(
-                program,
-                args,
-                env,
-                out.status.code(),
-                &String::from_utf8_lossy(&out.stderr),
-            ),
+            failure: RunFailure::exited(program, args, env, out.status.code(), &said),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         }));
     }
     String::from_utf8(out.stdout).map_err(|e| Printed::nothing(RunFailure::parse(program, e)))
+}
+
+/// The error bd prints as an object on stdout, and not on stderr, where a
+/// query run with `--json` fails.
+fn error_on_stdout(stdout: &[u8]) -> Option<String> {
+    let printed: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    printed["error"].as_str().map(str::to_string)
 }
 
 /// Runs one command and hands back all it printed, stderr included, for the
@@ -1579,6 +1626,7 @@ mod tests {
     use super::testing::FakeRunner;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
 
     /// The two shapes bd writes when it cannot open a tracker: a credential
@@ -2142,6 +2190,75 @@ mod tests {
 
         for (said, expected) in placed {
             assert_eq!(classified(said).kind, expected, "on {said:?}");
+        }
+    }
+
+    /// Measured 2026-12-22 on bd 1.3.4: under `--json` a query's error is an
+    /// object on stdout and not on stderr, where bd still prints its warnings.
+    /// Without it the same words are on stderr.
+    fn a_failed_query(says: &str) -> [Output; 3] {
+        let output = |stdout: String, stderr: String| Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: stdout.into_bytes(),
+            stderr: stderr.into_bytes(),
+        };
+        let object = format!("{{\n  \"error\": \"{says}\",\n  \"schema_version\": 1\n}}\n");
+        [
+            output(object.clone(), String::new()),
+            output(object, "Warning: a hook was not found\n".to_string()),
+            output(String::new(), format!("Error: {says}\n")),
+        ]
+    }
+
+    #[test]
+    fn a_failed_query_is_placed_by_its_words_whichever_stream_they_are_on() {
+        let gone = "query error: Error 1105 (HY000): target commit not found";
+        let dropped = [
+            "invalid connection",
+            "driver: bad connection",
+            "read tcp 192.0.2.7:3306: connection reset by peer",
+            "write tcp 192.0.2.7:3306: broken pipe",
+            "Lost connection to MySQL server during query",
+            "MySQL server has gone away",
+            "context deadline exceeded",
+        ]
+        .map(|words| format!("query error: {words}"));
+        let placed = [
+            (gone, FailureKind::Gone, false),
+            ("query error: killed", FailureKind::Unavailable, false),
+        ];
+        for (says, kind, unanswered) in placed.into_iter().chain(
+            dropped
+                .iter()
+                .map(|says| (says.as_str(), FailureKind::Unavailable, true)),
+        ) {
+            for out in a_failed_query(says) {
+                let failure = answered("bd", &["sql"], &Env::new(), out)
+                    .expect_err("bd exited 1")
+                    .failure;
+
+                assert_eq!(failure.kind, kind, "{says}");
+                assert_eq!(failure.went_unanswered(), unanswered, "{says}");
+                let why = failure.ran.and_then(|ran| ran.why).expect("bd's words");
+                assert!(why.ends_with(says), "{why}");
+            }
+        }
+    }
+
+    /// What a statement names that the store has not got, measured on bd
+    /// 1.3.4, against words that only say something else was not found.
+    #[test]
+    fn only_a_query_naming_what_the_store_lacks_is_placed_as_gone() {
+        let placed = |said| RunFailure::from_exit("bd", Some(1), said).kind;
+        for lacking in [
+            "Error: query error: Error 1146 (HY000): table not found: leases",
+            r#"Error: query error: Error 1105 (HY000): column "to_id" could not be found in any table in scope"#,
+            "Error: query error: Error 1105 (HY000): function: 'dolt_hashof_table' not found",
+        ] {
+            assert_eq!(placed(lacking), FailureKind::Gone, "{lacking}");
+        }
+        for said in ["Error: issue not found", "Error: query error: killed"] {
+            assert_eq!(placed(said), FailureKind::Unavailable, "{said}");
         }
     }
 
