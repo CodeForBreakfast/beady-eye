@@ -19,7 +19,6 @@ use serde::Deserialize;
 
 use chrono::{DateTime, Utc};
 use serde::Deserializer;
-use serde_json::value::RawValue;
 use serde_json::Value;
 
 use crate::collect::environment;
@@ -30,7 +29,9 @@ use crate::collect::upstream::UpstreamGate;
 use crate::collect::watched::{self, AsAProducer};
 use crate::config::Project;
 use crate::model::gate;
-use crate::model::types::{Bead, Comment, Dependency, Edge, Printed, Status};
+use crate::model::types::{
+    object_written_either_way, Bead, Comment, Dependency, Edge, Printed, Status,
+};
 
 /// Parse a flat array of bd rows, however the answer that carried them was
 /// asked for. `bd list`, `bd ready` and `bd query` all write the same row.
@@ -54,16 +55,30 @@ pub fn parse_shared_beads(s: &str) -> anyhow::Result<Vec<std::sync::Arc<Bead>>> 
 /// `bd gate list` does on a tracker with no open gates.
 fn parsed(s: &str) -> anyhow::Result<Vec<Bead>> {
     const SHAPE: &str = "bd --json returned a shape we do not understand";
-    let written: Option<Vec<Fields>> = serde_json::from_str(s).context(SHAPE)?;
-    let written = written.unwrap_or_default();
-    match written.into_iter().map(bead_of).collect() {
-        Ok(beads) => Ok(beads),
+    match serde_json::from_str::<Option<Vec<ReadRow>>>(s) {
+        Ok(read) => Ok(read
+            .unwrap_or_default()
+            .into_iter()
+            .map(|ReadRow(bead)| bead)
+            .collect()),
         // A row read out of its map has lost where in the answer it was, so
         // the answer is read again as rows to say where it broke.
         Err(unplaced) => Err(serde_json::from_str::<Vec<Row>>(s)
             .err()
             .unwrap_or(unplaced))
         .context(SHAPE),
+    }
+}
+
+/// One row read straight into its bead, so that an answer of tens of
+/// megabytes is never held as a map of every row at once.
+struct ReadRow(Bead);
+
+impl<'de> Deserialize<'de> for ReadRow {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        bead_of(Fields::deserialize(d)?)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -74,85 +89,7 @@ pub(crate) type Fields = serde_json::Map<String, serde_json::Value>;
 /// and holding the row as its text.
 pub(crate) fn bead_of(written: Fields) -> serde_json::Result<Bead> {
     let printed = Printed::of(&written)?;
-    bead_printed(written, printed)
-}
-
-/// One row as a bead, from the text a watcher sent it as, which is held as
-/// sent rather than printed again.
-pub(crate) fn bead_printed_as(text: &RawValue) -> serde_json::Result<Bead> {
-    bead_printed(serde_json::from_str(text.get())?, Printed::as_sent(text))
-}
-
-fn bead_printed(written: Fields, printed: Printed) -> serde_json::Result<Bead> {
-    let values = values_of(&written);
-    Ok(Row::deserialize(serde_json::Value::Object(written))?.into_bead(values, printed))
-}
-
-/// Every value this row holds that no text field of `Bead` holds, under the
-/// key that names it: a field by its own name, and a member of a field's
-/// object by the two joined with a dot. Beside them, every list of values it
-/// holds under a key named the same way.
-///
-/// A badge reads these through `Bead::value` and `Bead::members`, so what a
-/// row holds is what a badge can draw or test. A field bd grows is drawable
-/// the day bd writes it, and an object-valued one is drawable a member at a
-/// time, without `bdi` learning a thing about either.
-///
-/// `text_of` decides what is one value, and it decides it the same way for a
-/// field, for a member and for a member of a list. The rule is about kinds of
-/// value rather than names of fields, so nothing here moves when bd's schema
-/// does.
-fn values_of(row: &Fields) -> Values {
-    let mut values = Values::default();
-    for (field, value) in row {
-        match object_written_either_way(value) {
-            Some(members) => {
-                for (key, member) in members.iter() {
-                    values.read(format!("{field}.{key}"), member);
-                }
-            }
-            None if Bead::TEXT_FIELDS.contains(&field.as_str()) => {}
-            None => values.read(field.clone(), value),
-        }
-    }
-    values
-}
-
-/// What `values_of` read out of one row: the values, and the lists of them.
-#[derive(Default)]
-struct Values {
-    single: BTreeMap<String, String>,
-    lists: BTreeMap<String, Vec<String>>,
-}
-
-impl Values {
-    /// `value` under `key`, wherever it is one value or a list of some.
-    fn read(&mut self, key: String, value: &serde_json::Value) {
-        if let serde_json::Value::Array(members) = value {
-            let list: Vec<String> = members.iter().filter_map(text_of).collect();
-            if !list.is_empty() {
-                self.lists.insert(key, list);
-            }
-        } else if let Some(text) = text_of(value) {
-            self.single.insert(key, text);
-        }
-    }
-}
-
-/// One value as the text it prints as, or nothing where it is not one value.
-///
-/// A string, a number and a boolean are each one value. A null and an empty
-/// string are both how bd spells something nothing was written to — it writes
-/// the top of a chain as an empty parent — and an array is not one value at
-/// all. Those are no key, which is where a name no row carries already lands.
-/// So is an object, which is what keeps a key naming a whole one from drawing
-/// the blob onto a row.
-fn text_of(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(text) if !text.is_empty() => Some(text.clone()),
-        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Some(value.to_string()),
-        _ => None,
-    }
+    Ok(Row::deserialize(serde_json::Value::Object(written))?.into_bead(printed))
 }
 
 /// One row of a bd listing, in the shape bd writes it, holding only the
@@ -204,6 +141,8 @@ struct Row {
     due_at: Option<DateTime<Utc>>,
     #[serde(default)]
     lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "says_true")]
+    ephemeral: bool,
 }
 
 /// One dependency as a row carries it.
@@ -227,12 +166,11 @@ fn named_bead(target: String) -> (Option<String>, String) {
 }
 
 impl Row {
-    /// This row as a bead, beside every value a badge could name in it.
-    fn into_bead(self, values: Values, printed: Printed) -> Bead {
+    /// This row as a bead, holding the row as `printed`.
+    fn into_bead(self, printed: Printed) -> Bead {
         let row = self;
         Bead {
-            values: values.single,
-            lists: values.lists,
+            ephemeral: row.ephemeral,
             row: printed,
             id: row.id,
             title: row.title,
@@ -282,6 +220,13 @@ fn empty_is_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::E
     Ok(Option::<String>::deserialize(d)?.filter(|parent| !parent.is_empty()))
 }
 
+/// Whether a flag is set, written as a boolean or as the text of one. Any
+/// other value is a flag not set, so that one odd row loses no tracker.
+fn says_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let written = serde_json::Value::deserialize(d)?;
+    Ok(written == true || written == "true")
+}
+
 /// A field bd wrote as null holds what a field bd left out holds: nothing.
 fn null_is_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -323,22 +268,6 @@ fn metadata_written<'de, D: Deserializer<'de>>(d: D) -> Result<Metadata, D::Erro
         .and_then(object_written_either_way)
         .map(|fields| text_of_each(fields.into_owned()))
         .unwrap_or_default())
-}
-
-/// The object a value holds, for a value that is one — either written as an
-/// object, or written as a string spelling one, which is how bd wrote a bead's
-/// metadata until April 2026.
-fn object_written_either_way(
-    value: &serde_json::Value,
-) -> Option<std::borrow::Cow<'_, serde_json::Map<String, serde_json::Value>>> {
-    match value {
-        serde_json::Value::Object(fields) => Some(std::borrow::Cow::Borrowed(fields)),
-        serde_json::Value::String(spelled) => match serde_json::from_str(spelled) {
-            Ok(serde_json::Value::Object(fields)) => Some(std::borrow::Cow::Owned(fields)),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 fn text_of_each(fields: serde_json::Map<String, serde_json::Value>) -> Metadata {
@@ -1325,7 +1254,7 @@ impl Tracker for Reader<'_> {
         );
         let mut beads = listed?;
         beads.extend(rows(&wisps?, "query")?);
-        Ok(beads.into_iter().map(Arc::new).collect())
+        Ok(shared(beads))
     }
 
     /// One call per project rather than one per root, because a tree is
@@ -1346,7 +1275,7 @@ impl Tracker for Reader<'_> {
         } else {
             self.every_bead()
         };
-        beads.map(|beads| beads.into_iter().map(Arc::new).collect())
+        beads.map(shared)
     }
 
     /// bd computes readiness itself and treats it as a state of its own, so
@@ -1576,6 +1505,15 @@ const EPHEMERAL: &str = "ephemeral=true";
 /// is what the phrase around this already says.
 fn rows(out: &str, read: &str) -> Result<Vec<Bead>, RunFailure> {
     parsed(out).map_err(|e| RunFailure::parse("bd", e.root_cause()).reading(read))
+}
+
+/// `beads`, each to be shared. The list is given back the room it no longer
+/// needs: collecting reuses the one the whole beads were in, which is many
+/// times the size of a list of shared ones and lasts as long.
+fn shared(beads: Vec<Bead>) -> Vec<Arc<Bead>> {
+    let mut shared: Vec<Arc<Bead>> = beads.into_iter().map(Arc::new).collect();
+    shared.shrink_to_fit();
+    shared
 }
 
 /// A bd command `bdi bd` passes through, and the flags it is passed with.
@@ -2460,10 +2398,9 @@ mod tests {
     }
 
     /// A text `Bead` holds a field of its own for is drawable under bd's name
-    /// for it, and is held once: a large tracker's descriptions and notes are
-    /// most of what its beads weigh.
+    /// for it, as one it holds only in the row is.
     #[test]
-    fn a_text_held_in_a_field_is_drawable_and_held_once() {
+    fn a_text_held_in_a_field_is_drawable() {
         let rows = r#"[
             {"id":"a","title":"t","status":"open","issue_type":"task",
              "parent":"p","created_by":"ada","assignee":"grace",
@@ -2483,7 +2420,6 @@ mod tests {
             ("notes", "what was noted"),
         ] {
             assert_eq!(bead.value(key).as_deref(), Some(text), "{key} is drawable");
-            assert_eq!(bead.values.get(key), None, "{key} is held once");
         }
     }
 
@@ -2616,6 +2552,100 @@ mod tests {
             None,
             "a list is still no one value"
         );
+    }
+
+    /// A row's free text is held apart from the rest of it, and what a
+    /// consumer is sent of the row is every field all the same.
+    #[test]
+    fn a_row_prints_whole_with_every_field_and_briefly_without_its_free_text() {
+        let row = serde_json::json!({
+            "id": "a", "title": "t", "status": "open", "zenith": 7,
+            "description": "what it is", "notes": "what was noted",
+            "design": "how", "metadata": {"seats": ["ada", 3]},
+        });
+        let serde_json::Value::Object(fields) = row.clone() else {
+            unreachable!("a row is an object")
+        };
+
+        let bead = bead_of(fields.clone()).expect("the row reads");
+
+        assert_eq!(serde_json::to_value(&bead.row).expect("it prints"), row);
+        assert_eq!(bead.row.fields(), fields);
+        assert_eq!(
+            serde_json::to_value(bead.row.brief()).expect("it prints"),
+            serde_json::json!({
+                "id": "a", "title": "t", "status": "open", "zenith": 7,
+                "metadata": {"seats": ["ada", 3]},
+            })
+        );
+    }
+
+    /// A field spelling an object is read a member at a time, and a name with
+    /// a dot of its own is found whichever side of the join the dot is on.
+    #[test]
+    fn a_member_of_any_fields_object_is_read_by_the_field_and_its_name() {
+        let rows = r#"[
+            {"id":"a","title":"t","status":"open",
+             "lease":{"held.by":"ada","hours":4},"spelled":"{\"ticket\":\"HELIO-9\"}",
+             "a":{"b.c":"shallow","b.d":4,"b.e":["x"]},"a.b":{"c":"deep","d":null,"e":[]},
+             "metadata.stage":"soak","metadata.seats":["ada"],
+             "metadata.audit":{"owner":"grace","by":["ada","3"]},
+             "metadata":{"phase":"trial","spelled":"{\"x\":1}"},"design":"{\"stage\":\"rough\"}"}
+        ]"#;
+
+        let bead = &parse_beads(rows).expect("the row parses")[0];
+
+        for (key, text) in [
+            ("lease.held.by", Some("ada")),
+            ("lease.hours", Some("4")),
+            ("spelled.ticket", Some("HELIO-9")),
+            ("a.b.c", Some("deep")),
+            ("a.b.d", Some("4")),
+            ("design.stage", Some("rough")),
+            ("metadata.stage", Some("soak")),
+            ("metadata.phase", Some("trial")),
+            ("metadata.audit.owner", Some("grace")),
+            ("metadata.spelled", Some("{\"x\":1}")),
+            ("metadata.audit", None),
+            ("metadata.seats", None),
+            ("spelled", None),
+            ("lease", None),
+            ("lease.absent", None),
+        ] {
+            assert_eq!(bead.value(key).as_deref(), text, "{key}");
+        }
+        assert_eq!(bead.members("metadata.seats"), ["ada"]);
+        assert_eq!(bead.members("metadata.audit.by"), ["ada", "3"]);
+        assert_eq!(bead.members("a.b.e"), ["x"]);
+    }
+
+    #[test]
+    fn only_a_row_marked_ephemeral_is_a_wisp() {
+        let beads = parse_beads(
+            r#"[{"id":"a","title":"t","status":"open","ephemeral":true},
+                {"id":"b","title":"t","status":"open","ephemeral":"true"},
+                {"id":"c","title":"t","status":"open","ephemeral":"false"},
+                {"id":"d","title":"t","status":"open","ephemeral":null},
+                {"id":"e","title":"t","status":"open"}]"#,
+        )
+        .expect("the rows parse");
+
+        assert_eq!(
+            beads.iter().map(Bead::is_wisp).collect::<Vec<_>>(),
+            [true, true, false, false, false]
+        );
+    }
+
+    /// The room a list of whole beads was in is many times what a list of
+    /// shared ones needs, and a read's list lasts as long as the read does.
+    #[test]
+    fn a_shared_list_keeps_no_room_it_does_not_use() {
+        let rows: Vec<String> = (0..64)
+            .map(|n| format!(r#"{{"id":"a-{n}","title":"t","status":"open"}}"#))
+            .collect();
+        let beads = parse_beads(&format!("[{}]", rows.join(","))).expect("the rows parse");
+
+        assert_eq!(shared(beads).capacity(), 64);
     }
 
     /// A tracker's metadata is arbitrary JSON, and bdi draws it as text. A

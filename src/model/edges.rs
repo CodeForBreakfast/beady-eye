@@ -5,7 +5,7 @@
 //! blocks is the reverse of an edge on some other bead, and that bead can sit
 //! in another tree — or in no tree at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::model::tree::held_by_one_other;
@@ -42,7 +42,14 @@ pub struct Relations {
 }
 
 /// What every bead in the answer is tied to.
+#[cfg(any(test, feature = "testing"))]
 pub fn relations(beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
+    relations_of(&beads.iter().map(|bead| bead.id.as_str()).collect(), beads)
+}
+
+/// What each of `wanted` is tied to, by the whole answer. A tie carries the
+/// other bead's title, so the ties of a bead nothing draws are not kept.
+pub fn relations_of(wanted: &BTreeSet<&str>, beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
     let by_id: BTreeMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), &**b)).collect();
     let related = |id: &str, project: Option<&String>, edge: Edge| {
         let row = by_id.get(id).filter(|_| project.is_none());
@@ -57,6 +64,7 @@ pub fn relations(beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
 
     let mut relations: BTreeMap<String, Relations> = beads
         .iter()
+        .filter(|bead| wanted.contains(bead.id.as_str()))
         .map(|bead| {
             let mut ties = Relations::default();
             for dependency in &bead.dependencies {
@@ -281,6 +289,21 @@ mod tests {
 
     /// Degrade, never disappear: a dependency on a bead the tracker no longer
     /// holds is still a dependency, and the id is all the answer has of it.
+    /// A bead asked about is tied to the whole answer, and one that is not
+    /// asked about has none of its own ties kept.
+    #[test]
+    fn only_the_beads_asked_about_have_their_ties_read() {
+        let beads = parse_shared_beads(BEADS).expect("the rows parse");
+        let every = relations(&beads);
+
+        for bead in &beads {
+            let asked = relations_of(&BTreeSet::from([bead.id.as_str()]), &beads);
+
+            assert_eq!(asked.keys().collect::<Vec<_>>(), [&bead.id]);
+            assert_eq!(asked[&bead.id], every[&bead.id]);
+        }
+    }
+
     #[test]
     fn a_dependency_the_answer_does_not_hold_keeps_its_id_and_nothing_else() {
         assert_eq!(

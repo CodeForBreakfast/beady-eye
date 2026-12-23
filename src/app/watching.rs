@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
+use serde_json::value::RawValue;
 
 use crate::collect::watched::PROTOCOL;
 use crate::config::Reach;
@@ -349,11 +350,6 @@ impl Interest {
         self.closed_too
     }
 
-    /// Whether this is sent each finished bead without its free text.
-    pub fn sends_finished_briefly(&self) -> bool {
-        self.brief
-    }
-
     /// How many beads catching up has looked at.
     #[cfg(test)]
     pub fn examined(&self) -> usize {
@@ -378,21 +374,12 @@ const HEARTBEAT: &str = "heartbeat_at";
 /// Whether `is` tells a connection anything `was` did not, comparing the
 /// rows `briefly` where it was sent and would be sent again without free text.
 fn differs(was: &Held, is: &Held, briefly: bool) -> bool {
-    let (was_row, is_row) = if briefly {
-        (was.bead.row.brief(), is.bead.row.brief())
-    } else {
-        (&was.bead.row, &is.bead.row)
-    };
+    let (was_row, is_row) = (&was.bead.row, &is.bead.row);
     was.ready != is.ready
         || was.blocked_by != is.blocked_by
         || was.bd != is.bd
-        || (was_row != is_row && acted_on(was_row) != acted_on(is_row))
-}
-
-fn acted_on(row: &Printed) -> serde_json::Map<String, serde_json::Value> {
-    let mut fields = row.fields();
-    fields.remove(HEARTBEAT);
-    fields
+        || was_row.brief_differs(is_row, HEARTBEAT)
+        || (!briefly && was_row.free_text_differs(is_row))
 }
 
 fn is_closed(held: &Held) -> bool {
@@ -408,7 +395,14 @@ struct BeadLine<'a> {
     line: &'static str,
     project: &'a str,
     ready: bool,
-    row: &'a Printed,
+    row: SentRow<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SentRow<'a> {
+    Whole(&'a Printed),
+    Briefly(&'a RawValue),
 }
 
 /// `briefly` sends the row without its free text.
@@ -421,7 +415,11 @@ fn bead_line(project: &str, held: &Held, defer_until_reached: bool, briefly: boo
         line: "bead",
         project,
         ready: held.ready,
-        row: if briefly { row.brief() } else { row },
+        row: if briefly {
+            SentRow::Briefly(row.brief())
+        } else {
+            SentRow::Whole(row)
+        },
     })
     .expect("a bead line serialises")
 }

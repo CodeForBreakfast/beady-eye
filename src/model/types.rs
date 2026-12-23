@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -112,14 +112,6 @@ pub struct Bead {
     /// The keys of `metadata` whose values were written as JSON other than a
     /// string.
     pub metadata_not_strings: BTreeSet<String>,
-    /// Every value the row held that no text field here holds, under the key
-    /// that names it: a field by its own name, and a member of a field's
-    /// object by the two joined with a dot. So a field bd grows is drawable
-    /// without `bdi` holding one of its own for it.
-    pub values: BTreeMap<String, String>,
-    /// Every list of values the row held, under the key that names it as in
-    /// `values`, each member that is one value in the order the row wrote it.
-    pub lists: BTreeMap<String, Vec<String>>,
     /// The row's `created_by`. The row's `owner` is an address, which no
     /// surface draws, so it is not held.
     pub created_by: Option<String>,
@@ -139,9 +131,11 @@ pub struct Bead {
     /// A heartbeat renews it with nothing else written, so like
     /// `defer_until` it turns over on the clock.
     pub lease_expires_at: Option<DateTime<Utc>>,
+    /// Whether the row says bd keeps this bead apart from its others.
+    pub ephemeral: bool,
     /// The row as the tracker printed it, every field it wrote whether `bdi`
-    /// reads it or not. The description and notes are read from it rather
-    /// than held beside it.
+    /// reads it or not. The description and notes, and every value no field
+    /// here holds, are read from it rather than held beside it.
     pub row: Printed,
 }
 
@@ -154,27 +148,15 @@ impl Bead {
 
     /// Whether this is a wisp, which bd keeps apart from its other beads.
     pub fn is_wisp(&self) -> bool {
-        self.values
-            .get("ephemeral")
-            .is_some_and(|value| value == "true")
+        self.ephemeral
     }
 
-    /// The keys whose text a field of `Bead` holds, which `values` therefore
-    /// does not.
-    pub const TEXT_FIELDS: [&str; 8] = [
-        "id",
-        "title",
-        "issue_type",
-        "parent",
-        "created_by",
-        "assignee",
-        "description",
-        "notes",
-    ];
-
-    /// The value the row held under `key`, which is what a badge reads. A text
-    /// held in a field is no value when it is empty or spells an object, as in
-    /// `values`. An object's members are values of their own, in `values`.
+    /// The value the row held under `key`, which is what a badge reads: a
+    /// field by its own name, and a member of a field's object by the two
+    /// joined with a dot. So a field bd grows is drawable without `bdi`
+    /// holding one of its own for it. A text held in a field is no value when
+    /// it is empty or spells an object, whose members are values of their
+    /// own.
     pub fn value(&self, key: &str) -> Option<Cow<'_, str>> {
         let text = match key {
             "id" => Some(Cow::Borrowed(self.id.as_str())),
@@ -186,9 +168,10 @@ impl Bead {
             "description" | "notes" => self.row.text(key).map(Cow::Owned),
             _ => {
                 return self
-                    .values
-                    .get(key)
-                    .map(|value| Cow::Borrowed(value.as_str()));
+                    .row
+                    .held_under(key)
+                    .find_map(|held| text_of(&held))
+                    .or_else(|| self.metadata_value(key.strip_prefix(METADATA)?));
             }
         };
         text.filter(|text| {
@@ -200,29 +183,90 @@ impl Bead {
     /// Every value the row held under `key`: the one value where it holds
     /// one, each member of a list, and none where it holds neither.
     pub fn members(&self, key: &str) -> Vec<Cow<'_, str>> {
-        match self.value(key) {
-            Some(value) => vec![value],
-            None => self
-                .lists
-                .get(key)
-                .map(|list| {
-                    list.iter()
-                        .map(|member| Cow::Borrowed(member.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default(),
+        if let Some(value) = self.value(key) {
+            return vec![value];
         }
+        let in_metadata = || {
+            let member = key.strip_prefix(METADATA)?;
+            let member = self.metadata_not_strings.get(member)?;
+            serde_json::from_str(&self.metadata[member]).ok()
+        };
+        self.row
+            .held_under(key)
+            .chain(std::iter::once_with(in_metadata).flatten())
+            .filter_map(|held| match held {
+                serde_json::Value::Array(members) => {
+                    Some(members.iter().filter_map(text_of).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .find(|members| !members.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// The one value the metadata holds under `key`, on the terms `text_of`
+    /// reads one.
+    fn metadata_value(&self, key: &str) -> Option<Cow<'_, str>> {
+        let text = self.metadata.get(key)?;
+        let is_one_value = if self.metadata_not_strings.contains(key) {
+            !text.starts_with(['[', '{']) && text != "null"
+        } else {
+            !text.is_empty()
+        };
+        is_one_value.then_some(Cow::Borrowed(text.as_str()))
+    }
+}
+
+/// What the key naming a member of the metadata begins with.
+const METADATA: &str = "metadata.";
+
+/// One value as the text it prints as, or nothing where it is not one value.
+///
+/// A string, a number and a boolean are each one value. A null and an empty
+/// string are both how bd spells something nothing was written to — it writes
+/// the top of a chain as an empty parent — and an array is not one value at
+/// all. Those are no key, which is where a name no row carries already lands.
+/// So is an object, which is what keeps a key naming a whole one from drawing
+/// the blob onto a row.
+fn text_of(value: &serde_json::Value) -> Option<Cow<'static, str>> {
+    match value {
+        serde_json::Value::String(text) if !text.is_empty() => Some(Cow::Owned(text.clone())),
+        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
+            Some(Cow::Owned(value.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The object a value holds, for a value that is one — either written as an
+/// object, or written as a string spelling one, which is how bd wrote a bead's
+/// metadata until April 2026.
+pub(crate) fn object_written_either_way(
+    value: &serde_json::Value,
+) -> Option<Cow<'_, serde_json::Map<String, serde_json::Value>>> {
+    match value {
+        serde_json::Value::Object(fields) => Some(Cow::Borrowed(fields)),
+        serde_json::Value::String(spelled) => match serde_json::from_str(spelled) {
+            Ok(serde_json::Value::Object(fields)) => Some(Cow::Owned(fields)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
 /// One row as the tracker printed it, held as the JSON text its fields write
-/// out as, which is what a watch line carries.
-#[derive(Debug, Clone)]
-pub struct Printed {
-    whole: Arc<RawValue>,
-    /// The row without its free text, printed the first time it is asked
-    /// for and shared by every copy of the row.
-    brief: Arc<OnceLock<Printed>>,
+/// out as, and shared by every copy of the row.
+///
+/// The free text is held apart from the rest, so that the row can be sent
+/// without it and nothing is held twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed(Arc<Parts>);
+
+#[derive(Debug)]
+struct Parts {
+    brief: Box<RawValue>,
+    /// The fields `FREE_TEXT` names, for a row that holds any.
+    free_text: Option<Box<RawValue>>,
 }
 
 /// The fields `bd list --brief` leaves out of a row.
@@ -235,42 +279,54 @@ const FREE_TEXT: [&str; 6] = [
     "waiters",
 ];
 
+/// A row's fields, each as the text it was printed as.
+type PrintedFields<'a> = BTreeMap<Cow<'a, str>, &'a RawValue>;
+
 impl Printed {
     pub fn of(fields: &serde_json::Map<String, serde_json::Value>) -> serde_json::Result<Self> {
-        Ok(Self {
-            whole: serde_json::value::to_raw_value(fields)?.into(),
-            brief: Arc::default(),
-        })
-    }
-
-    /// Whether the row's brief form is printed already.
-    #[cfg(test)]
-    pub(crate) fn is_printed_brief(&self) -> bool {
-        self.brief.get().is_some()
-    }
-
-    /// A row as a watcher sent it, which it printed with [`Self::of`].
-    pub fn as_sent(text: &RawValue) -> Self {
-        Self {
-            whole: text.to_owned().into(),
-            brief: Arc::default(),
-        }
+        type Fields<'a> = BTreeMap<&'a String, &'a serde_json::Value>;
+        let (free_text, brief): (Fields, Fields) = fields
+            .iter()
+            .partition(|(field, _)| FREE_TEXT.contains(&field.as_str()));
+        Ok(Self(Arc::new(Parts {
+            brief: serde_json::value::to_raw_value(&brief)?,
+            free_text: (!free_text.is_empty())
+                .then(|| serde_json::value::to_raw_value(&free_text))
+                .transpose()?,
+        })))
     }
 
     /// Every field the row holds.
     pub fn fields(&self) -> serde_json::Map<String, serde_json::Value> {
-        serde_json::from_str(self.whole.get()).expect("a row printed from its fields reads back")
+        type Fields = serde_json::Map<String, serde_json::Value>;
+        let mut fields: Fields = read_back(&self.0.brief);
+        if let Some(free_text) = &self.0.free_text {
+            fields.extend(read_back::<Fields>(free_text));
+        }
+        fields
     }
 
     /// The row as `bd list --brief` prints it, without its free text.
-    pub fn brief(&self) -> &Printed {
-        self.brief.get_or_init(|| {
-            let mut fields = self.fields();
-            for field in FREE_TEXT {
-                fields.remove(field);
-            }
-            Self::of(&fields).expect("a row read back from its fields prints")
-        })
+    pub fn brief(&self) -> &RawValue {
+        &self.0.brief
+    }
+
+    /// Whether this row and `other` differ in a field outside their free text,
+    /// but for the field `ignoring`.
+    pub fn brief_differs(&self, other: &Self, ignoring: &str) -> bool {
+        let without = |row: &Self| {
+            let mut fields: serde_json::Map<String, serde_json::Value> = read_back(&row.0.brief);
+            fields.remove(ignoring);
+            fields
+        };
+        !Arc::ptr_eq(&self.0, &other.0)
+            && self.0.brief.get() != other.0.brief.get()
+            && without(self) != without(other)
+    }
+
+    /// Whether this row and `other` differ in their free text.
+    pub fn free_text_differs(&self, other: &Self) -> bool {
+        self.0.free_text() != other.0.free_text()
     }
 
     /// A row saying nothing but `description` and `notes`.
@@ -286,24 +342,80 @@ impl Printed {
 
     /// The text the row holds under `field`, where it holds a string there.
     pub fn text(&self, field: &str) -> Option<String> {
-        match self.fields().remove(field) {
-            Some(serde_json::Value::String(text)) => Some(text),
+        match self.field(field)? {
+            serde_json::Value::String(text) => Some(text),
             _ => None,
         }
     }
-}
 
-impl PartialEq for Printed {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.whole, &other.whole) || self.whole.get() == other.whole.get()
+    /// What the row holds under `key`: a field by its own name, and a member
+    /// of a field's object by the two joined with a dot, the field with the
+    /// longest name first. A field whose text spells an object is that
+    /// object, and so holds nothing under its own name. A member of the
+    /// metadata is left to the bead, which holds each one already.
+    fn held_under<'a>(&'a self, key: &'a str) -> impl Iterator<Item = serde_json::Value> + 'a {
+        let whole = self
+            .field(key)
+            .filter(|value| object_written_either_way(value).is_none());
+        let members = key
+            .rmatch_indices('.')
+            .map(|(dot, _)| (&key[..dot], &key[dot + 1..]))
+            .filter(|(field, _)| *field != "metadata")
+            .filter_map(|(field, member)| {
+                let value = self.field(field)?;
+                object_written_either_way(&value)?.get(member).cloned()
+            });
+        whole.into_iter().chain(members)
+    }
+
+    /// The field `name`, read alone. A badge asks every row for fields few
+    /// rows hold, so a part that never spells the name is not read at all.
+    fn field(&self, name: &str) -> Option<serde_json::Value> {
+        let part = if FREE_TEXT.contains(&name) {
+            self.0.free_text.as_ref()?
+        } else {
+            &self.0.brief
+        };
+        let spelled = serde_json::to_string(name).expect("a name prints");
+        if !part.get().contains(&spelled) {
+            return None;
+        }
+        let value = read_back::<PrintedFields>(part).remove(name)?;
+        Some(serde_json::from_str(value.get()).expect("a field printed from its value reads back"))
     }
 }
 
-impl Eq for Printed {}
+/// Two printed objects that share no field, as one, without reading either.
+fn joined(brief: &str, free_text: &str) -> Box<RawValue> {
+    let between = if brief == "{}" { "" } else { "," };
+    let whole = format!("{}{between}{}", &brief[..brief.len() - 1], &free_text[1..]);
+    RawValue::from_string(whole).expect("two objects join as one")
+}
+
+fn read_back<'a, T: Deserialize<'a>>(part: &'a RawValue) -> T {
+    serde_json::from_str(part.get()).expect("a row printed from its fields reads back")
+}
+
+impl Parts {
+    fn free_text(&self) -> Option<&str> {
+        self.free_text.as_ref().map(|text| text.get())
+    }
+}
+
+impl PartialEq for Parts {
+    fn eq(&self, other: &Self) -> bool {
+        self.brief.get() == other.brief.get() && self.free_text() == other.free_text()
+    }
+}
+
+impl Eq for Parts {}
 
 impl Serialize for Printed {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.whole.serialize(s)
+        match self.0.free_text() {
+            None => self.0.brief.serialize(s),
+            Some(free_text) => joined(self.0.brief.get(), free_text).serialize(s),
+        }
     }
 }
 

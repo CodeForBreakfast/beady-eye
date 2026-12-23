@@ -14,15 +14,13 @@ use serde_json::Value;
 use crate::collect::run::{together, FailureKind, RunFailure};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers};
 use crate::config::{Config, Project};
-use crate::model::edges::{self, Relations};
 use crate::model::join;
 use crate::model::snapshot::{Readiness, TrackerFailure, TrackerState};
 use crate::model::tree::{Assembled, Nesting};
 use crate::model::types::{Bead, Dependency, Pane, Unreadable};
 
-/// One project's roots in id order, each either read or unreadable, what
-/// every bead in the answer is tied to, and when the answer stops speaking
-/// for the tracker with nothing written.
+/// One project's roots in id order, each either read or unreadable, and when
+/// the answer stops speaking for the tracker with nothing written.
 ///
 /// The answer itself is kept too, for the trees of other projects: a bead
 /// waiting on one of this project's beads draws it, and everything beneath
@@ -30,7 +28,6 @@ use crate::model::types::{Bead, Dependency, Pane, Unreadable};
 pub(super) struct ProjectWork {
     pub(super) beads: Vec<Arc<Bead>>,
     pub(super) readiness: Readiness,
-    pub(super) relations: BTreeMap<String, Relations>,
     pub(super) roots: Vec<(String, Result<Assembled, RootUnread>)>,
     pub(super) speaks_until: Option<DateTime<Utc>>,
 }
@@ -447,7 +444,6 @@ fn read_project(
 
     Ok(ProjectWork {
         readiness,
-        relations: edges::relations(&own),
         roots: if draws_trees {
             trees(&own, project, cfg, panes)
         } else {

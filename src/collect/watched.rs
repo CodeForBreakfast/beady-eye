@@ -25,9 +25,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
-use crate::collect::bd::bead_printed_as;
+use crate::collect::bd::{bead_of, Fields};
 use crate::collect::changes::{self, Heard, Report};
 use crate::collect::run::{FailureKind, Ran, RunFailure};
 use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
@@ -1244,11 +1243,10 @@ fn line_of(text: &[u8]) -> Option<Line> {
         line: Cow<'a, str>,
     }
     #[derive(Deserialize)]
-    struct BeadLine<'a> {
+    struct BeadLine {
         project: String,
         bd: BeadReadiness,
-        #[serde(borrow)]
-        row: &'a RawValue,
+        row: Fields,
     }
     if serde_json::from_slice::<Kind>(text).ok()?.line != BEAD {
         return serde_json::from_slice(text).ok();
@@ -1257,7 +1255,7 @@ fn line_of(text: &[u8]) -> Option<Line> {
     Some(Line::Bead {
         project,
         bd,
-        bead: Arc::new(bead_printed_as(row).ok()?),
+        bead: Arc::new(bead_of(row).ok()?),
     })
 }
 
