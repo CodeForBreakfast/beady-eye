@@ -141,7 +141,7 @@ struct Row {
     due_at: Option<DateTime<Utc>>,
     #[serde(default)]
     lease_expires_at: Option<DateTime<Utc>>,
-    #[serde(default, deserialize_with = "null_is_default")]
+    #[serde(default, deserialize_with = "says_true")]
     ephemeral: bool,
 }
 
@@ -218,6 +218,13 @@ fn none_is_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<RowDependency>, 
 /// they all mean the top of a chain.
 fn empty_is_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.filter(|parent| !parent.is_empty()))
+}
+
+/// Whether a flag is set, written as a boolean or as the text of one. Any
+/// other value is a flag not set, so that one odd row loses no tracker.
+fn says_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let written = serde_json::Value::deserialize(d)?;
+    Ok(written == true || written == "true")
 }
 
 /// A field bd wrote as null holds what a field bd left out holds: nothing.
@@ -2580,7 +2587,8 @@ mod tests {
         let rows = r#"[
             {"id":"a","title":"t","status":"open",
              "lease":{"held.by":"ada","hours":4},"spelled":"{\"ticket\":\"HELIO-9\"}",
-             "a.b":{"c":"deep"},"design":"{\"stage\":\"rough\"}"}
+             "a.b":{"c":"deep"},"metadata.stage":"soak","metadata.seats":["ada"],
+             "metadata":{"phase":"trial"},"design":"{\"stage\":\"rough\"}"}
         ]"#;
 
         let bead = &parse_beads(rows).expect("the row parses")[0];
@@ -2591,26 +2599,32 @@ mod tests {
             ("spelled.ticket", Some("HELIO-9")),
             ("a.b.c", Some("deep")),
             ("design.stage", Some("rough")),
+            ("metadata.stage", Some("soak")),
+            ("metadata.phase", Some("trial")),
+            ("metadata.seats", None),
             ("spelled", None),
             ("lease", None),
             ("lease.absent", None),
         ] {
             assert_eq!(bead.value(key).as_deref(), text, "{key}");
         }
+        assert_eq!(bead.members("metadata.seats"), ["ada"]);
     }
 
     #[test]
     fn only_a_row_marked_ephemeral_is_a_wisp() {
         let beads = parse_beads(
             r#"[{"id":"a","title":"t","status":"open","ephemeral":true},
-                {"id":"b","title":"t","status":"open","ephemeral":null},
-                {"id":"c","title":"t","status":"open"}]"#,
+                {"id":"b","title":"t","status":"open","ephemeral":"true"},
+                {"id":"c","title":"t","status":"open","ephemeral":"false"},
+                {"id":"d","title":"t","status":"open","ephemeral":null},
+                {"id":"e","title":"t","status":"open"}]"#,
         )
         .expect("the rows parse");
 
         assert_eq!(
             beads.iter().map(Bead::is_wisp).collect::<Vec<_>>(),
-            [true, false, false]
+            [true, true, false, false, false]
         );
     }
 

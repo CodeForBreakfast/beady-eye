@@ -168,7 +168,12 @@ impl Bead {
             "description" | "notes" => self.row.text(key).map(Cow::Owned),
             _ => {
                 return match key.strip_prefix(METADATA) {
-                    Some(member) => self.metadata_value(member),
+                    Some(member) => self
+                        .row
+                        .field(key)
+                        .as_ref()
+                        .and_then(text_of)
+                        .or_else(|| self.metadata_value(member)),
                     None => self.row.value(key).as_ref().and_then(text_of),
                 };
             }
@@ -186,10 +191,10 @@ impl Bead {
             return vec![value];
         }
         let written = match key.strip_prefix(METADATA) {
-            Some(member) => self
-                .metadata_not_strings
-                .get(member)
-                .and_then(|member| serde_json::from_str(&self.metadata[member]).ok()),
+            Some(member) => self.row.field(key).or_else(|| {
+                let member = self.metadata_not_strings.get(member)?;
+                serde_json::from_str(&self.metadata[member]).ok()
+            }),
             None => self.row.value(key),
         };
         match written {
