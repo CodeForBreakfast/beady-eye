@@ -21,7 +21,7 @@ use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::{OpenFailure, Trackers};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
-use crate::model::edges::{self, Crossed};
+use crate::model::edges::{self, Crossed, Relations};
 use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
 use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, Node, ProviderState, Said, Session,
@@ -234,6 +234,9 @@ struct Reached {
     /// assembles the trees again after each round, and draws only after the
     /// last.
     edges: OnceLock<Crossed>,
+    /// What each bead drawn is tied to, by its project, found when a drawing
+    /// first needs it and kept while the focus stands.
+    relations: OnceLock<BTreeMap<String, BTreeMap<String, Relations>>>,
 }
 
 /// What a set of trees reaching across projects was assembled from.
@@ -330,6 +333,7 @@ impl Collection {
     /// tree where there are none.
     pub fn focus_on(&mut self, beads: impl IntoIterator<Item = BeadKey>) {
         self.focus = beads.into_iter().collect();
+        self.reached.relations = OnceLock::new();
     }
 
     /// Read what `named` names, and draw everything standing.
@@ -924,6 +928,7 @@ impl Collection {
             from: Some(from),
             trees,
             edges: OnceLock::new(),
+            relations: OnceLock::new(),
         };
     }
 
@@ -1036,6 +1041,10 @@ impl Collection {
             .filter(|name| !watching.get(name.as_str()).is_some_and(|said| said.whole))
             .cloned()
             .collect();
+        let relations = self
+            .reached
+            .relations
+            .get_or_init(|| relations_drawn(&focused, &answered));
         let said: BTreeMap<&str, Said> = answered
             .iter()
             .map(|(project, work)| {
@@ -1043,7 +1052,7 @@ impl Collection {
                     *project,
                     Said {
                         readiness: &work.readiness,
-                        relations: &work.relations,
+                        relations: &relations[*project],
                         waiting: edges.waiting.get(*project),
                         elsewhere: edges.elsewhere.get(*project),
                         watching: watching.get(*project),
@@ -1411,6 +1420,30 @@ fn drawn_under(focus: &BTreeSet<BeadKey>, (project, _, read): &Drawn<'_>) -> boo
             }),
             Err(_) => true,
         }
+}
+
+/// What each bead of `drawn` is tied to, by the project whose answer holds it.
+fn relations_drawn(
+    drawn: &[Drawn<'_>],
+    answered: &[(&str, &ProjectWork)],
+) -> BTreeMap<String, BTreeMap<String, Relations>> {
+    let mut ids: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (project, _, read) in drawn {
+        let Ok(assembled) = read else { continue };
+        for (at, bead) in assembled.beads.iter().enumerate() {
+            let own = assembled.external.get(&at).map_or(*project, String::as_str);
+            ids.entry(own).or_default().insert(&bead.id);
+        }
+    }
+    answered
+        .iter()
+        .map(|(project, work)| {
+            let relations = ids.get(project).map_or_else(BTreeMap::new, |ids| {
+                edges::relations_of(ids, &with_own_edges_unprefixed(&work.beads, project))
+            });
+            (project.to_string(), relations)
+        })
+        .collect()
 }
 
 /// The projects holding a blocker some drawn bead waits on, where `scope`

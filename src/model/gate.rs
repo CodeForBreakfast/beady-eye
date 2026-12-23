@@ -149,8 +149,6 @@ pub fn into_its_project_s_repository(gate: Bead, project_repo: Option<&str>) -> 
 fn naming(mut gate: Bead, repo: &str) -> Bead {
     gate.metadata.insert(REPO.to_string(), repo.to_string());
     gate.metadata_not_strings.remove(REPO);
-    gate.values
-        .insert(format!("metadata.{REPO}"), repo.to_string());
     gate
 }
 
