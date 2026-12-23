@@ -5822,6 +5822,14 @@ sent are gone. Once a press has posted, the surface takes no second one. A brows
 posts each line break as CRLF, and the server keeps the line feed alone, as
 the terminal's words have it.
 
+**Told no address, it listens on `127.0.0.1:23239`.** It asks nobody to sign
+in, so only `--listen` opens it to more than the machine. The port spells
+BEADY on a phone keypad. IANA lists it and the 32 above it as unassigned, and
+it is below the ports Linux and macOS give outgoing connections. Where it is
+in use, `bdi web` takes the next free one above it and prints the one it took.
+A port given with `--listen` is never swapped for another, because whoever
+gave it, such as a proxy, expects the page there.
+
 **It answers only the names it was told it serves.** With no sign-in, a page
 elsewhere could point a name of its own at the listener and have a visitor's
 browser read the trackers as that page's own. The request still names the

@@ -252,8 +252,9 @@ enum Passing {
         #[arg(long)]
         config: Option<String>,
     },
-    /// Answer HTTP on an address, such as 0.0.0.0:8080, with the forest as a
-    /// read-only web page, and each bead's own page at /<project>/<bead-id>.
+    /// Serve the forest over HTTP as a read-only web page, and each bead's own
+    /// page at /<project>/<bead-id>. Only this machine can reach the page
+    /// unless --listen gives an address others can.
     /// Every configured project is read unless --project names some, and with
     /// no config file, the project bdi web was started in. Trackers are read
     /// as the view reads them, through the watcher where one answers, and no
@@ -271,10 +272,11 @@ enum Passing {
         mut_arg("ready", |arg| arg.conflicts_with(Resettable::Reset))
     )]
     Web {
-        /// The address to take requests on, with its port, such as
-        /// 127.0.0.1:8000.
+        /// Take requests on this address and port, such as 0.0.0.0:8080.
+        /// Without it bdi web takes 127.0.0.1:23239, which only this machine
+        /// can reach, or the next free port above it where that one is in use.
         #[arg(long, value_name = "ADDRESS", value_parser = an_address_with_a_port)]
-        listen: String,
+        listen: Option<String>,
         /// Answer requests sent to this host name, spelled as a request's Host
         /// header spells it, on any port. Give it once for each name. Requests sent to
         /// localhost or to an address are answered without it, and every other
@@ -534,7 +536,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             return web::web(
                 config.as_deref(),
                 home,
-                listen,
+                listen.as_deref(),
                 web::Hosts(allow_hosts.clone()),
                 *writes,
                 view,
@@ -2185,7 +2187,7 @@ detached
             "[::1]:8000",
         ] {
             match Cli::parse_from(["bdi", "web", "--listen", address]).passing {
-                Some(Passing::Web { listen, .. }) => assert_eq!(listen, address),
+                Some(Passing::Web { listen, .. }) => assert_eq!(listen.as_deref(), Some(address)),
                 _ => panic!("bdi web parsed as something else"),
             }
         }
