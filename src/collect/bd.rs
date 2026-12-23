@@ -2587,7 +2587,8 @@ mod tests {
         let rows = r#"[
             {"id":"a","title":"t","status":"open",
              "lease":{"held.by":"ada","hours":4},"spelled":"{\"ticket\":\"HELIO-9\"}",
-             "a.b":{"c":"deep"},"metadata.stage":"soak","metadata.seats":["ada"],
+             "a":{"b.c":"shallow","b.d":4,"b.e":["x"]},"a.b":{"c":"deep","d":null,"e":[]},
+             "metadata.stage":"soak","metadata.seats":["ada"],
              "metadata.audit":{"owner":"grace","by":["ada","3"]},
              "metadata":{"phase":"trial","spelled":"{\"x\":1}"},"design":"{\"stage\":\"rough\"}"}
         ]"#;
@@ -2599,6 +2600,7 @@ mod tests {
             ("lease.hours", Some("4")),
             ("spelled.ticket", Some("HELIO-9")),
             ("a.b.c", Some("deep")),
+            ("a.b.d", Some("4")),
             ("design.stage", Some("rough")),
             ("metadata.stage", Some("soak")),
             ("metadata.phase", Some("trial")),
@@ -2614,6 +2616,7 @@ mod tests {
         }
         assert_eq!(bead.members("metadata.seats"), ["ada"]);
         assert_eq!(bead.members("metadata.audit.by"), ["ada", "3"]);
+        assert_eq!(bead.members("a.b.e"), ["x"]);
     }
 
     #[test]

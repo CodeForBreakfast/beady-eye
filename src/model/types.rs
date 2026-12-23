@@ -169,9 +169,8 @@ impl Bead {
             _ => {
                 return self
                     .row
-                    .value_outside_metadata(key)
-                    .as_ref()
-                    .and_then(text_of)
+                    .held_under(key)
+                    .find_map(|held| text_of(&held))
                     .or_else(|| self.metadata_value(key.strip_prefix(METADATA)?));
             }
         };
@@ -187,15 +186,22 @@ impl Bead {
         if let Some(value) = self.value(key) {
             return vec![value];
         }
-        let written = self.row.value_outside_metadata(key).or_else(|| {
+        let in_metadata = || {
             let member = key.strip_prefix(METADATA)?;
             let member = self.metadata_not_strings.get(member)?;
             serde_json::from_str(&self.metadata[member]).ok()
-        });
-        match written {
-            Some(serde_json::Value::Array(members)) => members.iter().filter_map(text_of).collect(),
-            _ => Vec::new(),
-        }
+        };
+        self.row
+            .held_under(key)
+            .chain(std::iter::once_with(in_metadata).flatten())
+            .filter_map(|held| match held {
+                serde_json::Value::Array(members) => {
+                    Some(members.iter().filter_map(text_of).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .find(|members| !members.is_empty())
+            .unwrap_or_default()
     }
 
     /// The one value the metadata holds under `key`, on the terms `text_of`
@@ -342,22 +348,24 @@ impl Printed {
         }
     }
 
-    /// What the row holds under `key`: a field by its own name, or a member
-    /// of a field's object by the two joined with a dot. A field whose text
-    /// spells an object is that object, and so holds nothing under its own
-    /// name. A member of the metadata is left to the bead, which holds each
-    /// one already.
-    fn value_outside_metadata(&self, key: &str) -> Option<serde_json::Value> {
-        if let Some(value) = self.field(key) {
-            return object_written_either_way(&value).is_none().then_some(value);
-        }
-        key.match_indices('.')
+    /// What the row holds under `key`: a field by its own name, and a member
+    /// of a field's object by the two joined with a dot, the field with the
+    /// longest name first. A field whose text spells an object is that
+    /// object, and so holds nothing under its own name. A member of the
+    /// metadata is left to the bead, which holds each one already.
+    fn held_under<'a>(&'a self, key: &'a str) -> impl Iterator<Item = serde_json::Value> + 'a {
+        let whole = self
+            .field(key)
+            .filter(|value| object_written_either_way(value).is_none());
+        let members = key
+            .rmatch_indices('.')
             .map(|(dot, _)| (&key[..dot], &key[dot + 1..]))
             .filter(|(field, _)| *field != "metadata")
-            .find_map(|(field, member)| {
+            .filter_map(|(field, member)| {
                 let value = self.field(field)?;
                 object_written_either_way(&value)?.get(member).cloned()
-            })
+            });
+        whole.into_iter().chain(members)
     }
 
     /// The field `name`, read alone. A badge asks every row for fields few
