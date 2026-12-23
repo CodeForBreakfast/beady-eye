@@ -385,6 +385,13 @@ impl Printed {
     }
 }
 
+/// Two printed objects that share no field, as one, without reading either.
+fn joined(brief: &str, free_text: &str) -> Box<RawValue> {
+    let between = if brief == "{}" { "" } else { "," };
+    let whole = format!("{}{between}{}", &brief[..brief.len() - 1], &free_text[1..]);
+    RawValue::from_string(whole).expect("two objects join as one")
+}
+
 fn read_back<'a, T: Deserialize<'a>>(part: &'a RawValue) -> T {
     serde_json::from_str(part.get()).expect("a row printed from its fields reads back")
 }
@@ -405,12 +412,10 @@ impl Eq for Parts {}
 
 impl Serialize for Printed {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let Some(free_text) = &self.0.free_text else {
-            return self.0.brief.serialize(s);
-        };
-        let mut fields: PrintedFields = read_back(&self.0.brief);
-        fields.extend(read_back::<PrintedFields>(free_text));
-        fields.serialize(s)
+        match self.0.free_text() {
+            None => self.0.brief.serialize(s),
+            Some(free_text) => joined(self.0.brief.get(), free_text).serialize(s),
+        }
     }
 }
 
