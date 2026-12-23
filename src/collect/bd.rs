@@ -2588,7 +2588,8 @@ mod tests {
             {"id":"a","title":"t","status":"open",
              "lease":{"held.by":"ada","hours":4},"spelled":"{\"ticket\":\"HELIO-9\"}",
              "a.b":{"c":"deep"},"metadata.stage":"soak","metadata.seats":["ada"],
-             "metadata":{"phase":"trial"},"design":"{\"stage\":\"rough\"}"}
+             "metadata.audit":{"owner":"grace","by":["ada","3"]},
+             "metadata":{"phase":"trial","spelled":"{\"x\":1}"},"design":"{\"stage\":\"rough\"}"}
         ]"#;
 
         let bead = &parse_beads(rows).expect("the row parses")[0];
@@ -2601,6 +2602,9 @@ mod tests {
             ("design.stage", Some("rough")),
             ("metadata.stage", Some("soak")),
             ("metadata.phase", Some("trial")),
+            ("metadata.audit.owner", Some("grace")),
+            ("metadata.spelled", Some("{\"x\":1}")),
+            ("metadata.audit", None),
             ("metadata.seats", None),
             ("spelled", None),
             ("lease", None),
@@ -2609,6 +2613,7 @@ mod tests {
             assert_eq!(bead.value(key).as_deref(), text, "{key}");
         }
         assert_eq!(bead.members("metadata.seats"), ["ada"]);
+        assert_eq!(bead.members("metadata.audit.by"), ["ada", "3"]);
     }
 
     #[test]

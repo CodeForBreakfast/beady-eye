@@ -167,15 +167,12 @@ impl Bead {
             "assignee" => self.assignee.as_deref().map(Cow::Borrowed),
             "description" | "notes" => self.row.text(key).map(Cow::Owned),
             _ => {
-                return match key.strip_prefix(METADATA) {
-                    Some(member) => self
-                        .row
-                        .field(key)
-                        .as_ref()
-                        .and_then(text_of)
-                        .or_else(|| self.metadata_value(member)),
-                    None => self.row.value(key).as_ref().and_then(text_of),
-                };
+                return self
+                    .row
+                    .value_outside_metadata(key)
+                    .as_ref()
+                    .and_then(text_of)
+                    .or_else(|| self.metadata_value(key.strip_prefix(METADATA)?));
             }
         };
         text.filter(|text| {
@@ -190,13 +187,11 @@ impl Bead {
         if let Some(value) = self.value(key) {
             return vec![value];
         }
-        let written = match key.strip_prefix(METADATA) {
-            Some(member) => self.row.field(key).or_else(|| {
-                let member = self.metadata_not_strings.get(member)?;
-                serde_json::from_str(&self.metadata[member]).ok()
-            }),
-            None => self.row.value(key),
-        };
+        let written = self.row.value_outside_metadata(key).or_else(|| {
+            let member = key.strip_prefix(METADATA)?;
+            let member = self.metadata_not_strings.get(member)?;
+            serde_json::from_str(&self.metadata[member]).ok()
+        });
         match written {
             Some(serde_json::Value::Array(members)) => members.iter().filter_map(text_of).collect(),
             _ => Vec::new(),
@@ -350,17 +345,19 @@ impl Printed {
     /// What the row holds under `key`: a field by its own name, or a member
     /// of a field's object by the two joined with a dot. A field whose text
     /// spells an object is that object, and so holds nothing under its own
-    /// name.
-    fn value(&self, key: &str) -> Option<serde_json::Value> {
+    /// name. A member of the metadata is left to the bead, which holds each
+    /// one already.
+    fn value_outside_metadata(&self, key: &str) -> Option<serde_json::Value> {
         if let Some(value) = self.field(key) {
             return object_written_either_way(&value).is_none().then_some(value);
         }
-        key.match_indices('.').find_map(|(dot, _)| {
-            let value = self.field(&key[..dot])?;
-            object_written_either_way(&value)?
-                .get(&key[dot + 1..])
-                .cloned()
-        })
+        key.match_indices('.')
+            .map(|(dot, _)| (&key[..dot], &key[dot + 1..]))
+            .filter(|(field, _)| *field != "metadata")
+            .find_map(|(field, member)| {
+                let value = self.field(field)?;
+                object_written_either_way(&value)?.get(member).cloned()
+            })
     }
 
     /// The field `name`, read alone. A badge asks every row for fields few
