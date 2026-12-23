@@ -433,7 +433,6 @@ fn read_project(
         together(|| tracker.ready(), || tracker.blocked())
     });
     let beads = beads?;
-    let own = with_own_edges_unprefixed(&beads, &project.name);
 
     // An empty readiness set reads as "nothing here is ready", so a tracker
     // that cannot answer must not leave one behind.
@@ -445,11 +444,16 @@ fn read_project(
     Ok(ProjectWork {
         readiness,
         roots: if draws_trees {
-            trees(&own, project, cfg, panes)
+            trees(
+                &with_own_edges_unprefixed(&beads, &project.name),
+                project,
+                cfg,
+                panes,
+            )
         } else {
             Vec::new()
         },
-        speaks_until: speaks_until(&own, now),
+        speaks_until: speaks_until(&beads, now),
         beads,
     })
 }

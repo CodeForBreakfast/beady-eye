@@ -8,7 +8,6 @@
 //! screen. [`Refreshing`] is the one-read-at-a-time schedule `bdi web`
 //! drives.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,15 +16,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::collect::agents::Agents;
 use crate::collect::changes::Heard;
 use crate::collect::tracker::Trackers;
 use crate::config::Config;
-use crate::model::join::OutOfReach;
-use crate::model::snapshot::{AgentProvider, FailedProject};
-use crate::model::types::Pane;
+use crate::model::snapshot::FailedProject;
 
-use super::collection::{Answered, Panes};
+use super::collection::Answered;
 use super::watcher::{Answer, ChangeSource, Said};
 use super::{reads_under, Arming, Asked, Collection, Outstanding, Reading, Wanted, Watched};
 
@@ -158,39 +154,27 @@ impl Refreshing {
 }
 
 /// What a watcher's reads are made through: the collection they are taken
-/// into, the config it reads under, and the agents and trackers it reads.
+/// into, the config it reads under, and the trackers it reads.
 pub struct Watching {
     collection: Collection,
     cfg: Arc<Config>,
-    agents: Box<dyn Agents>,
     trackers: Arc<dyn Trackers + Send + Sync>,
-    /// The panes the latest reads were made against, and what the provider
-    /// said of them, which is what their answers are drawn with. Nothing
-    /// until the first reads start.
-    panes: Option<(Vec<Pane>, AgentProvider, OutOfReach)>,
 }
 
 impl Watching {
-    /// Reads of what `cfg` names, through `agents` and `trackers`, taken
-    /// into a collection that has read nothing yet.
-    pub fn new(
-        cfg: Config,
-        agents: Box<dyn Agents>,
-        trackers: Arc<dyn Trackers + Send + Sync>,
-    ) -> Self {
+    /// Reads of what `cfg` names, through `trackers`, taken into a
+    /// collection that has read nothing yet.
+    pub fn new(cfg: Config, trackers: Arc<dyn Trackers + Send + Sync>) -> Self {
         Self {
             collection: Collection::default(),
             cfg: Arc::new(cfg),
-            agents,
             trackers,
-            panes: None,
         }
     }
 
-    /// Every project `wanted` names that the collection reads.
+    /// Every project `wanted` names that the config reads.
     fn named(&self, wanted: &Wanted) -> Vec<String> {
-        self.collection
-            .widened(&self.cfg)
+        self.cfg
             .read()
             .filter(|project| wanted.names(&project.name))
             .map(|project| project.name.clone())
@@ -206,26 +190,20 @@ impl Watching {
         now: DateTime<Utc>,
         returning: &Returning,
     ) -> Vec<String> {
-        let (panes, provider, out_of_reach) = self.collection.every_pane(self.agents.as_ref());
-        let reading = match self.collection.widened(&self.cfg) {
-            Cow::Borrowed(_) => Arc::clone(&self.cfg),
-            Cow::Owned(widened) => Arc::new(widened),
-        };
         let reads = self.collection.reads_of(
-            &reading,
+            &self.cfg,
             &|project| projects.contains(project),
-            &|project| self.cfg.reads(project),
-            &Arc::from(panes.as_slice()),
+            &|_| false,
+            &Arc::from([]),
             now,
         );
-        self.panes = Some((panes, provider, out_of_reach));
         reads
             .into_iter()
             .map(|read| {
                 let project = read.project().to_string();
                 let (trackers, reading, returning) = (
                     Arc::clone(&self.trackers),
-                    Arc::clone(&reading),
+                    Arc::clone(&self.cfg),
                     returning.clone(),
                 );
                 std::thread::spawn(move || {
@@ -245,20 +223,7 @@ impl Watching {
     /// Take in the reads that `returned` together, telling the watcher what
     /// each project standing has new to say.
     fn took_back(&mut self, returned: Vec<Answered>, told: &mut dyn FnMut(Answer)) -> Watched {
-        let Some((panes, provider, out_of_reach)) = &self.panes else {
-            return self.collection.watching(&self.cfg);
-        };
-        self.collection.took_back(
-            &self.cfg,
-            self.trackers.as_ref(),
-            returned,
-            &Panes {
-                panes,
-                out_of_reach,
-                provider,
-            },
-            told,
-        );
+        self.collection.took_back(&self.cfg, returned, told);
         self.collection.watching(&self.cfg)
     }
 }
@@ -576,9 +541,7 @@ mod tests {
 
     use super::*;
     use crate::app::fixtures::{dunwich, two_projects, HeldBack};
-    use crate::app::watcher::Held;
     use crate::app::Armed;
-    use crate::collect::agents::testing::Fake as Provider;
     use crate::collect::changes::Reported;
     use crate::collect::run::FailureKind;
     use crate::collect::tracker::testing::{Asked, Fakes};
@@ -637,13 +600,9 @@ mod tests {
         (source, tell)
     }
 
-    /// Reads of the two projects through `trackers`, with no agents.
+    /// Reads of the two projects through `trackers`.
     fn watching(trackers: Arc<dyn Trackers + Send + Sync>) -> Watching {
-        Watching::new(
-            two_projects(),
-            Box::new(Provider::holding(Vec::new())),
-            trackers,
-        )
+        Watching::new(two_projects(), trackers)
     }
 
     fn trackers() -> Arc<Fakes> {
@@ -1164,7 +1123,7 @@ mod tests {
 
         let held = hold.lock().unwrap();
         let dunwich = held.of("dunwich").expect("dunwich is held");
-        let beads: &BTreeMap<String, Held> = dunwich.beads.as_ref().expect("dunwich was read");
+        let beads = dunwich.beads.as_ref().expect("dunwich was read");
         assert!(beads["dun-7.2"].ready);
         assert!(dunwich.as_of.is_some());
     }
