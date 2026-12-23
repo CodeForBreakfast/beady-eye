@@ -1080,6 +1080,8 @@ mod tests {
         format!("{:#}", listening_on(address).expect_err("it was taken"))
     }
 
+    /// RFC 5737 keeps 192.0.2.0/24 for documentation, so no machine is given
+    /// an address in it.
     #[test]
     fn an_address_this_machine_does_not_hold_is_refused_with_one_it_does() {
         let said = refused_to_listen_on("192.0.2.1:8000");
@@ -1103,16 +1105,10 @@ mod tests {
         );
     }
 
-    /// A listener on a port the system picked, low enough to leave some above
-    /// it, since macOS picks as high as the last.
     fn holding_a_port_with_others_above_it() -> (TcpListener, u16) {
-        std::iter::repeat_with(|| TcpListener::bind("127.0.0.1:0").expect("a free port"))
-            .map(|held| {
-                let port = held.local_addr().expect("its address").port();
-                (held, port)
-            })
-            .find(|(_, port)| *port < 60_000)
-            .expect("the system picks a port each time")
+        (20_000..60_000)
+            .find_map(|port| Some((TcpListener::bind(("127.0.0.1", port)).ok()?, port)))
+            .expect("a free port")
     }
 
     /// The ports above the one held may be held by anyone, so the one taken
