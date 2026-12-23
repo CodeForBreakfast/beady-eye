@@ -48,10 +48,28 @@ pub fn bdi_web_saying_into(
     exported: &[(&str, &str)],
     stderr: Stdio,
 ) -> (Web, String) {
+    let args = [&["--listen", "127.0.0.1:0"], args].concat();
+    started(home, tracker, &args, runtime_dir, exported, stderr)
+}
+
+/// `bdi web` over `tracker` told no address, and the one it says it is
+/// answering on.
+pub fn bdi_web_told_no_address(home: &Path, tracker: &ShimmedTracker) -> (Web, String) {
+    started(home, tracker, &[], None, &[], Stdio::null())
+}
+
+fn started(
+    home: &Path,
+    tracker: &ShimmedTracker,
+    args: &[&str],
+    runtime_dir: Option<&Path>,
+    exported: &[(&str, &str)],
+    stderr: Stdio,
+) -> (Web, String) {
     let spawned_by = std::process::id();
     let mut command = Command::new(env!("CARGO_BIN_EXE_bdi"));
     command
-        .args(["web", "--listen", "127.0.0.1:0"])
+        .arg("web")
         .args(args)
         .current_dir(home)
         .env("HOME", home)

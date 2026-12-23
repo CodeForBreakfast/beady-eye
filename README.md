@@ -212,13 +212,23 @@ rather than start. Each names its `pull_requests`.
 
 ## In a browser
 
-`bdi web` draws the same trees as a web page, for whoever can reach the
-address it answers on:
+`bdi web` draws the same trees as a web page, and says where it is:
+
+```console
+$ bdi web
+bdi web is answering on http://127.0.0.1:23239
+```
+
+Only the machine it runs on can reach that address. Where the port is in use,
+`bdi web` takes the next free one above it. `--listen` is for another address
+or port, such as one the rest of your network can reach:
 
 ```console
 $ bdi web --listen 0.0.0.0:8080
 bdi web is answering on http://0.0.0.0:8080
 ```
+
+A port given with `--listen` that is in use is an error.
 
 Each line of the page is the line the view draws. A line's box-drawing opens
 or shuts it. A bead's glyph, id and title open the bead beside the trees, and
@@ -242,7 +252,7 @@ provider, so it shows no agents and no pane, and it draws every tree. That is
 what `--all` asks of the view, so `--all` is taken and changes nothing.
 
 ```console
-$ bdi web --listen 127.0.0.1:8080 --project arkham
+$ bdi web --project arkham
 ```
 
 `--ready` opens the ready list on a page whose address names no list. Beads
@@ -268,8 +278,8 @@ refused asks again 15 seconds later, and stays as it was drawn until one is
 taken.
 
 The page asks nobody to sign in. Anyone who can reach the address can read
-every tracker it reads, so listen only where everyone who can reach it may
-read them all.
+every tracker it reads, so give `--listen` only an address where everyone who
+can reach it may read them all.
 
 Started with `--writes`, the page also writes. Each bead's page then offers
 the light-touch writes that Writing back, below, lists, where they apply to the
@@ -310,7 +320,7 @@ actor = "carter"
 ```
 
 ```console
-$ bdi web --listen 127.0.0.1:8080 --writes
+$ bdi web --writes
 ```
 
 `bdi` builds no login. Whatever fronts the page, such as a proxy that signs

@@ -5,8 +5,8 @@
 //! through the watcher where one answers. Each request is drawn afresh from
 //! that snapshot, so what a request costs is the drawing and never a read.
 
-use std::io::Read;
-use std::net::{IpAddr, Ipv6Addr, TcpListener, TcpStream};
+use std::io::{ErrorKind, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -277,7 +277,8 @@ pub(super) fn reading(view: &ViewOptions) -> Reading {
     }
 }
 
-/// Answer requests on `listen` until a signal ends the process, drawing each
+/// Answer requests on `listen`, or on a free port of this machine's own where
+/// there is none, until a signal ends the process, drawing each
 /// from the latest read of the projects the config and `view` name, for
 /// requests sent to a name `hosts` allows. Each project is polled, and heard
 /// from, as `view` says. A write is taken only where `writable`, and every
@@ -289,7 +290,7 @@ pub(super) fn reading(view: &ViewOptions) -> Reading {
 pub(super) fn web(
     named: Option<&str>,
     home: Option<PathBuf>,
-    listen: &str,
+    listen: Option<&str>,
     hosts: Hosts,
     writable: bool,
     view: &ViewOptions,
@@ -327,10 +328,13 @@ pub(super) fn web(
             Utc::now(),
         )
     });
-    let listener = TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
+    let listener = match listen {
+        Some(address) => listening_on(address)?,
+        None => listening_on_the_first_free_port_from(DEFAULT_PORT)?,
+    };
     let taken = listener
         .local_addr()
-        .with_context(|| format!("reading the address {listen} gave"))?;
+        .context("reading the address bdi web took")?;
     println!("bdi web is answering on http://{taken}");
 
     // `told` is held until the run ends, because a run with no watcher and no
@@ -388,6 +392,39 @@ pub(super) fn web(
     keep_reading(&latest, &*trackers, refreshing, reload, &arms);
     drop(told);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The port `bdi web` tries first when it is told no address: BEADY on a phone
+/// keypad. IANA assigns it to nothing, and Linux and macOS give outgoing
+/// connections higher ones.
+const DEFAULT_PORT: u16 = 23239;
+
+fn listening_on(address: &str) -> anyhow::Result<TcpListener> {
+    TcpListener::bind(address).map_err(|error| {
+        let not_held = error.kind() == ErrorKind::AddrNotAvailable;
+        let error = anyhow::Error::new(error).context(format!("listening on {address}"));
+        match address.rsplit_once(':') {
+            Some((_, port)) if not_held => error.context(format!(
+                "this machine does not hold the address in {address}; \
+                 --listen 127.0.0.1:{port} works, and only this machine can reach it"
+            )),
+            _ => error,
+        }
+    })
+}
+
+fn listening_on_the_first_free_port_from(first: u16) -> anyhow::Result<TcpListener> {
+    for port in first..=u16::MAX {
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+            bound => return bound.with_context(|| format!("listening on 127.0.0.1:{port}")),
+        }
+    }
+    anyhow::bail!(
+        "no port of 127.0.0.1 from {first} to {} is free; \
+         give bdi web an address and port with --listen",
+        u16::MAX
+    )
 }
 
 /// `cfg`, where every project it reads has an address a browser keeps.
@@ -1038,6 +1075,59 @@ mod tests {
     use crate::model::join::BeadKey;
     use crate::view::address::COMMENT;
     use crate::view::Said;
+
+    fn refused_to_listen_on(address: &str) -> String {
+        format!("{:#}", listening_on(address).expect_err("it was taken"))
+    }
+
+    #[test]
+    fn an_address_this_machine_does_not_hold_is_refused_with_one_it_does() {
+        let said = refused_to_listen_on("192.0.2.1:8000");
+        assert!(
+            said.contains("this machine does not hold the address in 192.0.2.1:8000")
+                && said.contains("--listen 127.0.0.1:8000"),
+            "said: {said}"
+        );
+    }
+
+    #[test]
+    fn a_port_asked_for_that_is_in_use_is_refused_as_in_use() {
+        let held = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = held.local_addr().expect("its address").to_string();
+        let said = refused_to_listen_on(&address);
+        assert!(
+            said.contains(&format!("listening on {address}"))
+                && said.contains("in use")
+                && !said.contains("does not hold"),
+            "said: {said}"
+        );
+    }
+
+    /// The port held is one the system picked, so the ports above it may be
+    /// held by anyone, and the one taken is only known to be higher.
+    #[test]
+    fn told_no_address_it_counts_up_past_a_port_in_use() {
+        let held = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = held.local_addr().expect("its address").port();
+        let taken = listening_on_the_first_free_port_from(port)
+            .expect("a free port above it")
+            .local_addr()
+            .expect("its address");
+        assert_eq!(taken.ip(), Ipv4Addr::LOCALHOST);
+        assert!(taken.port() > port, "took {taken}, with {port} held");
+    }
+
+    #[test]
+    fn told_no_address_with_no_port_free_it_says_so() {
+        let _held = TcpListener::bind("127.0.0.1:65535");
+        let said = listening_on_the_first_free_port_from(65535)
+            .expect_err("the last port is held")
+            .to_string();
+        assert!(
+            said.contains("127.0.0.1") && said.contains("65535 is free"),
+            "said: {said}"
+        );
+    }
 
     /// What a request for `target` with `method` is answered, with `latest`
     /// held.

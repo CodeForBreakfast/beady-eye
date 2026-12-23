@@ -9,7 +9,7 @@ mod browser;
 mod terminal;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,7 +21,10 @@ use terminal::descriptors::{
     Answered,
 };
 use terminal::shims::ShimmedTracker;
-use terminal::web::{bdi_web, bdi_web_saying_into, fetched, get, get_from, until_it_has_read, Web};
+use terminal::web::{
+    bdi_web, bdi_web_saying_into, bdi_web_told_no_address, fetched, get, get_from,
+    until_it_has_read, Web,
+};
 use terminal::{
     a_home_naming_one_project, a_home_naming_one_project_settled, die_with, EACH_VIEW, THE_ARCHIVE,
     THE_DESCRIBED_SUBTREE, TWO_VIEWS,
@@ -68,6 +71,27 @@ fn serving(home: &Path, beads: &str, args: &[&str]) -> (Web, String, ShimmedTrac
     let (web, address) = bdi_web(home, &tracker, args, Some(home), &[]);
     until_it_has_read(&address);
     (web, address, tracker)
+}
+
+/// The developer running this may have a `bdi web` of their own up, so which
+/// port each takes is theirs to decide, and only where it starts is not.
+#[test]
+fn a_web_told_no_address_serves_this_machine_alone_and_a_second_serves_beside_it() {
+    let home = a_home_naming_one_project("web-no-address");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+
+    let (_first, first) = bdi_web_told_no_address(&home, &tracker);
+    let (_second, second) = bdi_web_told_no_address(&home, &tracker);
+
+    assert_ne!(first, second);
+    for address in [&first, &second] {
+        let taken: SocketAddr = address.parse().expect("an address and a port");
+        assert_eq!(taken.ip(), Ipv4Addr::LOCALHOST);
+        assert!(taken.port() >= 23239, "took {taken}");
+        until_it_has_read(address);
+        assert_eq!(get(address, "/").0, "HTTP/1.1 200 OK");
+    }
 }
 
 /// A server with nowhere a producer or a watcher could be found, such as a
