@@ -53,6 +53,9 @@ struct Read {
     /// be established. The next refresh of this project skips the cascade, or
     /// asks only for what changed, against this alone.
     taken_at: Option<ReadAt>,
+    /// The beads the last read to come back held, kept through any failure
+    /// since, for the next read to share.
+    last_read: Vec<Arc<Bead>>,
 }
 
 /// What a collection is asked to read.
@@ -407,6 +410,11 @@ impl Collection {
                     .get(&project.name)
                     .and_then(|read| read.taken_at.clone()),
                 probing: !self.once,
+                last_read: self
+                    .read
+                    .get(&project.name)
+                    .map(|read| read.last_read.clone())
+                    .unwrap_or_default(),
                 since: self
                     .journals
                     .get(&project.name)
@@ -683,6 +691,7 @@ impl Collection {
                     Read {
                         at: as_of.unwrap_or(now),
                         vouched_elsewhere: as_of.is_some(),
+                        last_read: work.beads.clone(),
                         work: Ok(*work),
                         taken_at: at.map(|at| *at),
                     },
@@ -694,17 +703,19 @@ impl Collection {
                 // it was, would make this failure sticky: the next probe
                 // would match it, and the read that would have recovered is
                 // skipped.
-                let taken_at = self
+                let (taken_at, last_read) = self
                     .read
                     .remove(&project.name)
-                    .and_then(|read| read.taken_at)
-                    .map(ReadAt::after_a_failure);
+                    .map(|read| (read.taken_at, read.last_read))
+                    .unwrap_or_default();
+                let taken_at = taken_at.map(ReadAt::after_a_failure);
                 self.reads_taken += 1;
                 self.read.insert(
                     project.name.clone(),
                     Read {
                         at: now,
                         vouched_elsewhere: false,
+                        last_read,
                         work: Err(open_failure(&failure)),
                         taken_at,
                     },
@@ -1087,6 +1098,7 @@ pub struct ProjectRead {
     panes: Arc<[Pane]>,
     draws_trees: bool,
     standing: Option<ReadAt>,
+    last_read: Vec<Arc<Bead>>,
     probing: bool,
     since: Option<u64>,
     now: DateTime<Utc>,
@@ -1107,6 +1119,7 @@ impl ProjectRead {
             &self.panes,
             self.draws_trees,
             self.standing.as_ref(),
+            &self.last_read,
             self.probing,
             self.since,
             self.now,
@@ -5286,6 +5299,50 @@ prefix = "kad"
 
         assert!(held(&before.answers, "ferry", "fer-2").ready);
         assert!(!held(&after.answers, "ferry", "fer-2").ready);
+    }
+
+    /// Whoever was told of a bead holds it until it changes, so a tracker read
+    /// in full again, and one read again after it could not be reached, hands
+    /// back the same bead and not a second copy of it.
+    #[test]
+    fn a_bead_that_has_not_changed_is_the_same_one_however_its_tracker_is_read_again() {
+        let retitled = DUNWICH_TREE.replacen("lift the", "raise the", 1);
+        let with_ferry = |dunwich: Fake| {
+            Fakes::default()
+                .with("dunwich", dunwich)
+                .with("ferry", ferry_waiting())
+        };
+        let mut collection = Collection::default();
+        let first = watched(
+            &mut collection,
+            &with_ferry(dunwich_tracker()),
+            &Wanted::Everything,
+        );
+        watched(
+            &mut collection,
+            &with_ferry(
+                dunwich_tracker()
+                    .failing(Asked::Fingerprint, failing(FailureKind::Auth))
+                    .failing(Asked::All, failing(FailureKind::Auth)),
+            ),
+            &dunwich_alone(),
+        );
+
+        let again = watched(
+            &mut collection,
+            &with_ferry(dunwich_holding(&retitled).moved()),
+            &dunwich_alone(),
+        );
+
+        let is_the_same = |id: &str| {
+            Arc::ptr_eq(
+                &held(&first.answers, "dunwich", id).bead,
+                &held(&again.answers, "dunwich", id).bead,
+            )
+        };
+        assert!(is_the_same("dun-7.1"));
+        assert!(is_the_same("dun-7.2"));
+        assert!(!is_the_same("dun-7"));
     }
 
     /// Ferry gained a bead nothing ties to dunwich, and its bead waiting on

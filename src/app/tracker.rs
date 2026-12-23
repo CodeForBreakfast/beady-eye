@@ -283,6 +283,9 @@ pub(super) enum Tailed {
 /// again as well. Until a read has found where the journal ends, `since` is
 /// `None` and the journal is asked only for its end.
 ///
+/// A bead that is as `last_read` held it is that same bead, however the
+/// tracker was read.
+///
 /// A project that `draws_trees` has its trees assembled. One read only for
 /// what other projects' trees reach in it has none.
 #[allow(clippy::too_many_arguments)]
@@ -293,6 +296,7 @@ pub(super) fn refresh_project(
     panes: &[Pane],
     draws_trees: bool,
     standing: Option<&ReadAt>,
+    last_read: &[Arc<Bead>],
     probing: bool,
     since: Option<u64>,
     now: DateTime<Utc>,
@@ -342,11 +346,14 @@ pub(super) fn refresh_project(
     });
     let work = read_project(
         tracker.as_ref(),
-        || match laid_over.zip(stood_at.as_ref()).zip(changed).and_then(
-            |((standing, now), changed)| standing.moved_on(tracker.as_ref(), changed, now),
-        ) {
-            Some(moved_on) => moved_on,
-            None => tracker.all(),
+        || {
+            match laid_over.zip(stood_at.as_ref()).zip(changed).and_then(
+                |((standing, now), changed)| standing.moved_on(tracker.as_ref(), changed, now),
+            ) {
+                Some(moved_on) => moved_on,
+                None => tracker.all(),
+            }
+            .map(|read| sharing(last_read, read))
         },
         project,
         cfg,
@@ -374,6 +381,22 @@ pub(super) fn refresh_project(
         as_of,
         journal,
     })
+}
+
+/// `read`, with each bead that is as `last_read` held it the one held there.
+/// Whoever was told of a bead goes on holding it until it changes, so a second
+/// copy of one that has not would last as long.
+fn sharing(last_read: &[Arc<Bead>], read: Vec<Arc<Bead>>) -> Vec<Arc<Bead>> {
+    let held: BTreeMap<&str, &Arc<Bead>> = last_read
+        .iter()
+        .map(|bead| (bead.id.as_str(), bead))
+        .collect();
+    read.into_iter()
+        .map(|bead| match held.get(bead.id.as_str()) {
+            Some(&same) if *same == bead => Arc::clone(same),
+            _ => bead,
+        })
+        .collect()
 }
 
 /// Each bead a record the journal answered with names: the bead it is about,
@@ -1220,6 +1243,7 @@ dunwich = ["dun-4"]
             &[],
             true,
             None,
+            &[],
             true,
             None,
             now(),
@@ -1236,6 +1260,7 @@ dunwich = ["dun-4"]
             &[],
             true,
             at.as_deref(),
+            &[],
             true,
             None,
             now(),
@@ -1626,6 +1651,7 @@ dunwich = ["dun-c3"]
             &[],
             true,
             None,
+            &[],
             true,
             None,
             now(),
@@ -1646,6 +1672,7 @@ dunwich = ["dun-c3"]
             &[],
             true,
             Some(standing),
+            &[],
             true,
             None,
             now(),
@@ -1667,6 +1694,7 @@ dunwich = ["dun-c3"]
             &[],
             true,
             standing,
+            &[],
             true,
             None,
             now(),
@@ -1801,6 +1829,7 @@ dunwich = ["dun-c3"]
             &[],
             true,
             Some(standing),
+            &[],
             true,
             Some(since),
             now(),
