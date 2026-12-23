@@ -1103,12 +1103,23 @@ mod tests {
         );
     }
 
-    /// The port held is one the system picked, so the ports above it may be
-    /// held by anyone, and the one taken is only known to be higher.
+    /// A listener on a port the system picked, low enough to leave some above
+    /// it, since macOS picks as high as the last.
+    fn holding_a_port_with_others_above_it() -> (TcpListener, u16) {
+        std::iter::repeat_with(|| TcpListener::bind("127.0.0.1:0").expect("a free port"))
+            .map(|held| {
+                let port = held.local_addr().expect("its address").port();
+                (held, port)
+            })
+            .find(|(_, port)| *port < 60_000)
+            .expect("the system picks a port each time")
+    }
+
+    /// The ports above the one held may be held by anyone, so the one taken
+    /// is only known to be higher.
     #[test]
     fn told_no_address_it_counts_up_past_a_port_in_use() {
-        let held = TcpListener::bind("127.0.0.1:0").expect("a free port");
-        let port = held.local_addr().expect("its address").port();
+        let (_held, port) = holding_a_port_with_others_above_it();
         let taken = listening_on_the_first_free_port_from(port)
             .expect("a free port above it")
             .local_addr()
