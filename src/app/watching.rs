@@ -5,6 +5,8 @@
 //! kind it is. `docs/design.md`'s *Watching* is the protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -16,7 +18,7 @@ use crate::config::Reach;
 use crate::model::snapshot::{TrackerFailure, TrackerState};
 use crate::model::types::Printed;
 
-use super::watcher::{BeadReadiness, Held};
+use super::watcher::{BeadReadiness, Beads, Held, Moved};
 
 /// What one line asks of the watcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +131,7 @@ pub struct Interest {
     /// The named beads no read has held or reported gone yet, each with when
     /// it was named. A read that began before that may predate the bead.
     undecided: BTreeMap<String, DateTime<Utc>>,
-    known: BTreeMap<String, Known>,
+    known: BTreeMap<Arc<str>, Known>,
     /// The beads the connection was told are gone and that have not been
     /// held since, so a later line does not tell it again.
     told_gone: BTreeSet<String>,
@@ -139,6 +141,9 @@ pub struct Interest {
     starting: bool,
     /// The beads named since the project's beads were last caught up with.
     newly_named: BTreeSet<String>,
+    /// What `catch_up_at` last caught this up with.
+    #[cfg(test)]
+    standing: Option<Beads>,
     /// How many beads catching up has looked at, for a test to count.
     #[cfg(test)]
     examined: usize,
@@ -147,7 +152,7 @@ pub struct Interest {
 /// One bead as a connection knows it.
 #[derive(Debug)]
 struct Known {
-    held: Held,
+    held: Arc<Held>,
     /// Whether the read it was last held from began at or after its
     /// `defer_until`.
     reached: bool,
@@ -208,22 +213,32 @@ impl Interest {
         !self.undecided.is_empty()
     }
 
-    /// `catch_up` with a read that began after every watch.
+    /// `catch_up_at` with a read that began after every watch.
     #[cfg(test)]
     pub fn catch_up(&mut self, project: &str, beads: &BTreeMap<String, Held>) -> Vec<String> {
-        self.catch_up_as_of(project, beads, DateTime::<Utc>::MAX_UTC)
+        self.catch_up_at(project, beads, DateTime::<Utc>::MAX_UTC)
+    }
+
+    /// The lines a connection is sent once `beads` has replaced what it was
+    /// last caught up with, as a hold replaces them.
+    #[cfg(test)]
+    pub fn catch_up_at(
+        &mut self,
+        project: &str,
+        beads: &BTreeMap<String, Held>,
+        as_of: DateTime<Utc>,
+    ) -> Vec<String> {
+        let (beads, moved) = super::watcher::replaced(self.standing.take(), beads.clone());
+        let lines = self.catch_up_moved(project, &beads, &moved, as_of);
+        self.standing = Some(beads);
+        lines.iter().map(Line::to_string).collect()
     }
 
     /// The bead and gone lines that bring this connection up to `beads`, the
     /// whole of what `project` holds as of `as_of`. A named bead that `beads`
     /// lacks is gone only once `as_of` is after it was named, because a read
     /// from before then may predate a bead created just ahead of the watch.
-    pub fn catch_up_as_of(
-        &mut self,
-        project: &str,
-        beads: &BTreeMap<String, Held>,
-        as_of: DateTime<Utc>,
-    ) -> Vec<String> {
+    fn catch_up_as_of(&mut self, project: &str, beads: &Beads, as_of: DateTime<Utc>) -> Vec<Line> {
         let starting = std::mem::take(&mut self.starting);
         self.newly_named.clear();
         let mut lines = Vec::new();
@@ -232,9 +247,10 @@ impl Interest {
             self.examined += beads.len();
         }
 
+        let sent_of: Arc<str> = Arc::from(project);
         for (id, held) in beads {
             if self.covers(id) {
-                lines.extend(self.catch_up_bead(project, id, held, as_of, starting));
+                lines.extend(self.catch_up_bead(&sent_of, id, held, as_of, starting));
             }
         }
 
@@ -242,20 +258,75 @@ impl Interest {
         self.known.retain(|id, known| {
             let held = beads.contains_key(id);
             if !held && known.told {
-                gone.insert(id.clone());
+                gone.insert(id.to_string());
             }
             held
         });
+        lines.extend(self.told_of_the_gone(project, beads, as_of, gone));
+        lines
+    }
+
+    /// As [`Self::catch_up_as_of`], where `beads` has just replaced what this
+    /// connection was last caught up with, and `moved` is what that moved. So
+    /// only those beads are looked at, and the named ones still undecided.
+    pub fn catch_up_moved(
+        &mut self,
+        project: &str,
+        beads: &Beads,
+        moved: &Moved,
+        as_of: DateTime<Utc>,
+    ) -> Vec<Line> {
+        if self.starting {
+            return self.catch_up_as_of(project, beads, as_of);
+        }
+        let named = std::mem::take(&mut self.newly_named);
+        let looking_at: BTreeSet<&str> = moved
+            .beads
+            .iter()
+            .map(|id| &**id)
+            .filter(|id| self.covers(id))
+            .chain(named.iter().map(String::as_str))
+            .collect();
+        #[cfg(test)]
+        {
+            self.examined += looking_at.len();
+        }
+        let sent_of: Arc<str> = Arc::from(project);
+        let mut lines = Vec::new();
+        for id in looking_at {
+            if let Some((id, held)) = beads.get_key_value(id) {
+                lines.extend(self.catch_up_bead(&sent_of, id, held, as_of, false));
+            }
+        }
+        let gone = moved
+            .gone
+            .iter()
+            .filter(|id| self.known.remove(*id).is_some_and(|known| known.told))
+            .map(|id| id.to_string())
+            .collect();
+        lines.extend(self.told_of_the_gone(project, beads, as_of, gone));
+        lines
+    }
+
+    /// The gone lines for `gone`, the beads told that `beads` lacks, and for
+    /// each named bead it lacks as of `as_of`.
+    fn told_of_the_gone(
+        &mut self,
+        project: &str,
+        beads: &Beads,
+        as_of: DateTime<Utc>,
+        mut gone: BTreeSet<String>,
+    ) -> Vec<Line> {
         self.undecided.retain(|id, named_at| {
-            let held = beads.contains_key(id);
+            let held = beads.contains_key(id.as_str());
             let gone_by_now = !held && *named_at <= as_of;
             if gone_by_now && !self.told_gone.contains(id) {
                 gone.insert(id.clone());
             }
             !held && !gone_by_now
         });
-        lines.extend(gone.iter().map(|id| gone_line(project, id)));
-        self.told_gone.retain(|id| !beads.contains_key(id));
+        let lines = gone.iter().map(|id| gone_line(project, id)).collect();
+        self.told_gone.retain(|id| !beads.contains_key(id.as_str()));
         self.told_gone.extend(gone);
         lines
     }
@@ -268,9 +339,9 @@ impl Interest {
     pub fn catch_up_widened_as_of(
         &mut self,
         project: &str,
-        beads: &BTreeMap<String, Held>,
+        beads: &Beads,
         as_of: DateTime<Utc>,
-    ) -> Vec<String> {
+    ) -> Vec<Line> {
         if self.starting {
             return self.catch_up_as_of(project, beads, as_of);
         }
@@ -278,18 +349,23 @@ impl Interest {
         named.extend(self.undecided.keys().cloned());
         let mut lines = Vec::new();
         let mut gone = BTreeSet::new();
+        let sent_of: Arc<str> = Arc::from(project);
         for id in named {
             #[cfg(test)]
             {
                 self.examined += 1;
             }
-            if let Some(held) = beads.get(&id) {
-                lines.extend(self.catch_up_bead(project, &id, held, as_of, false));
+            if let Some((known_as, held)) = beads.get_key_value(id.as_str()) {
+                lines.extend(self.catch_up_bead(&sent_of, known_as, held, as_of, false));
                 self.undecided.remove(&id);
                 self.told_gone.remove(&id);
                 continue;
             }
-            if self.known.remove(&id).is_some_and(|known| known.told) {
+            if self
+                .known
+                .remove(id.as_str())
+                .is_some_and(|known| known.told)
+            {
                 gone.insert(id.clone());
             }
             let gone_by_now = self
@@ -314,12 +390,12 @@ impl Interest {
     /// starts from it.
     fn catch_up_bead(
         &mut self,
-        project: &str,
-        id: &str,
-        held: &Held,
+        project: &Arc<str>,
+        id: &Arc<str>,
+        held: &Arc<Held>,
         as_of: DateTime<Utc>,
         starting: bool,
-    ) -> Option<String> {
+    ) -> Option<Line> {
         let starts_from = self.starts_from(id, held);
         let reached = held.bead.defer_until.is_some_and(|until| until <= as_of);
         let briefly = self.brief && held.bead.status.is_finished();
@@ -335,13 +411,20 @@ impl Interest {
             ),
         };
         let known = Known {
-            held: held.clone(),
+            held: Arc::clone(held),
             reached,
             told: tell || told_before,
             told_briefly: if tell { briefly } else { told_briefly },
         };
-        self.known.insert(id.to_string(), known);
-        tell.then(|| bead_line(project, held, reached, briefly))
+        self.known.insert(Arc::clone(id), known);
+        tell.then(|| {
+            Line::Bead(Told {
+                project: Arc::clone(project),
+                held: Arc::clone(held),
+                defer_until_reached: reached,
+                briefly,
+            })
+        })
     }
 
     /// Whether this is a view's `watch-all`, and so is told which agent
@@ -405,27 +488,68 @@ enum SentRow<'a> {
     Briefly(&'a RawValue),
 }
 
-/// `briefly` sends the row without its free text.
-fn bead_line(project: &str, held: &Held, defer_until_reached: bool, briefly: bool) -> String {
-    let row = &held.bead.row;
-    serde_json::to_string(&BeadLine {
-        bd: &held.bd,
-        blocked_by: &held.blocked_by,
-        defer_until_reached,
-        line: "bead",
-        project,
-        ready: held.ready,
-        row: if briefly {
-            SentRow::Briefly(row.brief())
-        } else {
-            SentRow::Whole(row)
-        },
-    })
-    .expect("a bead line serialises")
+/// One line for a connection. A bead line is printed only as it is written,
+/// because a connection that starts from every bead of every project is owed
+/// far more text than the watcher should hold at once for each of them.
+#[derive(Debug)]
+pub enum Line {
+    Said(String),
+    Bead(Told),
 }
 
-fn gone_line(project: &str, id: &str) -> String {
-    json!({ "line": "gone", "project": project, "id": id }).to_string()
+/// One bead as a connection is told of it.
+#[derive(Debug)]
+pub struct Told {
+    project: Arc<str>,
+    held: Arc<Held>,
+    defer_until_reached: bool,
+    /// Whether the row is sent without its free text.
+    briefly: bool,
+}
+
+impl Line {
+    /// Write this line to `to`, ended.
+    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        match self {
+            Line::Said(said) => to.write_all(said.as_bytes())?,
+            Line::Bead(told) => serde_json::to_writer(&mut *to, &told.line())?,
+        }
+        to.write_all(b"\n")
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Display for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut written = Vec::new();
+        self.write(&mut written).expect("a line prints");
+        let line = String::from_utf8(written).expect("a line is text");
+        f.write_str(line.trim_end_matches('\n'))
+    }
+}
+
+impl Told {
+    fn line(&self) -> BeadLine<'_> {
+        let held = &self.held;
+        let row = &held.bead.row;
+        BeadLine {
+            bd: &held.bd,
+            blocked_by: &held.blocked_by,
+            defer_until_reached: self.defer_until_reached,
+            line: "bead",
+            project: &self.project,
+            ready: held.ready,
+            row: if self.briefly {
+                SentRow::Briefly(row.brief())
+            } else {
+                SentRow::Whole(row)
+            },
+        }
+    }
+}
+
+fn gone_line(project: &str, id: &str) -> Line {
+    Line::Said(json!({ "line": "gone", "project": project, "id": id }).to_string())
 }
 
 /// The agent sessions watching bead `id`, every one of them.
@@ -945,8 +1069,8 @@ mod tests {
     fn a_bead_whose_defer_until_is_reached_is_sent_again_marked_reached() {
         let mut interest = watching(&[project(false)]);
         let deferred = deferred_until("2026-08-30T14:00:00Z");
-        let before = interest.catch_up_as_of("dunwich", &deferred, at("2026-08-30T13:59:00Z"));
-        let after = interest.catch_up_as_of("dunwich", &deferred, at("2026-08-30T14:00:00Z"));
+        let before = interest.catch_up_at("dunwich", &deferred, at("2026-08-30T13:59:00Z"));
+        let after = interest.catch_up_at("dunwich", &deferred, at("2026-08-30T14:00:00Z"));
 
         assert_eq!(reached(&before), [false]);
         assert_eq!(said(&after), ["bead dun-1"]);
@@ -957,8 +1081,8 @@ mod tests {
     fn a_bead_whose_defer_until_was_reached_already_is_not_sent_again() {
         let mut interest = watching(&[project(false)]);
         let deferred = deferred_until("2026-08-30T14:00:00Z");
-        let first = interest.catch_up_as_of("dunwich", &deferred, at("2026-08-30T14:00:00Z"));
-        let later = interest.catch_up_as_of("dunwich", &deferred, at("2026-08-30T14:05:00Z"));
+        let first = interest.catch_up_at("dunwich", &deferred, at("2026-08-30T14:00:00Z"));
+        let later = interest.catch_up_at("dunwich", &deferred, at("2026-08-30T14:05:00Z"));
 
         assert_eq!(reached(&first), [true]);
         assert_eq!(said(&later), Vec::<String>::new());
@@ -1103,12 +1227,9 @@ mod tests {
 
         interest.narrow("dun-9");
 
-        let lines = interest.catch_up_widened_as_of(
-            "dunwich",
-            &beads(&[("dun-9", "open")]),
-            DateTime::<Utc>::MAX_UTC,
-        );
-        assert_eq!(said(&lines), Vec::<String>::new());
+        let (held, _) = super::super::watcher::replaced(None, beads(&[("dun-9", "open")]));
+        let lines = interest.catch_up_widened_as_of("dunwich", &held, DateTime::<Utc>::MAX_UTC);
+        assert!(lines.is_empty(), "{lines:?}");
     }
 
     #[test]

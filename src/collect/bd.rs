@@ -294,6 +294,12 @@ struct BlockedRow {
     blocked_by: Vec<String>,
 }
 
+/// One row of `bd ready`, whose id is all that is read of it.
+#[derive(Deserialize)]
+struct ReadyRow {
+    id: String,
+}
+
 /// The ids a blocker set holds, for a value that is an array of them.
 ///
 /// Anything else bd could write there — a null, a lone string, an object, an
@@ -1288,7 +1294,9 @@ impl Tracker for Reader<'_> {
         let (work, gates) = together(|| self.readied(&[]), || self.readied(&["--type", "gate"]));
         let mut ready = BTreeSet::new();
         for out in [work?, gates?] {
-            ready.extend(rows(&out, "ready")?.into_iter().map(|bead| bead.id));
+            let listed: Option<Vec<ReadyRow>> = serde_json::from_str(&out)
+                .map_err(|e| RunFailure::parse("bd", e).reading("ready"))?;
+            ready.extend(listed.unwrap_or_default().into_iter().map(|row| row.id));
         }
         Ok(ready)
     }

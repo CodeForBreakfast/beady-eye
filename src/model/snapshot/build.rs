@@ -12,8 +12,8 @@ use crate::model::badges;
 use crate::model::edges::{Elsewhere, Named, Related, Relations};
 use crate::model::gate;
 use crate::model::join::{self, BeadKey, Conflict, Joined};
-use crate::model::tree::Assembled;
-use crate::model::types::{Edge, Pane, PaneKey};
+use crate::model::tree::{Assembled, Beyond};
+use crate::model::types::{Bead, Edge, Pane, PaneKey};
 use crate::model::watching::{self, ProjectWatchers, Watching};
 
 use super::filter::{in_flight_first, partition};
@@ -107,7 +107,7 @@ pub fn build_tree(
                 .cloned()
                 .unwrap_or_default();
             if let Some(elsewhere) = said.and_then(|said| said.elsewhere) {
-                held_elsewhere(&mut tied, elsewhere);
+                name_held_elsewhere(&mut tied, elsewhere);
             }
             if let Some(waiting) = said
                 .and_then(|said| said.waiting)
@@ -119,22 +119,15 @@ pub fn build_tree(
                 &gate::in_its_project_s_repository(bead, project_repo),
                 &badges[own],
             );
-            let mut blocked_by = readiness
-                .and_then(|r| r.blocked_by.get(&bead.id))
-                .cloned()
-                .unwrap_or_default();
-            let unseen_by_bd: Vec<String> = blockers_elsewhere(assembled, &project_of, at)
-                .filter(|id| !blocked_by.contains(id))
-                .collect();
-            let ready =
-                readiness.is_some_and(|r| r.ready.contains(&bead.id)) && unseen_by_bd.is_empty();
-            blocked_by.extend(unseen_by_bd);
             let orphaned = assembled.orphaned.get(&at).cloned().unwrap_or_default();
-            blocked_by.retain(|id| {
-                !orphaned
-                    .iter()
-                    .any(|orphan| orphan.id == *id && orphan.why.is_unread())
-            });
+            let (ready, blocked_by) =
+                Beyond::of(bead, held_elsewhere(assembled, &project_of, at), &orphaned).beside(
+                    readiness.is_some_and(|r| r.ready.contains(&bead.id)),
+                    readiness
+                        .and_then(|r| r.blocked_by.get(&bead.id))
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             let watched_by = said.and_then(|said| said.watching);
             let mut anomalies = anomaly::detect(
                 bead,
@@ -214,36 +207,17 @@ pub fn build_tree(
     }
 }
 
-/// The ids of the blockers outside the bead at `at`'s own answer that may
-/// still block it: each bead in another project it waits on that is not
-/// finished, by bd's own rule, and each blocker no answer holds that may be
-/// such a bead. A finished bead waits on nothing.
-///
-/// bd reads no edge to another project's bead, so its answer never names
-/// these. A tree assembled across projects hangs each beneath the bead
-/// waiting on it, so every tree drawing the bead finds the same ones.
-fn blockers_elsewhere<'a>(
+/// The beads of other projects that the bead at `at` waits on, in the order
+/// the tree draws them.
+fn held_elsewhere<'a>(
     assembled: &'a Assembled,
     project_of: &'a impl Fn(usize) -> &'a str,
     at: usize,
-) -> impl Iterator<Item = String> + 'a {
-    let held = assembled.children[at]
+) -> impl Iterator<Item = &'a Bead> {
+    assembled.children[at]
         .iter()
-        .filter(move |link| {
-            link.edge == Edge::Blocks
-                && project_of(link.bead) != project_of(at)
-                && !assembled.beads[link.bead].status.is_finished()
-        })
-        .map(|link| assembled.beads[link.bead].id.clone());
-    let unheld = assembled
-        .orphaned
-        .get(&at)
-        .into_iter()
-        .flatten()
-        .filter(|orphaned| orphaned.may_block)
-        .map(|orphaned| orphaned.id.clone());
-    let waiting = !assembled.beads[at].status.is_finished();
-    held.chain(unheld).filter(move |_| waiting)
+        .filter(move |link| link.edge == Edge::Blocks && project_of(link.bead) != project_of(at))
+        .map(|link| &*assembled.beads[link.bead])
 }
 
 /// Name each bead a bead is tied to that its own project's answer does not
@@ -251,7 +225,7 @@ fn blockers_elsewhere<'a>(
 ///
 /// A project's relations are read from its answer alone, and `elsewhere` is
 /// what read every answer together to find the other project's bead.
-fn held_elsewhere(tied: &mut Relations, elsewhere: &BTreeMap<Named, Elsewhere>) {
+fn name_held_elsewhere(tied: &mut Relations, elsewhere: &BTreeMap<Named, Elsewhere>) {
     for related in tied
         .parent
         .iter_mut()

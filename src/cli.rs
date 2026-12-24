@@ -17,7 +17,7 @@ use crate::app::{
     Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
-use crate::collect::agents::{Agents, Unasked};
+use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes;
 use crate::collect::discovery;
@@ -984,7 +984,7 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
         .waiting_at_most(cfg.bd.deadline())
         .reading_journals()
         .caching_environments(EnvironmentCache::here());
-    let watching = Watching::new(cfg, Box::new(Unasked), Arc::new(trackers));
+    let watching = Watching::new(cfg, Arc::new(trackers));
     let mut source = ReadingTrackers::for_a_run(watching, heard, reading);
     std::thread::spawn(move || {
         let log = watcher_log();

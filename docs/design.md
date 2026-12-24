@@ -2633,6 +2633,11 @@ bead whose blocker sits in a project not yet answered is held as not ready,
 because nothing read says the blocker is finished. Its project is answered
 again once that tracker answers and the bead's readiness moves.
 
+**The watcher draws no tree.** A bead's readiness turns on its own edges and on
+the beads of other projects they name, so the watcher works each out from
+those, by the rule a tree's drawing uses. Drawing every project's trees for
+each change would cost it far more than the change did.
+
 **No project's read waits on another's.** The watcher starts a project's
 read as soon as it is due: once the window after a producer's line is out, or
 when its poll comes round, whatever other projects' reads are still out. A
@@ -2890,6 +2895,11 @@ So the watcher closes a connection whose consumer has stopped reading, once
 answers have piled up waiting to be written to it. Holding them without end
 would cost the watcher memory for as long as the consumer does not read, and
 the consumer loses nothing by reconnecting.
+
+A bead line waiting to be written is the bead and not its text, which is
+printed as it goes out. When a watcher is replaced, every view reconnects at
+once and is owed every bead of its projects, and printing that ahead for each
+of them would take many times the memory the beads do.
 
 A consumer that wants one answer connects, sends its lines, reads as far as
 each project's freshness line and hangs up.

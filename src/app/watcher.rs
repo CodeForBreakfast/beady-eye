@@ -23,7 +23,7 @@ use crate::config::Reach;
 use crate::model::snapshot::TrackerFailure;
 use crate::model::types::Bead;
 
-use super::watching::{self, Asked, Events, Interest, Refusal, Watch, ALIVE_LINE};
+use super::watching::{self, Asked, Events, Interest, Line, Refusal, Watch, ALIVE_LINE};
 
 /// One bead as the watcher holds it: the bead its tracker's row was read
 /// into, and the readiness `bdi --beads` gives it.
@@ -111,12 +111,53 @@ pub trait ChangeSource: Send {
     fn tell(&mut self, told: &mut dyn FnMut(Answer));
 }
 
+/// Every bead of one project, each shared with whatever a connection was last
+/// told of it.
+pub type Beads = BTreeMap<Arc<str>, Arc<Held>>;
+
+/// What replacing one project's beads moved.
+#[derive(Debug, Default)]
+pub struct Moved {
+    /// The beads that are new or differ, and every bead with a
+    /// `defer_until`, which a later read may find reached with nothing else
+    /// changed.
+    pub beads: Vec<Arc<str>>,
+    /// The beads no longer held.
+    pub gone: Vec<Arc<str>>,
+}
+
+/// `read` in the place of `held`, keeping each bead that has not changed as
+/// it was, and what that moved.
+pub(super) fn replaced(held: Option<Beads>, read: BTreeMap<String, Held>) -> (Beads, Moved) {
+    let mut held = held.unwrap_or_default();
+    let mut moved = Vec::new();
+    let beads = read
+        .into_iter()
+        .map(|(id, read)| {
+            let (id, bead, same) = match held.remove_entry(id.as_str()) {
+                Some((id, was)) if *was == read => (id, was, true),
+                Some((id, _)) => (id, Arc::new(read), false),
+                None => (Arc::from(id), Arc::new(read), false),
+            };
+            if !same || bead.bead.defer_until.is_some() {
+                moved.push(Arc::clone(&id));
+            }
+            (id, bead)
+        })
+        .collect();
+    let moved = Moved {
+        beads: moved,
+        gone: held.into_keys().collect(),
+    };
+    (beads, moved)
+}
+
 /// One project as the watcher holds it.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Standing {
     /// Nothing until the source has read the project, which is not the same
     /// as a project holding no beads.
-    pub beads: Option<BTreeMap<String, Held>>,
+    pub beads: Option<Beads>,
     /// The instant the source last vouched for the beads, by reading them or
     /// by saying nothing had moved.
     pub as_of: Option<DateTime<Utc>>,
@@ -154,18 +195,23 @@ impl Standing {
     /// Every interest is caught up whenever the beads are replaced, so one
     /// whose beads have not been replaced since has only what widened it
     /// since, and its named beads still undecided, to catch up on.
-    fn told(&self, project: &str, interest: &mut Interest, replaced: bool) -> Option<Vec<String>> {
+    fn told(
+        &self,
+        project: &str,
+        interest: &mut Interest,
+        moved: Option<&Moved>,
+    ) -> Option<Vec<Line>> {
         let as_of = self.read_at.unwrap_or(DateTime::<Utc>::MIN_UTC);
-        let mut lines = match &self.beads {
-            Some(beads) if replaced => interest.catch_up_as_of(project, beads, as_of),
-            Some(beads) => interest.catch_up_widened_as_of(project, beads, as_of),
-            None if self.unreachable.is_some() => Vec::new(),
-            None => return None,
+        let mut lines = match (&self.beads, moved) {
+            (Some(beads), Some(moved)) => interest.catch_up_moved(project, beads, moved, as_of),
+            (Some(beads), None) => interest.catch_up_widened_as_of(project, beads, as_of),
+            (None, _) if self.unreachable.is_some() => Vec::new(),
+            (None, _) => return None,
         };
         if self.awaits_its_write() {
             return Some(lines);
         }
-        lines.push(watching::freshness_line(
+        lines.push(Line::Said(watching::freshness_line(
             project,
             &self.reach,
             self.as_of,
@@ -174,7 +220,7 @@ impl Standing {
             &self.events,
             self.seq,
             interest.watches_all(),
-        ));
+        )));
         Some(lines)
     }
 
@@ -211,7 +257,7 @@ struct Consumer {
 impl Consumer {
     /// Send `lines`, or hang up where the connection is too far behind to
     /// take them. False where it is gone.
-    fn tells(&self, lines: Vec<String>) -> bool {
+    fn tells(&self, lines: Vec<Line>) -> bool {
         let sent = self.telling.try_tell(lines);
         if !sent {
             let _ = self.connection.shutdown(Shutdown::Both);
@@ -224,14 +270,14 @@ impl Consumer {
 /// many of them wait there.
 #[derive(Debug, Clone)]
 pub struct Telling {
-    sender: SyncSender<Vec<String>>,
+    sender: SyncSender<Vec<Line>>,
     backlog: Arc<Backlog>,
 }
 
 impl Telling {
     /// Somewhere to send batches with room for `room` of them waiting, and
     /// where they are taken from.
-    fn with_room_for(room: usize) -> (Self, Receiver<Vec<String>>) {
+    fn with_room_for(room: usize) -> (Self, Receiver<Vec<Line>>) {
         let (sender, told) = mpsc::sync_channel(room);
         let telling = Self {
             sender,
@@ -242,7 +288,7 @@ impl Telling {
 
     /// Send `lines` where there is room. False where there is none, or the
     /// connection is gone.
-    fn try_tell(&self, lines: Vec<String>) -> bool {
+    fn try_tell(&self, lines: Vec<Line>) -> bool {
         self.backlog.adds();
         let sent = self.sender.try_send(lines).is_ok();
         if !sent {
@@ -252,7 +298,7 @@ impl Telling {
     }
 
     /// Send `lines`, waiting for room. False where the connection is gone.
-    fn tell(&self, lines: Vec<String>) -> bool {
+    fn tell(&self, lines: Vec<Line>) -> bool {
         self.backlog.adds();
         let sent = self.sender.send(lines).is_ok();
         if !sent {
@@ -345,10 +391,12 @@ impl Hold {
     fn taking(&mut self, answer: Answer, reached: &mut dyn FnMut(&str, Option<&TrackerFailure>)) {
         let standing = self.projects.entry(answer.project.clone()).or_default();
         let was = standing.unreachable.clone();
-        let replaced = matches!(answer.said, Said::Read { .. });
+        let mut moved = None;
         match answer.said {
             Said::Read { at, beads } => {
+                let (beads, now_moved) = replaced(standing.beads.take(), beads);
                 standing.beads = Some(beads);
+                moved = Some(now_moved);
                 standing.as_of = standing.as_of.max(Some(at));
                 standing.read_at = Some(at);
                 standing.looked_at = standing.looked_at.max(Some(at));
@@ -398,16 +446,16 @@ impl Hold {
             let Some(interest) = consumer.interests.get_mut(&project) else {
                 continue;
             };
-            let mut lines: Vec<String> = records
+            let mut lines: Vec<Line> = records
                 .iter()
                 .filter(|record| {
                     record["issue_id"]
                         .as_str()
                         .is_some_and(|id| interest.covers(id))
                 })
-                .map(|record| watching::event_line(&project, record))
+                .map(|record| Line::Said(watching::event_line(&project, record)))
                 .collect();
-            let Some(told) = standing.told(&project, interest, replaced) else {
+            let Some(told) = standing.told(&project, interest, moved.as_ref()) else {
                 continue;
             };
             lines.extend(told);
@@ -503,12 +551,12 @@ impl Hold {
             interest.widen(watch, at);
             if interest.watches_all() {
                 lines.extend(watched.iter().map(|(id, agent_sessions)| {
-                    watching::watching_line(&project, id, agent_sessions)
+                    Line::Said(watching::watching_line(&project, id, agent_sessions))
                 }));
             }
             lines.extend(
                 self.projects[&project]
-                    .told(&project, interest, false)
+                    .told(&project, interest, None)
                     .into_iter()
                     .flatten(),
             );
@@ -621,7 +669,7 @@ impl Hold {
                 .interests
                 .get(project)
                 .is_some_and(Interest::watches_all);
-            if watches_all && !view.tells(vec![line.clone()]) {
+            if watches_all && !view.tells(vec![Line::Said(line.clone())]) {
                 behind.push(consumer);
             }
         }
@@ -650,17 +698,20 @@ pub fn hold(
     reached: &mut dyn FnMut(&str, Option<&TrackerFailure>),
 ) {
     source.tell(&mut |answer| {
+        let read = matches!(answer.said, Said::Read { .. });
         locked(into).taking(answer, reached);
-        give_back_freed_memory();
+        if read {
+            give_back_freed_memory();
+        }
     });
 }
 
-/// Return the memory the last read and the last consumers' lines freed.
+/// Return the memory the last read freed.
 ///
-/// glibc keeps freed memory for reuse rather than returning it, and a read
-/// and a consumer's catch-up each free tens of megabytes among rows the
-/// watcher holds for good. Without this the resident set ratchets up with
-/// every consumer served, to several times what the watcher holds.
+/// glibc keeps freed memory for reuse rather than returning it, and a read of
+/// a whole tracker frees tens of megabytes among rows the watcher holds for
+/// good. Walking the heap costs more the more it holds, so an answer that
+/// brought no beads does not ask for it.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn give_back_freed_memory() {
     // SAFETY: `malloc_trim` takes no pointer and only releases memory that
@@ -674,8 +725,8 @@ fn give_back_freed_memory() {}
 /// Have every thread of the watcher allocate from one arena.
 ///
 /// glibc gives each thread that allocates an arena of its own, and what a
-/// thread frees stays in its arena for that thread to reuse. A read and a
-/// catch-up each free tens of megabytes on threads that then sit idle, so
+/// thread frees stays in its arena for that thread to reuse. A read frees
+/// tens of megabytes on threads that then end, so
 /// every arena keeps its own share resident and the watcher holds about
 /// twice what it uses. An arena once made is kept, so this comes before the
 /// watcher starts any thread.
@@ -817,7 +868,7 @@ fn serve_until_it_stops_reading(
                 Some(answer.to_string())
             }
         };
-        answer.is_none_or(|answer| telling.tell(vec![answer]))
+        answer.is_none_or(|answer| telling.tell(vec![Line::Said(answer)]))
     });
     locked(hold).forget(consumer);
 }
@@ -825,14 +876,14 @@ fn serve_until_it_stops_reading(
 /// Write each batch of lines `told` hands over to `to`, and an alive line
 /// every `alive_every`, until nothing is left to hand any over or `to` will
 /// not take them.
-fn tell(to: &UnixStream, told: &Receiver<Vec<String>>, backlog: &Backlog, alive_every: Duration) {
+fn tell(to: &UnixStream, told: &Receiver<Vec<Line>>, backlog: &Backlog, alive_every: Duration) {
     write_until_gone(to, told, backlog, alive_every);
     backlog.goes();
 }
 
 fn write_until_gone(
     to: &UnixStream,
-    told: &Receiver<Vec<String>>,
+    told: &Receiver<Vec<Line>>,
     backlog: &Backlog,
     alive_every: Duration,
 ) {
@@ -842,7 +893,7 @@ fn write_until_gone(
         let now = Instant::now();
         let lines = if now >= alive_at {
             alive_at += alive_every;
-            vec![ALIVE_LINE.to_string()]
+            vec![Line::Said(ALIVE_LINE.to_string())]
         } else {
             match told.recv_timeout(alive_at - now) {
                 Ok(lines) => {
@@ -855,7 +906,7 @@ fn write_until_gone(
         };
         let written = lines
             .iter()
-            .try_for_each(|line| writeln!(to, "{line}"))
+            .try_for_each(|line| line.write(&mut to))
             .and_then(|()| to.flush());
         if written.is_err() {
             let _ = to.get_ref().shutdown(Shutdown::Both);
@@ -868,6 +919,11 @@ fn write_until_gone(
 mod tests {
     use super::*;
     use crate::app::fixtures::now;
+
+    /// What `line` says, as the connection it is sent to reads it.
+    fn json(line: &Line) -> serde_json::Value {
+        serde_json::from_str(&line.to_string()).expect("JSON")
+    }
 
     fn a_bead() -> Held {
         let beads = crate::collect::bd::parse_shared_beads(
@@ -911,7 +967,7 @@ mod tests {
         standing
             .beads
             .as_ref()
-            .map(|beads| beads.keys().map(String::as_str).collect())
+            .map(|beads| beads.keys().map(|id| &**id).collect())
     }
 
     #[test]
@@ -1159,7 +1215,7 @@ mod tests {
     /// A hold reading dunwich, and one connection to it, whose lines arrive
     /// on what this hands back. Room for `behind` batches before it is hung
     /// up on.
-    fn a_consumer(behind: usize) -> (Hold, u64, Receiver<Vec<String>>, UnixStream) {
+    fn a_consumer(behind: usize) -> (Hold, u64, Receiver<Vec<Line>>, UnixStream) {
         let mut hold = Hold::reading([("dunwich".to_string(), dunwich(), false)]);
         let Connection {
             consumer,
@@ -1173,7 +1229,7 @@ mod tests {
     /// One connection to `hold`, and the ends of it the test holds.
     struct Connection {
         consumer: u64,
-        told: Receiver<Vec<String>>,
+        told: Receiver<Vec<Line>>,
         theirs: UnixStream,
         /// The watcher's end, kept open beside the one the hold has as a
         /// connection's reading thread keeps it, so that only a hang-up
@@ -1196,13 +1252,13 @@ mod tests {
     }
 
     /// The kind of each line in each batch sent so far.
-    fn kinds(told: &Receiver<Vec<String>>) -> Vec<Vec<String>> {
+    fn kinds(told: &Receiver<Vec<Line>>) -> Vec<Vec<String>> {
         told.try_iter()
             .map(|batch| {
                 batch
                     .iter()
                     .map(|line| {
-                        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                        let line: serde_json::Value = json(line);
                         line["line"].as_str().unwrap_or_default().to_string()
                     })
                     .collect()
@@ -1234,7 +1290,7 @@ mod tests {
         hold.take(read("dunwich", now(), &[]));
 
         let batch = told.try_recv().expect("a batch");
-        let line: serde_json::Value = serde_json::from_str(&batch[0]).expect("JSON");
+        let line: serde_json::Value = json(&batch[0]);
         assert_eq!(
             line["reach"],
             serde_json::json!({ "path": "/srv/work/dunwich", "environment_command": null })
@@ -1258,7 +1314,7 @@ mod tests {
         ));
 
         let batch = told.try_recv().expect("a batch");
-        let line: serde_json::Value = serde_json::from_str(&batch[0]).expect("JSON");
+        let line: serde_json::Value = json(&batch[0]);
         assert_eq!(batch.len(), 1);
         assert_eq!(line["tracker"]["unreachable"]["reason"], "auth");
     }
@@ -1305,7 +1361,7 @@ mod tests {
 
     /// dunwich read at the start, then written to by `bdi` a second later,
     /// and a consumer watching it from then on.
-    fn written_to_after_its_read() -> (Hold, Receiver<Vec<String>>, UnixStream) {
+    fn written_to_after_its_read() -> (Hold, Receiver<Vec<Line>>, UnixStream) {
         let (mut hold, consumer, told, theirs) = a_consumer(8);
         hold.take(read("dunwich", now(), &["dun-1"]));
         hold.written("dunwich", later(1));
@@ -1409,11 +1465,11 @@ mod tests {
     }
 
     /// Each line sent so far, as its kind and the project it is about.
-    fn projects_told_of(told: &Receiver<Vec<String>>) -> Vec<(String, String)> {
+    fn projects_told_of(told: &Receiver<Vec<Line>>) -> Vec<(String, String)> {
         told.try_iter()
             .flatten()
             .map(|line| {
-                let line: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+                let line: serde_json::Value = json(&line);
                 (
                     line["line"].as_str().expect("a kind").to_string(),
                     line["project"].as_str().expect("a project").to_string(),
@@ -1587,11 +1643,11 @@ mod tests {
 
     /// Each watching line sent so far, as the bead it names and its agent
     /// sessions.
-    fn who_watches(told: &Receiver<Vec<String>>) -> Vec<(String, Vec<String>)> {
+    fn who_watches(told: &Receiver<Vec<Line>>) -> Vec<(String, Vec<String>)> {
         told.try_iter()
             .flatten()
             .filter_map(|line| {
-                let line: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+                let line: serde_json::Value = json(&line);
                 (line["line"] == "watching").then(|| {
                     let agent_sessions = serde_json::from_value(line["agent_sessions"].clone())
                         .expect("agent_sessions");
@@ -1690,12 +1746,12 @@ mod tests {
         let answer = view.told.try_recv().expect("an answer");
         let freshness = answer
             .iter()
-            .position(|line| line.contains(r#""line":"freshness""#))
+            .position(|line| line.to_string().contains(r#""line":"freshness""#))
             .expect("a freshness line");
         assert!(
-            answer[..freshness]
-                .iter()
-                .any(|line| line.contains("5a1c9f30-6b28-4d17-9e04-71fb3c8ad952")),
+            answer[..freshness].iter().any(|line| line
+                .to_string()
+                .contains("5a1c9f30-6b28-4d17-9e04-71fb3c8ad952")),
             "got: {answer:?}"
         );
         assert_eq!(kinds(&view.told), Vec::<Vec<String>>::new());
@@ -1744,11 +1800,11 @@ mod tests {
         assert_eq!(said_watching_first(&view.told), [true]);
     }
 
-    fn said_watching_first(told: &Receiver<Vec<String>>) -> Vec<bool> {
+    fn said_watching_first(told: &Receiver<Vec<Line>>) -> Vec<bool> {
         told.try_iter()
             .flatten()
             .filter_map(|line| {
-                let line: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+                let line: serde_json::Value = json(&line);
                 (line["line"] == "freshness").then(|| line["watching"] == true)
             })
             .collect()
@@ -2005,14 +2061,14 @@ mod tests {
         hold.watch(session.consumer, &named("dun-1"), now())
             .expect("dunwich is read");
 
-        let told: Vec<Vec<String>> = session.told.try_iter().collect();
+        let told: Vec<Vec<Line>> = session.told.try_iter().collect();
         let ids: Vec<Vec<String>> = told
             .iter()
             .map(|batch| {
                 batch
                     .iter()
                     .map(|line| {
-                        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                        let line: serde_json::Value = json(line);
                         let id = line["row"]["id"].as_str().unwrap_or_default();
                         format!("{} {id}", line["line"].as_str().unwrap_or_default())
                             .trim()
@@ -2123,13 +2179,13 @@ mod tests {
 
     /// Each line of each batch sent so far, as `<kind> <op>` for an event and
     /// the kind alone for anything else.
-    fn heard(told: &Receiver<Vec<String>>) -> Vec<Vec<String>> {
+    fn heard(told: &Receiver<Vec<Line>>) -> Vec<Vec<String>> {
         told.try_iter()
             .map(|batch| {
                 batch
                     .iter()
                     .map(|line| {
-                        let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                        let line: serde_json::Value = json(line);
                         match line["event"]["op"].as_str() {
                             Some(op) => format!("event {op}"),
                             None => line["line"].as_str().unwrap_or_default().to_string(),
@@ -2217,17 +2273,15 @@ mod tests {
         hold.take(read("dunwich", now(), &["dun-1"]));
 
         let batch = told.try_recv().expect("a batch");
-        let freshness: serde_json::Value =
-            serde_json::from_str(batch.last().expect("a freshness line")).expect("JSON");
+        let freshness: serde_json::Value = json(batch.last().expect("a freshness line"));
         assert_eq!(freshness["events"], "off");
     }
 
     /// The `seq` on each freshness line of `told`, in the order sent.
-    fn seqs(told: &Receiver<Vec<String>>) -> Vec<serde_json::Value> {
+    fn seqs(told: &Receiver<Vec<Line>>) -> Vec<serde_json::Value> {
         told.try_iter()
             .map(|batch| {
-                let line: serde_json::Value =
-                    serde_json::from_str(batch.last().expect("a line")).expect("JSON");
+                let line: serde_json::Value = json(batch.last().expect("a line"));
                 line["seq"].clone()
             })
             .collect()
@@ -2282,11 +2336,10 @@ mod tests {
     #[test]
     fn a_journal_that_would_not_answer_is_said_to_be_unreadable_until_it_answers() {
         let (mut hold, connection) = watching_a_journal(&watching_dunwich());
-        let events = |told: &Receiver<Vec<String>>| -> Vec<serde_json::Value> {
+        let events = |told: &Receiver<Vec<Line>>| -> Vec<serde_json::Value> {
             told.try_iter()
                 .map(|batch| {
-                    let line: serde_json::Value =
-                        serde_json::from_str(batch.last().expect("a line")).expect("JSON");
+                    let line: serde_json::Value = json(batch.last().expect("a line"));
                     line["events"].clone()
                 })
                 .collect()
@@ -2324,7 +2377,10 @@ mod tests {
         let mut hearing = std::io::BufReader::new(theirs);
         let mut lines = Vec::new();
 
-        assert!(telling.tell(vec!["{}".to_string()]), "the writer takes it");
+        assert!(
+            telling.tell(vec![Line::Said("{}".to_string())]),
+            "the writer takes it"
+        );
         for _ in 0..3 {
             let mut line = String::new();
             std::io::BufRead::read_line(&mut hearing, &mut line).expect("a line");
