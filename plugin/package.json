@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@effect/platform-node": "4.2.1",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "bun-types": "1.4.5",
     "effect": "4.2.1",
     "smol-toml": "1.9.1"
