@@ -4750,36 +4750,67 @@ and a second line"
         # commy type-checks with Effect's build of tsc, which adds the Effect
         # language service's diagnostics to the compiler's own. Its npm
         # package ships one per platform, so each system fetches its own.
+        # Renovate moves each package's version and hash as a pair, by matching
+        # these three lines in this order.
+        effectTscPackages = {
+          x86_64-linux = {
+            package = "@effect/tsgo-linux-x64";
+            version = "0.46.1";
+            hash = "sha512-NYGBC3Scfo9yZJfs7cg0KMcHgtukJ4+xff18nqIrON9Zzc/qD6w1AwEwYKYCsbai5hTQBb3VLIWmHM8BJ54WJg==";
+          };
+          aarch64-linux = {
+            package = "@effect/tsgo-linux-arm64";
+            version = "0.46.1";
+            hash = "sha512-e283BZEQC3mJpk1N7vdUhoF/aYHc4YwCE/fwz/80d11OSvG35U+c49grxS7V7+dAl2ld6QiT8D1rcL8PYu8DLQ==";
+          };
+          aarch64-darwin = {
+            package = "@effect/tsgo-darwin-arm64";
+            version = "0.46.1";
+            hash = "sha512-ErehNqI9p8me4XKO8N4bzdDWgBbSNlJ3CIZGfXoAW6Fo4Oo7x4ZbZV7KNsMSn9aJSiUUOQUoXjGBdslU5OYMdw==";
+          };
+        };
+
+        # Each tarball holds a tsc for several releases of TypeScript, and a
+        # newer tarball can drop this one.
+        effectTscPath = "artifacts/typescript/7.0.2/tsc";
+
+        fetchEffectTsc = { package, version, hash }: pkgs.fetchurl {
+          url = "https://registry.npmjs.org/${package}/-/${baseNameOf package}-${version}.tgz";
+          inherit hash;
+        };
+
         effectTsc =
           let
-            version = "0.46.1";
-            typescript = "7.0.2";
-            platforms = {
-              x86_64-linux = {
-                name = "linux-x64";
-                hash = "sha512-NYGBC3Scfo9yZJfs7cg0KMcHgtukJ4+xff18nqIrON9Zzc/qD6w1AwEwYKYCsbai5hTQBb3VLIWmHM8BJ54WJg==";
-              };
-              aarch64-linux = {
-                name = "linux-arm64";
-                hash = "sha512-e283BZEQC3mJpk1N7vdUhoF/aYHc4YwCE/fwz/80d11OSvG35U+c49grxS7V7+dAl2ld6QiT8D1rcL8PYu8DLQ==";
-              };
-              aarch64-darwin = {
-                name = "darwin-arm64";
-                hash = "sha512-ErehNqI9p8me4XKO8N4bzdDWgBbSNlJ3CIZGfXoAW6Fo4Oo7x4ZbZV7KNsMSn9aJSiUUOQUoXjGBdslU5OYMdw==";
-              };
-            };
-            platform = platforms.${system};
+            package = effectTscPackages.${system};
           in
           pkgs.stdenvNoCC.mkDerivation {
             pname = "effect-tsc";
-            inherit version;
-            src = pkgs.fetchurl {
-              url = "https://registry.npmjs.org/@effect/tsgo-${platform.name}/-/tsgo-${platform.name}-${version}.tgz";
-              inherit (platform) hash;
-            };
-            installPhase = "install -Dm755 artifacts/typescript/${typescript}/tsc $out/bin/tsc";
+            inherit (package) version;
+            src = fetchEffectTsc package;
+            installPhase = "install -Dm755 ${effectTscPath} $out/bin/tsc";
             dontFixup = true;
           };
+
+        # A build fetches only its own system's package, so a hash gone stale
+        # for another system would pass CI and fail on that system.
+        effectTscPackagesAgree = pkgs.runCommand "effect-tsc-packages-agree" { } ''
+          versions="${pkgs.lib.concatStringsSep " " (pkgs.lib.unique
+            (pkgs.lib.mapAttrsToList (_: package: package.version) effectTscPackages))}"
+          case "$versions" in
+            *" "*)
+              echo "effectTscPackages names more than one version: $versions"
+              exit 1
+              ;;
+          esac
+          ${pkgs.lib.concatMapStrings (package: ''
+            tar -tzf ${fetchEffectTsc package} package/${effectTscPath} || {
+              echo "${package.package} ${package.version} holds no ${effectTscPath}."
+              echo "Point effectTscPath in flake.nix at a tsc every package holds."
+              exit 1
+            }
+          '') (builtins.attrValues effectTscPackages)}
+          touch $out
+        '';
 
         pluginTools = [ pkgs.bun pkgs.biome effectTsc pkgs.nodejs pkgs.ps ];
 
@@ -4974,6 +5005,7 @@ and a second line"
           # build without them sees the narrow surface. See src/lib.rs.
           dead-code = checkOf "dead-code" artifacts.dev [ pkgs.clippy ] "cargo clippy -- -D warnings";
           documentation-is-not-source = documentationIsNotSource;
+          effect-tsc-packages-agree = effectTscPackagesAgree;
           fmt = checkOf "fmt" null [ pkgs.rustfmt ] "cargo fmt --check";
           limit-the-job-exceeded-test = limitTheJobExceededTest;
 
