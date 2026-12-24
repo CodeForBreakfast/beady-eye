@@ -45,7 +45,28 @@
       ],
       datasourceTemplate: "github-tags",
     },
+    {
+      // Each platform's package moves its version and its hash together.
+      customType: "regex",
+      managerFilePatterns: ["/^flake\\.nix$/"],
+      matchStrings: [
+        'package = "(?<depName>@effect/tsgo-[^"]+)";\\s+version = "(?<currentValue>[^"]+)";\\s+hash = "(?<currentDigest>sha512-[^"]+)";',
+      ],
+      datasourceTemplate: "custom.npm-integrity",
+      versioningTemplate: "npm",
+    },
   ],
+
+  // The npm datasource gives no hash. The registry's `integrity` is the hash
+  // in the form fetchurl takes, so this offers it as each release's digest.
+  customDatasources: {
+    "npm-integrity": {
+      defaultRegistryUrlTemplate: "https://registry.npmjs.org/{{packageName}}",
+      transformTemplates: [
+        '{ "sourceUrl": repository.url, "sourceDirectory": repository.directory, "releases": [$each(versions, function($release, $version) { { "version": $version, "digest": $release.dist.integrity, "releaseTimestamp": $lookup($$.time, $version), "isDeprecated": $exists($release.deprecated) } })] }',
+      ],
+    },
+  },
 
   packageRules: [
     {
@@ -75,6 +96,12 @@
         "@effect/platform-node-shared",
       ],
       groupName: "effect",
+    },
+    {
+      // One tool, published as a package per platform. CI refuses a flake
+      // that names them at different versions.
+      matchPackageNames: ["@effect/tsgo-*"],
+      groupName: "effect tsgo",
     },
     {
       // A2UI releases these together, and each new version requires the
