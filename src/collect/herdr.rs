@@ -62,13 +62,15 @@ impl SessionList {
     }
 
     /// Every place that is written to when a session starts or stops: each
-    /// session's directory and its socket, and the directory each of those is
-    /// in. Nothing where herdr leaves one unsaid, or lists no session to say
+    /// session's directory and its socket, the directory each of those is in,
+    /// and the one the default session keeps the named ones in. Nothing where herdr leaves one unsaid, or lists no session to say
     /// where the first would be.
     fn places(&self) -> Option<BTreeSet<PathBuf>> {
         let mut places = BTreeSet::new();
         for session in &self.sessions {
-            for place in [session.session_dir.as_ref()?, session.socket_path.as_ref()?] {
+            let session_dir = session.session_dir.as_ref()?;
+            places.insert(session_dir.join("sessions"));
+            for place in [session_dir, session.socket_path.as_ref()?] {
                 places.extend(place.parent().map(Path::to_path_buf));
                 places.insert(place.clone());
             }
@@ -782,6 +784,34 @@ mod tests {
         kept.starts();
         assert_eq!(running(), ["kadath"]);
         assert_eq!(listings(&runner), 4);
+    }
+
+    /// The default session alone names no session's directory but its own,
+    /// which a named one starting is not written to.
+    #[test]
+    fn a_first_named_session_has_the_sessions_listed_again() {
+        let kept = Kept::named("herdr-first-named");
+        let default = serde_json::json!({"sessions": [{
+            "name": "default",
+            "running": true,
+            "session_dir": kept.root,
+            "socket_path": kept.root.join("herdr.sock"),
+        }]})
+        .to_string();
+        let runner = FakeRunner::default().in_turn(
+            LISTING,
+            vec![Ok(default.clone()), Ok(default), Ok(kept.listing(true))],
+        );
+        let herdr = Herdr::new(&runner);
+        for _ in 0..3 {
+            assert_eq!(herdr.sessions().expect("herdr answers"), ["default"]);
+        }
+
+        std::fs::File::open(kept.root.join("sessions"))
+            .and_then(|named| named.set_modified(SystemTime::now() + Duration::from_secs(60)))
+            .expect("it is ours to date");
+
+        assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
     }
 
     /// A server killed outright leaves its socket behind.
