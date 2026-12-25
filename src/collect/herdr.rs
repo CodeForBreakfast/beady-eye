@@ -11,8 +11,10 @@
 //! `herdr session list` and names each on the command line, and nothing here
 //! treats the session `bdi` happens to sit in as special.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -31,30 +33,80 @@ struct AgentList {
 }
 
 /// What `herdr session list --json` answers, which has no envelope.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct SessionList {
     sessions: Vec<Session>,
 }
 
-/// One session as herdr writes it. It says where the session's socket is as
-/// well, which `bdi` never reads: herdr is asked by the session's name.
-#[derive(Deserialize)]
+/// One session as herdr writes it. herdr is asked by the session's name, and
+/// where it keeps the session says only whether one has started or stopped.
+#[derive(Debug, Deserialize)]
 struct Session {
     name: String,
     running: bool,
+    #[serde(default)]
+    session_dir: Option<PathBuf>,
+    #[serde(default)]
+    socket_path: Option<PathBuf>,
 }
 
 /// Parse the output of `herdr session list --json` into the names of the
-/// sessions that are running. A session that is not running has no server
-/// to answer for it and holds no pane.
+/// sessions that are running.
 pub fn parse_session_list(s: &str) -> anyhow::Result<Vec<String>> {
     let listed: SessionList = serde_json::from_str(s)?;
-    Ok(listed
-        .sessions
+    Ok(listed.running())
+}
+
+impl SessionList {
+    /// The sessions that are running. One that is not has no server to answer
+    /// for it and holds no pane.
+    fn running(&self) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter(|session| session.running)
+            .map(|session| session.name.clone())
+            .collect()
+    }
+
+    /// Every place that is written to when a session starts or stops: each
+    /// session's directory and its socket, and the directory each of those is
+    /// in. Nothing where herdr leaves one unsaid.
+    fn places(&self) -> Option<BTreeSet<PathBuf>> {
+        let mut places = BTreeSet::new();
+        for session in &self.sessions {
+            for place in [session.session_dir.as_ref()?, session.socket_path.as_ref()?] {
+                places.extend(place.parent().map(Path::to_path_buf));
+                places.insert(place.clone());
+            }
+        }
+        Some(places)
+    }
+}
+
+/// The sessions herdr last listed as running, kept until one may have
+/// started or stopped, because each listing is a process and a view asks at
+/// every collection.
+///
+/// A server that is killed leaves its socket where it was, so nothing here
+/// moves for it. Its session is asked for its panes and does not answer,
+/// which is what has the sessions listed again.
+struct Listed {
+    running: Vec<String>,
+    stood: BTreeMap<PathBuf, Option<SystemTime>>,
+}
+
+/// When each of `places` was last written to, or nothing for one that is not
+/// there.
+fn as_they_stand<'p>(
+    places: impl IntoIterator<Item = &'p PathBuf>,
+) -> BTreeMap<PathBuf, Option<SystemTime>> {
+    places
         .into_iter()
-        .filter(|session| session.running)
-        .map(|session| session.name)
-        .collect())
+        .map(|place| {
+            let written = std::fs::symlink_metadata(place).and_then(|held| held.modified());
+            (place.clone(), written.ok())
+        })
+        .collect()
 }
 
 /// One pane as herdr writes it.
@@ -114,11 +166,19 @@ pub fn parse_agent_list(session: &str, s: &str) -> anyhow::Result<Vec<Pane>> {
 /// herdr as the provider of a run's panes, reached through one runner.
 pub struct Herdr<'r> {
     runner: &'r dyn Runner,
+    listed: Mutex<Option<Listed>>,
 }
 
 impl<'r> Herdr<'r> {
     pub fn new(runner: &'r dyn Runner) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            listed: Mutex::default(),
+        }
+    }
+
+    fn listed(&self) -> MutexGuard<'_, Option<Listed>> {
+        self.listed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -128,11 +188,40 @@ impl Agents for Herdr<'_> {
     }
 
     fn sessions(&self) -> Result<Vec<String>, RunFailure> {
-        session_list(self.runner)
+        let mut listed = self.listed();
+        let standing = listed
+            .as_ref()
+            .map(|listed| as_they_stand(listed.stood.keys()));
+        if let (Some(listed), Some(standing)) = (listed.as_ref(), &standing) {
+            if listed.stood == *standing {
+                return Ok(listed.running.clone());
+            }
+        }
+        *listed = None;
+        let sessions = session_list(self.runner)?;
+        let running = sessions.running();
+        // How a place stood is taken before the listing, so that a session
+        // starting just after it is not taken for one it listed. A place
+        // first heard of from this listing was not looked at in time, so it
+        // is held as never seen, and the next ask lists again.
+        *listed = sessions.places().map(|places| {
+            let mut before = standing.unwrap_or_default();
+            Listed {
+                running: running.clone(),
+                stood: places
+                    .into_iter()
+                    .map(|place| {
+                        let stood = before.remove(&place).unwrap_or(Some(UNIX_EPOCH));
+                        (place, stood)
+                    })
+                    .collect(),
+            }
+        });
+        Ok(running)
     }
 
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
-        agent_list(self.runner, session)
+        agent_list(self.runner, session).inspect_err(|_| *self.listed() = None)
     }
 
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
@@ -149,12 +238,11 @@ impl Agents for Herdr<'_> {
 }
 
 /// `herdr session list --json`: every session on the box, whichever one
-/// `bdi` is in, if any. Asked once per collection and takes no project's
-/// directory or credential. A failure here is not fatal: the caller degrades
+/// `bdi` is in, if any. Takes no project's directory or credential. A failure here is not fatal: the caller degrades
 /// to a tier with no panes in it.
-fn session_list(runner: &dyn Runner) -> Result<Vec<String>, RunFailure> {
+fn session_list(runner: &dyn Runner) -> Result<SessionList, RunFailure> {
     let out = runner.run("herdr", &["session", "list", "--json"], None, &Env::new())?;
-    parse_session_list(&out).map_err(|e| RunFailure::parse("herdr", e).reading("session list"))
+    serde_json::from_str(&out).map_err(|e| RunFailure::parse("herdr", e).reading("session list"))
 }
 
 /// `herdr --session <name> agent list`, which answers with JSON and needs no
@@ -477,7 +565,7 @@ mod tests {
     fn session_list_asks_herdr_once_with_no_session_named() {
         let runner = FakeRunner::default().with("herdr session list --json", SESSIONS);
 
-        assert_eq!(session_list(&runner).unwrap().len(), 3);
+        assert_eq!(session_list(&runner).unwrap().running().len(), 3);
 
         let call = runner.call("herdr session list --json");
         assert_eq!(call.cwd, None);
@@ -597,6 +685,143 @@ mod tests {
         let lines = agent_read(&runner, &key("w:p1"), 4).unwrap();
 
         assert_eq!(lines, Vec::<String>::new());
+    }
+
+    /// herdr's directory as it keeps one session, `kadath`, in it.
+    struct Kept {
+        root: PathBuf,
+    }
+
+    impl Kept {
+        fn named(test: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("bdi-{test}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let kept = Self { root };
+            std::fs::create_dir_all(kept.session()).expect("the directory is ours to make");
+            kept.starts();
+            kept
+        }
+
+        fn session(&self) -> PathBuf {
+            self.root.join("sessions/kadath")
+        }
+
+        /// The session's socket is made, as at a time no other was.
+        fn starts(&self) {
+            let socket = std::fs::File::create(self.session().join("herdr.sock"))
+                .expect("the socket is ours to make");
+            let later = SystemTime::now() + std::time::Duration::from_secs(60);
+            socket.set_modified(later).expect("it is ours to date");
+        }
+
+        fn stops(&self) {
+            std::fs::remove_file(self.session().join("herdr.sock")).expect("it was there");
+        }
+
+        fn listing(&self, running: bool) -> String {
+            serde_json::json!({"sessions": [{
+                "name": "kadath",
+                "running": running,
+                "session_dir": self.session(),
+                "socket_path": self.session().join("herdr.sock"),
+            }]})
+            .to_string()
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const LISTING: &str = "herdr session list --json";
+
+    fn listings(runner: &FakeRunner) -> usize {
+        runner
+            .calls()
+            .iter()
+            .filter(|call| call.argv == LISTING)
+            .count()
+    }
+
+    #[test]
+    fn the_sessions_are_listed_again_only_once_one_may_have_started_or_stopped() {
+        let kept = Kept::named("herdr-sessions-kept");
+        let runner = FakeRunner::default().in_turn(
+            LISTING,
+            vec![
+                Ok(kept.listing(true)),
+                Ok(kept.listing(true)),
+                Ok(kept.listing(false)),
+                Ok(kept.listing(true)),
+            ],
+        );
+        let herdr = Herdr::new(&runner);
+        let running = || herdr.sessions().expect("herdr answers");
+
+        for _ in 0..5 {
+            assert_eq!(running(), ["kadath"]);
+        }
+        assert_eq!(
+            listings(&runner),
+            2,
+            "the first says where to look, and the second is looked at from before it"
+        );
+
+        kept.stops();
+        assert_eq!(running(), Vec::<String>::new());
+        assert_eq!(running(), Vec::<String>::new());
+        assert_eq!(listings(&runner), 3);
+
+        kept.starts();
+        assert_eq!(running(), ["kadath"]);
+        assert_eq!(listings(&runner), 4);
+    }
+
+    /// A server killed outright leaves its socket behind.
+    #[test]
+    fn a_session_that_does_not_answer_has_the_sessions_listed_again() {
+        let kept = Kept::named("herdr-session-killed");
+        let runner = FakeRunner::default()
+            .in_turn(
+                LISTING,
+                vec![
+                    Ok(kept.listing(true)),
+                    Ok(kept.listing(true)),
+                    Ok(kept.listing(false)),
+                ],
+            )
+            .failing(
+                "herdr --session kadath agent list",
+                RunFailure::not_installed("herdr", "nothing answers on its socket"),
+            );
+        let herdr = Herdr::new(&runner);
+        herdr.sessions().expect("herdr answers");
+        assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
+
+        assert!(herdr.list("kadath").is_err());
+
+        assert_eq!(
+            herdr.sessions().expect("herdr answers"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A herdr that does not say where it keeps a session is asked each time.
+    #[test]
+    fn sessions_kept_nobody_knows_where_are_listed_every_time() {
+        let runner = FakeRunner::default().with(
+            LISTING,
+            r#"{"sessions":[{"name":"kadath","running":true}]}"#,
+        );
+        let herdr = Herdr::new(&runner);
+
+        for _ in 0..3 {
+            assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
+        }
+
+        assert_eq!(listings(&runner), 3);
     }
 
     #[test]
