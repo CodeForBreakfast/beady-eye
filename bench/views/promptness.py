@@ -58,6 +58,8 @@ def main():
         env = clean_env(home)
         tracker = home / "ferry"
         tracker.mkdir()
+        sockets = home / "views"
+        sockets.mkdir()
 
         def bd(*args):
             return subprocess.run(["bd", *args], cwd=tracker, env=env, check=True,
@@ -81,7 +83,7 @@ def main():
                 time.sleep(0.1)
             seen = {}
             for label, binary in builds:
-                view = View(label, binary, f"ferry:{bead}", made,
+                view = View(label, binary, f"ferry:{bead}", sockets,
                             env=env, config=str(config))
                 held = {"text": b""}
 
