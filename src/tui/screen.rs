@@ -172,6 +172,9 @@ struct Shown {
     reading: Reading,
     /// Whether that pane is polled, or waited on until it draws.
     stillness: Stillness,
+    /// The whole of what the last read found, before any crop, or nothing
+    /// where the pane could not be read.
+    found: Option<Vec<String>>,
     /// What the last read of the pane was cut and sized to, and when it was
     /// answered.
     asked_for: Option<(u16, Option<Crop>)>,
@@ -315,6 +318,7 @@ impl Shown {
             clipboard,
             reading: Reading::Nothing,
             stillness: Stillness::MOVING,
+            found: None,
             asked_for: None,
             answered_at: None,
             room: tail::LINES,
@@ -649,15 +653,16 @@ impl Shown {
                     return false;
                 }
                 let crop = self.crop_for(&pane);
-                let refused = read.is_err();
+                // Judged before the crop: the provider says each time any of
+                // the pane draws.
+                let found = read.as_ref().ok().cloned();
+                let moving = found.is_none() || found != self.found;
+                self.found = found;
                 let read = tail::read(pane, read, crop);
                 let changed = read != self.tail;
                 self.tail = read;
                 self.answered_at = Some(now);
-                // A pane that could not be read is not known to be still.
-                let (watching, after) = self
-                    .stillness
-                    .read(changed || refused, self.drawing.tail_every);
+                let (watching, after) = self.stillness.read(moving, self.drawing.tail_every);
                 match (watching, &self.tailing) {
                     (Watching::Begins, Some(pane)) => self.panes.watch(pane),
                     (Watching::Ends, _) => self.panes.unwatch(),
@@ -7218,6 +7223,27 @@ mod tests {
             shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now + EVERY * turn);
         }
         assert_eq!(panes.watches(), [A_SELECTED_PANE], "and not watched again");
+    }
+
+    /// herdr says each time any of a pane draws, the rows a crop leaves off
+    /// among them.
+    #[test]
+    fn a_pane_changing_only_where_it_is_cropped_is_not_waited_on() {
+        let (mut shown, panes) = shown_cropping_claude_code_over("claude");
+        let now = an_instant();
+        shown.tailed(read(A_SELECTED_PANE, &A_CLAUDE_CODE_SCREEN), now);
+        let drawn = shown.tail.clone();
+
+        for turn in 0..10 {
+            let mut screen = A_CLAUDE_CODE_SCREEN.map(str::to_string);
+            let last = screen.len() - 1;
+            screen[last] = format!("{} {turn}", screen[last]);
+            let screen: Vec<&str> = screen.iter().map(String::as_str).collect();
+            shown.tailed(read(A_SELECTED_PANE, &screen), now);
+            assert_eq!(shown.tail, drawn, "the change is where the crop cuts");
+        }
+
+        assert_eq!(panes.watches(), Vec::<String>::new());
     }
 
     /// A pane nobody could read is not known to be still, and its refusal

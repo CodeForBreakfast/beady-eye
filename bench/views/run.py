@@ -14,8 +14,11 @@ for how many of its beads changed in that minute and how many of its agents
 were working. That read is its own process and counts towards no view.
 
 `samples.csv` holds each minute. The summary gives each view's share of one
-core, its own and its commands' apart and together, over the whole run, over the quiet minutes, in which nothing in the tree
-changed and none of its agents worked, and over the minutes some agent worked.
+core, its own and its commands' apart and together, over the whole run, over
+the minutes at whose two ends the tree read the same and no agent worked, and
+over the minutes with an agent working at either end. An agent that worked
+only between two readings is not seen.
+
 `--keys LABEL=t` presses keys in one view once it has opened: `t` hides the
 band under the forest.
 """
@@ -233,15 +236,15 @@ def main():
 
     kinds = {
         "all": minutes,
-        "quiet": [m for m in minutes if m["changed"] == 0 and m["working"] == 0],
-        "agents working": [m for m in minutes if m["working"]],
+        "no change seen": [m for m in minutes if m["changed"] == 0 and m["working"] == 0],
+        "agents seen working": [m for m in minutes if m["working"]],
     }
-    print(f"{'minutes':<22}{'view':<16}{'own %':>8}{'commands %':>12}{'both %':>8}{'last rss MB':>13}")
+    print(f"{'minutes':<26}{'view':<16}{'own %':>8}{'commands %':>12}{'both %':>8}{'last rss MB':>13}")
     for kind, among in kinds.items():
         for label, _ in builds:
             used = share(among, label)
             if used:
-                print(f"{kind + ' (' + str(len(among)) + ')':<22}{label:<16}"
+                print(f"{kind + ' (' + str(len(among)) + ')':<26}{label:<16}"
                       f"{used[0]:>8.2f}{used[1]:>12.2f}{sum(used):>8.2f}"
                       f"{among[-1][label][2] / 1024:>13.0f}")
 
