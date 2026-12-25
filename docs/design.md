@@ -793,7 +793,8 @@ state; the collector polls it once per collection. `herdr session list` is
 asked again only once a session may have started or stopped, which shows as a
 write to its directory or its socket, both named in the listing. A server that
 is killed writes to neither, and its session not answering `agent list` has
-the sessions listed again.
+the sessions listed again. A session listed as stopped while its server is
+still starting shows neither way, so no listing is kept past 30 seconds.
 
 ## The join
 

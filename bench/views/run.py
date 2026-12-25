@@ -8,8 +8,8 @@ Each view runs in a pty nobody types in, reads through whatever watcher this
 machine already runs, and takes reports on a socket of its own, so nothing
 that is running is touched. Nothing is written to any tracker.
 
-Every minute it reads each view's CPU, the CPU of the commands it started, and
-its resident memory. Beside them it reads the tree once with the first build,
+Every minute it reads each view's CPU, the CPU of the commands it started,
+finished or still running, and its resident memory. Beside them it reads the tree once with the first build,
 for how many of its beads changed in that minute and how many of its agents
 were working. That read is its own process and counts towards no view.
 
@@ -49,7 +49,34 @@ if not LINUX:
     SECONDS_PER_TICK = timebase[0] / timebase[1] / 1e9
 
 
+def children_of(pid):
+    if LINUX:
+        found = []
+        for process in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{process}/stat") as stat:
+                    if int(stat.read().rsplit(")", 1)[1].split()[1]) == pid:
+                        found.append(int(process))
+            except OSError:
+                continue
+        return found
+    held = (ctypes.c_int * 256)()
+    return list(held[:LIBPROC.proc_listchildpids(pid, held, ctypes.sizeof(held))])
+
+
 def usage(pid):
+    """(own CPU s, its commands' CPU s, resident kB), or nothing once it has
+    gone. A command's time passes to `finished` when bdi reaps it, so the sum
+    counts it once whether it is still running or not."""
+    mine = usage_of_one(pid)
+    if mine is None:
+        return None
+    own, finished, rss = mine
+    running = [used for used in map(usage, children_of(pid)) if used]
+    return own, finished + sum(u[0] + u[1] for u in running), rss
+
+
+def usage_of_one(pid):
     """(own CPU s, its finished children's CPU s, resident kB), or nothing once
     it has gone."""
     if LINUX:

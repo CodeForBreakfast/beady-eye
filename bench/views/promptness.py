@@ -102,9 +102,13 @@ def main():
                 bd("update", bead, "--title", title)
                 changed = time.time()
                 with socket.socket(socket.AF_UNIX) as s:
+                    s.settimeout(PATIENCE)
                     s.connect(str(watcher_at))
                     s.sendall(b"ferry\n")
-                    s.recv(64)
+                    try:
+                        s.recv(64)
+                    except TimeoutError:
+                        raise SystemExit("the watcher did not answer a report")
                 while len(seen[title]) < len(builds) and time.time() < changed + PATIENCE:
                     time.sleep(0.005)
                 for label, _ in builds:
