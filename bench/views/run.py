@@ -57,7 +57,8 @@ def children_of(pid):
         found = []
         for process in filter(str.isdigit, os.listdir("/proc")):
             try:
-                with open(f"/proc/{process}/stat") as stat:
+                # A process may name itself in bytes that are no text.
+                with open(f"/proc/{process}/stat", errors="replace") as stat:
                     if int(stat.read().rsplit(")", 1)[1].split()[1]) == pid:
                         found.append(int(process))
             except OSError:
@@ -86,10 +87,12 @@ def usage_of_one(pid):
     it has gone."""
     if LINUX:
         try:
-            with open(f"/proc/{pid}/stat") as stat, open(f"/proc/{pid}/status") as status:
+            with open(f"/proc/{pid}/stat", errors="replace") as stat, \
+                    open(f"/proc/{pid}/status", errors="replace") as status:
                 fields = stat.read().rsplit(")", 1)[1].split()
-                rss = next(int(l.split()[1]) for l in status if l.startswith("VmRSS"))
-        except (OSError, StopIteration):
+                # One that has ended and is not yet reaped holds no memory.
+                rss = next((int(l.split()[1]) for l in status if l.startswith("VmRSS")), 0)
+        except OSError:
             return None
         utime, stime, cutime, cstime = (int(x) / TICK for x in fields[11:15])
         return utime + stime, cutime + cstime, rss
