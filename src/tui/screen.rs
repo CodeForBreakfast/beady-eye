@@ -673,9 +673,11 @@ impl Shown {
             }
             Answer::Drew { pane } => {
                 let out = self.reading != Reading::Nothing;
-                if self.tailing.as_ref() == Some(&pane) && self.stillness.drew(out) {
-                    let answered = self.answered_at.unwrap_or(now);
-                    self.due = due_after(answered, self.drawing.tail_every);
+                let answered = self.answered_at.unwrap_or(now);
+                let polled = due_after(answered, self.drawing.tail_every);
+                let within = polled.is_none_or(|polled| now < polled);
+                if self.tailing.as_ref() == Some(&pane) && self.stillness.drew(out, within) {
+                    self.due = polled;
                 }
                 false
             }

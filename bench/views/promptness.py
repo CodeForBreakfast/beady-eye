@@ -18,6 +18,7 @@ import socket
 import statistics
 import string
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -51,6 +52,7 @@ def main():
     opts = parse.parse_args()
     builds = builds_named(parse, opts.views)
 
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with tempfile.TemporaryDirectory(prefix="bdip", dir="/tmp") as made:
         home = Path(made).resolve()
         env = clean_env(home)
@@ -113,7 +115,8 @@ def main():
                 while len(seen[title]) < len(builds) and time.time() < changed + PATIENCE:
                     time.sleep(0.005)
                 for label, _ in builds:
-                    took[label].append(seen[title].get(label, float("inf")) - changed)
+                    # A poll may find the change before bd has returned.
+                    took[label].append(max(0, seen[title].get(label, float("inf")) - changed))
                 time.sleep(random.uniform(0.3, 1.0))
         finally:
             for view in views:

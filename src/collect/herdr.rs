@@ -791,11 +791,13 @@ mod tests {
     #[test]
     fn a_first_named_session_has_the_sessions_listed_again() {
         let kept = Kept::named("herdr-first-named");
+        let named = kept.session().join("sessions");
+        std::fs::create_dir(&named).expect("the directory is ours to make");
         let default = serde_json::json!({"sessions": [{
             "name": "default",
             "running": true,
-            "session_dir": kept.root,
-            "socket_path": kept.root.join("herdr.sock"),
+            "session_dir": kept.session(),
+            "socket_path": kept.session().join("herdr.sock"),
         }]})
         .to_string();
         let runner = FakeRunner::default().in_turn(
@@ -807,7 +809,7 @@ mod tests {
             assert_eq!(herdr.sessions().expect("herdr answers"), ["default"]);
         }
 
-        std::fs::File::open(kept.root.join("sessions"))
+        std::fs::File::open(named)
             .and_then(|named| named.set_modified(SystemTime::now() + Duration::from_secs(60)))
             .expect("it is ours to date");
 

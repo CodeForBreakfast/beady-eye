@@ -71,12 +71,14 @@ def usage(pid):
     """(own CPU s, its commands' CPU s, resident kB), or nothing once it has
     gone. A command's time passes to `finished` when bdi reaps it, so the sum
     counts it once whether it is still running or not."""
-    mine = usage_of_one(pid)
-    if mine is None:
-        return None
-    own, finished, rss = mine
-    running = [used for used in map(usage, children_of(pid)) if used]
-    return own, finished + sum(u[0] + u[1] for u in running), rss
+    while mine := usage_of_one(pid):
+        own, finished, rss = mine
+        running = [used for used in map(usage, children_of(pid)) if used]
+        after = usage_of_one(pid)
+        # One reaped meanwhile may be in neither, so both are read again.
+        if after and after[1] == finished:
+            return own, finished + sum(u[0] + u[1] for u in running), rss
+    return None
 
 
 def usage_of_one(pid):

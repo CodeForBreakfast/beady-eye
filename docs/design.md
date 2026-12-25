@@ -4312,7 +4312,9 @@ after the last answer, and a read that finds something new ends the wait and
 goes back to polling. The lines themselves are not drawn: each holds the
 escape sequences that turn one screen into the next, which takes a terminal to
 read. A pane that is changing is not observed, because herdr's server spends
-about as much sending what a busy pane draws as the polling costs. Measured on
+about as much sending what a busy pane draws as the polling costs. Nor is one
+that draws as fast as it could be polled where the band does not reach, until
+forty reads in a row have found nothing new. Measured on
 herdr 0.9.5, 2026-12-25: every change `agent read` would show brought a line,
 most within 2 ms, and one made inside a synchronised update brought its line
 when the program ended the update. A program that never ends one brings none,
