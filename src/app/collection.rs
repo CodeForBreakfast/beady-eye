@@ -3047,11 +3047,10 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             let after = later.drawn_by(&mut standing);
             let fresh = later.drawn_by(&mut Collection::default());
 
-            assert_ne!(
+            assert!(
                 before.collected != after.collected
                     || before.trees != after.trees
                     || before.agents != after.agents,
-                false,
                 "{what} changes what is drawn"
             );
             assert_eq!(after, fresh, "{what}");
