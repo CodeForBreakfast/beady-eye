@@ -50,13 +50,6 @@ struct Session {
     socket_path: Option<PathBuf>,
 }
 
-/// Parse the output of `herdr session list --json` into the names of the
-/// sessions that are running.
-pub fn parse_session_list(s: &str) -> anyhow::Result<Vec<String>> {
-    let listed: SessionList = serde_json::from_str(s)?;
-    Ok(listed.running())
-}
-
 impl SessionList {
     /// The sessions that are running. One that is not has no server to answer
     /// for it and holds no pane.
@@ -540,7 +533,9 @@ mod tests {
     /// only by the hand-written list under it.
     #[test]
     fn session_list_names_every_running_session() {
-        let sessions = parse_session_list(SESSIONS).expect("parses");
+        let sessions = serde_json::from_str::<SessionList>(SESSIONS)
+            .map(|listed| listed.running())
+            .expect("parses");
 
         assert_eq!(sessions, ["default", "harbour", "standing-agents"]);
     }
@@ -554,7 +549,9 @@ mod tests {
             {"default":false,"name":"stopped","running":false,"session_dir":"/h/sessions/stopped","socket_path":"/h/sessions/stopped/herdr.sock"}
         ]}"#;
 
-        let sessions = parse_session_list(list).expect("parses");
+        let sessions = serde_json::from_str::<SessionList>(list)
+            .map(|listed| listed.running())
+            .expect("parses");
 
         assert_eq!(sessions, ["default"]);
     }

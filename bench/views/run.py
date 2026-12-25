@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Open views of one bead on several builds of bdi, and sample what each costs.
+
+    bench/views/run.py --out DIR --minutes 60 --root PROJECT:BEAD \\
+        before=/path/to/bdi after=/path/to/other/bdi
+
+Each view runs in a pty nobody types in, reads through whatever watcher this
+machine already runs, and takes reports on a socket of its own, so nothing
+that is running is touched. Nothing is written to any tracker.
+
+Every minute it reads each view's CPU, the CPU of the commands it started, and
+its resident memory. Beside them it reads the tree once with the first build,
+for how many of its beads changed in that minute and how many of its agents
+were working. That read is its own process and counts towards no view.
+
+`samples.csv` holds each minute. The summary gives each view's share of one
+core over the whole run, over the quiet minutes, in which nothing in the tree
+changed and none of its agents worked, and over the minutes some agent worked.
+`--keys LABEL=t` presses keys in one view once it has opened: `t` hides the
+band under the forest.
+"""
+
+import argparse
+import csv
+import ctypes
+import fcntl
+import json
+import os
+import pty
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+
+LINUX = sys.platform.startswith("linux")
+TICK = os.sysconf("SC_CLK_TCK")
+SIZE = (50, 180)
+# How long a view started here may take to go after SIGTERM.
+STOP_PATIENCE = 10
+
+if not LINUX:
+    LIBPROC = ctypes.CDLL("/usr/lib/libproc.dylib")
+    timebase = (ctypes.c_uint32 * 2)()
+    ctypes.CDLL("/usr/lib/libSystem.dylib").mach_timebase_info(ctypes.byref(timebase))
+    SECONDS_PER_TICK = timebase[0] / timebase[1] / 1e9
+
+
+def usage(pid):
+    """(own CPU s, its finished children's CPU s, resident kB), or nothing once
+    it has gone."""
+    if LINUX:
+        try:
+            with open(f"/proc/{pid}/stat") as stat, open(f"/proc/{pid}/status") as status:
+                fields = stat.read().rsplit(")", 1)[1].split()
+                rss = next(int(l.split()[1]) for l in status if l.startswith("VmRSS"))
+        except (OSError, StopIteration):
+            return None
+        utime, stime, cutime, cstime = (int(x) / TICK for x in fields[11:15])
+        return utime + stime, cutime + cstime, rss
+    held = (ctypes.c_uint64 * 32)()
+    if LIBPROC.proc_pid_rusage(pid, 1, ctypes.byref(held)):
+        return None
+    # rusage_info_v1: a 16-byte uuid, then user and system time, two wakeup
+    # counts, pageins, wired, resident, footprint, two instants, and the
+    # children's user and system time.
+    own, children = held[2] + held[3], held[12] + held[13]
+    return own * SECONDS_PER_TICK, children * SECONDS_PER_TICK, held[8] // 1024
+
+
+class View:
+    """One bdi in a pty of its own, drained for as long as it runs."""
+
+    def __init__(self, label, binary, root, sockets, env=None, config=None):
+        self.label = label
+        self.heard = []
+        pid, self.fd = pty.fork()
+        if pid == 0:
+            os.environ.update({**(env or {}), "TERM": "xterm-256color"})
+            config = ["--config", config] if config else []
+            # The size is set from outside before bdi reads it.
+            time.sleep(0.3)
+            os.execvp(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root])
+        self.pid = pid
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        while True:
+            try:
+                got = os.read(self.fd, 1 << 16)
+            except OSError:
+                return
+            if not got:
+                return
+            at = time.time()
+            for hear in self.heard:
+                hear(at, got)
+
+    def press(self, keys):
+        os.write(self.fd, keys.encode())
+
+    def stop(self):
+        os.kill(self.pid, signal.SIGTERM)
+        until = time.time() + STOP_PATIENCE
+        while time.time() < until:
+            if os.waitpid(self.pid, os.WNOHANG)[0]:
+                return
+            time.sleep(0.05)
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+
+
+def under(node):
+    yield node
+    for child in node.get("children", []):
+        yield from under(child)
+
+
+def tree_now(binary, root):
+    """Each bead of the tree by its key, and how many of its agents work, or
+    nothing where it could not be read."""
+    project, bead = root.split(":", 1)
+    ran = subprocess.run([binary, "--json", root], capture_output=True, text=True)
+    try:
+        trees = json.loads(ran.stdout)["trees"]
+    except (ValueError, KeyError):
+        return None
+    beads, working = {}, set()
+    for tree in trees:
+        nodes = tree["nodes"] if isinstance(tree["nodes"], list) else [tree["nodes"]]
+        for top in nodes:
+            nodes_here = list(under(top))
+            if not any((n["project"], n["id"]) == (project, bead) for n in nodes_here):
+                continue
+            for node in nodes_here:
+                agent = node.pop("agent", None)
+                if agent and agent["pane_status"] == "working":
+                    working.add(tuple(agent["pane"].values()))
+                said = {k: v for k, v in node.items() if k not in ("children", "depth", "edge")}
+                beads[node["project"], node["id"]] = json.dumps(said, sort_keys=True)
+    return beads, len(working)
+
+
+def share(minutes, label):
+    """Own and children's CPU over `minutes`, each as a percentage of a core."""
+    took = sum(m["seconds"] for m in minutes)
+    if not took:
+        return None
+    own, children = (sum(m[label][at] for m in minutes) for at in (0, 1))
+    return 100 * own / took, 100 * children / took
+
+
+def main():
+    parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parse.add_argument("--out", required=True)
+    parse.add_argument("--root", required=True, metavar="PROJECT:BEAD")
+    parse.add_argument("--minutes", type=int, default=60)
+    parse.add_argument("--warm-up", type=int, default=60, metavar="SECONDS")
+    parse.add_argument("--keys", action="append", default=[], metavar="LABEL=KEYS")
+    parse.add_argument("views", nargs="+", metavar="LABEL=BINARY")
+    opts = parse.parse_args()
+    builds = [view.split("=", 1) for view in opts.views]
+    keys = dict(pressed.split("=", 1) for pressed in opts.keys)
+    os.makedirs(opts.out)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
+    views, minutes = [], []
+    try:
+        with tempfile.TemporaryDirectory(prefix="bdi-views") as sockets, \
+                open(f"{opts.out}/samples.csv", "w", newline="") as kept:
+            rows = csv.writer(kept)
+            rows.writerow(["ended", "seconds", "view", "own_cpu_s", "children_cpu_s",
+                           "rss_kb", "beads_changed", "agents_working"])
+            for label, binary in builds:
+                views.append(View(label, binary, opts.root, sockets))
+            time.sleep(opts.warm_up)
+            for view in views:
+                if view.label in keys:
+                    view.press(keys[view.label])
+            time.sleep(5)
+            tree = tree_now(builds[0][1], opts.root)
+            before = {v.label: (time.time(), usage(v.pid)) for v in views}
+            due = time.time()
+            for _ in range(opts.minutes):
+                due += 60
+                time.sleep(max(0, due - time.time()))
+                now = {v.label: (time.time(), usage(v.pid)) for v in views}
+                gone = [label for label, (_, used) in now.items() if used is None]
+                if gone:
+                    sys.exit(f"{', '.join(gone)} stopped")
+                after = tree_now(builds[0][1], opts.root)
+                changed = working = None
+                if after and tree:
+                    changed = len(set(after[0].items()) ^ set(tree[0].items()))
+                    working = max(after[1], tree[1])
+                minute = {"changed": changed, "working": working}
+                for label, (at, (own, children, rss)) in now.items():
+                    then, (was_own, was_children, _) = before[label]
+                    minute["seconds"] = at - then
+                    minute[label] = (own - was_own, children - was_children, rss)
+                    rows.writerow([round(at, 1), round(at - then, 2), label,
+                                   *(round(x, 3) for x in minute[label][:2]), rss, changed, working])
+                kept.flush()
+                minutes.append(minute)
+                tree, before = after or tree, now
+    finally:
+        for view in views:
+            view.stop()
+
+    kinds = {
+        "all": minutes,
+        "quiet": [m for m in minutes if m["changed"] == 0 and m["working"] == 0],
+        "agents working": [m for m in minutes if m["working"]],
+    }
+    print(f"{'minutes':<22}{'view':<16}{'own %':>8}{'children %':>12}{'last rss MB':>13}")
+    for kind, among in kinds.items():
+        for label, _ in builds:
+            used = share(among, label)
+            if used:
+                print(f"{kind + ' (' + str(len(among)) + ')':<22}{label:<16}"
+                      f"{used[0]:>8.2f}{used[1]:>12.2f}{among[-1][label][2] / 1024:>13.0f}")
+
+
+if __name__ == "__main__":
+    main()
