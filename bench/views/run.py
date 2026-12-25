@@ -189,7 +189,7 @@ def tree_now(binary, root):
         if not any((n["project"], n["id"]) == (project, bead) for n in nodes):
             continue
         for node in nodes:
-            agent = node.pop("agent", None)
+            agent = node.get("agent")
             if agent and agent["pane_status"] == "working":
                 working.add(tuple(agent["pane"].values()))
             said = {k: v for k, v in node.items() if k not in ("depth", "edge")}

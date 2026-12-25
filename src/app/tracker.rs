@@ -37,13 +37,11 @@ impl ProjectWork {
     /// How this answer's beads nest, worked out once and kept for as long as
     /// the answer stands. `project` is the one it is the answer of.
     pub(super) fn nesting(&self, project: &str) -> &Arc<Nesting> {
-        self.nesting
-            .get_or_init(|| nesting_of(&self.beads, project))
+        self.nesting.get_or_init(|| {
+            let beads = with_own_edges_unprefixed(&self.beads, project);
+            Arc::new(Nesting::of(&beads))
+        })
     }
-}
-
-fn nesting_of(beads: &[Arc<Bead>], project: &str) -> Arc<Nesting> {
-    Arc::new(Nesting::of(&with_own_edges_unprefixed(beads, project)))
 }
 
 /// Why a root drew no rows.
@@ -486,13 +484,9 @@ fn read_project(
         nesting: OnceLock::new(),
     };
     if draws_trees {
-        work.roots = trees(
-            &with_own_edges_unprefixed(&work.beads, &project.name),
-            work.nesting(&project.name),
-            project,
-            cfg,
-            panes,
-        );
+        let beads = with_own_edges_unprefixed(&work.beads, &project.name);
+        let nesting = work.nesting.get_or_init(|| Arc::new(Nesting::of(&beads)));
+        work.roots = trees(&beads, nesting, project, cfg, panes);
     }
     Ok(work)
 }
