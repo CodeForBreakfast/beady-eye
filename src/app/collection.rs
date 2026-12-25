@@ -28,13 +28,13 @@ use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, ProviderState, Said, Session,
     SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
 };
-use crate::model::tree::{self, Across, Assembled, Nesting, Unreachable};
+use crate::model::tree::{self, Across, Assembled, Unreachable};
 use crate::model::types::{Bead, Pane};
 use crate::model::watching::{self, ProjectWatchers};
 
 use super::tracker::{
-    open_failure, refresh_project, tracker_failure, with_own_edges_unprefixed, ProjectWork, ReadAt,
-    Refresh, RootUnread, Tailed,
+    open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt, Refresh, RootUnread,
+    Tailed,
 };
 use super::watcher::{self, Answer, BeadReadiness, Held};
 
@@ -950,13 +950,10 @@ impl Collection {
         if !needed.is_empty() {
             return Err(needed);
         }
-        let edges = self.reached.edges.get_or_init(|| {
-            let answers: Vec<(&str, &[Arc<Bead>])> = answered
-                .iter()
-                .map(|(project, work)| (*project, work.beads.as_slice()))
-                .collect();
-            edges::crossed(&answers)
-        });
+        let edges = self
+            .reached
+            .edges
+            .get_or_init(|| edges::crossed_in(&across(&answered, &[])));
         let (focused, left_out): (Vec<Drawn<'_>>, Vec<Drawn<'_>>) = drawn
             .iter()
             .copied()
@@ -1349,16 +1346,7 @@ fn assembled_across(
         return BTreeMap::new();
     }
 
-    let own_edges: Vec<(&str, Vec<Arc<Bead>>)> = answered
-        .iter()
-        .map(|(project, work)| (*project, with_own_edges_unprefixed(&work.beads, project)))
-        .collect();
-    let across = Across::of(
-        own_edges
-            .iter()
-            .map(|(project, beads)| (*project, Nesting::of(beads))),
-        not_read.iter().copied(),
-    );
+    let across = across(answered, not_read);
     let mut trees: BTreeMap<String, BTreeMap<String, Assembled>> = BTreeMap::new();
     for (project, root) in waiting {
         if let Ok(assembled) = across.assemble(project, root) {
@@ -1369,6 +1357,20 @@ fn assembled_across(
         }
     }
     trees
+}
+
+/// Every answer read as one, each project's nested once for as long as it
+/// stands. `not_read` is as [`assembled_across`] takes it.
+fn across<'a>(
+    answered: &[(&'a str, &'a ProjectWork)],
+    not_read: &[(&'a str, Option<&'a str>)],
+) -> Across<'a> {
+    Across::of(
+        answered
+            .iter()
+            .map(|(project, work)| (*project, Arc::clone(work.nesting(project)))),
+        not_read.iter().copied(),
+    )
 }
 
 /// The projects `cfg` configures that gave no answer, each with the prefix
@@ -1423,7 +1425,7 @@ fn relations_drawn(
         .iter()
         .map(|(project, work)| {
             let relations = ids.get(project).map_or_else(BTreeMap::new, |ids| {
-                edges::relations_of(ids, &with_own_edges_unprefixed(&work.beads, project))
+                edges::relations_in(ids, work.nesting(project))
             });
             (project.to_string(), relations)
         })
@@ -3751,21 +3753,55 @@ path = "{}"
         crate::model::tree::nestings_on_this_thread() - before
     }
 
-    /// Reaching across projects costs only a run with a bead waiting on
-    /// work its own answer does not hold. Every other run draws the trees
-    /// its reads assembled, and reads no answer's edges again.
+    /// A run draws the trees its reads assembled, and reads no answer's
+    /// edges again.
     #[test]
     fn a_run_with_no_bead_waiting_elsewhere_reads_no_answer_twice() {
         assert_eq!(nested_to_draw(&colliding_trackers()), 0);
     }
 
+    /// Reaching across projects is done from the edges each project's read
+    /// read already.
     #[test]
-    fn a_run_with_a_bead_waiting_elsewhere_reads_every_answer_once_more() {
+    fn a_run_with_a_bead_waiting_elsewhere_reads_no_answer_twice() {
         let trackers = Fakes::default()
             .with("dunwich", dunwich_tracker())
             .with("ferry", Fake::holding(beads(WAITING_ON_DUNWICH)));
 
-        assert_eq!(nested_to_draw(&trackers), 2);
+        assert_eq!(nested_to_draw(&trackers), 0);
+    }
+
+    /// Ferry's run reads dunwich only for the blocker, so drawing is what
+    /// first reads dunwich's edges. Ferry moving leaves them as they were
+    /// read, and the blocker beneath ferry's bead.
+    #[test]
+    fn a_change_in_one_project_leaves_the_edges_read_of_the_others() {
+        let cfg = reading_ferry_where_dunwich(STATES_ITS_PREFIX);
+        let mut standing = Collection::default();
+        let mut drawn_from = |trackers: &Fakes| {
+            let before = crate::model::tree::nestings_on_this_thread();
+            let snap = standing.collect(
+                &cfg,
+                &no_panes(),
+                trackers,
+                &Wanted::Project("ferry".to_string()),
+                Filter::All,
+                now(),
+            );
+            let nested = crate::model::tree::nestings_on_this_thread() - before;
+            (nested, snap)
+        };
+
+        let (first, _) = drawn_from(&ferry_waiting_on_dunwich());
+        let (after, snap) = drawn_from(&Fakes::default().with("dunwich", dunwich_tracker()).with(
+            "ferry",
+            Fake::holding(beads(RETITLED_WAITING_ON_DUNWICH)).moved(),
+        ));
+
+        assert_eq!((first, after), (1, 0));
+        let tree = tree_of(&snap, "ferry");
+        assert_eq!(node(tree, "fer-2").title, "warp the barge in");
+        assert_eq!(node(tree, "dun-7").title, "lift the ground station");
     }
 
     /// Ferry's run reads dunwich only for the blocker ferry's bead waits on,
