@@ -226,7 +226,7 @@ def main():
                                    *(round(x, 3) for x in minute[label][:2]), rss, changed, working])
                 kept.flush()
                 minutes.append(minute)
-                tree, before = after or tree, now
+                tree, before = after, now
     finally:
         for view in views:
             view.stop()

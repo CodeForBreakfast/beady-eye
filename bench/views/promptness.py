@@ -123,8 +123,9 @@ def main():
     print(f"{'view':<16}{'median ms':>10}{'slowest ms':>12}{'not drawn':>11}")
     for label, times in took.items():
         drawn = [t for t in times if t != float("inf")]
-        print(f"{label:<16}{1000 * statistics.median(times):>10.0f}"
-              f"{1000 * max(drawn, default=0):>12.0f}{len(times) - len(drawn):>11}")
+        median, slowest = ((f"{1000 * t:.0f}" for t in (statistics.median(drawn), max(drawn)))
+                           if drawn else ("none", "none"))
+        print(f"{label:<16}{median:>10}{slowest:>12}{len(times) - len(drawn):>11}")
 
 
 if __name__ == "__main__":
