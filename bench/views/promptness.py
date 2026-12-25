@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from run import View
+from run import View, builds_named
 
 # How long a change is waited for before it counts as never drawn, and how long
 # the watcher may take to answer.
@@ -49,7 +49,7 @@ def main():
     parse.add_argument("--changes", type=int, default=20)
     parse.add_argument("views", nargs="+", metavar="LABEL=BINARY")
     opts = parse.parse_args()
-    builds = [view.split("=", 1) for view in opts.views]
+    builds = builds_named(parse, opts.views)
 
     with tempfile.TemporaryDirectory(prefix="bdip", dir="/tmp") as made:
         home = Path(made).resolve()

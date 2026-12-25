@@ -144,6 +144,16 @@ class View:
         os.waitpid(self.pid, 0)
 
 
+def builds_named(parse, views):
+    """Each build's label and binary, refused where two share a label."""
+    builds = [view.split("=", 1) for view in views]
+    if any(len(build) != 2 for build in builds):
+        parse.error("each view is LABEL=BINARY")
+    if len({label for label, _ in builds}) != len(builds):
+        parse.error("each view needs a label of its own")
+    return builds
+
+
 def tree_now(binary, root):
     """Each bead of the tree by its key, and how many of its agents work, or
     nothing where it could not be read."""
@@ -172,7 +182,7 @@ def share(minutes, label):
     took = sum(m["seconds"] for m in minutes)
     if not took:
         return None
-    own, children = (sum(m[label][at] for m in minutes) for at in (0, 1))
+    own, children = (sum(m["used"][label][at] for m in minutes) for at in (0, 1))
     return 100 * own / took, 100 * children / took
 
 
@@ -185,7 +195,7 @@ def main():
     parse.add_argument("--keys", action="append", default=[], metavar="LABEL=KEYS")
     parse.add_argument("views", nargs="+", metavar="LABEL=BINARY")
     opts = parse.parse_args()
-    builds = [view.split("=", 1) for view in opts.views]
+    builds = builds_named(parse, opts.views)
     keys = dict(pressed.split("=", 1) for pressed in opts.keys)
     os.makedirs(opts.out)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -220,13 +230,13 @@ def main():
                     changed = sum(after[0].get(bead) != tree[0].get(bead)
                                   for bead in after[0].keys() | tree[0].keys())
                     working = max(after[1], tree[1])
-                minute = {"changed": changed, "working": working}
+                minute = {"changed": changed, "working": working, "used": {}}
                 for label, (at, (own, children, rss)) in now.items():
                     then, (was_own, was_children, _) = before[label]
                     minute["seconds"] = at - then
-                    minute[label] = (own - was_own, children - was_children, rss)
+                    minute["used"][label] = (own - was_own, children - was_children, rss)
                     rows.writerow([round(at, 1), round(at - then, 2), label,
-                                   *(round(x, 3) for x in minute[label][:2]), rss, changed, working])
+                                   *(round(x, 3) for x in minute["used"][label][:2]), rss, changed, working])
                 kept.flush()
                 minutes.append(minute)
                 tree, before = after, now
@@ -246,7 +256,7 @@ def main():
             if used:
                 print(f"{kind + ' (' + str(len(among)) + ')':<26}{label:<16}"
                       f"{used[0]:>8.2f}{used[1]:>12.2f}{sum(used):>8.2f}"
-                      f"{among[-1][label][2] / 1024:>13.0f}")
+                      f"{among[-1]["used"][label][2] / 1024:>13.0f}")
 
 
 if __name__ == "__main__":
