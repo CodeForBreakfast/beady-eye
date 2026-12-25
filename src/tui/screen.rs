@@ -649,11 +649,15 @@ impl Shown {
                     return false;
                 }
                 let crop = self.crop_for(&pane);
+                let refused = read.is_err();
                 let read = tail::read(pane, read, crop);
                 let changed = read != self.tail;
                 self.tail = read;
                 self.answered_at = Some(now);
-                let (watching, after) = self.stillness.read(changed, self.drawing.tail_every);
+                // A pane that could not be read is not known to be still.
+                let (watching, after) = self
+                    .stillness
+                    .read(changed || refused, self.drawing.tail_every);
                 match (watching, &self.tailing) {
                     (Watching::Begins, Some(pane)) => self.panes.watch(pane),
                     (Watching::Ends, _) => self.panes.unwatch(),
@@ -7214,6 +7218,30 @@ mod tests {
             shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now + EVERY * turn);
         }
         assert_eq!(panes.watches(), [A_SELECTED_PANE], "and not watched again");
+    }
+
+    /// A pane nobody could read is not known to be still, and its refusal
+    /// comes off the band as soon as it can be read again.
+    #[test]
+    fn a_pane_that_cannot_be_read_stays_polled() {
+        let refused = || Answer::Read {
+            pane: pane_key(A_SELECTED_PANE),
+            read: Err(RunFailure::not_installed("herdr", "no such file")),
+        };
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+
+        for turn in 0..10 {
+            let now = an_instant() + EVERY * turn;
+            shown.reread(now);
+            shown.tailed(refused(), now);
+            assert_eq!(shown.rereads_in(now), Some(EVERY));
+        }
+        assert_eq!(panes.watches(), Vec::<String>::new());
+
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        shown.tailed(refused(), now);
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(now), Some(EVERY));
     }
 
     /// Word of a pane the band has left says nothing of the one it is on.

@@ -161,7 +161,7 @@ def tree_now(binary, root):
                 working.add(tuple(agent["pane"].values()))
             said = {k: v for k, v in node.items() if k not in ("depth", "edge")}
             beads[node["project"], node["id"]] = json.dumps(said, sort_keys=True)
-    return beads, len(working)
+    return (beads, len(working)) if beads else None
 
 
 def share(minutes, label):
