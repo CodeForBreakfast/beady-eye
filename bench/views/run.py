@@ -14,7 +14,7 @@ for how many of its beads changed in that minute and how many of its agents
 were working. That read is its own process and counts towards no view.
 
 `samples.csv` holds each minute. The summary gives each view's share of one
-core over the whole run, over the quiet minutes, in which nothing in the tree
+core, its own and its commands' apart and together, over the whole run, over the quiet minutes, in which nothing in the tree
 changed and none of its agents worked, and over the minutes some agent worked.
 `--keys LABEL=t` presses keys in one view once it has opened: `t` hides the
 band under the forest.
@@ -79,11 +79,11 @@ class View:
         self.heard = []
         pid, self.fd = pty.fork()
         if pid == 0:
-            os.environ.update({**(env or {}), "TERM": "xterm-256color"})
             config = ["--config", config] if config else []
             # The size is set from outside before bdi reads it.
             time.sleep(0.3)
-            os.execvp(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root])
+            os.execvpe(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root],
+                       {**(os.environ if env is None else env), "TERM": "xterm-256color"})
         self.pid = pid
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
         threading.Thread(target=self._drain, daemon=True).start()
@@ -114,12 +114,6 @@ class View:
         os.waitpid(self.pid, 0)
 
 
-def under(node):
-    yield node
-    for child in node.get("children", []):
-        yield from under(child)
-
-
 def tree_now(binary, root):
     """Each bead of the tree by its key, and how many of its agents work, or
     nothing where it could not be read."""
@@ -131,17 +125,15 @@ def tree_now(binary, root):
         return None
     beads, working = {}, set()
     for tree in trees:
-        nodes = tree["nodes"] if isinstance(tree["nodes"], list) else [tree["nodes"]]
-        for top in nodes:
-            nodes_here = list(under(top))
-            if not any((n["project"], n["id"]) == (project, bead) for n in nodes_here):
-                continue
-            for node in nodes_here:
-                agent = node.pop("agent", None)
-                if agent and agent["pane_status"] == "working":
-                    working.add(tuple(agent["pane"].values()))
-                said = {k: v for k, v in node.items() if k not in ("children", "depth", "edge")}
-                beads[node["project"], node["id"]] = json.dumps(said, sort_keys=True)
+        nodes = tree["nodes"]
+        if not any((n["project"], n["id"]) == (project, bead) for n in nodes):
+            continue
+        for node in nodes:
+            agent = node.pop("agent", None)
+            if agent and agent["pane_status"] == "working":
+                working.add(tuple(agent["pane"].values()))
+            said = {k: v for k, v in node.items() if k not in ("depth", "edge")}
+            beads[node["project"], node["id"]] = json.dumps(said, sort_keys=True)
     return beads, len(working)
 
 
@@ -170,7 +162,7 @@ def main():
 
     views, minutes = [], []
     try:
-        with tempfile.TemporaryDirectory(prefix="bdi-views") as sockets, \
+        with tempfile.TemporaryDirectory(prefix="bdiv", dir="/tmp") as sockets, \
                 open(f"{opts.out}/samples.csv", "w", newline="") as kept:
             rows = csv.writer(kept)
             rows.writerow(["ended", "seconds", "view", "own_cpu_s", "children_cpu_s",
@@ -195,7 +187,8 @@ def main():
                 after = tree_now(builds[0][1], opts.root)
                 changed = working = None
                 if after and tree:
-                    changed = len(set(after[0].items()) ^ set(tree[0].items()))
+                    changed = sum(after[0].get(bead) != tree[0].get(bead)
+                                  for bead in after[0].keys() | tree[0].keys())
                     working = max(after[1], tree[1])
                 minute = {"changed": changed, "working": working}
                 for label, (at, (own, children, rss)) in now.items():
@@ -216,13 +209,14 @@ def main():
         "quiet": [m for m in minutes if m["changed"] == 0 and m["working"] == 0],
         "agents working": [m for m in minutes if m["working"]],
     }
-    print(f"{'minutes':<22}{'view':<16}{'own %':>8}{'children %':>12}{'last rss MB':>13}")
+    print(f"{'minutes':<22}{'view':<16}{'own %':>8}{'commands %':>12}{'both %':>8}{'last rss MB':>13}")
     for kind, among in kinds.items():
         for label, _ in builds:
             used = share(among, label)
             if used:
                 print(f"{kind + ' (' + str(len(among)) + ')':<22}{label:<16}"
-                      f"{used[0]:>8.2f}{used[1]:>12.2f}{among[-1][label][2] / 1024:>13.0f}")
+                      f"{used[0]:>8.2f}{used[1]:>12.2f}{sum(used):>8.2f}"
+                      f"{among[-1][label][2] / 1024:>13.0f}")
 
 
 if __name__ == "__main__":

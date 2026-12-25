@@ -24,7 +24,8 @@ from pathlib import Path
 
 from run import View
 
-# How long a change is waited for before it counts as never drawn.
+# How long a change is waited for before it counts as never drawn, and how long
+# the watcher may take to answer.
 PATIENCE = 15
 
 
@@ -50,7 +51,7 @@ def main():
     opts = parse.parse_args()
     builds = [view.split("=", 1) for view in opts.views]
 
-    with tempfile.TemporaryDirectory(prefix="bdip") as made:
+    with tempfile.TemporaryDirectory(prefix="bdip", dir="/tmp") as made:
         home = Path(made).resolve()
         env = clean_env(home)
         tracker = home / "ferry"
@@ -69,9 +70,12 @@ def main():
                           f'[[projects]]\nname = "ferry"\npath = "{tracker}"\nprefix = "fer"\n')
         views = []
         watcher = subprocess.Popen([builds[0][1], "watch", "--config", str(config)], env=env,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL)
         try:
+            giving_up = time.time() + PATIENCE
             while not answering(watcher_at):
+                if watcher.poll() is not None or time.time() > giving_up:
+                    raise SystemExit("the watcher did not start")
                 time.sleep(0.1)
             seen = {}
             for label, binary in builds:
