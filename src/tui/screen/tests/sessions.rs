@@ -23,6 +23,9 @@ impl Panes for Keyed {
             .expect("no test panics holding this")
             .push(pane.clone());
     }
+    fn watch(&self, _: &PaneKey) {}
+
+    fn unwatch(&self) {}
 
     fn focus(&self, pane: &PaneKey) {
         self.focuses

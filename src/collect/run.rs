@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -1005,6 +1005,48 @@ pub trait Runner: Sync {
     ) -> Result<String, RunFailure> {
         self.run(program, args, None, &Env::new())
     }
+
+    /// Start a command and leave it running for what it goes on printing.
+    ///
+    /// A runner that starts nothing has nothing to leave, which is what the
+    /// default is for.
+    fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        let nothing = std::io::Error::from(ErrorKind::Unsupported);
+        Err(RunFailure::could_not_start(
+            program,
+            args,
+            None,
+            &Env::new(),
+            &nothing,
+        ))
+    }
+}
+
+/// A command left running, which is stopped when this is dropped.
+pub struct LeftRunning {
+    /// What it prints, taken by whoever reads it. Ends when the command does.
+    pub prints: Option<Box<dyn BufRead + Send>>,
+    _stopped_when_dropped: Box<dyn Send>,
+}
+
+impl LeftRunning {
+    /// Something printing `prints`, and stopped by dropping `stops`.
+    pub fn printing(prints: impl BufRead + Send + 'static, stops: impl Send + 'static) -> Self {
+        Self {
+            prints: Some(Box::new(prints)),
+            _stopped_when_dropped: Box::new(stops),
+        }
+    }
+}
+
+/// A child killed and reaped when this is dropped.
+struct Stopped(Child);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// A command that failed, and what it wrote to stdout first: empty where it
@@ -1155,6 +1197,21 @@ impl Runner for RealRunner {
             .wait_with_output()
             .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
         answered(program, args, &env, out).map_err(|printed| printed.failure)
+    }
+
+    fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        let env = Env::new();
+        let mut child = told(program, args, None, &env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+        let prints = child.stdout.take().expect("stdout was piped");
+        Ok(LeftRunning::printing(
+            BufReader::new(prints),
+            Stopped(child),
+        ))
     }
 }
 
@@ -1551,6 +1608,12 @@ pub mod testing {
                 .map_err(|printed| printed.failure)
         }
 
+        /// Prints the answer staged for the call, and ends.
+        fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+            let printed = self.run(program, args, None, &Env::new())?;
+            Ok(LeftRunning::printing(std::io::Cursor::new(printed), ()))
+        }
+
         fn run_keeping_stdout(
             &self,
             program: &str,
@@ -1655,6 +1718,35 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_command_left_running_is_read_as_it_prints_and_stopped_when_let_go() {
+        let mut running = RealRunner
+            .leave_running("sh", &["-c", "echo $$; exec sleep 600"])
+            .expect("sh is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+        let mut said = String::new();
+        prints.read_line(&mut said).expect("it prints its pid");
+        let pid: libc::pid_t = said.trim().parse().expect("a pid");
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = || unsafe { libc::kill(pid, 0) } == 0;
+        assert!(there(), "it is still running");
+
+        drop(running);
+
+        assert!(!there(), "it was stopped, and reaped");
+        assert_eq!(prints.read_line(&mut said).expect("the pipe closed"), 0);
+    }
+
+    #[test]
+    fn a_command_that_cannot_be_started_is_not_left_running() {
+        let refused = RealRunner.leave_running("bdi-no-such-program", &[]);
+
+        assert_eq!(
+            refused.err().map(|failure| failure.kind),
+            Some(FailureKind::NotInstalled)
+        );
+    }
 
     /// The two shapes bd writes when it cannot open a tracker: a credential
     /// the server refuses, and a server that does not answer. Both name a

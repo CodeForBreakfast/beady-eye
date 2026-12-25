@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::collect::agents::Agents;
-use crate::collect::run::{Env, RunFailure, Runner};
+use crate::collect::run::{Env, LeftRunning, RunFailure, Runner};
 use crate::model::types::{AgentSession, Pane, PaneKey, PaneStatus};
 
 #[derive(Deserialize)]
@@ -142,6 +142,10 @@ impl Agents for Herdr<'_> {
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure> {
         agent_focus(self.runner, pane)
     }
+
+    fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
+        terminal_observe(self.runner, pane).ok()
+    }
 }
 
 /// `herdr session list --json`: every session on the box, whichever one
@@ -211,6 +215,29 @@ fn agent_read(runner: &dyn Runner, pane: &PaneKey, lines: u16) -> Result<Vec<Str
         &Env::new(),
     )?;
     Ok(out.lines().map(str::to_string).collect())
+}
+
+/// `herdr --session <session> terminal session observe <pane>`, left running:
+/// a line for the pane as it stands, and one each time what it shows changes.
+///
+/// Only that a line came is used. Each holds the escape sequences that turn
+/// the last frame into this one, which takes a terminal to read, and
+/// `agent read` answers with the whole screen. Measured on herdr 0.9.5,
+/// 2026-12-25: every change `agent read` would show brought a line, most
+/// within 2 ms, except inside a synchronised update, whose line comes when
+/// the program ends the update.
+fn terminal_observe(runner: &dyn Runner, pane: &PaneKey) -> Result<LeftRunning, RunFailure> {
+    runner.leave_running(
+        "herdr",
+        &[
+            "--session",
+            &pane.session,
+            "terminal",
+            "session",
+            "observe",
+            &pane.id,
+        ],
+    )
 }
 
 /// `herdr --session <session> agent focus <pane>` — the only write `bdi`
@@ -570,6 +597,33 @@ mod tests {
         let lines = agent_read(&runner, &key("w:p1"), 4).unwrap();
 
         assert_eq!(lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_watch_through_the_seam_observes_the_pane_in_its_own_session() {
+        let runner = FakeRunner::default().with(
+            "herdr --session kadath terminal session observe w:p1",
+            "a frame\nanother\n",
+        );
+        let pane = PaneKey {
+            session: "kadath".to_string(),
+            id: "w:p1".to_string(),
+        };
+
+        let mut watched = Herdr::new(&runner).watch(&pane).expect("herdr can say");
+
+        let lines = std::io::BufRead::lines(watched.prints.take().expect("ours to take"));
+        assert_eq!(lines.count(), 2);
+    }
+
+    #[test]
+    fn a_herdr_that_cannot_observe_watches_no_pane() {
+        let runner = FakeRunner::default().failing(
+            &format!("herdr --session {A_SESSION} terminal session observe w:p1"),
+            RunFailure::not_installed("herdr", "no such command"),
+        );
+
+        assert!(Herdr::new(&runner).watch(&key("w:p1")).is_none());
     }
 
     /// Asked through the seam, because that is the only way anything reaches

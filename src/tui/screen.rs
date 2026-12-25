@@ -53,6 +53,7 @@ use super::keys::{bead_key_rows, bindings, forest_key_rows};
 use super::leaving;
 use super::opener::{Opens, SystemOpener};
 use super::pictured::Pictured;
+use super::stillness::{Stillness, Watching};
 use crate::app::due_after;
 use crate::app::Reloaded;
 
@@ -169,6 +170,12 @@ struct Shown {
     tailing: Option<PaneKey>,
     /// Where the band is with the pane read it is waiting on.
     reading: Reading,
+    /// Whether that pane is polled, or waited on until it draws.
+    stillness: Stillness,
+    /// What the last read of the pane was cut and sized to, and when it was
+    /// answered.
+    asked_for: Option<(u16, Option<Crop>)>,
+    answered_at: Option<DateTime<Utc>>,
     /// How many of the pane's lines the band had room for on the last frame,
     /// which is how many a read asks for. The band's height follows the
     /// forest's, so the frame is what knows it.
@@ -307,6 +314,9 @@ impl Shown {
             panes,
             clipboard,
             reading: Reading::Nothing,
+            stillness: Stillness::MOVING,
+            asked_for: None,
+            answered_at: None,
             room: tail::LINES,
             drawing,
             due: None,
@@ -455,11 +465,20 @@ impl Shown {
     fn retail(&mut self) {
         self.tailing = tail::target(&self.forest).pane().cloned();
         self.tail = tail::tail(&self.forest);
+        self.stop_waiting();
         if self.reading == Reading::Outstanding {
             self.reading = Reading::Superseded;
         }
         self.due = None;
         self.ask();
+    }
+
+    /// Go back to polling the pane on the band.
+    fn stop_waiting(&mut self) {
+        if self.stillness.is_waited_on() {
+            self.panes.unwatch();
+        }
+        self.stillness = Stillness::MOVING;
     }
 
     /// Ask the provider for the pane the band is waiting on, where it is
@@ -485,7 +504,7 @@ impl Shown {
     /// rows on the band stand until the answer lands: a band that said it
     /// was reading the pane every time it did would say nothing else.
     fn reread(&mut self, now: DateTime<Utc>) {
-        if self.reading != Reading::Nothing || !self.due.is_some_and(|due| due <= now) {
+        if self.rereads_in(now) != Some(Duration::ZERO) {
             return;
         }
         if let Some(pane) = self.tailing.clone() {
@@ -497,10 +516,28 @@ impl Shown {
     /// way;
     /// what arms the next read is that answer landing.
     fn read(&mut self, pane: PaneKey) {
-        let rows = tail::rows_to_read(self.crop_for(&pane), self.room);
+        let (rows, crop) = self.asks_for(&pane);
         self.panes.read(&pane, rows);
+        self.asked_for = Some((rows, crop));
         self.reading = Reading::Outstanding;
         self.due = None;
+    }
+
+    /// How many rows a read of `pane` asks for now, and where they are cut.
+    fn asks_for(&self, pane: &PaneKey) -> (u16, Option<Crop>) {
+        let crop = self.crop_for(pane);
+        (tail::rows_to_read(crop, self.room), crop)
+    }
+
+    /// Whether the band has grown, or its pane is cut elsewhere, since the
+    /// read it is drawn from. A polled pane is read again within the interval
+    /// anyway, and one being waited on may draw nothing for an hour.
+    fn outgrown(&self) -> bool {
+        self.stillness.is_waited_on()
+            && self
+                .tailing
+                .as_ref()
+                .is_some_and(|pane| self.asked_for != Some(self.asks_for(pane)))
     }
 
     /// Where the reader has the tail cut the screen of the agent in `pane`,
@@ -514,8 +551,14 @@ impl Shown {
     /// where it is not going to be: no pane on the band, a read still out,
     /// or an interval too long to reach.
     fn rereads_in(&self, now: DateTime<Utc>) -> Option<Duration> {
-        self.due
-            .map(|due| (due - now).to_std().unwrap_or(Duration::ZERO))
+        if self.reading != Reading::Nothing {
+            return None;
+        }
+        let due = self.due?;
+        if self.outgrown() {
+            return Some(Duration::ZERO);
+        }
+        Some((due - now).to_std().unwrap_or(Duration::ZERO))
     }
 
     /// Take what a check of the config file found, reporting whether the
@@ -609,8 +652,32 @@ impl Shown {
                 let read = tail::read(pane, read, crop);
                 let changed = read != self.tail;
                 self.tail = read;
-                self.due = due_after(now, self.drawing.tail_every);
+                self.answered_at = Some(now);
+                let (watching, after) = self.stillness.read(changed, self.drawing.tail_every);
+                match (watching, &self.tailing) {
+                    (Watching::Begins, Some(pane)) => self.panes.watch(pane),
+                    (Watching::Ends, _) => self.panes.unwatch(),
+                    _ => {}
+                }
+                self.due = due_after(now, after);
                 changed
+            }
+            Answer::Drew { pane } => {
+                let out = self.reading != Reading::Nothing;
+                if self.tailing.as_ref() == Some(&pane) && self.stillness.drew(out) {
+                    let answered = self.answered_at.unwrap_or(now);
+                    self.due = due_after(answered, self.drawing.tail_every);
+                }
+                false
+            }
+            Answer::Unwatched { pane } => {
+                if self.tailing.as_ref() == Some(&pane) && self.stillness.is_waited_on() {
+                    self.stillness = Stillness::Unsaid;
+                    if self.reading == Reading::Nothing {
+                        self.due = due_after(now, self.drawing.tail_every);
+                    }
+                }
+                false
             }
             // A focus that worked is its own report: the pane is in front of
             // the reader. A refusal is said at the foot rather than on the
@@ -648,6 +715,7 @@ impl Shown {
                     self.reading = Reading::Superseded;
                 }
                 self.due = None;
+                self.stop_waiting();
             }
             TailBand::Hidden => {
                 self.tail_band = TailBand::Shown;
@@ -3124,9 +3192,18 @@ mod tests {
     struct Asking {
         reads: Arc<Mutex<Vec<String>>>,
         focuses: Arc<Mutex<Vec<String>>>,
+        /// Each watch as it began, and `-` for each time one was ended.
+        watches: Arc<Mutex<Vec<String>>>,
     }
 
     impl Asking {
+        fn watches(&self) -> Vec<String> {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .clone()
+        }
+
         fn reads(&self) -> Vec<String> {
             self.reads
                 .lock()
@@ -3155,6 +3232,20 @@ mod tests {
                 .lock()
                 .expect("no test panics holding this")
                 .push(pane.id.clone());
+        }
+
+        fn watch(&self, pane: &PaneKey) {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .push(pane.id.clone());
+        }
+
+        fn unwatch(&self) {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .push("-".to_string());
         }
     }
 
@@ -7026,6 +7117,120 @@ mod tests {
 
         assert_eq!(panes.reads(), filled);
         assert_eq!(shown.rereads_in(answered + EVERY), None);
+    }
+
+    /// The band over a pane that has stopped changing: read at each interval
+    /// until it is waited on. Hands back when the last answer landed.
+    fn waiting_on_a_still_pane() -> (Shown, Asking, DateTime<Utc>) {
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        let mut now = an_instant();
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now);
+        while panes.watches().is_empty() {
+            now += EVERY;
+            shown.reread(now);
+            assert!(panes.reads().len() < 10, "the pane is never waited on");
+            shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now);
+        }
+        assert_eq!(panes.watches(), [A_SELECTED_PANE]);
+        (shown, panes, now)
+    }
+
+    fn drew(pane: &str) -> Answer {
+        Answer::Drew {
+            pane: pane_key(pane),
+        }
+    }
+
+    #[test]
+    fn a_still_pane_is_not_read_until_it_draws() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.reread(now + EVERY * 8);
+        assert_eq!(panes.reads().len(), read_so_far, "it drew nothing");
+
+        assert!(!shown.tailed(drew(A_SELECTED_PANE), now + EVERY * 8));
+        shown.reread(now + EVERY * 8);
+        assert_eq!(panes.reads().len(), read_so_far + 1);
+    }
+
+    /// The interval holds however fast a pane draws.
+    #[test]
+    fn a_pane_that_draws_at_once_is_read_no_sooner_than_its_interval() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.tailed(drew(A_SELECTED_PANE), now + EVERY / 5);
+
+        assert_eq!(shown.rereads_in(now + EVERY / 5), Some(EVERY * 4 / 5));
+        shown.reread(now + EVERY / 5);
+        assert_eq!(panes.reads().len(), read_so_far);
+    }
+
+    #[test]
+    fn a_pane_that_starts_changing_is_polled_again() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let later = now + EVERY * 8;
+        shown.tailed(drew(A_SELECTED_PANE), later);
+        shown.reread(later);
+
+        assert!(shown.tailed(read(A_SELECTED_PANE, &["something new"]), later));
+
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(later), Some(EVERY));
+    }
+
+    /// A pane that draws nothing can still be read out of date: the band
+    /// grows with the forest, and asks for as many rows as it has.
+    #[test]
+    fn a_still_pane_is_read_again_once_the_band_has_room_for_more_of_it() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.room = tail::LINES + 7;
+
+        assert_eq!(shown.rereads_in(now), Some(Duration::ZERO));
+        shown.reread(now);
+        assert_eq!(
+            panes.reads()[read_so_far..],
+            [format!("{A_SELECTED_PANE} {}", tail::LINES + 7)]
+        );
+    }
+
+    #[test]
+    fn a_pane_the_provider_stops_speaking_for_is_polled() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+
+        shown.tailed(
+            Answer::Unwatched {
+                pane: pane_key(A_SELECTED_PANE),
+            },
+            now,
+        );
+
+        for turn in 1..10 {
+            assert_eq!(shown.rereads_in(now + EVERY * (turn - 1)), Some(EVERY));
+            shown.reread(now + EVERY * turn);
+            shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now + EVERY * turn);
+        }
+        assert_eq!(panes.watches(), [A_SELECTED_PANE], "and not watched again");
+    }
+
+    /// Word of a pane the band has left says nothing of the one it is on.
+    #[test]
+    fn moving_on_or_hiding_the_band_ends_the_watch() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        press(&mut shown, KeyCode::Char('t'));
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(now), None);
+
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        to_the_last_row(&mut shown);
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        let read_so_far = panes.reads();
+        shown.tailed(drew(A_SELECTED_PANE), now);
+        shown.reread(now);
+        assert_eq!(panes.reads(), read_so_far);
     }
 
     /// A pane that has said nothing new since the last read is the common

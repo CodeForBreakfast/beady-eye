@@ -273,6 +273,9 @@ mod tests {
         fn read(&self, pane: &PaneKey, lines: u16) {
             self.asked.borrow_mut().push(format!("{} {lines}", pane.id));
         }
+        fn watch(&self, _: &PaneKey) {}
+
+        fn unwatch(&self) {}
 
         fn focus(&self, pane: &PaneKey) {
             self.focused.borrow_mut().push(pane.id.clone());

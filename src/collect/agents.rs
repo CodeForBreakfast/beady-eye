@@ -1,15 +1,15 @@
 //! What the sessions on this machine answer about their panes, whichever
 //! program answers it.
 //!
-//! Four questions, and `bdi` asks a session nothing else. How one reaches a
+//! Five questions, and `bdi` asks a session nothing else. How one reaches a
 //! session — herdr's command line today, another multiplexer some day — is an
 //! adapter's business, and this is the line it stays behind.
 //!
-//! All four are answered in full here. The two that must not hold up the
+//! All five are answered in full here. The three that must not hold up the
 //! thread reading keys are made asynchronous in `collect::panes`, once, over
 //! whichever provider a run was given.
 
-use crate::collect::run::RunFailure;
+use crate::collect::run::{LeftRunning, RunFailure};
 use crate::model::types::{Pane, PaneKey};
 
 /// The agent provider: the sessions on this machine, the panes each holds,
@@ -35,6 +35,13 @@ pub trait Agents: Send + Sync {
 
     /// Bring a pane to the front. The only write `bdi` makes to an agent provider.
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure>;
+
+    /// Hear each time a pane draws, starting with once for how it stands.
+    /// Nothing where this provider cannot say, which leaves a pane to be
+    /// read again and again.
+    fn watch(&self, _pane: &PaneKey) -> Option<LeftRunning> {
+        None
+    }
 }
 
 /// No provider, for a run that reports nothing from a pane. It says it is
@@ -89,6 +96,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
 
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure> {
         (**self).focus(pane)
+    }
+
+    fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
+        (**self).watch(pane)
     }
 }
 

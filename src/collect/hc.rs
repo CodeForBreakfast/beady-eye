@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::collect::agents::Agents;
-use crate::collect::run::{Env, FailureKind, RunFailure, Runner, HERDR_APP};
+use crate::collect::run::{Env, FailureKind, LeftRunning, RunFailure, Runner, HERDR_APP};
 use crate::model::types::{AgentSession, Pane, PaneKey, PaneStatus};
 
 /// The session `bdi` holds the app's terminals in. The app has sessions of
@@ -254,6 +254,10 @@ impl<A: Agents> Agents for WithHc<'_, A> {
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure> {
         self.holding(&pane.session).focus(pane)
     }
+
+    fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
+        self.holding(&pane.session).watch(pane)
+    }
 }
 
 #[cfg(test)]
@@ -462,6 +466,25 @@ mod tests {
             call.input.as_deref(),
             Some(format!("{TERMINAL_LIST}\n").as_str())
         );
+    }
+
+    /// `hc` has no way to say when a terminal draws, so one is polled, while
+    /// a pane herdr holds is watched through herdr.
+    #[test]
+    fn only_a_pane_herdr_holds_is_watched() {
+        let runner = FakeRunner::default().with(
+            &format!("herdr --session {A_SESSION} terminal session observe w:p1"),
+            "a frame\n",
+        );
+        let both = WithHc::new(
+            crate::collect::herdr::Herdr::new(&runner),
+            Hc::new(&runner, None),
+        );
+
+        assert!(both.watch(&in_hc("t4")).is_none());
+        assert!(both
+            .watch(&crate::model::types::testing::key("w:p1"))
+            .is_some());
     }
 
     /// Asking which sessions there are is free: every `hc` command starts the

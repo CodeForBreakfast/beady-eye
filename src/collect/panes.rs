@@ -4,12 +4,14 @@
 //! a time are what shelling out to any provider costs, so they are written
 //! once, over the seam, and an adapter inherits them.
 
+use std::io::BufRead;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use crate::collect::agents::Agents;
-use crate::collect::run::{FailureKind, RunFailure};
+use crate::collect::run::{FailureKind, LeftRunning, RunFailure};
 use crate::model::types::PaneKey;
 
 /// How long the tail waits on the provider before saying the pane could not
@@ -34,6 +36,12 @@ pub trait Panes {
 
     /// Bring a pane to the front. The only write `bdi` makes to an agent provider.
     fn focus(&self, pane: &PaneKey);
+
+    /// Be told each time `pane` draws, starting with once for how it stands,
+    /// until the next `watch` or `unwatch`.
+    fn watch(&self, pane: &PaneKey);
+
+    fn unwatch(&self);
 }
 
 /// What the provider said, and which pane it said it about.
@@ -51,6 +59,11 @@ pub enum Answer {
         pane: PaneKey,
         focused: Result<(), RunFailure>,
     },
+    /// A pane being watched has drawn.
+    Drew { pane: PaneKey },
+    /// A pane that was to be watched is not, or is no longer: the provider
+    /// cannot say when it draws, or has stopped saying.
+    Unwatched { pane: PaneKey },
 }
 
 /// What the tail asks the provider for.
@@ -78,8 +91,80 @@ enum Done {
 /// not abandoned — its answer is thrown away when it finally arrives — and
 /// none is asked while one is still out, so a provider that has stopped
 /// answering costs one waiting thread rather than one per poll.
+///
+/// A pane being watched is heard on a thread of its own, since what it draws
+/// arrives whenever it draws it.
 pub struct Aside {
     wanted: Sender<Job>,
+    begin_watching: Box<dyn Fn(PaneKey, Watch) + Send>,
+    watch: Watch,
+}
+
+/// The one watch standing, shared with the thread that hears it.
+#[derive(Clone, Default)]
+struct Watch(Arc<Mutex<Standing>>);
+
+#[derive(Default)]
+struct Standing {
+    /// Which watch stands. A thread hearing any other has been superseded.
+    turn: u64,
+    held: Option<LeftRunning>,
+}
+
+impl Watch {
+    fn standing(&self) -> MutexGuard<'_, Standing> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// End whatever watch stands, and hand back the turn of the next.
+    fn next_turn(&self) -> u64 {
+        let mut standing = self.standing();
+        standing.held = None;
+        standing.turn += 1;
+        standing.turn
+    }
+
+    /// Hold `running` for as long as `turn` stands, or stop it where that
+    /// watch has already ended. Hands back what it prints.
+    fn holds(&self, turn: u64, mut running: LeftRunning) -> Option<Box<dyn BufRead + Send>> {
+        let mut standing = self.standing();
+        if standing.turn != turn {
+            return None;
+        }
+        let prints = running.prints.take();
+        standing.held = Some(running);
+        prints
+    }
+
+    fn stands(&self, turn: u64) -> bool {
+        self.standing().turn == turn
+    }
+}
+
+/// Watch `pane`, and send on each time it draws until `turn` is over.
+fn hear<A: From<Answer>>(
+    provider: &dyn Agents,
+    pane: &PaneKey,
+    (watch, turn): (&Watch, u64),
+    to: &Sender<A>,
+) {
+    let mut prints = provider
+        .watch(pane)
+        .and_then(|running| watch.holds(turn, running));
+    let mut line = Vec::new();
+    while let Some(prints) = &mut prints {
+        line.clear();
+        if !matches!(prints.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+            break;
+        }
+        let drew = Answer::Drew { pane: pane.clone() };
+        if !watch.stands(turn) || to.send(A::from(drew)).is_err() {
+            return;
+        }
+    }
+    if watch.stands(turn) {
+        let _ = to.send(A::from(Answer::Unwatched { pane: pane.clone() }));
+    }
 }
 
 impl Aside {
@@ -102,7 +187,10 @@ impl Aside {
         let (answered, done) = mpsc::channel();
 
         let unanswered = no_answer(provider.name());
-        thread::spawn(move || work(&provider, &asked, &answered));
+        let provider = Arc::new(provider);
+        let watched = Arc::clone(&provider);
+        let drawing = answers.clone();
+        thread::spawn(move || work(&*provider, &asked, &answered));
         thread::spawn(move || {
             ask(
                 &wants,
@@ -117,7 +205,23 @@ impl Aside {
             );
         });
 
-        Self { wanted }
+        let begin_watching = Box::new(move |pane: PaneKey, watch: Watch| {
+            let turn = watch.next_turn();
+            let (provider, to) = (Arc::clone(&watched), drawing.clone());
+            thread::spawn(move || hear(&*provider, &pane, (&watch, turn), &to));
+        });
+
+        Self {
+            wanted,
+            begin_watching,
+            watch: Watch::default(),
+        }
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        self.watch.next_turn();
     }
 }
 
@@ -221,6 +325,14 @@ impl Panes for Aside {
     fn focus(&self, pane: &PaneKey) {
         let _ = self.wanted.send(Job::Focus { pane: pane.clone() });
     }
+
+    fn watch(&self, pane: &PaneKey) {
+        (self.begin_watching)(pane.clone(), self.watch.clone());
+    }
+
+    fn unwatch(&self) {
+        self.watch.next_turn();
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +341,8 @@ mod tests {
     use crate::collect::agents::testing::Asked;
     use crate::model::types::testing::key;
     use crate::model::types::Pane;
+    use std::io::{BufReader, Write};
+    use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -271,7 +385,7 @@ mod tests {
     fn read(answer: Answer) -> Result<Vec<String>, RunFailure> {
         match answer {
             Answer::Read { read, .. } => read,
-            Answer::Focused { .. } => panic!("a read was asked for and a focus came back"),
+            other => panic!("a read was asked for and this came back: {other:?}"),
         }
     }
 
@@ -372,6 +486,127 @@ mod tests {
             thread::sleep(Duration::from_secs(60));
             Ok(())
         }
+    }
+
+    /// A provider whose panes draw what the test writes, and which says when
+    /// each of its watches is stopped.
+    struct Drawing {
+        /// Each watch in turn: what it is drawn from, or nothing where the
+        /// provider cannot watch the pane.
+        watches: Mutex<Vec<Option<UnixStream>>>,
+        stopped: Sender<()>,
+    }
+
+    struct SaysItStopped(Sender<()>);
+
+    impl Drop for SaysItStopped {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    impl Agents for Drawing {
+        fn name(&self) -> &'static str {
+            "a provider whose panes draw"
+        }
+
+        fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+            panic!("nothing here asks for the sessions")
+        }
+
+        fn list(&self, _session: &str) -> Result<Vec<Pane>, RunFailure> {
+            panic!("nothing here asks for the panes")
+        }
+
+        fn read(&self, _pane: &PaneKey, _lines: u16) -> Result<Vec<String>, RunFailure> {
+            panic!("nothing here reads a pane")
+        }
+
+        fn focus(&self, _pane: &PaneKey) -> Result<(), RunFailure> {
+            panic!("nothing here focuses a pane")
+        }
+
+        fn watch(&self, _pane: &PaneKey) -> Option<LeftRunning> {
+            let drawn = self.watches.lock().unwrap().remove(0)?;
+            Some(LeftRunning::printing(
+                BufReader::new(drawn),
+                SaysItStopped(self.stopped.clone()),
+            ))
+        }
+    }
+
+    /// A tail over `watches` panes that draw, what draws on each, its
+    /// answers, and word of each watch stopped.
+    fn drawing(watches: usize) -> (Aside, Vec<UnixStream>, Receiver<Answer>, Receiver<()>) {
+        let (draws, drawn): (Vec<_>, Vec<_>) = (0..watches)
+            .map(|_| UnixStream::pair().expect("a pair of sockets"))
+            .map(|(draws, drawn)| (draws, Some(drawn)))
+            .unzip();
+        let (stopped, stops) = mpsc::channel();
+        let (panes, answers) = asking(Drawing {
+            watches: Mutex::new(drawn),
+            stopped,
+        });
+        (panes, draws, answers, stops)
+    }
+
+    fn drew(pane: &str) -> Answer {
+        Answer::Drew { pane: key(pane) }
+    }
+
+    #[test]
+    fn a_pane_being_watched_is_said_to_have_drawn_each_time_it_does() {
+        let (panes, mut draws, answers, _stops) = drawing(1);
+
+        panes.watch(&key("w:p1"));
+        draws[0].write_all(b"a frame\n").unwrap();
+        assert_eq!(answer(&answers), drew("w:p1"));
+        draws[0].write_all(b"another\n").unwrap();
+        assert_eq!(answer(&answers), drew("w:p1"));
+    }
+
+    #[test]
+    fn a_watch_that_ends_by_itself_is_said_to_have() {
+        let (panes, draws, answers, _stops) = drawing(1);
+
+        panes.watch(&key("w:p1"));
+        drop(draws);
+
+        assert_eq!(answer(&answers), Answer::Unwatched { pane: key("w:p1") });
+    }
+
+    #[test]
+    fn a_pane_the_provider_cannot_watch_is_said_to_be_unwatched() {
+        let (panes, _asked) = Echo::saying(&[]);
+        let (panes, answers) = asking(panes);
+
+        panes.watch(&key("w:p1"));
+
+        assert_eq!(answer(&answers), Answer::Unwatched { pane: key("w:p1") });
+    }
+
+    /// One watch at a time: beginning another stops the last, and so does
+    /// ending it and the tail going. A watch stopped says nothing of ending.
+    #[test]
+    fn a_watch_is_stopped_by_the_next_by_ending_it_and_by_the_tail_going() {
+        let (panes, mut draws, answers, stops) = drawing(3);
+        let mut watched = |at: usize, pane: &str| {
+            panes.watch(&key(pane));
+            draws[at].write_all(b"a frame\n").unwrap();
+            assert_eq!(answer(&answers), drew(pane));
+        };
+
+        watched(0, "w:p1");
+        watched(1, "w:p2");
+        stops.recv_timeout(LONG_ENOUGH).expect("the first stopped");
+
+        panes.unwatch();
+        stops.recv_timeout(LONG_ENOUGH).expect("the second stopped");
+
+        watched(2, "w:p3");
+        drop(panes);
+        stops.recv_timeout(LONG_ENOUGH).expect("the third stopped");
+        assert_eq!(answers.try_iter().collect::<Vec<_>>(), []);
     }
 
     /// What the provider was asked, in order.
