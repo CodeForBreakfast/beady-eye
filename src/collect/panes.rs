@@ -162,10 +162,8 @@ fn hear<A: From<Answer>>(
     let mut prints = provider
         .watch(pane)
         .and_then(|running| watch.holds(turn, running));
-    let mut line = Vec::new();
     while let Some(prints) = &mut prints {
-        line.clear();
-        if !matches!(prints.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+        if !matches!(prints.skip_until(b'\n'), Ok(read) if read > 0) {
             break;
         }
         let drew = Answer::Drew { pane: pane.clone() };

@@ -22,7 +22,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from run import View, builds_named
+from run import View, builds_named, stop_where_one_has_ended
 
 # How long a change is waited for before it counts as never drawn, and how long
 # the watcher may take to answer.
@@ -92,6 +92,7 @@ def main():
                 view.heard.append(hear)
                 views.append(view)
             time.sleep(5)
+            stop_where_one_has_ended(views)
             took = {label: [] for label, _ in builds}
             for turn in range(opts.changes):
                 # No letter stands where the last title had it, so the view

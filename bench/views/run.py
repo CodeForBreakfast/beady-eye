@@ -107,13 +107,19 @@ class View:
     def __init__(self, label, binary, root, sockets, env=None, config=None):
         self.label = label
         self.heard = []
+        self.ended = False
         pid, self.fd = pty.fork()
         if pid == 0:
             config = ["--config", config] if config else []
             # The size is set from outside before bdi reads it.
             time.sleep(0.3)
-            os.execvpe(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root],
-                       {**(os.environ if env is None else env), "TERM": "xterm-256color"})
+            # A build that cannot be started ends here, not in the clean-up
+            # that is the parent's.
+            try:
+                os.execvpe(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root],
+                           {**(os.environ if env is None else env), "TERM": "xterm-256color"})
+            finally:
+                os._exit(127)
         self.pid = pid
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
         threading.Thread(target=self._drain, daemon=True).start()
@@ -133,15 +139,27 @@ class View:
     def press(self, keys):
         os.write(self.fd, keys.encode())
 
+    def has_ended(self):
+        self.ended = self.ended or os.waitpid(self.pid, os.WNOHANG)[0] != 0
+        return self.ended
+
     def stop(self):
+        if self.has_ended():
+            return
         os.kill(self.pid, signal.SIGTERM)
         until = time.time() + STOP_PATIENCE
         while time.time() < until:
-            if os.waitpid(self.pid, os.WNOHANG)[0]:
+            if self.has_ended():
                 return
             time.sleep(0.05)
         os.kill(self.pid, signal.SIGKILL)
         os.waitpid(self.pid, 0)
+
+
+def stop_where_one_has_ended(views):
+    ended = [view.label for view in views if view.has_ended()]
+    if ended:
+        sys.exit(f"{', '.join(ended)} stopped by itself")
 
 
 def builds_named(parse, views):
@@ -210,6 +228,7 @@ def main():
             for label, binary in builds:
                 views.append(View(label, binary, opts.root, sockets))
             time.sleep(opts.warm_up)
+            stop_where_one_has_ended(views)
             for view in views:
                 if view.label in keys:
                     view.press(keys[view.label])
@@ -220,10 +239,8 @@ def main():
             for _ in range(opts.minutes):
                 due += 60
                 time.sleep(max(0, due - time.time()))
+                stop_where_one_has_ended(views)
                 now = {v.label: (time.time(), usage(v.pid)) for v in views}
-                gone = [label for label, (_, used) in now.items() if used is None]
-                if gone:
-                    sys.exit(f"{', '.join(gone)} stopped")
                 after = tree_now(builds[0][1], opts.root)
                 changed = working = None
                 if after and tree:
