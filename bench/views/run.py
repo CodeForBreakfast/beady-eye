@@ -17,8 +17,8 @@ were working. That read is its own process and counts towards no view.
 core, its own and its commands' apart and together, over the whole run, over
 the minutes at whose two ends the tree read the same and no agent worked, and
 over the minutes with an agent working at either end. An agent that worked
-only between two readings is not seen. A minute with a project that could not
-be read at either end counts only towards the whole run.
+only between two readings is not seen. A minute at either end of which a
+project or an agent session gave no answer counts only towards the whole run.
 
 `--keys LABEL=t` presses keys in one view once it has opened: `t` hides the
 band under the forest.
@@ -180,15 +180,16 @@ def builds_named(parse, views):
 
 def tree_now(binary, root):
     """Each bead of the tree by its key, and how many of its agents work, or
-    nothing where it, or any project read for it, could not be read."""
+    nothing where any project or agent session it needs gave no answer."""
     project, bead = root.split(":", 1)
     ran = subprocess.run([binary, "--json", root], capture_output=True, text=True)
     try:
         answer = json.loads(ran.stdout)
-        trees, failed = answer["trees"], answer["failed_projects"]
+        trees, agents = answer["trees"], answer["agents"]
+        silent = "not-answering" in [agents["state"], *(s["state"] for s in agents["sessions"])]
+        if answer["failed_projects"] or silent:
+            return None
     except (ValueError, KeyError):
-        return None
-    if failed:
         return None
     beads, working = {}, set()
     for tree in trees:

@@ -114,6 +114,7 @@ def main():
                         raise SystemExit("the watcher did not answer a report")
                 while len(seen[title]) < len(builds) and time.time() < changed + PATIENCE:
                     time.sleep(0.005)
+                stop_where_one_has_ended(views)
                 for label, _ in builds:
                     # A poll may find the change before bd has returned.
                     took[label].append(max(0, seen[title].get(label, float("inf")) - changed))
