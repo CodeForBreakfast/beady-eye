@@ -265,6 +265,14 @@ struct LastDrawn {
     snapshot: Snapshot,
 }
 
+impl LastDrawn {
+    /// Whether the clock alone leaves this as it was drawn. A clock put back
+    /// is no later moment, and what had run out may not have.
+    fn stands_at(&self, now: DateTime<Utc>) -> bool {
+        self.snapshot.generated_at <= now && self.until.is_none_or(|until| now < until)
+    }
+}
+
 /// Everything a drawing is made from but the config and the clock.
 ///
 /// The watcher is heard on a thread of its own, so what it says is taken once
@@ -453,9 +461,10 @@ impl Collection {
         from: &DrawnFrom,
         now: DateTime<Utc>,
     ) -> Option<Snapshot> {
-        let last = self.last_drawn.as_ref().filter(|last| {
-            last.from == *from && last.cfg == *cfg && last.until.is_none_or(|until| now < until)
-        })?;
+        let last = self
+            .last_drawn
+            .as_ref()
+            .filter(|last| last.from == *from && last.cfg == *cfg && last.stands_at(now))?;
         let read_here = &self.widened(cfg);
         Some(Snapshot {
             generated_at: now,
@@ -3157,6 +3166,23 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         assert_eq!(stale_for(2)(&mut standing), Some(31));
         assert_eq!(stale_for(3)(&mut standing), Some(32));
+    }
+
+    /// A lease that had run out has not, once the machine's clock is put back.
+    #[test]
+    fn a_clock_put_back_draws_what_a_fresh_run_would() {
+        let at_minute = |minute| Drawing {
+            at: now() + TimeDelta::minutes(minute),
+            ..Drawing::of(LEASED_TREE)
+        };
+        let mut standing = Collection::default();
+        let run_out = at_minute(5).drawn_by(&mut standing);
+
+        let put_back = at_minute(0).drawn_by(&mut standing);
+
+        let fresh = at_minute(0).drawn_by(&mut Collection::default());
+        assert_ne!(run_out.trees, fresh.trees);
+        assert_eq!(put_back.trees, fresh.trees);
     }
 
     /// The last input to the cascade's answer that is neither the tracker nor

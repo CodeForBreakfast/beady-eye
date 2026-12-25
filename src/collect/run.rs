@@ -1039,13 +1039,16 @@ impl LeftRunning {
     }
 }
 
-/// A child killed and reaped when this is dropped.
-struct Stopped(Child);
+/// A child killed when this is dropped, and reaped on a thread of its own:
+/// whoever drops it may be the thread that answers the keyboard.
+struct Stopped(Option<Child>);
 
 impl Drop for Stopped {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = std::thread::Builder::new().spawn(move || child.wait());
+        }
     }
 }
 
@@ -1210,7 +1213,7 @@ impl Runner for RealRunner {
         let prints = child.stdout.take().expect("stdout was piped");
         Ok(LeftRunning::printing(
             BufReader::new(prints),
-            Stopped(child),
+            Stopped(Some(child)),
         ))
     }
 }
@@ -1734,7 +1737,11 @@ mod tests {
 
         drop(running);
 
-        assert!(!there(), "it was stopped, and reaped");
+        let giving_up = Instant::now() + Duration::from_secs(5);
+        while there() {
+            assert!(Instant::now() < giving_up, "it was stopped, and reaped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(prints.read_line(&mut said).expect("the pipe closed"), 0);
     }
 
