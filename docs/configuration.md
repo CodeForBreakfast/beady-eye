@@ -1059,7 +1059,8 @@ slow tracker stretches its own gap instead of queueing reads behind itself.
 `refresh_seconds` is how long a project waits between reads;
 `unanswered_after_seconds` is how long a read may take before the screen says
 the tracker has stopped answering; `tail_refresh_millis` is how often the tail
-asks herdr for the selected pane.
+asks herdr for the selected pane while the pane is changing. A pane that has
+stopped changing is read again when herdr says it has drawn.
 
 `wheel_notch_lines` is how far one notch of the wheel moves the tree, and the
 bead window over it. The default of three is the terminal convention, and it

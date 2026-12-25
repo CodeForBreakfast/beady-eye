@@ -1008,7 +1008,8 @@ pub struct Tui {
     /// A gap after an answer rather than a period, as `refresh_seconds` is:
     /// a slow herdr stretches the gap rather than piling asks up behind
     /// itself. The read is one `herdr` process, measured at 2–5 ms, so at
-    /// the default four a second cost about a hundredth of a core — and four
+    /// the default four a second cost about a hundredth of a core while the
+    /// pane is changing, and a pane that is not is waited on — and four
     /// a second is where a reader stops being able to tell the band from the
     /// pane it is reading.
     pub tail_refresh_millis: u64,

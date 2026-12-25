@@ -788,8 +788,12 @@ a pane still at a startup confirmation. It is a property of the terminal, not of
 the work, and it must never be conflated with a bead's status or with any
 configured badge. The model keeps them in separate fields.
 
-There is no event stream. `herdr agent list` prints live state; the collector
-polls it once per collection.
+There is no event stream of agents' states. `herdr agent list` prints live
+state; the collector polls it once per collection. `herdr session list` is
+asked again only once a session may have started or stopped, which shows as a
+write to its directory or its socket, both named in the listing. A server that
+is killed writes to neither, and its session not answering `agent list` has
+the sessions listed again.
 
 ## The join
 
@@ -2018,8 +2022,22 @@ same queue; none has a path of its own, so nothing one of them does can be
 lost where the others are kept. A collection runs on a worker thread behind a
 channel, never on the loop's — the loop waits on events, one of which happens
 to be "the timer fired", and a slow collection still lets the reader scroll.
-herdr is polled and stays polled: it has no notification source, it is a local
-process, and one `herdr agent list` is nothing beside a project's bd traffic.
+herdr is asked for its panes at every collection: nothing it prints says that
+an agent's state has moved.
+
+**A collection that finds nothing moved draws nothing again.** Most find
+nothing: a watcher vouches for each project every 20 to 30 seconds, and a view
+reads every project its trees could reach. A drawing is made from the reads
+standing, the panes, what the watcher says, the config, the filter, the focus
+and the clock. Where only the clock has moved, and no lease has run out and no
+claim has gone another day untouched, the trees already drawn are handed on
+with the projects dated by the later read. What a drawing is made from is
+noted before it is made, so what the watcher says meanwhile is drawn by the
+next.
+
+**A project's links are worked out once for each read of it.** When one
+project moves, how the others' beads nest is kept, and only the beads naming
+something their own project lacks are looked at for edges that cross.
 
 **The poll.** A project asks to be read again `refresh_seconds` after its last
 read *finished*, whichever of the three asked for that read. The default is
@@ -4276,16 +4294,29 @@ looking at the screen. A screen the crop finds nowhere to cut is tailed as it
 was read, because a band cropped to nothing reads as a pane with nothing to
 say. A pane whose agent has no crop is tailed uncropped.
 
-The pane is read on the band's own clock and not on the trackers'. herdr
-answers a read in a few milliseconds, and no herdr event carries a pane's
-content — `pane.output_matched` is one-shot, the primitive behind
-`pane wait-output` rather than a stream — so polling is the mechanism. The
-band asks for the pane again `[tui] tail_refresh_millis` after each answer
-lands, 250 by default: four a second is where a reader stops telling the band
-from the pane, and each read is one `herdr` process. A gap after the answer
-rather than a period, as `refresh_seconds` is, so a slow herdr stretches the
-gap rather than piling asks up behind itself. The rows stand until the next
-answer lands, and an answer that repeats them changes nothing on the screen.
+The pane is read on the band's own clock and not on the trackers'. While the
+pane is changing the band polls it, asking again `[tui] tail_refresh_millis`
+after each answer lands, 250 by default: four a second is where a reader stops
+telling the band from the pane, and each read is one `herdr` process. A gap
+after the answer rather than a period, as `refresh_seconds` is, so a slow herdr
+stretches the gap rather than piling asks up behind itself. The rows stand
+until the next answer lands, and an answer that repeats them changes nothing
+on the screen.
+
+**A pane that has stopped changing is waited on rather than polled.** Four
+reads in a row that find nothing new leave `herdr --session <session> terminal
+session observe <pane>` running, which prints a line each time what the pane
+shows changes. Each line has the pane read again, no sooner than the interval
+after the last answer, and a read that finds something new ends the wait and
+goes back to polling. The lines themselves are not drawn: each holds the
+escape sequences that turn one screen into the next, which takes a terminal to
+read. A pane that is changing is not observed, because herdr's server spends
+about as much sending what a busy pane draws as the polling costs. Measured on
+herdr 0.9.5, 2026-12-25: every change `agent read` would show brought a line,
+most within 2 ms, and one made inside a synchronised update brought its line
+when the program ended the update. A program that never ends one brings none,
+so a pane being waited on is still read every ten seconds. A herdr that cannot
+observe the pane, and a terminal read through `hc`, leave it polled.
 A collection landing under the same pane leaves the band alone; what it can
 do to the band is move the selection off the pane.
 
