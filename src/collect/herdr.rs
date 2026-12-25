@@ -63,7 +63,8 @@ impl SessionList {
 
     /// Every place that is written to when a session starts or stops: each
     /// session's directory and its socket, and the directory each of those is
-    /// in. Nothing where herdr leaves one unsaid.
+    /// in. Nothing where herdr leaves one unsaid, or lists no session to say
+    /// where the first would be.
     fn places(&self) -> Option<BTreeSet<PathBuf>> {
         let mut places = BTreeSet::new();
         for session in &self.sessions {
@@ -72,7 +73,7 @@ impl SessionList {
                 places.insert(place.clone());
             }
         }
-        Some(places)
+        (!places.is_empty()).then_some(places)
     }
 }
 
@@ -803,6 +804,24 @@ mod tests {
             herdr.sessions().expect("herdr answers"),
             Vec::<String>::new()
         );
+    }
+
+    /// With no session listed, nothing says where one would start.
+    #[test]
+    fn a_herdr_with_no_session_is_asked_until_it_has_one() {
+        let kept = Kept::named("herdr-first-session");
+        let none = r#"{"sessions":[]}"#.to_string();
+        let runner = FakeRunner::default().in_turn(
+            LISTING,
+            vec![Ok(none.clone()), Ok(none), Ok(kept.listing(true))],
+        );
+        let herdr = Herdr::new(&runner);
+
+        let running: Vec<usize> = (0..3)
+            .map(|_| herdr.sessions().expect("herdr answers").len())
+            .collect();
+
+        assert_eq!(running, [0, 0, 1]);
     }
 
     /// A herdr that does not say where it keeps a session is asked each time.

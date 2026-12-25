@@ -139,6 +139,17 @@ impl Watch {
     fn stands(&self, turn: u64) -> bool {
         self.standing().turn == turn
     }
+
+    /// Let go of what the watch of `turn` held, which has ended by itself.
+    /// Whether that watch still stood.
+    fn ended(&self, turn: u64) -> bool {
+        let mut standing = self.standing();
+        let stood = standing.turn == turn;
+        if stood {
+            standing.held = None;
+        }
+        stood
+    }
 }
 
 /// Watch `pane`, and send on each time it draws until `turn` is over.
@@ -162,7 +173,7 @@ fn hear<A: From<Answer>>(
             return;
         }
     }
-    if watch.stands(turn) {
+    if watch.ended(turn) {
         let _ = to.send(A::from(Answer::Unwatched { pane: pane.clone() }));
     }
 }
@@ -565,14 +576,17 @@ mod tests {
         assert_eq!(answer(&answers), drew("w:p1"));
     }
 
+    /// What was watching is let go of as well, or it would be left unreaped
+    /// for as long as the band stays on its pane.
     #[test]
-    fn a_watch_that_ends_by_itself_is_said_to_have() {
-        let (panes, draws, answers, _stops) = drawing(1);
+    fn a_watch_that_ends_by_itself_is_said_to_have_and_is_let_go() {
+        let (panes, draws, answers, stops) = drawing(1);
 
         panes.watch(&key("w:p1"));
         drop(draws);
 
         assert_eq!(answer(&answers), Answer::Unwatched { pane: key("w:p1") });
+        assert_eq!(stops.try_recv(), Ok(()));
     }
 
     #[test]
