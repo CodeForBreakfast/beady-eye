@@ -179,10 +179,10 @@ def tree_now(binary, root):
 
 def share(minutes, label):
     """Own and children's CPU over `minutes`, each as a percentage of a core."""
-    took = sum(m["seconds"] for m in minutes)
-    if not took:
+    if not minutes:
         return None
-    own, children = (sum(m["used"][label][at] for m in minutes) for at in (0, 1))
+    took, own, children = (sum(m["used"][label][at] for m in minutes)
+                           for at in ("seconds", "own", "children"))
     return 100 * own / took, 100 * children / took
 
 
@@ -233,10 +233,12 @@ def main():
                 minute = {"changed": changed, "working": working, "used": {}}
                 for label, (at, (own, children, rss)) in now.items():
                     then, (was_own, was_children, _) = before[label]
-                    minute["seconds"] = at - then
-                    minute["used"][label] = (own - was_own, children - was_children, rss)
-                    rows.writerow([round(at, 1), round(at - then, 2), label,
-                                   *(round(x, 3) for x in minute["used"][label][:2]), rss, changed, working])
+                    used = {"seconds": at - then, "own": own - was_own,
+                            "children": children - was_children, "rss": rss}
+                    minute["used"][label] = used
+                    rows.writerow([round(at, 1), round(used["seconds"], 2), label,
+                                   round(used["own"], 3), round(used["children"], 3),
+                                   rss, changed, working])
                 kept.flush()
                 minutes.append(minute)
                 tree, before = after, now
@@ -254,9 +256,11 @@ def main():
         for label, _ in builds:
             used = share(among, label)
             if used:
-                print(f"{kind + ' (' + str(len(among)) + ')':<26}{label:<16}"
-                      f"{used[0]:>8.2f}{used[1]:>12.2f}{sum(used):>8.2f}"
-                      f"{among[-1]["used"][label][2] / 1024:>13.0f}")
+                own, children = used
+                minutes_seen = f"{kind} ({len(among)})"
+                rss = among[-1]["used"][label]["rss"] / 1024
+                print(f"{minutes_seen:<26}{label:<16}{own:>8.2f}{children:>12.2f}"
+                      f"{own + children:>8.2f}{rss:>13.0f}")
 
 
 if __name__ == "__main__":
