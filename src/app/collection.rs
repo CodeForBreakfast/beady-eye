@@ -18,9 +18,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::collect::agents::Agents;
 use crate::collect::run::{FailureKind, RunFailure};
-use crate::collect::tracker::{OpenFailure, Trackers};
+use crate::collect::tracker::{OpenFailure, Trackers, Watches};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
+use crate::model::anomaly;
 use crate::model::edges::{self, Crossed, Relations};
 use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
 use crate::model::snapshot::{
@@ -201,6 +202,9 @@ pub struct Collection {
     /// The beads the board is focused on. Only a tree holding one of them
     /// is drawn, and every tree is where there are none.
     focus: BTreeSet<BeadKey>,
+    /// The last drawing, for a collection that finds nothing it was made
+    /// from has moved.
+    last_drawn: Option<LastDrawn>,
 }
 
 /// Whether a read found its project's tracker had moved since the read
@@ -249,6 +253,67 @@ struct ReachedFrom {
     /// Every project that answered, and whether it draws trees of its own.
     answered: Vec<(String, bool)>,
     not_read: Vec<(String, Option<String>)>,
+}
+
+/// A drawing, and what it was made from. Its trees are shared with whoever
+/// was handed it, so holding it keeps no second copy of them.
+struct LastDrawn {
+    from: DrawnFrom,
+    cfg: Config,
+    /// When it stops being true with nothing it was made from moving.
+    until: Option<DateTime<Utc>>,
+    snapshot: Snapshot,
+}
+
+/// Everything a drawing is made from but the config and the clock.
+///
+/// Taken before the drawing is made. The watcher is heard on a thread of its
+/// own, so what it says while a drawing is made may not be in that drawing,
+/// and has to differ from what was taken for the next collection to draw it.
+#[derive(PartialEq)]
+struct DrawnFrom {
+    reads_taken: u64,
+    panes: Vec<Pane>,
+    out_of_reach: OutOfReach,
+    provider: AgentProvider,
+    filter: Filter,
+    focus: BTreeSet<BeadKey>,
+    /// Who watches each project's beads, for each a watcher answers for.
+    watches: BTreeMap<String, Watches>,
+    unanswered_by_the_watcher: BTreeSet<String>,
+    behind_the_journal: BTreeSet<String>,
+    watcher_down: bool,
+}
+
+impl DrawnFrom {
+    fn now(
+        collection: &Collection,
+        trackers: &dyn Trackers,
+        cfg: &Config,
+        panes: Vec<Pane>,
+        out_of_reach: OutOfReach,
+        provider: AgentProvider,
+        filter: Filter,
+    ) -> Self {
+        Self {
+            reads_taken: collection.reads_taken,
+            panes,
+            out_of_reach,
+            provider,
+            filter,
+            focus: collection.focus.clone(),
+            watches: cfg
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    Some((project.name.clone(), trackers.watches(&project.name)?))
+                })
+                .collect(),
+            unanswered_by_the_watcher: trackers.unanswered_by_the_watcher(),
+            behind_the_journal: trackers.behind_the_journal(),
+            watcher_down: trackers.the_watcher_is_down(),
+        }
+    }
 }
 
 /// One project's events journal as a collection has read it.
@@ -358,7 +423,65 @@ impl Collection {
         // only chance the agent join gets.
         let (panes, provider, out_of_reach) = self.every_pane(agents);
         self.read_named(cfg, trackers, named, &panes, now);
-        self.drawn(cfg, trackers, &panes, &out_of_reach, &provider, filter, now)
+        let from = DrawnFrom::now(self, trackers, cfg, panes, out_of_reach, provider, filter);
+        if let Some(standing) = self.drawn_already(cfg, &from, now) {
+            return standing;
+        }
+        let snapshot = self.drawn(
+            cfg,
+            trackers,
+            &from.panes,
+            &from.out_of_reach,
+            &from.provider,
+            filter,
+            now,
+        );
+        if !self.once {
+            self.last_drawn = Some(LastDrawn {
+                // Drawing reads any project it found it needed.
+                from: DrawnFrom {
+                    reads_taken: self.reads_taken,
+                    ..from
+                },
+                cfg: cfg.clone(),
+                until: self.turns_over_at(cfg, now),
+                snapshot: snapshot.clone(),
+            });
+        }
+        snapshot
+    }
+
+    /// The last drawing, dated as the reads standing now are, where nothing
+    /// it was made from has moved.
+    fn drawn_already(
+        &self,
+        cfg: &Config,
+        from: &DrawnFrom,
+        now: DateTime<Utc>,
+    ) -> Option<Snapshot> {
+        let last = self.last_drawn.as_ref().filter(|last| {
+            last.from == *from && last.cfg == *cfg && last.until.is_none_or(|until| now < until)
+        })?;
+        let read_here = &self.widened(cfg);
+        Some(Snapshot {
+            generated_at: now,
+            read_at: self.read_at(read_here),
+            vouched_elsewhere: self.vouched_elsewhere(read_here),
+            ..last.snapshot.clone()
+        })
+    }
+
+    /// When a drawing made at `now` stops being true with nothing written
+    /// and no pane moved.
+    fn turns_over_at(&self, rooted: &Config, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let cfg = &self.widened(rooted);
+        let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
+        reaching_across(&answered, &rooted.scope, &self.reached.trees)
+            .iter()
+            .filter_map(|(_, _, read)| read.as_ref().ok())
+            .flat_map(|assembled| &assembled.beads)
+            .filter_map(|bead| anomaly::turns_over_at(bead, now))
+            .min()
     }
 
     /// Read what `wanted` names, and tell a watcher what each project
@@ -940,17 +1063,6 @@ impl Collection {
 
         let failed_projects = self.failed_projects(cfg);
 
-        let read_at = self
-            .standing(cfg)
-            .map(|(project, read)| (project.to_string(), read.at))
-            .collect();
-
-        let vouched_elsewhere = self
-            .standing(cfg)
-            .filter(|(_, read)| read.vouched_elsewhere)
-            .map(|(project, read)| (project.to_string(), read.at))
-            .collect();
-
         let speaks_until = self.speaks_until(cfg);
 
         let read_for_reach = cfg
@@ -963,8 +1075,8 @@ impl Collection {
             Collected {
                 trees,
                 failed_projects,
-                read_at,
-                vouched_elsewhere,
+                read_at: self.read_at(cfg),
+                vouched_elsewhere: self.vouched_elsewhere(cfg),
                 speaks_until,
                 read_for_reach,
             },
@@ -986,6 +1098,19 @@ impl Collection {
     fn standing<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = (&'a str, &'a Read)> {
         cfg.read()
             .filter_map(|p| Some((p.name.as_str(), self.read.get(&p.name)?)))
+    }
+
+    fn read_at(&self, cfg: &Config) -> BTreeMap<String, DateTime<Utc>> {
+        self.standing(cfg)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect()
+    }
+
+    fn vouched_elsewhere(&self, cfg: &Config) -> BTreeMap<String, DateTime<Utc>> {
+        self.standing(cfg)
+            .filter(|(_, read)| read.vouched_elsewhere)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect()
     }
 
     /// Every project whose tracker could not be reached, in config order.
@@ -1452,7 +1577,6 @@ mod tests {
     use crate::collect::run::{Env, FailureKind, RunFailure, Runner};
     use crate::collect::tracker::testing::{Asked, Fake, Fakes};
     use crate::collect::tracker::Tracker;
-    use crate::collect::tracker::Watches;
     use crate::collect::worktree::testing::a_linked_worktree_written_by_hand;
     use crate::model::anomaly::Anomaly;
     use crate::model::edges::Related;
@@ -2746,6 +2870,278 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             5,
             "the second collection cost the fingerprint alone, so the ageing is the draw's and not the read's"
         );
+    }
+
+    // ---- the drawing nothing has moved under -----------------------------
+
+    /// Everything a collection draws from besides the trackers' rows, as a
+    /// test stages it.
+    struct Drawing {
+        cfg: Config,
+        panes: Provider,
+        trackers: WatchedBy,
+        filter: Filter,
+        focus: Option<BeadKey>,
+        at: DateTime<Utc>,
+    }
+
+    impl Drawing {
+        fn of(tree: &str) -> Self {
+            Self {
+                cfg: one_project(),
+                panes: panes(),
+                trackers: WatchedBy {
+                    inner: dunwich_with(dunwich_holding(tree)),
+                    watches: BTreeMap::new(),
+                },
+                filter: Filter::All,
+                focus: None,
+                at: now(),
+            }
+        }
+
+        fn drawn_by(&self, standing: &mut Collection) -> Snapshot {
+            standing.focus_on(self.focus.clone());
+            standing.collect(
+                &self.cfg,
+                &self.panes,
+                &self.trackers,
+                &dunwich_alone(),
+                self.filter,
+                self.at,
+            )
+        }
+    }
+
+    fn hands_on_the_trees_of(later: &Snapshot, earlier: &Snapshot) -> bool {
+        let trees = later.collected.iter().zip(&earlier.collected);
+        later.collected.len() == earlier.collected.len()
+            && trees
+                .into_iter()
+                .all(|(later, earlier)| Arc::ptr_eq(later, earlier))
+    }
+
+    /// Nearly every collection of a run left open finds nothing moved, so
+    /// one that does builds no tree: it hands on the ones standing.
+    #[test]
+    fn a_collection_finding_nothing_moved_hands_on_the_trees_already_drawn() {
+        let mut standing = Collection::default();
+        let first = Drawing::of(DUNWICH_TREE);
+        let later = Drawing {
+            at: now() + TimeDelta::seconds(20),
+            ..Drawing::of(DUNWICH_TREE)
+        };
+
+        let before = first.drawn_by(&mut standing);
+        let after = later.drawn_by(&mut standing);
+
+        assert!(hands_on_the_trees_of(&after, &before));
+        assert_eq!(after, later.drawn_by(&mut Collection::default()));
+        assert_eq!(after.read_at["dunwich"], later.at);
+    }
+
+    /// Whatever a drawing is made from can move with no tracker moving, and
+    /// the next collection draws it as a run that had just started would.
+    #[test]
+    fn a_collection_finding_anything_moved_draws_what_a_fresh_run_would() {
+        let working = |id: &str, status| titled(pane(id, DUNWICH, status), "the dish");
+        let moved: [(&str, Drawing); 8] = [
+            (
+                "a pane's state",
+                Drawing {
+                    panes: Provider::holding(vec![working("w:p1", PaneStatus::Blocked)]),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "a session that stops answering",
+                Drawing {
+                    panes: panes().not_answering_for("standing-agents", wedged()),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "who watches a bead",
+                Drawing {
+                    trackers: WatchedBy {
+                        inner: dunwich(),
+                        watches: BTreeMap::from([(
+                            "dun-7.2".to_string(),
+                            ["9a2e-ferryman"].map(str::to_string).into(),
+                        )]),
+                    },
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the filter",
+                Drawing {
+                    filter: Filter::LiveAgents,
+                    panes: no_panes(),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the focus",
+                Drawing {
+                    focus: Some(BeadKey {
+                        project: "dunwich".to_string(),
+                        id: "dun-none".to_string(),
+                    }),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the config",
+                Drawing {
+                    cfg: Config {
+                        badges: Config::from_toml(
+                            "[[projects]]\nname = \"dunwich\"\npath = \"/srv/work/dunwich\"\n\
+                             [[badges]]\nkey = \"priority\"\nmatch = \".*\"\nrender = \"p{0}\"\n",
+                        )
+                        .expect("the config parses")
+                        .badges,
+                        ..one_project()
+                    },
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "a claim turning stale",
+                Drawing {
+                    at: now() + TimeDelta::days(2),
+                    ..Drawing::of(AGEING_TREE)
+                },
+            ),
+            (
+                "a lease running out",
+                Drawing {
+                    panes: no_panes(),
+                    at: now() + TimeDelta::minutes(5),
+                    ..Drawing::of(LEASED_TREE)
+                },
+            ),
+        ];
+
+        for (what, later) in moved {
+            let tree = match what {
+                "a claim turning stale" => AGEING_TREE,
+                "a lease running out" => LEASED_TREE,
+                _ => DUNWICH_TREE,
+            };
+            let mut standing = Collection::default();
+            let earlier = match what {
+                "a lease running out" => Drawing {
+                    panes: no_panes(),
+                    ..Drawing::of(tree)
+                },
+                _ => Drawing::of(tree),
+            };
+
+            let before = earlier.drawn_by(&mut standing);
+            let after = later.drawn_by(&mut standing);
+            let fresh = later.drawn_by(&mut Collection::default());
+
+            assert_ne!(
+                before.collected != after.collected
+                    || before.trees != after.trees
+                    || before.agents != after.agents,
+                false,
+                "{what} changes what is drawn"
+            );
+            assert_eq!(after, fresh, "{what}");
+        }
+    }
+
+    /// Trackers whose watcher says the ferry crew watches dun-7.2 once it has
+    /// been asked who does, as one heard from while a drawing is made does.
+    struct WatchedWhileDrawing {
+        inner: Fakes,
+        asked: Mutex<bool>,
+    }
+
+    impl Trackers for WatchedWhileDrawing {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.inner.of(project)
+        }
+
+        fn watches(&self, _: &str) -> Option<Watches> {
+            let asked = std::mem::replace(&mut *self.asked.lock().unwrap(), true);
+            let agent_sessions = asked.then(|| {
+                (
+                    "dun-7.2".to_string(),
+                    BTreeSet::from(["9a2e-ferryman".to_string()]),
+                )
+            });
+            Some(Watches {
+                agent_sessions: agent_sessions.into_iter().collect(),
+                whole: true,
+            })
+        }
+    }
+
+    #[test]
+    fn what_the_watcher_says_while_a_drawing_is_made_is_drawn_by_the_next_collection() {
+        let trackers = WatchedWhileDrawing {
+            inner: dunwich(),
+            asked: Mutex::new(false),
+        };
+        let mut standing = Collection::default();
+        let mut collected = || {
+            standing.collect(
+                &one_project(),
+                &panes(),
+                &trackers,
+                &dunwich_alone(),
+                Filter::All,
+                now(),
+            )
+        };
+
+        collected();
+        let next = collected();
+
+        assert_eq!(
+            watching_of(&next, "dun-7.2"),
+            &Watching::Known {
+                agents: Vec::new(),
+                unreported: 1
+            }
+        );
+    }
+
+    /// A claim held on another machine, on a lease that runs out four
+    /// minutes after `now()`.
+    const LEASED_TREE: &str = r#"[
+      {"id":"dun-7","title":"lift the ground station","status":"in_progress",
+       "priority":1,"issue_type":"epic","lease_expires_at":"2026-08-30T12:04:00Z"}
+    ]"#;
+
+    /// A claim a day older says so a day later, long after it turned stale.
+    #[test]
+    fn a_stale_claim_is_drawn_a_day_staler_each_day() {
+        let mut standing = Collection::default();
+        let stale_for = |days| {
+            let drawn = Drawing {
+                at: now() + TimeDelta::days(days),
+                ..Drawing::of(AGEING_TREE)
+            };
+            move |standing: &mut Collection| {
+                drawn
+                    .drawn_by(standing)
+                    .trees
+                    .iter()
+                    .flat_map(|tree| tree.beads.clone())
+                    .flat_map(|node| node.anomalies)
+                    .find_map(|fired| match fired {
+                        Anomaly::StaleClaim { days } => Some(days),
+                        _ => None,
+                    })
+            }
+        };
+
+        assert_eq!(stale_for(2)(&mut standing), Some(31));
+        assert_eq!(stale_for(3)(&mut standing), Some(32));
     }
 
     /// The last input to the cascade's answer that is neither the tracker nor
