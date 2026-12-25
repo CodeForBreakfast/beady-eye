@@ -319,12 +319,15 @@ impl Nesting {
         Some(&self.by_id.beads[self.by_id.place_of(id)?])
     }
 
-    /// Every bead an edge that nests ties to bead `id`, in id order.
-    pub fn tied_to(&self, id: &str) -> impl Iterator<Item = &Arc<Bead>> {
-        let tied: BTreeSet<usize> = self
-            .by_id
-            .place_of(id)
+    /// Every bead an edge that nests ties to any of `ids`, once each, in id
+    /// order.
+    pub fn tied_to<'i>(
+        &self,
+        ids: impl IntoIterator<Item = &'i str>,
+    ) -> impl Iterator<Item = &Arc<Bead>> {
+        let tied: BTreeSet<usize> = ids
             .into_iter()
+            .filter_map(|id| self.by_id.place_of(id))
             .flat_map(|at| self.children[at].iter().chain(&self.over[at]))
             .copied()
             .collect();

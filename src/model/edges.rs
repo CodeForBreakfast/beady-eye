@@ -68,7 +68,7 @@ pub fn relations_in(wanted: &BTreeSet<&str>, nesting: &Nesting) -> BTreeMap<Stri
         }
     };
 
-    wanted
+    let mut relations: BTreeMap<String, Relations> = wanted
         .iter()
         .filter_map(|id| nesting.bead(id))
         .map(|bead| {
@@ -84,23 +84,31 @@ pub fn relations_in(wanted: &BTreeSet<&str>, nesting: &Nesting) -> BTreeMap<Stri
                     Edge::Blocks | Edge::Other(_) => ties.depends_on.push(tied),
                 }
             }
-            for other in nesting.tied_to(&bead.id) {
-                let naming_it = other
-                    .dependencies
-                    .iter()
-                    .filter(|dependency| dependency.project.is_none() && dependency.on == bead.id);
-                for dependency in naming_it {
-                    let tied = || related(&other.id, None, dependency.edge.clone());
-                    match dependency.edge {
-                        Edge::Blocks => ties.blocks.push(tied()),
-                        Edge::ParentChild => ties.children.push(tied()),
-                        Edge::Other(_) => {}
-                    }
-                }
-            }
             (bead.id.clone(), ties)
         })
-        .collect()
+        .collect();
+
+    for bead in nesting.tied_to(wanted.iter().copied()) {
+        for dependency in &bead.dependencies {
+            if dependency.project.is_some() {
+                continue;
+            }
+            let Some(named) = relations.get_mut(&dependency.on) else {
+                continue;
+            };
+            match dependency.edge {
+                Edge::Blocks => named.blocks.push(related(&bead.id, None, Edge::Blocks)),
+                Edge::ParentChild => {
+                    named
+                        .children
+                        .push(related(&bead.id, None, Edge::ParentChild));
+                }
+                Edge::Other(_) => {}
+            }
+        }
+    }
+
+    relations
 }
 
 /// An id as an edge writes it, with the project it names where it names one.

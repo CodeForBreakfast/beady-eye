@@ -267,15 +267,13 @@ struct LastDrawn {
 
 /// Everything a drawing is made from but the config and the clock.
 ///
-/// Taken before the drawing is made. The watcher is heard on a thread of its
-/// own, so what it says while a drawing is made may not be in that drawing,
-/// and has to differ from what was taken for the next collection to draw it.
+/// The watcher is heard on a thread of its own, so what it says is taken once
+/// for a drawing and the drawing made from that alone. What it says meanwhile
+/// is then in neither, and the next collection finds it has moved.
 #[derive(PartialEq)]
 struct DrawnFrom {
     reads_taken: u64,
-    panes: Vec<Pane>,
-    out_of_reach: OutOfReach,
-    provider: AgentProvider,
+    listed: Provided,
     filter: Filter,
     focus: BTreeSet<BeadKey>,
     /// Who watches each project's beads, for each a watcher answers for.
@@ -285,35 +283,12 @@ struct DrawnFrom {
     watcher_down: bool,
 }
 
-impl DrawnFrom {
-    fn now(
-        collection: &Collection,
-        trackers: &dyn Trackers,
-        cfg: &Config,
-        panes: Vec<Pane>,
-        out_of_reach: OutOfReach,
-        provider: AgentProvider,
-        filter: Filter,
-    ) -> Self {
-        Self {
-            reads_taken: collection.reads_taken,
-            panes,
-            out_of_reach,
-            provider,
-            filter,
-            focus: collection.focus.clone(),
-            watches: cfg
-                .projects
-                .iter()
-                .filter_map(|project| {
-                    Some((project.name.clone(), trackers.watches(&project.name)?))
-                })
-                .collect(),
-            unanswered_by_the_watcher: trackers.unanswered_by_the_watcher(),
-            behind_the_journal: trackers.behind_the_journal(),
-            watcher_down: trackers.the_watcher_is_down(),
-        }
-    }
+/// What the agent provider said to one collection.
+#[derive(PartialEq)]
+struct Provided {
+    panes: Vec<Pane>,
+    out_of_reach: OutOfReach,
+    provider: AgentProvider,
 }
 
 /// One project's events journal as a collection has read it.
@@ -423,32 +398,51 @@ impl Collection {
         // only chance the agent join gets.
         let (panes, provider, out_of_reach) = self.every_pane(agents);
         self.read_named(cfg, trackers, named, &panes, now);
-        let from = DrawnFrom::now(self, trackers, cfg, panes, out_of_reach, provider, filter);
+        let listed = Provided {
+            panes,
+            out_of_reach,
+            provider,
+        };
+        let from = self.drawing_from(cfg, trackers, listed, filter);
         if let Some(standing) = self.drawn_already(cfg, &from, now) {
             return standing;
         }
-        let snapshot = self.drawn(
-            cfg,
-            trackers,
-            &from.panes,
-            &from.out_of_reach,
-            &from.provider,
-            filter,
-            now,
-        );
+        let (snapshot, from) = self.drawn(cfg, trackers, from, now);
         if !self.once {
             self.last_drawn = Some(LastDrawn {
-                // Drawing reads any project it found it needed.
-                from: DrawnFrom {
-                    reads_taken: self.reads_taken,
-                    ..from
-                },
+                from,
                 cfg: cfg.clone(),
                 until: self.turns_over_at(cfg, now),
                 snapshot: snapshot.clone(),
             });
         }
         snapshot
+    }
+
+    /// What a drawing made now is made from.
+    fn drawing_from(
+        &self,
+        cfg: &Config,
+        trackers: &dyn Trackers,
+        listed: Provided,
+        filter: Filter,
+    ) -> DrawnFrom {
+        DrawnFrom {
+            reads_taken: self.reads_taken,
+            listed,
+            filter,
+            focus: self.focus.clone(),
+            watches: cfg
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    Some((project.name.clone(), trackers.watches(&project.name)?))
+                })
+                .collect(),
+            unanswered_by_the_watcher: trackers.unanswered_by_the_watcher(),
+            behind_the_journal: trackers.behind_the_journal(),
+            watcher_down: trackers.the_watcher_is_down(),
+        }
     }
 
     /// The last drawing, dated as the reads standing now are, where nothing
@@ -608,23 +602,22 @@ impl Collection {
 
     /// Everything standing drawn, reading as well any project the scope left
     /// out that holds a drawn bead's blocker.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Hands back what it was drawn from as well, which is taken again after
+    /// each project it reads.
     fn drawn(
         &mut self,
         cfg: &Config,
         trackers: &dyn Trackers,
-        panes: &[Pane],
-        out_of_reach: &OutOfReach,
-        provider: &AgentProvider,
-        filter: Filter,
+        mut from: DrawnFrom,
         now: DateTime<Utc>,
-    ) -> Snapshot {
+    ) -> (Snapshot, DrawnFrom) {
         loop {
             self.reach_across(cfg);
-            match self.draw(cfg, trackers, panes, out_of_reach, provider, filter, now) {
+            match self.draw(cfg, &from, now) {
                 Ok(mut snapshot) => {
                     let read_here = self.widened(cfg);
-                    let in_config_order = |named: BTreeSet<String>| {
+                    let in_config_order = |named: &BTreeSet<String>| {
                         read_here
                             .read()
                             .map(|project| &project.name)
@@ -633,10 +626,10 @@ impl Collection {
                             .collect()
                     };
                     snapshot.unanswered_by_the_watcher =
-                        in_config_order(trackers.unanswered_by_the_watcher());
-                    snapshot.behind_the_journal = in_config_order(trackers.behind_the_journal());
-                    snapshot.watcher_down = trackers.the_watcher_is_down();
-                    return snapshot;
+                        in_config_order(&from.unanswered_by_the_watcher);
+                    snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
+                    snapshot.watcher_down = from.watcher_down;
+                    return (snapshot, from);
                 }
                 Err(needed) => {
                     self.read_on_demand.extend(needed.iter().cloned());
@@ -646,9 +639,10 @@ impl Collection {
                         trackers,
                         &|project| needed.contains(project),
                         &|project| cfg.reads(project),
-                        panes,
+                        &from.listed.panes,
                         now,
                     );
+                    from = self.drawing_from(cfg, trackers, from.listed, from.filter);
                 }
             }
         }
@@ -929,17 +923,17 @@ impl Collection {
     ///
     /// Only a project `cfg` reads contributes trees of its own. One read on
     /// demand draws only what those trees reach in it.
-    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         cfg: &Config,
-        trackers: &dyn Trackers,
-        panes: &[Pane],
-        out_of_reach: &OutOfReach,
-        agents: &AgentProvider,
-        filter: Filter,
+        from: &DrawnFrom,
         now: DateTime<Utc>,
     ) -> Result<Snapshot, BTreeSet<String>> {
+        let Provided {
+            panes,
+            out_of_reach,
+            provider: agents,
+        } = &from.listed;
         let rooted = cfg;
         let cfg = &self.widened(rooted);
         let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
@@ -1015,9 +1009,9 @@ impl Collection {
         let watching: BTreeMap<&str, ProjectWatchers> = cfg
             .read()
             .filter_map(|project| {
-                let watches = trackers.watches(&project.name)?;
+                let watches = from.watches.get(&project.name)?;
                 let watchers = ProjectWatchers {
-                    by_bead: watching::in_panes(watches.agent_sessions, panes),
+                    by_bead: watching::in_panes(watches.agent_sessions.clone(), panes),
                     whole: watches.whole,
                 };
                 Some((project.name.as_str(), watchers))
@@ -1081,7 +1075,7 @@ impl Collection {
             joined,
             cfg,
             agents.clone(),
-            filter,
+            from.filter,
             now,
         );
         snapshot.out_of_focus = out_of_focus;
@@ -3055,61 +3049,80 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         }
     }
 
-    /// Trackers whose watcher says the ferry crew watches dun-7.2 once it has
-    /// been asked who does, as one heard from while a drawing is made does.
-    struct WatchedWhileDrawing {
+    /// Trackers whose watcher says something else of who watches dun-7.2 each
+    /// time it is asked, and the last of it from then on.
+    struct WatchedInTurn {
         inner: Fakes,
-        asked: Mutex<bool>,
+        watched: Mutex<Vec<bool>>,
     }
 
-    impl Trackers for WatchedWhileDrawing {
+    impl WatchedInTurn {
+        fn saying(watched: &[bool]) -> Self {
+            Self {
+                inner: dunwich(),
+                watched: Mutex::new(watched.to_vec()),
+            }
+        }
+
+        fn drawn_by(&self, standing: &mut Collection) -> Watching {
+            let snap = standing.collect(
+                &one_project(),
+                &panes(),
+                self,
+                &dunwich_alone(),
+                Filter::All,
+                now(),
+            );
+            watching_of(&snap, "dun-7.2").clone()
+        }
+    }
+
+    impl Trackers for WatchedInTurn {
         fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
             self.inner.of(project)
         }
 
         fn watches(&self, _: &str) -> Option<Watches> {
-            let asked = std::mem::replace(&mut *self.asked.lock().unwrap(), true);
-            let agent_sessions = asked.then(|| {
-                (
-                    "dun-7.2".to_string(),
-                    BTreeSet::from(["9a2e-ferryman".to_string()]),
-                )
-            });
+            let mut turns = self.watched.lock().unwrap();
+            let watched = if turns.len() > 1 {
+                turns.remove(0)
+            } else {
+                turns[0]
+            };
+            let by = ("dun-7.2".to_string(), ["9a2e-ferryman".to_string()].into());
             Some(Watches {
-                agent_sessions: agent_sessions.into_iter().collect(),
+                agent_sessions: watched.then_some(by).into_iter().collect(),
                 whole: true,
             })
         }
     }
 
+    const WATCHED_BY_ONE: Watching = Watching::Known {
+        agents: Vec::new(),
+        unreported: 1,
+    };
+
     #[test]
-    fn what_the_watcher_says_while_a_drawing_is_made_is_drawn_by_the_next_collection() {
-        let trackers = WatchedWhileDrawing {
-            inner: dunwich(),
-            asked: Mutex::new(false),
-        };
+    fn what_the_watcher_says_after_a_drawing_is_begun_is_drawn_by_the_next_collection() {
+        let trackers = WatchedInTurn::saying(&[false, true]);
         let mut standing = Collection::default();
-        let mut collected = || {
-            standing.collect(
-                &one_project(),
-                &panes(),
-                &trackers,
-                &dunwich_alone(),
-                Filter::All,
-                now(),
-            )
-        };
 
-        collected();
-        let next = collected();
+        trackers.drawn_by(&mut standing);
 
-        assert_eq!(
-            watching_of(&next, "dun-7.2"),
-            &Watching::Known {
-                agents: Vec::new(),
-                unreported: 1
-            }
-        );
+        assert_eq!(trackers.drawn_by(&mut standing), WATCHED_BY_ONE);
+    }
+
+    /// A drawing holding what it was not drawn from would be handed on for as
+    /// long as what it was drawn from stood.
+    #[test]
+    fn a_watch_come_and_gone_while_a_drawing_is_made_is_in_no_drawing() {
+        let trackers = WatchedInTurn::saying(&[false, true, false]);
+        let mut standing = Collection::default();
+
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
+        assert_eq!(trackers.drawn_by(&mut standing), WATCHED_BY_ONE);
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
     }
 
     /// A claim held on another machine, on a lease that runs out four
