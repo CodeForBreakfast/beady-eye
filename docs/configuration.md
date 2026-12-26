@@ -1080,8 +1080,10 @@ such a claim, the agents are asked for each time, because releasing it rests
 on the answer. Agents in the Herdr desktop app are asked for each time too,
 over a connection the view holds open. So are those of a herdr session whose
 socket herdr does not name, because nothing would show that it had restarted.
-An edit takes effect while the view runs. Only the view uses it: a command
-that prints and exits asks once, whenever it runs.
+A session the view happened to ask about as its server was starting is found
+within 30 seconds, whatever the interval. An edit takes effect while the view
+runs. Only the view uses it: a command that prints and exits asks once,
+whenever it runs.
 
 `wheel_notch_lines` is how far one notch of the wheel moves the tree, and the
 bead window over it. The default of three is the terminal convention, and it
