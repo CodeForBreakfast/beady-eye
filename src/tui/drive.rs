@@ -4139,7 +4139,15 @@ pub(super) mod tests {
         };
 
         assert_eq!(
-            lapsed_once_collected(collected),
+            lapsed_once_collected(collected.clone()),
+            Some(vec!["arkham".to_string()])
+        );
+        let read_for_a_pane = Snapshot {
+            read_for_a_pane: BTreeSet::from(["arkham".to_string()]),
+            ..collected
+        };
+        assert_eq!(
+            lapsed_once(Event::Redrawn(Box::new(read_for_a_pane)), at_once()),
             Some(vec!["arkham".to_string()])
         );
     }
@@ -4156,15 +4164,16 @@ pub(super) mod tests {
         assert_eq!(lapsed_once_collected(collected), Some(Vec::new()));
     }
 
-    /// What the view was last told had lapsed, once `collected` comes back
-    /// for arkham, which does not poll and lapses a minute after a vouch.
     fn lapsed_once_collected(collected: Snapshot) -> Option<Vec<String>> {
+        lapsed_once(Event::Collected(Box::new(collected)), started())
+    }
+
+    /// What the view was last told had lapsed, once `drawn` comes back for
+    /// arkham, which does not poll and lapses a minute after a vouch.
+    fn lapsed_once(drawn: Event, outstanding: Outstanding) -> Option<Vec<String>> {
         let mut view = Recorder::default();
         let (ask, _asked) = mpsc::channel();
-        let events = waiting(vec![
-            Event::Collected(Box::new(collected)),
-            Event::Key(key(KeyCode::Char('x'))),
-        ]);
+        let events = waiting(vec![drawn, Event::Key(key(KeyCode::Char('x')))]);
         let not_polling =
             Armed::polling("arkham".to_string(), None).lapsing_after(Duration::from_secs(60));
 
@@ -4172,7 +4181,7 @@ pub(super) mod tests {
             &mut view,
             &events,
             &ask,
-            started(),
+            outstanding,
             a_run_reading(vec![not_polling]),
             &polling_every_interval(),
             nothing_watched(),

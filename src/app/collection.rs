@@ -3501,7 +3501,8 @@ when = {{ labels = "human-move", issue_type = "gate" }}
     fn a_session_listed_with_no_process_is_listed_at_every_collection() {
         let mut view = Open::reading(one_project());
         let tree = a_root_over(CLAIMED_IN_P1);
-        let agents = Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Working)]);
+        let agents = Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Working)])
+            .started_at(SystemTime::UNIX_EPOCH);
 
         view.reads(seconds(0), &tree, &agents);
         let snap = view.reads(seconds(1), &tree, &agents);
