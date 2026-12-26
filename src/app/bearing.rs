@@ -649,8 +649,10 @@ mod tests {
     // ---- each kind of change --------------------------------------------
 
     /// Dunwich's `dun-1` is the tree the view is on. It waits on ferry's
-    /// `fer-2`, and is related to `dun-5`, a tree of its own. Ferry's `fer-3`
-    /// is worked in ferry's pane, and nothing names the other pane there.
+    /// `fer-2`, and is related to `dun-5`, a tree of its own. A finished bead
+    /// of each project waited on it, `dun-7` and `fer-7`, and no tree holds
+    /// either. Ferry's `fer-3` is worked in one of ferry's panes. The other
+    /// is named only by `fer-8`, which is finished and in no tree.
     fn dunwich_and_ferry() -> [Vec<Value>; 2] {
         let bead = |id: &str, edges: Value| {
             json!({
@@ -659,8 +661,11 @@ mod tests {
             })
         };
         let under = |parent: &str| json!([{"depends_on_id": parent, "type": "parent-child"}]);
+        let waiting_on = |on: &str| json!([{"depends_on_id": on, "type": "blocks"}]);
         let mut worked = bead("fer-3", json!([]));
         worked["metadata"] = json!({"agent_pane": "w:p2"});
+        let mut left_behind = bead("fer-8", json!([]));
+        left_behind["metadata"] = json!({"agent_pane": "w:p3"});
         let mut beads = [
             vec![
                 bead("dun-1", json!([])),
@@ -674,9 +679,19 @@ mod tests {
                 ),
                 bead("dun-5", json!([])),
                 bead("dun-5.1", under("dun-5")),
+                bead("dun-7", waiting_on("dun-1")),
             ],
-            vec![bead("fer-2", json!([])), worked, bead("fer-9", json!([]))],
+            vec![
+                bead("fer-2", json!([])),
+                worked,
+                bead("fer-7", waiting_on("dun-1")),
+                left_behind,
+                bead("fer-9", json!([])),
+            ],
         ];
+        for finished in ["dun-7", "fer-7", "fer-8"] {
+            row(&mut beads, finished)["status"] = "closed".into();
+        }
         for bead in beads.iter_mut().flatten() {
             hangs(bead);
         }
@@ -710,7 +725,17 @@ mod tests {
     /// and then of `later`, and what a view opened on `later` would.
     fn drawn_before_and_after(later: &Fakes, is_focused: bool) -> [Snapshot; 3] {
         let cfg = crate::app::fixtures::two_projects();
+        drawn_under(
+            &cfg,
+            [&held_by(&dunwich_and_ferry(), &[]), later],
+            is_focused,
+        )
+    }
+
+    /// The same of any two readings, under `cfg`.
+    fn drawn_under(cfg: &Config, readings: [&Fakes; 2], is_focused: bool) -> [Snapshot; 3] {
         let panes = Provider::holding(vec![
+            pane("w:p1", DUNWICH, PaneStatus::Working),
             pane("w:p2", FERRY, PaneStatus::Working),
             pane("w:p3", FERRY, PaneStatus::Working),
         ]);
@@ -721,12 +746,13 @@ mod tests {
         let draw = |collection: &mut Collection, trackers: &Fakes, at| {
             collection.focus_on(focus.clone());
             let wanted = &Wanted::Everything;
-            collection.collect(&cfg, &panes, trackers, wanted, Filter::All, at)
+            collection.collect(cfg, &panes, trackers, wanted, Filter::All, at)
         };
+        let [first, later] = readings;
         let mut standing = Collection::default();
         let at = now() + TimeDelta::seconds(20);
         [
-            draw(&mut standing, &held_by(&dunwich_and_ferry(), &[]), now()),
+            draw(&mut standing, first, now()),
             draw(&mut standing, later, at),
             draw(&mut Collection::default(), later, at),
         ]
@@ -762,7 +788,7 @@ mod tests {
     /// at the collection that finds it.
     #[test]
     fn a_change_outside_a_tree_that_alters_it_is_drawn_at_once() {
-        let changes: [Change; 12] = [
+        let changes: [Change; 15] = [
             ("a bead filed under a drawn one", |beads| {
                 let under = json!([{"depends_on_id": "dun-1.1", "type": "parent-child"}]);
                 files(beads, 0, json!({"id": "dun-1.2", "dependencies": under}));
@@ -783,6 +809,12 @@ mod tests {
             ("a bead now beneath one a drawn bead waits on", |beads| {
                 waits_on(row(beads, "fer-2"), "fer-9");
             }),
+            ("a tree that now holds a finished bead above it", |beads| {
+                waits_on(row(beads, "dun-5"), "dun-7");
+            }),
+            ("another project's tree that does", |beads| {
+                waits_on(row(beads, "fer-9"), "fer-7");
+            }),
             ("a linked bead's title", |beads| {
                 row(beads, "dun-5")["title"] = "said again".into();
             }),
@@ -795,7 +827,10 @@ mod tests {
             ("a blocker's id held by a second project", |beads| {
                 files(beads, 0, json!({"id": "fer-2"}));
             }),
-            ("a pane that no bead named taken by one", |beads| {
+            ("a pane whose finished bead a tree now holds", |beads| {
+                waits_on(row(beads, "fer-9"), "fer-8");
+            }),
+            ("a pane that no tree's bead named taken by one", |beads| {
                 row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p3"});
             }),
             ("a pane let go by its bead", |beads| {
@@ -814,6 +849,119 @@ mod tests {
             assert_eq!(after, fresh, "{what}");
             assert!(!after.says_the_same_as(&before), "{what} is on the screen");
         }
+    }
+
+    /// A run of dunwich alone reads ferry for what dunwich's trees reach in
+    /// it, whether or not the view is on the tree that does. An agent on a
+    /// bead reached so is joined, and here each names a pane of dunwich's,
+    /// which is a conflict said on any view.
+    #[test]
+    fn an_agent_that_a_tree_left_out_now_reaches_is_drawn_at_once() {
+        let cfg =
+            crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
+        let changes: [Change; 3] = [
+            ("one taken by a bead reached", |beads| {
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p1"});
+            }),
+            ("one on a bead now beneath a bead reached", |beads| {
+                waits_on(row(beads, "fer-9"), "fer-3");
+            }),
+            ("one on a bead filed under an id waited on", |beads| {
+                let worked = json!({"agent_pane": "w:p1"});
+                files(beads, 1, json!({"id": "fer-10", "metadata": worked}));
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            row(&mut beads, "fer-3")["metadata"] = json!({"agent_pane": "w:p1"});
+            waits_on(row(&mut beads, "dun-5.1"), "ferry:fer-9");
+            waits_on(row(&mut beads, "dun-5.1"), "ferry:fer-10");
+            let first = held_by(&beads, &[]);
+            change(&mut beads);
+
+            let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+            assert_eq!(after, fresh, "{what}");
+            assert_eq!(
+                (before.conflicts.len(), after.conflicts.len()),
+                (0, 1),
+                "{what}"
+            );
+        }
+    }
+
+    /// A project the run leaves out is read once any of its trees waits on a
+    /// bead that project may hold, the trees left out of the view among them.
+    #[test]
+    fn a_project_that_a_tree_left_out_now_waits_on_is_read_at_once() {
+        let cfg = Config::from_toml(&format!(
+            "[[projects]]\nname = \"dunwich\"\npath = \"{DUNWICH}\"\n\
+             [[projects]]\nname = \"ferry\"\npath = \"{FERRY}\"\nprefix = \"fer\"\n"
+        ))
+        .expect("the config parses")
+        .scoped_to_the_project_holding(Path::new(DUNWICH));
+        let changes: [Change; 2] = [
+            ("a tree that now waits on one", |beads| {
+                waits_on(row(beads, "dun-5"), "ferry:fer-9");
+            }),
+            ("a bead of the same id taken away", |beads| {
+                beads[0].retain(|bead| bead["id"] != "fer-3");
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            row(&mut beads, "dun-1.1")["dependencies"] =
+                json!([{"depends_on_id": "dun-1", "type": "parent-child"}]);
+            files(&mut beads, 0, json!({"id": "fer-3"}));
+            waits_on(row(&mut beads, "dun-5.1"), "fer-3");
+            let first = held_by(&beads, &[]);
+            change(&mut beads);
+
+            let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+            assert_eq!(after, fresh, "{what}");
+            assert_eq!(before.projects, ["dunwich"], "{what}");
+            assert_eq!(after.projects, ["dunwich", "ferry"], "{what}");
+        }
+    }
+
+    /// Why no project holds a blocker turns on the prefixes the projects
+    /// carry, which a bead nothing names can bring.
+    #[test]
+    fn a_prefix_new_to_a_project_is_drawn_at_once() {
+        let mut beads = dunwich_and_ferry();
+        waits_on(row(&mut beads, "dun-1.1"), "zog-1");
+        let first = held_by(&beads, &[]);
+        files(&mut beads, 1, json!({"id": "zog-2"}));
+        let cfg = crate::app::fixtures::two_projects();
+
+        let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+        assert_eq!(after, fresh);
+        assert_ne!(after.trees, before.trees);
+    }
+
+    /// A view can be opened on a bead before it is filed.
+    #[test]
+    fn a_bead_the_view_is_on_is_drawn_once_it_is_filed() {
+        let cfg = crate::app::fixtures::two_projects();
+        let panes = Provider::holding(Vec::new());
+        let mut standing = Collection::default();
+        standing.focus_on([BeadKey {
+            project: "ferry".to_string(),
+            id: "fer-10".to_string(),
+        }]);
+        let mut trees = |beads: &[Vec<Value>; 2]| {
+            let (trackers, wanted) = (held_by(beads, &[]), &Wanted::Everything);
+            let drawn = standing.collect(&cfg, &panes, &trackers, wanted, Filter::All, now());
+            drawn.trees.len()
+        };
+        let mut beads = dunwich_and_ferry();
+        assert_eq!(trees(&beads), 0);
+
+        files(&mut beads, 1, json!({"id": "fer-10"}));
+
+        assert_eq!(trees(&beads), 1);
     }
 
     /// What bd says of a drawn bead's readiness can move with no bead of the

@@ -32,7 +32,7 @@ PATIENCE = 15
 
 def clean_env(home):
     kept = {k: v for k, v in os.environ.items()
-            if not k.startswith(("BEADS_", "BD_", "BDI_", "HERDR_"))}
+            if not k.startswith(("BEADS_", "BD_", "BDI_", "GIT_", "HERDR_"))}
     return {**kept, "BEADS_ACTOR": "Mira Vance", "XDG_RUNTIME_DIR": str(home)}
 
 
