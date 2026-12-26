@@ -277,8 +277,6 @@ struct ReachedFrom {
 /// A drawing, and what it was made from. Its trees are shared with whoever
 /// was handed it, so holding it keeps no second copy of them.
 struct LastDrawn {
-    /// How many reads the collection had taken in.
-    reads_taken: u64,
     from: DrawnFrom,
     cfg: Config,
     /// When it stops being true with nothing it was made from moving.
@@ -448,7 +446,6 @@ impl Collection {
         self.replaced.clear();
         if !self.once {
             self.last_drawn = Some(LastDrawn {
-                reads_taken: self.reads_taken,
                 bearing,
                 from,
                 cfg: cfg.clone(),
@@ -494,15 +491,12 @@ impl Collection {
         replaced: &BTreeMap<String, Option<ProjectWork>>,
         now: DateTime<Utc>,
     ) -> Option<Snapshot> {
-        let last = self
-            .last_drawn
-            .as_ref()
-            .filter(|last| last.from == *from && last.cfg == *cfg && last.stands_at(now))?;
-        if last.reads_taken != self.reads_taken
-            && !self.nothing_drawn_moved(cfg, last, from, replaced)
-        {
-            return None;
-        }
+        let last = self.last_drawn.as_ref().filter(|last| {
+            last.from == *from
+                && last.cfg == *cfg
+                && last.stands_at(now)
+                && self.nothing_drawn_moved(cfg, last, from, replaced)
+        })?;
         let out_of_focus = self.left_out_since(cfg, last, replaced);
         let read_here = &self.widened(cfg);
         let standing = Snapshot {
@@ -513,9 +507,7 @@ impl Collection {
             out_of_focus,
             ..last.snapshot.clone()
         };
-        let reads_taken = self.reads_taken;
         if let Some(last) = &mut self.last_drawn {
-            last.reads_taken = reads_taken;
             last.snapshot.out_of_focus = standing.out_of_focus.clone();
         }
         Some(standing)
@@ -1222,7 +1214,6 @@ impl Collection {
                     .iter()
                     .map(|(project, work)| (*project, &**work.nesting(project)))
                     .collect(),
-                &edges.waiting,
             )
         };
         Ok((snapshot, bearing))
