@@ -38,7 +38,8 @@ pub(super) struct Bearing {
     /// its own. An agent on one is joined for the tree that reached it.
     borrowed: HashSet<String>,
     /// The ids any tree waits on that no project holds a bead for, or that
-    /// several do.
+    /// several do, and every id a borrowed bead names. Its own project may yet
+    /// file a bead under one of those that another project answers for now.
     awaited: HashSet<String>,
 }
 
@@ -96,8 +97,11 @@ impl Bearing {
         bearing.near.extend(bearing.above.iter().cloned());
 
         for tree in reaching {
-            let borrowed = tree.external.keys().map(|at| tree.beads[*at].id.clone());
-            bearing.borrowed.extend(borrowed);
+            for at in tree.external.keys() {
+                let bead = &tree.beads[*at];
+                bearing.borrowed.insert(bead.id.clone());
+                bearing.awaited.extend(names(bead).map(str::to_string));
+            }
             let awaited = tree.orphaned.values().flatten();
             bearing
                 .awaited
@@ -913,7 +917,7 @@ mod tests {
     fn an_agent_that_a_tree_left_out_now_reaches_is_drawn_at_once() {
         let cfg =
             crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
-        let changes: [Change; 4] = [
+        let changes: [Change; 5] = [
             ("one on a bead its tree now waits on", |beads| {
                 waits_on(row(beads, "dun-5"), "ferry:fer-3");
             }),
@@ -927,6 +931,13 @@ mod tests {
                 let worked = json!({"agent_pane": "w:p1"});
                 files(beads, 1, json!({"id": "fer-10", "metadata": worked}));
             }),
+            (
+                "one on a bead that takes an id from another project",
+                |beads| {
+                    let worked = json!({"agent_pane": "w:p1"});
+                    files(beads, 1, json!({"id": "dun-6", "metadata": worked}));
+                },
+            ),
         ];
         for (what, change) in changes {
             let mut beads = dunwich_and_ferry();
@@ -934,6 +945,9 @@ mod tests {
             waits_on(row(&mut beads, "dun-5.1"), "ferry:fer-9");
             waits_on(row(&mut beads, "dun-5.1"), "ferry:fer-10");
             waits_on(row(&mut beads, "dun-5"), "zog-1");
+            files(&mut beads, 0, json!({"id": "dun-6"}));
+            files(&mut beads, 1, json!({"id": "dun-20"}));
+            waits_on(row(&mut beads, "fer-9"), "dun-6");
             let first = held_by(&beads, &[]);
             change(&mut beads);
 
