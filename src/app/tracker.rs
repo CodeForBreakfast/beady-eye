@@ -636,7 +636,7 @@ fn on_the_command_line<'a>(cfg: &'a Config, project: &Project) -> impl Iterator<
 
 /// The beads named in this project that discovery climbs to the root of: the
 /// ones the live panes name and the ones the command line does.
-fn beads_named_here<'a>(
+pub(super) fn beads_named_here<'a>(
     panes: &'a [Pane],
     project: &'a Project,
     cfg: &'a Config,

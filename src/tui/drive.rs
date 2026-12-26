@@ -6,7 +6,6 @@
 //! terminal, a forest or a tail, and nothing that produces an event names
 //! the loop.
 
-use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -15,14 +14,13 @@ use chrono::{DateTime, Utc};
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::app::{
-    reads_under, Arming, Asked, Awaited, Outstanding, Reading, Reload, Reloaded, Wanted,
+    reads_under, Arming, Asked, Awaited, Focused, Outstanding, Reading, Reload, Reloaded, Wanted,
 };
 use crate::collect::changes::Heard;
 use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
 use crate::collect::picture::Fetched;
 use crate::collect::writes::Wrote;
-use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
 use crate::view::{phrase, Action, Motion, Notch, Said, Typing};
 
@@ -362,10 +360,11 @@ pub(super) trait View {
     /// the view down when the answer is no.
     fn bead_still_shown(&self) -> bool;
 
-    /// The beads the forest is focused on, or none. The loop tells the
-    /// collector whenever this changes, so a collection builds only the
-    /// trees the screen draws.
-    fn focused_on(&self) -> BTreeSet<BeadKey>;
+    /// The beads the forest is focused on, and whether the bead window is on
+    /// a claim it could offer to release. The loop tells the collector
+    /// whenever this changes, so a collection builds only the trees the
+    /// screen draws, and lists the agents each time a release rests on it.
+    fn focused_on(&self) -> Focused;
 
     /// Press the Button or input the bead view's ring is on, or go to the
     /// bead it is on, reporting whether it did either.
@@ -475,6 +474,7 @@ pub(super) fn drive(
             view,
             &outstanding,
             &reading,
+            &focus,
             reload.as_ref(),
             drawn_at,
             Utc::now(),
@@ -513,7 +513,7 @@ pub(super) fn drive(
         let now = Utc::now();
         let told = asks_for_what_is_due(view, &mut outstanding, &mut reading, now);
         let lapsed = view.lapsed(&reading.lapsed(now));
-        focus.refocused(view, ask);
+        focus.refocused(view, ask, now);
         outstanding.sends(ask, now);
         view.reread(now);
         // A run reading a config file looks at it here; a run that found no
@@ -630,13 +630,13 @@ fn ran_out(view: &dyn View, drawn_at: DateTime<Utc>, now: DateTime<Utc>) -> bool
 
 /// How long the loop may sleep: until what is drawn stops being true, until a
 /// project asks for itself or lapses, until the read at the front is due to
-/// leave, until the band is due to read its pane again, or until the config
-/// file is due to be looked at — whichever comes first, and nothing where
-/// none of them will.
+/// leave, until the band is due to read its pane again, until the config file
+/// is due to be looked at, or until the agents are due to be listed again —
+/// whichever comes first, and nothing where none of them will.
 ///
-/// Six deadlines where there was one, and the loop tells them apart only by
-/// doing all six things when it wakes. What that costs is asking each of
-/// the six whether it is due on a wake that was one of the others'; what it
+/// Seven deadlines where there was one, and the loop tells them apart only by
+/// doing all seven things when it wakes. What that costs is asking each of
+/// the seven whether it is due on a wake that was one of the others'; what it
 /// saves is a second way for the loop to be woken.
 ///
 /// Two instants, because the screen's deadline is about the frame on it and
@@ -648,6 +648,7 @@ fn sleeps_for(
     view: &dyn View,
     outstanding: &Outstanding,
     reading: &Reading,
+    focus: &Focus,
     reload: Option<&Reload>,
     drawn_at: DateTime<Utc>,
     now: DateTime<Utc>,
@@ -663,6 +664,7 @@ fn sleeps_for(
         view.rereads_in(now),
         reload.and_then(|reload| reload.checks_in(now)),
         reading.next_due_in(now),
+        focus.lists_agents_in(now),
     ]
     .into_iter()
     .flatten()
@@ -933,6 +935,7 @@ fn answered(
                 &snapshot.failed_projects,
                 Utc::now(),
             );
+            focus.drawn_over_agents_due_at(snapshot.agents_due_at);
             let shown = focus.is_answered() && shows(view, showing, *snapshot);
             // Told after the rows land, and told whatever came of the
             // collection that ended: another may have been waiting behind
@@ -943,6 +946,7 @@ fn answered(
         }
         Event::Redrawn(snapshot) => {
             focus.redrawn();
+            focus.drawn_over_agents_due_at(snapshot.agents_due_at);
             focus.is_answered() && shows(view, showing, *snapshot)
         }
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
@@ -969,35 +973,61 @@ fn answered(
     Some(pressed || changed)
 }
 
-/// The beads the collector was last told the view is focused on, and how
-/// many of those tellings it has yet to answer with a redraw.
+/// What the collector was last told the view is on, how many of those
+/// tellings it has yet to answer with a redraw, and when it is to be told
+/// again for no more than the agents being due another listing.
 ///
 /// The collector answers its asks one at a time and in order, so any
 /// snapshot arriving while a telling is unanswered was drawn under a focus
 /// the view has left. Shown, it would draw the trees of that focus, and
 /// the view would take a bead it is now focused on for gone.
 struct Focus {
-    told: BTreeSet<BeadKey>,
+    told: Focused,
     unanswered: usize,
+    agents_due_at: Option<DateTime<Utc>>,
 }
 
 impl Focus {
-    fn starting(told: BTreeSet<BeadKey>) -> Self {
+    fn starting(told: Focused) -> Self {
         Focus {
             told,
             unanswered: 0,
+            agents_due_at: None,
         }
     }
 
-    /// Tell the collector the beads the view is focused on, where they are
-    /// not the ones it was last told. A key, or a collection that ended the
-    /// focus, changes them.
-    fn refocused(&mut self, view: &dyn View, ask: &Sender<Asked>) {
+    /// Tell the collector what the view is on, where that is not what it was
+    /// last told or where the agents are due to be listed. A key, or a
+    /// collection that ended the focus, changes what the view is on.
+    fn refocused(&mut self, view: &dyn View, ask: &Sender<Asked>, now: DateTime<Utc>) {
         let focused_on = view.focused_on();
-        if focused_on != self.told && ask.send(Asked::Focused(focused_on.clone())).is_ok() {
+        let agents_are_due = self.agents_due_at.is_some_and(|due| due <= now);
+        if (focused_on != self.told || agents_are_due)
+            && ask.send(Asked::Focused(focused_on.clone())).is_ok()
+        {
             self.told = focused_on;
             self.unanswered += 1;
+            self.agents_due_at = None;
         }
+    }
+
+    /// Take when the agents are due to be listed again, as the last snapshot
+    /// left it. A project that is rarely read would otherwise show them as
+    /// they were until its next read.
+    ///
+    /// Nothing is taken while a telling is unanswered, because the redraw
+    /// that answers it lists them where they are due.
+    fn drawn_over_agents_due_at(&mut self, due: Option<DateTime<Utc>>) {
+        if self.is_answered() {
+            self.agents_due_at = due;
+        }
+    }
+
+    /// How long until the agents are due to be listed again, or nothing where
+    /// the last collection listed them all.
+    fn lists_agents_in(&self, now: DateTime<Utc>) -> Option<Duration> {
+        self.agents_due_at
+            .map(|due| (due - now).to_std().unwrap_or_default())
     }
 
     fn redrawn(&mut self) {
@@ -1059,6 +1089,7 @@ pub(super) mod tests {
     use crate::app::Armed;
     use crate::collect::changes::Reported;
     use crate::config::{Config, Poll};
+    use crate::model::join::BeadKey;
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, A_MOMENT, PATIENCE};
     use crate::tui::keys::tests::{control, key};
     use crate::tui::wire::collector;
@@ -1066,7 +1097,7 @@ pub(super) mod tests {
     use chrono::TimeDelta;
     use ratatui::crossterm::event::KeyCode;
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -1134,7 +1165,7 @@ pub(super) mod tests {
         collected: usize,
         /// The beads the forest is focused on, which a test sets between
         /// events as a key or a collection would.
-        focused_on: BTreeSet<BeadKey>,
+        focused_on: Focused,
         /// What the view was told is outstanding, in the order it was told.
         /// What and not how many: a project line answers for its own rows, so
         /// a test that only counted could not tell a refresh of one project
@@ -1334,10 +1365,10 @@ pub(super) mod tests {
         /// was focused, as the forest does.
         fn apply(&mut self, action: Action) -> bool {
             self.applied.push(action);
-            if action == Action::FocusForest && self.focused_on.is_empty() {
-                self.focused_on.insert(a_focused_bead());
+            if action == Action::FocusForest && self.focused_on.on.is_empty() {
+                self.focused_on.on.insert(a_focused_bead());
             } else if action == Action::FocusForest {
-                self.focused_on.clear();
+                self.focused_on.on.clear();
             }
             match action {
                 Action::ShowBead => !self.not_a_bead,
@@ -1365,7 +1396,7 @@ pub(super) mod tests {
             !(self.collection_moves_the_selection && self.collected > 0)
         }
 
-        fn focused_on(&self) -> BTreeSet<BeadKey> {
+        fn focused_on(&self) -> Focused {
             self.focused_on.clone()
         }
 
@@ -3115,6 +3146,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 Utc::now(),
                 Utc::now()
@@ -3136,6 +3168,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &outstanding,
                 &a_run_reading(vec![sooner]),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
@@ -3148,12 +3181,35 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &outstanding,
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
             ),
             A_LONG_WINDOW.to_std().ok(),
             "and with nothing armed, the window is what is left to wait for"
+        );
+    }
+
+    /// A listing kept from an earlier collection falls due whether or not
+    /// any project has news.
+    #[test]
+    fn the_loop_sleeps_until_the_agents_are_due_to_be_listed_again() {
+        let now = Utc::now();
+        let mut focus = Focus::starting(Focused::default());
+        focus.drawn_over_agents_due_at(Some(now + A_LONG_WINDOW));
+
+        assert_eq!(
+            sleeps_for(
+                &Recorder::default(),
+                &at_once(),
+                &a_run_reading(nothing_armed()),
+                &focus,
+                None,
+                now,
+                now
+            ),
+            A_LONG_WINDOW.to_std().ok(),
         );
     }
 
@@ -3174,6 +3230,7 @@ pub(super) mod tests {
                 &view,
                 &outstanding,
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
@@ -3201,6 +3258,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 Some(&reload),
                 now,
                 now
@@ -3258,6 +3316,13 @@ pub(super) mod tests {
         }
     }
 
+    fn on_the_focused_bead() -> Focused {
+        Focused {
+            on: BTreeSet::from([a_focused_bead()]),
+            on_a_release_since: None,
+        }
+    }
+
     /// The collector is told the beads the forest is focused on each time
     /// they change, and only then. What it draws again for them answers no
     /// read, so nothing outstanding is said to have come back.
@@ -3286,8 +3351,8 @@ pub(super) mod tests {
         assert_eq!(
             asked.try_iter().collect::<Vec<_>>(),
             [
-                Asked::Focused(BTreeSet::from([a_focused_bead()])),
-                Asked::Focused(BTreeSet::new())
+                Asked::Focused(on_the_focused_bead()),
+                Asked::Focused(Focused::default())
             ]
         );
         assert_eq!(view.collected, 1, "the redraw is shown");
@@ -3296,6 +3361,90 @@ pub(super) mod tests {
             "and nothing is said about the reads: {:?}",
             view.awaited
         );
+    }
+
+    /// The asks that reach a collector answering none of them, from the
+    /// events handed to a loop that is stopped once nothing is asked for
+    /// `quiet`, each with when it came.
+    fn asked_once_left_alone(events: Vec<Event>, quiet: Duration) -> Vec<(Asked, DateTime<Utc>)> {
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        for event in events {
+            to.send(event).expect("the loop's end is open");
+        }
+        let hearing = thread::spawn(move || {
+            let mut heard = Vec::new();
+            while let Ok(ask) = asked.recv_timeout(quiet) {
+                heard.push((ask, Utc::now()));
+            }
+            let _ = to.send(Event::Signalled);
+            heard
+        });
+
+        drive(
+            &mut Recorder::default(),
+            &from,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+        hearing.join().expect("the asks are heard")
+    }
+
+    /// With no project reporting and none polling, the agents are listed
+    /// again when a listing kept from before falls due, and once.
+    #[test]
+    fn the_agents_are_listed_when_they_fall_due_whatever_else_is_quiet() {
+        let due = Utc::now() + TimeDelta::milliseconds(50);
+        let kept = Snapshot {
+            agents_due_at: Some(due),
+            ..a_snapshot()
+        };
+
+        let asked = asked_once_left_alone(
+            vec![Event::Collected(Box::new(kept))],
+            Duration::from_millis(500),
+        );
+
+        let [(ask, at)] = &asked[..] else {
+            panic!("asked for one redraw: {asked:?}");
+        };
+        assert_eq!(*ask, Asked::Focused(Focused::default()));
+        assert!(*at >= due);
+    }
+
+    #[test]
+    fn agents_listed_at_the_last_collection_are_due_at_no_time_of_their_own() {
+        let asked = asked_once_left_alone(
+            vec![Event::Collected(Box::new(a_snapshot()))],
+            Duration::from_millis(200),
+        );
+
+        assert_eq!(asked, vec![]);
+    }
+
+    /// A collection made before the collector heard that the agents were due
+    /// comes back saying they still are. The redraw on its way lists them,
+    /// so no other is asked for.
+    #[test]
+    fn a_collection_behind_a_redraw_for_the_agents_asks_for_no_other() {
+        let overdue = || Snapshot {
+            agents_due_at: Some(Utc::now() - TimeDelta::seconds(1)),
+            ..a_snapshot()
+        };
+
+        let asked = asked_once_left_alone(
+            vec![
+                Event::Collected(Box::new(overdue())),
+                Event::Collected(Box::new(overdue())),
+            ],
+            Duration::from_millis(200),
+        );
+
+        assert_eq!(asked.len(), 1, "{asked:?}");
     }
 
     /// A snapshot drawn under a focus the reader has since left is not
@@ -3718,6 +3867,7 @@ pub(super) mod tests {
                 &view,
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 drawn_at,
                 now
@@ -3730,6 +3880,7 @@ pub(super) mod tests {
                 &view,
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 drawn_at,
                 now
@@ -3924,6 +4075,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(vec![lapsing]),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now

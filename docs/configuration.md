@@ -20,7 +20,7 @@ A key `bdi` does not read is refused, and the refusal names the key and the
 table it was written in:
 
 ```
-unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `wheel_notch_lines`
+unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `agent_refresh_seconds`, `wheel_notch_lines`
 in `tui`
 ```
 
@@ -107,6 +107,7 @@ deadline_seconds = 60
 refresh_seconds = 30
 unanswered_after_seconds = 30
 tail_refresh_millis = 250
+agent_refresh_seconds = 10
 wheel_notch_lines = 3
 
 [theme]
@@ -1062,6 +1063,23 @@ the tracker has stopped answering; `tail_refresh_millis` is how often the tail
 asks herdr for the selected pane while the pane is changing. A pane that has
 stopped changing is read again when herdr says it has drawn.
 
+`agent_refresh_seconds` is how long the view keeps what a herdr session last
+said of its agents before it asks again. The default is 10, and 0 asks each
+time the view reads a project. Asking starts a `herdr` process for each
+session, and a view of many projects reads one about every second, so a quiet
+view spends much of its CPU there. In return, a change to an agent shows up to
+that much later, about half of it on average. That covers its status and
+title, an agent starting or leaving, and a herdr server that was killed.
+
+These wait for no interval: a view opening, the refresh key, a herdr session
+starting or stopping, and anything the view is about to say is wrong because
+of an agent, such as a claim with no live agent. While the bead view is on
+such a claim, the agents are asked for each time, because releasing it rests
+on the answer. Agents in the Herdr desktop app are asked for each time too,
+over a connection the view holds open. An edit takes effect while the view
+runs. Only the view uses it: a command that prints and exits asks once,
+whenever it runs.
+
 `wheel_notch_lines` is how far one notch of the wheel moves the tree, and the
 bead window over it. The default of three is the terminal convention, and it
 suits a wheel mouse, which reports one notch however far the detent turned.
@@ -1072,8 +1090,8 @@ is reading the mouse, so `bdi` sees one report per notch whatever you set it
 to.
 
 `bdi web` uses `refresh_seconds` and `unanswered_after_seconds` as the view
-does. It does not use `tail_refresh_millis`, because a page has no tail and
-asks herdr for no pane. It does not use `wheel_notch_lines`, because the
+does. It does not use `tail_refresh_millis` or `agent_refresh_seconds`, because
+a page has no tail and asks herdr for no pane. It does not use `wheel_notch_lines`, because the
 browser scrolls the page by its own setting.
 
 ## `[theme]`

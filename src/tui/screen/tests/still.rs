@@ -385,8 +385,10 @@ fn a_read_that_catches_up_with_a_write_changes_the_window() {
     let on = screen
         .shown
         .viewing
-        .clone()
-        .expect("the window is on a bead");
+        .as_ref()
+        .expect("the window is on a bead")
+        .bead
+        .clone();
     screen.shown.unread.handed(on.clone(), Write::Close);
     screen.wrote(&Wrote {
         bead: on,

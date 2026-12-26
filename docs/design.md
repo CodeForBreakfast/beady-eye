@@ -789,11 +789,11 @@ the work, and it must never be conflated with a bead's status or with any
 configured badge. The model keeps them in separate fields.
 
 There is no event stream of agents' states. `herdr agent list` prints live
-state; the collector polls it once per collection. `herdr session list` is
-asked again only once a session may have started or stopped, which shows as a
+state, and the collector polls it, as *When a view lists the agents* says.
+`herdr session list` is asked again only once a session may have started or stopped, which shows as a
 write to its directory or its socket, both named in the listing. A server that
 is killed writes to neither, and its session not answering `agent list` has
-the sessions listed again. A session listed as stopped while its server is
+the sessions listed again, so it is noticed at the next listing. A session listed as stopped while its server is
 still starting shows neither way, so no listing is kept past 30 seconds.
 
 ## The join
@@ -2023,8 +2023,48 @@ same queue; none has a path of its own, so nothing one of them does can be
 lost where the others are kept. A collection runs on a worker thread behind a
 channel, never on the loop's — the loop waits on events, one of which happens
 to be "the timer fired", and a slow collection still lets the reader scroll.
-herdr is asked for its panes at every collection: nothing it prints says that
-an agent's state has moved.
+
+### When a view lists the agents
+
+Nothing herdr prints says that an agent's state has moved, so a view asks. Each
+ask is a `herdr` process for each session, and a view of many projects collects
+about once a second, so a view that asked every time spent more on asking than
+on everything else it did while nothing moved. Measured 2026-12-26 on a quiet
+tree, over 24 minutes side by side: 1.67% of a core asking at every
+collection, and 0.99% asking at most every ten seconds.
+
+So **a collection draws over the panes a session last listed while that listing
+is younger than `[tui] agent_refresh_seconds`**, ten by default, and asks the
+session again once it is not. A collection that comes back over a kept listing
+says when the next is due, and the loop has the agents listed then if no
+project's news has by that time. A view that rarely reads a project would
+otherwise go on showing them as they were. These list at once:
+
+- **the first collection and `^R`**, and a config the reader has written, which
+  each ask for everything;
+- **a session with no listing to keep**: one that has just started, and one
+  that was asked and did not answer;
+- **a collection that would flag what the last drawing did not**, where the
+  flag rests on what a listing holds or lacks: a claim with no live agent, a
+  closed bead whose pane is still open, a conflict between a bead and a pane,
+  or a bead watched from no pane. An agent that has started or left since can
+  be all there is to it, so the drawing is made again over the agents as they
+  stand and the first is never shown. It is asked of the drawing and not of
+  the beads that were read, because a lease running out, or a seat above
+  letting go, flags a bead that nobody wrote to. A flag that is up already
+  lists nothing further, and a claim that changes hands is another flag;
+- **every collection while the bead view is on a claim with no live agent**.
+  `u` releases the claim on the strength of that, so the bead view offers it
+  only once the agents have been listed since it came to the bead.
+
+A listing that names other beads than a project was last read under has that
+project read again, because a pane can bring a tree onto the screen.
+
+Only a listing that starts a process is kept. The herdr app's terminals are
+listed at every collection, over the connection held open for them. A command
+that prints once and exits has no earlier listing to draw over.
+
+### What a collection draws
 
 **A collection that finds nothing moved draws nothing again.** Most find
 nothing: a watcher vouches for each project every 20 to 30 seconds, and a view
@@ -4933,7 +4973,8 @@ second way out beside `Esc`, which a row of four cannot afford.
 **The writes the bead takes follow the four, each with its key,** as
 `R respond   X dismiss   m comment …` on a bead that needs a human. The
 window offers what a writable page offers, by the same rule, in the same
-order, with a release added where bdi flags a claim with no live agent. A
+order, with a release added where bdi flags a claim with no live agent, once
+the agents have been listed since the window came to the bead. A
 key for a write the bead does not take does nothing, and the bead is judged
 as it stands at the press. Nothing else in the window says which writes it
 takes, while the four can be learned once, so the writes go first when the

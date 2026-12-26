@@ -30,6 +30,12 @@ pub trait Agents: Send + Sync {
     /// it is showing.
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure>;
 
+    /// Whether listing `session` starts a process, which costs enough that a
+    /// view keeps the answer for a while rather than ask at every collection.
+    fn listing_starts_a_process(&self, _session: &str) -> bool {
+        false
+    }
+
     /// The last `lines` rows one pane drew, in the styling it drew them in.
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure>;
 
@@ -94,6 +100,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).list(session)
     }
 
+    fn listing_starts_a_process(&self, session: &str) -> bool {
+        (**self).listing_starts_a_process(session)
+    }
+
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
         (**self).read(pane, lines)
     }
@@ -128,7 +138,8 @@ mod tests {
     #[test]
     fn a_shared_provider_answers_as_the_one_it_holds() {
         let alone = Fake::holding(vec![pane("w:p1", "/srv/work", PaneStatus::Idle)])
-            .showing("w:p1", ["what the pane drew"]);
+            .showing("w:p1", ["what the pane drew"])
+            .listed_by_a_process();
         let shared: Arc<dyn Agents> = Arc::new(alone);
 
         assert_eq!(shared.name(), THE_FAKE);
@@ -140,6 +151,7 @@ mod tests {
             shared.list(A_SESSION).expect("the provider holds one pane")[0].pane_id,
             "w:p1"
         );
+        assert!(shared.listing_starts_a_process(A_SESSION));
         assert_eq!(
             shared.read(&key("w:p1"), 1).expect("the pane was staged"),
             ["what the pane drew"]
@@ -255,6 +267,7 @@ pub mod testing {
         unanswering: BTreeMap<String, RunFailure>,
         reads: BTreeMap<PaneKey, Result<Vec<String>, RunFailure>>,
         focus: Option<RunFailure>,
+        listed_by_a_process: bool,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -282,6 +295,12 @@ pub mod testing {
         /// to list its panes rather than answering.
         pub fn not_answering_for(mut self, session: &str, failure: RunFailure) -> Self {
             self.unanswering.insert(session.to_string(), failure);
+            self
+        }
+
+        /// This provider, starting a process for each listing, as herdr does.
+        pub fn listed_by_a_process(mut self) -> Self {
+            self.listed_by_a_process = true;
             self
         }
 
@@ -365,6 +384,10 @@ pub mod testing {
                 .filter(|pane| pane.session == session)
                 .cloned()
                 .collect())
+        }
+
+        fn listing_starts_a_process(&self, _session: &str) -> bool {
+            self.listed_by_a_process
         }
 
         fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {

@@ -227,6 +227,10 @@ impl Agents for Herdr<'_> {
         agent_list(self.runner, session).inspect_err(|_| *self.listed() = None)
     }
 
+    fn listing_starts_a_process(&self, _session: &str) -> bool {
+        true
+    }
+
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
         agent_read(self.runner, pane, lines)
     }

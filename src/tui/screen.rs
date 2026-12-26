@@ -5,7 +5,7 @@
 //! putting it back however the run ends is what its `Drop` is for. They are
 //! one module because the drawing reaches into the rows it draws.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Stdout};
 use std::mem::ManuallyDrop;
 use std::time::Duration;
@@ -22,7 +22,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
-use crate::app::Awaited;
+use crate::app::{Awaited, Focused};
 use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::picture::{Fetched, Fetches};
@@ -251,7 +251,7 @@ struct Shown {
     /// following a reference moves the selection, and a guard reading the
     /// bead a reader has left would take the window down on the very move
     /// they asked for.
-    viewing: Option<BeadKey>,
+    viewing: Option<Viewing>,
     /// The beads followed to reach the one the window is on, each with where
     /// the window was looking when it was left, most recent last.
     ///
@@ -275,6 +275,12 @@ struct Shown {
     /// The projects whose lines the last frame drew, or nothing before the
     /// first frame, where any of them may turn out to be on it.
     dated: Option<Dated>,
+}
+
+/// A bead the bead window is on, and when it came to it.
+struct Viewing {
+    bead: BeadKey,
+    since: DateTime<Utc>,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -1335,6 +1341,7 @@ impl Shown {
         // the bead the user put it on however the new snapshot has moved it.
         let work_moved = self.forest.refresh(snapshot);
         let caught_up = self.caught_up();
+        let release_moved = self.settle_release();
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -1345,7 +1352,7 @@ impl Shown {
         self.settle_surface();
         // Or move the bead's comments on.
         self.read_comments();
-        work_moved || dates_moved || caught_up
+        work_moved || dates_moved || caught_up || release_moved
     }
 
     fn apply(&mut self, action: Action) -> bool {
@@ -1364,7 +1371,7 @@ impl Shown {
             let opened = show::selected(&self.forest).is_some();
             if opened {
                 self.show = Show::default();
-                self.viewing = self.selected_bead().cloned();
+                self.view_the_selected();
                 self.settle_surface();
                 // The way back out of a window is the forest it was opened
                 // over, whatever the last one was opened over.
@@ -1427,7 +1434,8 @@ impl Shown {
 
     /// Whether the selection is still on the bead the view was opened on.
     fn bead_still_shown(&self) -> bool {
-        self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
+        let viewing = self.viewing.as_ref().map(|viewing| &viewing.bead);
+        viewing.is_some() && viewing == self.selected_bead()
     }
 
     /// Put the selected bead's id on the terminal's clipboard and say so at
@@ -1800,7 +1808,7 @@ impl Shown {
         }
         self.trail.push((came_from, self.show.clone()));
         self.show = Show::default();
-        self.viewing = Some(key);
+        self.view_the_selected();
         self.settle_surface();
         self.read_comments();
         self.moved(true);
@@ -1861,7 +1869,7 @@ impl Shown {
         while let Some((place, show)) = self.trail.pop() {
             if self.forest.go_to_place(&place) {
                 self.show = show;
-                self.viewing = self.selected_bead().cloned();
+                self.view_the_selected();
                 self.settle_ring();
                 self.settle_surface();
                 self.read_comments();
@@ -1870,6 +1878,48 @@ impl Shown {
             }
         }
         false
+    }
+
+    /// Take the bead the selection is on for the one the window is on from
+    /// now.
+    fn view_the_selected(&mut self) {
+        self.viewing = self.selected_bead().cloned().map(|bead| Viewing {
+            bead,
+            since: Utc::now(),
+        });
+        self.settle_release();
+    }
+
+    /// Hold a release back until the agents have been listed since the window
+    /// came to its bead, reporting whether that changes what the bead offers.
+    fn settle_release(&mut self) -> bool {
+        let Some(viewing) = &self.viewing else {
+            return false;
+        };
+        let offered = self.offers_a_release();
+        let listed_at = self.forest.snapshot().agents_listed_at;
+        let listed = listed_at.is_some_and(|at| at >= viewing.since);
+        self.unread.agents_listed(listed);
+        offered != self.offers_a_release()
+    }
+
+    fn offers_a_release(&self) -> bool {
+        show::selected(&self.forest)
+            .is_some_and(|node| self.unread.of(node).takes(Write::Release, node))
+    }
+
+    /// What the collector is told the view is on.
+    fn focused_on(&self) -> Focused {
+        let claim_with_no_agent =
+            show::selected(&self.forest).is_some_and(|node| offered::released_from(node).is_some());
+        Focused {
+            on: self.forest.focused_on(),
+            on_a_release_since: self
+                .viewing
+                .as_ref()
+                .filter(|_| claim_with_no_agent)
+                .map(|viewing| viewing.since),
+        }
     }
 
     /// The bead the selection is on: a bead's own row, or a tree's header,
@@ -2356,8 +2406,8 @@ impl<B: PutBack> View for Screen<B> {
         }
     }
 
-    fn focused_on(&self) -> BTreeSet<BeadKey> {
-        self.shown.forest.focused_on()
+    fn focused_on(&self) -> Focused {
+        self.shown.focused_on()
     }
 
     fn follow(&mut self) -> bool {
@@ -2525,6 +2575,7 @@ mod tests {
     use ratatui::layout::Rect;
     use ratatui::style::{Modifier, Style};
     use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
     use std::os::fd::AsRawFd;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
@@ -2986,6 +3037,8 @@ mod tests {
             read_at: BTreeMap::new(),
             vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
             collected: trees,
             out_of_focus: BTreeSet::new(),
             projects: vec!["grove".to_string()],
@@ -4110,7 +4163,11 @@ mod tests {
             .snapshot()
             .node(&bead("grove", "ark-7d8"))
             .expect("the bead is read");
-        assert_eq!(shown.unread.of(node), crate::view::unread::Unread::Nothing);
+        assert_eq!(
+            shown.unread.of(node),
+            crate::view::unread::Unread::AgentsUnlisted,
+            "nothing is left for a read to catch up with"
+        );
     }
 
     /// A click on a Button presses it, and the column it landed in decides
@@ -6456,6 +6513,27 @@ mod tests {
         assert_eq!(cursor(&shown), Some(&bead("grove", "grv-1.1")));
         assert_eq!(shown.show, was, "the window is where it was left");
         assert!(shown.bead_still_shown(), "the way back closed the window");
+    }
+
+    /// A listing made while the window was on one bead was made before the
+    /// reader came to the next, so each waits for one of its own.
+    #[test]
+    fn each_bead_the_window_comes_to_waits_for_the_agents_to_be_listed() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        let unlisted = |shown: &Shown| {
+            let node = show::selected(&shown.forest).expect("the window is on a bead");
+            shown.unread.of(node) == crate::view::unread::Unread::AgentsUnlisted
+        };
+        assert!(unlisted(&shown), "the bead it was opened on");
+
+        shown.unread.agents_listed(true);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.follow_related());
+        assert!(unlisted(&shown), "the bead followed to");
+
+        shown.unread.agents_listed(true);
+        assert!(shown.retrace());
+        assert!(unlisted(&shown), "the bead gone back to");
     }
 
     /// On the bead the window was opened on there is nowhere further back, and

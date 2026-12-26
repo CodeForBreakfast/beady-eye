@@ -764,6 +764,8 @@ pub(crate) mod tests {
             read_at: BTreeMap::from([("summit-works".to_string(), read_at())]),
             vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
         }
     }
 

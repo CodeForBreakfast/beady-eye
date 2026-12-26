@@ -1072,7 +1072,7 @@ pub(crate) fn said(
         Span::raw(format!(" · {}", facts.join(" · "))),
     ]));
     match unread {
-        Unread::Nothing => {}
+        Unread::Nothing | Unread::AgentsUnlisted => {}
         Unread::UnderWay(write) => rows.push(indented(vec![Span::styled(
             phrase::under_way(write),
             palette::ATTENTION,

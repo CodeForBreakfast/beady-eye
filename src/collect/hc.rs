@@ -419,6 +419,10 @@ impl<A: Agents> Agents for WithHc<'_, A> {
         self.holding(session).list(session)
     }
 
+    fn listing_starts_a_process(&self, session: &str) -> bool {
+        self.holding(session).listing_starts_a_process(session)
+    }
+
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
         self.holding(&pane.session).read(pane, lines)
     }
@@ -670,6 +674,20 @@ mod tests {
         assert!(both
             .watch(&crate::model::types::testing::key("w:p1"))
             .is_some());
+    }
+
+    /// Every listing of herdr's panes starts a process, and the app's
+    /// terminals are listed over the connection held open.
+    #[test]
+    fn only_a_session_herdr_holds_starts_a_process_to_list() {
+        let runner = FakeRunner::default();
+        let both = WithHc::new(
+            crate::collect::herdr::Herdr::new(&runner),
+            Hc::new(&runner, None),
+        );
+
+        assert!(both.listing_starts_a_process(A_SESSION));
+        assert!(!both.listing_starts_a_process(SESSION));
     }
 
     /// Asking which sessions there are is free: every `hc` command starts the

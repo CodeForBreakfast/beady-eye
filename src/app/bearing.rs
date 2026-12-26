@@ -438,8 +438,10 @@ mod tests {
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
     use crate::config::{Config, Project};
+    use crate::model::anomaly::Anomaly;
     use crate::model::snapshot::Filter;
     use crate::model::types::PaneStatus;
+    use crate::model::watching::Watching;
     use chrono::TimeDelta;
     use pretty_assertions::assert_eq;
     use serde_json::{json, Value};
@@ -1024,6 +1026,101 @@ mod tests {
     #[test]
     fn a_view_of_one_project_draws_every_change_its_trees_reach() {
         draws_as_building_every_tree_again_would(&one_project_of_every(), false, 25);
+    }
+
+    // ---- the same over a listing kept a while ---------------------------
+
+    /// What `snapshot` says is wrong for want of an agent, or for one that is
+    /// there.
+    fn blamed_on_agents(snapshot: &Snapshot) -> BTreeSet<String> {
+        let on_a_bead = snapshot
+            .collected
+            .iter()
+            .flat_map(|tree| &tree.beads)
+            .flat_map(|node| {
+                let from_no_pane = match &node.watching {
+                    Watching::Known { unreported, .. } if *unreported > 0 => {
+                        Some(format!("{unreported} of {:?} in no pane", node.watched_by))
+                    }
+                    _ => None,
+                };
+                node.anomalies
+                    .iter()
+                    .filter(|fired| {
+                        !matches!(fired, Anomaly::StaleClaim { .. } | Anomaly::Unwatched)
+                    })
+                    .map(|fired| format!("{fired:?}"))
+                    .chain(from_no_pane)
+                    .map(|flag| format!("{:?}: {flag}", node.key()))
+            });
+        let conflicts = snapshot.conflicts.iter();
+        on_a_bead
+            .chain(conflicts.map(|conflict| format!("{conflict:?}")))
+            .collect()
+    }
+
+    /// A view keeping each listing four seconds, over a run of worlds that
+    /// change every second, drawn beside one that lists at every collection.
+    /// Whatever it newly says is wrong, it says over the agents as they stand,
+    /// and so draws what the other does. It draws the same where a listing
+    /// falls due. In between it draws what it would with every tree built
+    /// again.
+    ///
+    /// How often each of those happened is held as well, because a view that
+    /// always listed would pass the rest.
+    #[test]
+    fn a_view_keeping_a_listing_newly_flags_nothing_from_it() {
+        const WORLDS: u64 = 60;
+        const CHANGES: i64 = 12;
+
+        let mut keeping = every_project();
+        keeping.tui.agent_refresh_seconds = 4;
+        let mut listing = every_project();
+        listing.tui.agent_refresh_seconds = 0;
+        let (mut kept, mut behind, mut flagged_early) = (0, 0, 0);
+        for seed in 1..=WORLDS {
+            let mut world = World::of(seed);
+            let [mut view, mut rebuilt, mut beside] =
+                std::array::from_fn(|_| Collection::default());
+            let mut blamed = BTreeSet::new();
+            let mut listed_at = None;
+            for change in 0..=CHANGES {
+                let (trackers, panes) = (world.trackers(), world.panes().listed_by_a_process());
+                let at = now() + TimeDelta::seconds(change);
+                let drawn_by = |collection: &mut Collection, cfg: &Config| {
+                    collection.collect_news_of_every_project(cfg, &panes, &trackers, at)
+                };
+                rebuilt.forget_the_last_drawing();
+                let drawn = drawn_by(&mut view, &keeping);
+                let up_to_date = drawn_by(&mut beside, &listing);
+                let when = format!("world {seed}, change {change}");
+                assert_eq!(drawn, drawn_by(&mut rebuilt, &keeping), "{when}");
+
+                let blames = blamed_on_agents(&drawn);
+                let is_new = !blames.is_subset(&blamed);
+                let was_due = listed_at.is_none_or(|listed| at - listed >= TimeDelta::seconds(4));
+                if is_new || was_due {
+                    assert!(drawn.says_the_same_as(&up_to_date), "{when}: {blames:?}");
+                } else if drawn.agents_due_at.is_some() {
+                    kept += 1;
+                    behind += usize::from(!drawn.says_the_same_as(&up_to_date));
+                }
+                flagged_early += usize::from(is_new && !was_due);
+                blamed = blames;
+                listed_at = drawn.agents_listed_at;
+                for _ in 0..world.dice.one_of(&[1, 1, 1, 2, 4]) {
+                    world.moves();
+                }
+            }
+        }
+        let share = |of: usize| of * 100 / (WORLDS as usize * CHANGES as usize);
+        assert!(share(kept) >= 30, "a listing stood at {}%", share(kept));
+        assert!(share(behind) >= 5, "and was behind at {}%", share(behind));
+        assert!(
+            share(flagged_early) >= 5,
+            "a flag had the agents listed at {}%",
+            share(flagged_early)
+        );
     }
 
     // ---- each kind of change --------------------------------------------

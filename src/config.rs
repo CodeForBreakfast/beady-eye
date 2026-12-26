@@ -1014,6 +1014,15 @@ pub struct Tui {
     /// pane it is reading.
     pub tail_refresh_millis: u64,
 
+    /// How long the view keeps what one herdr session last listed of its
+    /// agents before it asks that session again, and nothing where it is to
+    /// ask at every collection.
+    ///
+    /// Each ask starts a `herdr` process, and a view of many projects
+    /// collects about once a second, so asking every time is most of what a
+    /// quiet view costs.
+    pub agent_refresh_seconds: u64,
+
     /// How far one notch of the wheel moves the forest, and the bead window
     /// over it.
     ///
@@ -1114,6 +1123,7 @@ impl Default for Tui {
             refresh_seconds: 30,
             unanswered_after_seconds: 30,
             tail_refresh_millis: 250,
+            agent_refresh_seconds: 10,
             wheel_notch_lines: 3,
         }
     }
@@ -1140,11 +1150,21 @@ impl Tui {
     /// three decimal places short of that, so a patience past the second
     /// limit is a thousandth of the way to the first.
     pub fn unanswered_after(&self) -> TimeDelta {
-        i64::try_from(self.unanswered_after_seconds)
-            .ok()
-            .and_then(TimeDelta::try_seconds)
-            .unwrap_or(TimeDelta::MAX)
+        seconds_or_the_longest(self.unanswered_after_seconds)
     }
+
+    /// Saturating for the reason the patience is: a listing kept that long is
+    /// one no run outlives.
+    pub fn agent_refresh(&self) -> TimeDelta {
+        seconds_or_the_longest(self.agent_refresh_seconds)
+    }
+}
+
+fn seconds_or_the_longest(seconds: u64) -> TimeDelta {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(TimeDelta::try_seconds)
+        .unwrap_or(TimeDelta::MAX)
 }
 
 impl Config {
@@ -1776,6 +1796,7 @@ deadline_seconds = 45
 refresh_seconds = 5
 unanswered_after_seconds = 90
 tail_refresh_millis = 100
+agent_refresh_seconds = 20
 wheel_notch_lines = 1
 
 [theme]
@@ -1922,6 +1943,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.tui.refresh_seconds, 5);
         assert_eq!(cfg.tui.unanswered_after_seconds, 90);
         assert_eq!(cfg.tui.tail_refresh_millis, 100);
+        assert_eq!(cfg.tui.agent_refresh(), TimeDelta::seconds(20));
         assert_eq!(cfg.tui.wheel_notch_lines, 1);
         assert_eq!(cfg.theme.background, Background::Light);
         assert_eq!(cfg.tail.crop_for("claude"), Some(Crop::ClaudeCode));
@@ -2438,6 +2460,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.tui.refresh_seconds, 30);
         assert_eq!(cfg.tui.unanswered_after_seconds, 30);
         assert_eq!(cfg.tui.tail_refresh_millis, 250);
+        assert_eq!(cfg.tui.agent_refresh(), TimeDelta::seconds(10));
         assert_eq!(
             cfg.tui.wheel_notch_lines, 3,
             "three lines a notch is the convention a reader who says nothing gets"

@@ -400,6 +400,8 @@ mod tests {
             read_at: BTreeMap::new(),
             vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
             collected: vec![tree],
             out_of_focus: BTreeSet::new(),
             projects: vec!["dunwich".to_string()],

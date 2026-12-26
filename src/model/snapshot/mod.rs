@@ -769,6 +769,17 @@ pub struct Snapshot {
     /// a `--json` consumer is handed the `defer_until`s themselves.
     #[serde(skip)]
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
+    /// When the panes this was drawn from were listed, taking the session
+    /// listed longest ago, or nothing where no provider answered. Not part
+    /// of the JSON contract.
+    #[serde(skip)]
+    pub agents_listed_at: Option<DateTime<Utc>>,
+    /// When the next listing is due, where this was drawn from one kept from
+    /// an earlier collection. Carried for the loop, which has the agents
+    /// listed then whatever else it is waiting for. Not part of the JSON
+    /// contract.
+    #[serde(skip)]
+    pub agents_due_at: Option<DateTime<Utc>>,
     /// Every project the config names, in the order it names them —
     /// including the ones no collection has reached yet.
     ///
@@ -805,6 +816,8 @@ impl Snapshot {
             read_at,
             vouched_elsewhere: _,
             speaks_until: _,
+            agents_listed_at: _,
+            agents_due_at: _,
             agents,
             filter,
             trees,
@@ -903,6 +916,8 @@ impl Snapshot {
             read_at: BTreeMap::new(),
             vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
             projects,
             views: Vec::new(),
             scope,
