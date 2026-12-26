@@ -42,6 +42,10 @@ pub trait Agents: Send + Sync {
     fn watch(&self, _pane: &PaneKey) -> Option<LeftRunning> {
         None
     }
+
+    /// Nobody is reading a pane any more, so let go of anything kept open to
+    /// read one with. The next `read` opens what it needs again.
+    fn done_reading(&self) {}
 }
 
 /// No provider, for a run that reports nothing from a pane. It says it is
@@ -100,6 +104,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
 
     fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
         (**self).watch(pane)
+    }
+
+    fn done_reading(&self) {
+        (**self).done_reading();
     }
 }
 

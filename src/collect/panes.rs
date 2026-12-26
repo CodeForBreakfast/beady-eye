@@ -42,6 +42,10 @@ pub trait Panes {
     fn watch(&self, pane: &PaneKey);
 
     fn unwatch(&self);
+
+    /// No pane is wanted until the next `read`, so the provider lets go of
+    /// whatever it kept open to read one with.
+    fn done_reading(&self);
 }
 
 /// What the provider said, and which pane it said it about.
@@ -68,8 +72,16 @@ pub enum Answer {
 
 /// What the tail asks the provider for.
 enum Job {
-    Read { pane: PaneKey, lines: u16 },
-    Focus { pane: PaneKey },
+    Read {
+        pane: PaneKey,
+        lines: u16,
+    },
+    Focus {
+        pane: PaneKey,
+    },
+    /// Asked in turn with the reads, so a read asked for before it cannot
+    /// leave open what it has let go of. Nothing comes back.
+    DoneReading,
 }
 
 /// What came back. The two arms are kept apart so a reply that outstayed its
@@ -199,7 +211,10 @@ impl Aside {
         let provider = Arc::new(provider);
         let watched = Arc::clone(&provider);
         let drawing = answers.clone();
-        thread::spawn(move || work(&*provider, &asked, &answered));
+        thread::spawn(move || {
+            work(&*provider, &asked, &answered);
+            provider.done_reading();
+        });
         thread::spawn(move || {
             ask(
                 &wants,
@@ -260,11 +275,16 @@ impl Patience {
         answer
     }
 
-    /// The same, as the answer the tail is owed either way. A question the
-    /// provider did not answer in time is answered here instead, because the
-    /// band under the forest is drawn whatever the provider does.
-    fn answer(&mut self, job: Job) -> Answer {
-        match job {
+    /// The same, as the answer the tail is owed either way, where it is owed
+    /// one. A question the provider did not answer in time is answered here
+    /// instead, because the band under the forest is drawn whatever the
+    /// provider does.
+    fn answer(&mut self, job: Job) -> Option<Answer> {
+        Some(match job {
+            Job::DoneReading => {
+                let _ = self.asking.send(job);
+                return None;
+            }
             Job::Read { pane, lines } => {
                 let read = match self.waited(Job::Read {
                     pane: pane.clone(),
@@ -282,7 +302,7 @@ impl Patience {
                 };
                 Answer::Focused { pane, focused }
             }
-        }
+        })
     }
 }
 
@@ -290,7 +310,10 @@ impl Patience {
 /// asking or there is nobody left to tell.
 fn ask<A: From<Answer>>(wants: &Receiver<Job>, patience: &mut Patience, to: &Sender<A>) {
     while let Ok(job) = wants.recv() {
-        if to.send(A::from(patience.answer(job))).is_err() {
+        let Some(answer) = patience.answer(job) else {
+            continue;
+        };
+        if to.send(A::from(answer)).is_err() {
             return;
         }
     }
@@ -316,6 +339,10 @@ fn work(provider: &dyn Agents, asked: &Receiver<Job>, to: &Sender<Done>) {
         let done = match job {
             Job::Read { pane, lines } => Done::Read(provider.read(&pane, lines)),
             Job::Focus { pane } => Done::Focus(provider.focus(&pane)),
+            Job::DoneReading => {
+                provider.done_reading();
+                continue;
+            }
         };
         if to.send(done).is_err() {
             return;
@@ -341,6 +368,10 @@ impl Panes for Aside {
 
     fn unwatch(&self) {
         self.watch.next_turn();
+    }
+
+    fn done_reading(&self) {
+        let _ = self.wanted.send(Job::DoneReading);
     }
 }
 
@@ -619,6 +650,66 @@ mod tests {
         drop(panes);
         stops.recv_timeout(LONG_ENOUGH).expect("the third stopped");
         assert_eq!(answers.try_iter().collect::<Vec<_>>(), []);
+    }
+
+    /// A provider that says what it is asked as it is asked it, and takes a
+    /// while over every read.
+    struct Keeping(Sender<&'static str>);
+
+    impl Agents for Keeping {
+        fn name(&self) -> &'static str {
+            "a provider that keeps something open to read with"
+        }
+
+        fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+            panic!("nothing here asks for the sessions")
+        }
+
+        fn list(&self, _session: &str) -> Result<Vec<Pane>, RunFailure> {
+            panic!("nothing here asks for the panes")
+        }
+
+        fn read(&self, _pane: &PaneKey, _lines: u16) -> Result<Vec<String>, RunFailure> {
+            thread::sleep(SHORT_PATIENCE * 2);
+            let _ = self.0.send("read");
+            Ok(Vec::new())
+        }
+
+        fn focus(&self, _pane: &PaneKey) -> Result<(), RunFailure> {
+            panic!("nothing here focuses a pane")
+        }
+
+        fn done_reading(&self) {
+            let _ = self.0.send("done reading");
+        }
+    }
+
+    /// The provider lets go after the read that was out, even one the tail
+    /// has given up on, since that read may yet open something.
+    #[test]
+    fn a_provider_nobody_reads_through_lets_go_once_the_read_that_was_out_is_done() {
+        let (said, says) = mpsc::channel();
+        let (panes, answers) = asking_for(Keeping(said), SHORT_PATIENCE);
+
+        panes.read(&key("w:p1"), 6);
+        panes.done_reading();
+
+        assert!(read(answer(&answers)).is_err(), "the read outstayed it");
+        assert_eq!(says.recv_timeout(LONG_ENOUGH), Ok("read"));
+        assert_eq!(says.recv_timeout(LONG_ENOUGH), Ok("done reading"));
+    }
+
+    /// The collection holds the same provider, so the tail going does not
+    /// drop it.
+    #[test]
+    fn a_provider_lets_go_when_the_tail_goes() {
+        let (said, says) = mpsc::channel();
+        let provider = Arc::new(Keeping(said));
+        let (panes, _answers) = asking(Arc::clone(&provider));
+
+        drop(panes);
+
+        assert_eq!(says.recv_timeout(LONG_ENOUGH), Ok("done reading"));
     }
 
     /// What the provider was asked, in order.

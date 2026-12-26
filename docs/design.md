@@ -4298,11 +4298,11 @@ say. A pane whose agent has no crop is tailed uncropped.
 The pane is read on the band's own clock and not on the trackers'. While the
 pane is changing the band polls it, asking again `[tui] tail_refresh_millis`
 after each answer lands, 250 by default: four a second is where a reader stops
-telling the band from the pane, and each read is one `herdr` process. A gap
-after the answer rather than a period, as `refresh_seconds` is, so a slow herdr
-stretches the gap rather than piling asks up behind itself. The rows stand
-until the next answer lands, and an answer that repeats them changes nothing
-on the screen.
+telling the band from the pane, and each read of a pane herdr holds is one
+`herdr` process. A gap after the answer rather than a period, as
+`refresh_seconds` is, so a slow herdr stretches the gap rather than piling asks
+up behind itself. The rows stand until the next answer lands, and an answer
+that repeats them changes nothing on the screen.
 
 **A pane that has stopped changing is waited on rather than polled.** Four
 reads in a row that find nothing new leave `herdr --session <session> terminal
@@ -4319,7 +4319,21 @@ herdr 0.9.5, 2026-12-25: every change `agent read` would show brought a line,
 most within 2 ms, and one made inside a synchronised update brought its line
 when the program ended the update. A program that never ends one brings none,
 so a pane being waited on is still read every ten seconds. A herdr that cannot
-observe the pane, and a terminal read through `hc`, leave it polled.
+observe the pane leaves it polled.
+
+**A terminal the herdr app holds is polled over one connection.** `hc` cannot
+say when a terminal draws without sending what it draws, so the band goes on
+asking at its interval. Each read is a `terminal.read` request over one
+`hc connect`, held open between reads, because starting a process for each
+costs far more than the read does. Measured on hc 0.1.23, 2026-12-26, at four
+reads a second: a new `hc read` for each took 1.3% of a core, and the one
+connection 0.03%. The connection is stopped when the selection moves, the band
+is hidden or the view closes, and it ends by itself when `bdi` is killed,
+because its stdin closes. A read the connection does not answer within a second
+is made with `hc read` instead, which also says why where the terminal cannot
+be read. A connection that fails is opened again no sooner than ten seconds
+later.
+
 A collection landing under the same pane leaves the band alone; what it can
 do to the band is move the selection off the pane.
 

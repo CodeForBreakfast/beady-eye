@@ -277,6 +277,8 @@ mod tests {
 
         fn unwatch(&self) {}
 
+        fn done_reading(&self) {}
+
         fn focus(&self, pane: &PaneKey) {
             self.focused.borrow_mut().push(pane.id.clone());
         }

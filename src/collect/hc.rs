@@ -9,7 +9,11 @@
 //! so the list is asked of the core's API instead, as one request on the
 //! stdin of `hc connect`.
 //!
-//! Every `hc` command starts the core where none is running, this one
+//! The band reads one terminal several times a second, so its reads are
+//! requests to the same API over one `hc connect` held open between them. A
+//! read that connection does not answer is made with `hc read` instead.
+//!
+//! Every `hc` command starts the core where none is running, `connect`
 //! included. So `bdi` asks `hc` nothing unless the reader's config asks it to.
 //!
 //! `hc` knows the terminals and nothing of the window that shows them, so
@@ -17,8 +21,14 @@
 //! window where it is closed.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 
 use crate::collect::agents::Agents;
@@ -31,14 +41,28 @@ use crate::model::types::{AgentSession, Pane, PaneKey, PaneStatus};
 /// space in it, so no herdr session is ever routed to the app.
 pub const SESSION: &str = "herdr app";
 
-/// The one request `bdi` makes of the core's API.
+/// The request that lists every terminal.
 const TERMINAL_LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}"#;
+
+/// How long a read waits on the held connection. Short enough that the
+/// `hc read` made in its place still answers before the band gives up.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long after a connection failed the next is opened.
+const REOPENS_AFTER: Duration = Duration::from_secs(10);
 
 /// The core's answer to a request, which carries an error instead of a
 /// result where it refused, and exits 0 either way.
 #[derive(Deserialize)]
-struct Answer {
-    result: Option<TerminalList>,
+struct Answer<T> {
+    result: Option<T>,
+    error: Option<IgnoredAny>,
+}
+
+/// What a terminal shows, as `hc read` prints it.
+#[derive(Deserialize)]
+struct Screen {
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -133,7 +157,7 @@ fn state_word(state: &PaneStatus) -> String {
 /// Parse the core's answer to `terminal.list` into the panes of the
 /// terminals whose programs have reported a status.
 pub fn parse_terminal_list(s: &str, session_label: Option<&str>) -> anyhow::Result<Vec<Pane>> {
-    let answer: Answer = serde_json::from_str(s)?;
+    let answer: Answer<TerminalList> = serde_json::from_str(s)?;
     let list = answer
         .result
         .ok_or_else(|| anyhow::anyhow!("the core answered with an error"))?;
@@ -144,10 +168,67 @@ pub fn parse_terminal_list(s: &str, session_label: Option<&str>) -> anyhow::Resu
         .collect())
 }
 
+/// An `hc connect` held open, and stopped when this is dropped.
+struct Connection {
+    hears: Box<dyn Write + Send>,
+    answers: Receiver<String>,
+    _running: LeftRunning,
+}
+
+impl Connection {
+    fn open(runner: &dyn Runner) -> Option<Self> {
+        let mut running = runner.leave_answering("hc", &["connect"]).ok()?;
+        let hears = running.hears.take()?;
+        let prints = running.prints.take()?;
+        let (said, answers) = mpsc::channel();
+        thread::spawn(move || {
+            for line in prints.lines().map_while(Result::ok) {
+                if said.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Some(Self {
+            hears,
+            answers,
+            _running: running,
+        })
+    }
+
+    /// What the core answers to a read of the terminal at `address`, or
+    /// nothing where no answer to it came `within` that long.
+    fn read(&mut self, address: &str, within: Duration) -> Option<Answer<Screen>> {
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "terminal.read",
+            "params": { "terminal": address },
+        });
+        self.hears
+            .write_all(format!("{request}\n").as_bytes())
+            .ok()?;
+        let said = self.answers.recv_timeout(within).ok()?;
+        serde_json::from_str(&said)
+            .ok()
+            .filter(|answer: &Answer<Screen>| answer.result.is_some() || answer.error.is_some())
+    }
+}
+
+/// The connection reads are made over, where one is open.
+#[derive(Default)]
+struct Held {
+    connection: Option<Connection>,
+    /// When the last one to fail did.
+    failed_at: Option<Instant>,
+}
+
 /// The herdr app as a provider of panes, reached through one runner.
 pub struct Hc<'r> {
     runner: &'r dyn Runner,
     session_label: Option<String>,
+    held: Mutex<Held>,
+    patience: Duration,
+    reopens_after: Duration,
 }
 
 impl<'r> Hc<'r> {
@@ -156,7 +237,39 @@ impl<'r> Hc<'r> {
         Self {
             runner,
             session_label,
+            held: Mutex::default(),
+            patience: PATIENCE,
+            reopens_after: REOPENS_AFTER,
         }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the terminal at `address` shows, read over the held connection,
+    /// which is opened where there is none. Nothing where the core refused
+    /// the read, or where there is no connection to be had.
+    fn read_over_the_connection(&self, address: &str) -> Option<String> {
+        let mut held = self.held();
+        if held.connection.is_none() {
+            if held
+                .failed_at
+                .is_some_and(|failed| failed.elapsed() < self.reopens_after)
+            {
+                return None;
+            }
+            held.connection = Connection::open(self.runner);
+        }
+        let answer = held
+            .connection
+            .as_mut()
+            .and_then(|connection| connection.read(address, self.patience));
+        if answer.is_none() {
+            held.connection = None;
+            held.failed_at = Some(Instant::now());
+        }
+        answer?.result.map(|screen| screen.text)
     }
 }
 
@@ -178,12 +291,16 @@ impl Agents for Hc<'_> {
             .map_err(|e| RunFailure::parse("hc", e).reading("terminal list"))
     }
 
-    /// `hc read <address>`: the screen as text, without its styling, of which
-    /// the last `lines` rows are kept.
+    /// The screen as text, without its styling, of which the last `lines`
+    /// rows are kept. `hc read <address>` says why a terminal cannot be read,
+    /// so it is asked whenever the connection has no screen to give.
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
-        let out = self
-            .runner
-            .run("hc", &["read", &pane.id], None, &Env::new())?;
+        let out = match self.read_over_the_connection(&pane.id) {
+            Some(screen) => screen,
+            None => self
+                .runner
+                .run("hc", &["read", &pane.id], None, &Env::new())?,
+        };
         let rows: Vec<&str> = out.lines().collect();
         let from = rows.len().saturating_sub(usize::from(lines));
         Ok(rows[from..].iter().map(|row| row.to_string()).collect())
@@ -200,6 +317,10 @@ impl Agents for Hc<'_> {
             &Env::new(),
         )?;
         Ok(())
+    }
+
+    fn done_reading(&self) {
+        self.held().connection = None;
     }
 }
 
@@ -258,6 +379,11 @@ impl<A: Agents> Agents for WithHc<'_, A> {
     fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
         self.holding(&pane.session).watch(pane)
     }
+
+    fn done_reading(&self) {
+        self.others.done_reading();
+        self.hc.done_reading();
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +393,12 @@ mod tests {
     use crate::collect::run::testing::FakeRunner;
     use crate::model::types::testing::A_SESSION;
     use pretty_assertions::assert_eq;
+    use std::collections::VecDeque;
+    use std::io::BufReader;
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::sync::mpsc::Sender;
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/hc_0.1.21_terminal_list.json");
     const LABEL: Option<&str> = Some("claude.session");
@@ -495,6 +627,248 @@ mod tests {
 
         assert_eq!(Hc::new(&runner, None).sessions().unwrap(), [SESSION]);
         assert!(runner.calls().is_empty());
+    }
+
+    /// What an `hc connect` does once it has given the answers staged for it.
+    #[derive(Clone, Copy)]
+    enum Then {
+        Ends,
+        SaysNothing,
+    }
+
+    /// The herdr app's core, over connections that each answer what a test
+    /// staged, and over one command for each other question.
+    struct Core {
+        commands: FakeRunner,
+        connections: Mutex<VecDeque<(Vec<String>, Then)>>,
+        /// Each connection opened, request made and connection stopped.
+        saw: Sender<String>,
+    }
+
+    struct Stops(UnixStream, Sender<String>);
+
+    impl Drop for Stops {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(Shutdown::Both);
+            let _ = self.1.send("stopped".to_string());
+        }
+    }
+
+    impl Core {
+        fn new(
+            commands: FakeRunner,
+            connections: impl IntoIterator<Item = (Vec<String>, Then)>,
+        ) -> (Self, Receiver<String>) {
+            let (saw, seen) = mpsc::channel();
+            let core = Self {
+                commands,
+                connections: Mutex::new(connections.into_iter().collect()),
+                saw,
+            };
+            (core, seen)
+        }
+
+        fn commands(&self) -> Vec<String> {
+            self.commands.calls().into_iter().map(|c| c.argv).collect()
+        }
+    }
+
+    impl Runner for Core {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            cwd: Option<&Path>,
+            env: &Env,
+        ) -> Result<String, RunFailure> {
+            self.commands.run(program, args, cwd, env)
+        }
+
+        fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+            let opened = format!("{program} {}", args.join(" "));
+            let _ = self.saw.send(opened);
+            let Some((answers, then)) = self.connections.lock().unwrap().pop_front() else {
+                return Err(RunFailure::unstartable(program, "no connection is staged"));
+            };
+            let (ours, theirs) = UnixStream::pair().expect("a pair of sockets");
+            let saw = self.saw.clone();
+            thread::spawn(move || {
+                let mut asks = BufReader::new(theirs.try_clone().unwrap()).lines();
+                let mut says = theirs;
+                for answer in answers {
+                    let Some(Ok(asked)) = asks.next() else {
+                        return;
+                    };
+                    let _ = saw.send(asked);
+                    let _ = says.write_all(format!("{answer}\n").as_bytes());
+                }
+                match then {
+                    Then::Ends => {}
+                    Then::SaysNothing => asks.for_each(drop),
+                }
+            });
+            let prints = BufReader::new(ours.try_clone().unwrap());
+            let stops = Stops(ours.try_clone().unwrap(), self.saw.clone());
+            Ok(LeftRunning::printing(prints, stops).hearing(ours))
+        }
+    }
+
+    fn showing(text: &str) -> String {
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "text": text } }).to_string()
+    }
+
+    fn a_request_to_read(address: &str) -> String {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "terminal.read",
+            "params": { "terminal": address },
+        })
+        .to_string()
+    }
+
+    /// The provider over `core`, opening another connection as soon as one
+    /// has failed.
+    fn reopening_at_once(core: &Core) -> Hc<'_> {
+        Hc {
+            reopens_after: Duration::ZERO,
+            ..Hc::new(core, None)
+        }
+    }
+
+    #[test]
+    fn a_terminal_is_read_again_over_the_one_connection() {
+        let answers = vec![showing("one\ntwo\nthree\n"), showing("four\n")];
+        let (core, seen) = Core::new(FakeRunner::default(), [(answers, Then::SaysNothing)]);
+        let hc = Hc::new(&core, None);
+
+        assert_eq!(hc.read(&in_hc("kadath/t3"), 2).unwrap(), ["two", "three"]);
+        assert_eq!(hc.read(&in_hc("t4"), 2).unwrap(), ["four"]);
+
+        assert_eq!(core.commands(), Vec::<String>::new());
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            [
+                CONNECT.to_string(),
+                a_request_to_read("kadath/t3"),
+                a_request_to_read("t4")
+            ]
+        );
+    }
+
+    /// The core restarting ends every connection to it.
+    #[test]
+    fn a_connection_that_ends_costs_one_command_and_is_opened_again() {
+        let commands = FakeRunner::default().with("hc read t4", "from the command\n");
+        let (core, _seen) = Core::new(
+            commands,
+            [
+                (vec![showing("first\n")], Then::Ends),
+                (vec![showing("second\n")], Then::SaysNothing),
+            ],
+        );
+        let hc = reopening_at_once(&core);
+
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["first"]);
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["from the command"]);
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["second"]);
+        assert_eq!(core.commands(), ["hc read t4"]);
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_opened_leaves_each_read_to_a_command() {
+        let commands = FakeRunner::default().with("hc read t4", "from the command\n");
+        let (core, seen) = Core::new(commands, []);
+        let hc = Hc::new(&core, None);
+
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["from the command"]);
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["from the command"]);
+
+        assert_eq!(core.commands(), ["hc read t4", "hc read t4"]);
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            [CONNECT],
+            "another connection is not tried so soon"
+        );
+    }
+
+    #[test]
+    fn a_connection_that_stops_answering_is_let_go_and_the_command_asked() {
+        let commands = FakeRunner::default().with("hc read t4", "from the command\n");
+        let (core, seen) = Core::new(commands, [(Vec::new(), Then::SaysNothing)]);
+        let hc = Hc {
+            patience: Duration::from_millis(50),
+            ..Hc::new(&core, None)
+        };
+
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["from the command"]);
+
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [CONNECT, "stopped"]);
+    }
+
+    /// Something that is neither a screen nor a refusal answers no read, and
+    /// the next line on that connection could be the answer to this one.
+    #[test]
+    fn a_connection_that_says_something_else_is_let_go() {
+        let event = r#"{"jsonrpc":"2.0","method":"event","params":{}}"#.to_string();
+        let commands = FakeRunner::default().with("hc read t4", "from the command\n");
+        let (core, seen) = Core::new(commands, [(vec![event], Then::SaysNothing)]);
+        let hc = Hc::new(&core, None);
+
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["from the command"]);
+
+        assert_eq!(
+            seen.try_iter().last().as_deref(),
+            Some("stopped"),
+            "it is not read again"
+        );
+    }
+
+    /// `hc read` says why, in the words every other failure of `hc` is
+    /// placed by. The connection is still good for the next terminal.
+    #[test]
+    fn a_terminal_the_core_refuses_to_read_fails_as_the_command_does() {
+        let refused = r#"{"error":{"code":-32000,"data":{"kind":"not_found"},"message":"not_found"},"id":1,"jsonrpc":"2.0"}"#;
+        let failure = RunFailure::parse("hc", "what the command said");
+        let commands = FakeRunner::default().failing("hc read t9", failure.clone());
+        let answers = vec![refused.to_string(), showing("still here\n")];
+        let (core, seen) = Core::new(commands, [(answers, Then::SaysNothing)]);
+        let hc = Hc::new(&core, None);
+
+        assert_eq!(hc.read(&in_hc("t9"), 1), Err(failure));
+        assert_eq!(hc.read(&in_hc("t4"), 1).unwrap(), ["still here"]);
+
+        assert_eq!(seen.try_iter().filter(|saw| saw == CONNECT).count(), 1);
+    }
+
+    #[test]
+    fn the_connection_is_stopped_once_nobody_is_reading() {
+        let connection = || (vec![showing("a screen\n")], Then::SaysNothing);
+        let (core, seen) = Core::new(FakeRunner::default(), [connection(), connection()]);
+        let both = WithHc::new(Fake::holding(Vec::new()), Hc::new(&core, None));
+        let stopped = || seen.try_iter().last().as_deref() == Some("stopped");
+
+        both.read(&in_hc("t4"), 1).unwrap();
+        assert!(!stopped());
+        both.done_reading();
+        assert!(stopped());
+
+        assert_eq!(both.read(&in_hc("t4"), 1).unwrap(), ["a screen"]);
+        assert!(!stopped());
+        drop(both);
+        assert!(stopped());
+    }
+
+    #[test]
+    fn a_pane_herdr_holds_is_read_without_a_connection() {
+        let (core, seen) = Core::new(FakeRunner::default(), []);
+        let other = Fake::holding(vec![pane("w:p1", "/tmp", PaneStatus::Idle)])
+            .showing("w:p1", ["herdr's screen"]);
+        let both = WithHc::new(other, Hc::new(&core, None));
+
+        assert_eq!(both.read(&in_herdr("w:p1"), 1).unwrap(), ["herdr's screen"]);
+
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), Vec::<String>::new());
     }
 
     #[test]

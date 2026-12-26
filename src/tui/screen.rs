@@ -469,7 +469,7 @@ impl Shown {
     fn retail(&mut self) {
         self.tailing = tail::target(&self.forest).pane().cloned();
         self.tail = tail::tail(&self.forest);
-        self.stop_waiting();
+        self.leave_the_pane();
         if self.reading == Reading::Outstanding {
             self.reading = Reading::Superseded;
         }
@@ -477,11 +477,12 @@ impl Shown {
         self.ask();
     }
 
-    /// Go back to polling the pane on the band.
-    fn stop_waiting(&mut self) {
+    /// Be done with the pane that was on the band.
+    fn leave_the_pane(&mut self) {
         if self.stillness.is_waited_on() {
             self.panes.unwatch();
         }
+        self.panes.done_reading();
         self.stillness = Stillness::MOVING;
     }
 
@@ -726,7 +727,7 @@ impl Shown {
                     self.reading = Reading::Superseded;
                 }
                 self.due = None;
-                self.stop_waiting();
+                self.leave_the_pane();
             }
             TailBand::Hidden => {
                 self.tail_band = TailBand::Shown;
@@ -3205,9 +3206,18 @@ mod tests {
         focuses: Arc<Mutex<Vec<String>>>,
         /// Each watch as it began, and `-` for each time one was ended.
         watches: Arc<Mutex<Vec<String>>>,
+        /// How many reads had been asked for each time reading was done with.
+        done_after: Arc<Mutex<Vec<usize>>>,
     }
 
     impl Asking {
+        fn done_after(&self) -> Vec<usize> {
+            self.done_after
+                .lock()
+                .expect("no test panics holding this")
+                .clone()
+        }
+
         fn watches(&self) -> Vec<String> {
             self.watches
                 .lock()
@@ -3257,6 +3267,14 @@ mod tests {
                 .lock()
                 .expect("no test panics holding this")
                 .push("-".to_string());
+        }
+
+        fn done_reading(&self) {
+            let reads = self.reads().len();
+            self.done_after
+                .lock()
+                .expect("no test panics holding this")
+                .push(reads);
         }
     }
 
@@ -7270,6 +7288,25 @@ mod tests {
         shown.tailed(refused(), now);
         assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
         assert_eq!(shown.rereads_in(now), Some(EVERY));
+    }
+
+    /// The provider is told before the next pane is asked for, so what it
+    /// lets go of is never what it opened for that pane.
+    #[test]
+    fn hiding_the_band_or_moving_on_is_the_end_of_reading_its_pane() {
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), an_instant());
+        let opened = panes.done_after().len();
+        let reads = panes.reads().len();
+
+        press(&mut shown, KeyCode::Char('t'));
+        assert_eq!(panes.done_after()[opened..], [reads]);
+
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), an_instant());
+        to_the_last_row(&mut shown);
+        assert_eq!(panes.done_after().get(opened), Some(&reads));
+        assert!(panes.reads().len() > reads, "the next pane was asked for");
     }
 
     /// Word of a pane the band has left says nothing of the one it is on.

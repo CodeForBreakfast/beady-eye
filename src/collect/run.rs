@@ -640,6 +640,12 @@ impl RunFailure {
         failure.ran_as(args, env, Some(&cause.to_string()))
     }
 
+    /// `program` asked to be left running of a runner that starts nothing.
+    fn nothing_left_running(program: &str, args: &[&str]) -> Self {
+        let nothing = std::io::Error::from(ErrorKind::Unsupported);
+        Self::could_not_start(program, args, None, &Env::new(), &nothing)
+    }
+
     /// This failure, naming the command line `args` it came from and why it
     /// failed, with no password left in either.
     fn ran_as(self, args: &[&str], env: &Env, why: Option<&str>) -> Self {
@@ -1096,14 +1102,16 @@ pub trait Runner: Sync {
     /// A runner that starts nothing has nothing to leave, which is what the
     /// default is for.
     fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
-        let nothing = std::io::Error::from(ErrorKind::Unsupported);
-        Err(RunFailure::could_not_start(
-            program,
-            args,
-            None,
-            &Env::new(),
-            &nothing,
-        ))
+        Err(RunFailure::nothing_left_running(program, args))
+    }
+
+    /// As [`leave_running`](Runner::leave_running), with the command's stdin
+    /// left open, for a command that answers what it is told.
+    ///
+    /// A runner that starts nothing has nothing to leave, which is what the
+    /// default is for.
+    fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        Err(RunFailure::nothing_left_running(program, args))
     }
 }
 
@@ -1111,6 +1119,8 @@ pub trait Runner: Sync {
 pub struct LeftRunning {
     /// What it prints, taken by whoever reads it. Ends when the command does.
     pub prints: Option<Box<dyn BufRead + Send>>,
+    /// Its stdin, taken by whoever writes to it. None where it was given none.
+    pub hears: Option<Box<dyn Write + Send>>,
     _stopped_when_dropped: Box<dyn Send>,
 }
 
@@ -1119,7 +1129,16 @@ impl LeftRunning {
     pub fn printing(prints: impl BufRead + Send + 'static, stops: impl Send + 'static) -> Self {
         Self {
             prints: Some(Box::new(prints)),
+            hears: None,
             _stopped_when_dropped: Box::new(stops),
+        }
+    }
+
+    /// The same, told whatever is written to `hears`.
+    pub fn hearing(self, hears: impl Write + Send + 'static) -> Self {
+        Self {
+            hears: Some(Box::new(hears)),
+            ..self
         }
     }
 }
@@ -1284,17 +1303,34 @@ impl Runner for RealRunner {
     }
 
     fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
-        let env = Env::new();
-        let mut child = start(program, args, None, &env, |cmd| {
-            with_its_output_kept(cmd).stderr(Stdio::null())
-        })
-        .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
-        let prints = child.stdout.take().expect("stdout was piped");
-        Ok(LeftRunning::printing(
-            BufReader::new(prints),
-            Stopped(Some(child)),
-        ))
+        left_running(program, args, Stdio::null)
     }
+
+    fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        left_running(program, args, Stdio::piped)
+    }
+}
+
+/// `program` started and left running, with `stdin` for its stdin.
+fn left_running(
+    program: &str,
+    args: &[&str],
+    stdin: fn() -> Stdio,
+) -> Result<LeftRunning, RunFailure> {
+    let env = Env::new();
+    let mut child = start(program, args, None, &env, |cmd| {
+        with_its_output_kept(cmd)
+            .stdin(stdin())
+            .stderr(Stdio::null())
+    })
+    .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+    let prints = child.stdout.take().expect("stdout was piped");
+    let hears = child.stdin.take();
+    let running = LeftRunning::printing(BufReader::new(prints), Stopped(Some(child)));
+    Ok(match hears {
+        Some(hears) => running.hearing(hears),
+        None => running,
+    })
 }
 
 /// What a finished run of `program` with `args` and `env` hands back: its
@@ -1851,6 +1887,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(prints.read_line(&mut said).expect("the pipe closed"), 0);
+    }
+
+    #[test]
+    fn a_command_left_answering_answers_each_thing_it_is_told() {
+        let mut running = RealRunner
+            .leave_answering("cat", &[])
+            .expect("cat is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+        let mut hears = running.hears.take().expect("its stdin is open");
+
+        for told in ["one\n", "two\n"] {
+            hears.write_all(told.as_bytes()).expect("it is listening");
+            let mut said = String::new();
+            prints.read_line(&mut said).expect("it answers");
+            assert_eq!(said, told);
+        }
+    }
+
+    /// A `bdi` that is killed drops nothing, and the system closes its pipes.
+    #[test]
+    fn a_command_left_answering_is_told_when_nothing_more_is_coming() {
+        let mut running = RealRunner
+            .leave_answering("sh", &["-c", "cat; echo ended"])
+            .expect("sh is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+
+        drop(running.hears.take());
+
+        let mut said = String::new();
+        prints.read_line(&mut said).expect("it says it ended");
+        assert_eq!(said, "ended\n");
     }
 
     #[test]
