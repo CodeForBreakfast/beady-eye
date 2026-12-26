@@ -5,10 +5,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::CString,
+    fs::File,
+    os::fd::{FromRawFd, RawFd},
+    os::unix::ffi::OsStrExt,
+};
 
 use regex_lite::Regex;
 
@@ -293,20 +301,97 @@ impl UnderThatName {
 /// searched its `PATH` after entering that directory, so a relative entry
 /// there names somewhere `bdi`'s own directory says nothing about.
 fn installed(program: &str, cwd: Option<&Path>, env: &Env) -> UnderThatName {
+    paths_a_child_tries(program, env)
+        .iter()
+        .map(|tried| under_that_name(&as_a_child_reads(tried, cwd)))
+        .fold(UnderThatName::Nothing, UnderThatName::or)
+}
+
+/// Every path a child given `env` tries for `program`, in the order it tries
+/// them and spelled as it spells them, since a script is told the path it was
+/// started by. A relative one is read from the child's own directory.
+fn paths_a_child_tries(program: &str, env: &Env) -> Vec<PathBuf> {
     let named = Path::new(program);
-    let where_the_child_looked =
-        |at: &Path| cwd.map_or_else(|| at.to_path_buf(), |directory| directory.join(at));
     if program.contains(std::path::MAIN_SEPARATOR) {
-        return under_that_name(&where_the_child_looked(named));
+        return vec![named.to_path_buf()];
     }
     env.get(PATH)
         .map(std::ffi::OsString::from)
         .or_else(|| std::env::var_os(PATH))
-        .map_or(UnderThatName::Nothing, |path| {
+        .map(|path| {
             std::env::split_paths(&path)
-                .map(|at| under_that_name(&where_the_child_looked(&at).join(named)))
-                .fold(UnderThatName::Nothing, UnderThatName::or)
+                .map(|at| {
+                    if at.as_os_str().is_empty() {
+                        return named.to_path_buf();
+                    }
+                    let mut tried = at.into_os_string();
+                    tried.push(std::path::MAIN_SEPARATOR_STR);
+                    tried.push(named);
+                    PathBuf::from(tried)
+                })
+                .collect()
         })
+        .unwrap_or_default()
+}
+
+fn as_a_child_reads(tried: &Path, cwd: Option<&Path>) -> PathBuf {
+    cwd.map_or_else(|| tried.to_path_buf(), |directory| directory.join(tried))
+}
+
+/// The path of the first file of that name a child would come to, where that
+/// path is absolute. One found by a relative path is left for the child to
+/// find, and so is everything from the first path only the child can follow.
+fn found_for_a_child(program: &str, cwd: Option<&Path>, env: &Env) -> Option<PathBuf> {
+    for tried in paths_a_child_tries(program, env) {
+        match held_there(&as_a_child_reads(&tried, cwd)) {
+            Ok(held) if held.is_file() => return tried.is_absolute().then_some(tried),
+            Ok(_) => {}
+            Err(e) if passed_over(e.kind()) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// What `path` leads to. A path through a link that `/proc` keeps for each
+/// process, such as `/proc/self/cwd`, is refused, since it leads a child
+/// somewhere else. A kernel older than `openat2` refuses every path.
+#[cfg(target_os = "linux")]
+fn held_there(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    let named = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: an all-zero `open_how` is a valid one.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_MAGICLINKS;
+    // SAFETY: `named` is a C string and `how` a whole `open_how`, and both
+    // outlive the call, which writes to neither.
+    let opened = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            named.as_ptr(),
+            &raw const how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    let Ok(opened @ 0..) = RawFd::try_from(opened) else {
+        return Err(std::io::Error::last_os_error());
+    };
+    // SAFETY: the call has just opened it, and nothing else holds it.
+    unsafe { File::from_raw_fd(opened) }.metadata()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_there(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    std::fs::metadata(path)
+}
+
+/// Whether a child searching its `PATH` goes on to the next entry after this.
+fn passed_over(refusal: ErrorKind) -> bool {
+    matches!(
+        refusal,
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+    )
 }
 
 /// Whether the machine holds a program of that name, asked before anything is
@@ -1108,9 +1193,11 @@ impl Runner for RealRunner {
         cwd: Option<&Path>,
         env: &Env,
     ) -> Result<String, Box<Printed>> {
-        let out = told(program, args, cwd, env).output().map_err(|e| {
-            Printed::nothing(RunFailure::could_not_start(program, args, cwd, env, &e))
-        })?;
+        let out = start(program, args, cwd, env, with_its_output_kept)
+            .and_then(Child::wait_with_output)
+            .map_err(|e| {
+                Printed::nothing(RunFailure::could_not_start(program, args, cwd, env, &e))
+            })?;
         answered(program, args, env, out)
     }
 
@@ -1123,11 +1210,7 @@ impl Runner for RealRunner {
         within: Duration,
     ) -> Result<String, RunFailure> {
         let started = Instant::now();
-        let mut child = told(program, args, cwd, env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        let mut child = start(program, args, cwd, env, with_its_output_kept)
             .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))?;
         let (mut stdout, mut stderr) = match (
             Unread::of(child.stdout.take()),
@@ -1183,12 +1266,10 @@ impl Runner for RealRunner {
 
     fn run_feeding(&self, program: &str, args: &[&str], input: &str) -> Result<String, RunFailure> {
         let env = Env::new();
-        let mut child = told(program, args, None, &env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+        let mut child = start(program, args, None, &env, |cmd| {
+            with_its_output_kept(cmd).stdin(Stdio::piped())
+        })
+        .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
         // A program that exits without reading its input refuses the write.
         // What it answered is still what says how the run went.
         let _ = child
@@ -1204,12 +1285,10 @@ impl Runner for RealRunner {
 
     fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
         let env = Env::new();
-        let mut child = told(program, args, None, &env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+        let mut child = start(program, args, None, &env, |cmd| {
+            with_its_output_kept(cmd).stderr(Stdio::null())
+        })
+        .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
         let prints = child.stdout.take().expect("stdout was piped");
         Ok(LeftRunning::printing(
             BufReader::new(prints),
@@ -1256,8 +1335,8 @@ pub fn captured(
     cwd: Option<&Path>,
     env: &Env,
 ) -> Result<Output, RunFailure> {
-    told(program, args, cwd, env)
-        .output()
+    start(program, args, cwd, env, with_its_output_kept)
+        .and_then(Child::wait_with_output)
         .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))
 }
 
@@ -1269,13 +1348,11 @@ pub fn handed_over(
     cwd: Option<&Path>,
     env: &Env,
 ) -> Result<ExitStatus, RunFailure> {
-    told(program, args, cwd, env)
-        .status()
+    start(program, args, cwd, env, |cmd| cmd)
+        .and_then(|mut child| child.wait())
         .map_err(|e| RunFailure::could_not_start(program, args, cwd, env, &e))
 }
 
-/// A command as every child is told it: the environment `bdi` runs in, less
-/// what is never inherited, with `env` laid over it.
 /// How soon a command run with a deadline is first looked at to see whether
 /// it has finished, and the longest it goes unlooked at after that.
 const FIRST_POLL: Duration = Duration::from_millis(1);
@@ -1360,8 +1437,40 @@ fn until_either_speaks(
     unsafe { libc::poll(open.as_mut_ptr(), open.len() as libc::nfds_t, at_most) };
 }
 
-fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command {
-    let mut cmd = Command::new(program);
+/// Starts `program`, with its streams as `streams` sets them.
+///
+/// It is started by the absolute path it is found at, where it has one. std
+/// forks to search a `PATH` the child is given, and a fork copies the page
+/// tables of everything `bdi` holds. A path the system refuses to start
+/// leaves the search to the child, which may pass over a program it cannot
+/// run, or hand one without a `#!` line to a shell.
+fn start(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: &Env,
+    streams: impl Fn(&mut Command) -> &mut Command,
+) -> std::io::Result<Child> {
+    let by_its_path = found_for_a_child(program, cwd, env).and_then(|found| {
+        let mut cmd = Command::new(found);
+        cmd.arg0(program);
+        streams(told(&mut cmd, args, cwd, env)).spawn().ok()
+    });
+    match by_its_path {
+        Some(child) => Ok(child),
+        None => streams(told(&mut Command::new(program), args, cwd, env)).spawn(),
+    }
+}
+
+fn with_its_output_kept(cmd: &mut Command) -> &mut Command {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+}
+
+/// `cmd` as every child is told it: the environment `bdi` runs in, less what
+/// is never inherited, with `env` laid over it.
+fn told<'a>(cmd: &'a mut Command, args: &[&str], cwd: Option<&Path>, env: &Env) -> &'a mut Command {
     cmd.args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -1376,8 +1485,7 @@ fn told(program: &str, args: &[&str], cwd: Option<&Path>, env: &Env) -> Command 
     for inherited in NEVER_INHERITED {
         cmd.env_remove(inherited);
     }
-    cmd.envs(env);
-    cmd
+    cmd.envs(env)
 }
 
 #[cfg(test)]
@@ -3055,6 +3163,205 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("the directory is ours to remove");
 
         assert_eq!(failure.kind, FailureKind::InstalledUnstartable);
+    }
+
+    /// A child that is forked shares every page `bdi` holds until one of them
+    /// writes to it, so each page written afterwards costs a fault, and the
+    /// fork itself copies the page tables. In a watcher holding hundreds of
+    /// megabytes that is most of what it costs to start a child. The fixture
+    /// runs in a process of its own, since a child that any other test forks
+    /// shares the same pages.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn starting_a_child_costs_nothing_for_the_memory_already_held() {
+        let ran = Command::new(std::env::current_exe().expect("this binary has a path"))
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "collect::run::tests::writing_to_memory_held_while_a_child_was_started",
+            ])
+            .output()
+            .expect("this binary runs");
+
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "the subject of starting_a_child_costs_nothing_for_the_memory_already_held, which runs it"]
+    fn writing_to_memory_held_while_a_child_was_started() {
+        const PAGE: usize = 4096;
+        const PAGES: usize = 16 * 1024;
+        let mut held = vec![1_u8; PAGES * PAGE];
+        let path = std::env::var(PATH).expect("the tests run with a PATH");
+        let env = Env::from([(PATH.to_string(), path)]);
+
+        RealRunner
+            .run("true", &[], Some(&std::env::temp_dir()), &env)
+            .expect("true is on the PATH");
+        let before = faults_on_this_thread();
+        for page in held.chunks_mut(PAGE) {
+            page[0] = std::hint::black_box(2);
+        }
+        let faulted = faults_on_this_thread() - before;
+
+        assert!(
+            faulted < PAGES / 10,
+            "writing {PAGES} pages after starting a child took {faulted} faults"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn faults_on_this_thread() -> usize {
+        // SAFETY: `getrusage` writes only the struct it is handed, and an
+        // all-zero `rusage` is a valid one.
+        let used = unsafe {
+            let mut used: libc::rusage = std::mem::zeroed();
+            assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut used), 0);
+            used
+        };
+        usize::try_from(used.ru_minflt).expect("a count of faults is not negative")
+    }
+
+    /// Neither a file that may not be run nor a script whose interpreter has
+    /// gone ends the child's search, and each is passed over for one further
+    /// along that runs.
+    #[test]
+    fn a_program_that_cannot_run_is_passed_over_for_one_further_along_the_path() {
+        let not_runnable = a_program_without_its_execute_bit("ahead-on-the-path");
+        let (interpreter_gone, _) = a_script_whose_interpreter_is_missing("ahead-on-the-path");
+        let bash = RealRunner
+            .run("bash", &["-c", "printf %s \"$BASH\""], None, &Env::new())
+            .expect("bash is on the PATH");
+
+        for (ahead, named) in [
+            (&not_runnable, "bdi-without-its-execute-bit"),
+            (&interpreter_gone, "bdi-broken-interpreter"),
+        ] {
+            let further_along = a_directory_holding_nothing("further-along-the-path");
+            std::os::unix::fs::symlink(&bash, further_along.join(named))
+                .expect("the link is ours to make");
+            let path = std::env::join_paths([ahead, &further_along])
+                .expect("neither directory holds a colon");
+            let env = Env::from([(PATH.to_string(), path.to_string_lossy().into_owned())]);
+
+            let said = RealRunner.run(named, &["-c", "echo further along"], None, &env);
+            std::fs::remove_dir_all(ahead).expect("the directory is ours to remove");
+            std::fs::remove_dir_all(&further_along).expect("the directory is ours to remove");
+
+            assert_eq!(said.expect("the one further along runs"), "further along\n");
+        }
+    }
+
+    /// Linux ends a child's search at a loop of links, rather than passing
+    /// over it, so nothing further along is run in its place.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loop_of_links_ends_the_search_for_a_program() {
+        let bash = RealRunner
+            .run("bash", &["-c", "printf %s \"$BASH\""], None, &Env::new())
+            .expect("bash is on the PATH");
+        let looping = a_directory_holding_nothing("a-loop-of-links");
+        let further_along = a_directory_holding_nothing("beyond-a-loop-of-links");
+        let named = "bdi-loop-of-links";
+        std::os::unix::fs::symlink(named, looping.join(named)).expect("the link is ours to make");
+        std::os::unix::fs::symlink(&bash, further_along.join(named))
+            .expect("the link is ours to make");
+        let path = std::env::join_paths([&looping, &further_along]).expect("neither holds a colon");
+        let env = Env::from([(PATH.to_string(), path.to_string_lossy().into_owned())]);
+
+        let said = RealRunner.run(named, &["-c", "echo further along"], None, &env);
+        std::fs::remove_dir_all(&looping).expect("the directory is ours to remove");
+        std::fs::remove_dir_all(&further_along).expect("the directory is ours to remove");
+
+        said.expect_err("the search ends at the loop");
+    }
+
+    #[test]
+    fn a_script_on_a_relative_path_entry_is_told_the_path_that_entry_gives_it() {
+        let env = Env::from([(PATH.to_string(), "tests/shims".to_string())]);
+
+        let said = RealRunner.run(
+            "bdi-says-its-path",
+            &[],
+            Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            &env,
+        );
+
+        assert_eq!(
+            said.expect("the script is there"),
+            "tests/shims/bdi-says-its-path\n"
+        );
+    }
+
+    #[test]
+    fn a_script_is_told_the_slash_its_path_entry_ends_in() {
+        let shims = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shims/");
+        let env = Env::from([(PATH.to_string(), shims.to_string())]);
+
+        let said = RealRunner.run("bdi-says-its-path", &[], None, &env);
+
+        assert_eq!(
+            said.expect("the script is there"),
+            format!("{shims}/bdi-says-its-path\n")
+        );
+    }
+
+    /// `/proc/self/cwd` is another directory to the child than to `bdi`,
+    /// whether an entry names it or is a link to it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_path_entry_leading_to_the_childs_own_directory_is_read_as_the_child_reads_it() {
+        let shims = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shims");
+        let linked = a_directory_holding_nothing("a-link-into-proc");
+        let link = linked.join("where-the-child-is");
+        std::os::unix::fs::symlink("/proc/self/cwd", &link).expect("the link is ours to make");
+
+        let said = [Path::new("/proc/self/cwd"), &link].map(|entry| {
+            let entry = entry.display();
+            let env = Env::from([(PATH.to_string(), format!("{entry}:{shims}"))]);
+            (
+                format!("{entry}/bdi-says-its-path\n"),
+                RealRunner.run("bdi-says-its-path", &[], Some(Path::new(shims)), &env),
+            )
+        });
+        std::fs::remove_dir_all(&linked).expect("the directory is ours to remove");
+
+        for (expected, said) in said {
+            assert_eq!(said.expect("the script is there"), expected);
+        }
+    }
+
+    /// musl's search never hands a script to a shell.
+    #[cfg(not(target_env = "musl"))]
+    #[test]
+    fn a_script_without_an_interpreter_line_is_run_by_a_shell() {
+        let shims = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/shims");
+        let env = Env::from([(PATH.to_string(), shims.to_string())]);
+
+        let said = RealRunner.run(
+            "bdi-no-interpreter-line",
+            &[],
+            Some(&std::env::temp_dir()),
+            &env,
+        );
+
+        assert_eq!(said.expect("a shell runs it"), "a shell ran this\n");
+    }
+
+    #[test]
+    fn a_program_is_told_the_name_it_was_asked_for_and_not_where_it_was_found() {
+        let said = RealRunner
+            .run("bash", &["-c", "echo \"$0\""], None, &Env::new())
+            .expect("bash is on the PATH");
+
+        assert_eq!(said, "bash\n");
     }
 
     /// A symlink whose target has gone is the plainest case of a program

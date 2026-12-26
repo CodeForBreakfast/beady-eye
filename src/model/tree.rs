@@ -2569,9 +2569,23 @@ mod tests {
         }
     }
 
+    /// The processor time this thread has used, which stands still while
+    /// other work on the machine keeps the thread waiting.
+    fn processor_time() -> std::time::Duration {
+        let mut used = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `clock_gettime` writes only the struct it is handed.
+        let answered = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut used) };
+        assert_eq!(answered, 0);
+        std::time::Duration::new(used.tv_sec as u64, used.tv_nsec as u32)
+    }
+
     /// Every bead of a long chain of nesting is blocked by the root of the
     /// chain, so every one of them can reach every other. Assembling it must
-    /// cost what the chain's length does, not its square.
+    /// cost what the chain's length does, not its square, so it is held to a
+    /// multiple of what reading the chain's rows costs.
     #[test]
     fn a_long_nesting_whose_every_bead_is_blocked_by_its_root_is_assembled_in_bounded_time() {
         const DEPTH: usize = 6000;
@@ -2590,12 +2604,20 @@ mod tests {
         }
         let json = tracker(&beads);
 
-        let started = std::time::Instant::now();
-        let a = assembled(&json, ROOT);
-        let took = started.elapsed();
+        let started = processor_time();
+        let beads = parse_shared_beads(&json).expect("the rows parse");
+        let reading = processor_time() - started;
+        let started = processor_time();
+        let a = Nesting::of(&beads)
+            .assemble(ROOT)
+            .expect("the rows assemble");
+        let took = processor_time() - started;
 
         assert_eq!(a.cycles, vec!["r".to_string()]);
         assert_eq!(a.beads.len(), DEPTH + 1);
-        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+        assert!(
+            took < reading * 10,
+            "took {took:?}, and reading {reading:?}"
+        );
     }
 }
