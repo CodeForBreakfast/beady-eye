@@ -2412,6 +2412,35 @@ mod tests {
         }
     }
 
+    /// A run of dunwich alone lists no pane of ferry's as on no bead, and
+    /// still quotes one that two beads its trees reach both name.
+    #[test]
+    fn what_a_pane_in_a_conflict_says_is_drawn_at_once_where_its_project_is_left_out() {
+        let cfg =
+            crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
+        let mut beads = dunwich_and_ferry();
+        waits_on(row(&mut beads, "dun-1.1"), "ferry:fer-9");
+        for contending in ["fer-2", "fer-9"] {
+            row(&mut beads, contending)["metadata"] = json!({"agent_pane": "w:p3"});
+        }
+        let trackers = held_by(&beads, &[]);
+        let quiet = vec![pane("w:p3", FERRY, PaneStatus::Working)];
+        let mut mooring = quiet.clone();
+        says(held(&mut mooring, "w:p3"), "mooring");
+        let draw = |collection: &mut Collection, panes: &[Pane]| {
+            let (panes, wanted) = (Provider::holding(panes.to_vec()), &Wanted::Everything);
+            collection.collect(&cfg, &panes, &trackers, wanted, Filter::All, now())
+        };
+        let mut standing = Collection::default();
+
+        let before = draw(&mut standing, &quiet);
+        let after = draw(&mut standing, &mooring);
+
+        assert_eq!((before.conflicts.len(), before.unattributed.len()), (1, 0));
+        assert_ne!(after.conflicts, before.conflicts);
+        assert_eq!(after, draw(&mut Collection::default(), &mooring));
+    }
+
     /// What a pane said while nothing drawn showed it is what is drawn of it
     /// once something does.
     #[test]
