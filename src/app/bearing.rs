@@ -545,7 +545,36 @@ mod tests {
                     world.adds_a_bead(project);
                 }
             }
+            if world.dice.once_in(2) {
+                world.goes_there_and_back();
+            }
             world
+        }
+
+        /// A bead of one project waiting on another's, which waits on a
+        /// finished bead of the first. That one is in no tree but by this way,
+        /// and has little else to do with the beads of its own project.
+        fn goes_there_and_back(&mut self) {
+            let home = self.dice.roll(PROJECTS.len());
+            let away = (home + 1 + self.dice.roll(PROJECTS.len() - 1)) % PROJECTS.len();
+            let first = self.dice.roll(self.ids);
+            let last = (first + 1 + self.dice.roll(self.ids - 1)) % self.ids;
+            let ids = [(home, first), (away, first), (home, last)]
+                .map(|(project, at)| (project, format!("{}{at}", PROJECTS[project].2)));
+            for (project, id) in &ids {
+                self.beads[*project].retain(|bead| bead["id"] != *id);
+            }
+            for (at, (project, id)) in ids.iter().enumerate() {
+                let on = ids.get(at + 1).map(|(project, id)| {
+                    let on = format!("{}:{id}", PROJECTS[*project].0);
+                    json!({"depends_on_id": on, "type": "blocks"})
+                });
+                let status = if at == 2 { "closed" } else { "open" };
+                self.beads[*project].push(json!({
+                    "id": id, "title": "there and back", "status": status,
+                    "dependencies": on.into_iter().collect::<Vec<_>>(), "metadata": {},
+                }));
+            }
         }
 
         fn any_id_of(&mut self, project: usize) -> String {
