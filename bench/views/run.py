@@ -181,15 +181,16 @@ def builds_named(parse, views):
 
 def tree_now(binary, root):
     """Each bead of the trees that hold the root, by its key, with everywhere
-    it hangs, and how many of their agents work, or nothing where any project
-    or agent session they need gave no answer."""
+    it hangs, and how many of their agents work, or nothing where any project,
+    tree or agent session gave no answer."""
     project, bead = root.split(":", 1)
     ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True)
     try:
         answer = json.loads(ran.stdout)
         trees, agents = answer["trees"], answer["agents"]
         silent = "not-answering" in [agents["state"], *(s["state"] for s in agents["sessions"])]
-        if answer["failed_projects"] or silent:
+        unread = any(tree["tracker"] != "ok" for tree in trees)
+        if answer["failed_projects"] or unread or silent:
             return None
     except (ValueError, KeyError):
         return None
