@@ -20,6 +20,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 
 use crate::config::Join;
+use crate::model::anomaly;
 use crate::model::edges::Related;
 use crate::model::join::{BeadKey, Conflict, OutOfReach};
 use crate::model::snapshot::Snapshot;
@@ -158,6 +159,19 @@ impl Bearing {
             || pane
                 .live_agent_session()
                 .is_some_and(|session| self.watching.contains(session))
+    }
+
+    /// The soonest instant after `now` at which `bead` alters what is drawn
+    /// with nothing written: where it is drawn, as its lease runs out or its
+    /// claim ages, and where it is only above a drawn bead, as its lease stops
+    /// covering what is beneath it.
+    pub(super) fn turns_over_at(&self, bead: &Bead, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if self.drawn.contains(&bead.id) {
+            anomaly::turns_over_at(bead, now)
+        } else {
+            bead.lease_expires_at
+                .filter(|at| *at > now && self.above.contains(&bead.id))
+        }
     }
 
     /// Whether a change from `was` to `now` can alter anything drawn.
@@ -562,6 +576,9 @@ mod tests {
             if self.dice.once_in(4) {
                 self.changes_the_lease(project, at);
             }
+            if self.dice.once_in(4) {
+                self.changes_the_age(project, at);
+            }
         }
 
         fn changes_an_edge(&mut self, project: usize, at: usize) {
@@ -595,6 +612,17 @@ mod tests {
             } else {
                 bead["lease_expires_at"] = Value::Null;
             }
+        }
+
+        /// A claim left untouched since so long ago that it goes another day
+        /// so, or turns stale, within the world's own few seconds.
+        fn changes_the_age(&mut self, project: usize, at: usize) {
+            let days = [29, 30, 31][self.dice.roll(3)];
+            let more = [-60, 3, 8][self.dice.roll(3)];
+            let bead = &mut self.beads[project][at];
+            let untouched_since = now() - TimeDelta::days(days) + TimeDelta::seconds(more);
+            bead["status"] = "in_progress".into();
+            bead["updated_at"] = untouched_since.to_rfc3339().into();
         }
 
         fn changes_the_agent(&mut self, project: usize, at: usize) {
@@ -680,7 +708,7 @@ mod tests {
                 3 => return self.changes_who_watches(project),
                 _ => {}
             }
-            let change = self.dice.roll(10);
+            let change = self.dice.roll(11);
             if self.beads[project].is_empty() || change == 0 {
                 return self.adds_a_bead(project);
             }
@@ -693,6 +721,7 @@ mod tests {
                 2 => self.changes_an_edge(project, at),
                 3 => self.changes_the_agent(project, at),
                 9 => self.changes_the_lease(project, at),
+                10 => self.changes_the_age(project, at),
                 4 => {
                     if !self.ready[project].remove(&id) {
                         self.ready[project].insert(id);
@@ -1218,6 +1247,35 @@ mod tests {
         }
     }
 
+    /// An id a bead's own project holds is that project's, and another's only
+    /// while its own holds none.
+    #[test]
+    fn an_id_its_own_project_takes_or_lets_go_is_drawn_at_once() {
+        let holding = |holds: bool| {
+            let mut beads = dunwich_and_ferry();
+            if holds {
+                files(&mut beads, 0, json!({"id": "fer-2"}));
+            }
+            held_by(&beads, &[])
+        };
+        let cfg = crate::app::fixtures::two_projects();
+        let reached = |drawn: &Snapshot| {
+            let tree = &drawn.trees[0];
+            tree.beads
+                .iter()
+                .find(|bead| bead.id == "fer-2")
+                .map(|bead| bead.project.clone())
+        };
+        for (was, is) in [(false, true), (true, false)] {
+            let [before, after, rebuilt] = drawn_under(&cfg, [&holding(was), &holding(is)], true);
+
+            assert_eq!(after, rebuilt);
+            assert_ne!(reached(&before), reached(&after));
+            let own = if is { "dunwich" } else { "ferry" };
+            assert_eq!(reached(&after).as_deref(), Some(own));
+        }
+    }
+
     /// An id two projects hold names neither one's bead, until one lets it
     /// go. The bead left has an agent on it, which a tree left out reaches.
     #[test]
@@ -1323,16 +1381,7 @@ mod tests {
     #[test]
     fn a_lease_let_go_above_a_drawn_bead_is_drawn_at_once() {
         for above in ["dun-7", "dun-9", "fer-7", "fer-13"] {
-            let mut beads = dunwich_and_ferry();
-            let claimed = row(&mut beads, "dun-1.1");
-            claimed["status"] = "in_progress".into();
-            claimed["metadata"] = json!({"agent_pane": "w:gone"});
-            for (project, id, on) in [(0, "dun-9", "dun-7"), (1, "fer-13", "fer-7")] {
-                let on_a_drawn_bead = json!([{"depends_on_id": "dun-1.1", "type": "blocks"}]);
-                row(&mut beads, on)["dependencies"] = on_a_drawn_bead;
-                files(&mut beads, project, json!({ "id": id }));
-                waits_on(row(&mut beads, id), on);
-            }
+            let mut beads = a_claim_under_other_trees();
             let covering = row(&mut beads, above);
             covering["status"] = "in_progress".into();
             covering["assignee"] = "Mira Vance".into();
@@ -1347,6 +1396,63 @@ mod tests {
             let findings = |drawn: &Snapshot| drawn.trees[0].counts.anomalies;
             assert_eq!((findings(&before), findings(&after)), (0, 1), "{above}");
         }
+    }
+
+    /// What the clock alone alters is drawn as it does so where a drawn bead
+    /// depends on it, and builds nothing where none does. A claim's age marks
+    /// its own bead alone, so one above a drawn bead alters nothing drawn.
+    #[test]
+    fn the_clock_builds_a_tree_only_where_a_drawn_bead_turns_on_it() {
+        let runs_out = json!("2026-08-30T12:00:10Z");
+        let turns_stale = json!("2026-07-31T12:00:10Z");
+        for (field, at, id, is_drawn) in [
+            ("lease_expires_at", &runs_out, "dun-1.1", true),
+            ("lease_expires_at", &runs_out, "dun-7", true),
+            ("lease_expires_at", &runs_out, "dun-9", true),
+            ("lease_expires_at", &runs_out, "fer-7", true),
+            ("lease_expires_at", &runs_out, "fer-13", true),
+            ("updated_at", &turns_stale, "dun-1.1", true),
+            ("lease_expires_at", &runs_out, "dun-5", false),
+            ("lease_expires_at", &runs_out, "fer-2", true),
+            ("lease_expires_at", &runs_out, "fer-3", false),
+            ("updated_at", &turns_stale, "dun-5", false),
+            ("updated_at", &turns_stale, "fer-3", false),
+            ("updated_at", &turns_stale, "dun-9", false),
+        ] {
+            let mut beads = a_claim_under_other_trees();
+            let turning = row(&mut beads, id);
+            turning["status"] = "in_progress".into();
+            turning[field] = at.clone();
+            let held = held_by(&beads, &[]);
+            let cfg = crate::app::fixtures::two_projects();
+
+            let [before, after, rebuilt] = drawn_under(&cfg, [&held, &held], true);
+
+            assert_eq!(after, rebuilt, "{field} of {id}");
+            assert_eq!(after.trees != before.trees, is_drawn, "{field} of {id}");
+            assert_eq!(
+                hands_on_the_trees_of(&after, &before),
+                !is_drawn,
+                "{field} of {id}"
+            );
+        }
+    }
+
+    /// `dun-1.1`, which the view draws, claimed for a pane that is gone. A
+    /// bead of each project waits on it, `dun-7` and `fer-7`, and one more on
+    /// each of those, `dun-9` and `fer-13`, in trees the view leaves out.
+    fn a_claim_under_other_trees() -> [Vec<Value>; 2] {
+        let mut beads = dunwich_and_ferry();
+        let claimed = row(&mut beads, "dun-1.1");
+        claimed["status"] = "in_progress".into();
+        claimed["metadata"] = json!({"agent_pane": "w:gone"});
+        for (project, id, on) in [(0, "dun-9", "dun-7"), (1, "fer-13", "fer-7")] {
+            let on_a_drawn_bead = json!([{"depends_on_id": "dun-1.1", "type": "blocks"}]);
+            row(&mut beads, on)["dependencies"] = on_a_drawn_bead;
+            files(&mut beads, project, json!({ "id": id }));
+            waits_on(row(&mut beads, id), on);
+        }
+        beads
     }
 
     /// What bd says of a drawn bead's readiness can move with no bead of the

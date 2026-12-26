@@ -2030,9 +2030,12 @@ an agent's state has moved.
 nothing: a watcher vouches for each project every 20 to 30 seconds, and a view
 reads every project its trees could reach. A drawing is made from the reads
 standing, the panes, what the watcher says, the config, the filter, the focus
-and the clock. Where only the clock has moved, and no lease has run out and no
-claim has gone another day untouched, the trees already drawn are handed on
-with the projects dated by the later read. What a drawing is made from is
+and the clock. Where only the clock has moved, the trees already drawn are
+handed on with the projects dated by the later read, until a lease runs out on
+a drawn bead or on one it hangs beneath, or a drawn bead's claim goes another
+day untouched. A lease covers every bead beneath the one it is on, and a
+claim's age marks its own bead alone. Any other lease that runs out has its
+project read again and builds no tree. What a drawing is made from is
 noted before it is made, so what the watcher says meanwhile is drawn by the
 next.
 

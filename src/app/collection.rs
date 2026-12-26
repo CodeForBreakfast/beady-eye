@@ -21,7 +21,6 @@ use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::{OpenFailure, Trackers, Watches};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
-use crate::model::anomaly;
 use crate::model::edges::{self, Crossed, Relations};
 use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
 use crate::model::snapshot::{
@@ -475,10 +474,10 @@ impl Collection {
         self.replaced.clear();
         if !self.once {
             self.last_drawn = Some(LastDrawn {
-                bearing,
                 from,
                 cfg: cfg.clone(),
-                until: self.turns_over_at(cfg, now),
+                until: self.turns_over_at(cfg, &bearing, now),
+                bearing,
                 snapshot: snapshot.clone(),
             });
         }
@@ -512,8 +511,7 @@ impl Collection {
 
     /// The last drawing, dated as the reads standing now are, where nothing
     /// it was made from has moved. `replaced` is each project read again
-    /// since, with what it answered then. The next collection is compared
-    /// with `from`, which the drawing then stands for.
+    /// since, with what it answered then.
     fn drawn_already(
         &mut self,
         cfg: &Config,
@@ -538,7 +536,6 @@ impl Collection {
             ..last.snapshot.clone()
         };
         if let Some(last) = &mut self.last_drawn {
-            last.from.listed.panes.clone_from(&from.listed.panes);
             last.snapshot.out_of_focus = standing.out_of_focus.clone();
         }
         Some(standing)
@@ -611,14 +608,19 @@ impl Collection {
 
     /// When a drawing made at `now` stops being true with nothing written
     /// and no pane moved.
-    fn turns_over_at(&self, rooted: &Config, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    fn turns_over_at(
+        &self,
+        rooted: &Config,
+        bearing: &Bearing,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
         let cfg = &self.widened(rooted);
         let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
         reaching_across(&answered, &rooted.scope, &self.reached.trees)
             .iter()
             .filter_map(|(_, _, read)| read.as_ref().ok())
             .flat_map(|assembled| &assembled.beads)
-            .filter_map(|bead| anomaly::turns_over_at(bead, now))
+            .filter_map(|bead| bearing.turns_over_at(bead, now))
             .min()
     }
 
