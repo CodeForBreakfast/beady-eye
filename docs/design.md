@@ -2040,10 +2040,12 @@ next.
 compared with what it last answered, bead by bead, and the trees already drawn
 are handed on unless a change could alter them. These could:
 
-- a change to a drawn bead, to one it names by an edge, or to one it hangs
-  beneath in any project;
-- a new edge to any of those, and a bead filed under an id something waits on
-  and no project held;
+- a change to a drawn bead, and one to the status, the title, the lease or the
+  edges of a bead it names or hangs beneath, in any project;
+- a new edge to any of those;
+- a bead filed or taken away under an id that something waits on and no one
+  project answers for, or that a bead reached in another project names, and the
+  first or last bead a project holds under a prefix;
 - bd saying anything else of whether one of them is ready;
 - a pane that a bead takes, lets go or contests, since the panes with no bead
   and the conflicts are said wherever the bead is;
@@ -2054,6 +2056,15 @@ are handed on unless a change could alter them. These could:
 Beads are told apart here by id alone, and a change that cannot be placed
 draws, so this can draw for nothing and never leaves a change undrawn. The
 time the project is next read is taken from the new answer either way.
+
+**Nor does one whose panes say only what nothing drawn shows.** Every agent on
+the machine says over and over how it is getting on, in its pane's status, its
+title and its labels, and a view shows few of them. It shows the panes on its
+beads, on no bead, in a directory no project covers and in a conflict, and that
+of an agent watching one of its beads. Any other pane may say what it likes. A
+pane that starts, ends, moves to another directory, or changes its agent, its
+agent session or its `display_agent` may join another bead, so each of those
+builds the trees again, whichever pane it is.
 
 **A project's links are worked out once for each read of it.** When one
 project moves, how the others' beads nest is kept, and only the beads naming

@@ -298,7 +298,6 @@ impl LastDrawn {
 /// The watcher is heard on a thread of its own, so what it says is taken once
 /// for a drawing and the drawing made from that alone. What it says meanwhile
 /// is then in neither, and the next collection finds it has moved.
-#[derive(PartialEq)]
 struct DrawnFrom {
     listed: Provided,
     filter: Filter,
@@ -310,8 +309,38 @@ struct DrawnFrom {
     watcher_down: bool,
 }
 
+impl DrawnFrom {
+    /// Whether what `bearing` draws from this is what it would from `other`,
+    /// but for the reads: the same in everything, or in everything but panes
+    /// it does not show.
+    fn draws_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
+        let DrawnFrom {
+            listed:
+                Provided {
+                    panes,
+                    out_of_reach,
+                    provider,
+                },
+            filter,
+            focus,
+            watches,
+            unanswered_by_the_watcher,
+            behind_the_journal,
+            watcher_down,
+        } = self;
+        *out_of_reach == other.listed.out_of_reach
+            && *provider == other.listed.provider
+            && *filter == other.filter
+            && *focus == other.focus
+            && *watches == other.watches
+            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
+            && *behind_the_journal == other.behind_the_journal
+            && *watcher_down == other.watcher_down
+            && bearing.shows_the_same_of(panes, &other.listed.panes)
+    }
+}
+
 /// What the agent provider said to one collection.
-#[derive(PartialEq)]
 struct Provided {
     panes: Vec<Pane>,
     out_of_reach: OutOfReach,
@@ -483,7 +512,8 @@ impl Collection {
 
     /// The last drawing, dated as the reads standing now are, where nothing
     /// it was made from has moved. `replaced` is each project read again
-    /// since, with what it answered then.
+    /// since, with what it answered then. The next collection is compared
+    /// with `from`, which the drawing then stands for.
     fn drawn_already(
         &mut self,
         cfg: &Config,
@@ -492,7 +522,7 @@ impl Collection {
         now: DateTime<Utc>,
     ) -> Option<Snapshot> {
         let last = self.last_drawn.as_ref().filter(|last| {
-            last.from == *from
+            last.from.draws_the_same_as(from, &last.bearing)
                 && last.cfg == *cfg
                 && last.stands_at(now)
                 && self.nothing_drawn_moved(cfg, last, from, replaced)
@@ -508,6 +538,7 @@ impl Collection {
             ..last.snapshot.clone()
         };
         if let Some(last) = &mut self.last_drawn {
+            last.from.listed.panes.clone_from(&from.listed.panes);
             last.snapshot.out_of_focus = standing.out_of_focus.clone();
         }
         Some(standing)
@@ -1217,6 +1248,7 @@ impl Collection {
                 &edges.waiting,
             )
         };
+        let bearing = bearing.with_the_panes_of(&snapshot);
         Ok((snapshot, bearing))
     }
 

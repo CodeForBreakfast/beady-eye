@@ -1,4 +1,5 @@
-//! Whether a project's new answer bears on anything the last drawing drew.
+//! Whether a project's new answer, or a new listing of the panes, bears on
+//! anything the last drawing drew.
 //!
 //! A view reads every project its trees could reach into, and nearly every
 //! change to one of those is to a bead its trees reach nothing of. So the
@@ -9,6 +10,9 @@
 //! It errs towards drawing. Beads are told apart by id alone, though two
 //! projects can hold beads of one id, and a change nothing here can place is
 //! one that bears.
+//!
+//! The panes are told the same way. Every agent on the machine says over and
+//! over how it is getting on, and a drawing shows few of them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -17,9 +21,10 @@ use chrono::{DateTime, Utc};
 
 use crate::config::Join;
 use crate::model::edges::Related;
-use crate::model::join::{BeadKey, OutOfReach};
+use crate::model::join::{BeadKey, Conflict, OutOfReach};
+use crate::model::snapshot::Snapshot;
 use crate::model::tree::{Assembled, Nesting};
-use crate::model::types::{Bead, Dependency, Pane, Status};
+use crate::model::types::{Bead, Dependency, Pane, PaneKey, Status};
 
 use super::tracker::{ProjectWork, RootUnread};
 
@@ -41,6 +46,12 @@ pub(super) struct Bearing {
     /// several do, and every id a borrowed bead names. Its own project may yet
     /// file a bead under one of those that another project answers for now.
     awaited: HashSet<String>,
+    /// The panes something drawn says how the agent in it is getting on: each
+    /// on a drawn bead, on no bead, or in a conflict.
+    panes: HashSet<PaneKey>,
+    /// The agent sessions that watch a drawn bead, which says the same of the
+    /// pane each is live in.
+    watching: HashSet<String>,
 }
 
 /// Where a drawing found a bead: its project, and its id there.
@@ -108,6 +119,45 @@ impl Bearing {
                 .extend(awaited.map(|awaited| awaited.id.clone()));
         }
         bearing
+    }
+
+    /// The same, for what `snapshot` draws of the panes.
+    pub(super) fn with_the_panes_of(mut self, snapshot: &Snapshot) -> Self {
+        let drawn = || snapshot.collected.iter().flat_map(|tree| &tree.beads);
+        let on_beads = drawn().filter_map(|bead| Some(bead.agent.as_ref()?.pane.clone()));
+        let on_none = snapshot.unattributed.iter().map(|loose| loose.pane.clone());
+        let unplaced = snapshot.unconfigured.iter().map(|pane| pane.pane.clone());
+        let contested = snapshot.conflicts.iter().flat_map(Conflict::refused_panes);
+        self.panes = on_beads
+            .chain(on_none)
+            .chain(unplaced)
+            .chain(contested)
+            .collect();
+        self.watching = drawn()
+            .filter_map(|bead| bead.watched_by.as_ref())
+            .flatten()
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// Whether the panes differ from `was` to `now` only in what the agents of
+    /// some nothing drawn shows say of themselves. A pane that came or went,
+    /// or changed hands or place, may join another bead, so any such alters
+    /// what is drawn.
+    pub(super) fn shows_the_same_of(&self, was: &[Pane], now: &[Pane]) -> bool {
+        was.len() == now.len()
+            && was
+                .iter()
+                .zip(now)
+                .all(|(was, now)| was == now || was.is_held_as(now) && !self.shows(now))
+    }
+
+    fn shows(&self, pane: &Pane) -> bool {
+        self.panes.contains(&pane.key())
+            || pane
+                .live_agent_session()
+                .is_some_and(|session| self.watching.contains(session))
     }
 
     /// Whether a change from `was` to `now` can alter anything drawn.
@@ -364,8 +414,9 @@ mod tests {
     use crate::collect::agents::testing::{holding_agent, named, pane, Fake as Provider};
     use crate::collect::run::FailureKind;
     use crate::collect::tracker::testing::{Fake, Fakes};
-    use crate::config::Config;
-    use crate::model::snapshot::{Filter, Snapshot};
+    use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
+    use crate::config::{Config, Project};
+    use crate::model::snapshot::Filter;
     use crate::model::types::PaneStatus;
     use chrono::TimeDelta;
     use pretty_assertions::assert_eq;
@@ -404,16 +455,40 @@ mod tests {
         ("lander", "/srv/work/lander", "dun-"),
     ];
 
-    const PANES: [(&str, usize); 3] = [("w:p1", 0), ("w:p2", 1), ("w:p3", 2)];
+    /// The panes a world's beads name, the project each starts in, and the
+    /// agent session live in it where there is one.
+    const PANES: [(&str, usize, Option<&str>); 4] = [
+        ("w:p1", 0, None),
+        ("w:p2", 1, Some("9a2e")),
+        ("w:p3", 2, Some("77bf")),
+        ("w:p4", 0, None),
+    ];
 
-    /// What four trackers hold and say, written over at random.
+    /// Trackers whose watcher says who watches each bead as well.
+    struct WatchedBy {
+        trackers: Fakes,
+        watches: BTreeMap<String, Watches>,
+    }
+
+    impl Trackers for WatchedBy {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.trackers.of(project)
+        }
+
+        fn watches(&self, project: &str) -> Option<Watches> {
+            self.watches.get(project).cloned()
+        }
+    }
+
+    /// What four trackers hold and say, and the panes, written over at random.
     struct World {
         dice: Dice,
         beads: [Vec<Value>; 4],
         ready: [BTreeSet<String>; 4],
         blocked: [BTreeSet<(String, String)>; 4],
-        /// The bead a pane names for itself.
-        named_by_a_pane: String,
+        panes: Vec<Pane>,
+        /// The agent sessions that watch each bead.
+        watched: [BTreeMap<String, BTreeSet<String>>; 4],
     }
 
     impl World {
@@ -425,9 +500,17 @@ mod tests {
                 beads: Default::default(),
                 ready: Default::default(),
                 blocked: Default::default(),
-                named_by_a_pane: String::new(),
+                panes: Vec::new(),
+                watched: Default::default(),
             };
-            world.named_by_a_pane = world.any_id();
+            for (id, project, session) in PANES {
+                let pane = pane(id, PROJECTS[project].1, PaneStatus::Working);
+                world.panes.push(match session {
+                    Some(session) => holding_agent(pane, session),
+                    None => pane,
+                });
+            }
+            world.panes[0].display_agent = Some(world.any_id());
             for project in 0..PROJECTS.len() {
                 for _ in 0..4 + world.dice.roll(4) {
                     world.adds_a_bead(project);
@@ -516,20 +599,87 @@ mod tests {
 
         fn changes_the_agent(&mut self, project: usize, at: usize) {
             let mut metadata = json!({});
-            match self.dice.one_of(&["w:p1", "w:p2", "w:p3", "w:gone", ""]) {
+            match self
+                .dice
+                .one_of(&["w:p1", "w:p2", "w:p3", "w:p4", "w:gone", ""])
+            {
                 "" => {}
                 pane => metadata["agent_pane"] = pane.into(),
             }
             if self.dice.once_in(3) {
-                metadata["agent_session"] = self.dice.one_of(&["9a2e", "gone"]).into();
+                let session = self.dice.one_of(&["9a2e", "77bf", "gone"]);
+                metadata["agent_session"] = session.into();
             }
             self.beads[project][at]["metadata"] = metadata;
         }
 
-        /// One change to one bead, as anybody at work on any project makes.
+        fn changes_who_watches(&mut self, project: usize) {
+            let id = self.any_id_of(project);
+            let session = self.dice.one_of(&["9a2e", "77bf", "gone"]).to_string();
+            let watching = self.watched[project].entry(id).or_default();
+            if !watching.remove(&session) {
+                watching.insert(session);
+            }
+            self.watched[project].retain(|_, watching| !watching.is_empty());
+        }
+
+        /// What an agent says of how it is getting on, over and over.
+        fn an_agent_says_something(&mut self) {
+            let at = self.dice.roll(self.panes.len());
+            let says = format!("line {}", self.dice.roll(1000));
+            let pane = &mut self.panes[at];
+            match self.dice.roll(3) {
+                0 => pane.title = Some(says),
+                1 => drop(pane.state_labels.insert("working".to_string(), says)),
+                _ => {
+                    let states = [PaneStatus::Working, PaneStatus::Idle, PaneStatus::Blocked];
+                    pane.agent_status = states[self.dice.roll(3)].clone();
+                }
+            }
+        }
+
+        /// A pane ends, starts, moves, or passes to another agent or none.
+        fn a_pane_changes_hands(&mut self) {
+            let at = self.dice.roll(self.panes.len());
+            match self.dice.roll(5) {
+                0 if self.panes.len() > 2 => drop(self.panes.remove(at)),
+                1 => {
+                    let id = format!("w:p{}", 1 + self.dice.roll(6));
+                    if self.panes.iter().all(|pane| pane.pane_id != id) {
+                        let project = self.dice.roll(PROJECTS.len());
+                        let started = pane(&id, PROJECTS[project].1, PaneStatus::Working);
+                        self.panes.push(started);
+                    }
+                }
+                2 => {
+                    let named = self.dice.once_in(2).then(|| self.any_id());
+                    self.panes[at].display_agent = named;
+                }
+                3 => {
+                    let project = self.dice.roll(PROJECTS.len());
+                    self.panes[at].cwd = PROJECTS[project].1.into();
+                }
+                _ => {
+                    let mut held = self.panes.remove(at);
+                    match self.dice.one_of(&["9a2e", "77bf", ""]) {
+                        "" => held.agent = None,
+                        session => held = holding_agent(held, session),
+                    }
+                    self.panes.insert(at, held);
+                }
+            }
+        }
+
+        /// One change, as anybody at work on any project makes.
         fn moves(&mut self) {
             let project = self.dice.roll(PROJECTS.len());
             let at = self.dice.roll(self.beads[project].len().max(1));
+            match self.dice.roll(9) {
+                0 | 1 => return self.an_agent_says_something(),
+                2 => return self.a_pane_changes_hands(),
+                3 => return self.changes_who_watches(project),
+                _ => {}
+            }
             let change = self.dice.roll(10);
             if self.beads[project].is_empty() || change == 0 {
                 return self.adds_a_bead(project);
@@ -583,7 +733,21 @@ mod tests {
             }
         }
 
-        fn trackers(&self) -> Fakes {
+        fn trackers(&self) -> WatchedBy {
+            let watches = (0..PROJECTS.len()).map(|at| {
+                let watches = Watches {
+                    agent_sessions: self.watched[at].clone(),
+                    whole: at != 3,
+                };
+                (PROJECTS[at].0.to_string(), watches)
+            });
+            WatchedBy {
+                trackers: self.fakes(),
+                watches: watches.collect(),
+            }
+        }
+
+        fn fakes(&self) -> Fakes {
             (0..PROJECTS.len()).fold(Fakes::default(), |trackers, at| {
                 let rows = Value::Array(self.beads[at].clone()).to_string();
                 let ready = self.ready[at].iter().map(String::as_str);
@@ -603,14 +767,7 @@ mod tests {
         }
 
         fn panes(&self) -> Provider {
-            let mut panes: Vec<_> = PANES
-                .iter()
-                .map(|(id, project)| pane(id, PROJECTS[*project].1, PaneStatus::Working))
-                .collect();
-            panes[0].display_agent = Some(self.named_by_a_pane.clone());
-            let second = holding_agent(panes.remove(1), "9a2e");
-            panes.insert(1, second);
-            Provider::holding(panes)
+            Provider::holding(self.panes.clone())
         }
     }
 
@@ -648,13 +805,14 @@ mod tests {
             let (mut kept, mut rebuilt) = (Collection::default(), Collection::default());
             kept.focus_on(focus.clone());
             rebuilt.focus_on(focus);
+            let filter = [Filter::All, Filter::LiveAgents][world.dice.roll(2)];
             let mut last: Option<Snapshot> = None;
             for change in 0..=CHANGES {
                 let (trackers, panes) = (world.trackers(), world.panes());
                 let at = now() + TimeDelta::seconds(change);
                 let drawn_by = |collection: &mut Collection| {
                     let wanted = &Wanted::Everything;
-                    collection.collect(cfg, &panes, &trackers, wanted, Filter::All, at)
+                    collection.collect(cfg, &panes, &trackers, wanted, filter, at)
                 };
                 rebuilt.forget_the_last_drawing();
                 let drawn = drawn_by(&mut kept);
@@ -680,7 +838,7 @@ mod tests {
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_in_every_project() {
-        draws_as_building_every_tree_again_would(&every_project(), true, 50);
+        draws_as_building_every_tree_again_would(&every_project(), true, 35);
     }
 
     #[test]
@@ -690,7 +848,7 @@ mod tests {
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_its_project_reaches() {
-        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 70);
+        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 55);
     }
 
     #[test]
@@ -1340,5 +1498,197 @@ mod tests {
         let reached = draw(&beads);
         let waited_on = crate::app::fixtures::node(&reached.trees[0], "dun-1.1");
         assert_eq!(waited_on.blocks[0].id, "fer-10");
+    }
+
+    // ---- each kind of change to a pane ------------------------------------
+
+    /// The panes beside `dunwich_and_ferry`, with an agent at work in each.
+    /// The view is on `dun-1`, whose child is worked in `w:p1`, and an agent
+    /// session live in `w:p7` watches it. `w:p2`, `w:p5` and `w:p7` are on
+    /// beads the view leaves out, `w:p3` is on none, and two of ferry's beads
+    /// name `w:p6`.
+    fn seven_panes() -> Vec<Pane> {
+        let working = |id: &str, project: &str| pane(id, project, PaneStatus::Working);
+        vec![
+            working("w:p1", DUNWICH),
+            working("w:p2", FERRY),
+            working("w:p3", FERRY),
+            working("w:p5", DUNWICH),
+            working("w:p6", FERRY),
+            holding_agent(working("w:p7", FERRY), "77bf"),
+        ]
+    }
+
+    /// What the view on `dun-1` draws of those panes and then of `later`, and
+    /// what it would of `later` by building every tree again.
+    fn drawn_of_the_panes(later: Vec<Pane>) -> [Snapshot; 3] {
+        let mut beads = dunwich_and_ferry();
+        files(&mut beads, 1, json!({"id": "fer-10"}));
+        files(&mut beads, 1, json!({"id": "fer-11"}));
+        for (id, pane) in [
+            ("dun-1.1", "w:p1"),
+            ("dun-5.1", "w:p5"),
+            ("fer-8", "w:gone"),
+            ("fer-9", "w:p6"),
+            ("fer-10", "w:p6"),
+            ("fer-11", "w:p7"),
+        ] {
+            row(&mut beads, id)["metadata"] = json!({ "agent_pane": pane });
+        }
+        let watching = BTreeMap::from([("dun-1".to_string(), ["77bf".to_string()].into())]);
+        let trackers = WatchedBy {
+            trackers: held_by(&beads, &[]),
+            watches: BTreeMap::from([(
+                "dunwich".to_string(),
+                Watches {
+                    agent_sessions: watching,
+                    whole: true,
+                },
+            )]),
+        };
+        let cfg = crate::app::fixtures::two_projects();
+        let draw = |collection: &mut Collection, panes: Vec<Pane>, seconds| {
+            collection.focus_on([BeadKey {
+                project: "dunwich".to_string(),
+                id: "dun-1".to_string(),
+            }]);
+            let (panes, wanted) = (Provider::holding(panes), &Wanted::Everything);
+            let at = now() + TimeDelta::seconds(seconds);
+            collection.collect(&cfg, &panes, &trackers, wanted, Filter::All, at)
+        };
+        let (mut standing, mut rebuilt) = (Collection::default(), Collection::default());
+        draw(&mut rebuilt, seven_panes(), 0);
+        rebuilt.forget_the_last_drawing();
+        [
+            draw(&mut standing, seven_panes(), 0),
+            draw(&mut standing, later.clone(), 20),
+            draw(&mut rebuilt, later, 20),
+        ]
+    }
+
+    type PaneChange = (&'static str, fn(&mut Vec<Pane>));
+
+    /// The pane `id` of `panes`, to be written over.
+    fn held<'p>(panes: &'p mut [Pane], id: &str) -> &'p mut Pane {
+        panes
+            .iter_mut()
+            .find(|pane| pane.pane_id == id)
+            .expect("the pane is there")
+    }
+
+    fn says(pane: &mut Pane, said: &str) {
+        pane.state_labels
+            .insert("working".to_string(), said.to_string());
+    }
+
+    #[test]
+    fn what_an_agent_nothing_drawn_shows_says_builds_no_tree() {
+        let changes: [PaneChange; 4] = [
+            ("its status", |panes| {
+                held(panes, "w:p2").agent_status = PaneStatus::Blocked;
+            }),
+            ("its title", |panes| {
+                held(panes, "w:p5").title = Some("read the almanac".to_string());
+            }),
+            ("its label", |panes| says(held(panes, "w:p2"), "mooring")),
+            ("all three, in several panes", |panes| {
+                for pane in ["w:p2", "w:p5"] {
+                    says(held(panes, pane), "mooring");
+                    held(panes, pane).title = Some("read the almanac".to_string());
+                    held(panes, pane).agent_status = PaneStatus::Idle;
+                }
+            }),
+        ];
+        for (what, change) in changes {
+            let mut panes = seven_panes();
+            change(&mut panes);
+
+            let [before, after, rebuilt] = drawn_of_the_panes(panes);
+
+            assert!(hands_on_the_trees_of(&after, &before), "{what}");
+            assert_eq!(after, rebuilt, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_pane_that_something_drawn_shows_is_drawn_at_once() {
+        let changes: [PaneChange; 12] = [
+            ("the status of one on a drawn bead", |panes| {
+                held(panes, "w:p1").agent_status = PaneStatus::Blocked;
+            }),
+            ("the title of one on a drawn bead", |panes| {
+                held(panes, "w:p1").title = Some("read the almanac".to_string());
+            }),
+            ("the label of one on no bead", |panes| {
+                says(held(panes, "w:p3"), "mooring");
+            }),
+            ("the label of one in a conflict", |panes| {
+                says(held(panes, "w:p6"), "mooring");
+            }),
+            ("the label of an agent watching a drawn bead", |panes| {
+                says(held(panes, "w:p7"), "mooring");
+            }),
+            ("an agent watching a drawn bead that leaves", |panes| {
+                held(panes, "w:p7").agent = None;
+            }),
+            ("the session of an agent watching a drawn bead", |panes| {
+                let watching = panes.pop().expect("the last pane");
+                panes.push(holding_agent(watching, "9a2e"));
+            }),
+            ("one that ends", |panes| {
+                panes.retain(|pane| pane.pane_id != "w:p1");
+            }),
+            ("one that starts", |panes| {
+                panes.push(pane("w:p8", FERRY, PaneStatus::Working));
+            }),
+            ("one that moves to another project", |panes| {
+                held(panes, "w:p2").cwd = DUNWICH.into();
+            }),
+            ("one that comes to name a bead", |panes| {
+                held(panes, "w:p3").display_agent = Some("fer-2".to_string());
+            }),
+            (
+                "one no configured project holds, as it says something",
+                |panes| {
+                    held(panes, "w:p3").cwd = "/srv/elsewhere".into();
+                },
+            ),
+        ];
+        for (what, change) in changes {
+            let mut panes = seven_panes();
+            change(&mut panes);
+
+            let [before, after, rebuilt] = drawn_of_the_panes(panes);
+
+            assert_eq!(after, rebuilt, "{what}");
+            assert!(!after.says_the_same_as(&before), "{what} is on the screen");
+        }
+    }
+
+    /// What a pane said while nothing drawn showed it is what is drawn of it
+    /// once something does.
+    #[test]
+    fn a_pane_passed_over_is_drawn_as_it_last_was() {
+        let cfg = crate::app::fixtures::two_projects();
+        let trackers = held_by(&dunwich_and_ferry(), &[]);
+        let mut standing = Collection::default();
+        let mut on = |project: &str, id: &str, status| {
+            standing.focus_on([BeadKey {
+                project: project.to_string(),
+                id: id.to_string(),
+            }]);
+            let panes = Provider::holding(vec![pane("w:p2", FERRY, status)]);
+            let wanted = &Wanted::Everything;
+            standing.collect(&cfg, &panes, &trackers, wanted, Filter::All, now())
+        };
+        let first = on("dunwich", "dun-1", PaneStatus::Working);
+        let passed_over = on("dunwich", "dun-1", PaneStatus::Blocked);
+        assert!(hands_on_the_trees_of(&passed_over, &first));
+
+        let moved_to = on("ferry", "fer-3", PaneStatus::Blocked);
+
+        let worked = crate::app::fixtures::node(&moved_to.trees[0], "fer-3");
+        let agent = worked.agent.as_ref().expect("the pane is on its bead");
+        assert_eq!(agent.pane_status, PaneStatus::Blocked);
     }
 }

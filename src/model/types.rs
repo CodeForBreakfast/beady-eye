@@ -526,6 +526,30 @@ impl Pane {
         self.agent_session_id()
     }
 
+    /// Whether `other` is this same pane, held by the same agent in the same
+    /// place, whatever the agent says of how it is getting on.
+    pub fn is_held_as(&self, other: &Pane) -> bool {
+        let Pane {
+            session,
+            pane_id,
+            cwd,
+            agent,
+            agent_session,
+            display_agent,
+            cwd_in_the_main_working_tree,
+            title: _,
+            state_labels: _,
+            agent_status: _,
+        } = self;
+        *session == other.session
+            && *pane_id == other.pane_id
+            && *cwd == other.cwd
+            && *agent == other.agent
+            && *agent_session == other.agent_session
+            && *display_agent == other.display_agent
+            && *cwd_in_the_main_working_tree == other.cwd_in_the_main_working_tree
+    }
+
     /// This pane, with where its directory sits in the main working tree.
     pub fn with_cwd_in_the_main_working_tree(mut self, cwd: Option<PathBuf>) -> Self {
         self.cwd_in_the_main_working_tree = cwd;
