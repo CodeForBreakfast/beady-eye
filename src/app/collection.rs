@@ -534,6 +534,7 @@ impl Collection {
         filter: Filter,
         now: DateTime<Utc>,
     ) -> Snapshot {
+        let heard_before = self.sessions_heard_at;
         // The provider is the second tier: without its panes there is no agent
         // to join and no filter to apply, and every tracker still reads.
         //
@@ -541,9 +542,9 @@ impl Collection {
         // across every project, and a project with a producer is never
         // polled, so a refresh naming it is a chance the agent join gets.
         let listed = if listing || self.on_a_release {
-            self.every_pane_now(agents, now)
+            self.every_pane_now(agents, heard_before, now)
         } else {
-            self.every_pane(agents, cfg.tui.agent_refresh(), now)
+            self.every_pane(agents, cfg.tui.agent_refresh(), heard_before, now)
         };
         let is_as_they_stand = listed.due_at.is_none();
         let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
@@ -561,7 +562,7 @@ impl Collection {
                 ..snapshot
             };
         }
-        let listed = self.every_pane_now(agents, now);
+        let listed = self.every_pane_now(agents, heard_before, now);
         let named_otherwise = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named_otherwise.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
@@ -1455,8 +1456,13 @@ impl Collection {
     }
 
     /// Every pane as it stands now, with nothing kept from an earlier listing.
-    fn every_pane_now(&mut self, agents: &dyn Agents, now: DateTime<Utc>) -> Provided {
-        let listed = self.every_pane(agents, TimeDelta::zero(), now);
+    fn every_pane_now(
+        &mut self,
+        agents: &dyn Agents,
+        heard_before: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Provided {
+        let listed = self.every_pane(agents, TimeDelta::zero(), heard_before, now);
         self.asked_outright_at = listed.provider.state.answered().then_some(now);
         listed
     }
@@ -1488,9 +1494,9 @@ impl Collection {
     /// tells a claim this run cannot speak for from a seat that has died.
     ///
     /// A session drawn from a kept listing before it fell silent may have
-    /// opened a pane meanwhile, and so may one that ran before it was first
-    /// heard of. A claim written since then is one this run cannot speak for
-    /// either.
+    /// opened a pane meanwhile, and so may one that ran by `heard_before`, when
+    /// the last collection asked which there were, and is first heard of now. A
+    /// claim written since then is one this run cannot speak for either.
     ///
     /// Any other session that has never answered contributes nothing, so a
     /// claim naming a pane in one is reported as an orphan the way it was
@@ -1503,6 +1509,7 @@ impl Collection {
         &mut self,
         agents: &dyn Agents,
         kept_for: TimeDelta,
+        heard_before: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Provided {
         // One instant for every listing, because sessions each due at a time
@@ -1546,7 +1553,7 @@ impl Collection {
         let mut panes = Vec::new();
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
-        let heard_before = self.sessions_heard_at.replace(now);
+        self.sessions_heard_at = Some(now);
         for name in sessions {
             let server_started_at = agents.server_started_at(&name);
             let is_kept = kept_since.is_some() && server_started_at.is_some();
@@ -4189,6 +4196,24 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         assert_eq!(first_seen_silent(seconds(2)), 0);
         assert_eq!(first_seen_silent(seconds(4)), 1);
+    }
+
+    /// The same where only the second listing of a collection finds it.
+    #[test]
+    fn a_silent_session_started_since_the_last_collection_holds_no_claims_agent() {
+        let found_for_a_flag = |started: TimeDelta| {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            view.reads(seconds(3), &a_root_over(UNCLAIMED), &nobody());
+            let silent = kadath_silent()
+                .starting_unseen("kadath")
+                .started_at((now() + started).into());
+            let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &silent);
+            orphaned(&snap).len()
+        };
+
+        assert_eq!(found_for_a_flag(seconds(2)), 0);
+        assert_eq!(found_for_a_flag(seconds(4)), 1);
     }
 
     /// A listing of the sessions known to be running does not settle whether
