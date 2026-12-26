@@ -2084,6 +2084,13 @@ after it and did not hold its pane. The same goes for a session that is silent
 when the view first hears of it and that started before the view last asked
 which sessions there are.
 
+So a session that goes silent between two listings can leave a flag up that a
+listing would have taken down. An agent whose claim is flagged already can
+have resumed in a pane that opened unseen, and nothing written to its bead
+says so. The unseen pane can also share its id with a live pane of another
+session, which another bead names, and the claim is then flagged where it
+names no agent session. Either flag stands until the session answers.
+
 Only a listing that starts a process is kept. The herdr app's terminals are
 listed at every collection, over the connection held open for them. A command
 that prints once and exits has no earlier listing to draw over.
