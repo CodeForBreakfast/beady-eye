@@ -111,9 +111,11 @@ def main():
                     s.connect(str(watcher_at))
                     s.sendall(b"ferry\n")
                     try:
-                        s.recv(64)
+                        answer = s.makefile().readline().strip()
                     except TimeoutError:
                         raise SystemExit("the watcher did not answer a report")
+                    if answer != "ok ferry":
+                        raise SystemExit(f"the watcher refused a report: {answer!r}")
                 while len(seen[title]) < len(builds) and time.time() < changed + PATIENCE:
                     time.sleep(0.005)
                 stop_where_one_has_ended(views)
