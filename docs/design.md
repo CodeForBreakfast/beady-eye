@@ -2042,8 +2042,9 @@ otherwise go on showing them as they were. These list at once:
 
 - **the first collection and `^R`**, and a config the reader has written, which
   each ask for everything;
-- **a session with no listing to keep**: one that has just started, and one
-  that was asked and did not answer;
+- **a session with no listing to keep**: one that has just started, one that
+  has stopped and started again under the same name, which a new socket shows,
+  and one that was asked and did not answer;
 - **a collection that would flag what the last drawing did not**, where the
   flag rests on what a listing holds or lacks: a claim with no live agent, a
   closed bead whose pane is still open, a conflict between a bead and a pane,
@@ -2058,7 +2059,9 @@ otherwise go on showing them as they were. These list at once:
   only once the agents have been listed since it came to the bead.
 
 A listing that names other beads than a project was last read under has that
-project read again, because a pane can bring a tree onto the screen.
+project read again, because a pane can bring a tree onto the screen. A session
+that does not answer says nothing of what its panes name, so while one is
+silent only a bead newly named counts.
 
 Only a listing that starts a process is kept. The herdr app's terminals are
 listed at every collection, over the connection held open for them. A command

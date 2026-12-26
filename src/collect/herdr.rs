@@ -61,6 +61,14 @@ impl SessionList {
             .collect()
     }
 
+    /// Where the socket of each session is, where herdr says.
+    fn sockets(&self) -> BTreeMap<String, PathBuf> {
+        self.sessions
+            .iter()
+            .filter_map(|session| Some((session.name.clone(), session.socket_path.clone()?)))
+            .collect()
+    }
+
     /// Every place that is written to when a session starts or stops: each
     /// session's directory and its socket, the directory each of those is in,
     /// and the one the default session keeps the named ones in. Nothing where herdr leaves one unsaid, or lists no session to say
@@ -91,6 +99,8 @@ impl SessionList {
 struct Listed {
     at: Instant,
     running: Vec<String>,
+    /// Each session's socket, by the session's name.
+    sockets: BTreeMap<String, PathBuf>,
     stood: BTreeMap<PathBuf, Option<SystemTime>>,
 }
 
@@ -104,11 +114,14 @@ fn as_they_stand<'p>(
 ) -> BTreeMap<PathBuf, Option<SystemTime>> {
     places
         .into_iter()
-        .map(|place| {
-            let written = std::fs::symlink_metadata(place).and_then(|held| held.modified());
-            (place.clone(), written.ok())
-        })
+        .map(|place| (place.clone(), written_at(place)))
         .collect()
+}
+
+fn written_at(place: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(place)
+        .and_then(|held| held.modified())
+        .ok()
 }
 
 /// One pane as herdr writes it.
@@ -211,6 +224,7 @@ impl Agents for Herdr<'_> {
             Listed {
                 at: Instant::now(),
                 running: running.clone(),
+                sockets: sessions.sockets(),
                 stood: places
                     .into_iter()
                     .map(|place| {
@@ -229,6 +243,11 @@ impl Agents for Herdr<'_> {
 
     fn listing_starts_a_process(&self, _session: &str) -> bool {
         true
+    }
+
+    /// When the session's socket was made, which a server does as it starts.
+    fn server_started_at(&self, session: &str) -> Option<SystemTime> {
+        written_at(self.listed().as_ref()?.sockets.get(session)?)
     }
 
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
@@ -788,6 +807,28 @@ mod tests {
         kept.starts();
         assert_eq!(running(), ["kadath"]);
         assert_eq!(listings(&runner), 4);
+    }
+
+    /// A server that starts again between two asks is listed as running both
+    /// times, and its socket is what says it is another server.
+    #[test]
+    fn a_restarted_server_is_told_from_the_one_before_it() {
+        let kept = Kept::named("herdr-session-restarted");
+        let runner = FakeRunner::default().with(LISTING, &kept.listing(true));
+        let herdr = Herdr::new(&runner);
+        let started = || {
+            assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
+            herdr.server_started_at("kadath")
+        };
+
+        let first = started();
+        assert!(first.is_some());
+        assert_eq!(started(), first);
+
+        kept.stops();
+        kept.starts();
+
+        assert_ne!(started(), first);
     }
 
     /// The default session alone names no session's directory but its own,

@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::Deserialize;
@@ -423,6 +423,10 @@ impl<A: Agents> Agents for WithHc<'_, A> {
         self.holding(session).listing_starts_a_process(session)
     }
 
+    fn server_started_at(&self, session: &str) -> Option<SystemTime> {
+        self.holding(session).server_started_at(session)
+    }
+
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
         self.holding(&pane.session).read(pane, lines)
     }
@@ -688,6 +692,19 @@ mod tests {
 
         assert!(both.listing_starts_a_process(A_SESSION));
         assert!(!both.listing_starts_a_process(SESSION));
+    }
+
+    #[test]
+    fn a_servers_start_is_asked_of_the_provider_that_runs_it() {
+        let runner = FakeRunner::default();
+        let started = Some(SystemTime::UNIX_EPOCH);
+        let both = WithHc::new(
+            crate::collect::agents::testing::Fake::default().started_at(SystemTime::UNIX_EPOCH),
+            Hc::new(&runner, None),
+        );
+
+        assert_eq!(both.server_started_at(A_SESSION), started);
+        assert_eq!(both.server_started_at(SESSION), None);
     }
 
     /// Asking which sessions there are is free: every `hc` command starts the

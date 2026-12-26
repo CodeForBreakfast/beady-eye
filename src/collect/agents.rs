@@ -9,6 +9,8 @@
 //! thread reading keys are made asynchronous in `collect::panes`, once, over
 //! whichever provider a run was given.
 
+use std::time::SystemTime;
+
 use crate::collect::run::{LeftRunning, RunFailure};
 use crate::model::types::{Pane, PaneKey};
 
@@ -34,6 +36,13 @@ pub trait Agents: Send + Sync {
     /// view keeps the answer for a while rather than ask at every collection.
     fn listing_starts_a_process(&self, _session: &str) -> bool {
         false
+    }
+
+    /// When the server answering for `session` started, where the provider
+    /// can say without starting a process. A session under the same name
+    /// whose server started at another time holds other panes.
+    fn server_started_at(&self, _session: &str) -> Option<SystemTime> {
+        None
     }
 
     /// The last `lines` rows one pane drew, in the styling it drew them in.
@@ -104,6 +113,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).listing_starts_a_process(session)
     }
 
+    fn server_started_at(&self, session: &str) -> Option<SystemTime> {
+        (**self).server_started_at(session)
+    }
+
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
         (**self).read(pane, lines)
     }
@@ -139,7 +152,8 @@ mod tests {
     fn a_shared_provider_answers_as_the_one_it_holds() {
         let alone = Fake::holding(vec![pane("w:p1", "/srv/work", PaneStatus::Idle)])
             .showing("w:p1", ["what the pane drew"])
-            .listed_by_a_process();
+            .listed_by_a_process()
+            .started_at(SystemTime::UNIX_EPOCH);
         let shared: Arc<dyn Agents> = Arc::new(alone);
 
         assert_eq!(shared.name(), THE_FAKE);
@@ -152,6 +166,10 @@ mod tests {
             "w:p1"
         );
         assert!(shared.listing_starts_a_process(A_SESSION));
+        assert_eq!(
+            shared.server_started_at(A_SESSION),
+            Some(SystemTime::UNIX_EPOCH)
+        );
         assert_eq!(
             shared.read(&key("w:p1"), 1).expect("the pane was staged"),
             ["what the pane drew"]
@@ -268,6 +286,7 @@ pub mod testing {
         reads: BTreeMap<PaneKey, Result<Vec<String>, RunFailure>>,
         focus: Option<RunFailure>,
         listed_by_a_process: bool,
+        started_at: Option<SystemTime>,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -301,6 +320,12 @@ pub mod testing {
         /// This provider, starting a process for each listing, as herdr does.
         pub fn listed_by_a_process(mut self) -> Self {
             self.listed_by_a_process = true;
+            self
+        }
+
+        /// This provider, with the server of each session started at `at`.
+        pub fn started_at(mut self, at: SystemTime) -> Self {
+            self.started_at = Some(at);
             self
         }
 
@@ -388,6 +413,10 @@ pub mod testing {
 
         fn listing_starts_a_process(&self, _session: &str) -> bool {
             self.listed_by_a_process
+        }
+
+        fn server_started_at(&self, _session: &str) -> Option<SystemTime> {
+            self.started_at
         }
 
         fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {

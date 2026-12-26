@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::{mpsc, Arc, OnceLock};
+use std::time::SystemTime;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -209,8 +210,9 @@ pub struct Collection {
     /// The flags of the last drawing that rest on a listing.
     flags: BTreeSet<Flag>,
     /// Each project last read while some session's panes were kept from an
-    /// earlier listing, with the beads they named in it. Its trees are the
-    /// ones those panes lead to, so panes naming others have it read again.
+    /// earlier listing, or were not to be had, with the beads the panes in
+    /// hand named in it. Its trees are the ones those panes lead to, so panes
+    /// naming others have it read again.
     named_by_kept_panes: BTreeMap<String, BTreeSet<String>>,
     /// The projects the scope left out that held a drawn bead's blocker. Each
     /// is read from the collection that needed it onwards. Kept here
@@ -378,11 +380,26 @@ struct Provided {
     listed_to_keep: bool,
 }
 
+impl Provided {
+    /// Whether every session was listed now and answered, so the panes are
+    /// the ones there are.
+    fn is_every_pane_now(&self) -> bool {
+        self.due_at.is_none() && self.is_from_every_session()
+    }
+
+    /// Whether every session's panes are here, listed now or kept.
+    fn is_from_every_session(&self) -> bool {
+        self.provider.state.answered() && self.provider.unanswered().next().is_none()
+    }
+}
+
 /// The panes one session last answered with.
 struct LastAnswered {
     panes: Vec<Pane>,
     /// When, or nothing where it has been asked since and did not answer.
     at: Option<DateTime<Utc>>,
+    /// When the server that answered had started, where the provider says.
+    server_started_at: Option<SystemTime>,
 }
 
 impl LastAnswered {
@@ -556,7 +573,8 @@ impl Collection {
     }
 
     /// The projects last read over kept panes in which the panes of `listed`
-    /// name other beads.
+    /// name other beads. A session that did not answer may still name what it
+    /// did, so without it only a bead newly named counts.
     fn named_otherwise_by(&self, listed: &Provided, cfg: &Config) -> BTreeSet<String> {
         if !listed.listed_to_keep || self.named_by_kept_panes.is_empty() {
             return BTreeSet::new();
@@ -566,7 +584,14 @@ impl Collection {
             .filter(|project| {
                 self.named_by_kept_panes
                     .get(&project.name)
-                    .is_some_and(|named| *named != named_in(project, &listed.panes, cfg))
+                    .is_some_and(|before| {
+                        let named = named_in(project, &listed.panes, cfg);
+                        if listed.is_from_every_session() {
+                            named != *before
+                        } else {
+                            !named.is_subset(before)
+                        }
+                    })
             })
             .map(|project| project.name.clone())
             .collect()
@@ -856,7 +881,7 @@ impl Collection {
     ) {
         self.found.clear();
         let reading = self.widened(cfg);
-        if listed.due_at.is_none() {
+        if listed.is_every_pane_now() {
             self.named_by_kept_panes.clear();
         } else {
             for project in reading.read().filter(|project| named(&project.name)) {
@@ -1442,12 +1467,14 @@ impl Collection {
     /// panes this run is missing.
     ///
     /// The provider is asked which sessions it runs, once, and then each session
-    /// for its panes, but for one whose last answer cost a process and is
-    /// less than `kept_for` old, which that answer stands for. A session that will not answer is a finding about that
-    /// session and takes nothing from the others: its state is carried beside
-    /// the panes of the sessions that did answer, which are drawn as they would
-    /// be had it never existed. A provider that will not say which sessions it
-    /// runs is the older, whole failure, and holds no session to report.
+    /// for its panes, but for one whose last answer cost a process, is less
+    /// than `kept_for` old and came from the server running now, which that
+    /// answer stands for. A session that will not
+    /// answer is a finding about that session and takes nothing from the others:
+    /// its state is carried beside the panes of the sessions that did answer,
+    /// which are drawn as they would be had it never existed. A provider that will
+    /// not say which sessions it runs is the older, whole failure, and holds no
+    /// session to report.
     ///
     /// It is still `Answering`, and that is the report rather than a gap in it.
     /// A partial answer is not a fact about the provider — the provider said
@@ -1506,10 +1533,11 @@ impl Collection {
         let mut listed_to_keep = false;
         for name in sessions {
             let is_kept = agents.listing_starts_a_process(&name);
+            let server_started_at = agents.server_started_at(&name);
             let kept_since = self
                 .last_answered
                 .get(&name)
-                .filter(|_| is_kept)
+                .filter(|answered| is_kept && answered.server_started_at == server_started_at)
                 .and_then(|answered| answered.standing_since(kept_for, now));
             let state = if let Some(at) = kept_since {
                 listed_at = listed_at.min(at);
@@ -1528,6 +1556,7 @@ impl Collection {
                     LastAnswered {
                         panes: listed,
                         at: Some(now),
+                        server_started_at,
                     },
                 );
                 SessionState::Answering
@@ -3247,6 +3276,28 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         no_panes().listed_by_a_process()
     }
 
+    /// Two beads that are drawn only while a pane names them.
+    const CLOSED: &str = r#"[
+      {"id":"dun-3","title":"finished long ago","status":"closed",
+       "priority":2,"issue_type":"task"},
+      {"id":"dun-4","title":"finished since","status":"closed",
+       "priority":2,"issue_type":"task"}
+    ]"#;
+
+    fn naming_the_closed() -> Provider {
+        Provider::holding(vec![named(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "dun-3",
+        )])
+        .listed_by_a_process()
+    }
+
+    fn roots(snap: &Snapshot) -> Vec<&str> {
+        let mut roots: Vec<&str> = snap.trees.iter().map(|tree| tree.root.as_str()).collect();
+        roots.sort_unstable();
+        roots
+    }
+
     /// A view left open, collecting as time passes.
     struct Open {
         standing: Collection,
@@ -3294,6 +3345,21 @@ when = {{ labels = "human-move", issue_type = "gate" }}
                 Filter::All,
                 now() + after,
             )
+        }
+
+        /// What the view shows of `tree` redrawn with no news of it, and how
+        /// often its tracker was asked.
+        fn redraws(
+            &mut self,
+            after: TimeDelta,
+            tree: &str,
+            agents: &Provider,
+        ) -> (Snapshot, usize) {
+            let trackers = dunwich_with(dunwich_holding(tree).without_a_fingerprint());
+            let snap =
+                self.standing
+                    .redraw(&self.cfg, agents, &trackers, Filter::All, now() + after);
+            (snap, asked_of(&trackers, "dunwich"))
         }
     }
 
@@ -3609,32 +3675,79 @@ when = {{ labels = "human-move", issue_type = "gate" }}
     /// tree, without waiting for the project's own next read.
     #[test]
     fn a_bead_a_pane_has_since_named_is_drawn_at_the_next_listing() {
-        let tree = r#"[{"id":"dun-3","title":"finished long ago","status":"closed",
-                        "priority":2,"issue_type":"task"}]"#;
-        let naming = || {
-            Provider::holding(vec![named(
-                pane("w:p1", DUNWICH, PaneStatus::Working),
-                "dun-3",
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+        let kept = view.reads(seconds(9), CLOSED, &naming_the_closed());
+        assert!(kept.trees.is_empty(), "{:?}", kept.trees);
+
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(tree_of(&listed, "dunwich").root, "dun-3");
+        let (_, asked) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(asked, 0, "a listing naming the same beads reads nothing");
+    }
+
+    /// A listing that failed says nothing of which beads the panes name, so
+    /// the one that comes back is still held against what they named before.
+    #[test]
+    fn a_bead_a_pane_has_since_named_is_drawn_once_a_failed_listing_comes_back() {
+        for failing in [
+            Provider::unlistable(wedged()),
+            nobody().not_answering_for(A_SESSION, wedged()),
+        ] {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), CLOSED, &nobody());
+            view.reads(seconds(9), CLOSED, &naming_the_closed());
+            view.redraws(seconds(10), CLOSED, &failing);
+
+            let (back, _) = view.redraws(seconds(11), CLOSED, &naming_the_closed());
+            assert_eq!(tree_of(&back, "dunwich").root, "dun-3");
+        }
+    }
+
+    /// Reading a project again for a bead that one session names, while
+    /// another does not answer, does not settle what the other names.
+    #[test]
+    fn a_bead_a_silent_session_names_is_drawn_once_it_answers() {
+        let both = || {
+            Provider::holding(vec![
+                named(pane("w:p1", DUNWICH, PaneStatus::Working), "dun-4"),
+                in_session(
+                    named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+                    "kadath",
+                ),
+            ])
+            .listed_by_a_process()
+        };
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+        view.reads(seconds(9), CLOSED, &nobody());
+
+        let silent = both().not_answering_for("kadath", wedged());
+        let (one, _) = view.redraws(seconds(10), CLOSED, &silent);
+        assert_eq!(roots(&one), ["dun-4"]);
+        let (answered, _) = view.redraws(seconds(11), CLOSED, &both());
+        assert_eq!(roots(&answered), ["dun-3", "dun-4"]);
+    }
+
+    /// A session that did not answer has not stopped naming its beads, so
+    /// the trees they brought stand until the project's own next read.
+    #[test]
+    fn a_silent_session_takes_no_tree_before_its_projects_next_read() {
+        let in_kadath = || {
+            Provider::holding(vec![in_session(
+                named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+                "kadath",
             )])
             .listed_by_a_process()
         };
         let mut view = Open::reading(one_project());
-        view.reads(seconds(0), tree, &nobody());
-        let kept = view.reads(seconds(9), tree, &naming());
-        assert!(kept.trees.is_empty(), "{:?}", kept.trees);
+        view.reads(seconds(0), CLOSED, &in_kadath());
+        view.reads(seconds(9), CLOSED, &in_kadath());
 
-        let mut redrawn = |agents: &Provider| {
-            let trackers = dunwich_with(dunwich_holding(tree).without_a_fingerprint());
-            let at = now() + seconds(10);
-            let snap = view
-                .standing
-                .redraw(&view.cfg, agents, &trackers, Filter::All, at);
-            (snap, asked_of(&trackers, "dunwich"))
-        };
-        let (listed, _) = redrawn(&naming());
-        assert_eq!(tree_of(&listed, "dunwich").root, "dun-3");
-        let (_, asked) = redrawn(&naming());
-        assert_eq!(asked, 0, "a listing naming the same beads reads nothing");
+        let silent = in_kadath().not_answering_for("kadath", wedged());
+        let (snap, asked) = view.redraws(seconds(10), CLOSED, &silent);
+        assert_eq!(roots(&snap), ["dun-3"]);
+        assert_eq!(asked, 0);
     }
 
     #[test]
@@ -3655,6 +3768,26 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(listings(&agents), 1);
     }
 
+    /// A listing asked for before the last is due can fail as well, and what
+    /// the session said before it is not drawn as its answer again.
+    #[test]
+    fn a_session_that_did_not_answer_early_is_asked_again_at_the_next_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &in_p1());
+        let failing = in_p1().not_answering_for(A_SESSION, wedged());
+        view.collects(seconds(1), &tree, &failing, &Wanted::Everything);
+
+        let snap = view.reads(seconds(2), &tree, &failing);
+
+        assert_eq!(listings(&failing), 2);
+        assert_eq!(
+            snap.agents.unanswered().collect::<Vec<_>>(),
+            [A_SESSION],
+            "a session that will not answer is said to be silent"
+        );
+    }
+
     /// A provider that would not say which sessions it runs is one that
     /// failed too, so what its sessions said before it is not kept past it.
     #[test]
@@ -3668,6 +3801,23 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         view.reads(seconds(2), &tree, &agents);
 
         assert_eq!(listings(&agents), 1);
+    }
+
+    /// A session stopped and started again between two collections runs
+    /// under the same name and holds none of the panes it did.
+    #[test]
+    fn a_session_restarted_under_the_same_name_is_listed_at_once() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let before = in_p1().started_at(SystemTime::UNIX_EPOCH);
+        view.reads(seconds(0), &tree, &before);
+        view.reads(seconds(1), &tree, &before);
+        assert_eq!(listings(&before), 1);
+
+        let after = in_p1().started_at(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+        view.reads(seconds(2), &tree, &after);
+        view.reads(seconds(3), &tree, &after);
+        assert_eq!(listings(&after), 1);
     }
 
     /// A session that starts is listed at the next collection, and one that
