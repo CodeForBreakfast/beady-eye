@@ -2035,16 +2035,18 @@ on everything else it did while nothing moved. Measured 2026-12-26 on a quiet
 tree, over 24 minutes side by side: 1.67% of a core asking at every
 collection, and 0.99% asking at most every ten seconds.
 
-So **a collection draws over the panes a session last listed while that listing
-is younger than `[tui] agent_refresh_seconds`**, ten by default, and asks the
-session again once it is not. A collection that comes back over a kept listing
-says when the next is due, and the loop has the agents listed then if no
-project's news has by that time. A view that rarely reads a project would
-otherwise go on showing them as they were. So an agent's change shows at most
-one interval later than it would with every collection listing. A collection
-that listed every session itself says no time, and the next one lists or says.
-The interval only ever takes listings away: a view of one project read every
-30 seconds lists every 30 seconds. These list at once:
+So **a collection draws over the panes each session last listed until `[tui]
+agent_refresh_seconds` have passed since every session was asked**, ten by
+default, and then asks them all again. They are asked together, because
+sessions each due at a time of its own would wake a view that reads nothing at
+each of them. A collection that comes back over a kept listing says when the
+next is due, and the loop has the agents listed then if no project's news has
+by that time. A view that rarely reads a project would otherwise go on showing
+them as they were. So an agent's change shows at most one interval later than
+it would with every collection listing. A collection that listed every session
+itself says no time, and the next one lists or says. The interval only ever
+takes listings away: a view of one project read every 30 seconds lists every 30
+seconds. These list at once:
 
 - **the first collection and `^R`**, and a config the reader has written, which
   each ask for everything;
@@ -2068,10 +2070,9 @@ The interval only ever takes listings away: a view of one project read every
   only once the agents have been listed since it came to the bead.
 
 `herdr session list` is asked outright for `^R`, for a new flag and on such a
-claim, whatever the last one said, and otherwise once the last outright ask is
-as old as the interval. A collection that went by an earlier one says when that
-is due too, so a session caught as it started shows at most one interval later,
-even where no other session is running.
+claim, whatever the last one said, and otherwise with the agents once the
+interval is up. So a session caught as it started shows at most one interval
+later, even where no other session is running.
 
 A listing that names other beads than a project was last read under has that
 project read again, because a pane can bring a tree onto the screen. A project

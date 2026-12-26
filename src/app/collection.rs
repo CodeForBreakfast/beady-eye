@@ -375,8 +375,8 @@ struct Provided {
     panes: Vec<Pane>,
     out_of_reach: OutOfReach,
     provider: AgentProvider,
-    /// When the first of the earlier listings this went by is due again, of
-    /// the sessions or of one's panes, or nothing where all were made now.
+    /// When the earlier listings this went by are due again, or nothing where
+    /// every one was made now.
     due_at: Option<DateTime<Utc>>,
 }
 
@@ -397,12 +397,6 @@ struct LastAnswered {
     /// Since when it may have opened a pane no listing here shows, or nothing
     /// where each collection since it answered has asked it.
     unseen_since: Option<DateTime<Utc>>,
-}
-
-/// Whether an answer given `at` is less than `kept_for` old. A clock put back
-/// says nothing about how long ago it was.
-fn still_stands(at: DateTime<Utc>, kept_for: TimeDelta, now: DateTime<Utc>) -> bool {
-    at <= now && now - at < kept_for
 }
 
 /// One project's events journal as a collection has read it.
@@ -1472,7 +1466,7 @@ impl Collection {
     ///
     /// The provider is asked which sessions it runs, once, and outright where it
     /// has not been for `kept_for`. Each session is then asked for its panes, but
-    /// for one whose last answer cost a process, is less than `kept_for` old and
+    /// for one whose last answer cost a process, came since that outright ask and
     /// is known to have come from the server running now, which that answer
     /// stands for. A session that will not
     /// answer is a finding about that session and takes nothing from the others:
@@ -1512,14 +1506,17 @@ impl Collection {
         kept_for: TimeDelta,
         now: DateTime<Utc>,
     ) -> Provided {
-        let due_after = |at: DateTime<Utc>| {
+        // One instant for every listing, because sessions each due at a time
+        // of their own would wake a view that reads nothing at each of them.
+        // A clock put back says nothing about how long ago that was.
+        let kept_since = self
+            .sessions_asked_at
+            .filter(|&at| agents.keeps_its_sessions() && at <= now && now - at < kept_for);
+        let due_at = kept_since.map(|at| {
             at.checked_add_signed(kept_for)
                 .unwrap_or(DateTime::<Utc>::MAX_UTC)
-        };
-        let sessions_since = self
-            .sessions_asked_at
-            .filter(|&at| agents.keeps_its_sessions() && still_stands(at, kept_for, now));
-        let sessions = if sessions_since.is_some() {
+        });
+        let sessions = if kept_since.is_some() {
             agents.sessions()
         } else {
             self.sessions_asked_at = Some(now);
@@ -1550,20 +1547,18 @@ impl Collection {
         let mut panes = Vec::new();
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
-        let mut due_at = sessions_since.map(due_after);
         let heard_before = self.sessions_heard_at.replace(now);
         for name in sessions {
             let server_started_at = agents.server_started_at(&name);
-            let is_kept = agents.listing_starts_a_process(&name) && server_started_at.is_some();
-            let kept_since = self
+            let is_kept = kept_since.is_some()
+                && agents.listing_starts_a_process(&name)
+                && server_started_at.is_some();
+            let answered_at = self
                 .last_answered
                 .get(&name)
                 .filter(|answered| is_kept && answered.server_started_at == server_started_at)
-                .and_then(|answered| answered.at)
-                .filter(|&at| still_stands(at, kept_for, now));
-            let state = if let Some(at) = kept_since {
-                let due = due_after(at);
-                due_at = Some(due_at.map_or(due, |soonest| soonest.min(due)));
+                .and_then(|answered| answered.at);
+            let state = if let Some(at) = answered_at {
                 if let Some(answered) = self.last_answered.get_mut(&name) {
                     answered.unseen_since = Some(at);
                     panes.extend(answered.panes.iter().cloned());
@@ -3989,6 +3984,29 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         let stopped = view.reads(seconds(2), &tree, &in_p1());
         assert_eq!(loose(&stopped), Vec::<String>::new());
+    }
+
+    /// A session that starts between two listings joins the others at the
+    /// next. Listed each at its own time, they would have a view that reads
+    /// nothing woken again and again.
+    #[test]
+    fn sessions_first_listed_apart_are_next_listed_together() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let both = Provider::holding(vec![
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            in_session(pane("w:p2", DUNWICH, PaneStatus::Working), "kadath"),
+        ])
+        .listed_by_a_process();
+        view.reads(seconds(0), &tree, &in_p1());
+        let started = view.reads(seconds(5), &tree, &both);
+        assert_eq!(listings(&both), 1);
+        assert_eq!(started.agents_due_at, Some(now() + seconds(10)));
+
+        let due = view.reads(seconds(10), &tree, &both);
+
+        assert_eq!(listings(&both), 3);
+        assert_eq!(due.agents_due_at, None);
     }
 
     /// A release rests on the claim having no live agent, so nothing kept
