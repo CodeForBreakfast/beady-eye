@@ -294,8 +294,10 @@ pub(super) struct Reader<'a> {
     out_of_reach: &'a OutOfReach,
 }
 
-/// The pane and the agent session a bead names.
-type Agent<'b> = (Option<&'b String>, Option<&'b String>);
+/// The pane and the agent session a bead names, and whether that agent may be
+/// in a pane a silent session opened unseen, which goes by when the bead was
+/// written.
+type Agent<'b> = (Option<&'b String>, Option<&'b String>, bool);
 
 impl<'a> Reader<'a> {
     pub(super) fn of(
@@ -335,11 +337,12 @@ impl<'a> Reader<'a> {
     fn agent_of<'b>(&self, bead: &'b Bead) -> Option<Agent<'b>> {
         let pane = bead.metadata.get(&self.join.pane_key);
         let session = bead.metadata.get(&self.join.agent_session_key);
+        let is_hidden = self.out_of_reach.may_hide_the_agent_of(bead);
         let is_joined = pane.is_some_and(|pane| self.panes.contains(pane.as_str()))
             || session.is_some_and(|session| self.sessions.contains(session.as_str()))
             || self.named_by_a_pane.contains(bead.id.as_str())
-            || self.out_of_reach.may_hide_the_agent_of(bead);
-        is_joined.then_some((pane, session))
+            || is_hidden;
+        is_joined.then_some((pane, session, is_hidden))
     }
 
     /// The agent named by each bead of the trees `work` roots that names one.
@@ -1217,8 +1220,25 @@ mod tests {
             self.claims[bead]["updated_at"] = at.to_rfc3339().into();
         }
 
+        /// A bead is written over with its claim left as it was, or a pane
+        /// passes to another agent.
+        fn a_claim_and_its_pane_part(&mut self, at: DateTime<Utc>) {
+            if self.panes.is_empty() || self.dice.once_in(2) {
+                let bead = self.dice.roll(self.claims.len());
+                self.claims[bead]["updated_at"] = at.to_rfc3339().into();
+                return;
+            }
+            let passes = self.dice.roll(self.panes.len());
+            let held = self.panes.remove(passes);
+            self.opened += 1;
+            let taken = holding_agent(held, &format!("sess-{}", self.opened));
+            self.panes.insert(passes, taken);
+        }
+
         fn trackers(&self) -> Fakes {
-            let mut beads = vec![json!({"id": "dun-7", "title": "as filed", "status": "open"})];
+            let mut beads = ["dun-7", "dun-9"]
+                .map(|id| json!({"id": id, "title": "as filed", "status": "open"}))
+                .to_vec();
             beads.extend(self.claims.iter().cloned());
             let rows = Value::Array(beads).to_string();
             Fakes::default().with(
@@ -1300,6 +1320,56 @@ mod tests {
         }
         assert!(held_back >= 20, "held back {held_back} times");
         assert!(raised >= 20, "raised {raised} flags");
+    }
+
+    /// What such a view draws, on everything or on a tree no agent is in, is
+    /// what it would draw by building every tree again.
+    #[test]
+    fn a_view_beside_a_silent_session_draws_as_building_every_tree_again_would() {
+        const WORLDS: u64 = 100;
+        const CHANGES: i64 = 20;
+
+        let mut cfg = crate::app::fixtures::one_project();
+        cfg.tui.agent_refresh_seconds = 4;
+        let mut built_nothing = 0;
+        for seed in 1..=WORLDS {
+            let mut seats = Seats::of(seed);
+            let focus = seats.dice.once_in(2).then(|| BeadKey {
+                project: "dunwich".to_string(),
+                id: "dun-9".to_string(),
+            });
+            let [mut view, mut rebuilt] = std::array::from_fn(|_| {
+                let mut collection = Collection::default();
+                collection.focus_on(focus.clone());
+                collection
+            });
+            let mut last: Option<Snapshot> = None;
+            for change in 0..=CHANGES {
+                let at = now() + TimeDelta::seconds(change);
+                let (trackers, provider) = (seats.trackers(), seats.provider());
+                let drawn_by = |collection: &mut Collection| {
+                    collection.collect_news_of_every_project(&cfg, &provider, &trackers, at)
+                };
+                rebuilt.forget_the_last_drawing();
+                let drawn = drawn_by(&mut view);
+                assert_eq!(
+                    drawn,
+                    drawn_by(&mut rebuilt),
+                    "world {seed}, change {change}"
+                );
+                if let Some(last) = &last {
+                    built_nothing += usize::from(hands_on_the_trees_of(&drawn, last));
+                }
+                last = Some(drawn);
+                let moves_at = at + TimeDelta::milliseconds(500);
+                match seats.dice.once_in(2) {
+                    true => seats.moves(moves_at),
+                    false => seats.a_claim_and_its_pane_part(moves_at),
+                }
+            }
+        }
+        let share = built_nothing * 100 / (WORLDS as usize * CHANGES as usize);
+        assert!(share >= 10, "only {share}% of changes built nothing");
     }
 
     // ---- each kind of change --------------------------------------------
@@ -1863,6 +1933,42 @@ mod tests {
         }
     }
 
+    /// What a view on `dun-1` draws of the first reading and then of the
+    /// second, once a session last listed three seconds in has gone silent,
+    /// and what it would by building every tree again. `answering` are the
+    /// panes of the session that still answers.
+    fn drawn_once_kadath_is_silent(answering: &[Pane], readings: [&Fakes; 2]) -> [Snapshot; 3] {
+        let cfg = crate::app::fixtures::two_projects();
+        let in_kadath = in_session(pane("w:p9", DUNWICH, PaneStatus::Working), "kadath");
+        let both = Provider::holding([answering, &[in_kadath]].concat()).listed_by_a_process();
+        let silent = Provider::holding(answering.to_vec())
+            .listed_by_a_process()
+            .not_answering_for("kadath", unanswered());
+        let draw = |collection: &mut Collection, panes: &Provider, held: &Fakes, after| {
+            collection.focus_on(BTreeSet::from([BeadKey {
+                project: "dunwich".to_string(),
+                id: "dun-1".to_string(),
+            }]));
+            let at = now() + TimeDelta::seconds(after);
+            collection.collect_news_of_every_project(&cfg, panes, held, at)
+        };
+        let [first, later] = readings;
+        let [mut standing, mut rebuilt] = std::array::from_fn(|_| {
+            let mut collection = Collection::default();
+            draw(&mut collection, &both, first, 0);
+            draw(&mut collection, &both, first, 3);
+            collection
+        });
+        let before = draw(&mut standing, &silent, first, 10);
+        draw(&mut rebuilt, &silent, first, 10);
+        rebuilt.forget_the_last_drawing();
+        [
+            before,
+            draw(&mut standing, &silent, later, 11),
+            draw(&mut rebuilt, &silent, later, 11),
+        ]
+    }
+
     /// A session has gone silent, and may have opened a pane since it was
     /// last listed. A claim written since then may be held in it, and covers
     /// a drawn bead beneath it, whatever tree the claim is in.
@@ -1879,39 +1985,32 @@ mod tests {
             row(&mut beads, above)["updated_at"] = "2026-08-30T12:00:05Z".into();
             let later = held_by(&beads, &[]);
 
-            let cfg = crate::app::fixtures::two_projects();
-            let answering = Provider::holding(vec![in_session(
-                pane("w:p1", DUNWICH, PaneStatus::Working),
-                "kadath",
-            )])
-            .listed_by_a_process();
-            let silent = Provider::holding(Vec::new())
-                .listed_by_a_process()
-                .not_answering_for("kadath", unanswered());
-            let draw = |collection: &mut Collection, panes: &Provider, held: &Fakes, after| {
-                collection.focus_on(BTreeSet::from([BeadKey {
-                    project: "dunwich".to_string(),
-                    id: "dun-1".to_string(),
-                }]));
-                let at = now() + TimeDelta::seconds(after);
-                collection.collect_news_of_every_project(&cfg, panes, held, at)
-            };
-            let [mut standing, mut rebuilt] = std::array::from_fn(|_| {
-                let mut collection = Collection::default();
-                draw(&mut collection, &answering, &first, 0);
-                draw(&mut collection, &answering, &first, 3);
-                collection
-            });
+            let [before, after, rebuilt] = drawn_once_kadath_is_silent(&[], [&first, &later]);
 
-            let before = draw(&mut standing, &silent, &first, 10);
-            let after = draw(&mut standing, &silent, &later, 11);
-            draw(&mut rebuilt, &silent, &first, 10);
-            rebuilt.forget_the_last_drawing();
-
-            assert_eq!(after, draw(&mut rebuilt, &silent, &later, 11), "{above}");
+            assert_eq!(after, rebuilt, "{above}");
             let findings = |drawn: &Snapshot| drawn.trees[0].counts.anomalies;
             assert_eq!((findings(&before), findings(&after)), (1, 0), "{above}");
         }
+    }
+
+    /// A claim that names one agent's session and a pane another now holds is a
+    /// conflict, said on any view. Written since a session that has gone silent
+    /// was last listed, it may name an agent in there, and is none.
+    #[test]
+    fn a_conflict_a_silent_session_may_settle_is_drawn_settled_at_once() {
+        let mut beads = dunwich_and_ferry();
+        let claim = row(&mut beads, "dun-5.1");
+        claim["metadata"] = json!({"agent_pane": "w:p1", "agent_session": "9a2e"});
+        claim["updated_at"] = "2026-08-29T12:00:00Z".into();
+        let first = held_by(&beads, &[]);
+        row(&mut beads, "dun-5.1")["updated_at"] = "2026-08-30T12:00:05Z".into();
+        let later = held_by(&beads, &[]);
+        let taken = holding_agent(pane("w:p1", DUNWICH, PaneStatus::Working), "77bf");
+
+        let [before, after, rebuilt] = drawn_once_kadath_is_silent(&[taken], [&first, &later]);
+
+        assert_eq!(after, rebuilt);
+        assert_eq!((before.conflicts.len(), after.conflicts.len()), (1, 0));
     }
 
     /// What the clock alone alters is drawn as it does so where a drawn bead
