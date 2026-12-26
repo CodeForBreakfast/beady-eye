@@ -28,6 +28,12 @@ pub trait Agents: Send + Sync {
     /// not running holds no pane and is not here.
     fn sessions(&self) -> Result<Vec<String>, RunFailure>;
 
+    /// The same, asked outright by a provider that otherwise keeps its answer
+    /// for a while.
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        self.sessions()
+    }
+
     /// Every pane one session holds, each with where it is working and what
     /// it is showing.
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure>;
@@ -105,6 +111,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).sessions()
     }
 
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        (**self).sessions_now()
+    }
+
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         (**self).list(session)
     }
@@ -142,6 +152,17 @@ mod tests {
     use crate::model::types::PaneStatus;
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
+
+    #[test]
+    fn a_shared_provider_is_asked_outright_which_sessions_it_runs() {
+        let shared: Arc<dyn Agents> = Arc::new(Fake::with_a_session_started_unseen("kadath"));
+
+        assert_eq!(shared.sessions().expect("it answers"), [A_SESSION]);
+        assert_eq!(
+            shared.sessions_now().expect("it answers"),
+            [A_SESSION, "kadath"]
+        );
+    }
 
     /// A run holds its provider as an `Arc` and asks it through that, so every
     /// question this crate ever puts to a provider goes through the forwarding
@@ -287,6 +308,7 @@ pub mod testing {
         focus: Option<RunFailure>,
         listed_by_a_process: bool,
         started_at: Option<SystemTime>,
+        starting_unseen: Option<String>,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -326,6 +348,22 @@ pub mod testing {
         /// This provider, with the server of each session started at `at`.
         pub fn started_at(mut self, at: SystemTime) -> Self {
             self.started_at = Some(at);
+            self
+        }
+
+        /// A provider running `session` with one pane in it, started unseen.
+        pub fn with_a_session_started_unseen(session: &str) -> Self {
+            Self::holding(vec![in_session(
+                pane("w:p1", "/srv/work", PaneStatus::Idle),
+                session,
+            )])
+            .starting_unseen(session)
+        }
+
+        /// This provider, with `session` started since it last listed the
+        /// ones it runs and nothing to say so.
+        pub fn starting_unseen(mut self, session: &str) -> Self {
+            self.starting_unseen = Some(session.to_string());
             self
         }
 
@@ -378,6 +416,12 @@ pub mod testing {
         }
 
         fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+            let mut sessions = self.sessions_now()?;
+            sessions.retain(|session| self.starting_unseen.as_ref() != Some(session));
+            Ok(sessions)
+        }
+
+        fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
             self.note(Asked::Sessions);
             if let Some(failure) = &self.sessions {
                 return Err(failure.clone());

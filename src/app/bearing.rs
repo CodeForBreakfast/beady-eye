@@ -1107,7 +1107,9 @@ mod tests {
                 }
                 flagged_early += usize::from(is_new && !was_due);
                 blamed = blames;
-                listed_at = drawn.agents_listed_at;
+                if drawn.agents_due_at.is_none() {
+                    listed_at = Some(at);
+                }
                 for _ in 0..world.dice.one_of(&[1, 1, 1, 2, 4]) {
                     world.moves();
                 }

@@ -207,8 +207,12 @@ pub struct Collection {
     /// Whether the bead window could offer a release, which has every
     /// session listed at every collection.
     on_a_release: bool,
-    /// The flags of the last drawing that rest on a listing.
-    flags: BTreeSet<Flag>,
+    /// The flags of the last drawing that rest on a listing, or nothing
+    /// before the first.
+    flags: Option<BTreeSet<Flag>>,
+    /// When every session was last asked for its panes with nothing kept from
+    /// an earlier listing, not even which sessions there are.
+    asked_outright_at: Option<DateTime<Utc>>,
     /// Each project last read while some session's panes were kept from an
     /// earlier listing, or were not to be had, with the beads the panes in
     /// hand named in it. Its trees are the ones those panes lead to, so panes
@@ -342,7 +346,6 @@ impl DrawnFrom {
                     panes,
                     out_of_reach,
                     provider,
-                    listed_at: _,
                     due_at: _,
                 },
             filter,
@@ -369,8 +372,6 @@ struct Provided {
     panes: Vec<Pane>,
     out_of_reach: OutOfReach,
     provider: AgentProvider,
-    /// When the session listed longest ago was listed.
-    listed_at: Option<DateTime<Utc>>,
     /// When the first of the sessions answered for by an earlier listing is
     /// due another, or nothing where every one was listed now.
     due_at: Option<DateTime<Utc>>,
@@ -526,9 +527,10 @@ impl Collection {
     /// agents as they stand now where `listing` says to or where a listing
     /// is due, and otherwise as they were last listed.
     ///
-    /// A drawing over an earlier listing that would flag what the last one
-    /// did not is made again over the agents as they stand now, because an
-    /// agent that has started or left since can be all there is to the flag.
+    /// A drawing that would flag what the last one did not is made again over
+    /// the agents as they stand now, because an agent that has started or
+    /// left since a listing, or that is in a session started since the
+    /// sessions were listed, can be all there is to the flag.
     #[allow(clippy::too_many_arguments)]
     fn drawn_after(
         &mut self,
@@ -546,22 +548,25 @@ impl Collection {
         // Read however few projects `named` names: the join it feeds is
         // across every project, and a project with a producer is never
         // polled, so a refresh naming it is a chance the agent join gets.
-        let kept_for = if listing || self.on_a_release {
-            TimeDelta::zero()
+        let asks_outright = listing || self.on_a_release;
+        let listed = if asks_outright {
+            self.every_pane_now(agents, now)
         } else {
-            cfg.tui.agent_refresh()
+            self.every_pane(agents, agents.sessions(), cfg.tui.agent_refresh(), now)
         };
-        let listed = self.every_pane(agents, kept_for, now);
-        let over_an_earlier_listing = listed.due_at.is_some();
         let named_otherwise = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named(project) || named_otherwise.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
         let flagged = self.flags.clone();
         let snapshot = self.drawn_over(cfg, trackers, listed, filter, now);
-        if !over_an_earlier_listing || self.flags.is_subset(&flagged) {
+        let is_newly_flagged = match (&self.flags, &flagged) {
+            (Some(flags), Some(flagged)) => !flags.is_subset(flagged),
+            _ => false,
+        };
+        if asks_outright || !is_newly_flagged {
             return snapshot;
         }
-        let listed = self.every_pane(agents, TimeDelta::zero(), now);
+        let listed = self.every_pane_now(agents, now);
         let named_otherwise = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named_otherwise.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
@@ -611,7 +616,7 @@ impl Collection {
         let ((snapshot, bearing), from) = self.drawn(cfg, trackers, from, now);
         self.replaced.clear();
         if !self.once {
-            self.flags = flags::resting_on_a_listing(&snapshot, &cfg.join);
+            self.flags = Some(flags::resting_on_a_listing(&snapshot, &cfg.join));
             self.last_drawn = Some(LastDrawn {
                 from,
                 cfg: cfg.clone(),
@@ -671,7 +676,7 @@ impl Collection {
             read_at: self.read_at(read_here),
             vouched_elsewhere: self.vouched_elsewhere(read_here),
             speaks_until: self.speaks_until(read_here),
-            agents_listed_at: from.listed.listed_at,
+            agents_listed_at: self.asked_outright_at,
             agents_due_at: from.listed.due_at,
             out_of_focus,
             ..last.snapshot.clone()
@@ -925,7 +930,7 @@ impl Collection {
                         in_config_order(&from.unanswered_by_the_watcher);
                     snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
                     snapshot.watcher_down = from.watcher_down;
-                    snapshot.agents_listed_at = from.listed.listed_at;
+                    snapshot.agents_listed_at = self.asked_outright_at;
                     snapshot.agents_due_at = from.listed.due_at;
                     return ((snapshot, bearing), from);
                 }
@@ -1239,7 +1244,6 @@ impl Collection {
             panes,
             out_of_reach,
             provider: agents,
-            listed_at: _,
             due_at: _,
         } = &from.listed;
         let rooted = cfg;
@@ -1458,6 +1462,13 @@ impl Collection {
             .filter_map(|(project, read)| Some((project, read.work.as_ref().ok()?)))
     }
 
+    /// Every pane as it stands now, with nothing kept from an earlier listing.
+    fn every_pane_now(&mut self, agents: &dyn Agents, now: DateTime<Utc>) -> Provided {
+        let listed = self.every_pane(agents, agents.sessions_now(), TimeDelta::zero(), now);
+        self.asked_outright_at = listed.provider.state.answered().then_some(now);
+        listed
+    }
+
     /// Every pane on the machine, how asking for them went, and the ids of the
     /// panes this run is missing.
     ///
@@ -1493,10 +1504,11 @@ impl Collection {
     fn every_pane(
         &mut self,
         agents: &dyn Agents,
+        sessions: Result<Vec<String>, RunFailure>,
         kept_for: TimeDelta,
         now: DateTime<Utc>,
     ) -> Provided {
-        let sessions = match agents.sessions() {
+        let sessions = match sessions {
             Ok(sessions) => sessions,
             Err(failure) => {
                 for answered in self.last_answered.values_mut() {
@@ -1511,7 +1523,6 @@ impl Collection {
                         sessions: Vec::new(),
                         pane_agents: BTreeMap::new(),
                     },
-                    listed_at: None,
                     due_at: None,
                 };
             }
@@ -1522,7 +1533,6 @@ impl Collection {
         let mut panes = Vec::new();
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
-        let mut listed_at = now;
         let mut due_at: Option<DateTime<Utc>> = None;
         for name in sessions {
             let is_kept = agents.listing_starts_a_process(&name);
@@ -1533,7 +1543,6 @@ impl Collection {
                 .filter(|answered| is_kept && answered.server_started_at == server_started_at)
                 .and_then(|answered| answered.standing_since(kept_for, now));
             let state = if let Some(at) = kept_since {
-                listed_at = listed_at.min(at);
                 let due = at
                     .checked_add_signed(kept_for)
                     .unwrap_or(DateTime::<Utc>::MAX_UTC);
@@ -1565,7 +1574,6 @@ impl Collection {
             provider: AgentProvider::answering(agents.name(), read, &panes),
             panes,
             out_of_reach,
-            listed_at: Some(listed_at),
             due_at,
         }
     }
@@ -3677,6 +3685,22 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(asked, 0, "a listing naming the same beads reads nothing");
     }
 
+    /// A project read under panes listed for that read is up to date with
+    /// them, so a bead a pane names later waits for the project's own next
+    /// read.
+    #[test]
+    fn a_project_read_under_a_listing_of_its_own_is_not_read_for_a_later_one() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+
+        let (listed, asked) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(roots(&listed), Vec::<&str>::new());
+        assert_eq!(asked, 0);
+
+        let read = view.reads(seconds(11), CLOSED, &naming_the_closed());
+        assert_eq!(roots(&read), ["dun-3"]);
+    }
+
     /// A listing that failed says nothing of which beads the panes name, so
     /// the one that comes back is still held against what they named before.
     #[test]
@@ -3877,18 +3901,77 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(listings(&agents), 3);
     }
 
-    /// A drawing says how old its listing is and when the next is due, and a
-    /// redraw made then lists, with no tracker read.
+    /// An agent in `kadath` that claims a bead, where herdr last listed that
+    /// session as stopped and nothing has moved to say it started.
+    fn in_a_session_started_unseen() -> Provider {
+        Provider::holding(vec![in_session(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "kadath",
+        )])
+        .listed_by_a_process()
+        .starting_unseen("kadath")
+    }
+
+    /// The panes were listed for this very collection, and of the sessions
+    /// known to be running, which is not all of them.
+    #[test]
+    fn a_claim_from_a_session_started_unseen_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = in_a_session_started_unseen();
+        let snap = view.reads(seconds(10), &a_root_over(CLAIMED_IN_P1), &agents);
+
+        assert_eq!(orphaned(&snap), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_reader_asking_for_everything_sees_a_session_started_unseen() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let flagged = view.reads(seconds(0), &tree, &nobody());
+        assert_eq!(orphaned(&flagged), ["dun-7.1"]);
+
+        let agents = in_a_session_started_unseen();
+        let kept = view.reads(seconds(10), &tree, &agents);
+        assert_eq!(orphaned(&kept), ["dun-7.1"], "the flag was up already");
+        let snap = view.collects(seconds(11), &tree, &agents, &Wanted::Everything);
+
+        assert_eq!(orphaned(&snap), Vec::<&str>::new());
+    }
+
+    /// A listing of the sessions known to be running does not settle whether
+    /// a claim's agent is gone, so it is not one a release goes by.
+    #[test]
+    fn a_release_goes_by_every_session_running_now() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.collects(seconds(0), &tree, &nobody(), &Wanted::Everything);
+
+        let agents = in_a_session_started_unseen();
+        let due = view.reads(seconds(10), &tree, &agents);
+        assert_eq!(orphaned(&due), ["dun-7.1"], "the flag was up already");
+        assert_eq!(due.agents_listed_at, Some(now()));
+
+        view.standing.told(Focused {
+            on: BTreeSet::new(),
+            on_a_release_since: Some(now() + seconds(10)),
+        });
+        let settled = view.reads(seconds(11), &tree, &agents);
+        assert_eq!(orphaned(&settled), Vec::<&str>::new());
+        assert_eq!(settled.agents_listed_at, Some(now() + seconds(11)));
+    }
+
+    /// A drawing over a kept listing says when the next is due, and a redraw
+    /// made then lists, with no tracker read.
     #[test]
     fn a_drawing_over_a_kept_listing_says_when_the_next_is_due() {
         let mut view = Open::reading(one_project());
         let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
         let first = view.reads(seconds(0), &tree, &agents);
-        assert_eq!(first.agents_listed_at, Some(now()));
         assert_eq!(first.agents_due_at, None);
 
         let kept = view.reads(seconds(4), &tree, &agents);
-        assert_eq!(kept.agents_listed_at, Some(now()));
         assert_eq!(kept.agents_due_at, Some(now() + seconds(10)));
 
         let listed = view.standing.redraw(
@@ -3899,7 +3982,6 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             now() + seconds(10),
         );
         assert_eq!(listings(&agents), 2);
-        assert_eq!(listed.agents_listed_at, Some(now() + seconds(10)));
         assert_eq!(listed.agents_due_at, None);
     }
 
@@ -4079,6 +4161,10 @@ when = {{ labels = "human-move", issue_type = "gate" }}
                     || before.filter != after.filter,
                 "{what} changes what is drawn"
             );
+            let fresh = Snapshot {
+                agents_listed_at: after.agents_listed_at,
+                ..fresh
+            };
             assert_eq!(after, fresh, "{what}");
         }
     }
@@ -4222,9 +4308,12 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
     /// A drawing holding what it was not drawn from would be handed on for as
     /// long as what it was drawn from stood.
+    ///
+    /// The watch is a new flag, so it is asked about again over the agents
+    /// listed for it.
     #[test]
     fn a_watch_come_and_gone_while_a_drawing_is_made_is_in_no_drawing() {
-        let trackers = WatchedInTurn::saying(&[false, true, false]);
+        let trackers = WatchedInTurn::saying(&[false, true, true, false]);
         let mut standing = Collection::default();
 
         assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());

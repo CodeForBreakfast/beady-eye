@@ -769,9 +769,10 @@ pub struct Snapshot {
     /// a `--json` consumer is handed the `defer_until`s themselves.
     #[serde(skip)]
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
-    /// When the panes this was drawn from were listed, taking the session
-    /// listed longest ago, or nothing where no provider answered. Not part
-    /// of the JSON contract.
+    /// When every session running was last asked for its panes, with nothing
+    /// kept from an earlier listing, or nothing where that has not been done
+    /// or no provider answered. A release waits for one, because a session
+    /// can start with nothing to show for it. Not part of the JSON contract.
     #[serde(skip)]
     pub agents_listed_at: Option<DateTime<Utc>>,
     /// When the next listing is due, where this was drawn from one kept from

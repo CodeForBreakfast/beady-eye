@@ -794,7 +794,8 @@ state, and the collector polls it, as *When a view lists the agents* says.
 write to its directory or its socket, both named in the listing. A server that
 is killed writes to neither, and its session not answering `agent list` has
 the sessions listed again, so it is noticed at the next listing. A session listed as stopped while its server is
-still starting shows neither way, so no listing is kept past 30 seconds.
+still starting shows neither way, so no listing is kept past 30 seconds, nor
+where an answer has to rest on every session there is.
 
 ## The join
 
@@ -2053,13 +2054,21 @@ otherwise go on showing them as they were. These list at once:
   stand and the first is never shown. It is asked of the drawing and not of
   the beads that were read, because a lease running out, or a seat above
   letting go, flags a bead that nobody wrote to. A flag that is up already
-  lists nothing further, and a claim that changes hands is another flag;
+  lists nothing further, and a claim that changes hands is another flag. Agents
+  listed for that very drawing are listed again too, because they are those of
+  the sessions known to be running, and one can have started unseen;
 - **every collection while the bead view is on a claim with no live agent**.
   `u` releases the claim on the strength of that, so the bead view offers it
   only once the agents have been listed since it came to the bead.
 
+`herdr session list` is asked outright for `^R`, for a new flag and on such a
+claim, whatever the last one said.
+
 A listing that names other beads than a project was last read under has that
-project read again, because a pane can bring a tree onto the screen. A session
+project read again, because a pane can bring a tree onto the screen. That is
+only for a project read under a listing kept from before. One read under panes
+listed for that read takes a bead a pane names later at its own next read, as
+every project does where each collection lists. A session
 that does not answer says nothing of what its panes name, so while one is
 silent only a bead newly named counts.
 

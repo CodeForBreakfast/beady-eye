@@ -398,21 +398,32 @@ impl<'r, A: Agents> WithHc<'r, A> {
     }
 }
 
+/// The other provider's sessions, then the app's. A machine without the other
+/// provider installed is one where the app is read alone.
+fn with_the_apps(
+    others: Result<Vec<String>, RunFailure>,
+    apps: Result<Vec<String>, RunFailure>,
+) -> Result<Vec<String>, RunFailure> {
+    let mut sessions = match others {
+        Ok(sessions) => sessions,
+        Err(failure) if failure.kind == FailureKind::NotInstalled => Vec::new(),
+        Err(failure) => return Err(failure),
+    };
+    sessions.extend(apps?);
+    Ok(sessions)
+}
+
 impl<A: Agents> Agents for WithHc<'_, A> {
     fn name(&self) -> &'static str {
         "herdr and hc"
     }
 
-    /// The other provider's sessions, then the app's. A machine without the
-    /// other provider installed is one where the app is read alone.
     fn sessions(&self) -> Result<Vec<String>, RunFailure> {
-        let mut sessions = match self.others.sessions() {
-            Ok(sessions) => sessions,
-            Err(failure) if failure.kind == FailureKind::NotInstalled => Vec::new(),
-            Err(failure) => return Err(failure),
-        };
-        sessions.extend(self.hc.sessions()?);
-        Ok(sessions)
+        with_the_apps(self.others.sessions(), self.hc.sessions())
+    }
+
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        with_the_apps(self.others.sessions_now(), self.hc.sessions_now())
     }
 
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
@@ -705,6 +716,16 @@ mod tests {
 
         assert_eq!(both.server_started_at(A_SESSION), started);
         assert_eq!(both.server_started_at(SESSION), None);
+    }
+
+    #[test]
+    fn the_other_provider_is_asked_outright_which_sessions_it_runs() {
+        let runner = FakeRunner::default();
+        let others = crate::collect::agents::testing::Fake::with_a_session_started_unseen("kadath");
+        let both = WithHc::new(others, Hc::new(&runner, None));
+
+        assert_eq!(both.sessions().unwrap(), [A_SESSION, SESSION]);
+        assert_eq!(both.sessions_now().unwrap(), [A_SESSION, "kadath", SESSION]);
     }
 
     /// Asking which sessions there are is free: every `hc` command starts the

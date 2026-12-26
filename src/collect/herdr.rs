@@ -195,20 +195,16 @@ impl<'r> Herdr<'r> {
     fn listed(&self) -> MutexGuard<'_, Option<Listed>> {
         self.listed.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-impl Agents for Herdr<'_> {
-    fn name(&self) -> &'static str {
-        "herdr"
-    }
-
-    fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+    /// The sessions running, as they were last listed where that is less than
+    /// `kept_for` ago and nothing has moved since.
+    fn sessions_listed_within(&self, kept_for: Duration) -> Result<Vec<String>, RunFailure> {
         let mut listed = self.listed();
         let standing = listed
             .as_ref()
             .map(|listed| as_they_stand(listed.stood.keys()));
         if let (Some(listed), Some(standing)) = (listed.as_ref(), &standing) {
-            if listed.stood == *standing && listed.at.elapsed() < LISTED_FOR {
+            if listed.stood == *standing && listed.at.elapsed() < kept_for {
                 return Ok(listed.running.clone());
             }
         }
@@ -235,6 +231,20 @@ impl Agents for Herdr<'_> {
             }
         });
         Ok(running)
+    }
+}
+
+impl Agents for Herdr<'_> {
+    fn name(&self) -> &'static str {
+        "herdr"
+    }
+
+    fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+        self.sessions_listed_within(LISTED_FOR)
+    }
+
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        self.sessions_listed_within(Duration::ZERO)
     }
 
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
@@ -918,6 +928,32 @@ mod tests {
     }
 
     /// With no session listed, nothing says where one would start.
+    /// A session listed as stopped while its server was starting is running
+    /// with nothing to show for it, and an ask that keeps no answer finds it.
+    #[test]
+    fn the_sessions_as_they_are_now_are_listed_whatever_has_moved() {
+        let kept = Kept::named("herdr-sessions-now");
+        let runner = FakeRunner::default().in_turn(
+            LISTING,
+            vec![
+                Ok(kept.listing(false)),
+                Ok(kept.listing(false)),
+                Ok(kept.listing(true)),
+            ],
+        );
+        let herdr = Herdr::new(&runner);
+        for _ in 0..3 {
+            assert_eq!(
+                herdr.sessions().expect("herdr answers"),
+                Vec::<String>::new()
+            );
+        }
+
+        assert_eq!(herdr.sessions_now().expect("herdr answers"), ["kadath"]);
+        assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
+        assert_eq!(listings(&runner), 3, "and it is kept from there");
+    }
+
     #[test]
     fn a_herdr_with_no_session_is_asked_until_it_has_one() {
         let kept = Kept::named("herdr-first-session");
