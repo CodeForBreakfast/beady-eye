@@ -1040,7 +1040,11 @@ mod tests {
         held(&hc.lists).patience = A_READ_WAITS;
         thread::scope(|asking| {
             let list = asking.spawn(|| hc.list(SESSION));
-            assert_eq!(seen.recv().as_deref(), Ok(CONNECT), "the list is asked");
+            assert_eq!(
+                seen.recv_timeout(A_LIST_WAITS).as_deref(),
+                Ok(CONNECT),
+                "the list is asked"
+            );
             assert_eq!(hc.read(&in_hc("t1"), 1).unwrap(), ["a screen"]);
             assert!(!list.is_finished());
         });
@@ -1049,7 +1053,11 @@ mod tests {
         let hc = Hc::new(&core, None);
         thread::scope(|asking| {
             let read = asking.spawn(|| hc.read(&in_hc("t1"), 1));
-            assert_eq!(seen.recv().as_deref(), Ok(CONNECT), "the read is asked");
+            assert_eq!(
+                seen.recv_timeout(A_LIST_WAITS).as_deref(),
+                Ok(CONNECT),
+                "the read is asked"
+            );
             assert_eq!(listed(&hc), ["t1"]);
             assert!(!read.is_finished());
         });

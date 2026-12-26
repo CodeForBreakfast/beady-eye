@@ -533,6 +533,7 @@ impl Shown {
         }
         self.panes.done_reading();
         self.stillness = Stillness::MOVING;
+        self.found = None;
     }
 
     /// Ask the provider for the pane the band is waiting on, where it is
@@ -7377,6 +7378,33 @@ mod tests {
         to_the_last_row(&mut shown);
         assert_eq!(panes.done_after().get(opened), Some(&reads));
         assert!(panes.reads().len() > reads, "the next pane was asked for");
+    }
+
+    /// The first read of a pane is news of it whatever the last pane showed,
+    /// so two that show the same are each waited on after as many reads.
+    #[test]
+    fn a_pane_showing_what_the_last_one_did_is_not_taken_for_still() {
+        let waited_on_after_leaving_one_that_says = |said: &str| {
+            let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+            let mut now = an_instant();
+            shown.tailed(read(A_SELECTED_PANE, &[said]), now);
+            to_the_last_row(&mut shown);
+            let asked = panes.reads().last().cloned().expect("a pane is asked for");
+            let (pane, _) = asked.split_once(' ').expect("the pane, then the rows");
+            (1..10).find(|_| {
+                shown.reread(now);
+                shown.tailed(read(pane, &["what this one says"]), now);
+                now += EVERY;
+                !panes.watches().is_empty()
+            })
+        };
+
+        let after_another = waited_on_after_leaving_one_that_says("something else");
+        assert!(after_another.is_some());
+        assert_eq!(
+            waited_on_after_leaving_one_that_says("what this one says"),
+            after_another
+        );
     }
 
     /// Word of a pane the band has left says nothing of the one it is on.
