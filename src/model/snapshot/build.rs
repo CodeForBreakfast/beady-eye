@@ -280,15 +280,14 @@ pub fn build(
     let (mut unattributed, mut unconfigured) = (Vec::new(), Vec::new());
     for pane in join::unattributed(panes, joined) {
         let cwd = pane.cwd.display().to_string();
-        match join::project_of(pane, &cfg.projects) {
+        match joined.places.project_of(&pane.key()) {
             // A pane in a project this run left out is on another desktop's
             // work: neither drawn nor reported.
-            Some(project)
-                if !cfg.reads(&project.name) || read_for_reach.contains(&project.name) => {}
+            Some(project) if !cfg.reads(project) || read_for_reach.contains(project) => {}
             Some(project) => unattributed.push(LoosePane {
                 claim_refused: refused.contains(&pane.key()),
                 pane: pane.key(),
-                project: project.name.clone(),
+                project: project.to_string(),
                 cwd,
                 pane_status: pane.agent_status.clone(),
                 display_agent: pane.display_agent.clone(),

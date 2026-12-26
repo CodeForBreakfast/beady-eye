@@ -625,7 +625,10 @@ fn roots_named(cfg: &Config, project: &Project) -> BTreeSet<String> {
 
 /// The beads the command line names in this project, which the view starts
 /// focused on.
-fn on_the_command_line<'a>(cfg: &'a Config, project: &Project) -> impl Iterator<Item = &'a str> {
+pub(super) fn on_the_command_line<'a>(
+    cfg: &'a Config,
+    project: &Project,
+) -> impl Iterator<Item = &'a str> {
     cfg.roots
         .named_on_the_command_line
         .get(&project.name)
@@ -636,7 +639,7 @@ fn on_the_command_line<'a>(cfg: &'a Config, project: &Project) -> impl Iterator<
 
 /// The beads named in this project that discovery climbs to the root of: the
 /// ones the live panes name and the ones the command line does.
-pub(super) fn beads_named_here<'a>(
+fn beads_named_here<'a>(
     panes: &'a [Pane],
     project: &'a Project,
     cfg: &'a Config,

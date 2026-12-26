@@ -2,7 +2,7 @@
 //! disagree about it.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, SubsecRound, Utc};
@@ -169,6 +169,75 @@ pub struct ProjectRows<'a> {
 pub struct Listed<'a> {
     pub panes: &'a [Pane],
     pub out_of_reach: &'a OutOfReach,
+    /// Where the run already knows its panes to sit. Any it does not say is
+    /// worked out.
+    pub places: &'a Places,
+}
+
+/// The project each pane sits in.
+///
+/// Placing a pane compares its directory with every working tree of every
+/// project, so a view keeps the places from one collection to the next.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Places {
+    projects: Vec<Project>,
+    by_pane: BTreeMap<PaneKey, Place>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    cwd: PathBuf,
+    cwd_in_the_main_working_tree: Option<PathBuf>,
+    project: Option<String>,
+}
+
+impl Place {
+    fn of(pane: &Pane, projects: &[Project]) -> Self {
+        Self {
+            cwd: pane.cwd.clone(),
+            cwd_in_the_main_working_tree: pane
+                .cwd_in_the_main_working_tree()
+                .map(Path::to_path_buf),
+            project: project_of(pane, projects).map(|project| project.name.clone()),
+        }
+    }
+
+    fn holds(&self, pane: &Pane) -> bool {
+        self.cwd == pane.cwd
+            && self.cwd_in_the_main_working_tree.as_deref() == pane.cwd_in_the_main_working_tree()
+    }
+}
+
+impl Places {
+    /// Where `panes` sit among `projects`, working out only what these places
+    /// do not already say.
+    #[must_use]
+    pub fn moved_on_to(mut self, panes: &[Pane], projects: &[Project]) -> Self {
+        if self.projects != projects {
+            self = Self {
+                projects: projects.to_vec(),
+                by_pane: BTreeMap::new(),
+            };
+        }
+        self.by_pane = panes
+            .iter()
+            .map(|pane| {
+                let key = pane.key();
+                let place = self
+                    .by_pane
+                    .remove(&key)
+                    .filter(|place| place.holds(pane))
+                    .unwrap_or_else(|| Place::of(pane, projects));
+                (key, place)
+            })
+            .collect();
+        self
+    }
+
+    /// The project `pane` sits in, or nothing where that is none of them.
+    pub fn project_of(&self, pane: &PaneKey) -> Option<&str> {
+        self.by_pane.get(pane)?.project.as_deref()
+    }
 }
 
 /// What the sessions a run could not ask were holding when they last
@@ -218,6 +287,12 @@ static NOTHING_MISSED: OutOfReach = OutOfReach {
     unseen_since: None,
 };
 
+#[cfg(feature = "testing")]
+static NOTHING_PLACED: Places = Places {
+    projects: Vec::new(),
+    by_pane: BTreeMap::new(),
+};
+
 /// Behind the feature rather than `cfg(test)` because the tests under
 /// `tests/` resolve a join too, and they link the library.
 #[cfg(feature = "testing")]
@@ -231,6 +306,7 @@ impl<'a> Listed<'a> {
         Self {
             panes,
             out_of_reach: &NOTHING_MISSED,
+            places: &NOTHING_PLACED,
         }
     }
 }
@@ -254,6 +330,8 @@ pub struct Joined {
     /// by `cover`, once for every tree, before any tree is built from this.
     pub under_a_seat: BTreeSet<BeadKey>,
     pub conflicts: Vec<Conflict>,
+    /// Where each pane it was joined against sits.
+    pub places: Places,
 }
 
 impl Joined {
@@ -296,8 +374,23 @@ impl Joined {
 /// pane in a linked worktree of a project this run never asked where it is
 /// worked — one the scope left out — which is held by nothing as it stands.
 pub fn project_of<'a>(pane: &Pane, projects: &'a [Project]) -> Option<&'a Project> {
+    #[cfg(test)]
+    PLACINGS.with(|count| count.set(count.get() + 1));
+
     project_holding(&pane.cwd, projects)
         .or_else(|| project_holding(pane.cwd_in_the_main_working_tree()?, projects))
+}
+
+#[cfg(test)]
+thread_local! {
+    static PLACINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has worked out which project a pane sits in, so
+/// a test can say what one collection costs.
+#[cfg(test)]
+pub(crate) fn placings_on_this_thread() -> usize {
+    PLACINGS.with(std::cell::Cell::get)
 }
 
 /// The project a path sits in: the one whose deepest working tree contains
@@ -328,6 +421,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
     let Listed {
         panes,
         out_of_reach: panes_out_of_reach,
+        places,
     } = listed;
     let mut live_under: BTreeMap<&str, Vec<&Pane>> = BTreeMap::new();
     for pane in panes {
@@ -349,15 +443,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
     // against every configured project, read or not: a pane in a project
     // this run left out is in that project, not in a directory nobody
     // configured.
-    let pane_project: BTreeMap<PaneKey, Option<&str>> = panes
-        .iter()
-        .map(|p| {
-            (
-                p.key(),
-                project_of(p, &cfg.projects).map(|q| q.name.as_str()),
-            )
-        })
-        .collect();
+    let places = places.clone().moved_on_to(panes, &cfg.projects);
 
     // Which projects hold a bead of each id, so a pane naming one outside its
     // own project is told apart from a pane naming nothing at all.
@@ -465,7 +551,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
                 }
             };
             let key = pane.key();
-            let holds = pane_project[&key];
+            let holds = places.project_of(&key);
             if holds != Some(tree.project) {
                 // Two sessions mint the same ids, so a pane matched by its id
                 // alone may not be the one the bead named.
@@ -540,7 +626,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
         let Some(id) = &pane.display_agent else {
             continue;
         };
-        let Some(project) = pane_project[&pane.key()] else {
+        let Some(project) = places.project_of(&pane.key()) else {
             continue;
         };
         // Most `display_agent` values are free text rather than a bead id.
@@ -621,6 +707,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
         out_of_reach,
         under_a_seat: BTreeSet::new(),
         conflicts,
+        places,
     }
 }
 
@@ -1488,6 +1575,7 @@ mod tests {
             Listed {
                 panes: &[],
                 out_of_reach: &quiet,
+                places: &NOTHING_PLACED,
             },
             &Config::naming(vec![project("proj", "/home/user/proj")]),
         );
@@ -1517,6 +1605,7 @@ mod tests {
             Listed {
                 panes: &[],
                 out_of_reach: &missing,
+                places: &NOTHING_PLACED,
             },
             &Config::naming(vec![project("proj", "/home/user/proj")]),
         );
@@ -1546,6 +1635,7 @@ mod tests {
             Listed {
                 panes: live,
                 out_of_reach: &quiet,
+                places: &NOTHING_PLACED,
             },
             &Config::naming(vec![project("proj", "/home/user/proj")]),
         )
@@ -1851,6 +1941,7 @@ mod tests {
             Listed {
                 panes: &live,
                 out_of_reach: &missing,
+                places: &NOTHING_PLACED,
             },
             &Config::naming(cfg),
         );
@@ -1892,6 +1983,7 @@ mod tests {
             Listed {
                 panes: &live,
                 out_of_reach: &missing,
+                places: &NOTHING_PLACED,
             },
             &Config::naming(cfg),
         );
@@ -2034,6 +2126,24 @@ mod tests {
 
         assert_eq!(live[0].cwd_in_the_main_working_tree(), None);
         assert_eq!(project_of(&live[0], &cfg), None);
+    }
+
+    #[test]
+    fn a_pane_kept_in_place_is_placed_again_once_its_main_working_tree_changes() {
+        let cfg = vec![project("proj", "/home/user/proj")];
+        let outside =
+            panes(r#"{"pane_id":"w:p1","cwd":"/tmp/seat-a/wt/src","agent_status":"working"}"#);
+        let inside = vec![outside[0]
+            .clone()
+            .with_cwd_in_the_main_working_tree(Some(PathBuf::from("/home/user/proj/src")))];
+        let key = outside[0].key();
+
+        let places = Places::default().moved_on_to(&outside, &cfg);
+        assert_eq!(places.project_of(&key), None);
+        let places = places.moved_on_to(&inside, &cfg);
+        assert_eq!(places.project_of(&key), Some("proj"));
+        let places = places.moved_on_to(&outside, &cfg);
+        assert_eq!(places.project_of(&key), None);
     }
 
     /// The conflict a pane raises names the project it sits in, so the

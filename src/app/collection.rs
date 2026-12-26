@@ -23,7 +23,7 @@ use crate::collect::tracker::{OpenFailure, Trackers, Watches};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
 use crate::model::edges::{self, Crossed, Relations};
-use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
+use crate::model::join::{self, BeadKey, Listed, OutOfReach, Places, ProjectRows};
 use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, ProviderState, Said, Session,
     SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
@@ -35,8 +35,8 @@ use crate::model::watching::{self, ProjectWatchers};
 use super::bearing::{Bearing, Reader};
 use super::flags::{self, Flag};
 use super::tracker::{
-    beads_named_here, open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt, Refresh,
-    RootUnread, Tailed,
+    on_the_command_line, open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt,
+    Refresh, RootUnread, Tailed,
 };
 use super::watcher::{self, Answer, BeadReadiness, Held};
 
@@ -221,6 +221,8 @@ pub struct Collection {
     /// read. Its trees are the ones those panes lead to, so panes naming
     /// others have it read again.
     named_by_panes: BTreeMap<String, BTreeSet<String>>,
+    /// Where the panes in hand sit.
+    places: Places,
     /// The projects the scope left out that held a drawn bead's blocker. Each
     /// is read from the collection that needed it onwards. Kept here
     /// rather than written into a config, so a config the reader rewrites
@@ -546,6 +548,7 @@ impl Collection {
         } else {
             self.every_pane(agents, cfg.tui.agent_refresh(), heard_before, now)
         };
+        self.place(&listed.panes, cfg);
         let is_as_they_stand = listed.due_at.is_none();
         let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
@@ -563,6 +566,7 @@ impl Collection {
             };
         }
         let listed = self.every_pane_now(agents, heard_before, now);
+        self.place(&listed.panes, cfg);
         let named_otherwise = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named_otherwise.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
@@ -573,18 +577,23 @@ impl Collection {
         }
     }
 
+    fn place(&mut self, panes: &[Pane], cfg: &Config) {
+        self.places = std::mem::take(&mut self.places).moved_on_to(panes, &cfg.projects);
+    }
+
     /// The projects in which the panes of `listed` name other beads than the
     /// panes in hand did when it was last read. A session that did not answer
     /// may still name what it did, so without it only a bead newly named
     /// counts.
     fn named_otherwise_by(&self, listed: &Provided, cfg: &Config) -> BTreeSet<String> {
+        let by_panes = named_by(&listed.panes, &self.places);
         self.widened(cfg)
             .read()
             .filter(|project| {
                 self.named_by_panes
                     .get(&project.name)
                     .is_some_and(|before| {
-                        let named = named_in(project, &listed.panes, cfg);
+                        let named = named_in(project, &by_panes, cfg);
                         if listed.is_from_every_session() {
                             named != *before
                         } else {
@@ -880,8 +889,9 @@ impl Collection {
     ) {
         self.found.clear();
         let reading = self.widened(cfg);
+        let by_panes = named_by(&listed.panes, &self.places);
         for project in reading.read().filter(|project| named(&project.name)) {
-            let naming = named_in(project, &listed.panes, cfg);
+            let naming = named_in(project, &by_panes, cfg);
             self.named_by_panes.insert(project.name.clone(), naming);
         }
         self.read(
@@ -1301,6 +1311,7 @@ impl Collection {
             Listed {
                 panes,
                 out_of_reach,
+                places: &self.places,
             },
             rooted,
         );
@@ -1614,9 +1625,34 @@ impl Collection {
     }
 }
 
-/// The beads `panes` name in `project`, which its trees are found from.
-fn named_in(project: &Project, panes: &[Pane], cfg: &Config) -> BTreeSet<String> {
-    beads_named_here(panes, project, cfg)
+/// The beads `panes` name in each project, going by the project each sits in.
+fn named_by<'a>(panes: &'a [Pane], places: &'a Places) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let mut named: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for pane in panes {
+        let Some(bead) = pane.display_agent.as_deref() else {
+            continue;
+        };
+        if let Some(project) = places.project_of(&pane.key()) {
+            named.entry(project).or_default().insert(bead);
+        }
+    }
+    named
+}
+
+/// The beads named in `project`, which its trees are found from: the ones
+/// that panes name, as `by_panes` has them, and the ones the command line
+/// does.
+fn named_in(
+    project: &Project,
+    by_panes: &BTreeMap<&str, BTreeSet<&str>>,
+    cfg: &Config,
+) -> BTreeSet<String> {
+    by_panes
+        .get(project.name.as_str())
+        .into_iter()
+        .flatten()
+        .copied()
+        .chain(on_the_command_line(cfg, project))
         .map(str::to_string)
         .collect()
 }
@@ -3789,6 +3825,78 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
         assert_eq!(roots(&listed), ["dun-3"]);
+    }
+
+    /// Working out where a pane sits compares its directory with every working
+    /// tree of every project, and an open view collects about once a second.
+    #[test]
+    fn a_collection_that_reads_no_project_places_each_pane_at_most_once() {
+        let projects = ["dunwich", "ferry", "harbour"];
+        let cfg = Config::from_toml(
+            &projects
+                .map(|name| {
+                    format!("[[projects]]\nname = \"{name}\"\npath = \"/srv/work/{name}\"\n")
+                })
+                .concat(),
+        )
+        .expect("the config parses");
+        let trackers = projects.into_iter().fold(Fakes::default(), |held, name| {
+            held.with(name, Fake::holding(Vec::new()))
+        });
+        let with_a_pane_in = |places: [&str; 3]| {
+            let panes = places.iter().enumerate().map(|(at, name)| {
+                let cwd = format!("/srv/work/{name}");
+                pane(&format!("w:p{at}"), &cwd, PaneStatus::Working)
+            });
+            Provider::holding(panes.collect()).listed_by_a_process()
+        };
+        let mut standing = Collection::default();
+        standing.collect(
+            &cfg,
+            &with_a_pane_in(projects),
+            &trackers,
+            &Wanted::Everything,
+            Filter::All,
+            now(),
+        );
+        let read = projects.map(|name| asked_of(&trackers, name));
+
+        let mut placed = |after: TimeDelta, agents: Provider| {
+            let before = join::placings_on_this_thread();
+            standing.redraw(&cfg, &agents, &trackers, Filter::All, now() + after);
+            join::placings_on_this_thread() - before
+        };
+        assert_eq!(placed(seconds(1), with_a_pane_in(projects)), 0);
+        assert_eq!(
+            placed(seconds(11), with_a_pane_in(["ferry", "harbour", "dunwich"])),
+            3
+        );
+        assert_eq!(projects.map(|name| asked_of(&trackers, name)), read);
+    }
+
+    /// A pane stays where it was while the working trees its project is worked
+    /// in are listed again.
+    #[test]
+    fn a_pane_is_placed_again_once_its_projects_working_trees_change() {
+        let in_a_worktree = Provider::holding(vec![named(
+            pane("w:p1", "/tmp/seat-a/wt", PaneStatus::Working),
+            "dun-3",
+        )])
+        .listed_by_a_process();
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &in_a_worktree);
+        let (outside, _) = view.redraws(seconds(1), CLOSED, &in_a_worktree);
+        assert_eq!(outside.unconfigured.len(), 1);
+
+        view.cfg.projects[0].worktrees = vec![PathBuf::from("/tmp/seat-a/wt")];
+        let (inside, _) = view.redraws(seconds(2), CLOSED, &in_a_worktree);
+        assert_eq!(roots(&inside), ["dun-3"]);
+        assert_eq!(inside.unconfigured.len(), 0);
+
+        view.cfg.projects[0].worktrees.clear();
+        let (outside, _) = view.redraws(seconds(3), CLOSED, &in_a_worktree);
+        assert_eq!(roots(&outside), Vec::<&str>::new());
+        assert_eq!(outside.unconfigured.len(), 1);
     }
 
     /// The listing a project was read under can be of every session heard of

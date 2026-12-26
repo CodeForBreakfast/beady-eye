@@ -942,6 +942,12 @@ place panes at paths that exist on no machine — and a placement that asked the
 filesystem would answer differently on a machine where one of those paths
 happened to exist.
 
+**A pane is placed again only when its answer could differ.** Placing one
+compares its directory with every working tree of every project, and an open
+view collects about once a second. So a view keeps each pane's project until
+the pane's directory changes, its place in the main working tree does, or
+anything in the list of projects does, their working trees included.
+
 **Where the two directions disagree, that is a finding, not a tie to break.**
 
 | situation | what `bdi` does |
