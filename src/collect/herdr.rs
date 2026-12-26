@@ -97,8 +97,9 @@ impl SessionList {
 /// session listed as stopped while its server is starting, which only an
 /// outright ask finds.
 struct Listed {
-    /// Whether every session asked for its panes since has answered.
-    answers: bool,
+    /// Whether it may stand for another ask: herdr said where it keeps every
+    /// session, and each one asked for its panes since has answered.
+    may_stand: bool,
     running: Vec<String>,
     /// Each session's socket, by the session's name.
     sockets: BTreeMap<String, PathBuf>,
@@ -202,7 +203,7 @@ impl<'r> Herdr<'r> {
             .as_ref()
             .map(|listed| as_they_stand(listed.stood.keys()));
         if let (Some(listed), Some(standing)) = (listed.as_ref(), &standing) {
-            if may_be_kept && listed.answers && listed.stood == *standing {
+            if may_be_kept && listed.may_stand && listed.stood == *standing {
                 return Ok(listed.running.clone());
             }
         }
@@ -213,20 +214,20 @@ impl<'r> Herdr<'r> {
         // starting just after it is not taken for one it listed. A place
         // first heard of from this listing was not looked at in time, so it
         // is held as never seen, and the next ask lists again.
-        *listed = sessions.places().map(|places| {
-            let mut before = standing.unwrap_or_default();
-            Listed {
-                answers: true,
-                running: running.clone(),
-                sockets: sessions.sockets(),
-                stood: places
-                    .into_iter()
-                    .map(|place| {
-                        let stood = before.remove(&place).unwrap_or(Some(UNIX_EPOCH));
-                        (place, stood)
-                    })
-                    .collect(),
-            }
+        let mut before = standing.unwrap_or_default();
+        let places = sessions.places();
+        *listed = Some(Listed {
+            may_stand: places.is_some(),
+            running: running.clone(),
+            sockets: sessions.sockets(),
+            stood: places
+                .into_iter()
+                .flatten()
+                .map(|place| {
+                    let stood = before.remove(&place).unwrap_or(Some(UNIX_EPOCH));
+                    (place, stood)
+                })
+                .collect(),
         });
         Ok(running)
     }
@@ -252,7 +253,7 @@ impl Agents for Herdr<'_> {
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         agent_list(self.runner, session).inspect_err(|_| {
             if let Some(listed) = self.listed().as_mut() {
-                listed.answers = false;
+                listed.may_stand = false;
             }
         })
     }
@@ -987,6 +988,25 @@ mod tests {
         }
 
         assert_eq!(listings(&runner), 3);
+    }
+
+    /// One session herdr says too little of leaves the others dated.
+    #[test]
+    fn a_session_kept_nobody_knows_where_leaves_the_others_dated() {
+        let kept = Kept::named("herdr-session-unplaced");
+        let mut listing: serde_json::Value =
+            serde_json::from_str(&kept.listing(true)).expect("our own listing");
+        listing["sessions"]
+            .as_array_mut()
+            .expect("the sessions")
+            .push(serde_json::json!({"name": "leng", "running": true}));
+        let runner = FakeRunner::default().with(LISTING, &listing.to_string());
+        let herdr = Herdr::new(&runner);
+
+        assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath", "leng"]);
+
+        assert!(herdr.server_started_at("kadath").is_some());
+        assert_eq!(herdr.server_started_at("leng"), None);
     }
 
     #[test]
