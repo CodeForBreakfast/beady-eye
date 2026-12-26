@@ -228,6 +228,8 @@ impl Connection {
     /// What the core answers to `request`, or nothing where no answer to it
     /// came `within` that long.
     fn ask<T: DeserializeOwned>(&mut self, request: &str, within: Duration) -> Option<Answer<T>> {
+        // This cannot wait on `hc`: a request is far smaller than a pipe holds,
+        // and the pipe is empty, as one left unanswered ends the connection.
         self.hears.write_all(request.as_bytes()).ok()?;
         let said = self.answers.recv_timeout(within).ok()?;
         serde_json::from_str(&said)

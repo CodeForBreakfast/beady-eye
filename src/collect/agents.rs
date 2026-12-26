@@ -339,15 +339,23 @@ pub mod testing {
             self
         }
 
-        /// This provider, starting a process for each listing, as herdr does.
+        /// This provider, starting a process for each listing and saying when
+        /// each server started, as herdr does.
         pub fn listed_by_a_process(mut self) -> Self {
             self.listed_by_a_process = true;
+            self.started_at.get_or_insert(SystemTime::UNIX_EPOCH);
             self
         }
 
         /// This provider, with the server of each session started at `at`.
         pub fn started_at(mut self, at: SystemTime) -> Self {
             self.started_at = Some(at);
+            self
+        }
+
+        /// This provider, unable to say when any server started.
+        pub fn started_at_no_known_time(mut self) -> Self {
+            self.started_at = None;
             self
         }
 

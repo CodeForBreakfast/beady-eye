@@ -1472,8 +1472,8 @@ impl Collection {
     ///
     /// The provider is asked which sessions it runs, once, and then each session
     /// for its panes, but for one whose last answer cost a process, is less
-    /// than `kept_for` old and came from the server running now, which that
-    /// answer stands for. A session that will not
+    /// than `kept_for` old and is known to have come from the server running
+    /// now, which that answer stands for. A session that will not
     /// answer is a finding about that session and takes nothing from the others:
     /// its state is carried beside the panes of the sessions that did answer,
     /// which are drawn as they would be had it never existed. A provider that will
@@ -1540,8 +1540,8 @@ impl Collection {
         let mut due_at: Option<DateTime<Utc>> = None;
         let heard_before = self.sessions_heard_at.replace(now);
         for name in sessions {
-            let is_kept = agents.listing_starts_a_process(&name);
             let server_started_at = agents.server_started_at(&name);
+            let is_kept = agents.listing_starts_a_process(&name) && server_started_at.is_some();
             let kept_since = self
                 .last_answered
                 .get(&name)
@@ -3912,6 +3912,19 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         view.reads(seconds(2), &tree, &after);
         view.reads(seconds(3), &tree, &after);
         assert_eq!(listings(&after), 1);
+    }
+
+    /// Where the provider cannot say when a session's server started, nothing
+    /// tells it from one restarted under the same name.
+    #[test]
+    fn a_session_whose_server_has_no_known_start_is_listed_at_every_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let agents = in_p1().started_at_no_known_time();
+        for after in 0..3 {
+            view.reads(seconds(after), &tree, &agents);
+        }
+        assert_eq!(listings(&agents), 3);
     }
 
     /// A session that starts is listed at the next collection, and one that

@@ -2049,7 +2049,8 @@ The interval only ever takes listings away: a view of one project read every
   each ask for everything;
 - **a session with no listing to keep**: one that has just started, one that
   has stopped and started again under the same name, which a new socket shows,
-  and one that was asked and did not answer;
+  one whose socket herdr does not name, and one that was asked and did not
+  answer;
 - **a collection that would flag what the last drawing did not**, where the
   flag rests on what a listing holds or lacks: a claim with no live agent, a
   closed bead whose pane is still open, a conflict between a bead and a pane,
