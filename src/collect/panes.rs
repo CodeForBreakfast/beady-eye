@@ -37,8 +37,9 @@ pub trait Panes {
     /// Bring a pane to the front. The only write `bdi` makes to an agent provider.
     fn focus(&self, pane: &PaneKey);
 
-    /// Be told each time `pane` draws, starting with once for how it stands,
-    /// until the next `watch` or `unwatch`.
+    /// Be told when `pane` draws, starting with once for how it stands, until
+    /// the next `watch` or `unwatch`. However much it draws before the next
+    /// `read`, that is told once.
     fn watch(&self, pane: &PaneKey);
 
     fn unwatch(&self);
@@ -121,6 +122,8 @@ struct Standing {
     /// Which watch stands. A thread hearing any other has been superseded.
     turn: u64,
     held: Option<LeftRunning>,
+    /// Whether the tail has been told of a draw it has not yet read.
+    told: bool,
 }
 
 impl Watch {
@@ -132,6 +135,7 @@ impl Watch {
     fn next_turn(&self) -> u64 {
         let mut standing = self.standing();
         standing.held = None;
+        standing.told = false;
         standing.turn += 1;
         standing.turn
     }
@@ -148,8 +152,16 @@ impl Watch {
         prints
     }
 
-    fn stands(&self, turn: u64) -> bool {
-        self.standing().turn == turn
+    /// The pane of `turn` drew. Whether the tail is to be told, or nothing
+    /// where that watch has ended.
+    fn drew(&self, turn: u64) -> Option<bool> {
+        let mut standing = self.standing();
+        (standing.turn == turn).then(|| !std::mem::replace(&mut standing.told, true))
+    }
+
+    /// The pane is about to be read, so what it draws from here on is news.
+    fn reading(&self) {
+        self.standing().told = false;
     }
 
     /// Let go of what the watch of `turn` held, which has ended by itself.
@@ -164,7 +176,7 @@ impl Watch {
     }
 }
 
-/// Watch `pane`, and send on each time it draws until `turn` is over.
+/// Watch `pane`, and say when it has drawn until `turn` is over.
 fn hear<A: From<Answer>>(
     provider: &dyn Agents,
     pane: &PaneKey,
@@ -178,8 +190,14 @@ fn hear<A: From<Answer>>(
         if !matches!(prints.skip_until(b'\n'), Ok(read) if read > 0) {
             break;
         }
-        let drew = Answer::Drew { pane: pane.clone() };
-        if !watch.stands(turn) || to.send(A::from(drew)).is_err() {
+        let Some(news) = watch.drew(turn) else {
+            return;
+        };
+        if news
+            && to
+                .send(A::from(Answer::Drew { pane: pane.clone() }))
+                .is_err()
+        {
             return;
         }
     }
@@ -223,6 +241,7 @@ impl Aside {
                     done,
                     patience,
                     outstanding: 0,
+                    has_read: false,
                     unanswered,
                 },
                 &answers,
@@ -256,6 +275,8 @@ struct Patience {
     done: Receiver<Done>,
     patience: Duration,
     outstanding: usize,
+    /// Whether the provider has been asked to read since it last let go.
+    has_read: bool,
     unanswered: RunFailure,
 }
 
@@ -265,9 +286,11 @@ impl Patience {
         while self.outstanding > 0 && self.done.try_recv().is_ok() {
             self.outstanding -= 1;
         }
+        let reads = matches!(job, Job::Read { .. });
         if self.outstanding > 0 || self.asking.send(job).is_err() {
             return None;
         }
+        self.has_read |= reads;
 
         self.outstanding = 1;
         let answer = self.done.recv_timeout(self.patience).ok();
@@ -282,7 +305,9 @@ impl Patience {
     fn answer(&mut self, job: Job) -> Option<Answer> {
         Some(match job {
             Job::DoneReading => {
-                let _ = self.asking.send(job);
+                if std::mem::take(&mut self.has_read) {
+                    let _ = self.asking.send(job);
+                }
                 return None;
             }
             Job::Read { pane, lines } => {
@@ -352,6 +377,7 @@ fn work(provider: &dyn Agents, asked: &Receiver<Job>, to: &Sender<Done>) {
 
 impl Panes for Aside {
     fn read(&self, pane: &PaneKey, lines: u16) {
+        self.watch.reading();
         let _ = self.wanted.send(Job::Read {
             pane: pane.clone(),
             lines,
@@ -559,7 +585,7 @@ mod tests {
         }
 
         fn read(&self, _pane: &PaneKey, _lines: u16) -> Result<Vec<String>, RunFailure> {
-            panic!("nothing here reads a pane")
+            Ok(Vec::new())
         }
 
         fn focus(&self, _pane: &PaneKey) -> Result<(), RunFailure> {
@@ -595,14 +621,33 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_being_watched_is_said_to_have_drawn_each_time_it_does() {
+    fn a_pane_being_watched_is_said_to_have_drawn_since_each_read() {
         let (panes, mut draws, answers, _stops) = drawing(1);
 
         panes.watch(&key("w:p1"));
         draws[0].write_all(b"a frame\n").unwrap();
         assert_eq!(answer(&answers), drew("w:p1"));
+
+        panes.read(&key("w:p1"), 6);
+        assert_eq!(read(answer(&answers)), Ok(Vec::new()));
         draws[0].write_all(b"another\n").unwrap();
         assert_eq!(answer(&answers), drew("w:p1"));
+    }
+
+    /// A tail that is slow to read is not left a queue of draws to get
+    /// through before the next key.
+    #[test]
+    fn a_pane_that_draws_on_and_on_is_said_to_have_drawn_once_until_it_is_read() {
+        let (panes, mut draws, answers, _stops) = drawing(1);
+
+        panes.watch(&key("w:p1"));
+        draws[0]
+            .write_all(b"a frame\nanother\nand another\n")
+            .unwrap();
+        drop(draws);
+
+        assert_eq!(answer(&answers), drew("w:p1"));
+        assert_eq!(answer(&answers), Answer::Unwatched { pane: key("w:p1") });
     }
 
     /// What was watching is let go of as well, or it would be left unreaped
@@ -697,6 +742,34 @@ mod tests {
         assert!(read(answer(&answers)).is_err(), "the read outstayed it");
         assert_eq!(says.recv_timeout(LONG_ENOUGH), Ok("read"));
         assert_eq!(says.recv_timeout(LONG_ENOUGH), Ok("done reading"));
+    }
+
+    /// Moving through the forest is done with reading at every row, and a
+    /// provider that has stopped answering is not left all of them to do.
+    #[test]
+    fn a_provider_is_told_once_that_nobody_reads_until_it_is_read_again() {
+        let (said, says) = mpsc::channel();
+        let (panes, answers) = asking(Keeping(said));
+
+        for _ in 0..2 {
+            panes.read(&key("w:p1"), 6);
+            assert_eq!(read(answer(&answers)), Ok(Vec::new()));
+            panes.done_reading();
+            panes.done_reading();
+        }
+        drop(panes);
+
+        assert_eq!(
+            says.iter().collect::<Vec<_>>(),
+            [
+                "read",
+                "done reading",
+                "read",
+                "done reading",
+                "done reading"
+            ],
+            "the last is the tail going"
+        );
     }
 
     /// The collection holds the same provider, so the tail going does not
