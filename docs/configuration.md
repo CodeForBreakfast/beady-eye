@@ -1073,6 +1073,10 @@ status and title, an agent starting or leaving, and a herdr server that was
 killed. A lower number than the time between reads changes nothing, so a view
 of one project that is read every 30 seconds asks every 30 seconds.
 
+The view can also miss a pane that opens just before its session stops
+answering. So until that session answers or stops, a claim with no live agent
+can go unflagged.
+
 These wait for no interval: a view opening, the refresh key, a herdr session
 starting or stopping, and anything the view is about to say is wrong because
 of an agent, such as a claim with no live agent. While the bead view is on

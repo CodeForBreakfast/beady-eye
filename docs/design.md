@@ -2087,6 +2087,14 @@ after it and did not hold its pane. The same goes for a session that is silent
 when the view first hears of it and that started before the view last asked
 which sessions there are.
 
+This holds back every claim written since that listing, however long the
+silence lasts, because nothing tells one whose agent has gone from one in a
+pane the view never saw. While a session does not answer, a claim with no live
+agent can therefore go unflagged until the session answers or stops. A session
+that restarts and does not answer is no different: what it held before is still
+remembered, because forgetting it would flag every claim in the session while
+its server starts.
+
 So a session that goes silent between two listings can leave a flag up that a
 listing would have taken down. An agent whose claim is flagged already can
 have resumed in a pane that opened unseen, and nothing written to its bead
