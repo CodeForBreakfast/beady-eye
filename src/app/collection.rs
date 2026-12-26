@@ -375,8 +375,8 @@ struct Provided {
     panes: Vec<Pane>,
     out_of_reach: OutOfReach,
     provider: AgentProvider,
-    /// When the first of the sessions answered for by an earlier listing is
-    /// due another, or nothing where every one was listed now.
+    /// When the first of the earlier listings this went by is due again, of
+    /// the sessions or of one's panes, or nothing where all were made now.
     due_at: Option<DateTime<Utc>>,
 }
 
@@ -546,12 +546,12 @@ impl Collection {
         // Read however few projects `named` names: the join it feeds is
         // across every project, and a project with a producer is never
         // polled, so a refresh naming it is a chance the agent join gets.
-        let asks_outright = listing || self.on_a_release;
-        let listed = if asks_outright {
+        let listed = if listing || self.on_a_release {
             self.every_pane_now(agents, now)
         } else {
             self.every_pane(agents, cfg.tui.agent_refresh(), now)
         };
+        let is_as_they_stand = listed.due_at.is_none();
         let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
@@ -561,7 +561,7 @@ impl Collection {
             (Some(flags), Some(flagged)) => !flags.is_subset(flagged),
             _ => false,
         };
-        if asks_outright || !is_newly_flagged {
+        if is_as_they_stand || !is_newly_flagged {
             return Snapshot {
                 read_for_a_pane,
                 ..snapshot
@@ -4229,6 +4229,23 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
         assert_eq!(orphaned(&snap), ["dun-7.1"]);
         assert_eq!(listings(&agents), 1);
+    }
+
+    /// So were they where nothing was young enough to keep.
+    #[test]
+    fn a_new_flag_over_agents_that_were_all_due_has_them_listed_once() {
+        for (mut view, after) in [
+            (Open::reading(one_project()), 10),
+            (Open::listing_every(0), 3),
+        ] {
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+            let agents = nobody();
+            let snap = view.reads(seconds(after), &a_root_over(CLAIMED_IN_P1), &agents);
+
+            assert_eq!(orphaned(&snap), ["dun-7.1"]);
+            assert_eq!(listings(&agents), 1);
+        }
     }
 
     /// A drawing over a kept listing says when the next is due, and a redraw
