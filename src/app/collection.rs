@@ -344,7 +344,6 @@ impl DrawnFrom {
                     provider,
                     listed_at: _,
                     due_at: _,
-                    listed_to_keep: _,
                 },
             filter,
             focus,
@@ -375,9 +374,6 @@ struct Provided {
     /// When the first of the sessions answered for by an earlier listing is
     /// due another, or nothing where every one was listed now.
     due_at: Option<DateTime<Utc>>,
-    /// Whether any session was listed now that a later collection may answer
-    /// for from this listing.
-    listed_to_keep: bool,
 }
 
 impl Provided {
@@ -576,7 +572,7 @@ impl Collection {
     /// name other beads. A session that did not answer may still name what it
     /// did, so without it only a bead newly named counts.
     fn named_otherwise_by(&self, listed: &Provided, cfg: &Config) -> BTreeSet<String> {
-        if !listed.listed_to_keep || self.named_by_kept_panes.is_empty() {
+        if self.named_by_kept_panes.is_empty() {
             return BTreeSet::new();
         }
         self.widened(cfg)
@@ -1245,7 +1241,6 @@ impl Collection {
             provider: agents,
             listed_at: _,
             due_at: _,
-            listed_to_keep: _,
         } = &from.listed;
         let rooted = cfg;
         let cfg = &self.widened(rooted);
@@ -1518,7 +1513,6 @@ impl Collection {
                     },
                     listed_at: None,
                     due_at: None,
-                    listed_to_keep: false,
                 };
             }
         };
@@ -1530,7 +1524,6 @@ impl Collection {
         let mut out_of_reach = OutOfReach::default();
         let mut listed_at = now;
         let mut due_at: Option<DateTime<Utc>> = None;
-        let mut listed_to_keep = false;
         for name in sessions {
             let is_kept = agents.listing_starts_a_process(&name);
             let server_started_at = agents.server_started_at(&name);
@@ -1548,7 +1541,6 @@ impl Collection {
                 panes.extend(self.last_answered[&name].panes.iter().cloned());
                 SessionState::Answering
             } else if let Ok(listed) = agents.list(&name) {
-                listed_to_keep |= is_kept;
                 let listed: Vec<Pane> = listed.into_iter().map(placed).collect();
                 panes.extend(listed.iter().cloned());
                 self.last_answered.insert(
@@ -1575,7 +1567,6 @@ impl Collection {
             out_of_reach,
             listed_at: Some(listed_at),
             due_at,
-            listed_to_keep,
         }
     }
 }
@@ -3702,6 +3693,24 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             let (back, _) = view.redraws(seconds(11), CLOSED, &naming_the_closed());
             assert_eq!(tree_of(&back, "dunwich").root, "dun-3");
         }
+    }
+
+    /// The last session to stop takes the trees its panes brought with it,
+    /// though it leaves no session to list.
+    #[test]
+    fn a_bead_only_a_stopped_session_named_is_drawn_no_longer() {
+        let in_kadath = Provider::holding(vec![in_session(
+            named(pane("w:p1", DUNWICH, PaneStatus::Working), "dun-3"),
+            "kadath",
+        )])
+        .listed_by_a_process();
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &in_kadath);
+        let kept = view.reads(seconds(1), CLOSED, &in_kadath);
+        assert_eq!(roots(&kept), ["dun-3"]);
+
+        let (stopped, _) = view.redraws(seconds(2), CLOSED, &no_panes());
+        assert_eq!(roots(&stopped), Vec::<&str>::new());
     }
 
     /// Reading a project again for a bead that one session names, while
