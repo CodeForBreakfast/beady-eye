@@ -4395,7 +4395,9 @@ herdr 0.9.5, 2026-12-25: every change `agent read` would show brought a line,
 most within 2 ms, and one made inside a synchronised update brought its line
 when the program ended the update. A program that never ends one brings none,
 so a pane being waited on is still read every ten seconds. A herdr that cannot
-observe the pane leaves it polled.
+observe the pane leaves it polled. A view stops the process it left running,
+but one killed outright cannot. That process then ends when the pane next draws
+or closes, and until then it costs an idle process for each view so killed.
 
 **A terminal the herdr app holds is polled over one connection.** `hc` cannot
 say when a terminal draws without sending what it draws, so the band goes on
