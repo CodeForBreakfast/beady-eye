@@ -185,15 +185,16 @@ def tree_now(binary, root):
     it hangs, and how many of their agents work, or nothing where any project,
     tree or agent session gave no answer."""
     project, bead = root.split(":", 1)
-    ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True)
     try:
+        ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True,
+                             timeout=30)
         answer = json.loads(ran.stdout)
         trees, agents = answer["trees"], answer["agents"]
         silent = "not-answering" in [agents["state"], *(s["state"] for s in agents["sessions"])]
         unread = any(tree["tracker"] != "ok" for tree in trees)
         if answer["failed_projects"] or unread or silent:
             return None
-    except (ValueError, KeyError):
+    except (ValueError, KeyError, subprocess.TimeoutExpired):
         return None
     beads, working = {}, set()
     hangs = collections.defaultdict(set)
