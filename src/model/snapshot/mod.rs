@@ -796,6 +796,66 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether `other` says what this does of everything but when: the same
+    /// work, the same agents and the same projects read, whatever the
+    /// instants they were read and drawn at.
+    pub fn says_the_same_as(&self, other: &Snapshot) -> bool {
+        let Snapshot {
+            generated_at: _,
+            read_at,
+            vouched_elsewhere: _,
+            speaks_until: _,
+            agents,
+            filter,
+            trees,
+            hidden_trees,
+            failed_projects,
+            unattributed,
+            unconfigured,
+            conflicts,
+            projects_named_without_git,
+            unanswered_by_the_watcher,
+            behind_the_journal,
+            watcher_down,
+            watched_by_unknown,
+            collected,
+            out_of_focus,
+            projects,
+            views,
+            scope,
+        } = self;
+        *agents == other.agents
+            && *filter == other.filter
+            && *failed_projects == other.failed_projects
+            && *unattributed == other.unattributed
+            && *unconfigured == other.unconfigured
+            && *conflicts == other.conflicts
+            && *projects_named_without_git == other.projects_named_without_git
+            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
+            && *behind_the_journal == other.behind_the_journal
+            && *watcher_down == other.watcher_down
+            && *watched_by_unknown == other.watched_by_unknown
+            && *out_of_focus == other.out_of_focus
+            && *projects == other.projects
+            && *views == other.views
+            && *scope == other.scope
+            && read_at.keys().eq(other.read_at.keys())
+            && *hidden_trees == other.hidden_trees
+            && *trees == other.trees
+            && *collected == other.collected
+    }
+
+    /// Whether every tree collected is one `other` holds too, rather than
+    /// one built again.
+    pub fn shares_its_trees_with(&self, other: &Snapshot) -> bool {
+        self.collected.len() == other.collected.len()
+            && self
+                .collected
+                .iter()
+                .zip(&other.collected)
+                .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
+    }
+
     /// The projects a run is about, before any of them has been read.
     ///
     /// What the first frame of a run is drawn from. Every other field is

@@ -5475,6 +5475,19 @@ drawn at, with one instant handed to both the paint and the wait; two reads of
 the clock straddling the moment a read became unanswered once left the loop
 waiting with no deadline at all.
 
+**Only what is on the screen sets that deadline, or is drawn again for.** Each
+frame records the project lines whose mark or age it shows. A line scrolled
+off, covered by the bead window or left off by the filter sets no deadline,
+and a read asked for or lapsing there draws nothing. Whatever brings the line
+back, whether a scroll, a resize, a closed window or a collection, draws a
+frame for itself, with the mark and the age as they then stand, and the
+deadline follows from that frame. A line too narrow for its age is due when
+the age next gets shorter, as `59s ago` does on becoming `1m ago`, because it
+may fit then. A collection is drawn where it changed the work, or where a line
+on the screen says when that project was read. One that found nothing moved in
+a project off the screen draws nothing. The foot's notices keep deadlines of
+their own.
+
 **Startup draws the forest first.** Every configured project is on the screen
 with its mark turning before any tracker has answered — measured at `cfcbd80`
 on the same pty harness and the same three projects: 8.2 s to the first byte

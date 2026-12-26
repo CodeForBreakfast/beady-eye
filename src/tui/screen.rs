@@ -5,7 +5,7 @@
 //! putting it back however the run ends is what its `Drop` is for. They are
 //! one module because the drawing reaches into the rows it draws.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Stdout};
 use std::mem::ManuallyDrop;
 use std::time::Duration;
@@ -34,7 +34,7 @@ use crate::model::types::{Comment, PaneKey};
 use crate::view::a2ui::picture::{Cell, Pictures};
 use crate::view::a2ui::{self, Operated, Pressable, Pressed, Surface};
 use crate::view::bindings::key_bindings;
-use crate::view::draw::TailBand;
+use crate::view::draw::{Dated, TailBand};
 use crate::view::forest::{self, Forest};
 use crate::view::lines::Place;
 use crate::view::offered;
@@ -272,6 +272,9 @@ struct Shown {
     at_startup: Retiring,
     /// The pictures the bead window draws.
     pictured: Pictured,
+    /// The projects whose lines the last frame drew, or nothing before the
+    /// first frame, where any of them may turn out to be on it.
+    dated: Option<Dated>,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -346,6 +349,7 @@ impl Shown {
             standing: Vec::new(),
             at_startup: Retiring::settled(at_startup, started),
             pictured: Pictured::new(fetches),
+            dated: None,
         };
         // Asked for here rather than waited for: the first frame is drawn on
         // the answer to this arriving, not on the provider getting round to it.
@@ -392,9 +396,19 @@ impl Shown {
     /// Being told again what it already says is not a change: a collection
     /// coming back with another waiting behind it names the same projects as
     /// often as not, and a redraw that puts the same frame back is a redraw
-    /// for nothing.
+    /// for nothing. Nor is a read of a project whose mark is not on the
+    /// screen, which is drawn when something puts the mark there.
     fn collecting(&mut self, awaited: &[Awaited]) -> bool {
-        let changed = self.collecting != awaited;
+        let changed = match &self.dated {
+            None => self.collecting != awaited,
+            Some(dated) => dated.shown.iter().any(|project| {
+                let waited = |awaited| {
+                    Awaited::longest_for(awaited, project)
+                        .map(|read| (read.asked_at, read.patience))
+                };
+                waited(&self.collecting) != waited(awaited)
+            }),
+        };
         self.collecting = awaited.to_vec();
         changed
     }
@@ -402,7 +416,13 @@ impl Shown {
     /// Say which projects nothing has vouched for lately, reporting whether
     /// the screen is any different for it — which being told again is not.
     fn lapsed(&mut self, projects: &[String]) -> bool {
-        let changed = self.lapsed != projects;
+        let changed = match &self.dated {
+            None => self.lapsed != projects,
+            Some(dated) => dated
+                .shown
+                .iter()
+                .any(|project| self.lapsed.contains(project) != projects.contains(project)),
+        };
         self.lapsed = projects.to_vec();
         changed
     }
@@ -417,36 +437,65 @@ impl Shown {
     /// that is turning, so a project read a moment ago is due a redraw well
     /// inside the frame.
     ///
-    /// The ages are asked of `read_at` rather than of the lines, so a project
-    /// drawn under any rule the forest has is covered by it. A project that is
-    /// read and not drawn costs a redraw nobody sees, which is cheaper than
-    /// the line that quietly stops being true.
+    /// Only what the last frame shows sets one. A project whose line is off
+    /// the screen, under a window or drawn nowhere has nothing on it to go
+    /// stale, and whatever brings the line back is drawn for itself. A line
+    /// too narrow for its age is due when the age next takes fewer columns,
+    /// because it may fit then.
     ///
-    /// The mark is asked once of the collection, where the ages are asked one
-    /// project at a time. Which projects a collection names decides which
-    /// *lines* turn, and cannot decide when the screen is next due: every line
-    /// a collection names turns on the one clock, so a frame falls due as soon
-    /// as any of them is turning. Asking it per project would be a second way
-    /// of reaching the same answer — and a collection running before anything
-    /// it names has come back has no project in `read_at` to be asked about
-    /// anyway, which is the startup frame.
+    /// Before the first frame there is nothing to ask that of, so every
+    /// project read and every read outstanding counts.
     fn holds_for(&self, now: DateTime<Utc>) -> Option<Duration> {
-        let snapshot = self.forest.snapshot();
-        let ageing = snapshot
-            .read_at
-            .values()
-            .filter_map(|at| Freshness::of(Some(*at), None, true, now));
-        let turning = self
-            .collecting
+        let read_at = &self.forest.snapshot().read_at;
+        let ageing = read_at
             .iter()
+            .filter(|(project, _)| {
+                self.dated
+                    .as_ref()
+                    .is_none_or(|dated| dated.shown.contains(*project))
+            })
+            .filter_map(|(_, at)| Freshness::of(Some(*at), None, true, now));
+        let turning = self
+            .reads_shown()
+            .into_iter()
             .filter_map(|awaited| Freshness::of(None, Some(awaited), true, now));
+        let cramped = self
+            .dated
+            .iter()
+            .flat_map(|dated| &dated.cramped)
+            .filter_map(|project| phrase::shortens_in(*read_at.get(project)?, now));
 
         turning
-            .into_iter()
             .chain(ageing)
             .filter_map(|how_fresh| phrase::holds_for(how_fresh, now))
+            .chain(cramped)
             .chain(self.at_startup.retires_in(now))
             .min()
+    }
+
+    /// The reads the marks on the screen are about.
+    fn reads_shown(&self) -> Vec<&Awaited> {
+        match &self.dated {
+            None => self.collecting.iter().collect(),
+            Some(dated) => dated
+                .shown
+                .iter()
+                .filter_map(|project| Awaited::longest_for(&self.collecting, project))
+                .collect(),
+        }
+    }
+
+    /// Whether the last frame shows when a project was read that `read_at`
+    /// now dates to another instant.
+    fn dates_moved(&self, read_at: &BTreeMap<String, DateTime<Utc>>) -> bool {
+        let before = &self.forest.snapshot().read_at;
+        self.dated.as_ref().is_none_or(|dated| {
+            dated
+                .shown
+                .iter()
+                .chain(&dated.cramped)
+                .any(|project| before.get(project) != read_at.get(project))
+        })
     }
 
     /// Everything this run has to say about itself, in the order the foot
@@ -1219,13 +1268,14 @@ impl Shown {
     }
 
     /// Forget the writes the read on screen has caught up with, which may
-    /// have landed before bd's answer to one of them did.
-    fn caught_up(&mut self) {
+    /// have landed before bd's answer to one of them did. Reports whether
+    /// there were any.
+    fn caught_up(&mut self) -> bool {
         let read = self.forest.snapshot();
         self.unread.read(
             |bead| read.node(bead),
             |project| read.read_at.get(project).copied(),
-        );
+        )
     }
 
     /// Go to a bead matching what has been typed into the prompt, counting
@@ -1275,11 +1325,15 @@ impl Shown {
         true
     }
 
-    fn collected(&mut self, snapshot: Snapshot) {
+    /// Take a snapshot just collected, reporting whether the screen has
+    /// changed. One that found nothing moved changes only how long ago a
+    /// project was read, and that only where a line on the screen says it.
+    fn collected(&mut self, snapshot: Snapshot) -> bool {
+        let dates_moved = self.dates_moved(&snapshot.read_at);
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
-        self.forest.refresh(snapshot);
-        self.caught_up();
+        let work_moved = self.forest.refresh(snapshot);
+        let caught_up = self.caught_up();
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -1290,6 +1344,7 @@ impl Shown {
         self.settle_surface();
         // Or move the bead's comments on.
         self.read_comments();
+        work_moved || dates_moved || caught_up
     }
 
     fn apply(&mut self, action: Action) -> bool {
@@ -2052,8 +2107,7 @@ fn one_line(text: &str) -> String {
 /// broken. A window goes on last because it sits over the forest rather
 /// than in place of it.
 ///
-/// Answers how many of the pane's lines the band has room for under its rule,
-/// hidden or not, so a band brought back asks for a band's worth.
+/// Answers what the frame settles for whoever draws the next one.
 #[allow(clippy::too_many_arguments)]
 fn paint(
     frame: &mut Frame,
@@ -2066,10 +2120,10 @@ fn paint(
     collecting: &[Awaited],
     lapsed: &[String],
     now: DateTime<Utc>,
-) -> u16 {
+) -> Settled {
     let bands = draw::regions(frame.area(), forest.lines().len(), tail_band);
     forest.fit(bands.forest.height as usize);
-    draw::draw(frame, bands, forest, layout, collecting, lapsed, now, foot);
+    let dated = draw::draw(frame, bands, forest, layout, collecting, lapsed, now, foot);
     draw::draw_tail(frame, bands.tail, tail);
     match over {
         Over::Nothing => {}
@@ -2102,10 +2156,22 @@ fn paint(
             }
         }
     }
-    draw::regions(frame.area(), forest.lines().len(), TailBand::Shown)
-        .tail
-        .height
-        .saturating_sub(1)
+    Settled {
+        room: draw::regions(frame.area(), forest.lines().len(), TailBand::Shown)
+            .tail
+            .height
+            .saturating_sub(1),
+        dated: Dated::on(dated, frame.buffer_mut()),
+    }
+}
+
+/// What only a finished frame can say.
+struct Settled {
+    /// How many of the pane's lines the band has room for under its rule,
+    /// hidden or not, so a band brought back asks for a band's worth.
+    room: u16,
+    /// The projects whose freshness is on the frame.
+    dated: Dated,
 }
 
 /// The window over the forest, where one is up, with what drawing it needs:
@@ -2189,8 +2255,8 @@ impl PutBack for CrosstermBackend<Stdout> {
 }
 
 impl<B: PutBack> View for Screen<B> {
-    fn collected(&mut self, snapshot: Snapshot) {
-        self.shown.collected(snapshot);
+    fn collected(&mut self, snapshot: Snapshot) -> bool {
+        self.shown.collected(snapshot)
     }
 
     fn collecting(&mut self, awaited: &[Awaited]) -> bool {
@@ -2346,6 +2412,7 @@ impl<B: PutBack> View for Screen<B> {
             pictured,
             read,
             unread,
+            dated,
             ..
         } = &mut self.shown;
         let over = match showing {
@@ -2384,7 +2451,7 @@ impl<B: PutBack> View for Screen<B> {
             background: drawing.background,
         };
         self.terminal.draw(|frame| {
-            *room = paint(
+            let settled = paint(
                 frame,
                 forest,
                 &drawing.layout,
@@ -2395,7 +2462,9 @@ impl<B: PutBack> View for Screen<B> {
                 collecting,
                 lapsed,
                 now,
-            )
+            );
+            *room = settled.room;
+            *dated = Some(settled.dated);
         })?;
         Ok(())
     }
@@ -2414,6 +2483,7 @@ mod tests {
     mod driven;
     mod fold_keys;
     mod sessions;
+    mod still;
 
     use super::*;
     use crate::app::Wanted;

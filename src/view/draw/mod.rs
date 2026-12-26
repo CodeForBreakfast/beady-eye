@@ -16,9 +16,10 @@ mod project;
 mod tail;
 pub(crate) mod tone;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -88,12 +89,6 @@ impl<'a> Reads<'a> {
     /// collector agree by construction rather than by argument. How the last
     /// collection of it went comes off the line, because it changes only when
     /// the snapshot does.
-    ///
-    /// More than one outstanding read can name one project, and routinely
-    /// does: a whole collection names every project, so one queued behind a
-    /// single project — or with one queued behind it — names that project
-    /// twice over. The reader's question is how long this project's rows have
-    /// been on their way, so the answer is the earliest of them.
     fn of(&self, project: &ProjectLine) -> Option<Freshness> {
         self.of_project(&project.project, project.every_root_read)
     }
@@ -107,10 +102,7 @@ impl<'a> Reads<'a> {
     fn of_project(&self, project: &str, every_root_read: bool) -> Option<Freshness> {
         let fresh = Freshness::of(
             self.read_at.get(project).copied(),
-            self.collecting
-                .iter()
-                .filter(|awaited| awaited.wanted.names(project))
-                .min_by_key(|awaited| awaited.asked_at),
+            Awaited::longest_for(self.collecting, project),
             every_root_read,
             self.now,
         );
@@ -175,8 +167,78 @@ impl Prompt<'_> {
 /// What an obscured prompt draws for each character typed into it.
 const OBSCURED: &str = "•";
 
+/// The project lines a frame drew, by whether the mark and the age beside the
+/// name are on it. A project in neither says nothing on the screen of how
+/// fresh it is.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Dated {
+    /// The projects whose line shows them, and those whose line has nothing
+    /// to show yet and room for it.
+    pub shown: BTreeSet<String>,
+    /// The projects whose line had no room for them.
+    pub cramped: BTreeSet<String>,
+}
+
+/// The mark and the age on one project's line, and where the line puts them.
+pub struct DatedLine {
+    project: String,
+    at: Position,
+    says: String,
+    has_room: bool,
+}
+
+impl DatedLine {
+    fn drawn(project: &ProjectLine, line: &Fitted, row: Rect) -> Self {
+        let line = line.whole();
+        let into = columns(line.identity) + GAP;
+        Self {
+            project: project.project.clone(),
+            at: Position {
+                x: row
+                    .x
+                    .saturating_add(u16::try_from(into).unwrap_or(u16::MAX)),
+                y: row.y,
+            },
+            says: line.title.iter().map(|span| &*span.content).collect(),
+            has_room: true,
+        }
+    }
+
+    /// Whether each cell of what the line says holds it still. Every word
+    /// here is a glyph a column wide, so the text's characters are its cells.
+    fn cells<'a>(&'a self, on: &'a Buffer) -> impl Iterator<Item = bool> + 'a {
+        self.says
+            .chars()
+            .enumerate()
+            .filter(|(_, said)| *said != ' ')
+            .map(|(column, said)| {
+                let x = self.at.x.saturating_add(column as u16);
+                on.cell((x, self.at.y))
+                    .is_some_and(|cell| cell.symbol().chars().eq([said]))
+            })
+    }
+}
+
+impl Dated {
+    /// What `lines` say that is on the finished frame, with whatever window
+    /// went over them. Part of a mark and an age is as good as the whole:
+    /// some of what moves is still where the reader can see it.
+    pub fn on(lines: Vec<DatedLine>, frame: &Buffer) -> Self {
+        let mut dated = Dated::default();
+        for line in lines {
+            if !line.has_room {
+                dated.cramped.insert(line.project);
+            } else if line.says.is_empty() || line.cells(frame).any(|there| there) {
+                dated.shown.insert(line.project);
+            }
+        }
+        dated
+    }
+}
+
 /// Draw the forest and the foot into the bands `regions` gave them, leaving
-/// the tail's band to whoever holds a tail.
+/// the tail's band to whoever holds a tail. Answers the project lines it
+/// drew, for `Dated::on` to look for once the frame is finished.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
@@ -187,7 +249,8 @@ pub fn draw(
     lapsed: &[String],
     now: DateTime<Utc>,
     foot: Foot,
-) {
+) -> Vec<DatedLine> {
+    let mut dated = Vec::new();
     let lines = forest.lines();
     let selected = forest.selected_line();
     let height = bands.forest.height as usize;
@@ -201,14 +264,21 @@ pub fn draw(
         } else {
             drawn
         };
-        frame.render_widget(
-            drawn,
-            Rect {
-                y: bands.forest.y + row as u16,
-                height: 1,
-                ..bands.forest
-            },
-        );
+        let row = Rect {
+            y: bands.forest.y + row as u16,
+            height: 1,
+            ..bands.forest
+        };
+        let project = match &line.content {
+            Content::Project(project) => Some(DatedLine::drawn(project, &drawn, row)),
+            _ => None,
+        };
+        frame.render_widget(drawn, row);
+        dated.extend(project.map(|mut line| {
+            let has_room = line.cells(frame.buffer_mut()).all(|there| there);
+            line.has_room = has_room;
+            line
+        }));
     }
 
     frame.render_widget(
@@ -227,6 +297,7 @@ pub fn draw(
     if let Some(prompt) = foot.prompt {
         frame.set_cursor_position(prompt_cursor(prompt, bands.keys));
     }
+    dated
 }
 
 /// Where the terminal's cursor goes while the prompt is up: in the query where

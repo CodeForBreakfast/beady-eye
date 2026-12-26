@@ -122,6 +122,21 @@ impl Awaited {
     pub fn unanswered_at(&self, now: DateTime<Utc>) -> bool {
         now - self.asked_at >= self.patience
     }
+
+    /// The read among `awaited` that has been on its way to `project` for
+    /// longest, or nothing where none names it.
+    ///
+    /// More than one can name a project, and routinely does: a whole
+    /// collection names every project, so one queued behind a single project
+    /// — or with one queued behind it — names that project twice over. The
+    /// reader's question is how long the project's rows have been on their
+    /// way, so the answer is the earliest of them.
+    pub fn longest_for<'a>(awaited: &'a [Awaited], project: &str) -> Option<&'a Awaited> {
+        awaited
+            .iter()
+            .filter(|awaited| awaited.wanted.names(project))
+            .min_by_key(|awaited| awaited.asked_at)
+    }
 }
 
 impl Wanted {

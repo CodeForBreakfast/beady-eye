@@ -255,18 +255,28 @@ impl Forest {
     }
 
     /// Take a freshly collected snapshot, keeping the folds, the filter and
-    /// the selection.
-    pub fn refresh(&mut self, mut snapshot: Snapshot) {
+    /// the selection, and report whether it says anything of the work that
+    /// the last one did not. When it was read is not of the work, and is
+    /// drawn beside each project's name rather than laid out.
+    pub fn refresh(&mut self, mut snapshot: Snapshot) -> bool {
+        // A collection carries the filter the command line asked for, which
+        // is nobody's answer to `a`. So the one in hand goes on the new
+        // snapshot, exactly as the folds and the cursor do.
+        snapshot.refilter(self.snapshot.filter);
+        let moved = !self.snapshot.says_the_same_as(&snapshot);
+        // Trees built again go through the layout even where they came out
+        // the same, because the lines hold the trees they were laid out
+        // from, and would keep the last ones beside these.
+        if !moved && self.snapshot.shares_its_trees_with(&snapshot) {
+            self.snapshot = snapshot;
+            return false;
+        }
         // Only the snapshot the cursor was found in knows what stood above
         // it, so where the new one has dropped the bead the cursor falls to
         // the nearest of its forebears that survived.
         let ancestry = self.ancestry();
         let folded_over = self.folded_over();
         let out_of_focus = std::mem::take(&mut self.snapshot.out_of_focus);
-        // A collection carries the filter the command line asked for, which
-        // is nobody's answer to `a`. So the one in hand goes on the new
-        // snapshot, exactly as the folds and the cursor do.
-        snapshot.refilter(self.snapshot.filter);
         self.take(snapshot);
         let focused = std::mem::take(&mut self.focused);
         self.focused = outermost(
@@ -293,6 +303,7 @@ impl Forest {
             self.cursor = Some(Handle::Bead(place));
         }
         self.lay_out();
+        moved
     }
 
     /// Start focused on the beads the command line named, as Shift+F on each

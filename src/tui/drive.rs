@@ -190,8 +190,9 @@ pub(super) enum Landed {
 /// nothing about rows, and the view knows the rows and only the names of the
 /// keys it is handed.
 pub(super) trait View {
-    /// Show a snapshot just collected, in place of the one on the screen.
-    fn collected(&mut self, snapshot: Snapshot);
+    /// Show a snapshot just collected, in place of the one on the screen,
+    /// reporting whether the screen has changed.
+    fn collected(&mut self, snapshot: Snapshot) -> bool;
 
     /// Say which reads are outstanding, or that none are, reporting whether
     /// the screen has changed.
@@ -932,22 +933,17 @@ fn answered(
                 &snapshot.failed_projects,
                 Utc::now(),
             );
-            if focus.is_answered() {
-                shows(view, showing, *snapshot);
-            }
+            let shown = focus.is_answered() && shows(view, showing, *snapshot);
             // Told after the rows land, and told whatever came of the
             // collection that ended: another may have been waiting behind
             // it, and where none was, a line left saying it was being
             // read would say so over rows that had already arrived.
-            view.collecting(outstanding.awaited());
-            true
+            let told = view.collecting(outstanding.awaited());
+            shown || told
         }
         Event::Redrawn(snapshot) => {
             focus.redrawn();
-            if focus.is_answered() {
-                shows(view, showing, *snapshot);
-            }
-            true
+            focus.is_answered() && shows(view, showing, *snapshot)
         }
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
         Event::DrawsPictures(draws) => view.draws_pictures(draws),
@@ -1014,9 +1010,11 @@ impl Focus {
     }
 }
 
-/// Show a snapshot in place of the one on the screen.
-fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) {
-    view.collected(snapshot);
+/// Show a snapshot in place of the one on the screen, reporting whether the
+/// screen has changed.
+fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) -> bool {
+    let was_showing = *showing;
+    let changed = view.collected(snapshot);
     // A collection that moved the selection off the bead the view was
     // opened on takes the view down with it: drawn from the selection, it
     // would show another bead, or nothing, under a title the reader did not
@@ -1034,6 +1032,7 @@ fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) {
     if *showing == Showing::Writing && !view.entering() {
         *showing = Showing::Bead;
     }
+    changed || *showing != was_showing
 }
 
 /// Ask for a read, and say so on the screen at the instant it was asked for
@@ -1130,6 +1129,8 @@ pub(super) mod tests {
         /// Whether a collection takes the selection off the bead the view
         /// was opened on, for the tests about one landing behind the view.
         collection_moves_the_selection: bool,
+        /// Whether every collection brings back what the screen already says.
+        collections_find_nothing_moved: bool,
         collected: usize,
         /// The beads the forest is focused on, which a test sets between
         /// events as a key or a collection would.
@@ -1226,8 +1227,9 @@ pub(super) mod tests {
     }
 
     impl View for Recorder {
-        fn collected(&mut self, _snapshot: Snapshot) {
+        fn collected(&mut self, _snapshot: Snapshot) -> bool {
             self.collected += 1;
+            !self.collections_find_nothing_moved
         }
 
         fn collecting(&mut self, awaited: &[Awaited]) -> bool {
@@ -3051,6 +3053,50 @@ pub(super) mod tests {
         assert!(
             of(ferry()) >= 5,
             "while ferry, which nothing covered, polled on: {reached:?}"
+        );
+    }
+
+    /// Drawn or not is the view's to say of a collection, as it is of a key.
+    /// One that takes the window down has changed the screen whatever the
+    /// view says of the rows.
+    #[test]
+    fn a_collection_is_drawn_where_the_view_says_it_changed_the_screen() {
+        let drawn_for = |view: Recorder, events: Vec<Event>| {
+            let mut view = view;
+            let (ask, _asked) = mpsc::channel();
+            drive(
+                &mut view,
+                &waiting(events),
+                &ask,
+                at_once(),
+                a_run_reading(nothing_armed()),
+                &polling_every_interval(),
+                nothing_watched(),
+            )
+            .expect("the loop runs");
+            view.drawn()
+        };
+        let redrawn = || Event::Redrawn(Box::new(a_snapshot()));
+        let nothing_moved = Recorder {
+            collections_find_nothing_moved: true,
+            ..Recorder::default()
+        };
+
+        assert_eq!(drawn_for(Recorder::default(), vec![redrawn()]), 2);
+        assert_eq!(drawn_for(nothing_moved, vec![redrawn()]), 1);
+
+        let taking_the_window_down = Recorder {
+            collections_find_nothing_moved: true,
+            collection_moves_the_selection: true,
+            ..Recorder::default()
+        };
+        assert_eq!(
+            drawn_for(
+                taking_the_window_down,
+                vec![Event::Key(key(KeyCode::Enter)), redrawn()]
+            ),
+            3,
+            "the opening frame, the window going up, and it coming down"
         );
     }
 

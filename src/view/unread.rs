@@ -103,11 +103,13 @@ impl UnreadWrites {
     /// once the read no longer holds its bead, or began reading the bead's
     /// project once bd had taken the write. A read begun before that may
     /// show the bead as it stood before the write, whatever it shows.
+    /// Reports whether any was forgotten.
     pub fn read<'a>(
         &mut self,
         node: impl Fn(&BeadKey) -> Option<&'a Node>,
         read_at: impl Fn(&str) -> Option<DateTime<Utc>>,
-    ) {
+    ) -> bool {
+        let unread = self.made.len();
         self.made.retain(|made| {
             let Some(taken) = made.taken else {
                 return true;
@@ -115,6 +117,7 @@ impl UnreadWrites {
             node(&made.bead).is_some()
                 && !read_at(&made.bead.project).is_some_and(|read| read >= taken)
         });
+        self.made.len() != unread
     }
 
     /// Where the writes made to `node` stand: each taken one changes what
