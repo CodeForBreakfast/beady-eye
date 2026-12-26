@@ -467,6 +467,12 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
             let key = pane.key();
             let holds = pane_project[&key];
             if holds != Some(tree.project) {
+                // Two sessions mint the same ids, so a pane matched by its id
+                // alone may not be the one the bead named.
+                if is_hidden && source == JoinSource::AgentPane {
+                    out_of_reach.insert(bead);
+                    continue;
+                }
                 let elsewhere = Conflict::PaneInAnotherProject {
                     bead: bead.clone(),
                     pane: key,
@@ -1593,6 +1599,33 @@ mod tests {
             "{:?}",
             joined.conflicts
         );
+    }
+
+    /// The pane it names may be one of the same id that nobody saw, where the
+    /// live one is another project's. One found by its agent's session is the
+    /// very pane.
+    #[test]
+    fn a_bead_whose_named_pane_is_another_projects_may_have_its_own_unseen() {
+        let elsewhere = panes(&an_agent("w:p1", "sess-mine").replace("proj", "else"));
+        let since = "2026-08-30T12:00:07Z";
+        let blamed = |joined: &Joined| -> Vec<String> {
+            let beads = joined.conflicts.iter().map(|conflict| match conflict {
+                Conflict::PaneInAnotherProject { bead, .. } => bead.id.clone(),
+                other => panic!("{other:?}"),
+            });
+            beads.collect()
+        };
+
+        let by_pane = with_a_pane_unseen(since, r#"{"agent_pane":"w:p1"}"#, &elsewhere);
+        assert_eq!(
+            by_pane.out_of_reach,
+            BTreeSet::from([key("proj", "p-since")])
+        );
+        assert_eq!(blamed(&by_pane), ["p-before"]);
+
+        let by_agent = with_a_pane_unseen(since, r#"{"agent_session":"sess-mine"}"#, &elsewhere);
+        assert_eq!(by_agent.out_of_reach, BTreeSet::new());
+        assert_eq!(blamed(&by_agent), ["p-before", "p-since"]);
     }
 
     /// Of two sessions gone quiet, the one passed over first says since when.

@@ -2081,8 +2081,8 @@ while one is silent only a bead newly named counts.
 
 A session can open a pane after its last listing and then fall silent, so a
 view that skipped a listing between the two never saw the pane. A claim written
-since that listing, naming a pane or an agent found nowhere, is not flagged
-while the session is silent. An older claim is, because the listing was made
+since that listing, naming a pane or an agent found nowhere, or a pane id found
+only in another project, is not flagged while the session is silent. An older claim is, because the listing was made
 after it and did not hold its pane. The same goes for a session that is silent
 when the view first hears of it and that started before the view last asked
 which sessions there are.
