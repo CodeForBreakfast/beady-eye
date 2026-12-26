@@ -14,7 +14,7 @@
 //! The panes are told the same way. Every agent on the machine says over and
 //! over how it is getting on, and a drawing shows few of them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -256,7 +256,7 @@ impl Bearing {
         moved.iter().any(|read| is_drawn(read))
             || (regrown || !moved.is_empty())
                 && (by.agents_in(was) != by.agents_in(now)
-                    || reaching_out(&before) != reaching_out(&after))
+                    || by.reached_from(was) != by.reached_from(now))
     }
 
     /// Whether bd says anything else of whether a bead drawn, or one a drawn
@@ -342,6 +342,18 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    /// What each bead of the trees `work` roots names that `work` does not
+    /// hold, where it names anything so.
+    fn reached_from<'b>(&self, work: &'b ProjectWork) -> BTreeMap<&'b str, Vec<&'b Dependency>> {
+        work.roots
+            .iter()
+            .filter_map(|(_, read)| read.as_ref().ok())
+            .flat_map(|tree| &tree.beads)
+            .map(|bead| (bead.id.as_str(), self.abroad(Some(bead), work)))
+            .filter(|(_, abroad)| !abroad.is_empty())
+            .collect()
+    }
+
     /// The edges of `bead` that name something `work` does not hold.
     fn abroad<'b>(&self, bead: Option<&'b Arc<Bead>>, work: &ProjectWork) -> Vec<&'b Dependency> {
         let held = work.nesting(self.project);
@@ -363,16 +375,6 @@ fn rooted(work: &ProjectWork) -> BTreeMap<&str, &Rooted> {
     work.roots
         .iter()
         .map(|(root, read)| (root.as_str(), read))
-        .collect()
-}
-
-/// The beads of `trees` that name something their own project does not hold.
-fn reaching_out<'a>(trees: &BTreeMap<&str, &'a Rooted>) -> BTreeSet<&'a str> {
-    trees
-        .values()
-        .filter_map(|read| read.as_ref().ok())
-        .flat_map(|tree| &tree.orphaned_dependencies)
-        .map(String::as_str)
         .collect()
 }
 
@@ -435,6 +437,7 @@ mod tests {
     use chrono::TimeDelta;
     use pretty_assertions::assert_eq;
     use serde_json::{json, Value};
+    use std::collections::BTreeSet;
     use std::path::Path;
 
     // ---- any change at all ----------------------------------------------
@@ -1104,7 +1107,7 @@ mod tests {
     fn an_agent_that_a_tree_left_out_now_reaches_is_drawn_at_once() {
         let cfg =
             crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
-        let changes: [Change; 5] = [
+        let changes: [Change; 6] = [
             ("one on a bead its tree now waits on", |beads| {
                 waits_on(row(beads, "dun-5"), "ferry:fer-3");
             }),
@@ -1125,6 +1128,9 @@ mod tests {
                     files(beads, 1, json!({"id": "dun-6", "metadata": worked}));
                 },
             ),
+            ("one on a bead whose id its own project lets go", |beads| {
+                beads[0].retain(|bead| bead["id"] != "fer-3");
+            }),
         ];
         for (what, change) in changes {
             let mut beads = dunwich_and_ferry();
@@ -1135,6 +1141,9 @@ mod tests {
             files(&mut beads, 0, json!({"id": "dun-6"}));
             files(&mut beads, 1, json!({"id": "dun-20"}));
             waits_on(row(&mut beads, "fer-9"), "dun-6");
+            files(&mut beads, 0, json!({"id": "fer-3"}));
+            files(&mut beads, 0, json!({"id": "fer-20"}));
+            waits_on(row(&mut beads, "dun-5.1"), "fer-3");
             let first = held_by(&beads, &[]);
             change(&mut beads);
 
