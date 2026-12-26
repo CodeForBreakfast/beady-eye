@@ -790,13 +790,13 @@ configured badge. The model keeps them in separate fields.
 
 There is no event stream of agents' states. `herdr agent list` prints live
 state, and the collector polls it, as *When a view lists the agents* says.
-`herdr session list` is asked again only once a session may have started or stopped, which shows as a
-write to its directory or its socket, both named in the listing. A server that
-is killed writes to neither, and its session not answering `agent list` has
-the sessions listed again, so it is noticed at the next listing. A session
-listed as stopped while its server is still starting shows neither way, so the
-sessions are kept no longer than the agents are, nor where an answer has to
-rest on every session there is.
+`herdr session list` is asked again only once a session may have started or
+stopped, which shows as a write to its directory or its socket, both named in
+the listing. A server that is killed writes to neither, and its session not
+answering `agent list` has the sessions listed again, so it is noticed at the
+next listing. A session listed as stopped while its server is still starting
+shows neither way, so the sessions are kept no longer than the agents are, nor
+where an answer has to rest on every session there is.
 
 ## The join
 
@@ -2083,10 +2083,10 @@ while one is silent only a bead newly named counts.
 A session can open a pane after its last listing and then fall silent, so a
 view that skipped a listing between the two never saw the pane. A claim written
 since that listing, naming a pane or an agent found nowhere, or a pane id found
-only in another project, is not flagged while the session is silent. An older claim is, because the listing was made
-after it and did not hold its pane. The same goes for a session that is silent
-when the view first hears of it and that started before the view last asked
-which sessions there are.
+only in another project, is not flagged while the session is silent. An older
+claim is, because the listing was made after it and did not hold its pane. The
+same goes for a session that is silent when the view first hears of it and that
+started before the view last asked which sessions there are.
 
 This holds back every claim written since that listing, however long the
 silence lasts, because nothing tells one whose agent has gone from one in a
@@ -2097,11 +2097,13 @@ remembered, because forgetting it would flag every claim in the session while
 its server starts.
 
 So a session that goes silent between two listings can leave a flag up that a
-listing would have taken down. An agent whose claim is flagged already can
-have resumed in a pane that opened unseen, and nothing written to its bead
-says so. The unseen pane can also share its id with a live pane of another
-session, which another bead names, and the claim is then flagged where it
-names no agent session. Either flag stands until the session answers.
+listing would have taken down. An agent whose claim is flagged already can have
+resumed in a pane that opened unseen, and nothing written to its bead says so.
+The unseen pane can also share its id with a live pane of another session,
+which another bead names, and the claim is then flagged where it names no agent
+session. Where no other bead names that id, the claim is drawn with the agent
+of the live pane instead, if that pane is in the claim's own project. Each of
+these stands until the session answers.
 
 Only a listing that starts a process is kept. The herdr app's terminals are
 listed at every collection, over the connection held open for them. A command

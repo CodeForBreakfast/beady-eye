@@ -1100,8 +1100,8 @@ to.
 
 `bdi web` uses `refresh_seconds` and `unanswered_after_seconds` as the view
 does. It does not use `tail_refresh_millis` or `agent_refresh_seconds`, because
-a page has no tail and asks herdr for no pane. It does not use `wheel_notch_lines`, because the
-browser scrolls the page by its own setting.
+a page has no tail and asks herdr for no pane. It does not use
+`wheel_notch_lines`, because the browser scrolls the page by its own setting.
 
 ## `[theme]`
 
