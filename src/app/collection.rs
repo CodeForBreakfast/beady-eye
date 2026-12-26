@@ -215,11 +215,10 @@ pub struct Collection {
     asked_outright_at: Option<DateTime<Utc>>,
     /// When the provider last said which sessions it runs.
     sessions_heard_at: Option<DateTime<Utc>>,
-    /// Each project last read while some session's panes were kept from an
-    /// earlier listing, or were not to be had, with the beads the panes in
-    /// hand named in it. Its trees are the ones those panes lead to, so panes
-    /// naming others have it read again.
-    named_by_kept_panes: BTreeMap<String, BTreeSet<String>>,
+    /// The beads the panes in hand named in each project when it was last
+    /// read. Its trees are the ones those panes lead to, so panes naming
+    /// others have it read again.
+    named_by_panes: BTreeMap<String, BTreeSet<String>>,
     /// The projects the scope left out that held a drawn bead's blocker. Each
     /// is read from the collection that needed it onwards. Kept here
     /// rather than written into a config, so a config the reader rewrites
@@ -380,12 +379,6 @@ struct Provided {
 }
 
 impl Provided {
-    /// Whether every session was listed now and answered, so the panes are
-    /// the ones there are.
-    fn is_every_pane_now(&self) -> bool {
-        self.due_at.is_none() && self.is_from_every_session()
-    }
-
     /// Whether every session's panes are here, listed now or kept.
     fn is_from_every_session(&self) -> bool {
         self.provider.state.answered() && self.provider.unanswered().next().is_none()
@@ -585,17 +578,15 @@ impl Collection {
         }
     }
 
-    /// The projects last read over kept panes in which the panes of `listed`
-    /// name other beads. A session that did not answer may still name what it
-    /// did, so without it only a bead newly named counts.
+    /// The projects in which the panes of `listed` name other beads than the
+    /// panes in hand did when it was last read. A session that did not answer
+    /// may still name what it did, so without it only a bead newly named
+    /// counts.
     fn named_otherwise_by(&self, listed: &Provided, cfg: &Config) -> BTreeSet<String> {
-        if self.named_by_kept_panes.is_empty() {
-            return BTreeSet::new();
-        }
         self.widened(cfg)
             .read()
             .filter(|project| {
-                self.named_by_kept_panes
+                self.named_by_panes
                     .get(&project.name)
                     .is_some_and(|before| {
                         let named = named_in(project, &listed.panes, cfg);
@@ -894,14 +885,9 @@ impl Collection {
     ) {
         self.found.clear();
         let reading = self.widened(cfg);
-        if listed.is_every_pane_now() {
-            self.named_by_kept_panes.clear();
-        } else {
-            for project in reading.read().filter(|project| named(&project.name)) {
-                let naming = named_in(project, &listed.panes, cfg);
-                self.named_by_kept_panes
-                    .insert(project.name.clone(), naming);
-            }
+        for project in reading.read().filter(|project| named(&project.name)) {
+            let naming = named_in(project, &listed.panes, cfg);
+            self.named_by_panes.insert(project.name.clone(), naming);
         }
         self.read(
             &reading,
@@ -3741,20 +3727,39 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         );
     }
 
-    /// A project read under panes listed for that read is up to date with
-    /// them, so a bead a pane names later waits for the project's own next
-    /// read.
+    /// A project read under panes listed for that very read is read again too.
     #[test]
-    fn a_project_read_under_a_listing_of_its_own_is_not_read_for_a_later_one() {
+    fn a_bead_a_pane_names_after_its_project_was_read_is_drawn_at_the_next_listing() {
         let mut view = Open::reading(one_project());
         view.reads(seconds(0), CLOSED, &nobody());
 
-        let (listed, asked) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
-        assert_eq!(roots(&listed), Vec::<&str>::new());
-        assert_eq!(asked, 0);
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(roots(&listed), ["dun-3"]);
+    }
 
-        let read = view.reads(seconds(11), CLOSED, &naming_the_closed());
-        assert_eq!(roots(&read), ["dun-3"]);
+    /// The listing a project was read under can be of every session heard of
+    /// and still lack one started since the sessions were listed.
+    #[test]
+    fn a_bead_named_in_a_session_started_unseen_is_drawn_once_it_is_found() {
+        let tree = a_root_over(CLAIMED_IN_P1).replace(
+            "\n    ]",
+            r#",{"id":"dun-3","title":"finished long ago","status":"closed",
+                "priority":2,"issue_type":"task"}]"#,
+        );
+        let mut view = Open::reading(one_project());
+        let before = view.reads(seconds(0), &tree, &in_p1());
+        assert_eq!(roots(&before), ["dun-7"]);
+
+        let only_in_kadath = Provider::holding(vec![in_session(
+            named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+            "kadath",
+        )])
+        .listed_by_a_process()
+        .starting_unseen("kadath");
+        let (found, _) = view.redraws(seconds(10), &tree, &only_in_kadath);
+
+        assert_eq!(orphaned(&found), ["dun-7.1"]);
+        assert_eq!(roots(&found), ["dun-3", "dun-7"]);
     }
 
     /// A listing that failed says nothing of which beads the panes name, so
