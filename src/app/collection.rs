@@ -4594,12 +4594,9 @@ when = {{ labels = "human-move", issue_type = "gate" }}
 
     /// A drawing holding what it was not drawn from would be handed on for as
     /// long as what it was drawn from stood.
-    ///
-    /// The watch is a new flag, so it is asked about again over the agents
-    /// listed for it.
     #[test]
     fn a_watch_come_and_gone_while_a_drawing_is_made_is_in_no_drawing() {
-        let trackers = WatchedInTurn::saying(&[false, true, true, false]);
+        let trackers = WatchedInTurn::saying(&[false, true, false]);
         let mut standing = Collection::default();
 
         assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
