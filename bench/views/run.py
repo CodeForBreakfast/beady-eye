@@ -118,11 +118,12 @@ class View:
         pid, self.fd = pty.fork()
         if pid == 0:
             config = ["--config", config] if config else []
-            # The size is set from outside before bdi reads it.
-            time.sleep(0.3)
             # A build that cannot be started ends here, not in the clean-up
             # that is the parent's.
             try:
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                # The size is set from outside before bdi reads it.
+                time.sleep(0.3)
                 os.execvpe(binary, [binary, *config, "--socket", f"{sockets}/{label}.sock", root],
                            {**(os.environ if env is None else env), "TERM": "xterm-256color"})
             finally:
@@ -202,8 +203,9 @@ def tree_now(binary, root):
             continue
         path = []
         for node in nodes:
-            path = [*path[:node["depth"]], node["id"]]
-            hangs[node["project"], node["id"]].add((tree["root"], *path, node["edge"]))
+            key = node["project"], node["id"]
+            path = [*path[:node["depth"]], key]
+            hangs[key].add((*path, node["edge"]))
             agent = node.get("agent")
             if agent and agent["pane_status"] == "working":
                 working.add(tuple(agent["pane"].values()))
