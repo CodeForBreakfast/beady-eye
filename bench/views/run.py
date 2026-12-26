@@ -25,6 +25,7 @@ band under the forest.
 """
 
 import argparse
+import collections
 import csv
 import ctypes
 import fcntl
@@ -179,8 +180,9 @@ def builds_named(parse, views):
 
 
 def tree_now(binary, root):
-    """Each bead of the tree by its key, and how many of its agents work, or
-    nothing where any project or agent session it needs gave no answer."""
+    """Each bead of the trees that hold the root, by its key, with everywhere
+    it hangs, and how many of their agents work, or nothing where any project
+    or agent session they need gave no answer."""
     project, bead = root.split(":", 1)
     ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True)
     try:
@@ -192,17 +194,22 @@ def tree_now(binary, root):
     except (ValueError, KeyError):
         return None
     beads, working = {}, set()
+    hangs = collections.defaultdict(set)
     for tree in trees:
         nodes = tree["nodes"]
         if not any((n["project"], n["id"]) == (project, bead) for n in nodes):
             continue
+        path = []
         for node in nodes:
+            path = [*path[:node["depth"]], node["id"]]
+            hangs[node["project"], node["id"]].add((tree["root"], *path, node["edge"]))
             agent = node.get("agent")
             if agent and agent["pane_status"] == "working":
                 working.add(tuple(agent["pane"].values()))
             said = {k: v for k, v in node.items() if k not in ("depth", "edge")}
             beads[node["project"], node["id"]] = json.dumps(said, sort_keys=True)
-    return (beads, len(working)) if beads else None
+    placed = {key: (said, hangs[key]) for key, said in beads.items()}
+    return (placed, len(working)) if placed else None
 
 
 def share(minutes, label):

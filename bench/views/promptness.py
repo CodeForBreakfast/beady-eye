@@ -127,7 +127,11 @@ def main():
             for view in views:
                 view.stop()
             watcher.send_signal(signal.SIGTERM)
-            watcher.wait(15)
+            try:
+                watcher.wait(15)
+            except subprocess.TimeoutExpired:
+                watcher.kill()
+                watcher.wait()
 
     print(f"{'view':<16}{'median ms':>10}{'slowest ms':>12}{'not drawn':>11}")
     for label, times in took.items():
