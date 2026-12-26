@@ -1220,6 +1220,20 @@ mod tests {
             self.claims[bead]["updated_at"] = at.to_rfc3339().into();
         }
 
+        /// A claim names its agent and the pane that agent was in, which
+        /// another now holds, in the session that always answers.
+        fn a_claim_outlives_its_agent(&mut self) {
+            self.opened += 2;
+            let id = format!("w:p{}", self.opened);
+            let [left, took] = [1, 0].map(|back| format!("sess-{}", self.opened - back));
+            let held = pane(&id, DUNWICH, PaneStatus::Working);
+            self.panes.push(holding_agent(held, &took));
+            let bead = self.dice.roll(self.claims.len());
+            self.claims[bead]["status"] = "in_progress".into();
+            self.claims[bead]["metadata"] = json!({"agent_pane": id, "agent_session": left});
+            self.claims[bead]["updated_at"] = now().to_rfc3339().into();
+        }
+
         /// A bead is written over with its claim left as it was, or a pane
         /// passes to another agent.
         fn a_claim_and_its_pane_part(&mut self, at: DateTime<Utc>) {
@@ -1338,6 +1352,9 @@ mod tests {
                 project: "dunwich".to_string(),
                 id: "dun-9".to_string(),
             });
+            if seats.dice.once_in(2) {
+                seats.a_claim_outlives_its_agent();
+            }
             let [mut view, mut rebuilt] = std::array::from_fn(|_| {
                 let mut collection = Collection::default();
                 collection.focus_on(focus.clone());
