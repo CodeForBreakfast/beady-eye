@@ -488,6 +488,56 @@ mod tests {
 
     /// An edge naming the project it sits in crosses nothing, whatever it
     /// holds.
+    /// Every project is asked for the one id its own lacks, and for none of
+    /// the others the bead names.
+    #[test]
+    fn only_an_id_its_own_project_lacks_is_asked_of_every_project() {
+        let dunwich = parse_shared_beads(
+            r#"[{"id":"dun-1","title":"the root","status":"open"},
+                {"id":"dun-2","title":"held here","status":"open"},
+                {"id":"dun-1.1","title":"the waiting one","status":"open",
+                 "dependencies":[{"depends_on_id":"dun-1","type":"parent-child"},
+                                 {"depends_on_id":"dun-2","type":"blocks"},
+                                 {"depends_on_id":"fer-1","type":"blocks"}]}]"#,
+        )
+        .expect("the rows parse");
+        let ferry = parse_shared_beads(r#"[{"id":"fer-1","title":"abroad","status":"open"}]"#)
+            .expect("the rows parse");
+        let nested = [
+            ("dunwich", Nesting::of(&dunwich)),
+            ("ferry", Nesting::of(&ferry)),
+        ];
+        let across = Across::of(nested, []);
+        crate::model::tree::asked_of_every_project();
+
+        let crossed = crossed_in(&across);
+
+        assert_eq!(crate::model::tree::asked_of_every_project(), ["fer-1"]);
+        assert_eq!(crossed.waiting["ferry"]["fer-1"][0].id, "dun-1.1");
+    }
+
+    /// An id two projects hold is the named one's where the edge names a
+    /// project, and its own project's where it names none.
+    #[test]
+    fn an_id_its_own_project_holds_crosses_only_where_the_edge_names_another() {
+        let waiting_on = |on: &str| {
+            let rows = format!(
+                r#"[{{"id":"dun-2","title":"held here too","status":"open"}},
+                    {{"id":"dun-1","title":"the waiting one","status":"open",
+                     "dependencies":[{{"depends_on_id":"{on}","type":"blocks"}},
+                                     {{"depends_on_id":"fer-none","type":"blocks"}}]}}]"#
+            );
+            let dunwich = parse_shared_beads(&rows).expect("the rows parse");
+            let ferry = parse_shared_beads(r#"[{"id":"dun-2","title":"abroad","status":"open"}]"#)
+                .expect("the rows parse");
+            let answers = [("dunwich", &dunwich[..]), ("ferry", &ferry[..])];
+            crossed(&answers).waiting.into_keys().collect::<Vec<_>>()
+        };
+
+        assert_eq!(waiting_on("dun-2"), Vec::<String>::new());
+        assert_eq!(waiting_on("ferry:dun-2"), ["ferry"]);
+    }
+
     #[test]
     fn an_edge_naming_its_own_project_is_not_held_elsewhere() {
         let ferry = parse_shared_beads(

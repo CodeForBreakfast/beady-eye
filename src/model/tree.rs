@@ -676,6 +676,9 @@ impl<'a> Answers<'a> {
 
     /// The answers that hold a bead by `id`, each with that bead.
     fn holding<'s>(&'s self, id: &'s str) -> impl Iterator<Item = Held> + 's {
+        #[cfg(test)]
+        ASKED_OF_EVERY_PROJECT.with(|asked| asked.borrow_mut().push(id.to_string()));
+
         self.by_id
             .iter()
             .enumerate()
@@ -964,6 +967,7 @@ impl<'a> Across<'a> {
                     .iter()
                     .map(|&waiting| &nesting.by_id.beads[waiting])
                     .flat_map(move |bead| bead.dependencies.iter().map(move |edge| (bead, edge)))
+                    .filter(move |(_, dependency)| !self.answers.held_by(at, dependency))
                     .filter_map(move |(bead, dependency)| {
                         let held = self.answers.named_elsewhere(at, dependency)?;
                         Some(Crossing {
@@ -994,6 +998,18 @@ impl<'a> Across<'a> {
         }
         kids
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASKED_OF_EVERY_PROJECT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The ids this thread has asked every project's answer for since it was last
+/// asked this, so a test can say what a search costs.
+#[cfg(test)]
+pub(crate) fn asked_of_every_project() -> Vec<String> {
+    ASKED_OF_EVERY_PROJECT.with(std::cell::RefCell::take)
 }
 
 /// One edge from a bead in one project's answer to a bead in another's.
