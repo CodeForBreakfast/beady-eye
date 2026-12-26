@@ -182,7 +182,7 @@ def tree_now(binary, root):
     """Each bead of the tree by its key, and how many of its agents work, or
     nothing where any project or agent session it needs gave no answer."""
     project, bead = root.split(":", 1)
-    ran = subprocess.run([binary, "--json", root], capture_output=True, text=True)
+    ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True)
     try:
         answer = json.loads(ran.stdout)
         trees, agents = answer["trees"], answer["agents"]
