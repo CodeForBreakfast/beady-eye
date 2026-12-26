@@ -2072,7 +2072,8 @@ A listing that names other beads than a project was last read under has that
 project read again, because a pane can bring a tree onto the screen. That is
 only for a project read under a listing kept from before. One read under panes
 listed for that read takes a bead a pane names later at its own next read, as
-every project does where each collection lists. A session
+every project does where each collection lists. A project read again this way
+is next due from that read, as from one that was asked for. A session
 that does not answer says nothing of what its panes name, so while one is
 silent only a bead newly named counts.
 

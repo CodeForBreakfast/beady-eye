@@ -97,7 +97,8 @@ impl SessionList {
 /// session listed as stopped while its server is starting, so no listing is
 /// kept past [`LISTED_FOR`].
 struct Listed {
-    at: Instant,
+    /// When, or nothing once a session it holds has not answered.
+    at: Option<Instant>,
     running: Vec<String>,
     /// Each session's socket, by the session's name.
     sockets: BTreeMap<String, PathBuf>,
@@ -204,7 +205,8 @@ impl<'r> Herdr<'r> {
             .as_ref()
             .map(|listed| as_they_stand(listed.stood.keys()));
         if let (Some(listed), Some(standing)) = (listed.as_ref(), &standing) {
-            if listed.stood == *standing && listed.at.elapsed() < kept_for {
+            let is_recent = listed.at.is_some_and(|at| at.elapsed() < kept_for);
+            if listed.stood == *standing && is_recent {
                 return Ok(listed.running.clone());
             }
         }
@@ -218,7 +220,7 @@ impl<'r> Herdr<'r> {
         *listed = sessions.places().map(|places| {
             let mut before = standing.unwrap_or_default();
             Listed {
-                at: Instant::now(),
+                at: Some(Instant::now()),
                 running: running.clone(),
                 sockets: sessions.sockets(),
                 stood: places
@@ -248,7 +250,11 @@ impl Agents for Herdr<'_> {
     }
 
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
-        agent_list(self.runner, session).inspect_err(|_| *self.listed() = None)
+        agent_list(self.runner, session).inspect_err(|_| {
+            if let Some(listed) = self.listed().as_mut() {
+                listed.at = None;
+            }
+        })
     }
 
     fn listing_starts_a_process(&self, _session: &str) -> bool {
@@ -841,6 +847,27 @@ mod tests {
         assert_ne!(started(), first);
     }
 
+    /// The sessions still to be asked are dated by the listing they came
+    /// from, whatever one asked before them does.
+    #[test]
+    fn a_session_that_does_not_answer_leaves_the_others_dated() {
+        let kept = Kept::named("herdr-session-dated");
+        let runner = FakeRunner::default()
+            .with(LISTING, &kept.listing(true))
+            .failing(
+                "herdr --session leng agent list",
+                RunFailure::not_installed("herdr", "nothing answers on its socket"),
+            );
+        let herdr = Herdr::new(&runner);
+        herdr.sessions().expect("herdr answers");
+        let started = herdr.server_started_at("kadath");
+        assert!(started.is_some());
+
+        assert!(herdr.list("leng").is_err());
+
+        assert_eq!(herdr.server_started_at("kadath"), started);
+    }
+
     /// The default session alone names no session's directory but its own,
     /// which a named one starting is not written to.
     #[test]
@@ -921,7 +948,8 @@ mod tests {
         );
 
         if let Some(listed) = herdr.listed().as_mut() {
-            listed.at = listed.at.checked_sub(LISTED_FOR).expect("a clock that old");
+            let aged = listed.at.and_then(|at| at.checked_sub(LISTED_FOR));
+            listed.at = Some(aged.expect("a clock that old"));
         }
 
         assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);

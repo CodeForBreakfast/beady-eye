@@ -559,8 +559,8 @@ impl Collection {
         } else {
             self.every_pane(agents, agents.sessions(), cfg.tui.agent_refresh(), now)
         };
-        let named_otherwise = self.named_otherwise_by(&listed, cfg);
-        let reading = |project: &str| named(project) || named_otherwise.contains(project);
+        let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
+        let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
         let flagged = self.flags.clone();
         let snapshot = self.drawn_over(cfg, trackers, listed, filter, now);
@@ -569,13 +569,20 @@ impl Collection {
             _ => false,
         };
         if asks_outright || !is_newly_flagged {
-            return snapshot;
+            return Snapshot {
+                read_for_a_pane,
+                ..snapshot
+            };
         }
         let listed = self.every_pane_now(agents, now);
         let named_otherwise = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named_otherwise.contains(project);
         self.read_named(cfg, trackers, &reading, &listed, now);
-        self.drawn_over(cfg, trackers, listed, filter, now)
+        read_for_a_pane.extend(named_otherwise);
+        Snapshot {
+            read_for_a_pane,
+            ..self.drawn_over(cfg, trackers, listed, filter, now)
+        }
     }
 
     /// The projects last read over kept panes in which the panes of `listed`
@@ -3714,6 +3721,24 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(tree_of(&listed, "dunwich").root, "dun-3");
         let (_, asked) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
         assert_eq!(asked, 0, "a listing naming the same beads reads nothing");
+    }
+
+    /// Nothing asked for a project read again because of what a pane names,
+    /// so the drawing says that it was read.
+    #[test]
+    fn a_project_read_for_a_bead_a_pane_has_since_named_is_said_to_be() {
+        let mut view = Open::reading(one_project());
+        let first = view.reads(seconds(0), CLOSED, &nobody());
+        let kept = view.reads(seconds(9), CLOSED, &naming_the_closed());
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        let (after, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+
+        let said = [first, kept, listed, after].map(|drawn| drawn.read_for_a_pane);
+        let dunwich = BTreeSet::from(["dunwich".to_string()]);
+        assert_eq!(
+            said,
+            [BTreeSet::new(), BTreeSet::new(), dunwich, BTreeSet::new()]
+        );
     }
 
     /// A project read under panes listed for that read is up to date with

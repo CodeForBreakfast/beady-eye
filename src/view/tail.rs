@@ -402,6 +402,7 @@ mod tests {
             speaks_until: BTreeMap::new(),
             agents_listed_at: None,
             agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             collected: vec![tree],
             out_of_focus: BTreeSet::new(),
             projects: vec!["dunwich".to_string()],

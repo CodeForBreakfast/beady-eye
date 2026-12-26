@@ -927,13 +927,16 @@ fn answered(
             false
         }
         Event::Collected(snapshot) => {
+            let read = outstanding.came_back();
+            let now = Utc::now();
+            reading.read_unasked(&snapshot, |project| outstanding.awaits(project), now);
             reading.came_back(
-                outstanding.came_back(),
+                read,
                 &snapshot.projects,
                 &snapshot.speaks_until,
                 &snapshot.vouched_elsewhere,
                 &snapshot.failed_projects,
-                Utc::now(),
+                now,
             );
             focus.drawn_over_agents_due_at(snapshot.agents_due_at);
             let shown = focus.is_answered() && shows(view, showing, *snapshot);
@@ -946,6 +949,7 @@ fn answered(
         }
         Event::Redrawn(snapshot) => {
             focus.redrawn();
+            reading.read_unasked(&snapshot, |project| outstanding.awaits(project), Utc::now());
             focus.drawn_over_agents_due_at(snapshot.agents_due_at);
             focus.is_answered() && shows(view, showing, *snapshot)
         }
@@ -1090,6 +1094,7 @@ pub(super) mod tests {
     use crate::collect::changes::Reported;
     use crate::config::{Config, Poll};
     use crate::model::join::BeadKey;
+    use crate::model::snapshot::{FailedProject, TrackerFailure};
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, A_MOMENT, PATIENCE};
     use crate::tui::keys::tests::{control, key};
     use crate::tui::wire::collector;
@@ -3974,6 +3979,149 @@ pub(super) mod tests {
             2,
             "the first frame, and one for the lapse the keystroke landed beside"
         );
+    }
+
+    /// A snapshot that read arkham because of what a pane names, and whose
+    /// read of it stops speaking at once.
+    fn arkham_read_for_a_pane() -> Snapshot {
+        Snapshot {
+            read_for_a_pane: BTreeSet::from(["arkham".to_string()]),
+            speaks_until: BTreeMap::from([("arkham".to_string(), Utc::now())]),
+            ..a_snapshot()
+        }
+    }
+
+    /// The reads the loop has sent once `events` have come, with arkham and
+    /// ferry polling so seldom that neither is due by then.
+    fn reads_sent_after(events: Vec<Event>, outstanding: Outstanding) -> Vec<Wanted> {
+        let (ask, asked) = mpsc::channel();
+        let seldom = |project: &str| Armed::polling(project.to_string(), Some(AN_INTERVAL));
+
+        drive(
+            &mut Recorder::default(),
+            &waiting(events),
+            &ask,
+            outstanding,
+            a_run_reading(vec![seldom("arkham"), seldom("ferry")]),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        drop(ask);
+        reads(asked)
+    }
+
+    /// Whichever drawing read it, a project read because of what a pane
+    /// names is due again when that read stops speaking for its tracker.
+    #[test]
+    fn a_project_read_for_a_pane_is_asked_for_when_that_read_stops_speaking() {
+        let anything = || Event::Key(key(KeyCode::Char('x')));
+        let redrawn = Event::Redrawn(Box::new(arkham_read_for_a_pane()));
+        assert_eq!(
+            reads_sent_after(vec![redrawn, anything()], at_once()),
+            [arkham()]
+        );
+
+        let collected = Event::Collected(Box::new(arkham_read_for_a_pane()));
+        assert_eq!(
+            reads_sent_after(
+                vec![Event::Changed(ferry()), collected, anything()],
+                at_once()
+            ),
+            [ferry(), arkham()]
+        );
+    }
+
+    /// A read a pane brought on that cannot reach the tracker is tried again
+    /// at the project's poll, though a producer has stood the poll down.
+    #[test]
+    fn a_project_read_for_a_pane_is_polled_again_where_that_read_failed() {
+        let sent_after = |failed_projects: Vec<FailedProject>| {
+            let (ask, asked) = mpsc::channel();
+            let drawn = Snapshot {
+                failed_projects,
+                speaks_until: BTreeMap::new(),
+                ..arkham_read_for_a_pane()
+            };
+            let events = waiting(vec![
+                Event::Covered("arkham".to_string()),
+                Event::Redrawn(Box::new(drawn)),
+                Event::Key(key(KeyCode::Char('x'))),
+            ]);
+            let until_covered =
+                Armed::as_poll_says("arkham".to_string(), Poll::UntilCovered, Duration::ZERO);
+            drive(
+                &mut Recorder::default(),
+                &events,
+                &ask,
+                at_once(),
+                a_run_reading(vec![until_covered]),
+                &polling_every_interval(),
+                nothing_watched(),
+            )
+            .expect("the loop runs");
+            drop(ask);
+            reads(asked)
+        };
+        let failed = FailedProject {
+            project: "arkham".to_string(),
+            tracker: TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            },
+        };
+
+        assert_eq!(sent_after(Vec::new()), []);
+        assert_eq!(sent_after(vec![failed]), [arkham()]);
+    }
+
+    /// A pane can bring on a tree that is the first to need a project the
+    /// scope left out, which is polled from that redraw on.
+    #[test]
+    fn a_project_a_redraw_was_the_first_to_need_is_polled_from_then_on() {
+        let (ask, asked) = mpsc::channel();
+        let drawn = Snapshot {
+            projects: vec!["arkham".to_string()],
+            ..a_snapshot()
+        };
+        let events = waiting(vec![
+            Event::Redrawn(Box::new(drawn)),
+            Event::Key(key(KeyCode::Char('x'))),
+        ]);
+        let unread = vec![Armed::polling("arkham".to_string(), Some(Duration::ZERO))];
+
+        drive(
+            &mut Recorder::default(),
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(Vec::new()).unread(unread),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        drop(ask);
+        assert_eq!(reads(asked), [arkham()]);
+    }
+
+    /// The read already on its way is what says when the project is due
+    /// next, so one a pane brought on meanwhile asks for no other.
+    #[test]
+    fn a_project_read_for_a_pane_while_its_own_read_is_on_its_way_asks_for_nothing() {
+        let sent = reads_sent_after(
+            vec![
+                Event::Changed(arkham()),
+                Event::Key(key(KeyCode::Char('x'))),
+                Event::Redrawn(Box::new(arkham_read_for_a_pane())),
+                Event::Key(key(KeyCode::Char('x'))),
+            ],
+            at_once(),
+        );
+
+        assert_eq!(sent, [arkham()]);
     }
 
     /// Rows another process read, such as a watcher's last answer held after

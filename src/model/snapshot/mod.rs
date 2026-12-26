@@ -781,6 +781,12 @@ pub struct Snapshot {
     /// contract.
     #[serde(skip)]
     pub agents_due_at: Option<DateTime<Utc>>,
+    /// The projects read for this only because the panes had come to name
+    /// other beads in them, which nothing asked for. Carried for the loop,
+    /// which asks for each again from the read it last had. Not part of the
+    /// JSON contract.
+    #[serde(skip)]
+    pub read_for_a_pane: BTreeSet<String>,
     /// Every project the config names, in the order it names them —
     /// including the ones no collection has reached yet.
     ///
@@ -819,6 +825,7 @@ impl Snapshot {
             speaks_until: _,
             agents_listed_at: _,
             agents_due_at: _,
+            read_for_a_pane: _,
             agents,
             filter,
             trees,
@@ -919,6 +926,7 @@ impl Snapshot {
             speaks_until: BTreeMap::new(),
             agents_listed_at: None,
             agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             projects,
             views: Vec::new(),
             scope,

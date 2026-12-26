@@ -228,6 +228,11 @@ impl Outstanding {
         }
     }
 
+    /// Whether a read of `project` is still to come back.
+    pub fn awaits(&self, project: &str) -> bool {
+        self.awaited.iter().any(|it| it.wanted.names(project))
+    }
+
     /// The reads that have not been sent.
     ///
     /// Every one but the first, once the first has gone — and every one of

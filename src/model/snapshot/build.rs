@@ -324,6 +324,7 @@ pub fn build(
         speaks_until,
         agents_listed_at: None,
         agents_due_at: None,
+        read_for_a_pane: BTreeSet::new(),
         projects: cfg.read().map(|p| p.name.clone()).collect(),
         views: cfg.views.iter().map(|view| view.name.clone()).collect(),
         scope: cfg.scope.clone(),
