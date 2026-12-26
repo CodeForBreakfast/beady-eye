@@ -325,6 +325,25 @@ fn a_collection_that_found_nothing_moved_changes_only_the_age_it_moves() {
     assert!(line.contains("0s ago"), "{line:?}");
 }
 
+/// A vouch moves a project's age as the read it saves would have, and no
+/// other project's.
+#[test]
+fn a_vouch_changes_only_the_age_of_the_project_it_is_of() {
+    let mut screen = screen_over(a_grove_over_a_ferry(30), WIDE, SHORT);
+    screen.apply(Action::ExpandForest);
+    frame_at(&mut screen, Showing::Forest, an_instant());
+    let later = an_instant() + seconds(8);
+
+    assert!(!screen.vouched("ferry", later), "no row says it");
+    assert!(!screen.vouched("arkham", later), "nor was that ever read");
+    assert!(screen.vouched("grove", later));
+    assert!(!screen.vouched("grove", later), "and it says so already");
+
+    let frame = frame_at(&mut screen, Showing::Forest, later);
+    let line = line_of(&frame, "grove").expect("the line is drawn");
+    assert!(line.contains("0s ago"), "{line:?}");
+}
+
 /// Trees built again and the same are no change, and the ones before them are
 /// let go rather than held beside them.
 #[test]
@@ -402,6 +421,29 @@ fn a_read_that_catches_up_with_a_write_changes_the_window() {
     assert!(!screen.collected(before_the_write.clone()));
     let since_the_write = read_again(&before_the_write, "grove", an_instant() + seconds(3));
     assert!(screen.collected(since_the_write));
+}
+
+/// A write that moved nothing the watcher holds brings no read back, and its
+/// word that nothing has moved since is what the write was waiting for.
+#[test]
+fn a_vouch_from_after_a_write_catches_up_with_it() {
+    let mut screen = screen_over(a_grove_read(2), WIDE, TALL);
+    screen.apply(Action::ExpandForest);
+    screen.apply(Action::Move(Motion::NextRow));
+    assert!(screen.apply(Action::ShowBead));
+    let viewing = screen.shown.viewing.as_ref();
+    let on = viewing.expect("the window is on a bead").bead.clone();
+    screen.shown.unread.handed(on.clone(), Write::Close);
+    screen.wrote(&Wrote {
+        bead: on,
+        write: Write::Close,
+        refused: None,
+        at: an_instant() + seconds(2),
+    });
+    frame_at(&mut screen, Showing::Bead, an_instant() + seconds(2));
+
+    assert!(!screen.vouched("grove", an_instant() + seconds(1)));
+    assert!(screen.vouched("grove", an_instant() + seconds(3)));
 }
 
 /// What leaves the foot on a clock still leaves on time with no mark and no

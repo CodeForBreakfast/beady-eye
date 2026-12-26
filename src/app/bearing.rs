@@ -437,7 +437,7 @@ fn changed<'a>(was: &'a [Arc<Bead>], now: &'a [Arc<Bead>]) -> Vec<Changed<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::collection::Collection;
+    use crate::app::collection::{CameBack, Collection};
     use crate::app::fixtures::{beads, now, DUNWICH, FERRY};
     use crate::app::flags::{self, Flag};
     use crate::app::Wanted;
@@ -1012,6 +1012,85 @@ mod tests {
         }
         let share = built_nothing * 100 / (WORLDS as usize * CHANGES as usize);
         assert!(share >= at_least, "only {share}% of changes built nothing");
+    }
+
+    /// A view that looks each second at agents who come, go and talk, drawn
+    /// beside one that builds every tree again. Now and then a project has
+    /// news, and both collect. Whatever the first last drew says what the
+    /// second does.
+    ///
+    /// How often a look drew nothing is held as well, because one that always
+    /// drew would pass the rest.
+    fn looks_as_building_every_tree_again_would(is_focused: bool, at_least: usize) {
+        const WORLDS: u64 = 60;
+        const CHANGES: i64 = 12;
+
+        let mut cfg = every_project();
+        cfg.tui.agent_refresh_seconds = 0;
+        let (mut looks, mut drew_nothing) = (0, 0);
+        for seed in 1..=WORLDS {
+            let mut world = World::of(seed);
+            let focus = is_focused.then(|| world.any_bead_of(0));
+            let (mut view, mut rebuilt) = (Collection::default(), Collection::default());
+            view.focus_on(focus.clone());
+            rebuilt.focus_on(focus);
+            let filter = [Filter::All, Filter::LiveAgents][world.dice.roll(2)];
+            let mut shown: Option<Snapshot> = None;
+            for change in 0..=CHANGES {
+                let has_news = shown.is_none() || world.dice.once_in(4);
+                if has_news {
+                    world.moves();
+                } else if world.dice.once_in(3) {
+                    world.a_pane_changes_hands();
+                } else {
+                    world.an_agent_says_something();
+                }
+                let (trackers, panes) = (world.trackers(), world.panes());
+                let at = now() + TimeDelta::seconds(change);
+                let wanted = &Wanted::Everything;
+                rebuilt.forget_the_last_drawing();
+                let drawn = rebuilt.collect(&cfg, &panes, &trackers, wanted, filter, at);
+                if has_news {
+                    shown = Some(view.collect(&cfg, &panes, &trackers, wanted, filter, at));
+                } else {
+                    looks += 1;
+                    match view.look(&cfg, &panes, &trackers, filter, at) {
+                        CameBack::Anew(snapshot) => shown = Some(*snapshot),
+                        CameBack::AsBefore(_) => drew_nothing += 1,
+                    }
+                }
+                let shown = shown.as_ref().expect("the first is collected");
+                assert_eq!(shown.trees, drawn.trees, "world {seed}, change {change}");
+                assert_eq!(
+                    shown.hidden_trees, drawn.hidden_trees,
+                    "world {seed}, change {change}"
+                );
+                assert_eq!(
+                    shown.unattributed, drawn.unattributed,
+                    "world {seed}, change {change}"
+                );
+                assert_eq!(
+                    shown.conflicts, drawn.conflicts,
+                    "world {seed}, change {change}"
+                );
+                assert!(
+                    shown.says_the_same_as(&drawn),
+                    "world {seed}, change {change}"
+                );
+            }
+        }
+        let share = drew_nothing * 100 / looks;
+        assert!(share >= at_least, "only {share}% of looks drew nothing");
+    }
+
+    #[test]
+    fn a_view_of_one_bead_that_looks_draws_every_change_in_the_panes() {
+        looks_as_building_every_tree_again_would(true, 20);
+    }
+
+    #[test]
+    fn a_view_of_every_tree_that_looks_draws_every_change_in_the_panes() {
+        looks_as_building_every_tree_again_would(false, 5);
     }
 
     fn one_project_of_every() -> Config {
@@ -2202,8 +2281,8 @@ mod tests {
         }
     }
 
-    /// The trees left out can run to thousands, and an open view collects
-    /// about once a second.
+    /// The trees left out can run to thousands, and most collections leave
+    /// them as they were.
     #[test]
     fn the_trees_left_out_are_listed_again_only_where_one_comes_or_goes() {
         let cfg = crate::app::fixtures::two_projects();
@@ -2309,9 +2388,8 @@ mod tests {
         ]
     }
 
-    /// What the view on `dun-1` draws of those panes and then of `later`, and
-    /// what it would of `later` by building every tree again.
-    fn drawn_of_the_panes(later: Vec<Pane>) -> [Snapshot; 3] {
+    /// The beads those panes work, and who watches the view's own.
+    fn beads_worked_in_the_panes() -> WatchedBy {
         let mut beads = dunwich_and_ferry();
         files(&mut beads, 1, json!({"id": "fer-10"}));
         files(&mut beads, 1, json!({"id": "fer-11"}));
@@ -2326,7 +2404,7 @@ mod tests {
             row(&mut beads, id)["metadata"] = json!({ "agent_pane": pane });
         }
         let watching = BTreeMap::from([("dun-1".to_string(), ["77bf".to_string()].into())]);
-        let trackers = WatchedBy {
+        WatchedBy {
             trackers: held_by(&beads, &[]),
             watches: BTreeMap::from([(
                 "dunwich".to_string(),
@@ -2335,7 +2413,13 @@ mod tests {
                     whole: true,
                 },
             )]),
-        };
+        }
+    }
+
+    /// What the view on `dun-1` draws of those panes and then of `later`, and
+    /// what it would of `later` by building every tree again.
+    fn drawn_of_the_panes(later: Vec<Pane>) -> [Snapshot; 3] {
+        let trackers = beads_worked_in_the_panes();
         let cfg = crate::app::fixtures::two_projects();
         let draw = |collection: &mut Collection, panes: Vec<Pane>, seconds| {
             collection.focus_on([BeadKey {
@@ -2371,9 +2455,9 @@ mod tests {
             .insert("working".to_string(), said.to_string());
     }
 
-    #[test]
-    fn what_an_agent_nothing_drawn_shows_says_builds_no_tree() {
-        let changes: [PaneChange; 4] = [
+    /// What an agent says of itself in a pane nothing drawn shows.
+    fn said_out_of_sight() -> [PaneChange; 4] {
+        [
             ("its status", |panes| {
                 held(panes, "w:p2").agent_status = PaneStatus::Blocked;
             }),
@@ -2388,8 +2472,12 @@ mod tests {
                     held(panes, pane).agent_status = PaneStatus::Idle;
                 }
             }),
-        ];
-        for (what, change) in changes {
+        ]
+    }
+
+    #[test]
+    fn what_an_agent_nothing_drawn_shows_says_builds_no_tree() {
+        for (what, change) in said_out_of_sight() {
             let mut panes = panes_at_work();
             change(&mut panes);
 
@@ -2400,9 +2488,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_change_to_a_pane_that_something_drawn_shows_is_drawn_at_once() {
-        let changes: [PaneChange; 13] = [
+    /// What can change in a pane that alters what is drawn.
+    fn changed_in_sight() -> [PaneChange; 13] {
+        [
             ("the status of one on a drawn bead", |panes| {
                 held(panes, "w:p1").agent_status = PaneStatus::Blocked;
             }),
@@ -2443,8 +2531,12 @@ mod tests {
             ("the status of one in no project", |panes| {
                 held(panes, "w:p8").agent_status = PaneStatus::Blocked;
             }),
-        ];
-        for (what, change) in changes {
+        ]
+    }
+
+    #[test]
+    fn a_change_to_a_pane_that_something_drawn_shows_is_drawn_at_once() {
+        for (what, change) in changed_in_sight() {
             let mut panes = panes_at_work();
             change(&mut panes);
 
@@ -2452,6 +2544,42 @@ mod tests {
 
             assert_eq!(after, rebuilt, "{what}");
             assert!(!after.says_the_same_as(&before), "{what} is on the screen");
+        }
+    }
+
+    /// What a look that lists the agents makes of `later`, by the view on
+    /// `dun-1` that last drew the panes at work.
+    fn looked_at_the_panes(later: Vec<Pane>) -> CameBack {
+        let trackers = beads_worked_in_the_panes();
+        let mut cfg = crate::app::fixtures::two_projects();
+        cfg.tui.agent_refresh_seconds = 0;
+        let mut standing = Collection::default();
+        standing.focus_on([BeadKey {
+            project: "dunwich".to_string(),
+            id: "dun-1".to_string(),
+        }]);
+        let at_work = Provider::holding(panes_at_work());
+        let everything = &Wanted::Everything;
+        standing.collect(&cfg, &at_work, &trackers, everything, Filter::All, now());
+        let at = now() + TimeDelta::seconds(1);
+        standing.look(&cfg, &Provider::holding(later), &trackers, Filter::All, at)
+    }
+
+    /// Every agent on the machine says over and over how it is getting on, so
+    /// a look that lists them draws only for the ones the view shows.
+    #[test]
+    fn a_look_draws_again_only_for_a_pane_that_something_drawn_shows() {
+        let changes = said_out_of_sight().map(|change| (change, false));
+        for ((what, change), is_drawn) in changes
+            .into_iter()
+            .chain(changed_in_sight().map(|change| (change, true)))
+        {
+            let mut panes = panes_at_work();
+            change(&mut panes);
+
+            let came = looked_at_the_panes(panes);
+
+            assert_eq!(matches!(came, CameBack::Anew(_)), is_drawn, "{what}");
         }
     }
 

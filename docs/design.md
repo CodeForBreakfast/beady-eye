@@ -96,6 +96,7 @@ coin one — and say so.**
 | **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, and the server and database where the entry names a database in place of a checkout. Together they decide the tracker bd reaches. Neither project names them together. |
 | **written** | *coined* | a project `bdi` has just made a light-touch write to: a `written <project>` line on the watcher's socket. The watcher reads the project again, and tells no watch of it how current it is until a read begun since the line has come back. Neither project names this: the channel is `bdi`'s own. |
 | **covered** | *coined* | a project something outside `bdi` has said it is watching, with nothing changed: a `covered <project>` line on the inbound channel. A covered line, and a read of the project coming back, each vouch for its rows for `[changes] covered_for_seconds`. The first covered line stands down the poll of a project that says nothing about `poll`, for the rest of the run. A project that does not poll and that nothing has vouched for in that time has **lapsed**, and its mark says so. Neither project names this: the channel is `bdi`'s own. |
+| **look** | *coined* | a view's check, about once a second, for what no project's news tells of: an agent, a herdr session or the clock having moved something drawn. It lists the agents that are due and collects only where one has (see *What starts a collection*). Neither project has a word for it. |
 | **window** | *coined* | how long a read is held after it is asked for before it is sent, so that a burst about one project costs one read. It runs from the first notification and is not reset by the ones after it: under reset a held-down `^R` would withhold the read it exists to force. The screen says the read is coming when it is asked for, never when it goes. |
 | **way down** | *coined* | the beads stepped through from a tree's root to a line. A bead reached more than once is drawn once per way down to it, and the way down is what tells the copies apart, what a fold and a selection are held by, and where a loop is cut. |
 | **spine** | *coined* | the ways down a fold default opens, and the rule that chooses them. Every copy opens every way down to work a reader needs; a one-copy rule, deepest by default, opens one of them per bead and rests the rest shut over the same work. Neither project has the concept, because neither draws a tree that reaches a bead twice. |
@@ -944,9 +945,9 @@ happened to exist.
 
 **A pane is placed again only when its answer could differ.** Placing one
 compares its directory with every working tree of every project, and an open
-view collects about once a second. So a view keeps each pane's project until
-the pane's directory changes, its place in the main working tree does, or
-anything in the list of projects does, their working trees included.
+view looks at the panes about once a second. So a view keeps each pane's
+project until the pane's directory changes, its place in the main working tree
+does, or anything in the list of projects does, their working trees included.
 
 **Where the two directions disagree, that is a finding, not a tie to break.**
 
@@ -2032,27 +2033,60 @@ lost where the others are kept. A collection runs on a worker thread behind a
 channel, never on the loop's — the loop waits on events, one of which happens
 to be "the timer fired", and a slow collection still lets the reader scroll.
 
+### What starts a collection
+
+A view that nobody is touching collects only where something may have moved
+what it draws. These start one:
+
+- **a project's news**: a watcher's answer that says something has moved, who
+  watches a bead moving, a producer's line, the watcher going, and the end of
+  the hold on what it last said;
+- **a poll that comes round**, for a project no watcher answers for, and the
+  instant a read stops speaking for its tracker, for any project;
+- **the reader**: `^R`, a write, a change of focus, the bead view coming to a
+  claim it could release, and an edit to the config;
+- **a look that finds something drawn has moved**.
+
+**A watcher's answer with nothing moved starts none.** It says so where the
+beads, whether the tracker can be reached, how it is reached, and whether the
+watcher says who watches a bead are all as they were in its last answer. The
+view dates the project's rows by the time that answer gives, and puts off the
+project's poll, as a read that found nothing would. The date is the answer's
+and not the moment it came, because the watcher also sends one to say that a
+project has lapsed. An answer that comes while a read of the project is on its
+way dates the rows that read brings, not the older ones on the screen. A poll
+that comes round while the watcher is answering for the project is put off too,
+since the watcher says when the project moves. Where the watcher reaches the
+project another way, the view reads it for itself, and each answer about it
+starts a read, as it does for `bdi web`.
+
+**Everything else that can move what is drawn is looked for once a second.** A
+look is made a second after the last look or collection, or sooner where a
+listing of the agents is due. It lists the agents as the next section says, and
+collects where a pane or a session that is drawn has moved, where a pane has
+come to name another bead, or where a lease or a claim's age has turned. Every
+agent on the machine says over and over how it is getting on, so a look that
+finds no more than that, in panes the view does not show, draws nothing. It
+still says when the agents were listed, which a release waits for, and it asks
+again for a bead's comments where the last read of them failed.
+
 ### When a view lists the agents
 
 Nothing herdr prints says that an agent's state has moved, so a view asks. Each
-ask is a `herdr` process for each session, and a view of many projects collects
-about once a second, so a view that asked every time spent more on asking than
-on everything else it did while nothing moved. Measured 2026-12-26 on a quiet
-tree, over 24 minutes side by side: 1.67% of a core asking at every
-collection, and 0.99% asking at most every ten seconds.
+ask is a `herdr` process for each session, so a view that asked at every
+collection spent more on asking than on everything else it did while nothing
+moved. Measured 2026-12-26 on a quiet tree, over 24 minutes side by side: 1.67%
+of a core asking at every collection, and 0.99% asking at most every ten
+seconds.
 
-So **a collection draws over the panes each session last listed until `[tui]
-agent_refresh_seconds` have passed since every session was asked**, ten by
-default, and then asks them all again. They are asked together, because
+So **a look or a collection draws over the panes each session last listed until
+`[tui] agent_refresh_seconds` have passed since every session was asked**, ten
+by default, and then asks them all again. They are asked together, because
 sessions each due at a time of its own would wake a view that reads nothing at
-each of them. A collection that comes back over a kept listing says when the
-next is due, and the loop has the agents listed then if no project's news has
-by that time. A view that rarely reads a project would otherwise go on showing
-them as they were. So an agent's change shows at most one interval later than
-it would with every collection listing. A collection that listed every session
-itself says no time, and the next one lists or says. The interval only ever
-takes listings away: a view of one project read every 30 seconds lists every 30
-seconds. These list at once:
+each of them. The next listing is due an interval after the last, whatever made
+that one, and a look is made then whether or not any project has news. So an
+agent's change shows at most one interval later than it would with every look
+listing. At 0, every look and every collection lists. These list at once:
 
 - **the first collection and `^R`**, and a config the reader has written, which
   each ask for everything;
@@ -2072,7 +2106,8 @@ seconds. These list at once:
   a closed bead that comes to name another open pane. Agents listed for that
   very drawing are listed again too where the sessions asked are those last
   heard of, because one can have started unseen;
-- **every collection while the bead view is on a claim with no live agent**.
+- **every look and collection while the bead view is on a claim with no live
+  agent**.
   `u` releases the claim on the strength of that, so the bead view offers it
   only once the agents have been listed since it came to the bead.
 
@@ -2113,14 +2148,14 @@ of the live pane instead, if that pane is in the claim's own project. Each of
 these stands until the session answers.
 
 Only a listing that starts a process is kept. The herdr app's terminals are
-listed at every collection, over the connection held open for them. A command
+listed at every look and collection, over the connection held open for them. A command
 that prints once and exits has no earlier listing to draw over.
 
 ### What a collection draws
 
-**A collection that finds nothing moved draws nothing again.** Most find
-nothing: a watcher vouches for each project every 20 to 30 seconds, and a view
-reads every project its trees could reach. A drawing is made from the reads
+**A collection that finds nothing moved draws nothing again.** Many find
+nothing: a view reads every project its trees could reach, and draws few of the
+beads in them. A drawing is made from the reads
 standing, the panes, what the watcher says, the config, the filter, the focus
 and the clock. Where only the clock has moved, the trees already drawn are
 handed on with the projects dated by the later read, until a lease runs out on
@@ -2174,6 +2209,10 @@ from its own last one, projects drift apart rather than all paying the cascade
 on the same tick, and a slow project delays only itself. Setting it below a
 collection is allowed and bounded, because the gap does not start until the
 read ends.
+
+A project a watcher is answering for has its poll put off each time it comes
+round, as *What starts a collection* says, and polls again once the watcher has
+gone.
 
 A read that held a bead back asks again at the bead's `defer_until` instead,
 where that is sooner than the interval. `bd ready` starts naming the bead then
@@ -3154,9 +3193,11 @@ keeps its own `seq`.
 **Where a watcher is running, a view watches it and reads no tracker
 itself.** It sends `watch-all` for each project it draws, builds its trees
 from the bead lines as it builds them from a read of its own, and draws each
-project's freshness from the freshness lines. Each freshness line has the
-view collect that project again, as a producer's line does, so a change
-reaches the screen as soon as it reaches the watcher. It takes which agent
+project's freshness from the freshness lines. A freshness line that closes an
+answer with something moved has the view collect that project again, as a
+producer's line does, so a change reaches the screen as soon as it reaches the
+watcher. One with nothing moved only dates the project, as *What starts a
+collection* says. It takes which agent
 sessions watch each bead from the watching lines, and each of those has the
 view draw the project again too, though no read follows it. `^R` sends each
 project's name to the watcher on a connection of its own, which the watcher

@@ -9,7 +9,7 @@
 //! so the list is asked of the core's API instead, as a request on the stdin
 //! of `hc connect`.
 //!
-//! A view lists the terminals at every collection, and its band reads one of
+//! A view lists the terminals about once a second, and its band reads one of
 //! them several times a second. So the lists are made over one `hc connect`
 //! held open between them, and the reads over another, so that neither waits
 //! on the other. What a held one does not answer is asked with a command of

@@ -88,6 +88,33 @@ pub enum Asked {
     /// tracker is read for it. Every one is answered, because the loop shows
     /// no snapshot while one is unanswered.
     Focused(Focused),
+    /// Whether anything drawn has moved that no project's news tells of, as
+    /// [`Collection::look`] says.
+    Look,
+}
+
+/// What the collector made of an ask.
+#[derive(Debug, PartialEq)]
+pub enum CameBack {
+    Anew(Box<Snapshot>),
+    /// The last drawing still says what one made now would.
+    AsBefore(Looked),
+}
+
+impl From<Snapshot> for CameBack {
+    fn from(snapshot: Snapshot) -> Self {
+        CameBack::Anew(Box::new(snapshot))
+    }
+}
+
+/// How the agents were looked at for a drawing that was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Looked {
+    pub at: DateTime<Utc>,
+    /// As [`Snapshot::agents_due_at`].
+    pub agents_due_at: Option<DateTime<Utc>>,
+    /// As [`Snapshot::agents_listed_at`].
+    pub agents_listed_at: Option<DateTime<Utc>>,
 }
 
 /// What the board is on, as the collector is told it.
@@ -96,8 +123,8 @@ pub struct Focused {
     /// The beads the board is focused on, or none.
     pub on: BTreeSet<BeadKey>,
     /// When the bead window opened, where it is on a claim whose release it
-    /// could offer. The agents are listed at every collection meanwhile,
-    /// because a release rests on the claim having no live agent.
+    /// could offer. The agents are listed at every look and collection
+    /// meanwhile, because a release rests on the claim having no live agent.
     pub on_a_release_since: Option<DateTime<Utc>>,
 }
 
@@ -205,7 +232,7 @@ pub struct Collection {
     /// nor the agent session it was holding. What it last answered with can.
     last_answered: BTreeMap<String, LastAnswered>,
     /// Whether the bead window could offer a release, which has every
-    /// session listed at every collection.
+    /// session listed at every look and collection.
     on_a_release: bool,
     /// The flags of the last drawing that rest on a listing, or nothing
     /// before the first.
@@ -346,13 +373,7 @@ impl DrawnFrom {
     /// it does not show.
     fn draws_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
         let DrawnFrom {
-            listed:
-                Provided {
-                    panes,
-                    out_of_reach,
-                    provider,
-                    due_at: _,
-                },
+            listed,
             filter,
             focus,
             watches,
@@ -360,15 +381,13 @@ impl DrawnFrom {
             behind_the_journal,
             watcher_down,
         } = self;
-        *out_of_reach == other.listed.out_of_reach
-            && *provider == other.listed.provider
+        listed.draws_the_same_as(&other.listed, bearing)
             && *filter == other.filter
             && *focus == other.focus
             && *watches == other.watches
             && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
             && *behind_the_journal == other.behind_the_journal
             && *watcher_down == other.watcher_down
-            && bearing.shows_the_same_of(panes, &other.listed.panes)
     }
 }
 
@@ -383,6 +402,20 @@ struct Provided {
 }
 
 impl Provided {
+    /// Whether `bearing` draws of this what it would of `other`: the same, or
+    /// the same but for what agents it does not show say of themselves.
+    fn draws_the_same_as(&self, other: &Provided, bearing: &Bearing) -> bool {
+        let Provided {
+            panes,
+            out_of_reach,
+            provider,
+            due_at: _,
+        } = self;
+        *out_of_reach == other.out_of_reach
+            && *provider == other.provider
+            && bearing.shows_the_same_of(panes, &other.panes)
+    }
+
     /// Whether every session's panes are here, listed now or kept.
     fn is_from_every_session(&self) -> bool {
         self.provider.state.answered() && self.provider.unanswered().next().is_none()
@@ -483,6 +516,45 @@ impl Collection {
         self.drawn_after(cfg, agents, trackers, &|_| false, false, filter, now)
     }
 
+    /// Look for what would change the last drawing with no project having
+    /// news, which is an agent, a session or the clock, and draw again only
+    /// where one has.
+    ///
+    /// The agents are listed for it as they are for a collection. No project
+    /// is read but one in which the panes have come to name other beads.
+    pub fn look(
+        &mut self,
+        cfg: &Config,
+        agents: &dyn Agents,
+        trackers: &dyn Trackers,
+        filter: Filter,
+        now: DateTime<Utc>,
+    ) -> CameBack {
+        let heard_before = self.sessions_heard_at;
+        let listed = self.listed_for(cfg, agents, false, heard_before, now);
+        let stands = self.last_drawn.as_ref().is_some_and(|last| {
+            last.stands_at(now) && last.from.listed.draws_the_same_as(&listed, &last.bearing)
+        });
+        if stands {
+            return CameBack::AsBefore(Looked {
+                at: now,
+                agents_due_at: listed.due_at,
+                agents_listed_at: self.asked_outright_at,
+            });
+        }
+        self.drawn_over_agents(
+            cfg,
+            agents,
+            trackers,
+            &|_| false,
+            listed,
+            heard_before,
+            filter,
+            now,
+        )
+        .into()
+    }
+
     /// Read every project as news of each would have it read.
     #[cfg(test)]
     pub(super) fn collect_news_of_every_project(
@@ -520,11 +592,6 @@ impl Collection {
     /// Read what `named` names, and draw everything standing, over the
     /// agents as they stand now where `listing` says to or where a listing
     /// is due, and otherwise as they were last listed.
-    ///
-    /// A drawing that would flag what the last one did not is made again over
-    /// the agents as they stand now, because an agent that has started or
-    /// left since a listing, or that is in a session started since the
-    /// sessions were listed, can be all there is to the flag.
     #[allow(clippy::too_many_arguments)]
     fn drawn_after(
         &mut self,
@@ -543,12 +610,57 @@ impl Collection {
         // Read however few projects `named` names: the join it feeds is
         // across every project, and a project with a producer is never
         // polled, so a refresh naming it is a chance the agent join gets.
+        let listed = self.listed_for(cfg, agents, listing, heard_before, now);
+        self.drawn_over_agents(
+            cfg,
+            agents,
+            trackers,
+            named,
+            listed,
+            heard_before,
+            filter,
+            now,
+        )
+    }
+
+    /// Every pane there is, each placed in its project: as they stand now
+    /// where `listing` says to, where the bead window could offer a release
+    /// or where a listing is due, and otherwise as they were last listed.
+    fn listed_for(
+        &mut self,
+        cfg: &Config,
+        agents: &dyn Agents,
+        listing: bool,
+        heard_before: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Provided {
         let listed = if listing || self.on_a_release {
             self.every_pane_now(agents, heard_before, now)
         } else {
             self.every_pane(agents, cfg.tui.agent_refresh(), heard_before, now)
         };
         self.place(&listed.panes, cfg);
+        listed
+    }
+
+    /// Read what `named` names, and draw everything standing over `listed`.
+    ///
+    /// A drawing that would flag what the last one did not is made again over
+    /// the agents as they stand now, because an agent that has started or
+    /// left since a listing, or that is in a session started since the
+    /// sessions were listed, can be all there is to the flag.
+    #[allow(clippy::too_many_arguments)]
+    fn drawn_over_agents(
+        &mut self,
+        cfg: &Config,
+        agents: &dyn Agents,
+        trackers: &dyn Trackers,
+        named: &(dyn Fn(&str) -> bool + Sync),
+        listed: Provided,
+        heard_before: Option<DateTime<Utc>>,
+        filter: Filter,
+        now: DateTime<Utc>,
+    ) -> Snapshot {
         let is_as_they_stand = listed.due_at.is_none();
         let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
@@ -3434,6 +3546,33 @@ when = {{ labels = "human-move", issue_type = "gate" }}
                     .redraw(&self.cfg, agents, &trackers, Filter::All, now() + after);
             (snap, asked_of(&trackers, "dunwich"))
         }
+
+        /// What a look at the agents drew again of `tree`, with no news of
+        /// it, or nothing where nothing drawn had moved.
+        fn looks(&mut self, after: TimeDelta, tree: &str, agents: &Provider) -> Option<Snapshot> {
+            match self.came_of_a_look(after, tree, agents) {
+                CameBack::Anew(snap) => Some(*snap),
+                CameBack::AsBefore(_) => None,
+            }
+        }
+
+        fn came_of_a_look(&mut self, after: TimeDelta, tree: &str, agents: &Provider) -> CameBack {
+            let trackers = dunwich_with(dunwich_holding(tree).without_a_fingerprint());
+            self.standing
+                .look(&self.cfg, agents, &trackers, Filter::All, now() + after)
+        }
+
+        /// The seconds of `during` at which a look each second drew again.
+        fn drawn_at(
+            &mut self,
+            during: std::ops::RangeInclusive<i64>,
+            tree: &str,
+            agents: &Provider,
+        ) -> Vec<i64> {
+            during
+                .filter(|second| self.looks(seconds(*second), tree, agents).is_some())
+                .collect()
+        }
     }
 
     fn listings(agents: &Provider) -> usize {
@@ -3831,7 +3970,7 @@ when = {{ labels = "human-move", issue_type = "gate" }}
     }
 
     /// Working out where a pane sits compares its directory with every working
-    /// tree of every project, and an open view collects about once a second.
+    /// tree of every project, and an open view looks about once a second.
     #[test]
     fn a_collection_that_reads_no_project_places_each_pane_at_most_once() {
         let projects = ["dunwich", "ferry", "harbour"];
@@ -4438,6 +4577,336 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         );
         assert_eq!(listings(&agents), 2);
         assert_eq!(listed.agents_due_at, None);
+    }
+
+    // ---- a look, with no project having news -----------------------------
+
+    /// `w:p1` as herdr lists it, in the state it is in.
+    fn p1_in_herdr(status: PaneStatus) -> Provider {
+        Provider::holding(vec![pane("w:p1", DUNWICH, status)]).listed_by_a_process()
+    }
+
+    /// `w:p1` as the herdr app lists it, which starts no process.
+    fn in_the_app(pane: Pane) -> Provider {
+        Provider::holding(vec![pane]).started_at_no_known_time()
+    }
+
+    /// However long nothing else is heard, an agent's change is drawn once
+    /// its session's listing is due, counted from the last one, whatever made
+    /// that.
+    #[test]
+    fn a_look_draws_an_agents_change_within_the_interval_every_time() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.collects(
+            seconds(0),
+            &tree,
+            &p1_in_herdr(PaneStatus::Working),
+            &Wanted::Everything,
+        );
+
+        let idle = p1_in_herdr(PaneStatus::Idle);
+        assert_eq!(view.drawn_at(1..=12, &tree, &idle), [10]);
+        let blocked = p1_in_herdr(PaneStatus::Blocked);
+        assert_eq!(view.drawn_at(13..=40, &tree, &blocked), [20]);
+        assert_eq!(listings(&blocked), 3, "at 20, 30 and 40 seconds");
+    }
+
+    /// A look says when the next listing is due once it draws over a kept
+    /// one, and nothing of a tracker nobody asked for is read.
+    #[test]
+    fn a_look_that_finds_nothing_moved_says_when_the_agents_are_next_due() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        view.reads(seconds(0), &tree, &agents);
+
+        let trackers = dunwich_with(dunwich_holding(&tree).without_a_fingerprint());
+        let came = view.standing.look(
+            &view.cfg,
+            &agents,
+            &trackers,
+            Filter::All,
+            now() + seconds(1),
+        );
+
+        assert_eq!(
+            came,
+            CameBack::AsBefore(Looked {
+                at: now() + seconds(1),
+                agents_due_at: Some(now() + seconds(10)),
+                agents_listed_at: None,
+            })
+        );
+        assert_eq!(asked_of(&trackers, "dunwich"), 0);
+        assert_eq!(listings(&agents), 1);
+    }
+
+    #[test]
+    fn a_view_told_to_lists_at_every_look() {
+        let mut view = Open::listing_every(0);
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &p1_in_herdr(PaneStatus::Working));
+
+        let idle = p1_in_herdr(PaneStatus::Idle);
+
+        assert_eq!(view.drawn_at(1..=5, &tree, &idle), [1]);
+        assert_eq!(listings(&idle), 5);
+    }
+
+    /// A release waits for the agents to be listed since the bead window
+    /// opened, so a look says when they were though it draws nothing.
+    #[test]
+    fn a_view_that_could_offer_a_release_lists_at_every_look_and_says_so() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &nobody());
+        view.standing.told(Focused {
+            on: BTreeSet::new(),
+            on_a_release_since: Some(now() + seconds(1)),
+        });
+
+        let agents = nobody();
+        for after in 1..=3 {
+            let CameBack::AsBefore(looked) = view.came_of_a_look(seconds(after), &tree, &agents)
+            else {
+                panic!("nothing drawn moved");
+            };
+            assert_eq!(looked.agents_listed_at, Some(now() + seconds(after)));
+        }
+        assert_eq!(listings(&agents), 3);
+
+        assert_eq!(
+            view.drawn_at(4..=4, &tree, &in_p1()),
+            [4],
+            "its agent is back"
+        );
+    }
+
+    /// Everything a pane in the herdr app says of itself that is drawn, at
+    /// the next look.
+    #[test]
+    fn a_look_draws_a_change_in_the_app_at_once() {
+        let working = || pane("w:p1", DUNWICH, PaneStatus::Working);
+        let mut mooring = working();
+        mooring
+            .state_labels
+            .insert("working".to_string(), "mooring".to_string());
+        let changes = [
+            ("its state", pane("w:p1", DUNWICH, PaneStatus::Blocked)),
+            ("its title", titled(working(), "read the almanac")),
+            ("its message", mooring),
+            (
+                "its directory",
+                pane("w:p1", "/srv/elsewhere", PaneStatus::Working),
+            ),
+            ("its agent", holding_agent(working(), "77bf")),
+        ];
+        for (what, changed) in changes {
+            let mut view = Open::reading(one_project());
+            let tree = a_root_over(CLAIMED_IN_P1);
+            view.reads(seconds(0), &tree, &in_the_app(working()));
+
+            let agents = in_the_app(changed);
+            assert_eq!(view.drawn_at(1..=3, &tree, &agents), [1], "{what}");
+            assert_eq!(listings(&agents), 3, "{what}");
+        }
+    }
+
+    /// A session that starts, stops, falls silent or answers again, and the
+    /// provider doing the last two, are each drawn at the next look. The app
+    /// is one session, which falls silent when it stops.
+    #[test]
+    fn a_look_draws_a_session_that_comes_or_goes_at_once() {
+        let kadath_too = || {
+            Provider::holding(vec![
+                pane("w:p1", DUNWICH, PaneStatus::Working),
+                in_session(pane("w:p2", DUNWICH, PaneStatus::Working), "kadath"),
+            ])
+            .listed_by_a_process()
+        };
+        let app = || in_the_app(pane("w:p1", DUNWICH, PaneStatus::Working));
+        let silent_app = || {
+            no_panes()
+                .started_at_no_known_time()
+                .not_answering_for(A_SESSION, wedged())
+        };
+        let changes: [(&str, Provider, Provider); 6] = [
+            ("one that starts", in_p1(), kadath_too()),
+            ("one that stops", kadath_too(), in_p1()),
+            (
+                "one that answers again",
+                kadath_silent(),
+                kadath_holding(&["w:p2"]),
+            ),
+            ("the app stopping", app(), silent_app()),
+            ("the app starting", silent_app(), app()),
+            (
+                "the provider answering again",
+                Provider::unlistable(wedged()),
+                in_p1(),
+            ),
+        ];
+        for (what, before, after) in changes {
+            let mut view = Open::reading(one_project());
+            let tree = a_root_over(UNCLAIMED);
+            view.reads(seconds(0), &tree, &before);
+
+            assert_eq!(view.drawn_at(1..=3, &tree, &after), [1], "{what}");
+        }
+    }
+
+    /// Nothing says that a session was killed, or that one herdr called
+    /// stopped was starting, so each is found when the sessions are due.
+    #[test]
+    fn a_look_draws_a_session_killed_or_started_unseen_at_the_next_listing() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(UNCLAIMED);
+        view.reads(seconds(0), &tree, &kadath_holding(&["w:p2"]));
+        let killed = kadath_silent().started_at(SystemTime::UNIX_EPOCH);
+        assert_eq!(view.drawn_at(1..=12, &tree, &killed), [10]);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &tree, &nobody());
+        let starting = in_a_session_started_unseen();
+        assert_eq!(view.drawn_at(1..=10, &tree, &starting), [10]);
+    }
+
+    /// Nothing would show that a session whose socket herdr does not name had
+    /// restarted, so what it listed is never kept.
+    #[test]
+    fn a_look_lists_a_session_whose_server_has_no_known_start_every_time() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let unnamed = |status| p1_in_herdr(status).started_at_no_known_time();
+        view.reads(seconds(0), &tree, &unnamed(PaneStatus::Working));
+
+        let idle = unnamed(PaneStatus::Idle);
+
+        assert_eq!(view.drawn_at(1..=3, &tree, &idle), [1]);
+        assert_eq!(listings(&idle), 3);
+    }
+
+    /// Nothing is written when a lease runs out or a claim turns stale, so
+    /// only the clock says that either is to be drawn.
+    #[test]
+    fn a_look_draws_what_the_clock_alone_has_moved() {
+        for (what, tree, turns_at) in [
+            ("a lease running out", LEASED_TREE, 300),
+            ("a claim turning stale", AGEING_TREE, 2 * 24 * 3_600),
+        ] {
+            let mut view = Open::reading(one_project());
+            let agents = no_panes().listed_by_a_process();
+            let before = view.reads(seconds(0), tree, &agents);
+
+            assert!(view.drawn_at(1..=3, tree, &agents).is_empty(), "{what}");
+            let after = view
+                .looks(seconds(turns_at), tree, &agents)
+                .unwrap_or_else(|| panic!("{what} is drawn"));
+
+            assert_ne!(after.collected, before.collected, "{what}");
+        }
+    }
+
+    /// A clock put back leaves nothing drawn known to stand.
+    #[test]
+    fn a_look_after_the_clock_is_put_back_draws_again() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        view.reads(seconds(0), &tree, &agents);
+
+        assert!(view.looks(seconds(-60), &tree, &agents).is_some());
+        assert_eq!(listings(&agents), 2);
+    }
+
+    /// Where a repository moves with the pane's directory standing still,
+    /// only the files git keeps there say so.
+    #[test]
+    fn a_look_places_a_pane_again_once_its_repository_has_moved() {
+        for (listed_by_a_process, drawn) in [(true, 10), (false, 1)] {
+            let fixture = a_linked_worktree_written_by_hand(&format!("look-moved-{drawn}"));
+            let sitting = || {
+                let agents = a_pane_sitting_in(&fixture.linked);
+                match listed_by_a_process {
+                    true => agents.listed_by_a_process(),
+                    false => agents.started_at_no_known_time(),
+                }
+            };
+            let cfg = dunwich_and_ferry_at(&fixture.checkout);
+            let trackers = colliding_trackers();
+            let mut standing = Collection::default();
+            let before = standing.collect(
+                &cfg,
+                &sitting(),
+                &trackers,
+                &Wanted::Everything,
+                Filter::All,
+                now(),
+            );
+            assert_eq!(before.unattributed.len(), 1, "it is ferry's");
+
+            std::fs::write(fixture.linked.join(".git"), "gitdir: /srv/moved/away\n")
+                .expect("ours to write");
+            let looked: Vec<(i64, CameBack)> = (1..=12)
+                .map(|at| {
+                    let at_the_time = now() + seconds(at);
+                    let came = standing.look(&cfg, &sitting(), &trackers, Filter::All, at_the_time);
+                    (at, came)
+                })
+                .filter(|(_, came)| matches!(came, CameBack::Anew(_)))
+                .collect();
+
+            let [(at, CameBack::Anew(after))] = &looked[..] else {
+                panic!("drawn again once: {looked:?}");
+            };
+            assert_eq!(*at, drawn);
+            assert_eq!(after.unattributed.len(), 0);
+            assert_eq!(after.unconfigured.len(), 1, "no project holds it now");
+        }
+    }
+
+    /// A pane can bring a tree onto the screen, so one that comes to name
+    /// another bead has that bead's project read.
+    #[test]
+    fn a_look_that_finds_a_pane_naming_another_bead_reads_its_project() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let naming =
+            |bead: &str| in_the_app(named(pane("w:p1", DUNWICH, PaneStatus::Working), bead));
+        view.reads(seconds(0), &tree, &naming("dun-7.1"));
+
+        let trackers = dunwich_with(dunwich_holding(&tree).without_a_fingerprint());
+        let came = view.standing.look(
+            &view.cfg,
+            &naming("dun-7"),
+            &trackers,
+            Filter::All,
+            now() + seconds(1),
+        );
+
+        let CameBack::Anew(snap) = came else {
+            panic!("the pane names another bead");
+        };
+        assert_eq!(snap.read_for_a_pane, ["dunwich".to_string()].into());
+        assert!(asked_of(&trackers, "dunwich") > 0);
+    }
+
+    /// A flag a look would raise goes by the agents as they stand, as one a
+    /// collection would does.
+    #[test]
+    fn a_look_flags_nothing_from_a_kept_listing() {
+        let mut view = Open::reading(one_project());
+        let started = view.reads(seconds(0), LEASED_TREE, &nobody());
+        assert_eq!(orphaned(&started), Vec::<&str>::new(), "its lease stands");
+
+        let agents = Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Working)])
+            .listed_by_a_process();
+        assert!(view.looks(seconds(235), LEASED_TREE, &nobody()).is_none());
+        let snap = view
+            .looks(seconds(241), LEASED_TREE, &agents)
+            .expect("the lease has run out");
+
+        assert_eq!(listings(&agents), 1);
+        assert_eq!(snap.unattributed.len(), 1, "listed as they stand");
     }
 
     // ---- the drawing nothing has moved under -----------------------------

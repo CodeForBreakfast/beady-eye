@@ -26,7 +26,7 @@ mod watcher;
 mod watching;
 
 pub use armed::{armed_unread, Armed, Arming};
-pub use collection::{run, Asked, Awaited, Collection, Focused, Wanted, Watched};
+pub use collection::{run, Asked, Awaited, CameBack, Collection, Focused, Looked, Wanted, Watched};
 pub use due::due_after;
 pub use outstanding::Outstanding;
 pub use reading::Reading;
@@ -154,6 +154,7 @@ pub(crate) mod fixtures {
             Asked::Focused(focused) => {
                 panic!("nothing focused the forest, and the collector was sent {focused:?}")
             }
+            Asked::Look => panic!("no look was due, and the collector was sent one"),
         }
     }
 

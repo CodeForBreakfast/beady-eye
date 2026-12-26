@@ -28,7 +28,7 @@ use crate::collect::reads;
 use crate::collect::run::{self, RealRunner, Runner};
 use crate::collect::stream;
 use crate::collect::tracker::Trackers;
-use crate::collect::watched::Through;
+use crate::collect::watched::{Through, ToAView};
 use crate::config::{Config, Delivery, Poll, Project};
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{DependencyListing, Filter, Listing, Only, ReadyListing, Snapshot};
@@ -678,10 +678,11 @@ pub fn run() -> anyhow::Result<ExitCode> {
         watcher_at.as_deref(),
         cfg.read().map(|project| project.name.as_str()),
         reading,
-        heard_from_the_watcher,
+        ToAView(heard_from_the_watcher),
         cfg.tui.refresh(),
     ));
     let passing_on = Arc::clone(&trackers);
+    let answering = Arc::clone(&trackers);
     let mut started = false;
     // One provider for the run, asked by the collection on its thread and by
     // the tail on another. Which one it is is chosen here and nowhere below.
@@ -697,6 +698,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             watching_at,
             watcher_at,
             from_the_watcher,
+            answered_for: Arc::new(move |project| answering.answers_for(project)),
             passing_on: Box::new(move |heard| passing_on.passes_on(heard.clone())),
         },
         Box::new(move |asked| match asked {
@@ -715,12 +717,16 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 if wanted == Wanted::Everything && std::mem::replace(&mut started, true) {
                     trackers.asks_again();
                 }
-                Some(collection.collect(&cfg, &listing, &*trackers, &wanted, filter, Utc::now()))
+                let collected =
+                    collection.collect(&cfg, &listing, &*trackers, &wanted, filter, Utc::now());
+                Some(collected.into())
             }
             Asked::Focused(focused) => {
                 collection.told(focused);
-                Some(collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now()))
+                let redrawn = collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now());
+                Some(redrawn.into())
             }
+            Asked::Look => Some(collection.look(&cfg, &listing, &*trackers, filter, Utc::now())),
         }),
         commenting,
         reload,

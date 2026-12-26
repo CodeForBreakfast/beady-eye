@@ -88,8 +88,8 @@ impl SessionList {
 }
 
 /// The sessions herdr last listed as running, kept until one may have
-/// started or stopped, because each listing is a process and a view asks at
-/// every collection.
+/// started or stopped, because each listing is a process and a view asks
+/// about once a second.
 ///
 /// A server that is killed leaves its socket where it was, so nothing here
 /// moves for it. Its session is asked for its panes and does not answer,

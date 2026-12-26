@@ -22,7 +22,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
-use crate::app::{Awaited, Focused};
+use crate::app::{Awaited, Focused, Looked};
 use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::picture::{Fetched, Fetches};
@@ -502,6 +502,27 @@ impl Shown {
                 .chain(&dated.cramped)
                 .any(|project| before.get(project) != read_at.get(project))
         })
+    }
+
+    /// Date `project`'s rows as still current `as_of` then, reporting whether
+    /// the screen has changed.
+    fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
+        let is_dated = self
+            .dated
+            .as_ref()
+            .is_none_or(|dated| dated.shown.contains(project) || dated.cramped.contains(project));
+        let date_moved = self.forest.date(project, as_of);
+        let caught_up = self.caught_up();
+        date_moved && is_dated || caught_up
+    }
+
+    /// Take word that the agents were looked at with nothing drawn having
+    /// moved, reporting whether the screen has changed. A read of the bead's
+    /// comments that failed is asked for again, as a collection has it.
+    fn looked(&mut self, looked: Looked) -> bool {
+        self.forest.agents_listed(looked.agents_listed_at);
+        self.read_comments();
+        self.settle_release()
     }
 
     /// Everything this run has to say about itself, in the order the foot
@@ -1215,7 +1236,7 @@ impl Shown {
     /// since, or for a bead the window has left, is dropped. A read bd
     /// refused leaves the comments already read where they are, is said at
     /// the foot unless the foot is saying what the reader did, and is asked
-    /// for again on the next collection.
+    /// for again on the next collection or look at the agents.
     fn commented(&mut self, commented: Commented) -> bool {
         self.unanswered = self.unanswered.saturating_sub(1);
         if self.unanswered > 0 {
@@ -2057,7 +2078,7 @@ struct Prompt {
 /// The comments last read for a bead, and the bead's comment count and last
 /// update when they were asked for, which a collection that moves either
 /// asks for them again. None where the last read failed, which the next
-/// collection asks for again whatever it moved.
+/// collection or look at the agents asks for again whatever it moved.
 struct CommentsRead {
     bead: BeadKey,
     at: Option<(u64, Option<DateTime<Utc>>)>,
@@ -2308,6 +2329,14 @@ impl PutBack for CrosstermBackend<Stdout> {
 impl<B: PutBack> View for Screen<B> {
     fn collected(&mut self, snapshot: Snapshot) -> bool {
         self.shown.collected(snapshot)
+    }
+
+    fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
+        self.shown.vouched(project, as_of)
+    }
+
+    fn looked(&mut self, looked: Looked) -> bool {
+        self.shown.looked(looked)
     }
 
     fn collecting(&mut self, awaited: &[Awaited]) -> bool {

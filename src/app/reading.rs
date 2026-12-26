@@ -54,6 +54,16 @@ pub struct Reading {
     /// The projects the config names and this run is not reading, each
     /// armed for the collection that reads it on demand.
     unread: Vec<Armed>,
+    /// Whether a watcher is answering for a project, and so says when it
+    /// moves.
+    is_answered_for: Box<dyn Fn(&str) -> bool + Send>,
+    /// When each project the watcher vouched for was last current, as it
+    /// said.
+    vouched_at: BTreeMap<String, DateTime<Utc>>,
+    /// The same, of each vouched for while a read of it was still to come
+    /// back. The rows on the screen are older than that read, so the vouch
+    /// waits for the ones it brings.
+    vouched_meanwhile: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl Reading {
@@ -62,6 +72,18 @@ impl Reading {
             polling,
             accepted,
             unread: Vec::new(),
+            is_answered_for: Box::new(|_| false),
+            vouched_at: BTreeMap::new(),
+            vouched_meanwhile: BTreeMap::new(),
+        }
+    }
+
+    /// These projects, none of them polled while `is_answered_for` says a
+    /// watcher answers for it.
+    pub fn answered_for(self, is_answered_for: impl Fn(&str) -> bool + Send + 'static) -> Self {
+        Self {
+            is_answered_for: Box::new(is_answered_for),
+            ..self
         }
     }
 
@@ -152,12 +174,66 @@ impl Reading {
         }
     }
 
+    /// The watcher says that nothing in `vouched` has moved, and that it was
+    /// current as of `as_of`. `is_awaited` says whether a read of the project
+    /// is still to come back. Whether the rows on the screen are as current
+    /// as that now.
+    pub fn vouched(
+        &mut self,
+        vouched: &str,
+        as_of: DateTime<Utc>,
+        is_awaited: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if is_awaited {
+            self.vouched_meanwhile.insert(vouched.to_string(), as_of);
+            return false;
+        }
+        for project in self
+            .polling
+            .iter_mut()
+            .filter(|armed| armed.project() == vouched)
+        {
+            project.vouched(now, as_of);
+        }
+        self.vouched_at.insert(vouched.to_string(), as_of);
+        true
+    }
+
+    /// `drawn` as current as the watcher has said each of its projects is,
+    /// which may have been since it was drawn.
+    pub fn as_vouched_for(
+        &mut self,
+        mut drawn: Snapshot,
+        is_awaited: impl Fn(&str) -> bool,
+        now: DateTime<Utc>,
+    ) -> Snapshot {
+        let (waiting, answered) = std::mem::take(&mut self.vouched_meanwhile)
+            .into_iter()
+            .partition(|(project, _)| is_awaited(project));
+        self.vouched_meanwhile = waiting;
+        for (project, as_of) in answered {
+            self.vouched(&project, as_of, false, now);
+        }
+        for (project, read_at) in &mut drawn.read_at {
+            let vouched_at = self.vouched_at.get(project).copied();
+            *read_at = vouched_at.map_or(*read_at, |at| at.max(*read_at));
+        }
+        drawn
+    }
+
     /// The reads the projects that arm themselves are now due to ask for.
     ///
     /// Every project that is due, not the first: several come due together
     /// after a read of everything, and stopping at one would leave the rest
     /// armed in the past.
     pub fn due(&mut self, now: DateTime<Utc>) -> Vec<Wanted> {
+        for project in &mut self.polling {
+            let is_due = project.asks_in(now) == Some(Duration::ZERO);
+            if is_due && (self.is_answered_for)(project.project()) {
+                project.puts_off_its_poll(now);
+            }
+        }
         self.polling
             .iter_mut()
             .filter_map(|project| project.asks(now))
@@ -219,6 +295,121 @@ impl Reading {
     pub fn now_reading(&mut self, named: Vec<Armed>, unread: Vec<Armed>) {
         self.polling = still_armed(std::mem::take(&mut self.polling), named);
         self.unread = unread;
+        // The file may have given a project another tracker.
+        self.vouched_at.clear();
+        self.vouched_meanwhile.clear();
         self.accept_what_polls();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::fixtures::now;
+    use crate::config::Scope;
+    use crate::model::snapshot::Filter;
+    use chrono::TimeDelta;
+
+    const EVERY: Duration = Duration::from_secs(30);
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        now() + TimeDelta::seconds(seconds)
+    }
+
+    /// arkham, read at the start.
+    fn arkham_read() -> Reading {
+        let armed = Armed::polling("arkham".to_string(), Some(EVERY));
+        let mut reading = Reading::of(vec![armed], Reported::default());
+        came_back(&mut reading, at(0));
+        reading
+    }
+
+    fn came_back(reading: &mut Reading, read_at: DateTime<Utc>) {
+        let nothing = BTreeMap::new();
+        let read = Some(Wanted::Project("arkham".to_string()));
+        reading.came_back(read, &[], &nothing, &nothing, &[], read_at);
+    }
+
+    /// A snapshot whose rows for arkham are as of `read_at`.
+    fn drawn(read_at: DateTime<Utc>) -> Snapshot {
+        let projects = vec!["arkham".to_string()];
+        let filter = Filter::All;
+        Snapshot {
+            read_at: BTreeMap::from([("arkham".to_string(), read_at)]),
+            ..Snapshot::awaiting(
+                projects,
+                Vec::new(),
+                "none",
+                Scope::Everything,
+                filter,
+                now(),
+            )
+        }
+    }
+
+    fn dated(reading: &mut Reading, read_at: DateTime<Utc>, is_awaited: bool) -> DateTime<Utc> {
+        reading
+            .as_vouched_for(drawn(read_at), |_| is_awaited, at(100))
+            .read_at["arkham"]
+    }
+
+    /// A collection made for another project still holds the date arkham was
+    /// last read at, which the watcher has since moved on.
+    #[test]
+    fn a_drawing_made_for_another_project_keeps_the_date_a_vouch_gave() {
+        let mut reading = arkham_read();
+
+        assert!(reading.vouched("arkham", at(20), false, at(21)));
+
+        assert_eq!(dated(&mut reading, at(0), false), at(20));
+        assert_eq!(dated(&mut reading, at(40), false), at(40), "read since");
+    }
+
+    /// The rows on the screen are not the ones a vouch speaks of while a read
+    /// of the project is on its way, so it dates the ones that read brings.
+    #[test]
+    fn a_vouch_heard_while_a_read_is_out_dates_what_the_read_brings() {
+        let mut reading = arkham_read();
+
+        assert!(!reading.vouched("arkham", at(20), true, at(21)));
+        assert_eq!(dated(&mut reading, at(0), true), at(0));
+
+        came_back(&mut reading, at(22));
+        assert_eq!(dated(&mut reading, at(18), false), at(20));
+    }
+
+    /// A project whose rows were never read has none for a vouch to date.
+    #[test]
+    fn a_vouch_dates_no_project_that_has_not_been_read() {
+        let mut reading = arkham_read();
+        reading.vouched("arkham", at(20), false, at(21));
+        let unread = Snapshot {
+            read_at: BTreeMap::new(),
+            ..drawn(at(0))
+        };
+
+        let drawn = reading.as_vouched_for(unread, |_| false, at(22));
+
+        assert!(drawn.read_at.is_empty());
+    }
+
+    /// The poll is asked again each time it comes round, and goes out once
+    /// the watcher no longer answers for the project.
+    #[test]
+    fn a_poll_is_put_off_only_while_the_project_is_answered_for() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let answering = Arc::new(AtomicBool::new(true));
+        let is_answering = Arc::clone(&answering);
+        let mut reading = arkham_read().answered_for(move |_| is_answering.load(Ordering::Relaxed));
+
+        assert_eq!(reading.due(at(30)), []);
+        assert_eq!(reading.next_due_in(at(30)), Some(EVERY));
+        assert_eq!(reading.due(at(60)), []);
+
+        answering.store(false, Ordering::Relaxed);
+        assert_eq!(reading.due(at(89)), []);
+        assert_eq!(reading.due(at(90)), [Wanted::Project("arkham".to_string())]);
     }
 }

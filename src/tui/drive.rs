@@ -9,17 +9,19 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::app::{
-    reads_under, Arming, Asked, Awaited, Focused, Outstanding, Reading, Reload, Reloaded, Wanted,
+    reads_under, Arming, Asked, Awaited, CameBack, Focused, Looked, Outstanding, Reading, Reload,
+    Reloaded, Wanted,
 };
 use crate::collect::changes::Heard;
 use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
 use crate::collect::picture::Fetched;
+use crate::collect::watched::FromTheWatcher;
 use crate::collect::writes::Wrote;
 use crate::model::snapshot::Snapshot;
 use crate::view::{phrase, Action, Motion, Notch, Said, Typing};
@@ -51,11 +53,19 @@ pub(super) enum Event {
     /// Something outside says it covers this project and nothing in it has
     /// moved, so there is nothing to read.
     Covered(String),
+    /// The watcher has answered for this project again and nothing in it has
+    /// moved, as of when it says, or as of now where it says nothing.
+    Vouched {
+        project: String,
+        as_of: Option<DateTime<Utc>>,
+    },
     /// A collection has come back.
     Collected(Box<Snapshot>),
     /// What was standing, drawn again under a new focus. No read was asked
     /// for it, so it answers none.
     Redrawn(Box<Snapshot>),
+    /// A look for what no project's news tells of has come back.
+    Looked(CameBack),
     /// The provider has said what is on a pane, or would not say.
     Tailed(Answer),
     /// bd has answered a write made from the bead window.
@@ -86,6 +96,16 @@ impl From<Heard> for Event {
                 Event::Changed(Wanted::Project(project))
             }
             Heard::Covered(project) => Event::Covered(project),
+        }
+    }
+}
+
+/// Whatever the watcher said of a project the view reads through it.
+impl From<FromTheWatcher> for Event {
+    fn from(said: FromTheWatcher) -> Self {
+        match said {
+            FromTheWatcher::Heard(heard) => Event::from(heard),
+            FromTheWatcher::Vouched { project, as_of } => Event::Vouched { project, as_of },
         }
     }
 }
@@ -191,6 +211,13 @@ pub(super) trait View {
     /// Show a snapshot just collected, in place of the one on the screen,
     /// reporting whether the screen has changed.
     fn collected(&mut self, snapshot: Snapshot) -> bool;
+    /// The rows of `project` on the screen were still current as of `as_of`.
+    /// Whether that changes the screen.
+    fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool;
+    /// The agents were looked at, and nothing drawn had moved. Whether that
+    /// changes the screen, which a release waiting for them to be listed
+    /// does.
+    fn looked(&mut self, looked: Looked) -> bool;
 
     /// Say which reads are outstanding, or that none are, reporting whether
     /// the screen has changed.
@@ -513,7 +540,8 @@ pub(super) fn drive(
         let now = Utc::now();
         let told = asks_for_what_is_due(view, &mut outstanding, &mut reading, now);
         let lapsed = view.lapsed(&reading.lapsed(now));
-        focus.refocused(view, ask, now);
+        focus.refocused(view, ask);
+        focus.looks(ask, now);
         outstanding.sends(ask, now);
         view.reread(now);
         // A run reading a config file looks at it here; a run that found no
@@ -631,7 +659,7 @@ fn ran_out(view: &dyn View, drawn_at: DateTime<Utc>, now: DateTime<Utc>) -> bool
 /// How long the loop may sleep: until what is drawn stops being true, until a
 /// project asks for itself or lapses, until the read at the front is due to
 /// leave, until the band is due to read its pane again, until the config file
-/// is due to be looked at, or until the agents are due to be listed again —
+/// is due to be looked at, or until the agents are due to be looked at again —
 /// whichever comes first, and nothing where none of them will.
 ///
 /// Seven deadlines where there was one, and the loop tells them apart only by
@@ -664,7 +692,7 @@ fn sleeps_for(
         view.rereads_in(now),
         reload.and_then(|reload| reload.checks_in(now)),
         reading.next_due_in(now),
-        focus.lists_agents_in(now),
+        focus.looks_in(now),
     ]
     .into_iter()
     .flatten()
@@ -926,6 +954,12 @@ fn answered(
             reading.covered(&covered, Utc::now());
             false
         }
+        Event::Vouched { project, as_of } => {
+            let now = Utc::now();
+            let as_of = as_of.unwrap_or(now);
+            reading.vouched(&project, as_of, outstanding.awaits(&project), now)
+                && view.vouched(&project, as_of)
+        }
         Event::Collected(snapshot) => {
             let read = outstanding.came_back();
             let now = Utc::now();
@@ -938,8 +972,10 @@ fn answered(
                 &snapshot.failed_projects,
                 now,
             );
-            focus.drawn_over_agents_due_at(snapshot.agents_due_at);
-            let shown = focus.is_answered() && shows(view, showing, *snapshot);
+            focus.looked(snapshot.generated_at, snapshot.agents_due_at);
+            let snapshot =
+                reading.as_vouched_for(*snapshot, |project| outstanding.awaits(project), now);
+            let shown = focus.is_answered() && shows(view, showing, snapshot);
             // Told after the rows land, and told whatever came of the
             // collection that ended: another may have been waiting behind
             // it, and where none was, a line left saying it was being
@@ -949,9 +985,16 @@ fn answered(
         }
         Event::Redrawn(snapshot) => {
             focus.redrawn();
-            reading.read_unasked(&snapshot, |project| outstanding.awaits(project), Utc::now());
-            focus.drawn_over_agents_due_at(snapshot.agents_due_at);
-            focus.is_answered() && shows(view, showing, *snapshot)
+            focus.looked(snapshot.generated_at, snapshot.agents_due_at);
+            shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
+        }
+        Event::Looked(CameBack::Anew(snapshot)) => {
+            focus.look_came_back(snapshot.generated_at, snapshot.agents_due_at, Utc::now());
+            shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
+        }
+        Event::Looked(CameBack::AsBefore(looked)) => {
+            focus.look_came_back(looked.at, looked.agents_due_at, Utc::now());
+            focus.is_answered() && view.looked(looked)
         }
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
         Event::DrawsPictures(draws) => view.draws_pictures(draws),
@@ -977,9 +1020,30 @@ fn answered(
     Some(pressed || changed)
 }
 
+/// Show a snapshot that no read was asked for.
+fn shows_unasked(
+    view: &mut dyn View,
+    showing: &mut Showing,
+    outstanding: &Outstanding,
+    reading: &mut Reading,
+    focus: &Focus,
+    snapshot: Snapshot,
+) -> bool {
+    let is_awaited = |project: &str| outstanding.awaits(project);
+    let now = Utc::now();
+    reading.read_unasked(&snapshot, is_awaited, now);
+    let snapshot = reading.as_vouched_for(snapshot, is_awaited, now);
+    focus.is_answered() && shows(view, showing, snapshot)
+}
+
+/// How long the collector goes without looking at the agents, whatever else
+/// is quiet. No project's news says that one has moved, nor that a session
+/// has started, nor that the time a flag turns on has come.
+const LOOKS_EVERY: TimeDelta = TimeDelta::seconds(1);
+
 /// What the collector was last told the view is on, how many of those
-/// tellings it has yet to answer with a redraw, and when it is to be told
-/// again for no more than the agents being due another listing.
+/// tellings it has yet to answer with a redraw, and when it is next to look
+/// at the agents.
 ///
 /// The collector answers its asks one at a time and in order, so any
 /// snapshot arriving while a telling is unanswered was drawn under a focus
@@ -988,7 +1052,10 @@ fn answered(
 struct Focus {
     told: Focused,
     unanswered: usize,
-    agents_due_at: Option<DateTime<Utc>>,
+    /// When the agents were last looked at, and are to be next. Nothing
+    /// before the first collection, and none while a look is on its way.
+    looks: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    is_looking: bool,
 }
 
 impl Focus {
@@ -996,42 +1063,64 @@ impl Focus {
         Focus {
             told,
             unanswered: 0,
-            agents_due_at: None,
+            looks: None,
+            is_looking: false,
         }
     }
 
     /// Tell the collector what the view is on, where that is not what it was
-    /// last told or where the agents are due to be listed. A key, or a
-    /// collection that ended the focus, changes what the view is on.
-    fn refocused(&mut self, view: &dyn View, ask: &Sender<Asked>, now: DateTime<Utc>) {
+    /// last told. A key, or a collection that ended the focus, changes what
+    /// the view is on.
+    fn refocused(&mut self, view: &dyn View, ask: &Sender<Asked>) {
         let focused_on = view.focused_on();
-        let agents_are_due = self.agents_due_at.is_some_and(|due| due <= now);
-        if (focused_on != self.told || agents_are_due)
-            && ask.send(Asked::Focused(focused_on.clone())).is_ok()
-        {
+        if focused_on != self.told && ask.send(Asked::Focused(focused_on.clone())).is_ok() {
             self.told = focused_on;
             self.unanswered += 1;
-            self.agents_due_at = None;
         }
     }
 
-    /// Take when the agents are due to be listed again, as the last snapshot
-    /// left it. A project that is rarely read would otherwise show them as
-    /// they were until its next read.
-    ///
-    /// Nothing is taken while a telling is unanswered, because the redraw
-    /// that answers it lists them where they are due.
-    fn drawn_over_agents_due_at(&mut self, due: Option<DateTime<Utc>>) {
-        if self.is_answered() {
-            self.agents_due_at = due;
+    /// The agents were looked at `at`, by a collection or a look, with the
+    /// next listing of them due at `due` where one was kept.
+    fn looked(&mut self, at: DateTime<Utc>, due: Option<DateTime<Utc>>) {
+        let next = at + LOOKS_EVERY;
+        self.looks = Some((at, due.map_or(next, |due| due.min(next))));
+    }
+
+    /// Have the collector look at the agents, where that is due.
+    fn looks(&mut self, ask: &Sender<Asked>, now: DateTime<Utc>) {
+        if self.looks_in(now) == Some(Duration::ZERO) {
+            // Only a collector that has gone takes no ask, and then no look
+            // is ever due again.
+            let _ = ask.send(Asked::Look);
+            self.is_looking = true;
         }
     }
 
-    /// How long until the agents are due to be listed again, or nothing where
-    /// the last collection listed them all.
-    fn lists_agents_in(&self, now: DateTime<Utc>) -> Option<Duration> {
-        self.agents_due_at
-            .map(|due| (due - now).to_std().unwrap_or_default())
+    /// The look on its way came back at `now`, having begun `at`. One that
+    /// took longer than there is between looks is not followed by another at
+    /// once.
+    fn look_came_back(
+        &mut self,
+        at: DateTime<Utc>,
+        due: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        self.is_looking = false;
+        let is_slow = now - at >= LOOKS_EVERY;
+        self.looked(if is_slow { now } else { at }, due.filter(|_| !is_slow));
+    }
+
+    /// How long until the agents are due to be looked at, or nothing where a
+    /// look or a redraw on its way does it. A clock put back since the last
+    /// look says nothing about how long ago that was, so one is due.
+    fn looks_in(&self, now: DateTime<Utc>) -> Option<Duration> {
+        let (last, next) = self
+            .looks
+            .filter(|_| !self.is_looking && self.is_answered())?;
+        Some(match now < last {
+            true => Duration::ZERO,
+            false => (next - now).to_std().unwrap_or_default(),
+        })
     }
 
     fn redrawn(&mut self) {
@@ -1168,6 +1257,10 @@ pub(super) mod tests {
         /// Whether every collection brings back what the screen already says.
         collections_find_nothing_moved: bool,
         collected: usize,
+        /// Each project the view was told is still current, and as of when.
+        vouched: Vec<(String, DateTime<Utc>)>,
+        /// What each look that drew nothing told the view.
+        looked: Vec<Looked>,
         /// The beads the forest is focused on, which a test sets between
         /// events as a key or a collection would.
         focused_on: Focused,
@@ -1266,6 +1359,16 @@ pub(super) mod tests {
         fn collected(&mut self, _snapshot: Snapshot) -> bool {
             self.collected += 1;
             !self.collections_find_nothing_moved
+        }
+
+        fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
+            self.vouched.push((project.to_string(), as_of));
+            true
+        }
+
+        fn looked(&mut self, looked: Looked) -> bool {
+            self.looked.push(looked);
+            false
         }
 
         fn collecting(&mut self, awaited: &[Awaited]) -> bool {
@@ -3092,7 +3195,7 @@ pub(super) mod tests {
         );
     }
 
-    /// Drawn or not is the view's to say of a collection, as it is of a key.
+    /// CameBack or not is the view's to say of a collection, as it is of a key.
     /// One that takes the window down has changed the screen whatever the
     /// view says of the rows.
     #[test]
@@ -3196,25 +3299,112 @@ pub(super) mod tests {
         );
     }
 
-    /// A listing kept from an earlier collection falls due whether or not
-    /// any project has news.
+    /// How long the loop sleeps at `now` with nothing to wait for but the
+    /// agents.
+    fn sleeps_for_the_agents(focus: &Focus, now: DateTime<Utc>) -> Option<Duration> {
+        sleeps_for(
+            &Recorder::default(),
+            &at_once(),
+            &a_run_reading(nothing_armed()),
+            focus,
+            None,
+            now,
+            now,
+        )
+    }
+
+    /// The agents are looked at once a second whether or not any project has
+    /// news, and sooner where a listing kept from before falls due sooner.
     #[test]
-    fn the_loop_sleeps_until_the_agents_are_due_to_be_listed_again() {
+    fn the_loop_sleeps_until_the_agents_are_due_to_be_looked_at_again() {
         let now = Utc::now();
-        let mut focus = Focus::starting(Focused::default());
-        focus.drawn_over_agents_due_at(Some(now + A_LONG_WINDOW));
+        let sleeps = |due: Option<TimeDelta>| {
+            let mut focus = Focus::starting(Focused::default());
+            focus.looked(now, due.map(|due| now + due));
+            sleeps_for_the_agents(&focus, now)
+        };
+
+        assert_eq!(sleeps(None), Some(Duration::from_secs(1)));
+        assert_eq!(
+            sleeps(Some(TimeDelta::seconds(10))),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            sleeps(Some(TimeDelta::milliseconds(300))),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    /// Before anything is drawn there is nothing for a look to find moved.
+    #[test]
+    fn the_loop_waits_for_the_first_collection_before_it_looks() {
+        let now = Utc::now();
 
         assert_eq!(
-            sleeps_for(
-                &Recorder::default(),
-                &at_once(),
-                &a_run_reading(nothing_armed()),
-                &focus,
-                None,
-                now,
-                now
-            ),
-            A_LONG_WINDOW.to_std().ok(),
+            sleeps_for_the_agents(&Focus::starting(Focused::default()), now),
+            None
+        );
+    }
+
+    /// Whatever is on its way looks at the agents, so the loop sleeps until
+    /// it is back rather than ask again at once.
+    #[test]
+    fn a_look_or_a_redraw_on_its_way_leaves_no_look_due() {
+        let now = Utc::now();
+        let (ask, _asked) = mpsc::channel();
+        let overdue = || {
+            let mut focus = Focus::starting(Focused::default());
+            focus.looked(now - TimeDelta::seconds(5), None);
+            focus
+        };
+
+        let mut looking = overdue();
+        looking.looks(&ask, now);
+        assert_eq!(sleeps_for_the_agents(&looking, now), None);
+
+        let mut redrawing = overdue();
+        let refocused = Recorder {
+            focused_on: on_the_focused_bead(),
+            ..Recorder::default()
+        };
+        redrawing.refocused(&refocused, &ask);
+        assert_eq!(sleeps_for_the_agents(&redrawing, now), None);
+        redrawing.redrawn();
+        assert_eq!(sleeps_for_the_agents(&redrawing, now), Some(Duration::ZERO));
+    }
+
+    /// A look made to wait on a session that will not answer takes as long as
+    /// it takes, and the next leaves the same gap after it.
+    #[test]
+    fn a_slow_look_is_not_followed_by_another_at_once() {
+        let now = Utc::now();
+        let sleeps_after = |took: TimeDelta| {
+            let mut focus = Focus::starting(Focused::default());
+            focus.look_came_back(now - took, Some(now - took + TimeDelta::seconds(2)), now);
+            sleeps_for_the_agents(&focus, now)
+        };
+
+        assert_eq!(
+            sleeps_after(TimeDelta::milliseconds(300)),
+            Some(Duration::from_millis(700))
+        );
+        assert_eq!(
+            sleeps_after(TimeDelta::seconds(5)),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    /// A clock put back says nothing about how long ago the last look was, so
+    /// the next does not wait for the clock to come round again.
+    #[test]
+    fn a_clock_put_back_has_the_agents_looked_at() {
+        let now = Utc::now();
+        let mut focus = Focus::starting(Focused::default());
+        focus.looked(now, Some(now + TimeDelta::seconds(10)));
+
+        assert_eq!(
+            sleeps_for_the_agents(&focus, now - TimeDelta::hours(1)),
+            Some(Duration::ZERO)
         );
     }
 
@@ -3399,10 +3589,10 @@ pub(super) mod tests {
         hearing.join().expect("the asks are heard")
     }
 
-    /// With no project reporting and none polling, the agents are listed
+    /// With no project reporting and none polling, the agents are looked at
     /// again when a listing kept from before falls due, and once.
     #[test]
-    fn the_agents_are_listed_when_they_fall_due_whatever_else_is_quiet() {
+    fn the_agents_are_looked_at_when_they_fall_due_whatever_else_is_quiet() {
         let due = Utc::now() + TimeDelta::milliseconds(50);
         let kept = Snapshot {
             agents_due_at: Some(due),
@@ -3415,29 +3605,238 @@ pub(super) mod tests {
         );
 
         let [(ask, at)] = &asked[..] else {
-            panic!("asked for one redraw: {asked:?}");
+            panic!("asked for one look: {asked:?}");
         };
-        assert_eq!(*ask, Asked::Focused(Focused::default()));
+        assert_eq!(*ask, Asked::Look);
         assert!(*at >= due);
     }
 
-    /// Keeping a listing only ever takes listings away, so none is added
-    /// between one collection that lists and the next.
+    /// A collection that listed every session says no time for the next, and
+    /// the look a second later finds when that is.
     #[test]
-    fn agents_listed_at_the_last_collection_are_due_at_no_time_of_their_own() {
+    fn a_collection_that_listed_every_session_is_looked_past_within_a_second() {
+        let listed = a_snapshot();
+        let at = listed.generated_at;
+        assert_eq!(listed.agents_due_at, None);
+
         let asked = asked_once_left_alone(
-            vec![Event::Collected(Box::new(a_snapshot()))],
-            Duration::from_millis(200),
+            vec![Event::Collected(Box::new(listed))],
+            Duration::from_millis(1_500),
         );
 
-        assert_eq!(asked, vec![]);
+        let [(ask, asked_at)] = &asked[..] else {
+            panic!("asked for one look: {asked:?}");
+        };
+        assert_eq!(*ask, Asked::Look);
+        assert!(
+            *asked_at - at >= TimeDelta::seconds(1),
+            "{}",
+            *asked_at - at
+        );
     }
 
-    /// A collection made before the collector heard that the agents were due
-    /// comes back saying they still are. The redraw on its way lists them,
-    /// so no other is asked for.
+    /// However long nothing else is heard, each look that comes back finding
+    /// nothing moved is followed by another, and none starts a read.
     #[test]
-    fn a_collection_behind_a_redraw_for_the_agents_asks_for_no_other() {
+    fn the_agents_are_looked_at_again_and_again_with_nothing_else_heard() {
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        let first = Snapshot {
+            generated_at: Utc::now() - TimeDelta::seconds(1),
+            ..a_snapshot()
+        };
+        to.send(Event::Collected(Box::new(first)))
+            .expect("the loop's end is open");
+        let collecting = thread::spawn(move || {
+            let mut heard = Vec::new();
+            while heard.len() < 4 {
+                heard.push(asked.recv_timeout(A_MOMENT).expect("another look"));
+                let at = Utc::now();
+                let _ = to.send(Event::Looked(CameBack::AsBefore(Looked {
+                    at,
+                    agents_due_at: Some(at + TimeDelta::milliseconds(20)),
+                    agents_listed_at: None,
+                })));
+            }
+            let _ = to.send(Event::Signalled);
+            heard
+        });
+        let mut view = Recorder::default();
+
+        drive(
+            &mut view,
+            &from,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        let heard = collecting.join().expect("the asks are heard");
+        assert_eq!(heard, vec![Asked::Look; 4]);
+        assert!(view.looked.len() >= 3, "{:?}", view.looked);
+        assert_eq!(view.collected, 1, "none of them drew anything");
+        assert!(view.awaited.iter().all(Vec::is_empty), "{:?}", view.awaited);
+    }
+
+    /// A look that found something moved shows it, as a redraw does, and
+    /// answers no read.
+    #[test]
+    fn a_look_that_finds_something_moved_is_shown() {
+        let mut view = Recorder::default();
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![Event::Looked(a_snapshot().into())]);
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        assert_eq!(view.collected, 1);
+        assert!(view.awaited.is_empty(), "{:?}", view.awaited);
+    }
+
+    // ---- the watcher saying nothing moved --------------------------------
+
+    /// arkham, read already and polling every `every`, for a run whose
+    /// watcher does or does not answer for it.
+    fn arkham_read(every: Duration, is_answered_for: bool) -> Reading {
+        let mut reading = Reading::of(
+            vec![Armed::polling("arkham".to_string(), Some(every))],
+            nothing_reported(),
+        )
+        .answered_for(move |_| is_answered_for);
+        let read = Snapshot {
+            projects: vec!["arkham".to_string()],
+            ..a_snapshot()
+        };
+        reading.came_back(
+            Some(arkham()),
+            &read.projects,
+            &read.speaks_until,
+            &read.vouched_elsewhere,
+            &read.failed_projects,
+            Utc::now(),
+        );
+        reading
+    }
+
+    /// What is asked for while `events` arrive and for `wait` after, looks at
+    /// the agents left out, and the view it left.
+    fn reads_asked_for(
+        reading: Reading,
+        events: Vec<Event>,
+        wait: Duration,
+    ) -> (Vec<Wanted>, Recorder) {
+        let mut view = Recorder::default();
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        for event in events {
+            to.send(event).expect("the loop's end is open");
+        }
+        let stopping = thread::spawn(move || {
+            thread::sleep(wait);
+            let _ = to.send(Event::Signalled);
+        });
+        drive(
+            &mut view,
+            &from,
+            &ask,
+            at_once(),
+            reading,
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+        stopping.join().expect("the loop was stopped");
+        let read = asked.try_iter().filter_map(|asked| match asked {
+            Asked::Read(wanted) => Some(wanted),
+            _ => None,
+        });
+        (read.collect(), view)
+    }
+
+    fn vouched(project: &str, as_of: Option<DateTime<Utc>>) -> Event {
+        Event::Vouched {
+            project: project.to_string(),
+            as_of,
+        }
+    }
+
+    /// An answer that says nothing has moved asks for no read, and dates the
+    /// project's rows by the time it gives.
+    #[test]
+    fn an_answer_with_nothing_moved_starts_no_read_and_dates_the_project() {
+        let as_of = Utc::now() - TimeDelta::seconds(7);
+
+        let (read, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![vouched("arkham", Some(as_of))],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(read, []);
+        assert_eq!(view.vouched, [("arkham".to_string(), as_of)]);
+        assert!(view.awaited.is_empty(), "{:?}", view.awaited);
+    }
+
+    /// A watcher that still cannot reach a tracker gives no time, and the
+    /// failure is as fresh as its word of it.
+    #[test]
+    fn an_answer_that_gives_no_time_is_dated_as_it_arrives() {
+        let before = Utc::now();
+
+        let (_, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![vouched("arkham", None)],
+            Duration::from_millis(50),
+        );
+
+        let [(_, as_of)] = &view.vouched[..] else {
+            panic!("told once: {:?}", view.vouched);
+        };
+        assert!(*as_of >= before);
+    }
+
+    /// The poll is for a project nothing says anything of. One a watcher is
+    /// answering for is read when the watcher says it has moved.
+    #[test]
+    fn a_poll_asks_for_nothing_while_a_watcher_answers_for_the_project() {
+        let every = Duration::from_millis(40);
+        let polled = |is_answered_for| {
+            let wait = Duration::from_millis(400);
+            reads_asked_for(arkham_read(every, is_answered_for), Vec::new(), wait).0
+        };
+
+        assert_eq!(polled(true), []);
+        assert_eq!(polled(false), [arkham()]);
+    }
+
+    /// Nor does the poll of one the watcher answers for and has news of wait
+    /// behind anything: the news is what asks.
+    #[test]
+    fn news_of_a_project_a_watcher_answers_for_is_read_at_once() {
+        let (read, _) = reads_asked_for(
+            arkham_read(AN_INTERVAL, true),
+            vec![Event::Changed(arkham())],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(read, [arkham()]);
+    }
+
+    /// A collection behind a look for the agents comes back saying they are
+    /// still due. The look on its way lists them, so no other is asked for.
+    #[test]
+    fn a_collection_behind_a_look_for_the_agents_asks_for_no_other() {
         let overdue = || Snapshot {
             agents_due_at: Some(Utc::now() - TimeDelta::seconds(1)),
             ..a_snapshot()
@@ -4908,7 +5307,7 @@ pub(super) mod tests {
             collector(
                 Box::new(move |_| {
                     let _ = held.recv();
-                    Some(a_snapshot())
+                    Some(a_snapshot().into())
                 }),
                 &asked,
                 &collecting,

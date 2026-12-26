@@ -12,6 +12,7 @@
 
 use super::fold_keys::collected;
 use super::*;
+use crate::app::{CameBack, Looked};
 use crate::collect::comments::Commented;
 use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::OpenFailure;
@@ -364,6 +365,31 @@ fn a_release_waits_for_the_agents_to_be_listed_since_the_window_opened() {
         redrawn_over(&claimed, &[], once_the_window_is_up()),
     ]);
     assert!(offered(&listed), "{listed:#?}");
+}
+
+/// A look that finds nothing drawn has moved still says that the agents were
+/// listed, which is all a release waits for.
+#[test]
+fn a_look_that_drew_nothing_lets_a_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+
+    run.after([walked(), pressed([KeyCode::Enter]), looked(), typed("u")]);
+
+    // The collector was told of the claim as the window opened and has yet to
+    // answer, so what a look before then found is of another board.
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+
+    let before = Utc::now() - chrono::TimeDelta::seconds(5);
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        redrawn_over(&claimed, &[], before),
+        looked(),
+        typed("u"),
+    ]);
+
+    assert_eq!(run.writing.made().len(), 1, "{:?}", run.writing.made());
 }
 
 /// The collector is told while the window is on a claim it could release,
@@ -828,6 +854,44 @@ fn comments_read_again_are_shown_though_the_read_before_failed() {
     assert_eq!(run.commenting.for_comments().len(), 2);
     assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
     assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// A look at the agents that drew nothing, once the window these tests open
+/// is up.
+fn looked() -> Vec<Event> {
+    vec![Event::Looked(CameBack::AsBefore(Looked {
+        at: Utc::now(),
+        agents_due_at: None,
+        agents_listed_at: Some(once_the_window_is_up()),
+    }))]
+}
+
+/// With no project having news, no collection comes to ask again for comments
+/// that could not be read, so a look does.
+#[test]
+fn comments_not_read_are_asked_for_again_at_the_next_look() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        looked(),
+        read_for(the_tree(), Err(unavailable())),
+        looked(),
+        looked(),
+        read_for(the_tree(), Ok(the_comments())),
+        looked(),
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments().len(),
+        2,
+        "asked for once more"
+    );
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
 }
 
 /// Comments read after a read that failed take the failure off the foot.

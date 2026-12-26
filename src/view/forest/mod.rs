@@ -16,6 +16,8 @@ mod spine;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
+
 use crate::model::join::BeadKey;
 use crate::model::snapshot::{Filter, Snapshot, TrackerState, Tree};
 use crate::view::lines::{beneath, links_below, quiet, root_key, Content, GroupKind, Line, Place};
@@ -177,6 +179,21 @@ impl Forest {
     /// Where the selection sits in `lines`.
     pub fn selected_line(&self) -> usize {
         self.selected
+    }
+
+    /// Date `project`'s rows as current `as_of` then, where any have been
+    /// read, and report whether that is another date.
+    pub fn date(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
+        self.snapshot
+            .read_at
+            .get_mut(project)
+            .is_some_and(|read_at| std::mem::replace(read_at, as_of) != as_of)
+    }
+
+    /// Every session was last asked for its panes `at`, and they are as the
+    /// snapshot has them.
+    pub fn agents_listed(&mut self, at: Option<DateTime<Utc>>) {
+        self.snapshot.agents_listed_at = at;
     }
 
     pub fn snapshot(&self) -> &Snapshot {
