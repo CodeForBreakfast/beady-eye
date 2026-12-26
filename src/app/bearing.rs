@@ -13,7 +13,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
+
 use crate::config::Join;
+use crate::model::edges::Related;
 use crate::model::join::{BeadKey, OutOfReach};
 use crate::model::tree::{Assembled, Nesting};
 use crate::model::types::{Bead, Dependency, Pane, Status};
@@ -23,11 +26,13 @@ use super::tracker::{ProjectWork, RootUnread};
 /// Every bead a drawing was made from, by the part it played.
 #[derive(Default)]
 pub(super) struct Bearing {
+    /// The beads drawn, of which every word is on the screen or a key away.
+    drawn: HashSet<String>,
     /// Each bead a drawn one names by an edge, and `above`.
     near: HashSet<String>,
-    /// The beads drawn, and every bead of its own project one of them hangs
-    /// beneath, however far up. A new way down to a drawn bead ends at one, or
-    /// comes from another project through a bead that reaches out of it.
+    /// The beads drawn, and every bead in any project one of them hangs
+    /// beneath, however far up. A new way down to a drawn bead ends at one,
+    /// and a seat on one covers the drawn bead, whichever tree it is in.
     above: HashSet<String>,
     /// The beads any tree, drawn or left out, reaches in a project other than
     /// its own. An agent on one is joined for the tree that reached it.
@@ -46,12 +51,14 @@ impl Bearing {
     /// any tree holds it yet.
     ///
     /// `reaching` is every tree that reaches into another project, whether
-    /// drawn or not, and `nestings` is each project's answer.
+    /// drawn or not. `nestings` is each project's answer, and `waiting` the
+    /// beads in other projects waiting on each of a project's.
     pub(super) fn of<'a>(
         focus: impl IntoIterator<Item = &'a BeadKey>,
         drawn: impl IntoIterator<Item = (&'a str, &'a Assembled)>,
         reaching: impl IntoIterator<Item = &'a Assembled>,
         nestings: &BTreeMap<&'a str, &'a Nesting>,
+        waiting: &'a BTreeMap<String, BTreeMap<String, Vec<Related>>>,
     ) -> Self {
         let mut bearing = Bearing::default();
         let mut climbing: Vec<Placed<'a>> = Vec::new();
@@ -64,6 +71,7 @@ impl Bearing {
         for (project, tree) in drawn {
             for (at, bead) in tree.beads.iter().enumerate() {
                 let own = tree.external.get(&at).map_or(project, String::as_str);
+                bearing.drawn.insert(bead.id.clone());
                 bearing.near.extend(names(bead).map(str::to_string));
                 if climbed.insert((own, &bead.id)) {
                     climbing.push((own, &bead.id));
@@ -72,13 +80,18 @@ impl Bearing {
         }
         while let Some((project, id)) = climbing.pop() {
             bearing.above.insert(id.to_string());
-            let over = nestings
+            let own = nestings
                 .get(project)
                 .into_iter()
                 .flat_map(|nesting| nesting.over(id))
-                .map(|over| (project, over.id.as_str()))
-                .filter(|over| climbed.insert(*over));
-            climbing.extend(over);
+                .map(|over| (project, over.id.as_str()));
+            let elsewhere = waiting
+                .get(project)
+                .and_then(|waiting| waiting.get(id))
+                .into_iter()
+                .flatten()
+                .filter_map(|over| Some((over.project.as_deref()?, over.id.as_str())));
+            climbing.extend(own.chain(elsewhere).filter(|over| climbed.insert(*over)));
         }
         bearing.near.extend(bearing.above.iter().cloned());
 
@@ -106,7 +119,7 @@ impl Bearing {
             let moved = edges(*was_bead) != edges(*now_bead);
             let is_linked =
                 either().any(|bead| self.near.contains(&bead.id)) || named_in(&self.above);
-            if either().any(|bead| self.above.contains(&bead.id))
+            if either().any(|bead| self.drawn.contains(&bead.id))
                 || is_linked && (moved || linked(*was_bead) != linked(*now_bead))
             {
                 return true;
@@ -309,9 +322,10 @@ fn edges(bead: Option<&Arc<Bead>>) -> Option<(&[Dependency], Option<&str>)> {
     bead.map(|bead| (bead.dependencies.as_slice(), bead.parent.as_deref()))
 }
 
-/// What a bead that names `bead`, or that it names, says of it.
-fn linked(bead: Option<&Arc<Bead>>) -> Option<(&Status, &str)> {
-    bead.map(|bead| (&bead.status, bead.title.as_str()))
+/// What a drawing says of a bead from another it is tied to: its status and
+/// its title, and for how long its claim covers what is beneath it.
+fn linked(bead: Option<&Arc<Bead>>) -> Option<(&Status, &str, Option<DateTime<Utc>>)> {
+    bead.map(|bead| (&bead.status, bead.title.as_str(), bead.lease_expires_at))
 }
 
 /// A bead as it was and as it is, with nothing on the side that lacks it.
@@ -458,6 +472,9 @@ mod tests {
             if self.dice.once_in(3) {
                 self.changes_the_agent(project, at);
             }
+            if self.dice.once_in(4) {
+                self.changes_the_lease(project, at);
+            }
         }
 
         fn changes_an_edge(&mut self, project: usize, at: usize) {
@@ -479,6 +496,20 @@ mod tests {
             bead["parent"] = parent.unwrap_or(Value::Null);
         }
 
+        /// A claim's lease, which covers every bead beneath the one claimed
+        /// until it runs out, and may within the world's own few seconds.
+        fn changes_the_lease(&mut self, project: usize, at: usize) {
+            let left = [-60, 3, 8, 3_600][self.dice.roll(4)];
+            let bead = &mut self.beads[project][at];
+            if bead["lease_expires_at"].is_null() {
+                bead["status"] = "in_progress".into();
+                bead["assignee"] = "Mira Vance".into();
+                bead["lease_expires_at"] = (now() + TimeDelta::seconds(left)).to_rfc3339().into();
+            } else {
+                bead["lease_expires_at"] = Value::Null;
+            }
+        }
+
         fn changes_the_agent(&mut self, project: usize, at: usize) {
             let mut metadata = json!({});
             match self.dice.one_of(&["w:p1", "w:p2", "w:p3", "w:gone", ""]) {
@@ -495,7 +526,7 @@ mod tests {
         fn moves(&mut self) {
             let project = self.dice.roll(PROJECTS.len());
             let at = self.dice.roll(self.beads[project].len().max(1));
-            let change = self.dice.roll(9);
+            let change = self.dice.roll(10);
             if self.beads[project].is_empty() || change == 0 {
                 return self.adds_a_bead(project);
             }
@@ -507,6 +538,7 @@ mod tests {
                 1 => drop(self.beads[project].remove(at)),
                 2 => self.changes_an_edge(project, at),
                 3 => self.changes_the_agent(project, at),
+                9 => self.changes_the_lease(project, at),
                 4 => {
                     if !self.ready[project].remove(&id) {
                         self.ready[project].insert(id);
@@ -1109,6 +1141,31 @@ mod tests {
             change(&mut beads);
 
             assert_eq!(trees(&beads), 2, "{what}");
+        }
+    }
+
+    /// A claim naming a pane that is gone is a finding, except beneath a bead
+    /// whose own claim is live, in whatever project and tree that one is. So a
+    /// lease let go there changes what is said of the drawn bead.
+    #[test]
+    fn a_lease_let_go_above_a_drawn_bead_is_drawn_at_once() {
+        for above in ["dun-7", "fer-7"] {
+            let mut beads = dunwich_and_ferry();
+            let claimed = row(&mut beads, "dun-1");
+            claimed["status"] = "in_progress".into();
+            claimed["metadata"] = json!({"agent_pane": "w:gone"});
+            let covering = row(&mut beads, above);
+            covering["status"] = "in_progress".into();
+            covering["assignee"] = "Mira Vance".into();
+            covering["lease_expires_at"] = "2026-08-30T13:00:00Z".into();
+            let first = held_by(&beads, &[]);
+            row(&mut beads, above)["lease_expires_at"] = Value::Null;
+            let cfg = crate::app::fixtures::two_projects();
+
+            let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+            assert_eq!(after, rebuilt, "{above}");
+            assert_ne!(after.trees, before.trees, "{above}");
         }
     }
 

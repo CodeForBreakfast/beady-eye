@@ -1214,6 +1214,7 @@ impl Collection {
                     .iter()
                     .map(|(project, work)| (*project, &**work.nesting(project)))
                     .collect(),
+                &edges.waiting,
             )
         };
         Ok((snapshot, bearing))
