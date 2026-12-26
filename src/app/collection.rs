@@ -213,6 +213,8 @@ pub struct Collection {
     /// When every session was last asked for its panes with nothing kept from
     /// an earlier listing, not even which sessions there are.
     asked_outright_at: Option<DateTime<Utc>>,
+    /// When the provider last said which sessions it runs.
+    sessions_heard_at: Option<DateTime<Utc>>,
     /// Each project last read while some session's panes were kept from an
     /// earlier listing, or were not to be had, with the beads the panes in
     /// hand named in it. Its trees are the ones those panes lead to, so panes
@@ -397,6 +399,9 @@ struct LastAnswered {
     at: Option<DateTime<Utc>>,
     /// When the server that answered had started, where the provider says.
     server_started_at: Option<SystemTime>,
+    /// Since when it may have opened a pane no listing here shows, or nothing
+    /// where each collection since it answered has asked it.
+    unseen_since: Option<DateTime<Utc>>,
 }
 
 impl LastAnswered {
@@ -1495,8 +1500,14 @@ impl Collection {
     /// missing sessions were holding when they last answered, which is what
     /// tells a claim this run cannot speak for from a seat that has died.
     ///
-    /// A session that has never answered contributes nothing, so a claim naming
-    /// a pane in one is reported as an orphan the way it was before this. That
+    /// A session drawn from a kept listing before it fell silent may have
+    /// opened a pane meanwhile, and so may one that ran before it was first
+    /// heard of. A claim written since then is one this run cannot speak for
+    /// either.
+    ///
+    /// Any other session that has never answered contributes nothing, so a
+    /// claim naming a pane in one is reported as an orphan the way it was
+    /// before this. That
     /// is bounded — a session that wedges while `bdi` watches is placed within
     /// one collection — but it never closes for `bdi --json`, which builds a
     /// collection per invocation and so has watched nothing. That divergence
@@ -1534,6 +1545,7 @@ impl Collection {
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
         let mut due_at: Option<DateTime<Utc>> = None;
+        let heard_before = self.sessions_heard_at.replace(now);
         for name in sessions {
             let is_kept = agents.listing_starts_a_process(&name);
             let server_started_at = agents.server_started_at(&name);
@@ -1547,7 +1559,10 @@ impl Collection {
                     .checked_add_signed(kept_for)
                     .unwrap_or(DateTime::<Utc>::MAX_UTC);
                 due_at = Some(due_at.map_or(due, |soonest| soonest.min(due)));
-                panes.extend(self.last_answered[&name].panes.iter().cloned());
+                if let Some(answered) = self.last_answered.get_mut(&name) {
+                    answered.unseen_since = Some(at);
+                    panes.extend(answered.panes.iter().cloned());
+                }
                 SessionState::Answering
             } else if let Ok(listed) = agents.list(&name) {
                 let listed: Vec<Pane> = listed.into_iter().map(placed).collect();
@@ -1558,13 +1573,29 @@ impl Collection {
                         panes: listed,
                         at: Some(now),
                         server_started_at,
+                        unseen_since: None,
                     },
                 );
                 SessionState::Answering
             } else {
-                if let Some(answered) = self.last_answered.get_mut(&name) {
-                    answered.at = None;
-                    out_of_reach.extend(&answered.panes);
+                let ran_unseen_since = || {
+                    server_started_at
+                        .map(DateTime::<Utc>::from)
+                        .filter(|&started| heard_before.is_some_and(|heard| started < heard))
+                };
+                let answered =
+                    self.last_answered
+                        .entry(name.clone())
+                        .or_insert_with(|| LastAnswered {
+                            panes: Vec::new(),
+                            at: None,
+                            server_started_at,
+                            unseen_since: ran_unseen_since(),
+                        });
+                answered.at = None;
+                out_of_reach.extend(&answered.panes);
+                if let Some(since) = answered.unseen_since {
+                    out_of_reach.unseen_from(since);
                 }
                 SessionState::NotAnswering
             };
@@ -3940,6 +3971,107 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(orphaned(&snap), Vec::<&str>::new());
     }
 
+    /// A claim on `dun-7.1` naming a pane, written `after` the first
+    /// collection.
+    fn claimed(pane: &str, after: TimeDelta) -> String {
+        let written = (now() + after).to_rfc3339();
+        a_root_over(&format!(
+            r#""status":"in_progress","updated_at":"{written}","metadata":{{"agent_pane":"{pane}"}}"#
+        ))
+    }
+
+    /// One session running, which will not list its panes.
+    fn kadath_silent() -> Provider {
+        no_panes()
+            .listed_by_a_process()
+            .not_answering_for("kadath", wedged())
+    }
+
+    fn kadath_holding(panes: &[&str]) -> Provider {
+        let panes = panes
+            .iter()
+            .map(|id| in_session(pane(id, DUNWICH, PaneStatus::Working), "kadath"));
+        Provider::holding(panes.collect()).listed_by_a_process()
+    }
+
+    /// Its pane may have opened since the session was last listed, at a
+    /// collection that went by the listing it had.
+    #[test]
+    fn a_claim_since_a_silent_sessions_last_listing_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(
+            seconds(0),
+            &a_root_over(UNCLAIMED),
+            &kadath_holding(&["w:p1"]),
+        );
+        let opened = kadath_holding(&["w:p1", "w:p2"]);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &opened);
+        assert_eq!(listings(&opened), 0, "the pane opened unseen");
+
+        for after in [5, 6, 40] {
+            let snap = view.reads(
+                seconds(after),
+                &claimed("w:p2", seconds(4)),
+                &kadath_silent(),
+            );
+            assert_eq!(orphaned(&snap), Vec::<&str>::new(), "after {after}s");
+        }
+
+        let answering = kadath_holding(&["w:p1"]);
+        let snap = view.collects(
+            seconds(41),
+            &claimed("w:p2", seconds(4)),
+            &answering,
+            &Wanted::Everything,
+        );
+        assert_eq!(orphaned(&snap), ["dun-7.1"], "it answered without the pane");
+    }
+
+    /// A claim older than the last listing names a pane that was gone by
+    /// then, so the session's silence hides nothing of it.
+    #[test]
+    fn a_claim_from_before_a_silent_sessions_last_listing_is_still_flagged() {
+        let mut view = Open::reading(one_project());
+        let answering = kadath_holding(&["w:p1"]);
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &answering);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &answering);
+
+        let snap = view.reads(seconds(5), &claimed("w:p2", seconds(-60)), &kadath_silent());
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+    }
+
+    /// A session listed at every collection hides no pane but those opened
+    /// once it was silent, which no collection could have seen.
+    #[test]
+    fn a_claim_naming_no_pane_of_a_session_always_listed_is_flagged_as_it_goes_silent() {
+        let mut view = Open::listing_every(0);
+        let answering = kadath_holding(&["w:p1"]);
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &answering);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &answering);
+
+        let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &kadath_silent());
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+    }
+
+    /// A session that ran unseen at an earlier collection may have opened the
+    /// pane then. One started since has never been there to list.
+    #[test]
+    fn a_silent_session_that_ran_unseen_may_hold_a_claims_agent() {
+        let first_seen_silent = |started: TimeDelta| {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            view.reads(seconds(3), &a_root_over(UNCLAIMED), &nobody());
+            let silent = kadath_silent().started_at((now() + started).into());
+            let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &silent);
+            orphaned(&snap).len()
+        };
+
+        assert_eq!(first_seen_silent(seconds(2)), 0);
+        assert_eq!(first_seen_silent(seconds(4)), 1);
+    }
+
     /// A listing of the sessions known to be running does not settle whether
     /// a claim's agent is gone, so it is not one a release goes by.
     #[test]
@@ -3960,6 +4092,39 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         let settled = view.reads(seconds(11), &tree, &agents);
         assert_eq!(orphaned(&settled), Vec::<&str>::new());
         assert_eq!(settled.agents_listed_at, Some(now() + seconds(11)));
+    }
+
+    /// Nothing said which sessions there are, so nothing says a claim's agent
+    /// is gone.
+    #[test]
+    fn a_release_does_not_go_by_an_ask_that_failed() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.collects(seconds(0), &tree, &nobody(), &Wanted::Everything);
+
+        let failing = Provider::unlistable(wedged());
+        let snap = view.collects(seconds(1), &tree, &failing, &Wanted::Everything);
+
+        assert_eq!(snap.agents_listed_at, None);
+    }
+
+    /// The agents were listed as they stand now for this very drawing, so a
+    /// flag it raises has nothing newer to be checked against.
+    #[test]
+    fn a_reader_asking_for_everything_has_the_agents_listed_once() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = nobody();
+        let snap = view.collects(
+            seconds(3),
+            &a_root_over(CLAIMED_IN_P1),
+            &agents,
+            &Wanted::Everything,
+        );
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+        assert_eq!(listings(&agents), 1);
     }
 
     /// A drawing over a kept listing says when the next is due, and a redraw

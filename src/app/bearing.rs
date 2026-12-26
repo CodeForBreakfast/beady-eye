@@ -291,6 +291,7 @@ pub(super) struct Reader<'a> {
     sessions: HashSet<&'a str>,
     /// The ids the panes name as their bead.
     named_by_a_pane: HashSet<&'a str>,
+    out_of_reach: &'a OutOfReach,
 }
 
 /// The pane and the agent session a bead names.
@@ -324,17 +325,20 @@ impl<'a> Reader<'a> {
                 .iter()
                 .filter_map(|pane| pane.display_agent.as_deref())
                 .collect(),
+            out_of_reach,
         }
     }
 
     /// The agent `bead` names, where the join would make anything of it: one
-    /// on a pane that is there, or on a bead a pane names.
+    /// on a pane that is there or that may have opened unseen, or on a bead a
+    /// pane names.
     fn agent_of<'b>(&self, bead: &'b Bead) -> Option<Agent<'b>> {
         let pane = bead.metadata.get(&self.join.pane_key);
         let session = bead.metadata.get(&self.join.agent_session_key);
         let is_joined = pane.is_some_and(|pane| self.panes.contains(pane.as_str()))
             || session.is_some_and(|session| self.sessions.contains(session.as_str()))
-            || self.named_by_a_pane.contains(bead.id.as_str());
+            || self.named_by_a_pane.contains(bead.id.as_str())
+            || self.out_of_reach.may_hide_the_agent_of(bead);
         is_joined.then_some((pane, session))
     }
 
@@ -432,9 +436,12 @@ mod tests {
     use super::*;
     use crate::app::collection::Collection;
     use crate::app::fixtures::{beads, now, DUNWICH, FERRY};
+    use crate::app::flags::{self, Flag};
     use crate::app::Wanted;
-    use crate::collect::agents::testing::{holding_agent, named, pane, Fake as Provider};
-    use crate::collect::run::FailureKind;
+    use crate::collect::agents::testing::{
+        holding_agent, in_session, named, pane, Fake as Provider,
+    };
+    use crate::collect::run::{FailureKind, RunFailure};
     use crate::collect::tracker::testing::{Fake, Fakes};
     use crate::collect::tracker::{OpenFailure, Tracker, Trackers, Watches};
     use crate::config::{Config, Project};
@@ -1125,6 +1132,176 @@ mod tests {
         );
     }
 
+    /// Agents that come and go in two sessions, one of which goes silent now
+    /// and then, and the beads they claim.
+    struct Seats {
+        dice: Dice,
+        panes: Vec<Pane>,
+        opened: usize,
+        claims: [Value; 4],
+        is_silent: bool,
+    }
+
+    impl Seats {
+        const SILENT: &'static str = "kadath";
+
+        fn of(seed: u64) -> Self {
+            let claims = std::array::from_fn(|at| {
+                json!({
+                    "id": format!("dun-7.{at}"), "title": "as filed", "status": "open",
+                    "parent": "dun-7", "metadata": {},
+                    "dependencies": [{"depends_on_id": "dun-7", "type": "parent-child"}],
+                })
+            });
+            let mut seats = Self {
+                dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+                panes: Vec::new(),
+                opened: 0,
+                claims,
+                is_silent: false,
+            };
+            seats.a_pane_opens();
+            seats
+        }
+
+        /// A pane under an id no pane has had, as herdr mints them.
+        fn a_pane_opens(&mut self) {
+            self.opened += 1;
+            let mut opened = pane(&format!("w:p{}", self.opened), DUNWICH, PaneStatus::Working);
+            if self.dice.once_in(2) {
+                opened = holding_agent(opened, &format!("sess-{}", self.opened));
+            }
+            if !self.dice.once_in(3) {
+                opened = in_session(opened, Self::SILENT);
+            }
+            self.panes.push(opened);
+        }
+
+        fn moves(&mut self, at: DateTime<Utc>) {
+            match self.dice.roll(8) {
+                0 | 1 => self.a_pane_opens(),
+                2 if !self.panes.is_empty() => {
+                    let leaving = self.dice.roll(self.panes.len());
+                    self.panes.remove(leaving);
+                }
+                3 => self.is_silent = !self.is_silent,
+                4 => {
+                    let bead = self.dice.roll(self.claims.len());
+                    self.claims[bead]["status"] = "open".into();
+                    self.claims[bead]["updated_at"] = at.to_rfc3339().into();
+                }
+                _ => self.an_agent_claims(at),
+            }
+        }
+
+        /// The agent opened last claims a bead, or one opened before it.
+        fn an_agent_claims(&mut self, at: DateTime<Utc>) {
+            let Some(newest) = self.panes.len().checked_sub(1) else {
+                return;
+            };
+            let from = match self.dice.once_in(3) {
+                true => self.dice.roll(newest + 1),
+                false => newest,
+            };
+            let agent = &self.panes[from];
+            let mut names = json!({ "agent_pane": agent.pane_id });
+            if let Some(session) = agent.live_agent_session() {
+                if self.dice.once_in(2) {
+                    names = json!({});
+                }
+                names["agent_session"] = session.into();
+            }
+            let bead = self.dice.roll(self.claims.len());
+            self.claims[bead]["status"] = "in_progress".into();
+            self.claims[bead]["metadata"] = names;
+            self.claims[bead]["updated_at"] = at.to_rfc3339().into();
+        }
+
+        fn trackers(&self) -> Fakes {
+            let mut beads = vec![json!({"id": "dun-7", "title": "as filed", "status": "open"})];
+            beads.extend(self.claims.iter().cloned());
+            let rows = Value::Array(beads).to_string();
+            Fakes::default().with(
+                "dunwich",
+                Fake::holding(super::super::fixtures::beads(&rows)).without_a_fingerprint(),
+            )
+        }
+
+        fn provider(&self) -> Provider {
+            let provider = Provider::holding(self.panes.clone()).listed_by_a_process();
+            if !self.is_silent {
+                return provider;
+            }
+            provider.not_answering_for(Self::SILENT, unanswered())
+        }
+    }
+
+    /// What asking a session that has gone silent for its panes comes to.
+    fn unanswered() -> RunFailure {
+        RunFailure {
+            kind: FailureKind::Unavailable,
+            program: "herdr".to_string(),
+            detail: "no socket".to_string(),
+            unreadable: None,
+            ran: None,
+        }
+    }
+
+    /// A view that keeps its listings a while, beside one that lists at every
+    /// collection and so has seen every pane that ever answered. The first
+    /// newly flags no claim that the second does not flag, though a session
+    /// goes silent with panes only the second had seen.
+    ///
+    /// How often it held a flag back over a silent session, and how often it
+    /// raised one, are held as well: a view that never did either would pass
+    /// the rest.
+    #[test]
+    fn a_silent_session_hides_no_more_from_a_view_keeping_its_listings() {
+        const WORLDS: u64 = 100;
+        const CHANGES: i64 = 20;
+
+        let mut keeping = crate::app::fixtures::one_project();
+        keeping.tui.agent_refresh_seconds = 4;
+        let mut listing = keeping.clone();
+        listing.tui.agent_refresh_seconds = 0;
+        let claims = |snapshot: &Snapshot| -> BTreeSet<Flag> {
+            flags::resting_on_a_listing(snapshot, &keeping.join)
+                .into_iter()
+                .filter(|flag| matches!(flag, Flag::OrphanClaim { .. }))
+                .collect()
+        };
+        let (mut held_back, mut raised) = (0, 0);
+        for seed in 1..=WORLDS {
+            let mut seats = Seats::of(seed);
+            let [mut view, mut beside] = std::array::from_fn(|_| Collection::default());
+            let mut flagged = BTreeSet::new();
+            for change in 0..=CHANGES {
+                let at = now() + TimeDelta::seconds(change);
+                let (trackers, provider) = (seats.trackers(), seats.provider());
+                let drawn_by = |collection: &mut Collection, cfg: &Config| {
+                    claims(&collection.collect_news_of_every_project(cfg, &provider, &trackers, at))
+                };
+                let drawn = drawn_by(&mut view, &keeping);
+                let up_to_date = drawn_by(&mut beside, &listing);
+                let newly: BTreeSet<_> = drawn.difference(&flagged).collect();
+                assert!(
+                    newly.iter().all(|flag| up_to_date.contains(flag)),
+                    "seed {seed}, change {change}: {newly:?} beside {up_to_date:?}"
+                );
+                if seats.is_silent {
+                    held_back += usize::from(!up_to_date.is_subset(&drawn));
+                    raised += newly.len();
+                }
+                flagged = drawn;
+                for _ in 0..seats.dice.one_of(&[1, 1, 2]) {
+                    seats.moves(at + TimeDelta::milliseconds(500));
+                }
+            }
+        }
+        assert!(held_back >= 20, "held back {held_back} times");
+        assert!(raised >= 20, "raised {raised} flags");
+    }
+
     // ---- each kind of change --------------------------------------------
 
     /// Dunwich's `dun-1` is the tree the view is on. It waits on ferry's
@@ -1683,6 +1860,57 @@ mod tests {
             assert_eq!(after, rebuilt, "{above}");
             let findings = |drawn: &Snapshot| drawn.trees[0].counts.anomalies;
             assert_eq!((findings(&before), findings(&after)), (0, 1), "{above}");
+        }
+    }
+
+    /// A session has gone silent, and may have opened a pane since it was
+    /// last listed. A claim written since then may be held in it, and covers
+    /// a drawn bead beneath it, whatever tree the claim is in.
+    #[test]
+    fn a_claim_a_silent_session_may_hold_above_a_drawn_bead_is_drawn_at_once() {
+        for above in ["dun-7", "dun-9", "fer-7", "fer-13"] {
+            let mut beads = a_claim_under_other_trees();
+            row(&mut beads, "dun-1.1")["updated_at"] = "2026-08-29T12:00:00Z".into();
+            let covering = row(&mut beads, above);
+            covering["status"] = "in_progress".into();
+            covering["updated_at"] = "2026-08-29T12:00:00Z".into();
+            covering["metadata"] = json!({"agent_pane": "w:p77"});
+            let first = held_by(&beads, &[]);
+            row(&mut beads, above)["updated_at"] = "2026-08-30T12:00:05Z".into();
+            let later = held_by(&beads, &[]);
+
+            let cfg = crate::app::fixtures::two_projects();
+            let answering = Provider::holding(vec![in_session(
+                pane("w:p1", DUNWICH, PaneStatus::Working),
+                "kadath",
+            )])
+            .listed_by_a_process();
+            let silent = Provider::holding(Vec::new())
+                .listed_by_a_process()
+                .not_answering_for("kadath", unanswered());
+            let draw = |collection: &mut Collection, panes: &Provider, held: &Fakes, after| {
+                collection.focus_on(BTreeSet::from([BeadKey {
+                    project: "dunwich".to_string(),
+                    id: "dun-1".to_string(),
+                }]));
+                let at = now() + TimeDelta::seconds(after);
+                collection.collect_news_of_every_project(&cfg, panes, held, at)
+            };
+            let [mut standing, mut rebuilt] = std::array::from_fn(|_| {
+                let mut collection = Collection::default();
+                draw(&mut collection, &answering, &first, 0);
+                draw(&mut collection, &answering, &first, 3);
+                collection
+            });
+
+            let before = draw(&mut standing, &silent, &first, 10);
+            let after = draw(&mut standing, &silent, &later, 11);
+            draw(&mut rebuilt, &silent, &first, 10);
+            rebuilt.forget_the_last_drawing();
+
+            assert_eq!(after, draw(&mut rebuilt, &silent, &later, 11), "{above}");
+            let findings = |drawn: &Snapshot| drawn.trees[0].counts.anomalies;
+            assert_eq!((findings(&before), findings(&after)), (1, 0), "{above}");
         }
     }
 

@@ -2076,6 +2076,14 @@ every project does where each collection lists. A session
 that does not answer says nothing of what its panes name, so while one is
 silent only a bead newly named counts.
 
+A session can open a pane after its last listing and then fall silent, so a
+view that skipped a listing between the two never saw the pane. A claim written
+since that listing, naming a pane or an agent found nowhere, is not flagged
+while the session is silent. An older claim is, because the listing was made
+after it and did not hold its pane. The same goes for a session that is silent
+when the view first hears of it and that started before the view last asked
+which sessions there are.
+
 Only a listing that starts a process is kept. The herdr app's terminals are
 listed at every collection, over the connection held open for them. A command
 that prints once and exits has no earlier listing to draw over.
@@ -4134,7 +4142,8 @@ is still renewing it, perhaps from a machine this run never reads.
 A running screen can do better than that and `--json` cannot, and the
 difference is memory rather than effort. `Collection` keeps which pane ids
 each session last answered with, so a screen on its second collection knows
-which ids the silent session was holding and suppresses exactly those claims.
+which ids the silent session was holding and suppresses exactly those claims,
+with those that *When a view lists the agents* adds.
 `--json` builds one collection and exits, so it has nothing to remember by and
 suppresses none of them: on the same tracker at the same moment, a one-shot
 reports orphan claims the screen does not. That is not repaired by buying a
