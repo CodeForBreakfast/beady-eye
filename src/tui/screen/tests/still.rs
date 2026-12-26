@@ -480,3 +480,16 @@ fn the_loop_draws_a_read_of_a_project_whose_line_is_on_the_screen() {
         1
     );
 }
+
+/// A read that comes back without dating its project again still takes the
+/// turning mark off the line.
+#[test]
+fn the_loop_draws_a_read_ending_whatever_it_brought_back() {
+    let mut screen = screen_over(a_grove_read(2), WIDE, TALL);
+    let undated = Event::Collected(Box::new(a_grove_read(2)));
+
+    assert_eq!(
+        frames_drawn_for(&mut screen, vec![Event::Changed(grove()), undated]),
+        2
+    );
+}
