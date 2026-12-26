@@ -4117,6 +4117,8 @@ pub(super) mod tests {
                 Event::Key(key(KeyCode::Char('x'))),
                 Event::Redrawn(Box::new(arkham_read_for_a_pane())),
                 Event::Key(key(KeyCode::Char('x'))),
+                // An ask made meanwhile is sent once that read comes back.
+                Event::Collected(Box::new(a_snapshot())),
             ],
             at_once(),
         );

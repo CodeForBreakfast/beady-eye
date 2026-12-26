@@ -3727,6 +3727,30 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         );
     }
 
+    /// It is said whether the panes named the bead in the listing that was
+    /// due, which flags nothing here, or in the one a new flag brought on.
+    #[test]
+    fn a_project_read_for_a_pane_is_said_to_be_whichever_listing_named_the_bead() {
+        let claimed = a_root_over(CLAIMED_IN_P1);
+        let naming_the_claimed = Provider::holding(vec![named(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "dun-7.1",
+        )])
+        .listed_by_a_process();
+        let dunwich = BTreeSet::from(["dunwich".to_string()]);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &claimed, &in_p1());
+        let (due, _) = view.redraws(seconds(10), &claimed, &naming_the_claimed);
+        assert_eq!(due.read_for_a_pane, dunwich);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+        let flagged = view.reads(seconds(3), &claimed, &naming_the_claimed);
+        assert_eq!(flags_of(&flagged, "dun-7.1"), vec![]);
+        assert_eq!(flagged.read_for_a_pane, dunwich);
+    }
+
     /// A project read under panes listed for that very read is read again too.
     #[test]
     fn a_bead_a_pane_names_after_its_project_was_read_is_drawn_at_the_next_listing() {
