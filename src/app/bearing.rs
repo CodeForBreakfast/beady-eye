@@ -14,7 +14,7 @@
 //! The panes are told the same way. Every agent on the machine says over and
 //! over how it is getting on, and a drawing shows few of them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -41,7 +41,9 @@ pub(super) struct Bearing {
     /// and a seat on one covers the drawn bead, whichever tree it is in.
     above: HashSet<String>,
     /// The beads any tree, drawn or left out, reaches in a project other than
-    /// its own. An agent on one is joined for the tree that reached it.
+    /// its own, and every bead beneath one, which may be back in the tree's
+    /// own project and in no other tree. An agent on one is joined for the
+    /// tree that reached it.
     borrowed: HashSet<String>,
     /// The ids any tree waits on that no project holds a bead for, or that
     /// several do, and every id a borrowed bead names. Its own project may yet
@@ -109,10 +111,14 @@ impl Bearing {
         bearing.near.extend(bearing.above.iter().cloned());
 
         for tree in reaching {
-            for at in tree.external.keys() {
-                let bead = &tree.beads[*at];
+            let mut reached: BTreeSet<usize> = tree.external.keys().copied().collect();
+            let mut descending: Vec<usize> = reached.iter().copied().collect();
+            while let Some(at) = descending.pop() {
+                let bead = &tree.beads[at];
                 bearing.borrowed.insert(bead.id.clone());
                 bearing.awaited.extend(names(bead).map(str::to_string));
+                let beneath = tree.children[at].iter().map(|link| link.bead);
+                descending.extend(beneath.filter(|bead| reached.insert(*bead)));
             }
             let awaited = tree.orphaned.values().flatten();
             bearing
@@ -437,7 +443,6 @@ mod tests {
     use chrono::TimeDelta;
     use pretty_assertions::assert_eq;
     use serde_json::{json, Value};
-    use std::collections::BTreeSet;
     use std::path::Path;
 
     // ---- any change at all ----------------------------------------------
@@ -458,7 +463,7 @@ mod tests {
             self.roll(sides) == 0
         }
 
-        fn one_of<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        fn one_of<T: Copy>(&mut self, of: &[T]) -> T {
             of[self.roll(of.len())]
         }
     }
@@ -498,8 +503,14 @@ mod tests {
     }
 
     /// What four trackers hold and say, and the panes, written over at random.
+    ///
+    /// Half the worlds are small, so that beads hang together and an id is
+    /// often held by two projects, and half are knotted, with one edge in two
+    /// naming another project.
     struct World {
         dice: Dice,
+        ids: usize,
+        own_edges: usize,
         beads: [Vec<Value>; 4],
         ready: [BTreeSet<String>; 4],
         blocked: [BTreeSet<(String, String)>; 4],
@@ -509,11 +520,12 @@ mod tests {
     }
 
     impl World {
-        const ROOM: usize = 9;
-
         fn of(seed: u64) -> Self {
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             let mut world = World {
-                dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+                ids: dice.one_of(&[5, 9]),
+                own_edges: dice.one_of(&[2, 6]),
+                dice,
                 beads: Default::default(),
                 ready: Default::default(),
                 blocked: Default::default(),
@@ -537,7 +549,7 @@ mod tests {
         }
 
         fn any_id_of(&mut self, project: usize) -> String {
-            format!("{}{}", PROJECTS[project].2, self.dice.roll(Self::ROOM))
+            format!("{}{}", PROJECTS[project].2, self.dice.roll(self.ids))
         }
 
         fn any_id(&mut self) -> String {
@@ -547,7 +559,7 @@ mod tests {
 
         /// An edge from a bead of `project`, mostly to another of its own.
         fn any_edge(&mut self, project: usize) -> Value {
-            let on = match self.dice.roll(8) {
+            let on = match self.dice.roll(2 + self.own_edges) {
                 0 => self.any_id(),
                 1 => {
                     let to = self.dice.roll(PROJECTS.len());
@@ -582,6 +594,9 @@ mod tests {
             if self.dice.once_in(4) {
                 self.changes_the_age(project, at);
             }
+            if self.dice.once_in(3) {
+                self.changes_the_status(project, at);
+            }
         }
 
         fn changes_an_edge(&mut self, project: usize, at: usize) {
@@ -601,6 +616,23 @@ mod tests {
                 .find(|edge| edge["type"] == "parent-child")
                 .map(|edge| edge["depends_on_id"].clone());
             bead["parent"] = parent.unwrap_or(Value::Null);
+        }
+
+        fn changes_the_status(&mut self, project: usize, at: usize) {
+            let statuses = ["open", "in_progress", "closed", "closed", "blocked"];
+            self.beads[project][at]["status"] = self.dice.one_of(&statuses).into();
+        }
+
+        /// What a bead says that places it nowhere.
+        fn changes_a_word(&mut self, project: usize, at: usize) {
+            let word = self.dice.roll(4);
+            let bead = &mut self.beads[project][at];
+            match self.dice.roll(4) {
+                0 => bead["title"] = format!("said again {word}").into(),
+                1 => bead["priority"] = word.into(),
+                2 => bead["labels"] = json!([format!("label-{word}")]),
+                _ => bead["description"] = format!("more of it {word}").into(),
+            }
         }
 
         /// A claim's lease, which covers every bead beneath the one claimed
@@ -687,8 +719,9 @@ mod tests {
                     self.panes[at].display_agent = named;
                 }
                 3 => {
-                    let project = self.dice.roll(PROJECTS.len());
-                    self.panes[at].cwd = PROJECTS[project].1.into();
+                    let mut places = PROJECTS.map(|(_, path, _)| path).to_vec();
+                    places.push("/srv/elsewhere");
+                    self.panes[at].cwd = self.dice.one_of(&places).into();
                 }
                 _ => {
                     let mut held = self.panes.remove(at);
@@ -736,16 +769,8 @@ mod tests {
                         self.blocked[project].insert(by);
                     }
                 }
-                6 | 7 => {
-                    let status = self
-                        .dice
-                        .one_of(&["open", "in_progress", "closed", "blocked"]);
-                    self.beads[project][at]["status"] = status.into();
-                }
-                _ => {
-                    let title = format!("said again {}", self.dice.roll(1000));
-                    self.beads[project][at]["title"] = title.into();
-                }
+                6 | 7 => self.changes_the_status(project, at),
+                _ => self.changes_a_word(project, at),
             }
         }
 
@@ -857,7 +882,9 @@ mod tests {
                     built_nothing += usize::from(hands_on_the_trees_of(&drawn, last));
                 }
                 last = Some(drawn);
-                world.moves();
+                for _ in 0..world.dice.one_of(&[1, 1, 1, 2, 4]) {
+                    world.moves();
+                }
             }
         }
         let share = built_nothing * 100 / (WORLDS as usize * CHANGES as usize);
@@ -870,22 +897,22 @@ mod tests {
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_in_every_project() {
-        draws_as_building_every_tree_again_would(&every_project(), true, 35);
+        draws_as_building_every_tree_again_would(&every_project(), true, 25);
     }
 
     #[test]
     fn a_view_of_every_tree_draws_every_change_in_every_project() {
-        draws_as_building_every_tree_again_would(&every_project(), false, 10);
+        draws_as_building_every_tree_again_would(&every_project(), false, 5);
     }
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_its_project_reaches() {
-        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 55);
+        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 40);
     }
 
     #[test]
     fn a_view_of_one_project_draws_every_change_its_trees_reach() {
-        draws_as_building_every_tree_again_would(&one_project_of_every(), false, 50);
+        draws_as_building_every_tree_again_would(&one_project_of_every(), false, 25);
     }
 
     // ---- each kind of change --------------------------------------------
@@ -1153,6 +1180,48 @@ mod tests {
             assert_eq!(
                 (before.conflicts.len(), after.conflicts.len()),
                 (0, 1),
+                "{what}"
+            );
+        }
+    }
+
+    /// A finished bead in no tree of its own project is still in one that
+    /// comes back to it through another project's bead.
+    #[test]
+    fn an_agent_on_a_bead_reached_by_way_of_another_project_is_drawn_at_once() {
+        let cfg =
+            crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
+        let changes: [Change; 3] = [
+            ("one taken by the bead come back to", |beads| {
+                row(beads, "dun-9")["metadata"] = json!({"agent_pane": "w:p1"});
+            }),
+            ("one on a bead that one now waits on", |beads| {
+                waits_on(row(beads, "dun-9"), "dun-10");
+            }),
+            ("one on a bead whose id its own project lets go", |beads| {
+                beads[0].retain(|bead| bead["id"] != "fer-3");
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            row(&mut beads, "fer-3")["metadata"] = json!({"agent_pane": "w:p1"});
+            waits_on(row(&mut beads, "dun-5.1"), "ferry:fer-9");
+            waits_on(row(&mut beads, "fer-9"), "dunwich:dun-9");
+            for id in ["dun-9", "dun-10", "fer-3", "fer-20"] {
+                files(&mut beads, 0, json!({"id": id}));
+                beads[0].last_mut().expect("the bead filed")["status"] = "closed".into();
+            }
+            waits_on(row(&mut beads, "dun-9"), "fer-3");
+            row(&mut beads, "dun-10")["metadata"] = json!({"agent_pane": "w:p1"});
+            let first = held_by(&beads, &[]);
+            change(&mut beads);
+
+            let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+            assert_eq!(after, rebuilt, "{what}");
+            assert!(
+                (&after.unattributed, &after.conflicts)
+                    != (&before.unattributed, &before.conflicts),
                 "{what}"
             );
         }
