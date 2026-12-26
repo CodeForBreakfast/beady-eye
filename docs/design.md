@@ -4334,6 +4334,17 @@ is made with `hc read` instead, which also says why where the terminal cannot
 be read. A connection that fails is opened again no sooner than ten seconds
 later.
 
+**The app's terminals are listed over another.** Every collection asks which
+terminals there are, as a `terminal.list` request over an `hc connect` held
+open from one collection to the next, for the same reason. It is not the
+band's, so a slow list holds up no read and a slow read no list. This one lasts
+until the view closes, whatever the band shows, and ends as the band's does
+when `bdi` is killed. The app stopping ends it. A list it does not answer
+within five seconds, or that finds it ended, is made with an `hc connect`
+started for that list alone, at the same collection. So an app that starts or
+stops is known as soon as it would be with a process for each list, and a
+failure is the one that command gives.
+
 A collection landing under the same pane leaves the band alone; what it can
 do to the band is move the selection off the pane.
 
