@@ -2062,9 +2062,10 @@ seconds. These list at once:
   stand and the first is never shown. It is asked of the drawing and not of
   the beads that were read, because a lease running out, or a seat above
   letting go, flags a bead that nobody wrote to. A flag that is up already
-  lists nothing further, and a claim that changes hands is another flag. Agents
-  listed for that very drawing are listed again too where the sessions asked
-  are those last heard of, because one can have started unseen;
+  lists nothing further, and a claim that changes hands is another flag, as is
+  a closed bead that comes to name another open pane. Agents listed for that
+  very drawing are listed again too where the sessions asked are those last
+  heard of, because one can have started unseen;
 - **every collection while the bead view is on a claim with no live agent**.
   `u` releases the claim on the strength of that, so the bead view offers it
   only once the agents have been listed since it came to the bead.

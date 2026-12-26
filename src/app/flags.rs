@@ -12,10 +12,12 @@ use crate::config::Join;
 use crate::model::anomaly::Anomaly;
 use crate::model::join::{BeadKey, Conflict};
 use crate::model::snapshot::{Node, Snapshot};
+use crate::model::types::PaneKey;
 use crate::model::watching::Watching;
 
 /// One thing a drawing says is wrong. A claim that has changed hands is
-/// another flag, though the bead is the same and its row says the same.
+/// another flag, though the bead is the same and its row says the same, and
+/// so is a closed bead that has come to name another pane.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Flag {
     /// A claim with no live agent.
@@ -25,7 +27,7 @@ pub(super) enum Flag {
         refused: Option<Conflict>,
     },
     /// A closed bead whose pane is still open.
-    StalePane(BeadKey),
+    StalePane { bead: BeadKey, pane: PaneKey },
     /// A bead watched by agents herdr reports in no pane: how many, of which
     /// sessions watching it.
     WatchedFromNoPane {
@@ -79,7 +81,10 @@ fn on<'a>(node: &'a Node, join: &'a Join) -> impl Iterator<Item = Flag> + 'a {
                 },
                 refused: refused.clone(),
             }),
-            Anomaly::StalePane => Some(Flag::StalePane(node.key())),
+            Anomaly::StalePane => node.agent.as_ref().map(|agent| Flag::StalePane {
+                bead: node.key(),
+                pane: agent.pane.clone(),
+            }),
             Anomaly::StaleClaim { .. } | Anomaly::Unwatched => None,
         })
         .chain(watched_from_no_pane)

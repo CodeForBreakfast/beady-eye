@@ -3594,6 +3594,24 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(listings(&agents), 1);
     }
 
+    /// The next pane a flagged closed bead names is another pane, which may
+    /// have closed since it was listed.
+    #[test]
+    fn a_flagged_closed_bead_that_names_another_pane_is_flagged_only_over_a_new_listing() {
+        let working = |id: &str| pane(id, DUNWICH, PaneStatus::Working);
+        let holding = |panes| Provider::holding(panes).listed_by_a_process();
+        let in_p1 = a_root_over(&CLAIMED_IN_P1.replace("in_progress", "closed"));
+        let in_p2 = in_p1.replace("w:p1", "w:p2");
+        let mut view = Open::reading(one_project());
+        let both = holding(vec![working("w:p1"), working("w:p2")]);
+        let snap = view.reads(seconds(0), &in_p1, &both);
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![Anomaly::StalePane]);
+
+        let snap = view.reads(seconds(3), &in_p2, &holding(vec![working("w:p1")]));
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+    }
+
     /// A bead moved to the agent that has since taken over its pane is held
     /// by that agent, whatever agent the pane was last listed with.
     #[test]
