@@ -511,6 +511,8 @@ mod tests {
         dice: Dice,
         ids: usize,
         own_edges: usize,
+        /// The beads its shapes turn on, each by its project and its id.
+        pivots: Vec<(usize, String)>,
         beads: [Vec<Value>; 4],
         ready: [BTreeSet<String>; 4],
         blocked: [BTreeSet<(String, String)>; 4],
@@ -525,6 +527,7 @@ mod tests {
             let mut world = World {
                 ids: dice.one_of(&[5, 9]),
                 own_edges: dice.one_of(&[2, 6]),
+                pivots: Vec::new(),
                 dice,
                 beads: Default::default(),
                 ready: Default::default(),
@@ -548,6 +551,9 @@ mod tests {
             if world.dice.once_in(2) {
                 world.goes_there_and_back();
             }
+            if world.dice.once_in(2) {
+                world.shares_an_id();
+            }
             world
         }
 
@@ -555,25 +561,63 @@ mod tests {
         /// finished bead of the first. That one is in no tree but by this way,
         /// and has little else to do with the beads of its own project.
         fn goes_there_and_back(&mut self) {
-            let home = self.dice.roll(PROJECTS.len());
+            let home = self.dice.one_of(&[0, 0, 1, 3]);
             let away = (home + 1 + self.dice.roll(PROJECTS.len() - 1)) % PROJECTS.len();
-            let first = self.dice.roll(self.ids);
-            let last = (first + 1 + self.dice.roll(self.ids - 1)) % self.ids;
-            let ids = [(home, first), (away, first), (home, last)]
-                .map(|(project, at)| (project, format!("{}{at}", PROJECTS[project].2)));
-            for (project, id) in &ids {
-                self.beads[*project].retain(|bead| bead["id"] != *id);
-            }
-            for (at, (project, id)) in ids.iter().enumerate() {
-                let on = ids.get(at + 1).map(|(project, id)| {
-                    let on = format!("{}:{id}", PROJECTS[*project].0);
-                    json!({"depends_on_id": on, "type": "blocks"})
-                });
-                let status = if at == 2 { "closed" } else { "open" };
-                self.beads[*project].push(json!({
-                    "id": id, "title": "there and back", "status": status,
-                    "dependencies": on.into_iter().collect::<Vec<_>>(), "metadata": {},
-                }));
+            let [first, last] = self.two_ids_of(home);
+            let between = self.any_id_of(away);
+            let to = |project: usize, id: &str| format!("{}:{id}", PROJECTS[project].0);
+            self.holds_instead(home, &first, "open", &[&to(away, &between)]);
+            self.holds_instead(away, &between, "open", &[&to(home, &last)]);
+            self.holds_instead(home, &last, "closed", &[]);
+            self.pivots.push((home, last));
+        }
+
+        /// An id that two projects hold, which a bead of one waits on without
+        /// saying whose. An agent is on the other's, and is reached only while
+        /// the first project does not hold the id. The bead waiting names
+        /// something no project holds as well, whichever way that goes.
+        fn shares_an_id(&mut self) {
+            let [home, away] = self.dice.one_of(&[[0, 3], [0, 3], [3, 0]]);
+            let [waiting, shared] = self.two_ids_of(home);
+            self.holds_instead(home, &waiting, "open", &[&shared, "zog-1"]);
+            self.holds_instead(home, &shared, "closed", &[]);
+            self.holds_instead(away, &shared, "open", &[]);
+            let pane = self.dice.one_of(&PANES).0;
+            let held = self.beads[away].last_mut().expect("the bead just held");
+            held["metadata"] = json!({ "agent_pane": pane });
+            self.pivots.push((home, shared));
+        }
+
+        fn two_ids_of(&mut self, project: usize) -> [String; 2] {
+            let one = self.dice.roll(self.ids);
+            let other = (one + 1 + self.dice.roll(self.ids - 1)) % self.ids;
+            [one, other].map(|at| format!("{}{at}", PROJECTS[project].2))
+        }
+
+        /// `project` holds this under `id`, and nothing else.
+        fn holds_instead(&mut self, project: usize, id: &str, status: &str, on: &[&str]) {
+            let edge = |on: &&str| json!({"depends_on_id": on, "type": "blocks"});
+            self.beads[project].retain(|bead| bead["id"] != id);
+            self.beads[project].push(json!({
+                "id": id, "title": "as filed", "status": status,
+                "dependencies": on.iter().map(edge).collect::<Vec<_>>(), "metadata": {},
+            }));
+        }
+
+        /// A change to a bead that a shape of this world turns on: it goes, or
+        /// is filed again, or its agent or an edge of it changes.
+        fn a_shape_turns(&mut self) {
+            let (project, id) = self.pivots[self.dice.roll(self.pivots.len())].clone();
+            let Some(at) = self.beads[project]
+                .iter()
+                .position(|bead| bead["id"] == *id)
+            else {
+                return self.holds_instead(project, &id, "closed", &[]);
+            };
+            match self.dice.roll(4) {
+                0 | 1 => drop(self.beads[project].remove(at)),
+                2 => self.changes_the_agent(project, at),
+                _ => self.changes_an_edge(project, at),
             }
         }
 
@@ -602,8 +646,43 @@ mod tests {
             json!({"depends_on_id": on, "type": edge})
         }
 
+        /// Every id an edge of this world names, as often as one does.
+        fn named(&self) -> Vec<String> {
+            self.beads
+                .iter()
+                .flatten()
+                .flat_map(|bead| bead["dependencies"].as_array().expect("the edges"))
+                .map(|edge| edge["depends_on_id"].as_str().expect("an id"))
+                .map(|on| on.rsplit(':').next().expect("the last part").to_string())
+                .collect()
+        }
+
+        /// A bead of `project` by its place, as often as not one that an edge
+        /// names, because what a bead is tied to is what a change to it
+        /// reaches.
+        fn any_place_in(&mut self, project: usize) -> usize {
+            let named = self.named();
+            let tied: Vec<usize> = (0..self.beads[project].len())
+                .filter(|at| {
+                    named
+                        .iter()
+                        .any(|id| self.beads[project][*at]["id"] == **id)
+                })
+                .collect();
+            if tied.is_empty() || self.dice.once_in(2) {
+                return self.dice.roll(self.beads[project].len().max(1));
+            }
+            tied[self.dice.roll(tied.len())]
+        }
+
+        /// A bead filed under an id of its project's own, or under one that
+        /// something waits on, whichever project's prefix that carries.
         fn adds_a_bead(&mut self, project: usize) {
-            let id = self.any_id_of(project);
+            let named = self.named();
+            let id = match named.is_empty() || self.dice.once_in(2) {
+                true => self.any_id_of(project),
+                false => named[self.dice.roll(named.len())].clone(),
+            };
             if self.beads[project].iter().any(|bead| bead["id"] == id) {
                 return;
             }
@@ -765,8 +844,11 @@ mod tests {
 
         /// One change, as anybody at work on any project makes.
         fn moves(&mut self) {
+            if !self.pivots.is_empty() && self.dice.once_in(4) {
+                return self.a_shape_turns();
+            }
             let project = self.dice.roll(PROJECTS.len());
-            let at = self.dice.roll(self.beads[project].len().max(1));
+            let at = self.any_place_in(project);
             match self.dice.roll(9) {
                 0 | 1 => return self.an_agent_says_something(),
                 2 => return self.a_pane_changes_hands(),
