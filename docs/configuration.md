@@ -20,7 +20,7 @@ A key `bdi` does not read is refused, and the refusal names the key and the
 table it was written in:
 
 ```
-unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `wheel_notch_lines`
+unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `agent_refresh_seconds`, `wheel_notch_lines`
 in `tui`
 ```
 
@@ -107,6 +107,7 @@ deadline_seconds = 60
 refresh_seconds = 30
 unanswered_after_seconds = 30
 tail_refresh_millis = 250
+agent_refresh_seconds = 10
 wheel_notch_lines = 3
 
 [theme]
@@ -1059,7 +1060,34 @@ slow tracker stretches its own gap instead of queueing reads behind itself.
 `refresh_seconds` is how long a project waits between reads;
 `unanswered_after_seconds` is how long a read may take before the screen says
 the tracker has stopped answering; `tail_refresh_millis` is how often the tail
-asks herdr for the selected pane.
+asks herdr for the selected pane while the pane is changing. A pane that has
+stopped changing is read again when herdr says it has drawn.
+
+The view asks each herdr session for its agents as it reads a project, and
+`agent_refresh_seconds` is the least time between one ask and the next. The
+default is 10, and 0 asks at every read. Asking starts a `herdr` process for
+each session, and a view of many projects reads one about every second, so a
+quiet view spends much of its CPU there. In return, a change to an agent shows
+up to that much later than asking at every read would show it. That covers its
+status and title, an agent starting or leaving, and a herdr server that was
+killed. A lower number than the time between reads changes nothing, so a view
+of one project that is read every 30 seconds asks every 30 seconds.
+
+The view can also miss a pane that opens just before its session stops
+answering. So until that session answers or stops, a claim with no live agent
+can go unflagged.
+
+These wait for no interval: a view opening, the refresh key, a herdr session
+starting or stopping, and anything the view is about to say is wrong because
+of an agent, such as a claim with no live agent. While the bead view is on
+such a claim, the agents are asked for each time, because releasing it rests
+on the answer. Agents in the Herdr desktop app are asked for each time too,
+over a connection the view holds open. So are those of a herdr session whose
+socket herdr does not name, because nothing would show that it had restarted.
+The one session that can wait is one the view happened to ask about as its
+server was starting, and it shows once the interval is up. An edit takes effect
+while the view runs. Only the view uses it: a command that prints and exits
+asks once, whenever it runs.
 
 `wheel_notch_lines` is how far one notch of the wheel moves the tree, and the
 bead window over it. The default of three is the terminal convention, and it
@@ -1071,9 +1099,9 @@ is reading the mouse, so `bdi` sees one report per notch whatever you set it
 to.
 
 `bdi web` uses `refresh_seconds` and `unanswered_after_seconds` as the view
-does. It does not use `tail_refresh_millis`, because a page has no tail and
-asks herdr for no pane. It does not use `wheel_notch_lines`, because the
-browser scrolls the page by its own setting.
+does. It does not use `tail_refresh_millis` or `agent_refresh_seconds`, because
+a page has no tail and asks herdr for no pane. It does not use
+`wheel_notch_lines`, because the browser scrolls the page by its own setting.
 
 ## `[theme]`
 

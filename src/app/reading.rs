@@ -11,7 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::collect::changes::Reported;
-use crate::model::snapshot::FailedProject;
+use crate::model::snapshot::{FailedProject, Snapshot};
 
 use super::armed::Armed;
 use super::Wanted;
@@ -107,6 +107,34 @@ impl Reading {
             }
             let unanswered = failed.iter().any(|f| f.project == project.project());
             if unanswered && (read_on_demand || read.names(project.project())) {
+                project.went_unanswered(now);
+            }
+        }
+    }
+
+    /// `drawn` has come back, having read projects that nothing asked for:
+    /// those a pane had it read, and those it was the first to need. Each
+    /// arms its next ask from that read, but for one with a read of its own
+    /// still to come back, which `is_awaited` says and which arms it then.
+    pub fn read_unasked(
+        &mut self,
+        drawn: &Snapshot,
+        is_awaited: impl Fn(&str) -> bool,
+        now: DateTime<Utc>,
+    ) {
+        let gained = self.read_on_demand(&drawn.projects);
+        for project in &mut self.polling {
+            let name = project.project();
+            let was_read =
+                drawn.read_for_a_pane.contains(name) || gained.iter().any(|gained| gained == name);
+            if !was_read || is_awaited(name) {
+                continue;
+            }
+            let speaks_until = drawn.speaks_until.get(name).copied();
+            let as_of = drawn.vouched_elsewhere.get(name).copied().unwrap_or(now);
+            let unanswered = drawn.failed_projects.iter().any(|f| f.project == name);
+            project.was_read(now, as_of, speaks_until);
+            if unanswered {
                 project.went_unanswered(now);
             }
         }

@@ -717,8 +717,8 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 }
                 Some(collection.collect(&cfg, &listing, &*trackers, &wanted, filter, Utc::now()))
             }
-            Asked::Focused(beads) => {
-                collection.focus_on(beads);
+            Asked::Focused(focused) => {
+                collection.told(focused);
                 Some(collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now()))
             }
         }),

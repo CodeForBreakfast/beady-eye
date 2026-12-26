@@ -11,9 +11,11 @@
 //! joins what they said; it names neither `view/` nor `tui/`.
 
 mod armed;
+mod bearing;
 mod collection;
 mod cover;
 mod due;
+mod flags;
 pub mod gates;
 mod outstanding;
 mod reading;
@@ -24,7 +26,7 @@ mod watcher;
 mod watching;
 
 pub use armed::{armed_unread, Armed, Arming};
-pub use collection::{run, Asked, Awaited, Collection, Wanted, Watched};
+pub use collection::{run, Asked, Awaited, Collection, Focused, Wanted, Watched};
 pub use due::due_after;
 pub use outstanding::Outstanding;
 pub use reading::Reading;
@@ -149,8 +151,8 @@ pub(crate) mod fixtures {
             Asked::Reloaded(cfg) => {
                 panic!("nobody wrote a config, and the collector was sent {cfg:?}")
             }
-            Asked::Focused(beads) => {
-                panic!("nothing focused the forest, and the collector was sent {beads:?}")
+            Asked::Focused(focused) => {
+                panic!("nothing focused the forest, and the collector was sent {focused:?}")
             }
         }
     }

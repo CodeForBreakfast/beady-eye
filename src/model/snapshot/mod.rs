@@ -769,6 +769,24 @@ pub struct Snapshot {
     /// a `--json` consumer is handed the `defer_until`s themselves.
     #[serde(skip)]
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
+    /// When every session running was last asked for its panes, with nothing
+    /// kept from an earlier listing, or nothing where that has not been done
+    /// or no provider answered. A release waits for one, because a session
+    /// can start with nothing to show for it. Not part of the JSON contract.
+    #[serde(skip)]
+    pub agents_listed_at: Option<DateTime<Utc>>,
+    /// When the next listing is due, where this was drawn from one kept from
+    /// an earlier collection. Carried for the loop, which has the agents
+    /// listed then whatever else it is waiting for. Not part of the JSON
+    /// contract.
+    #[serde(skip)]
+    pub agents_due_at: Option<DateTime<Utc>>,
+    /// The projects read for this only because the panes had come to name
+    /// other beads in them, which nothing asked for. Carried for the loop,
+    /// which asks for each again from the read it last had. Not part of the
+    /// JSON contract.
+    #[serde(skip)]
+    pub read_for_a_pane: BTreeSet<String>,
     /// Every project the config names, in the order it names them —
     /// including the ones no collection has reached yet.
     ///
@@ -796,6 +814,69 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether `other` says what this does of everything but when: the same
+    /// work, the same agents and the same projects read, whatever the
+    /// instants they were read and drawn at.
+    pub fn says_the_same_as(&self, other: &Snapshot) -> bool {
+        let Snapshot {
+            generated_at: _,
+            read_at,
+            vouched_elsewhere: _,
+            speaks_until: _,
+            agents_listed_at: _,
+            agents_due_at: _,
+            read_for_a_pane: _,
+            agents,
+            filter,
+            trees,
+            hidden_trees,
+            failed_projects,
+            unattributed,
+            unconfigured,
+            conflicts,
+            projects_named_without_git,
+            unanswered_by_the_watcher,
+            behind_the_journal,
+            watcher_down,
+            watched_by_unknown,
+            collected,
+            out_of_focus,
+            projects,
+            views,
+            scope,
+        } = self;
+        *agents == other.agents
+            && *filter == other.filter
+            && *failed_projects == other.failed_projects
+            && *unattributed == other.unattributed
+            && *unconfigured == other.unconfigured
+            && *conflicts == other.conflicts
+            && *projects_named_without_git == other.projects_named_without_git
+            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
+            && *behind_the_journal == other.behind_the_journal
+            && *watcher_down == other.watcher_down
+            && *watched_by_unknown == other.watched_by_unknown
+            && *out_of_focus == other.out_of_focus
+            && *projects == other.projects
+            && *views == other.views
+            && *scope == other.scope
+            && read_at.keys().eq(other.read_at.keys())
+            && *hidden_trees == other.hidden_trees
+            && *trees == other.trees
+            && *collected == other.collected
+    }
+
+    /// Whether every tree collected is one `other` holds too, rather than
+    /// one built again.
+    pub fn shares_its_trees_with(&self, other: &Snapshot) -> bool {
+        self.collected.len() == other.collected.len()
+            && self
+                .collected
+                .iter()
+                .zip(&other.collected)
+                .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
+    }
+
     /// The projects a run is about, before any of them has been read.
     ///
     /// What the first frame of a run is drawn from. Every other field is
@@ -843,6 +924,9 @@ impl Snapshot {
             read_at: BTreeMap::new(),
             vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             projects,
             views: Vec::new(),
             scope,

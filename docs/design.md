@@ -788,8 +788,15 @@ a pane still at a startup confirmation. It is a property of the terminal, not of
 the work, and it must never be conflated with a bead's status or with any
 configured badge. The model keeps them in separate fields.
 
-There is no event stream. `herdr agent list` prints live state; the collector
-polls it once per collection.
+There is no event stream of agents' states. `herdr agent list` prints live
+state, and the collector polls it, as *When a view lists the agents* says.
+`herdr session list` is asked again only once a session may have started or
+stopped, which shows as a write to its directory or its socket, both named in
+the listing. A server that is killed writes to neither, and its session not
+answering `agent list` has the sessions listed again, so it is noticed at the
+next listing. A session listed as stopped while its server is still starting
+shows neither way, so the sessions are kept no longer than the agents are, nor
+where an answer has to rest on every session there is.
 
 ## The join
 
@@ -2018,8 +2025,139 @@ same queue; none has a path of its own, so nothing one of them does can be
 lost where the others are kept. A collection runs on a worker thread behind a
 channel, never on the loop's — the loop waits on events, one of which happens
 to be "the timer fired", and a slow collection still lets the reader scroll.
-herdr is polled and stays polled: it has no notification source, it is a local
-process, and one `herdr agent list` is nothing beside a project's bd traffic.
+
+### When a view lists the agents
+
+Nothing herdr prints says that an agent's state has moved, so a view asks. Each
+ask is a `herdr` process for each session, and a view of many projects collects
+about once a second, so a view that asked every time spent more on asking than
+on everything else it did while nothing moved. Measured 2026-12-26 on a quiet
+tree, over 24 minutes side by side: 1.67% of a core asking at every
+collection, and 0.99% asking at most every ten seconds.
+
+So **a collection draws over the panes each session last listed until `[tui]
+agent_refresh_seconds` have passed since every session was asked**, ten by
+default, and then asks them all again. They are asked together, because
+sessions each due at a time of its own would wake a view that reads nothing at
+each of them. A collection that comes back over a kept listing says when the
+next is due, and the loop has the agents listed then if no project's news has
+by that time. A view that rarely reads a project would otherwise go on showing
+them as they were. So an agent's change shows at most one interval later than
+it would with every collection listing. A collection that listed every session
+itself says no time, and the next one lists or says. The interval only ever
+takes listings away: a view of one project read every 30 seconds lists every 30
+seconds. These list at once:
+
+- **the first collection and `^R`**, and a config the reader has written, which
+  each ask for everything;
+- **a session with no listing to keep**: one that has just started, one that
+  has stopped and started again under the same name, which a new socket shows,
+  one whose socket herdr does not name, and one that was asked and did not
+  answer;
+- **a collection that would flag what the last drawing did not**, where the
+  flag rests on what a listing holds or lacks: a claim with no live agent, a
+  closed bead whose pane is still open, a conflict between a bead and a pane,
+  or a bead watched from no pane. An agent that has started or left since can
+  be all there is to it, so the drawing is made again over the agents as they
+  stand and the first is never shown. It is asked of the drawing and not of
+  the beads that were read, because a lease running out, or a seat above
+  letting go, flags a bead that nobody wrote to. A flag that is up already
+  lists nothing further, and a claim that changes hands is another flag, as is
+  a closed bead that comes to name another open pane. Agents listed for that
+  very drawing are listed again too where the sessions asked are those last
+  heard of, because one can have started unseen;
+- **every collection while the bead view is on a claim with no live agent**.
+  `u` releases the claim on the strength of that, so the bead view offers it
+  only once the agents have been listed since it came to the bead.
+
+`herdr session list` is asked outright for `^R`, for a new flag and on such a
+claim, whatever the last one said, and otherwise with the agents once the
+interval is up. So a session caught as it started shows at most one interval
+later, even where no other session is running.
+
+A listing that names other beads than a project was last read under has that
+project read again, because a pane can bring a tree onto the screen. A project
+read again this way is next due from that read, as from one that was asked
+for. A session that does not answer says nothing of what its panes name, so
+while one is silent only a bead newly named counts.
+
+A session can open a pane after its last listing and then fall silent, so a
+view that skipped a listing between the two never saw the pane. A claim written
+since that listing, naming a pane or an agent found nowhere, or a pane id found
+only in another project, is not flagged while the session is silent. An older
+claim is, because the listing was made after it and did not hold its pane. The
+same goes for a session that is silent when the view first hears of it and that
+started before the view last asked which sessions there are.
+
+This holds back every claim written since that listing, however long the
+silence lasts, because nothing tells one whose agent has gone from one in a
+pane the view never saw. While a session does not answer, a claim with no live
+agent can therefore go unflagged until the session answers or stops. A session
+that restarts and does not answer is no different: what it held before is still
+remembered, because forgetting it would flag every claim in the session while
+its server starts.
+
+So a session that goes silent between two listings can leave a flag up that a
+listing would have taken down. An agent whose claim is flagged already can have
+resumed in a pane that opened unseen, and nothing written to its bead says so.
+The unseen pane can also share its id with a live pane of another session,
+which another bead names, and the claim is then flagged where it names no agent
+session. Where no other bead names that id, the claim is drawn with the agent
+of the live pane instead, if that pane is in the claim's own project. Each of
+these stands until the session answers.
+
+Only a listing that starts a process is kept. The herdr app's terminals are
+listed at every collection, over the connection held open for them. A command
+that prints once and exits has no earlier listing to draw over.
+
+### What a collection draws
+
+**A collection that finds nothing moved draws nothing again.** Most find
+nothing: a watcher vouches for each project every 20 to 30 seconds, and a view
+reads every project its trees could reach. A drawing is made from the reads
+standing, the panes, what the watcher says, the config, the filter, the focus
+and the clock. Where only the clock has moved, the trees already drawn are
+handed on with the projects dated by the later read, until a lease runs out on
+a drawn bead or on one it hangs beneath, or a drawn bead's claim goes another
+day untouched. A lease covers every bead beneath the one it is on, and a
+claim's age marks its own bead alone. Any other lease that runs out has its
+project read again and builds no tree. What a drawing is made from is
+noted before it is made, so what the watcher says meanwhile is drawn by the
+next.
+
+**Nor does one whose changes reach nothing drawn.** A project read again is
+compared with what it last answered, bead by bead, and the trees already drawn
+are handed on unless a change could alter them. These could:
+
+- a change to a drawn bead, and one to the status, the title, the lease or the
+  edges of a bead it names or hangs beneath, in any project;
+- a new edge to any of those;
+- a bead filed or taken away under an id that something waits on and no one
+  project answers for, or that a bead reached in another project names, and the
+  first or last bead a project holds under a prefix;
+- bd saying anything else of whether one of them is ready;
+- a pane that a bead takes, lets go or contests, since the panes with no bead
+  and the conflicts are said wherever the bead is;
+- a root that comes or goes, on a board with no focus. On a focused one, only
+  a root whose tree holds one of those beads;
+- a project that fails or recovers.
+
+Beads are told apart here by id alone, and a change that cannot be placed
+draws, so this can draw for nothing and never leaves a change undrawn. The
+time the project is next read is taken from the new answer either way.
+
+**Nor does one whose panes say only what nothing drawn shows.** Every agent on
+the machine says over and over how it is getting on, in its pane's status, its
+title and its labels, and a view shows few of them. It shows the panes on its
+beads, on no bead, in a directory no project covers and in a conflict, and that
+of an agent watching one of its beads. Any other pane may say what it likes. A
+pane that starts, ends, moves to another directory, or changes its agent, its
+agent session or its `display_agent` may join another bead, so each of those
+builds the trees again, whichever pane it is.
+
+**A project's links are worked out once for each read of it.** When one
+project moves, how the others' beads nest is kept, and only the beads naming
+something their own project lacks are looked at for edges that cross.
 
 **The poll.** A project asks to be read again `refresh_seconds` after its last
 read *finished*, whichever of the three asked for that read. The default is
@@ -4026,7 +4164,8 @@ is still renewing it, perhaps from a machine this run never reads.
 A running screen can do better than that and `--json` cannot, and the
 difference is memory rather than effort. `Collection` keeps which pane ids
 each session last answered with, so a screen on its second collection knows
-which ids the silent session was holding and suppresses exactly those claims.
+which ids the silent session was holding and suppresses exactly those claims,
+with those that *When a view lists the agents* adds.
 `--json` builds one collection and exits, so it has nothing to remember by and
 suppresses none of them: on the same tracker at the same moment, a one-shot
 reports orphan claims the screen does not. That is not repaired by buying a
@@ -4276,16 +4415,58 @@ looking at the screen. A screen the crop finds nowhere to cut is tailed as it
 was read, because a band cropped to nothing reads as a pane with nothing to
 say. A pane whose agent has no crop is tailed uncropped.
 
-The pane is read on the band's own clock and not on the trackers'. herdr
-answers a read in a few milliseconds, and no herdr event carries a pane's
-content — `pane.output_matched` is one-shot, the primitive behind
-`pane wait-output` rather than a stream — so polling is the mechanism. The
-band asks for the pane again `[tui] tail_refresh_millis` after each answer
-lands, 250 by default: four a second is where a reader stops telling the band
-from the pane, and each read is one `herdr` process. A gap after the answer
-rather than a period, as `refresh_seconds` is, so a slow herdr stretches the
-gap rather than piling asks up behind itself. The rows stand until the next
-answer lands, and an answer that repeats them changes nothing on the screen.
+The pane is read on the band's own clock and not on the trackers'. While the
+pane is changing the band polls it, asking again `[tui] tail_refresh_millis`
+after each answer lands, 250 by default: four a second is where a reader stops
+telling the band from the pane, and each read of a pane herdr holds is one
+`herdr` process. A gap after the answer rather than a period, as
+`refresh_seconds` is, so a slow herdr stretches the gap rather than piling asks
+up behind itself. The rows stand until the next answer lands, and an answer
+that repeats them changes nothing on the screen.
+
+**A pane that has stopped changing is waited on rather than polled.** Four
+reads in a row that find nothing new leave `herdr --session <session> terminal
+session observe <pane>` running, which prints a line each time what the pane
+shows changes. Each line has the pane read again, no sooner than the interval
+after the last answer, and a read that finds something new ends the wait and
+goes back to polling. The lines themselves are not drawn: each holds the
+escape sequences that turn one screen into the next, which takes a terminal to
+read. A pane that is changing is not observed, because herdr's server spends
+about as much sending what a busy pane draws as the polling costs. Nor is one
+that draws as fast as it could be polled where the band does not reach, until
+forty reads in a row have found nothing new. Measured on
+herdr 0.9.5, 2026-12-25: every change `agent read` would show brought a line,
+most within 2 ms, and one made inside a synchronised update brought its line
+when the program ended the update. A program that never ends one brings none,
+so a pane being waited on is still read every ten seconds. A herdr that cannot
+observe the pane leaves it polled. A view stops the process it left running,
+but one killed outright cannot. That process then ends when the pane next draws
+or closes, and until then it costs an idle process for each view so killed.
+
+**A terminal the herdr app holds is polled over one connection.** `hc` cannot
+say when a terminal draws without sending what it draws, so the band goes on
+asking at its interval. Each read is a `terminal.read` request over one
+`hc connect`, held open between reads, because starting a process for each
+costs far more than the read does. Measured on hc 0.1.23, 2026-12-26, at four
+reads a second: a new `hc read` for each took 1.3% of a core, and the one
+connection 0.03%. The connection is stopped when the selection moves, the band
+is hidden or the view closes, and it ends by itself when `bdi` is killed,
+because its stdin closes. A read the connection does not answer within a second
+is made with `hc read` instead, which also says why where the terminal cannot
+be read. A connection that fails is opened again no sooner than ten seconds
+later.
+
+**The app's terminals are listed over another.** Every collection asks which
+terminals there are, as a `terminal.list` request over an `hc connect` held
+open from one collection to the next, for the same reason. It is not the
+band's, so a slow list holds up no read and a slow read no list. This one lasts
+until the view closes, whatever the band shows, and ends as the band's does
+when `bdi` is killed. The app stopping ends it. A list it does not answer
+within five seconds, or that finds it ended, is made with an `hc connect`
+started for that list alone, at the same collection. So an app that starts or
+stops is known as soon as it would be with a process for each list, and a
+failure is the one that command gives.
+
 A collection landing under the same pane leaves the band alone; what it can
 do to the band is move the selection off the pane.
 
@@ -4841,7 +5022,8 @@ second way out beside `Esc`, which a row of four cannot afford.
 **The writes the bead takes follow the four, each with its key,** as
 `R respond   X dismiss   m comment …` on a bead that needs a human. The
 window offers what a writable page offers, by the same rule, in the same
-order, with a release added where bdi flags a claim with no live agent. A
+order, with a release added where bdi flags a claim with no live agent, once
+the agents have been listed since the window came to the bead. A
 key for a write the bead does not take does nothing, and the bead is judged
 as it stands at the press. Nothing else in the window says which writes it
 takes, while the four can be learned once, so the writes go first when the
@@ -5426,6 +5608,19 @@ they were last drawn. That deadline is measured from the instant the frame was
 drawn at, with one instant handed to both the paint and the wait; two reads of
 the clock straddling the moment a read became unanswered once left the loop
 waiting with no deadline at all.
+
+**Only what is on the screen sets that deadline, or is drawn again for.** Each
+frame records the project lines whose mark or age it shows. A line scrolled
+off, covered by the bead window or left off by the filter sets no deadline,
+and a read asked for or lapsing there draws nothing. Whatever brings the line
+back, whether a scroll, a resize, a closed window or a collection, draws a
+frame for itself, with the mark and the age as they then stand, and the
+deadline follows from that frame. A line too narrow for its age is due when
+the age next gets shorter, as `59s ago` does on becoming `1m ago`, because it
+may fit then. A collection is drawn where it changed the work, or where a line
+on the screen says when that project was read. One that found nothing moved in
+a project off the screen draws nothing. The foot's notices keep deadlines of
+their own.
 
 **Startup draws the forest first.** Every configured project is on the screen
 with its mark turning before any tracker has answered — measured at `cfcbd80`

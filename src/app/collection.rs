@@ -13,12 +13,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::{mpsc, Arc, OnceLock};
+use std::time::SystemTime;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::collect::agents::Agents;
 use crate::collect::run::{FailureKind, RunFailure};
-use crate::collect::tracker::{OpenFailure, Trackers};
+use crate::collect::tracker::{OpenFailure, Trackers, Watches};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
 use crate::model::edges::{self, Crossed, Relations};
@@ -27,13 +28,15 @@ use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, ProviderState, Said, Session,
     SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
 };
-use crate::model::tree::{self, Across, Assembled, Nesting, Unreachable};
+use crate::model::tree::{self, Across, Assembled, Unreachable};
 use crate::model::types::{Bead, Pane};
 use crate::model::watching::{self, ProjectWatchers};
 
+use super::bearing::{Bearing, Reader};
+use super::flags::{self, Flag};
 use super::tracker::{
-    open_failure, refresh_project, tracker_failure, with_own_edges_unprefixed, ProjectWork, ReadAt,
-    Refresh, RootUnread, Tailed,
+    beads_named_here, open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt, Refresh,
+    RootUnread, Tailed,
 };
 use super::watcher::{self, Answer, BeadReadiness, Held};
 
@@ -80,11 +83,22 @@ pub enum Asked {
     Read(Wanted),
     /// The config the collector works to from here on.
     Reloaded(Box<Config>),
-    /// The beads the board is focused on from here on, or none. What is
-    /// standing is drawn again under it, and no tracker is read for it.
-    /// Every one is answered, because the loop shows no snapshot while one
-    /// is unanswered.
-    Focused(BTreeSet<BeadKey>),
+    /// What the board is on from here on. What is standing is drawn again
+    /// under it, over a listing of the agents where one is due, and no
+    /// tracker is read for it. Every one is answered, because the loop shows
+    /// no snapshot while one is unanswered.
+    Focused(Focused),
+}
+
+/// What the board is on, as the collector is told it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Focused {
+    /// The beads the board is focused on, or none.
+    pub on: BTreeSet<BeadKey>,
+    /// When the bead window opened, where it is on a claim whose release it
+    /// could offer. The agents are listed at every collection meanwhile,
+    /// because a release rests on the claim having no live agent.
+    pub on_a_release_since: Option<DateTime<Utc>>,
 }
 
 /// A read that has been asked for and has not come back: what it is to
@@ -120,6 +134,21 @@ impl Awaited {
     /// Whether this has gone unanswered for longer than it may.
     pub fn unanswered_at(&self, now: DateTime<Utc>) -> bool {
         now - self.asked_at >= self.patience
+    }
+
+    /// The read among `awaited` that has been on its way to `project` for
+    /// longest, or nothing where none names it.
+    ///
+    /// More than one can name a project, and routinely does: a whole
+    /// collection names every project, so one queued behind a single project
+    /// — or with one queued behind it — names that project twice over. The
+    /// reader's question is how long the project's rows have been on their
+    /// way, so the answer is the earliest of them.
+    pub fn longest_for<'a>(awaited: &'a [Awaited], project: &str) -> Option<&'a Awaited> {
+        awaited
+            .iter()
+            .filter(|awaited| awaited.wanted.names(project))
+            .min_by_key(|awaited| awaited.asked_at)
     }
 }
 
@@ -165,16 +194,33 @@ fn placed(pane: Pane) -> Pane {
 #[derive(Default)]
 pub struct Collection {
     read: BTreeMap<String, Read>,
-    /// Which panes each session last answered with. A session that answers
-    /// replaces its own entry and no other's, and one the provider has
-    /// stopped running loses its.
+    /// What each session last answered with. A session that answers replaces
+    /// its own entry and no other's, and one the provider has stopped
+    /// running loses its.
     ///
-    /// Kept for the collection where a session does *not* answer, which is
-    /// the only time it is read. A seat writes a bare pane id, and an id
-    /// names a pane only within its session, so nothing in the run's own
-    /// answer can place the id a silent session was holding, nor the agent
-    /// session it was holding. What it last answered with can.
-    panes_last_answered: BTreeMap<String, Vec<Pane>>,
+    /// Read while the answer is young enough to stand for another, and at a
+    /// collection where a session does *not* answer. A seat writes a bare
+    /// pane id, and an id names a pane only within its session, so nothing in
+    /// the run's own answer can place the id a silent session was holding,
+    /// nor the agent session it was holding. What it last answered with can.
+    last_answered: BTreeMap<String, LastAnswered>,
+    /// Whether the bead window could offer a release, which has every
+    /// session listed at every collection.
+    on_a_release: bool,
+    /// The flags of the last drawing that rest on a listing, or nothing
+    /// before the first.
+    flags: Option<BTreeSet<Flag>>,
+    /// When every session was last asked for its panes with nothing kept from
+    /// an earlier listing, not even which sessions there are.
+    asked_outright_at: Option<DateTime<Utc>>,
+    /// When the provider last said which sessions it runs.
+    sessions_heard_at: Option<DateTime<Utc>>,
+    /// When it was last asked so outright.
+    sessions_asked_at: Option<DateTime<Utc>>,
+    /// The beads the panes in hand named in each project when it was last
+    /// read. Its trees are the ones those panes lead to, so panes naming
+    /// others have it read again.
+    named_by_panes: BTreeMap<String, BTreeSet<String>>,
     /// The projects the scope left out that held a drawn bead's blocker. Each
     /// is read from the collection that needed it onwards. Kept here
     /// rather than written into a config, so a config the reader rewrites
@@ -201,6 +247,12 @@ pub struct Collection {
     /// The beads the board is focused on. Only a tree holding one of them
     /// is drawn, and every tree is where there are none.
     focus: BTreeSet<BeadKey>,
+    /// The last drawing, for a collection that finds nothing it was made
+    /// from has moved.
+    last_drawn: Option<LastDrawn>,
+    /// Each project read again since the last drawing, with the answer that
+    /// was drawn from, or nothing where the project gave none then or since.
+    replaced: BTreeMap<String, Option<ProjectWork>>,
 }
 
 /// Whether a read found its project's tracker had moved since the read
@@ -249,6 +301,102 @@ struct ReachedFrom {
     /// Every project that answered, and whether it draws trees of its own.
     answered: Vec<(String, bool)>,
     not_read: Vec<(String, Option<String>)>,
+}
+
+/// A drawing, and what it was made from. Its trees are shared with whoever
+/// was handed it, so holding it keeps no second copy of them.
+struct LastDrawn {
+    from: DrawnFrom,
+    cfg: Config,
+    /// When it stops being true with nothing it was made from moving.
+    until: Option<DateTime<Utc>>,
+    snapshot: Snapshot,
+    bearing: Bearing,
+}
+
+impl LastDrawn {
+    /// Whether the clock alone leaves this as it was drawn. A clock put back
+    /// is no later moment, and what had run out may not have.
+    fn stands_at(&self, now: DateTime<Utc>) -> bool {
+        self.snapshot.generated_at <= now && self.until.is_none_or(|until| now < until)
+    }
+}
+
+/// Everything a drawing is made from but the reads, the config and the clock.
+///
+/// The watcher is heard on a thread of its own, so what it says is taken once
+/// for a drawing and the drawing made from that alone. What it says meanwhile
+/// is then in neither, and the next collection finds it has moved.
+struct DrawnFrom {
+    listed: Provided,
+    filter: Filter,
+    focus: BTreeSet<BeadKey>,
+    /// Who watches each project's beads, for each a watcher answers for.
+    watches: BTreeMap<String, Watches>,
+    unanswered_by_the_watcher: BTreeSet<String>,
+    behind_the_journal: BTreeSet<String>,
+    watcher_down: bool,
+}
+
+impl DrawnFrom {
+    /// Whether what `bearing` draws from this is what it would from `other`,
+    /// but for the reads: the same in everything, or in everything but panes
+    /// it does not show.
+    fn draws_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
+        let DrawnFrom {
+            listed:
+                Provided {
+                    panes,
+                    out_of_reach,
+                    provider,
+                    due_at: _,
+                },
+            filter,
+            focus,
+            watches,
+            unanswered_by_the_watcher,
+            behind_the_journal,
+            watcher_down,
+        } = self;
+        *out_of_reach == other.listed.out_of_reach
+            && *provider == other.listed.provider
+            && *filter == other.filter
+            && *focus == other.focus
+            && *watches == other.watches
+            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
+            && *behind_the_journal == other.behind_the_journal
+            && *watcher_down == other.watcher_down
+            && bearing.shows_the_same_of(panes, &other.listed.panes)
+    }
+}
+
+/// What the agent provider said to one collection.
+struct Provided {
+    panes: Vec<Pane>,
+    out_of_reach: OutOfReach,
+    provider: AgentProvider,
+    /// When the earlier listings this went by are due again, or nothing where
+    /// every one was made now.
+    due_at: Option<DateTime<Utc>>,
+}
+
+impl Provided {
+    /// Whether every session's panes are here, listed now or kept.
+    fn is_from_every_session(&self) -> bool {
+        self.provider.state.answered() && self.provider.unanswered().next().is_none()
+    }
+}
+
+/// The panes one session last answered with.
+struct LastAnswered {
+    panes: Vec<Pane>,
+    /// When, or nothing where it has been asked since and did not answer.
+    at: Option<DateTime<Utc>>,
+    /// When the server that answered had started, where the provider says.
+    server_started_at: Option<SystemTime>,
+    /// Since when it may have opened a pane no listing here shows, or nothing
+    /// where each collection since it answered has asked it.
+    unseen_since: Option<DateTime<Utc>>,
 }
 
 /// One project's events journal as a collection has read it.
@@ -314,6 +462,7 @@ impl Collection {
             agents,
             trackers,
             &|project| wanted.names(project),
+            *wanted == Wanted::Everything,
             filter,
             now,
         )
@@ -329,36 +478,294 @@ impl Collection {
         filter: Filter,
         now: DateTime<Utc>,
     ) -> Snapshot {
-        self.drawn_after(cfg, agents, trackers, &|_| false, filter, now)
+        self.drawn_after(cfg, agents, trackers, &|_| false, false, filter, now)
+    }
+
+    /// Read every project as news of each would have it read.
+    #[cfg(test)]
+    pub(super) fn collect_news_of_every_project(
+        &mut self,
+        cfg: &Config,
+        agents: &dyn Agents,
+        trackers: &dyn Trackers,
+        now: DateTime<Utc>,
+    ) -> Snapshot {
+        self.drawn_after(cfg, agents, trackers, &|_| true, false, Filter::All, now)
+    }
+
+    /// Build every tree at the next collection, whatever has moved.
+    #[cfg(test)]
+    pub(super) fn forget_the_last_drawing(&mut self) {
+        self.last_drawn = None;
     }
 
     /// Draw from here on only the trees holding one of `beads`, or every
     /// tree where there are none.
     pub fn focus_on(&mut self, beads: impl IntoIterator<Item = BeadKey>) {
-        self.focus = beads.into_iter().collect();
-        self.reached.relations = OnceLock::new();
+        let focus = beads.into_iter().collect();
+        if self.focus != focus {
+            self.focus = focus;
+            self.reached.relations = OnceLock::new();
+        }
     }
 
-    /// Read what `named` names, and draw everything standing.
+    /// Draw from here on what `focused` says the board is on.
+    pub fn told(&mut self, focused: Focused) {
+        self.on_a_release = focused.on_a_release_since.is_some();
+        self.focus_on(focused.on);
+    }
+
+    /// Read what `named` names, and draw everything standing, over the
+    /// agents as they stand now where `listing` says to or where a listing
+    /// is due, and otherwise as they were last listed.
+    ///
+    /// A drawing that would flag what the last one did not is made again over
+    /// the agents as they stand now, because an agent that has started or
+    /// left since a listing, or that is in a session started since the
+    /// sessions were listed, can be all there is to the flag.
+    #[allow(clippy::too_many_arguments)]
     fn drawn_after(
         &mut self,
         cfg: &Config,
         agents: &dyn Agents,
         trackers: &dyn Trackers,
         named: &(dyn Fn(&str) -> bool + Sync),
+        listing: bool,
         filter: Filter,
         now: DateTime<Utc>,
     ) -> Snapshot {
+        let heard_before = self.sessions_heard_at;
         // The provider is the second tier: without its panes there is no agent
         // to join and no filter to apply, and every tracker still reads.
         //
-        // Read again however few projects `named` names: it is a few local
-        // calls, the join it feeds is across every project, and a project
-        // with a producer is never polled — so a refresh naming it is the
-        // only chance the agent join gets.
-        let (panes, provider, out_of_reach) = self.every_pane(agents);
-        self.read_named(cfg, trackers, named, &panes, now);
-        self.drawn(cfg, trackers, &panes, &out_of_reach, &provider, filter, now)
+        // Read however few projects `named` names: the join it feeds is
+        // across every project, and a project with a producer is never
+        // polled, so a refresh naming it is a chance the agent join gets.
+        let listed = if listing || self.on_a_release {
+            self.every_pane_now(agents, heard_before, now)
+        } else {
+            self.every_pane(agents, cfg.tui.agent_refresh(), heard_before, now)
+        };
+        let is_as_they_stand = listed.due_at.is_none();
+        let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
+        let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
+        self.read_named(cfg, trackers, &reading, &listed, now);
+        let flagged = self.flags.clone();
+        let snapshot = self.drawn_over(cfg, trackers, listed, filter, now);
+        let is_newly_flagged = match (&self.flags, &flagged) {
+            (Some(flags), Some(flagged)) => !flags.is_subset(flagged),
+            _ => false,
+        };
+        if is_as_they_stand || !is_newly_flagged {
+            return Snapshot {
+                read_for_a_pane,
+                ..snapshot
+            };
+        }
+        let listed = self.every_pane_now(agents, heard_before, now);
+        let named_otherwise = self.named_otherwise_by(&listed, cfg);
+        let reading = |project: &str| named_otherwise.contains(project);
+        self.read_named(cfg, trackers, &reading, &listed, now);
+        read_for_a_pane.extend(named_otherwise);
+        Snapshot {
+            read_for_a_pane,
+            ..self.drawn_over(cfg, trackers, listed, filter, now)
+        }
+    }
+
+    /// The projects in which the panes of `listed` name other beads than the
+    /// panes in hand did when it was last read. A session that did not answer
+    /// may still name what it did, so without it only a bead newly named
+    /// counts.
+    fn named_otherwise_by(&self, listed: &Provided, cfg: &Config) -> BTreeSet<String> {
+        self.widened(cfg)
+            .read()
+            .filter(|project| {
+                self.named_by_panes
+                    .get(&project.name)
+                    .is_some_and(|before| {
+                        let named = named_in(project, &listed.panes, cfg);
+                        if listed.is_from_every_session() {
+                            named != *before
+                        } else {
+                            !named.is_subset(before)
+                        }
+                    })
+            })
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    /// Everything standing, drawn over what the agent provider said.
+    fn drawn_over(
+        &mut self,
+        cfg: &Config,
+        trackers: &dyn Trackers,
+        listed: Provided,
+        filter: Filter,
+        now: DateTime<Utc>,
+    ) -> Snapshot {
+        let from = self.drawing_from(cfg, trackers, listed, filter);
+        let replaced = std::mem::take(&mut self.replaced);
+        if let Some(standing) = self.drawn_already(cfg, &from, &replaced, now) {
+            return standing;
+        }
+        drop(replaced);
+        let ((snapshot, bearing), from) = self.drawn(cfg, trackers, from, now);
+        self.replaced.clear();
+        if !self.once {
+            self.flags = Some(flags::resting_on_a_listing(&snapshot, &cfg.join));
+            self.last_drawn = Some(LastDrawn {
+                from,
+                cfg: cfg.clone(),
+                until: self.turns_over_at(cfg, &bearing, now),
+                bearing,
+                snapshot: snapshot.clone(),
+            });
+        }
+        snapshot
+    }
+
+    /// What a drawing made now is made from.
+    fn drawing_from(
+        &self,
+        cfg: &Config,
+        trackers: &dyn Trackers,
+        listed: Provided,
+        filter: Filter,
+    ) -> DrawnFrom {
+        DrawnFrom {
+            listed,
+            filter,
+            focus: self.focus.clone(),
+            watches: cfg
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    Some((project.name.clone(), trackers.watches(&project.name)?))
+                })
+                .collect(),
+            unanswered_by_the_watcher: trackers.unanswered_by_the_watcher(),
+            behind_the_journal: trackers.behind_the_journal(),
+            watcher_down: trackers.the_watcher_is_down(),
+        }
+    }
+
+    /// The last drawing, dated as the reads standing now are, where nothing
+    /// it was made from has moved. `replaced` is each project read again
+    /// since, with what it answered then.
+    fn drawn_already(
+        &mut self,
+        cfg: &Config,
+        from: &DrawnFrom,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
+        now: DateTime<Utc>,
+    ) -> Option<Snapshot> {
+        let last = self.last_drawn.as_ref().filter(|last| {
+            last.from.draws_the_same_as(from, &last.bearing)
+                && last.cfg == *cfg
+                && last.stands_at(now)
+                && self.nothing_drawn_moved(cfg, last, from, replaced)
+        })?;
+        let out_of_focus = self.left_out_since(cfg, last, replaced);
+        let read_here = &self.widened(cfg);
+        let standing = Snapshot {
+            generated_at: now,
+            read_at: self.read_at(read_here),
+            vouched_elsewhere: self.vouched_elsewhere(read_here),
+            speaks_until: self.speaks_until(read_here),
+            agents_listed_at: self.asked_outright_at,
+            agents_due_at: from.listed.due_at,
+            out_of_focus,
+            ..last.snapshot.clone()
+        };
+        if let Some(last) = &mut self.last_drawn {
+            last.snapshot.out_of_focus = standing.out_of_focus.clone();
+        }
+        Some(standing)
+    }
+
+    /// Whether every project read again since `last` was drawn has moved only
+    /// in what that drawing drew nothing of.
+    fn nothing_drawn_moved(
+        &self,
+        cfg: &Config,
+        last: &LastDrawn,
+        from: &DrawnFrom,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
+    ) -> bool {
+        replaced.iter().all(|(project, was)| {
+            let now = self
+                .read
+                .get(project)
+                .and_then(|read| read.work.as_ref().ok());
+            let (Some(was), Some(now)) = (was, now) else {
+                return false;
+            };
+            let reader = Reader::of(
+                project,
+                cfg.reads(project),
+                !self.focus.is_empty(),
+                &cfg.join,
+                &from.listed.panes,
+                &from.listed.out_of_reach,
+            );
+            !last.bearing.is_touched_by(was, now, &reader)
+        })
+    }
+
+    /// The roots left out of focus as `last` was drawn, but for the ones that
+    /// have come and gone in the projects read again since.
+    fn left_out_since(
+        &self,
+        cfg: &Config,
+        last: &LastDrawn,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
+    ) -> BTreeSet<BeadKey> {
+        let mut left_out = last.snapshot.out_of_focus.clone();
+        if self.focus.is_empty() {
+            return left_out;
+        }
+        for (project, was) in replaced.iter().filter(|(project, _)| cfg.reads(project)) {
+            let now = self
+                .read
+                .get(project)
+                .and_then(|read| read.work.as_ref().ok());
+            let (Some(was), Some(now)) = (was, now) else {
+                continue;
+            };
+            let roots = |work: &ProjectWork| -> BTreeSet<BeadKey> {
+                work.roots
+                    .iter()
+                    .map(|(root, _)| BeadKey {
+                        project: project.clone(),
+                        id: root.clone(),
+                    })
+                    .collect()
+            };
+            let (before, after) = (roots(was), roots(now));
+            left_out.retain(|root| !before.contains(root) || after.contains(root));
+            left_out.extend(after.difference(&before).cloned());
+        }
+        left_out
+    }
+
+    /// When a drawing made at `now` stops being true with nothing written
+    /// and no pane moved.
+    fn turns_over_at(
+        &self,
+        rooted: &Config,
+        bearing: &Bearing,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let cfg = &self.widened(rooted);
+        let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
+        reaching_across(&answered, &rooted.scope, &self.reached.trees)
+            .iter()
+            .filter_map(|(_, _, read)| read.as_ref().ok())
+            .flat_map(|assembled| &assembled.beads)
+            .filter_map(|bead| bearing.turns_over_at(bead, now))
+            .min()
     }
 
     /// Read what `wanted` names, and tell a watcher what each project
@@ -468,40 +875,43 @@ impl Collection {
         cfg: &Config,
         trackers: &dyn Trackers,
         named: &(dyn Fn(&str) -> bool + Sync),
-        panes: &[Pane],
+        listed: &Provided,
         now: DateTime<Utc>,
     ) {
         self.found.clear();
         let reading = self.widened(cfg);
+        for project in reading.read().filter(|project| named(&project.name)) {
+            let naming = named_in(project, &listed.panes, cfg);
+            self.named_by_panes.insert(project.name.clone(), naming);
+        }
         self.read(
             &reading,
             trackers,
             named,
             &|project| cfg.reads(project),
-            panes,
+            &listed.panes,
             now,
         );
     }
 
     /// Everything standing drawn, reading as well any project the scope left
     /// out that holds a drawn bead's blocker.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// Hands back what it was drawn from as well, which is taken again after
+    /// each project it reads.
     fn drawn(
         &mut self,
         cfg: &Config,
         trackers: &dyn Trackers,
-        panes: &[Pane],
-        out_of_reach: &OutOfReach,
-        provider: &AgentProvider,
-        filter: Filter,
+        mut from: DrawnFrom,
         now: DateTime<Utc>,
-    ) -> Snapshot {
+    ) -> ((Snapshot, Bearing), DrawnFrom) {
         loop {
             self.reach_across(cfg);
-            match self.draw(cfg, trackers, panes, out_of_reach, provider, filter, now) {
-                Ok(mut snapshot) => {
+            match self.draw(cfg, &from, now) {
+                Ok((mut snapshot, bearing)) => {
                     let read_here = self.widened(cfg);
-                    let in_config_order = |named: BTreeSet<String>| {
+                    let in_config_order = |named: &BTreeSet<String>| {
                         read_here
                             .read()
                             .map(|project| &project.name)
@@ -510,10 +920,12 @@ impl Collection {
                             .collect()
                     };
                     snapshot.unanswered_by_the_watcher =
-                        in_config_order(trackers.unanswered_by_the_watcher());
-                    snapshot.behind_the_journal = in_config_order(trackers.behind_the_journal());
-                    snapshot.watcher_down = trackers.the_watcher_is_down();
-                    return snapshot;
+                        in_config_order(&from.unanswered_by_the_watcher);
+                    snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
+                    snapshot.watcher_down = from.watcher_down;
+                    snapshot.agents_listed_at = self.asked_outright_at;
+                    snapshot.agents_due_at = from.listed.due_at;
+                    return ((snapshot, bearing), from);
                 }
                 Err(needed) => {
                     self.read_on_demand.extend(needed.iter().cloned());
@@ -523,9 +935,10 @@ impl Collection {
                         trackers,
                         &|project| needed.contains(project),
                         &|project| cfg.reads(project),
-                        panes,
+                        &from.listed.panes,
                         now,
                     );
+                    from = self.drawing_from(cfg, trackers, from.listed, from.filter);
                 }
             }
         }
@@ -686,7 +1099,7 @@ impl Collection {
                         .read(journal);
                 }
                 self.reads_taken += 1;
-                self.read.insert(
+                let was = self.read.insert(
                     project.name.clone(),
                     Read {
                         at: as_of.unwrap_or(now),
@@ -696,6 +1109,11 @@ impl Collection {
                         taken_at: at.map(|at| *at),
                     },
                 );
+                if self.last_drawn.is_some() {
+                    self.replaced
+                        .entry(project.name.clone())
+                        .or_insert_with(|| was.and_then(|read| read.work.ok()));
+                }
             }
             Err(failure) => {
                 self.found.insert(project.name.clone(), Found::Moved);
@@ -710,6 +1128,9 @@ impl Collection {
                     .unwrap_or_default();
                 let taken_at = taken_at.map(ReadAt::after_a_failure);
                 self.reads_taken += 1;
+                if self.last_drawn.is_some() {
+                    self.replaced.insert(project.name.clone(), None);
+                }
                 self.read.insert(
                     project.name.clone(),
                     Read {
@@ -806,17 +1227,18 @@ impl Collection {
     ///
     /// Only a project `cfg` reads contributes trees of its own. One read on
     /// demand draws only what those trees reach in it.
-    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         cfg: &Config,
-        trackers: &dyn Trackers,
-        panes: &[Pane],
-        out_of_reach: &OutOfReach,
-        agents: &AgentProvider,
-        filter: Filter,
+        from: &DrawnFrom,
         now: DateTime<Utc>,
-    ) -> Result<Snapshot, BTreeSet<String>> {
+    ) -> Result<(Snapshot, Bearing), BTreeSet<String>> {
+        let Provided {
+            panes,
+            out_of_reach,
+            provider: agents,
+            due_at: _,
+        } = &from.listed;
         let rooted = cfg;
         let cfg = &self.widened(rooted);
         let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
@@ -827,13 +1249,10 @@ impl Collection {
         if !needed.is_empty() {
             return Err(needed);
         }
-        let edges = self.reached.edges.get_or_init(|| {
-            let answers: Vec<(&str, &[Arc<Bead>])> = answered
-                .iter()
-                .map(|(project, work)| (*project, work.beads.as_slice()))
-                .collect();
-            edges::crossed(&answers)
-        });
+        let edges = self
+            .reached
+            .edges
+            .get_or_init(|| edges::crossed_in(&across(&answered, &[])));
         let (focused, left_out): (Vec<Drawn<'_>>, Vec<Drawn<'_>>) = drawn
             .iter()
             .copied()
@@ -895,9 +1314,9 @@ impl Collection {
         let watching: BTreeMap<&str, ProjectWatchers> = cfg
             .read()
             .filter_map(|project| {
-                let watches = trackers.watches(&project.name)?;
+                let watches = from.watches.get(&project.name)?;
                 let watchers = ProjectWatchers {
-                    by_bead: watching::in_panes(watches.agent_sessions, panes),
+                    by_bead: watching::in_panes(watches.agent_sessions.clone(), panes),
                     whole: watches.whole,
                 };
                 Some((project.name.as_str(), watchers))
@@ -940,17 +1359,6 @@ impl Collection {
 
         let failed_projects = self.failed_projects(cfg);
 
-        let read_at = self
-            .standing(cfg)
-            .map(|(project, read)| (project.to_string(), read.at))
-            .collect();
-
-        let vouched_elsewhere = self
-            .standing(cfg)
-            .filter(|(_, read)| read.vouched_elsewhere)
-            .map(|(project, read)| (project.to_string(), read.at))
-            .collect();
-
         let speaks_until = self.speaks_until(cfg);
 
         let read_for_reach = cfg
@@ -963,8 +1371,8 @@ impl Collection {
             Collected {
                 trees,
                 failed_projects,
-                read_at,
-                vouched_elsewhere,
+                read_at: self.read_at(cfg),
+                vouched_elsewhere: self.vouched_elsewhere(cfg),
                 speaks_until,
                 read_for_reach,
             },
@@ -972,12 +1380,29 @@ impl Collection {
             joined,
             cfg,
             agents.clone(),
-            filter,
+            from.filter,
             now,
         );
         snapshot.out_of_focus = out_of_focus;
         snapshot.watched_by_unknown = watched_by_unknown;
-        Ok(snapshot)
+        let bearing = if self.once {
+            Bearing::default()
+        } else {
+            Bearing::of(
+                &self.focus,
+                focused
+                    .iter()
+                    .filter_map(|(project, _, read)| Some((*project, &**read.as_ref().ok()?))),
+                self.reached.trees.values().flat_map(BTreeMap::values),
+                &answered
+                    .iter()
+                    .map(|(project, work)| (*project, &**work.nesting(project)))
+                    .collect(),
+                &edges.waiting,
+            )
+        };
+        let bearing = bearing.with_the_panes_of(&snapshot);
+        Ok((snapshot, bearing))
     }
 
     /// What has been read, in the order the config names the projects. The
@@ -986,6 +1411,19 @@ impl Collection {
     fn standing<'a>(&'a self, cfg: &'a Config) -> impl Iterator<Item = (&'a str, &'a Read)> {
         cfg.read()
             .filter_map(|p| Some((p.name.as_str(), self.read.get(&p.name)?)))
+    }
+
+    fn read_at(&self, cfg: &Config) -> BTreeMap<String, DateTime<Utc>> {
+        self.standing(cfg)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect()
+    }
+
+    fn vouched_elsewhere(&self, cfg: &Config) -> BTreeMap<String, DateTime<Utc>> {
+        self.standing(cfg)
+            .filter(|(_, read)| read.vouched_elsewhere)
+            .map(|(project, read)| (project.to_string(), read.at))
+            .collect()
     }
 
     /// Every project whose tracker could not be reached, in config order.
@@ -1017,15 +1455,30 @@ impl Collection {
             .filter_map(|(project, read)| Some((project, read.work.as_ref().ok()?)))
     }
 
+    /// Every pane as it stands now, with nothing kept from an earlier listing.
+    fn every_pane_now(
+        &mut self,
+        agents: &dyn Agents,
+        heard_before: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Provided {
+        let listed = self.every_pane(agents, TimeDelta::zero(), heard_before, now);
+        self.asked_outright_at = listed.provider.state.answered().then_some(now);
+        listed
+    }
+
     /// Every pane on the machine, how asking for them went, and the ids of the
     /// panes this run is missing.
     ///
-    /// The provider is asked which sessions it runs, once, and then each session
-    /// for its panes. A session that will not answer is a finding about that
-    /// session and takes nothing from the others: its state is carried beside
-    /// the panes of the sessions that did answer, which are drawn as they would
-    /// be had it never existed. A provider that will not say which sessions it
-    /// runs is the older, whole failure, and holds no session to report.
+    /// The provider is asked which sessions it runs, once, and outright where it
+    /// has not been for `kept_for`. Each session is then asked for its panes, but
+    /// for one whose last answer came since that outright ask and is known to have come from the server running now, which that answer
+    /// stands for. A session that will not
+    /// answer is a finding about that session and takes nothing from the others:
+    /// its state is carried beside the panes of the sessions that did answer,
+    /// which are drawn as they would be had it never existed. A provider that will
+    /// not say which sessions it runs is the older, whole failure, and holds no
+    /// session to report.
     ///
     /// It is still `Answering`, and that is the report rather than a gap in it.
     /// A partial answer is not a fact about the provider — the provider said
@@ -1040,54 +1493,132 @@ impl Collection {
     /// missing sessions were holding when they last answered, which is what
     /// tells a claim this run cannot speak for from a seat that has died.
     ///
-    /// A session that has never answered contributes nothing, so a claim naming
-    /// a pane in one is reported as an orphan the way it was before this. That
+    /// A session drawn from a kept listing before it fell silent may have
+    /// opened a pane meanwhile, and so may one that ran by `heard_before`, when
+    /// the last collection asked which there were, and is first heard of now. A
+    /// claim written since then is one this run cannot speak for either.
+    ///
+    /// Any other session that has never answered contributes nothing, so a
+    /// claim naming a pane in one is reported as an orphan the way it was
+    /// before this. That
     /// is bounded — a session that wedges while `bdi` watches is placed within
     /// one collection — but it never closes for `bdi --json`, which builds a
     /// collection per invocation and so has watched nothing. That divergence
     /// between the screen and the published snapshot is `bdi-0tp.15`.
-    fn every_pane(&mut self, agents: &dyn Agents) -> (Vec<Pane>, AgentProvider, OutOfReach) {
-        let sessions = match agents.sessions() {
+    fn every_pane(
+        &mut self,
+        agents: &dyn Agents,
+        kept_for: TimeDelta,
+        heard_before: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Provided {
+        // One instant for every listing, because sessions each due at a time
+        // of their own would wake a view that reads nothing at each of them.
+        // A clock put back says nothing about how long ago that was.
+        let kept_since = self
+            .sessions_asked_at
+            .filter(|&at| agents.keeps_its_sessions() && at <= now && now - at < kept_for);
+        let due_at = kept_since.map(|at| {
+            at.checked_add_signed(kept_for)
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        });
+        let sessions = if kept_since.is_some() {
+            agents.sessions()
+        } else {
+            self.sessions_asked_at = Some(now);
+            agents.sessions_now()
+        };
+        let sessions = match sessions {
             Ok(sessions) => sessions,
             Err(failure) => {
-                return (
-                    Vec::new(),
-                    AgentProvider {
+                for answered in self.last_answered.values_mut() {
+                    answered.at = None;
+                }
+                return Provided {
+                    panes: Vec::new(),
+                    out_of_reach: OutOfReach::default(),
+                    provider: AgentProvider {
                         provider: agents.name(),
                         state: unlistable(failure.kind),
                         sessions: Vec::new(),
                         pane_agents: BTreeMap::new(),
                     },
-                    OutOfReach::default(),
-                );
+                    due_at: None,
+                };
             }
         };
-        self.panes_last_answered
+        self.last_answered
             .retain(|session, _| sessions.contains(session));
 
         let mut panes = Vec::new();
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
+        self.sessions_heard_at = Some(now);
         for name in sessions {
-            let state = match agents.list(&name) {
-                Ok(listed) => {
-                    self.panes_last_answered
-                        .insert(name.clone(), listed.clone());
-                    panes.extend(listed.into_iter().map(placed));
-                    SessionState::Answering
+            let server_started_at = agents.server_started_at(&name);
+            let is_kept = kept_since.is_some() && server_started_at.is_some();
+            let answered_at = self
+                .last_answered
+                .get(&name)
+                .filter(|answered| is_kept && answered.server_started_at == server_started_at)
+                .and_then(|answered| answered.at);
+            let state = if let Some(at) = answered_at {
+                if let Some(answered) = self.last_answered.get_mut(&name) {
+                    answered.unseen_since = Some(at);
+                    panes.extend(answered.panes.iter().cloned());
                 }
-                Err(_) => {
-                    if let Some(held) = self.panes_last_answered.get(&name) {
-                        out_of_reach.extend(held);
-                    }
-                    SessionState::NotAnswering
+                SessionState::Answering
+            } else if let Ok(listed) = agents.list(&name) {
+                let listed: Vec<Pane> = listed.into_iter().map(placed).collect();
+                panes.extend(listed.iter().cloned());
+                self.last_answered.insert(
+                    name.clone(),
+                    LastAnswered {
+                        panes: listed,
+                        at: Some(now),
+                        server_started_at,
+                        unseen_since: None,
+                    },
+                );
+                SessionState::Answering
+            } else {
+                let ran_unseen_since = || {
+                    server_started_at
+                        .map(DateTime::<Utc>::from)
+                        .filter(|&started| heard_before.is_some_and(|heard| started < heard))
+                };
+                let answered =
+                    self.last_answered
+                        .entry(name.clone())
+                        .or_insert_with(|| LastAnswered {
+                            panes: Vec::new(),
+                            at: None,
+                            server_started_at,
+                            unseen_since: ran_unseen_since(),
+                        });
+                answered.at = None;
+                out_of_reach.extend(&answered.panes);
+                if let Some(since) = answered.unseen_since {
+                    out_of_reach.unseen_from(since);
                 }
+                SessionState::NotAnswering
             };
             read.push(Session { name, state });
         }
-        let provider = AgentProvider::answering(agents.name(), read, &panes);
-        (panes, provider, out_of_reach)
+        Provided {
+            provider: AgentProvider::answering(agents.name(), read, &panes),
+            panes,
+            out_of_reach,
+            due_at,
+        }
     }
+}
+
+/// The beads `panes` name in `project`, which its trees are found from.
+fn named_in(project: &Project, panes: &[Pane], cfg: &Config) -> BTreeSet<String> {
+    beads_named_here(panes, project, cfg)
+        .map(str::to_string)
+        .collect()
 }
 
 /// One project's read, taken out of a collection to be made on a thread of
@@ -1224,16 +1755,7 @@ fn assembled_across(
         return BTreeMap::new();
     }
 
-    let own_edges: Vec<(&str, Vec<Arc<Bead>>)> = answered
-        .iter()
-        .map(|(project, work)| (*project, with_own_edges_unprefixed(&work.beads, project)))
-        .collect();
-    let across = Across::of(
-        own_edges
-            .iter()
-            .map(|(project, beads)| (*project, Nesting::of(beads))),
-        not_read.iter().copied(),
-    );
+    let across = across(answered, not_read);
     let mut trees: BTreeMap<String, BTreeMap<String, Assembled>> = BTreeMap::new();
     for (project, root) in waiting {
         if let Ok(assembled) = across.assemble(project, root) {
@@ -1244,6 +1766,20 @@ fn assembled_across(
         }
     }
     trees
+}
+
+/// Every answer read as one, each project's nested once for as long as it
+/// stands. `not_read` is as [`assembled_across`] takes it.
+fn across<'a>(
+    answered: &[(&'a str, &'a ProjectWork)],
+    not_read: &[(&'a str, Option<&'a str>)],
+) -> Across<'a> {
+    Across::of(
+        answered
+            .iter()
+            .map(|(project, work)| (*project, Arc::clone(work.nesting(project)))),
+        not_read.iter().copied(),
+    )
 }
 
 /// The projects `cfg` configures that gave no answer, each with the prefix
@@ -1298,7 +1834,7 @@ fn relations_drawn(
         .iter()
         .map(|(project, work)| {
             let relations = ids.get(project).map_or_else(BTreeMap::new, |ids| {
-                edges::relations_of(ids, &with_own_edges_unprefixed(&work.beads, project))
+                edges::relations_in(ids, work.nesting(project))
             });
             (project.to_string(), relations)
         })
@@ -1452,7 +1988,6 @@ mod tests {
     use crate::collect::run::{Env, FailureKind, RunFailure, Runner};
     use crate::collect::tracker::testing::{Asked, Fake, Fakes};
     use crate::collect::tracker::Tracker;
-    use crate::collect::tracker::Watches;
     use crate::collect::worktree::testing::a_linked_worktree_written_by_hand;
     use crate::model::anomaly::Anomaly;
     use crate::model::edges::Related;
@@ -2748,6 +3283,1437 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         );
     }
 
+    // ---- the listing kept between collections ----------------------------
+
+    /// A root over one bead, as `bead` writes its fields, which bdi draws
+    /// beneath it.
+    fn a_root_over(bead: &str) -> String {
+        format!(
+            r#"[
+      {{"id":"dun-7","title":"lift the ground station","status":"open",
+       "priority":1,"issue_type":"epic"}},
+      {{"id":"dun-7.1","title":"re-point the dish","parent":"dun-7",
+       "dependencies":[{{"depends_on_id":"dun-7","type":"parent-child"}}],
+       "priority":2,"issue_type":"task",{bead}}}
+    ]"#
+        )
+    }
+
+    const UNCLAIMED: &str = r#""status":"open""#;
+    const CLAIMED_IN_P1: &str = r#""status":"in_progress","metadata":{"agent_pane":"w:p1"}"#;
+
+    fn in_p1() -> Provider {
+        Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Working)]).listed_by_a_process()
+    }
+
+    fn nobody() -> Provider {
+        no_panes().listed_by_a_process()
+    }
+
+    /// Two beads that are drawn only while a pane names them.
+    const CLOSED: &str = r#"[
+      {"id":"dun-3","title":"finished long ago","status":"closed",
+       "priority":2,"issue_type":"task"},
+      {"id":"dun-4","title":"finished since","status":"closed",
+       "priority":2,"issue_type":"task"}
+    ]"#;
+
+    fn naming_the_closed() -> Provider {
+        Provider::holding(vec![named(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "dun-3",
+        )])
+        .listed_by_a_process()
+    }
+
+    fn roots(snap: &Snapshot) -> Vec<&str> {
+        let mut roots: Vec<&str> = snap.trees.iter().map(|tree| tree.root.as_str()).collect();
+        roots.sort_unstable();
+        roots
+    }
+
+    /// A view left open, collecting as time passes.
+    struct Open {
+        standing: Collection,
+        cfg: Config,
+        watches: BTreeMap<String, BTreeSet<String>>,
+    }
+
+    impl Open {
+        fn reading(cfg: Config) -> Self {
+            Self {
+                standing: Collection::default(),
+                cfg,
+                watches: BTreeMap::new(),
+            }
+        }
+
+        fn listing_every(seconds: u64) -> Self {
+            let mut cfg = one_project();
+            cfg.tui.agent_refresh_seconds = seconds;
+            Self::reading(cfg)
+        }
+
+        /// What the view shows of `tree`, read `after` the first collection
+        /// for news of its project.
+        fn reads(&mut self, after: TimeDelta, tree: &str, agents: &Provider) -> Snapshot {
+            self.collects(after, tree, agents, &dunwich_alone())
+        }
+
+        fn collects(
+            &mut self,
+            after: TimeDelta,
+            tree: &str,
+            agents: &Provider,
+            wanted: &Wanted,
+        ) -> Snapshot {
+            let trackers = WatchedBy {
+                inner: dunwich_with(dunwich_holding(tree).without_a_fingerprint()),
+                watches: self.watches.clone(),
+            };
+            self.standing.collect(
+                &self.cfg,
+                agents,
+                &trackers,
+                wanted,
+                Filter::All,
+                now() + after,
+            )
+        }
+
+        /// What the view shows of `tree` redrawn with no news of it, and how
+        /// often its tracker was asked.
+        fn redraws(
+            &mut self,
+            after: TimeDelta,
+            tree: &str,
+            agents: &Provider,
+        ) -> (Snapshot, usize) {
+            let trackers = dunwich_with(dunwich_holding(tree).without_a_fingerprint());
+            let snap =
+                self.standing
+                    .redraw(&self.cfg, agents, &trackers, Filter::All, now() + after);
+            (snap, asked_of(&trackers, "dunwich"))
+        }
+    }
+
+    fn listings(agents: &Provider) -> usize {
+        agents
+            .asked()
+            .iter()
+            .filter(|asked| matches!(asked, AskedOfTheProvider::List { .. }))
+            .count()
+    }
+
+    fn seconds(count: i64) -> TimeDelta {
+        TimeDelta::seconds(count)
+    }
+
+    fn flags_of(snap: &Snapshot, id: &str) -> Vec<Anomaly> {
+        node(tree_of(snap, "dunwich"), id).anomalies.clone()
+    }
+
+    /// How many times a view collecting every second for `count` seconds
+    /// lists the one session.
+    fn listings_over(count: i64, view: &mut Open) -> usize {
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        for second in 0..=count {
+            view.reads(seconds(second), &tree, &agents);
+        }
+        listings(&agents)
+    }
+
+    #[test]
+    fn a_view_lists_a_session_at_most_every_ten_seconds() {
+        let mut view = Open::reading(one_project());
+
+        assert_eq!(listings_over(600, &mut view), 61);
+    }
+
+    #[test]
+    fn a_view_lists_a_session_as_often_as_the_config_says() {
+        assert_eq!(listings_over(60, &mut Open::listing_every(20)), 4);
+        assert_eq!(listings_over(60, &mut Open::listing_every(60)), 2);
+    }
+
+    #[test]
+    fn a_view_told_to_lists_at_every_collection() {
+        assert_eq!(listings_over(60, &mut Open::listing_every(0)), 61);
+    }
+
+    /// Every collection between two listings draws the agents as they were
+    /// last listed.
+    #[test]
+    fn a_collection_between_listings_draws_the_agents_last_listed() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let first = view.reads(seconds(0), &tree, &in_p1());
+        let asleep =
+            Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Idle)]).listed_by_a_process();
+
+        let kept = view.reads(seconds(9), &tree, &asleep);
+        let listed = view.reads(seconds(10), &tree, &asleep);
+
+        let status = |snap: &Snapshot| {
+            node(tree_of(snap, "dunwich"), "dun-7.1")
+                .agent
+                .as_ref()
+                .map(|agent| agent.pane_status.clone())
+        };
+        assert_eq!(status(&first), Some(PaneStatus::Working));
+        assert_eq!(status(&kept), Some(PaneStatus::Working));
+        assert_eq!(status(&listed), Some(PaneStatus::Idle));
+    }
+
+    /// The refresh key asks for everything.
+    #[test]
+    fn a_view_asked_for_everything_lists_at_once() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        view.reads(seconds(0), &tree, &agents);
+
+        view.collects(seconds(1), &tree, &agents, &Wanted::Everything);
+
+        assert_eq!(listings(&agents), 2);
+    }
+
+    /// An interval written while the view runs is the one its next collection
+    /// goes by, whichever way it moved.
+    #[test]
+    fn an_edited_interval_is_in_force_at_the_next_collection() {
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        let mut view = Open::listing_every(10);
+        view.reads(seconds(0), &tree, &agents);
+
+        view.cfg.tui.agent_refresh_seconds = 30;
+        view.reads(seconds(12), &tree, &agents);
+        assert_eq!(listings(&agents), 1);
+
+        view.cfg.tui.agent_refresh_seconds = 5;
+        view.reads(seconds(13), &tree, &agents);
+        assert_eq!(listings(&agents), 2);
+    }
+
+    /// A clock put back says nothing about how long ago a listing was.
+    #[test]
+    fn a_clock_put_back_has_the_agents_listed() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        view.reads(seconds(0), &tree, &agents);
+
+        view.reads(seconds(-60), &tree, &agents);
+
+        assert_eq!(listings(&agents), 2);
+    }
+
+    /// Nothing starts a process to ask the herdr app, so nothing is saved by
+    /// keeping what it said.
+    #[test]
+    fn a_session_listed_with_no_process_is_listed_at_every_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let agents = Provider::holding(vec![pane("w:p1", DUNWICH, PaneStatus::Working)])
+            .started_at(SystemTime::UNIX_EPOCH);
+
+        view.reads(seconds(0), &tree, &agents);
+        let snap = view.reads(seconds(1), &tree, &agents);
+
+        assert_eq!(listings(&agents), 2);
+        assert_eq!(snap.agents_due_at, None);
+    }
+
+    /// A seat that starts and claims a bead is in no listing kept from
+    /// before, and is no seat that died.
+    #[test]
+    fn a_claim_by_an_agent_since_started_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = in_p1();
+        let snap = view.reads(seconds(3), &a_root_over(CLAIMED_IN_P1), &agents);
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+        assert!(node(tree_of(&snap, "dunwich"), "dun-7.1").agent.is_some());
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// A claim nobody holds is flagged as soon as it is read, over agents
+    /// listed for it, and lists them no more for being flagged still.
+    #[test]
+    fn a_flag_lists_the_agents_once_and_not_again_while_it_is_up() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = nobody();
+        let flagged = view.reads(seconds(3), &a_root_over(CLAIMED_IN_P1), &agents);
+        assert_eq!(
+            flags_of(&flagged, "dun-7.1"),
+            vec![Anomaly::OrphanClaim { refused: None }]
+        );
+        assert_eq!(listings(&agents), 1);
+
+        let renamed = a_root_over(CLAIMED_IN_P1).replace("re-point", "realign");
+        let still = view.reads(seconds(4), &renamed, &agents);
+        assert_eq!(flags_of(&still, "dun-7.1"), flags_of(&flagged, "dun-7.1"));
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// The next claim on a flagged bead is another claim, whose agent may be
+    /// in no listing yet.
+    #[test]
+    fn a_flagged_claim_that_changes_hands_is_flagged_only_over_a_new_listing() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(CLAIMED_IN_P1), &nobody());
+
+        let agents = Provider::holding(vec![pane("w:p2", DUNWICH, PaneStatus::Working)])
+            .listed_by_a_process();
+        let in_p2 = a_root_over(CLAIMED_IN_P1).replace("w:p1", "w:p2");
+        let snap = view.reads(seconds(3), &in_p2, &agents);
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+    }
+
+    /// A seat that closes its bead and its pane together leaves its pane in
+    /// the listing kept from before.
+    #[test]
+    fn a_closed_bead_whose_pane_has_since_closed_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(CLAIMED_IN_P1), &in_p1());
+
+        let closed = a_root_over(&CLAIMED_IN_P1.replace("in_progress", "closed"));
+        let snap = view.reads(seconds(3), &closed, &nobody());
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(CLAIMED_IN_P1), &in_p1());
+        let agents = in_p1();
+        let snap = view.reads(seconds(3), &closed, &agents);
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![Anomaly::StalePane]);
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// The next pane a flagged closed bead names is another pane, which may
+    /// have closed since it was listed.
+    #[test]
+    fn a_flagged_closed_bead_that_names_another_pane_is_flagged_only_over_a_new_listing() {
+        let working = |id: &str| pane(id, DUNWICH, PaneStatus::Working);
+        let holding = |panes| Provider::holding(panes).listed_by_a_process();
+        let in_p1 = a_root_over(&CLAIMED_IN_P1.replace("in_progress", "closed"));
+        let in_p2 = in_p1.replace("w:p1", "w:p2");
+        let mut view = Open::reading(one_project());
+        let both = holding(vec![working("w:p1"), working("w:p2")]);
+        let snap = view.reads(seconds(0), &in_p1, &both);
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![Anomaly::StalePane]);
+
+        let snap = view.reads(seconds(3), &in_p2, &holding(vec![working("w:p1")]));
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+    }
+
+    /// A bead moved to the agent that has since taken over its pane is held
+    /// by that agent, whatever agent the pane was last listed with.
+    #[test]
+    fn a_claim_by_an_agent_that_took_over_a_pane_is_never_flagged() {
+        let holding = |session: &str| {
+            Provider::holding(vec![holding_agent(
+                pane("w:p1", DUNWICH, PaneStatus::Working),
+                session,
+            )])
+            .listed_by_a_process()
+        };
+        let claimed_by = |session: &str| {
+            a_root_over(&format!(
+                r#""status":"in_progress","metadata":{{"agent_pane":"w:p1","agent_session":"{session}"}}"#
+            ))
+        };
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &claimed_by("first"), &holding("first"));
+
+        let snap = view.reads(seconds(3), &claimed_by("second"), &holding("second"));
+
+        assert_eq!(snap.conflicts, vec![]);
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+
+        let snap = view.reads(seconds(4), &claimed_by("third"), &holding("second"));
+        assert!(
+            matches!(
+                snap.conflicts[..],
+                [Conflict::PaneHoldsAnotherAgentSession { .. }]
+            ),
+            "{:?}",
+            snap.conflicts
+        );
+    }
+
+    /// A lease that runs out brings a flag with nothing written to the bead
+    /// and nothing read again.
+    #[test]
+    fn a_claim_whose_lease_runs_out_is_flagged_only_over_a_new_listing() {
+        let leased = a_root_over(
+            r#""status":"in_progress","metadata":{"agent_pane":"w:p1"},
+               "lease_expires_at":"2026-08-30T12:00:05Z""#,
+        );
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &leased, &nobody());
+
+        let agents = in_p1();
+        let snap = view.reads(seconds(6), &leased, &agents);
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+        assert_eq!(listings(&agents), 1);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &leased, &nobody());
+        let snap = view.reads(seconds(6), &leased, &nobody());
+        assert_eq!(
+            flags_of(&snap, "dun-7.1"),
+            vec![Anomaly::OrphanClaim { refused: None }]
+        );
+    }
+
+    /// A seat above speaks for the claims beneath it, so one that lets go
+    /// flags them, though none has changed.
+    #[test]
+    fn a_claim_whose_seat_above_lets_go_is_flagged_only_over_a_new_listing() {
+        let seated_above =
+            a_root_over(r#""status":"in_progress","metadata":{"agent_pane":"w:p2"}"#).replace(
+                r#""priority":1"#,
+                r#""metadata":{"agent_pane":"w:p1"},"priority":1"#,
+            );
+        let let_go = a_root_over(r#""status":"in_progress","metadata":{"agent_pane":"w:p2"}"#);
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &seated_above, &in_p1());
+
+        let agents = Provider::holding(vec![pane("w:p2", DUNWICH, PaneStatus::Working)])
+            .listed_by_a_process();
+        let snap = view.reads(seconds(3), &let_go, &agents);
+
+        assert_eq!(flags_of(&snap, "dun-7.1"), vec![]);
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// An agent that starts and watches a bead is in no listing kept from
+    /// before, and the bead is not watched from no pane.
+    #[test]
+    fn a_bead_watched_by_an_agent_since_started_is_not_said_to_be_watched_from_no_pane() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(UNCLAIMED);
+        view.reads(seconds(0), &tree, &nobody());
+
+        view.watches = BTreeMap::from([(
+            "dun-7.1".to_string(),
+            BTreeSet::from(["a-session".to_string()]),
+        )]);
+        let watching = Provider::holding(vec![holding_agent(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "a-session",
+        )])
+        .listed_by_a_process();
+        let snap = view.reads(seconds(3), &tree, &watching);
+
+        assert!(
+            matches!(
+                &node(tree_of(&snap, "dunwich"), "dun-7.1").watching,
+                watching::Watching::Known { agents, unreported: 0 } if agents.len() == 1
+            ),
+            "{:?}",
+            node(tree_of(&snap, "dunwich"), "dun-7.1").watching
+        );
+    }
+
+    /// A pane can bring a tree onto the screen, by naming a bead of a project
+    /// that was read since it was last listed. The next listing draws the
+    /// tree, without waiting for the project's own next read.
+    #[test]
+    fn a_bead_a_pane_has_since_named_is_drawn_at_the_next_listing() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+        let kept = view.reads(seconds(9), CLOSED, &naming_the_closed());
+        assert!(kept.trees.is_empty(), "{:?}", kept.trees);
+
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(tree_of(&listed, "dunwich").root, "dun-3");
+        let (_, asked) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(asked, 0, "a listing naming the same beads reads nothing");
+    }
+
+    /// Nothing asked for a project read again because of what a pane names,
+    /// so the drawing says that it was read.
+    #[test]
+    fn a_project_read_for_a_bead_a_pane_has_since_named_is_said_to_be() {
+        let mut view = Open::reading(one_project());
+        let first = view.reads(seconds(0), CLOSED, &nobody());
+        let kept = view.reads(seconds(9), CLOSED, &naming_the_closed());
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        let (after, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+
+        let said = [first, kept, listed, after].map(|drawn| drawn.read_for_a_pane);
+        let dunwich = BTreeSet::from(["dunwich".to_string()]);
+        assert_eq!(
+            said,
+            [BTreeSet::new(), BTreeSet::new(), dunwich, BTreeSet::new()]
+        );
+    }
+
+    /// It is said whether the panes named the bead in the listing that was
+    /// due, which flags nothing here, or in the one a new flag brought on.
+    #[test]
+    fn a_project_read_for_a_pane_is_said_to_be_whichever_listing_named_the_bead() {
+        let claimed = a_root_over(CLAIMED_IN_P1);
+        let naming_the_claimed = Provider::holding(vec![named(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "dun-7.1",
+        )])
+        .listed_by_a_process();
+        let dunwich = BTreeSet::from(["dunwich".to_string()]);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &claimed, &in_p1());
+        let (due, _) = view.redraws(seconds(10), &claimed, &naming_the_claimed);
+        assert_eq!(due.read_for_a_pane, dunwich);
+
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+        let flagged = view.reads(seconds(3), &claimed, &naming_the_claimed);
+        assert_eq!(flags_of(&flagged, "dun-7.1"), vec![]);
+        assert_eq!(flagged.read_for_a_pane, dunwich);
+    }
+
+    /// A project read under panes listed for that very read is read again too.
+    #[test]
+    fn a_bead_a_pane_names_after_its_project_was_read_is_drawn_at_the_next_listing() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+
+        let (listed, _) = view.redraws(seconds(10), CLOSED, &naming_the_closed());
+        assert_eq!(roots(&listed), ["dun-3"]);
+    }
+
+    /// The listing a project was read under can be of every session heard of
+    /// and still lack one started since the sessions were listed.
+    #[test]
+    fn a_bead_named_in_a_session_started_unseen_is_drawn_once_it_is_found() {
+        let tree = a_root_over(CLAIMED_IN_P1).replace(
+            "\n    ]",
+            r#",{"id":"dun-3","title":"finished long ago","status":"closed",
+                "priority":2,"issue_type":"task"}]"#,
+        );
+        let elsewhere = tree.replace("w:p1", "w:p9");
+        let mut view = Open::reading(one_project());
+        let before = view.reads(seconds(0), &tree, &in_p1());
+        assert_eq!(roots(&before), ["dun-7"]);
+
+        let only_in_kadath = Provider::holding(vec![in_session(
+            named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+            "kadath",
+        )])
+        .listed_by_a_process()
+        .starting_unseen("kadath");
+        let found = view.reads(seconds(3), &elsewhere, &only_in_kadath);
+
+        assert_eq!(orphaned(&found), ["dun-7.1"]);
+        assert_eq!(roots(&found), ["dun-3", "dun-7"]);
+    }
+
+    /// A listing that failed says nothing of which beads the panes name, so
+    /// the one that comes back is still held against what they named before.
+    #[test]
+    fn a_bead_a_pane_has_since_named_is_drawn_once_a_failed_listing_comes_back() {
+        for failing in [
+            Provider::unlistable(wedged()),
+            nobody().not_answering_for(A_SESSION, wedged()),
+        ] {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), CLOSED, &nobody());
+            view.reads(seconds(9), CLOSED, &naming_the_closed());
+            view.redraws(seconds(10), CLOSED, &failing);
+
+            let (back, _) = view.redraws(seconds(11), CLOSED, &naming_the_closed());
+            assert_eq!(tree_of(&back, "dunwich").root, "dun-3");
+        }
+    }
+
+    /// The last session to stop takes the trees its panes brought with it,
+    /// though it leaves no session to list.
+    #[test]
+    fn a_bead_only_a_stopped_session_named_is_drawn_no_longer() {
+        let in_kadath = Provider::holding(vec![in_session(
+            named(pane("w:p1", DUNWICH, PaneStatus::Working), "dun-3"),
+            "kadath",
+        )])
+        .listed_by_a_process();
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &in_kadath);
+        let kept = view.reads(seconds(1), CLOSED, &in_kadath);
+        assert_eq!(roots(&kept), ["dun-3"]);
+
+        let (stopped, _) = view.redraws(seconds(2), CLOSED, &no_panes());
+        assert_eq!(roots(&stopped), Vec::<&str>::new());
+    }
+
+    /// Reading a project again for a bead that one session names, while
+    /// another does not answer, does not settle what the other names.
+    #[test]
+    fn a_bead_a_silent_session_names_is_drawn_once_it_answers() {
+        let both = || {
+            Provider::holding(vec![
+                named(pane("w:p1", DUNWICH, PaneStatus::Working), "dun-4"),
+                in_session(
+                    named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+                    "kadath",
+                ),
+            ])
+            .listed_by_a_process()
+        };
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &nobody());
+        view.reads(seconds(9), CLOSED, &nobody());
+
+        let silent = both().not_answering_for("kadath", wedged());
+        let (one, _) = view.redraws(seconds(10), CLOSED, &silent);
+        assert_eq!(roots(&one), ["dun-4"]);
+        let (answered, _) = view.redraws(seconds(11), CLOSED, &both());
+        assert_eq!(roots(&answered), ["dun-3", "dun-4"]);
+    }
+
+    /// A session that did not answer has not stopped naming its beads, so
+    /// the trees they brought stand until the project's own next read.
+    #[test]
+    fn a_silent_session_takes_no_tree_before_its_projects_next_read() {
+        let in_kadath = || {
+            Provider::holding(vec![in_session(
+                named(pane("w:p2", DUNWICH, PaneStatus::Working), "dun-3"),
+                "kadath",
+            )])
+            .listed_by_a_process()
+        };
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), CLOSED, &in_kadath());
+        view.reads(seconds(9), CLOSED, &in_kadath());
+
+        let silent = in_kadath().not_answering_for("kadath", wedged());
+        let (snap, asked) = view.redraws(seconds(10), CLOSED, &silent);
+        assert_eq!(roots(&snap), ["dun-3"]);
+        assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn a_session_that_did_not_answer_is_asked_again_at_the_next_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &in_p1());
+
+        let silent = || in_p1().not_answering_for(A_SESSION, wedged());
+        let failing = silent();
+        view.reads(seconds(10), &tree, &failing);
+        view.reads(seconds(11), &tree, &failing);
+        assert_eq!(listings(&failing), 2);
+
+        let agents = in_p1();
+        view.reads(seconds(12), &tree, &agents);
+        view.reads(seconds(13), &tree, &agents);
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// A listing asked for before the last is due can fail as well, and what
+    /// the session said before it is not drawn as its answer again.
+    #[test]
+    fn a_session_that_did_not_answer_early_is_asked_again_at_the_next_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &in_p1());
+        let failing = in_p1().not_answering_for(A_SESSION, wedged());
+        view.collects(seconds(1), &tree, &failing, &Wanted::Everything);
+
+        let snap = view.reads(seconds(2), &tree, &failing);
+
+        assert_eq!(listings(&failing), 2);
+        assert_eq!(
+            snap.agents.unanswered().collect::<Vec<_>>(),
+            [A_SESSION],
+            "a session that will not answer is said to be silent"
+        );
+    }
+
+    /// A provider that would not say which sessions it runs is one that
+    /// failed too, so what its sessions said before it is not kept past it.
+    #[test]
+    fn a_provider_that_comes_back_is_listed_at_once() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.reads(seconds(0), &tree, &in_p1());
+        view.reads(seconds(1), &tree, &Provider::unlistable(wedged()));
+
+        let agents = in_p1();
+        view.reads(seconds(2), &tree, &agents);
+
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// A session stopped and started again between two collections runs
+    /// under the same name and holds none of the panes it did.
+    #[test]
+    fn a_session_restarted_under_the_same_name_is_listed_at_once() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let before = in_p1().started_at(SystemTime::UNIX_EPOCH);
+        view.reads(seconds(0), &tree, &before);
+        view.reads(seconds(1), &tree, &before);
+        assert_eq!(listings(&before), 1);
+
+        let after = in_p1().started_at(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+        view.reads(seconds(2), &tree, &after);
+        view.reads(seconds(3), &tree, &after);
+        assert_eq!(listings(&after), 1);
+    }
+
+    /// Where the provider cannot say when a session's server started, nothing
+    /// tells it from one restarted under the same name.
+    #[test]
+    fn a_session_whose_server_has_no_known_start_is_listed_at_every_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let agents = in_p1().started_at_no_known_time();
+        for after in 0..3 {
+            view.reads(seconds(after), &tree, &agents);
+        }
+        assert_eq!(listings(&agents), 3);
+    }
+
+    /// A session that starts is listed at the next collection, and one that
+    /// has stopped takes its panes with it at the next, as they were with
+    /// every session listed each time.
+    #[test]
+    fn a_session_that_starts_or_stops_is_drawn_at_the_next_collection() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let both = Provider::holding(vec![
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            in_session(pane("w:p2", DUNWICH, PaneStatus::Working), "kadath"),
+        ])
+        .listed_by_a_process();
+        let loose = |snap: &Snapshot| -> Vec<String> {
+            let panes = snap.unattributed.iter();
+            panes.map(|loose| loose.pane.id.clone()).collect()
+        };
+
+        view.reads(seconds(0), &tree, &in_p1());
+        let started = view.reads(seconds(1), &tree, &both);
+        assert_eq!(loose(&started), ["w:p2"]);
+        assert_eq!(listings(&both), 1, "only the one that started");
+
+        let stopped = view.reads(seconds(2), &tree, &in_p1());
+        assert_eq!(loose(&stopped), Vec::<String>::new());
+    }
+
+    /// A session that starts between two listings joins the others at the
+    /// next. Listed each at its own time, they would have a view that reads
+    /// nothing woken again and again.
+    #[test]
+    fn sessions_first_listed_apart_are_next_listed_together() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let both = Provider::holding(vec![
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            in_session(pane("w:p2", DUNWICH, PaneStatus::Working), "kadath"),
+        ])
+        .listed_by_a_process();
+        view.reads(seconds(0), &tree, &in_p1());
+        let started = view.reads(seconds(5), &tree, &both);
+        assert_eq!(listings(&both), 1);
+        assert_eq!(started.agents_due_at, Some(now() + seconds(10)));
+
+        let due = view.reads(seconds(10), &tree, &both);
+
+        assert_eq!(listings(&both), 3);
+        assert_eq!(due.agents_due_at, None);
+    }
+
+    /// A release rests on the claim having no live agent, so nothing kept
+    /// stands for a listing while the bead window could offer one.
+    #[test]
+    fn a_view_that_could_offer_a_release_lists_at_every_collection() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), nobody());
+        view.reads(seconds(0), &tree, &agents);
+
+        view.standing.told(Focused {
+            on: BTreeSet::new(),
+            on_a_release_since: Some(now()),
+        });
+        view.reads(seconds(1), &tree, &agents);
+        let snap = view.reads(seconds(2), &tree, &agents);
+        assert_eq!(listings(&agents), 3);
+        assert_eq!(snap.agents_listed_at, Some(now() + seconds(2)));
+
+        view.standing.told(Focused::default());
+        view.reads(seconds(3), &tree, &agents);
+        assert_eq!(listings(&agents), 3);
+    }
+
+    /// An agent in `kadath` that claims a bead, where herdr last listed that
+    /// session as stopped and nothing has moved to say it started.
+    fn in_a_session_started_unseen() -> Provider {
+        Provider::holding(vec![in_session(
+            pane("w:p1", DUNWICH, PaneStatus::Working),
+            "kadath",
+        )])
+        .listed_by_a_process()
+        .starting_unseen("kadath")
+    }
+
+    /// The view goes by the sessions it last heard of, which is not all of
+    /// those running.
+    #[test]
+    fn a_claim_from_a_session_started_unseen_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = in_a_session_started_unseen();
+        let snap = view.reads(seconds(3), &a_root_over(CLAIMED_IN_P1), &agents);
+
+        assert_eq!(orphaned(&snap), Vec::<&str>::new());
+    }
+
+    /// Nothing else would have the view look again where no session it knows
+    /// of has a listing to keep.
+    #[test]
+    fn a_session_started_unseen_is_drawn_once_the_sessions_are_due() {
+        let starts_unseen_in = |mut view: Open| {
+            let agents = in_a_session_started_unseen().started_at_no_known_time();
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            [3, 10].map(|after| {
+                let snap = view.reads(seconds(after), &a_root_over(UNCLAIMED), &agents);
+                (snap.unattributed.len(), snap.agents_due_at)
+            })
+        };
+
+        assert_eq!(
+            starts_unseen_in(Open::reading(one_project())),
+            [(0, Some(now() + seconds(10))), (1, None)]
+        );
+        assert_eq!(
+            starts_unseen_in(Open::listing_every(0)),
+            [(1, None), (1, None)]
+        );
+    }
+
+    #[test]
+    fn a_reader_asking_for_everything_sees_a_session_started_unseen() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        let flagged = view.reads(seconds(0), &tree, &nobody());
+        assert_eq!(orphaned(&flagged), ["dun-7.1"]);
+
+        let agents = in_a_session_started_unseen();
+        let kept = view.reads(seconds(3), &tree, &agents);
+        assert_eq!(orphaned(&kept), ["dun-7.1"], "the flag was up already");
+        let snap = view.collects(seconds(4), &tree, &agents, &Wanted::Everything);
+
+        assert_eq!(orphaned(&snap), Vec::<&str>::new());
+    }
+
+    /// A claim on `dun-7.1` naming a pane, written `after` the first
+    /// collection.
+    fn claimed(pane: &str, after: TimeDelta) -> String {
+        let written = (now() + after).to_rfc3339();
+        a_root_over(&format!(
+            r#""status":"in_progress","updated_at":"{written}","metadata":{{"agent_pane":"{pane}"}}"#
+        ))
+    }
+
+    /// One session running, which will not list its panes.
+    fn kadath_silent() -> Provider {
+        no_panes()
+            .listed_by_a_process()
+            .not_answering_for("kadath", wedged())
+    }
+
+    fn kadath_holding(panes: &[&str]) -> Provider {
+        let panes = panes
+            .iter()
+            .map(|id| in_session(pane(id, DUNWICH, PaneStatus::Working), "kadath"));
+        Provider::holding(panes.collect()).listed_by_a_process()
+    }
+
+    /// Its pane may have opened since the session was last listed, at a
+    /// collection that went by the listing it had.
+    #[test]
+    fn a_claim_since_a_silent_sessions_last_listing_is_never_flagged() {
+        let mut view = Open::reading(one_project());
+        view.reads(
+            seconds(0),
+            &a_root_over(UNCLAIMED),
+            &kadath_holding(&["w:p1"]),
+        );
+        let opened = kadath_holding(&["w:p1", "w:p2"]);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &opened);
+        assert_eq!(listings(&opened), 0, "the pane opened unseen");
+
+        for after in [5, 6, 40] {
+            let snap = view.reads(
+                seconds(after),
+                &claimed("w:p2", seconds(4)),
+                &kadath_silent(),
+            );
+            assert_eq!(orphaned(&snap), Vec::<&str>::new(), "after {after}s");
+        }
+
+        let answering = kadath_holding(&["w:p1"]);
+        let snap = view.collects(
+            seconds(41),
+            &claimed("w:p2", seconds(4)),
+            &answering,
+            &Wanted::Everything,
+        );
+        assert_eq!(orphaned(&snap), ["dun-7.1"], "it answered without the pane");
+    }
+
+    /// A claim older than the last listing names a pane that was gone by
+    /// then, so the session's silence hides nothing of it.
+    #[test]
+    fn a_claim_from_before_a_silent_sessions_last_listing_is_still_flagged() {
+        let mut view = Open::reading(one_project());
+        let answering = kadath_holding(&["w:p1"]);
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &answering);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &answering);
+
+        let snap = view.reads(seconds(5), &claimed("w:p2", seconds(-60)), &kadath_silent());
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+    }
+
+    /// A session listed at every collection hides no pane but those opened
+    /// once it was silent, which no collection could have seen.
+    #[test]
+    fn a_claim_naming_no_pane_of_a_session_always_listed_is_flagged_as_it_goes_silent() {
+        let mut view = Open::listing_every(0);
+        let answering = kadath_holding(&["w:p1"]);
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &answering);
+        view.reads(seconds(3), &a_root_over(UNCLAIMED), &answering);
+
+        let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &kadath_silent());
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+    }
+
+    /// A session that ran unseen at an earlier collection may have opened the
+    /// pane then. One started since has never been there to list.
+    #[test]
+    fn a_silent_session_that_ran_unseen_may_hold_a_claims_agent() {
+        let first_seen_silent = |started: TimeDelta| {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            view.reads(seconds(3), &a_root_over(UNCLAIMED), &nobody());
+            let silent = kadath_silent().started_at((now() + started).into());
+            let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &silent);
+            orphaned(&snap).len()
+        };
+
+        assert_eq!(first_seen_silent(seconds(2)), 0);
+        assert_eq!(first_seen_silent(seconds(4)), 1);
+    }
+
+    /// The same where only the second listing of a collection finds it.
+    #[test]
+    fn a_silent_session_started_since_the_last_collection_holds_no_claims_agent() {
+        let found_for_a_flag = |started: TimeDelta| {
+            let mut view = Open::reading(one_project());
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            view.reads(seconds(3), &a_root_over(UNCLAIMED), &nobody());
+            let silent = kadath_silent()
+                .starting_unseen("kadath")
+                .started_at((now() + started).into());
+            let snap = view.reads(seconds(5), &claimed("w:p2", seconds(4)), &silent);
+            orphaned(&snap).len()
+        };
+
+        assert_eq!(found_for_a_flag(seconds(2)), 0);
+        assert_eq!(found_for_a_flag(seconds(4)), 1);
+    }
+
+    /// A listing of the sessions known to be running does not settle whether
+    /// a claim's agent is gone, so it is not one a release goes by.
+    #[test]
+    fn a_release_goes_by_every_session_running_now() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.collects(seconds(0), &tree, &nobody(), &Wanted::Everything);
+
+        let agents = in_a_session_started_unseen();
+        let kept = view.reads(seconds(3), &tree, &agents);
+        assert_eq!(orphaned(&kept), ["dun-7.1"], "the flag was up already");
+        assert_eq!(kept.agents_listed_at, Some(now()));
+
+        view.standing.told(Focused {
+            on: BTreeSet::new(),
+            on_a_release_since: Some(now() + seconds(3)),
+        });
+        let settled = view.reads(seconds(4), &tree, &agents);
+        assert_eq!(orphaned(&settled), Vec::<&str>::new());
+        assert_eq!(settled.agents_listed_at, Some(now() + seconds(4)));
+    }
+
+    /// Nothing said which sessions there are, so nothing says a claim's agent
+    /// is gone.
+    #[test]
+    fn a_release_does_not_go_by_an_ask_that_failed() {
+        let mut view = Open::reading(one_project());
+        let tree = a_root_over(CLAIMED_IN_P1);
+        view.collects(seconds(0), &tree, &nobody(), &Wanted::Everything);
+
+        let failing = Provider::unlistable(wedged());
+        let snap = view.collects(seconds(1), &tree, &failing, &Wanted::Everything);
+
+        assert_eq!(snap.agents_listed_at, None);
+    }
+
+    /// The agents were listed as they stand now for this very drawing, so a
+    /// flag it raises has nothing newer to be checked against.
+    #[test]
+    fn a_reader_asking_for_everything_has_the_agents_listed_once() {
+        let mut view = Open::reading(one_project());
+        view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+        let agents = nobody();
+        let snap = view.collects(
+            seconds(3),
+            &a_root_over(CLAIMED_IN_P1),
+            &agents,
+            &Wanted::Everything,
+        );
+
+        assert_eq!(orphaned(&snap), ["dun-7.1"]);
+        assert_eq!(listings(&agents), 1);
+    }
+
+    /// So were they where nothing was young enough to keep.
+    #[test]
+    fn a_new_flag_over_agents_that_were_all_due_has_them_listed_once() {
+        for (mut view, after) in [
+            (Open::reading(one_project()), 10),
+            (Open::listing_every(0), 3),
+        ] {
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+
+            let agents = nobody();
+            let snap = view.reads(seconds(after), &a_root_over(CLAIMED_IN_P1), &agents);
+
+            assert_eq!(orphaned(&snap), ["dun-7.1"]);
+            assert_eq!(listings(&agents), 1);
+        }
+    }
+
+    /// A drawing over a kept listing says when the next is due, and a redraw
+    /// made then lists, with no tracker read.
+    #[test]
+    fn a_drawing_over_a_kept_listing_says_when_the_next_is_due() {
+        let mut view = Open::reading(one_project());
+        let (tree, agents) = (a_root_over(CLAIMED_IN_P1), in_p1());
+        let first = view.reads(seconds(0), &tree, &agents);
+        assert_eq!(first.agents_due_at, None);
+
+        let kept = view.reads(seconds(4), &tree, &agents);
+        assert_eq!(kept.agents_due_at, Some(now() + seconds(10)));
+
+        let listed = view.standing.redraw(
+            &view.cfg,
+            &agents,
+            &dunwich(),
+            Filter::All,
+            now() + seconds(10),
+        );
+        assert_eq!(listings(&agents), 2);
+        assert_eq!(listed.agents_due_at, None);
+    }
+
+    // ---- the drawing nothing has moved under -----------------------------
+
+    /// Everything a collection draws from besides the trackers' rows, as a
+    /// test stages it.
+    struct Drawing {
+        cfg: Config,
+        panes: Provider,
+        trackers: WatchedBy,
+        filter: Filter,
+        focus: Option<BeadKey>,
+        at: DateTime<Utc>,
+    }
+
+    impl Drawing {
+        fn of(tree: &str) -> Self {
+            Self {
+                cfg: one_project(),
+                panes: panes(),
+                trackers: WatchedBy {
+                    inner: dunwich_with(dunwich_holding(tree)),
+                    watches: BTreeMap::new(),
+                },
+                filter: Filter::All,
+                focus: None,
+                at: now(),
+            }
+        }
+
+        fn drawn_by(&self, standing: &mut Collection) -> Snapshot {
+            standing.focus_on(self.focus.clone());
+            standing.collect(
+                &self.cfg,
+                &self.panes,
+                &self.trackers,
+                &dunwich_alone(),
+                self.filter,
+                self.at,
+            )
+        }
+    }
+
+    fn hands_on_the_trees_of(later: &Snapshot, earlier: &Snapshot) -> bool {
+        let trees = later.collected.iter().zip(&earlier.collected);
+        later.collected.len() == earlier.collected.len()
+            && trees
+                .into_iter()
+                .all(|(later, earlier)| Arc::ptr_eq(later, earlier))
+    }
+
+    /// Nearly every collection of a run left open finds nothing moved, so
+    /// one that does builds no tree: it hands on the ones standing.
+    #[test]
+    fn a_collection_finding_nothing_moved_hands_on_the_trees_already_drawn() {
+        let mut standing = Collection::default();
+        let first = Drawing::of(DUNWICH_TREE);
+        let later = Drawing {
+            at: now() + TimeDelta::seconds(20),
+            ..Drawing::of(DUNWICH_TREE)
+        };
+
+        let before = first.drawn_by(&mut standing);
+        let after = later.drawn_by(&mut standing);
+
+        assert!(hands_on_the_trees_of(&after, &before));
+        assert_eq!(after, later.drawn_by(&mut Collection::default()));
+        assert_eq!(after.read_at["dunwich"], later.at);
+    }
+
+    /// Whatever a drawing is made from can move with no tracker moving, and
+    /// the next collection draws it as a run that had just started would.
+    #[test]
+    fn a_collection_finding_anything_moved_draws_what_a_fresh_run_would() {
+        let working = |id: &str, status| titled(pane(id, DUNWICH, status), "the dish");
+        let moved: [(&str, Drawing); 8] = [
+            (
+                "a pane's state",
+                Drawing {
+                    panes: Provider::holding(vec![working("w:p1", PaneStatus::Blocked)]),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "a session that stops answering",
+                Drawing {
+                    panes: panes().not_answering_for("standing-agents", wedged()),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "who watches a bead",
+                Drawing {
+                    trackers: WatchedBy {
+                        inner: dunwich(),
+                        watches: BTreeMap::from([(
+                            "dun-7.2".to_string(),
+                            ["9a2e-ferryman"].map(str::to_string).into(),
+                        )]),
+                    },
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the filter",
+                Drawing {
+                    filter: Filter::LiveAgents,
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the focus",
+                Drawing {
+                    focus: Some(BeadKey {
+                        project: "dunwich".to_string(),
+                        id: "dun-none".to_string(),
+                    }),
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "the config",
+                Drawing {
+                    cfg: Config {
+                        badges: Config::from_toml(
+                            "[[projects]]\nname = \"dunwich\"\npath = \"/srv/work/dunwich\"\n\
+                             [[badges]]\nkey = \"priority\"\nmatch = \".*\"\nrender = \"p{0}\"\n",
+                        )
+                        .expect("the config parses")
+                        .badges,
+                        ..one_project()
+                    },
+                    ..Drawing::of(DUNWICH_TREE)
+                },
+            ),
+            (
+                "a claim turning stale",
+                Drawing {
+                    at: now() + TimeDelta::days(2),
+                    ..Drawing::of(AGEING_TREE)
+                },
+            ),
+            (
+                "a lease running out",
+                Drawing {
+                    panes: no_panes(),
+                    at: now() + TimeDelta::minutes(5),
+                    ..Drawing::of(LEASED_TREE)
+                },
+            ),
+        ];
+
+        for (what, later) in moved {
+            let tree = match what {
+                "a claim turning stale" => AGEING_TREE,
+                "a lease running out" => LEASED_TREE,
+                _ => DUNWICH_TREE,
+            };
+            let mut standing = Collection::default();
+            let earlier = match what {
+                "a lease running out" => Drawing {
+                    panes: no_panes(),
+                    ..Drawing::of(tree)
+                },
+                _ => Drawing::of(tree),
+            };
+
+            let before = earlier.drawn_by(&mut standing);
+            let after = later.drawn_by(&mut standing);
+            let fresh = later.drawn_by(&mut Collection::default());
+
+            assert!(
+                before.collected != after.collected
+                    || before.trees != after.trees
+                    || before.agents != after.agents
+                    || before.filter != after.filter,
+                "{what} changes what is drawn"
+            );
+            let fresh = Snapshot {
+                agents_listed_at: after.agents_listed_at,
+                ..fresh
+            };
+            assert_eq!(after, fresh, "{what}");
+        }
+    }
+
+    /// Trackers whose watcher says how far it can be relied on.
+    struct WatcherSays {
+        trackers: Fakes,
+        unanswered: BTreeSet<String>,
+        behind: BTreeSet<String>,
+        is_down: bool,
+    }
+
+    impl WatcherSays {
+        fn nothing() -> Self {
+            Self {
+                trackers: dunwich(),
+                unanswered: BTreeSet::new(),
+                behind: BTreeSet::new(),
+                is_down: false,
+            }
+        }
+    }
+
+    impl Trackers for WatcherSays {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.trackers.of(project)
+        }
+
+        fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
+            self.unanswered.clone()
+        }
+
+        fn behind_the_journal(&self) -> BTreeSet<String> {
+            self.behind.clone()
+        }
+
+        fn the_watcher_is_down(&self) -> bool {
+            self.is_down
+        }
+    }
+
+    #[test]
+    fn what_the_watcher_says_of_itself_is_drawn_at_once() {
+        let named = || BTreeSet::from(["dunwich".to_string()]);
+        let says = [
+            WatcherSays {
+                unanswered: named(),
+                ..WatcherSays::nothing()
+            },
+            WatcherSays {
+                behind: named(),
+                ..WatcherSays::nothing()
+            },
+            WatcherSays {
+                is_down: true,
+                ..WatcherSays::nothing()
+            },
+        ];
+        let drawn = |standing: &mut Collection, trackers: &WatcherSays| {
+            let (cfg, wanted) = (one_project(), dunwich_alone());
+            let drawn = standing.collect(&cfg, &panes(), trackers, &wanted, Filter::All, now());
+            (
+                drawn.unanswered_by_the_watcher,
+                drawn.behind_the_journal,
+                drawn.watcher_down,
+            )
+        };
+        for later in says {
+            let mut standing = Collection::default();
+            let before = drawn(&mut standing, &WatcherSays::nothing());
+
+            let after = drawn(&mut standing, &later);
+
+            assert_ne!(after, before);
+            assert_eq!(after, drawn(&mut Collection::default(), &later));
+        }
+    }
+
+    /// Trackers whose watcher says something else of who watches dun-7.2 each
+    /// time it is asked, and the last of it from then on.
+    struct WatchedInTurn {
+        inner: Fakes,
+        watched: Mutex<Vec<bool>>,
+    }
+
+    impl WatchedInTurn {
+        fn saying(watched: &[bool]) -> Self {
+            Self {
+                inner: dunwich(),
+                watched: Mutex::new(watched.to_vec()),
+            }
+        }
+
+        fn drawn_by(&self, standing: &mut Collection) -> Watching {
+            let snap = standing.collect(
+                &one_project(),
+                &panes(),
+                self,
+                &dunwich_alone(),
+                Filter::All,
+                now(),
+            );
+            watching_of(&snap, "dun-7.2").clone()
+        }
+    }
+
+    impl Trackers for WatchedInTurn {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.inner.of(project)
+        }
+
+        fn watches(&self, _: &str) -> Option<Watches> {
+            let mut turns = self.watched.lock().unwrap();
+            let watched = if turns.len() > 1 {
+                turns.remove(0)
+            } else {
+                turns[0]
+            };
+            let by = ("dun-7.2".to_string(), ["9a2e-ferryman".to_string()].into());
+            Some(Watches {
+                agent_sessions: watched.then_some(by).into_iter().collect(),
+                whole: true,
+            })
+        }
+    }
+
+    const WATCHED_BY_ONE: Watching = Watching::Known {
+        agents: Vec::new(),
+        unreported: 1,
+    };
+
+    #[test]
+    fn what_the_watcher_says_after_a_drawing_is_begun_is_drawn_by_the_next_collection() {
+        let trackers = WatchedInTurn::saying(&[false, true]);
+        let mut standing = Collection::default();
+
+        trackers.drawn_by(&mut standing);
+
+        assert_eq!(trackers.drawn_by(&mut standing), WATCHED_BY_ONE);
+    }
+
+    /// A drawing holding what it was not drawn from would be handed on for as
+    /// long as what it was drawn from stood.
+    #[test]
+    fn a_watch_come_and_gone_while_a_drawing_is_made_is_in_no_drawing() {
+        let trackers = WatchedInTurn::saying(&[false, true, false]);
+        let mut standing = Collection::default();
+
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
+        assert_eq!(trackers.drawn_by(&mut standing), WATCHED_BY_ONE);
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
+        assert_eq!(trackers.drawn_by(&mut standing), Watching::nobody());
+    }
+
+    /// A claim held on another machine, on a lease that runs out four
+    /// minutes after `now()`.
+    const LEASED_TREE: &str = r#"[
+      {"id":"dun-7","title":"lift the ground station","status":"in_progress",
+       "priority":1,"issue_type":"epic","lease_expires_at":"2026-08-30T12:04:00Z"}
+    ]"#;
+
+    /// A claim a day older says so a day later, long after it turned stale.
+    #[test]
+    fn a_stale_claim_is_drawn_a_day_staler_each_day() {
+        let mut standing = Collection::default();
+        let stale_for = |days| {
+            let drawn = Drawing {
+                at: now() + TimeDelta::days(days),
+                ..Drawing::of(AGEING_TREE)
+            };
+            move |standing: &mut Collection| {
+                drawn
+                    .drawn_by(standing)
+                    .trees
+                    .iter()
+                    .flat_map(|tree| tree.beads.clone())
+                    .flat_map(|node| node.anomalies)
+                    .find_map(|fired| match fired {
+                        Anomaly::StaleClaim { days } => Some(days),
+                        _ => None,
+                    })
+            }
+        };
+
+        assert_eq!(stale_for(2)(&mut standing), Some(31));
+        assert_eq!(stale_for(3)(&mut standing), Some(32));
+    }
+
+    /// A lease that had run out has not, once the machine's clock is put back.
+    #[test]
+    fn a_clock_put_back_draws_what_a_fresh_run_would() {
+        let at_minute = |minute| Drawing {
+            at: now() + TimeDelta::minutes(minute),
+            ..Drawing::of(LEASED_TREE)
+        };
+        let mut standing = Collection::default();
+        let run_out = at_minute(5).drawn_by(&mut standing);
+
+        let put_back = at_minute(0).drawn_by(&mut standing);
+
+        let fresh = at_minute(0).drawn_by(&mut Collection::default());
+        assert_ne!(run_out.trees, fresh.trees);
+        assert_eq!(put_back.trees, fresh.trees);
+    }
+
     /// The last input to the cascade's answer that is neither the tracker nor
     /// the panes is the clock, and a gate may only skip work whose answer
     /// would have been the same. A read taken while bd was holding a bead
@@ -3355,21 +5321,55 @@ path = "{}"
         crate::model::tree::nestings_on_this_thread() - before
     }
 
-    /// Reaching across projects costs only a run with a bead waiting on
-    /// work its own answer does not hold. Every other run draws the trees
-    /// its reads assembled, and reads no answer's edges again.
+    /// A run draws the trees its reads assembled, and reads no answer's
+    /// edges again.
     #[test]
     fn a_run_with_no_bead_waiting_elsewhere_reads_no_answer_twice() {
         assert_eq!(nested_to_draw(&colliding_trackers()), 0);
     }
 
+    /// Reaching across projects is done from the edges each project's read
+    /// read already.
     #[test]
-    fn a_run_with_a_bead_waiting_elsewhere_reads_every_answer_once_more() {
+    fn a_run_with_a_bead_waiting_elsewhere_reads_no_answer_twice() {
         let trackers = Fakes::default()
             .with("dunwich", dunwich_tracker())
             .with("ferry", Fake::holding(beads(WAITING_ON_DUNWICH)));
 
-        assert_eq!(nested_to_draw(&trackers), 2);
+        assert_eq!(nested_to_draw(&trackers), 0);
+    }
+
+    /// Ferry's run reads dunwich only for the blocker, so drawing is what
+    /// first reads dunwich's edges. Ferry moving leaves them as they were
+    /// read, and the blocker beneath ferry's bead.
+    #[test]
+    fn a_change_in_one_project_leaves_the_edges_read_of_the_others() {
+        let cfg = reading_ferry_where_dunwich(STATES_ITS_PREFIX);
+        let mut standing = Collection::default();
+        let mut drawn_from = |trackers: &Fakes| {
+            let before = crate::model::tree::nestings_on_this_thread();
+            let snap = standing.collect(
+                &cfg,
+                &no_panes(),
+                trackers,
+                &Wanted::Project("ferry".to_string()),
+                Filter::All,
+                now(),
+            );
+            let nested = crate::model::tree::nestings_on_this_thread() - before;
+            (nested, snap)
+        };
+
+        let (first, _) = drawn_from(&ferry_waiting_on_dunwich());
+        let (after, snap) = drawn_from(&Fakes::default().with("dunwich", dunwich_tracker()).with(
+            "ferry",
+            Fake::holding(beads(RETITLED_WAITING_ON_DUNWICH)).moved(),
+        ));
+
+        assert_eq!((first, after), (1, 0));
+        let tree = tree_of(&snap, "ferry");
+        assert_eq!(node(tree, "fer-2").title, "warp the barge in");
+        assert_eq!(node(tree, "dun-7").title, "lift the ground station");
     }
 
     /// Ferry's run reads dunwich only for the blocker ferry's bead waits on,

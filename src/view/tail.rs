@@ -273,6 +273,11 @@ mod tests {
         fn read(&self, pane: &PaneKey, lines: u16) {
             self.asked.borrow_mut().push(format!("{} {lines}", pane.id));
         }
+        fn watch(&self, _: &PaneKey) {}
+
+        fn unwatch(&self) {}
+
+        fn done_reading(&self) {}
 
         fn focus(&self, pane: &PaneKey) {
             self.focused.borrow_mut().push(pane.id.clone());
@@ -395,6 +400,9 @@ mod tests {
             read_at: BTreeMap::new(),
             vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             collected: vec![tree],
             out_of_focus: BTreeSet::new(),
             projects: vec!["dunwich".to_string()],

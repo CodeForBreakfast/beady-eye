@@ -6,7 +6,7 @@
 //! between collections, or that other projects exist.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -30,6 +30,18 @@ pub(super) struct ProjectWork {
     pub(super) readiness: Readiness,
     pub(super) roots: Vec<(String, Result<Assembled, RootUnread>)>,
     pub(super) speaks_until: Option<DateTime<Utc>>,
+    nesting: OnceLock<Arc<Nesting>>,
+}
+
+impl ProjectWork {
+    /// How this answer's beads nest, worked out once and kept for as long as
+    /// the answer stands. `project` is the one it is the answer of.
+    pub(super) fn nesting(&self, project: &str) -> &Arc<Nesting> {
+        self.nesting.get_or_init(|| {
+            let beads = with_own_edges_unprefixed(&self.beads, project);
+            Arc::new(Nesting::of(&beads))
+        })
+    }
 }
 
 /// Why a root drew no rows.
@@ -464,27 +476,26 @@ fn read_project(
         blocked_by: blocked_by?,
     };
 
-    Ok(ProjectWork {
+    let mut work = ProjectWork {
         readiness,
-        roots: if draws_trees {
-            trees(
-                &with_own_edges_unprefixed(&beads, &project.name),
-                project,
-                cfg,
-                panes,
-            )
-        } else {
-            Vec::new()
-        },
+        roots: Vec::new(),
         speaks_until: speaks_until(&beads, now),
         beads,
-    })
+        nesting: OnceLock::new(),
+    };
+    if draws_trees {
+        let beads = with_own_edges_unprefixed(&work.beads, &project.name);
+        let nesting = work.nesting.get_or_init(|| Arc::new(Nesting::of(&beads)));
+        work.roots = trees(&beads, nesting, project, cfg, panes);
+    }
+    Ok(work)
 }
 
 /// Each root's tree in one project's answer, in id order, or why it has
 /// none.
 fn trees(
     beads: &[Arc<Bead>],
+    nesting: &Nesting,
     project: &Project,
     cfg: &Config,
     panes: &[Pane],
@@ -498,11 +509,6 @@ fn trees(
         .map(|bead| (bead.id.as_str(), bead.parent.as_deref()))
         .collect();
 
-    // The edges are read before discovery rather than after it, because a
-    // bead with no parent is a root only where nothing nests it, and nothing
-    // outside the edges can say whether anything does.
-    let nesting = Nesting::of(beads);
-
     let mut roots = roots_named(cfg, project);
     let mut ancestors: BTreeMap<String, Climbed> = BTreeMap::new();
     let mut climbed: BTreeSet<Climbed> = BTreeSet::new();
@@ -512,11 +518,7 @@ fn trees(
     for named in beads_named_here(panes, project, cfg) {
         climbed.extend(root_of(named, &parents, &mut ancestors));
     }
-    roots.extend(
-        climbed
-            .into_iter()
-            .flat_map(|end| drawn_from(end, &nesting)),
-    );
+    roots.extend(climbed.into_iter().flat_map(|end| drawn_from(end, nesting)));
     // The view focuses a bead the command line names, and one the tracker
     // does not hold has no tree to be focused in. It is named as a root so
     // that its tree reports it missing.
@@ -536,7 +538,7 @@ fn trees(
             (root, read)
         })
         .collect();
-    read.extend(what_no_root_reached(&nesting, &read));
+    read.extend(what_no_root_reached(nesting, &read));
     read.sort_by(|(one, _), (two, _)| one.cmp(two));
     read
 }
@@ -634,7 +636,7 @@ fn on_the_command_line<'a>(cfg: &'a Config, project: &Project) -> impl Iterator<
 
 /// The beads named in this project that discovery climbs to the root of: the
 /// ones the live panes name and the ones the command line does.
-fn beads_named_here<'a>(
+pub(super) fn beads_named_here<'a>(
     panes: &'a [Pane],
     project: &'a Project,
     cfg: &'a Config,

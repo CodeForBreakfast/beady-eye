@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use serde::Serialize;
 
 use crate::config::{Config, Project};
@@ -173,13 +173,32 @@ pub struct Listed<'a> {
 
 /// What the sessions a run could not ask were holding when they last
 /// answered: the ids of their panes, and the agent sessions live in them.
+/// One may have opened a pane since that no run saw.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutOfReach {
     pub pane_ids: BTreeSet<String>,
     pub agent_sessions: BTreeSet<String>,
+    /// Since when one of them may have opened a pane unseen, or nothing where
+    /// none was passed over between its last answer and its silence.
+    pub unseen_since: Option<DateTime<Utc>>,
 }
 
 impl OutOfReach {
+    /// Whether an agent found nowhere may be in a pane opened unseen, going
+    /// by when the `bead` naming it was last written: a bead older than that
+    /// was written over panes a run did see.
+    pub fn may_hide_the_agent_of(&self, bead: &Bead) -> bool {
+        self.unseen_since.is_some_and(|since| {
+            bead.updated_at
+                .is_none_or(|written| written >= since.trunc_subsecs(0))
+        })
+    }
+
+    /// Count a session that may have opened a pane unseen since `since`.
+    pub fn unseen_from(&mut self, since: DateTime<Utc>) {
+        self.unseen_since = Some(self.unseen_since.map_or(since, |at| at.min(since)));
+    }
+
     /// Add what a session that has gone quiet held in `last_answered`, the
     /// panes it last answered with.
     pub fn extend(&mut self, last_answered: &[Pane]) {
@@ -196,6 +215,7 @@ impl OutOfReach {
 static NOTHING_MISSED: OutOfReach = OutOfReach {
     pane_ids: BTreeSet::new(),
     agent_sessions: BTreeSet::new(),
+    unseen_since: None,
 };
 
 /// Behind the feature rather than `cfg(test)` because the tests under
@@ -366,6 +386,7 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
                 id: row.id.clone(),
             };
             let session = row.metadata.get(&cfg.join.agent_session_key);
+            let is_hidden = panes_out_of_reach.may_hide_the_agent_of(row);
             if let Some(session) = session {
                 named_session.insert(bead.clone(), session.as_str());
             }
@@ -395,6 +416,9 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
                 }
                 Some((_, [])) | None => {
                     let Some(named) = row.metadata.get(&cfg.join.pane_key) else {
+                        if session.is_some() && is_hidden {
+                            out_of_reach.insert(bead);
+                        }
                         continue;
                     };
                     let pane = match pane_named(named, &live_under, &panes_out_of_reach.pane_ids) {
@@ -403,7 +427,12 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
                             out_of_reach.insert(bead);
                             continue;
                         }
-                        Named::Gone => continue,
+                        Named::Gone => {
+                            if is_hidden {
+                                out_of_reach.insert(bead);
+                            }
+                            continue;
+                        }
                         Named::InSeveralSessions(sessions) => {
                             let ambiguous = Conflict::PaneIdInSeveralSessions {
                                 bead: bead.clone(),
@@ -422,6 +451,10 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
                     // word.
                     match session.filter(|_| pane.agent_session_id().is_some()) {
                         None => (pane, JoinSource::AgentPane, None),
+                        Some(_) if is_hidden => {
+                            out_of_reach.insert(bead);
+                            continue;
+                        }
                         Some(session) => match pane.live_agent_session() {
                             Some(in_pane) => {
                                 (pane, JoinSource::AgentPane, Some((session, in_pane)))
@@ -434,6 +467,12 @@ pub fn resolve(trees: &[ProjectRows<'_>], listed: Listed<'_>, cfg: &Config) -> J
             let key = pane.key();
             let holds = pane_project[&key];
             if holds != Some(tree.project) {
+                // Two sessions mint the same ids, so a pane matched by its id
+                // alone may not be the one the bead named.
+                if is_hidden && source == JoinSource::AgentPane {
+                    out_of_reach.insert(bead);
+                    continue;
+                }
                 let elsewhere = Conflict::PaneInAnotherProject {
                     bead: bead.clone(),
                     pane: key,
@@ -1486,6 +1525,124 @@ mod tests {
         assert_eq!(joined.conflicts, vec![]);
     }
 
+    /// The beads out of reach, and the conflicts, where a session that has gone
+    /// quiet may have opened a pane since `since`. One bead is written a
+    /// minute before that and one within its second.
+    fn with_a_pane_unseen(since: &str, metadata: &str, live: &[Pane]) -> Joined {
+        let beads = rows(&format!(
+            r#"[{{"id":"p-before","title":"a seat","status":"in_progress",
+                  "updated_at":"2026-08-30T11:59:07Z","metadata":{metadata}}},
+                {{"id":"p-since","title":"a seat","status":"in_progress","parent":"p-before",
+                  "dependencies":[{{"depends_on_id":"p-before","type":"parent-child"}}],
+                  "updated_at":"2026-08-30T12:00:07Z","metadata":{metadata}}}]"#
+        ));
+        let mut quiet = OutOfReach::default();
+        quiet.unseen_from(since.parse().expect("an instant"));
+        resolve(
+            &[ProjectRows {
+                project: "proj",
+                rows: &beads,
+            }],
+            Listed {
+                panes: live,
+                out_of_reach: &quiet,
+            },
+            &Config::naming(vec![project("proj", "/home/user/proj")]),
+        )
+    }
+
+    /// bd dates a write to the second, so one within the second counts.
+    #[test]
+    fn a_bead_written_since_a_pane_could_open_unseen_is_out_of_reach() {
+        for names in [
+            r#"{"agent_pane":"w:p2"}"#,
+            r#"{"agent_session":"sess-mine"}"#,
+            r#"{"agent_pane":"w:p2","agent_session":"sess-mine"}"#,
+        ] {
+            let joined = with_a_pane_unseen("2026-08-30T12:00:07.9Z", names, &[]);
+
+            assert_eq!(
+                joined.out_of_reach,
+                BTreeSet::from([key("proj", "p-since")]),
+                "{names}"
+            );
+        }
+    }
+
+    /// A bead naming nothing is not hidden by what a session holds.
+    #[test]
+    fn a_bead_naming_no_agent_is_not_out_of_reach() {
+        let joined = with_a_pane_unseen("2026-08-30T12:00:07Z", "{}", &[]);
+
+        assert_eq!(joined.out_of_reach, BTreeSet::new());
+    }
+
+    /// Its agent may be in the pane nobody saw rather than gone from the one
+    /// it names.
+    #[test]
+    fn a_bead_whose_named_pane_holds_another_agent_may_have_its_own_unseen() {
+        let joined = with_a_pane_unseen(
+            "2026-08-30T12:00:07Z",
+            r#"{"agent_pane":"w:p1","agent_session":"sess-mine"}"#,
+            &panes(&an_agent("w:p1", "sess-other")),
+        );
+
+        assert_eq!(
+            joined.out_of_reach,
+            BTreeSet::from([key("proj", "p-since")])
+        );
+        assert!(
+            matches!(
+                &joined.conflicts[..],
+                [Conflict::PaneHoldsAnotherAgentSession { bead, .. }] if bead.id == "p-before"
+            ),
+            "{:?}",
+            joined.conflicts
+        );
+    }
+
+    /// The pane it names may be one of the same id that nobody saw, where the
+    /// live one is another project's. One found by its agent's session is the
+    /// very pane.
+    #[test]
+    fn a_bead_whose_named_pane_is_another_projects_may_have_its_own_unseen() {
+        let elsewhere = panes(&an_agent("w:p1", "sess-mine").replace("proj", "else"));
+        let since = "2026-08-30T12:00:07Z";
+        let blamed = |joined: &Joined| -> Vec<String> {
+            let beads = joined.conflicts.iter().map(|conflict| match conflict {
+                Conflict::PaneInAnotherProject { bead, .. } => bead.id.clone(),
+                other => panic!("{other:?}"),
+            });
+            beads.collect()
+        };
+
+        let by_pane = with_a_pane_unseen(since, r#"{"agent_pane":"w:p1"}"#, &elsewhere);
+        assert_eq!(
+            by_pane.out_of_reach,
+            BTreeSet::from([key("proj", "p-since")])
+        );
+        assert_eq!(blamed(&by_pane), ["p-before"]);
+
+        let by_agent = with_a_pane_unseen(since, r#"{"agent_session":"sess-mine"}"#, &elsewhere);
+        assert_eq!(by_agent.out_of_reach, BTreeSet::new());
+        assert_eq!(blamed(&by_agent), ["p-before", "p-since"]);
+    }
+
+    /// Of two sessions gone quiet, the one passed over first says since when.
+    #[test]
+    fn a_pane_may_have_opened_since_the_first_session_was_passed_over() {
+        let [first, second] = [30, 45].map(|second| {
+            format!("2026-08-30T12:00:{second}Z")
+                .parse()
+                .expect("an instant")
+        });
+        for order in [[first, second], [second, first]] {
+            let mut quiet = OutOfReach::default();
+            order.into_iter().for_each(|since| quiet.unseen_from(since));
+            assert_eq!(quiet.unseen_since, Some(first));
+        }
+    }
+
     /// herdr keeps a pane's agent session after its agent has left, so what a
     /// quiet session last held places only the agents live in its panes.
     #[test]
@@ -1506,6 +1663,7 @@ mod tests {
             OutOfReach {
                 pane_ids: BTreeSet::from(["w:p1".to_string(), "w:p2".to_string()]),
                 agent_sessions: BTreeSet::from(["sess-quiet".to_string()]),
+                unseen_since: None,
             }
         );
     }

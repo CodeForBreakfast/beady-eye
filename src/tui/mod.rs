@@ -31,6 +31,7 @@ mod leaving;
 mod opener;
 mod pictured;
 mod screen;
+mod stillness;
 mod wire;
 
 /// What the collector thread does with each thing it is asked for.

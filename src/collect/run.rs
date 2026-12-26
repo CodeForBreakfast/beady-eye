@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -640,6 +640,12 @@ impl RunFailure {
         failure.ran_as(args, env, Some(&cause.to_string()))
     }
 
+    /// `program` asked to be left running of a runner that starts nothing.
+    fn nothing_left_running(program: &str, args: &[&str]) -> Self {
+        let nothing = std::io::Error::from(ErrorKind::Unsupported);
+        Self::could_not_start(program, args, None, &Env::new(), &nothing)
+    }
+
     /// This failure, naming the command line `args` it came from and why it
     /// failed, with no password left in either.
     fn ran_as(self, args: &[&str], env: &Env, why: Option<&str>) -> Self {
@@ -1090,6 +1096,64 @@ pub trait Runner: Sync {
     ) -> Result<String, RunFailure> {
         self.run(program, args, None, &Env::new())
     }
+
+    /// Start a command and leave it running for what it goes on printing.
+    ///
+    /// A runner that starts nothing has nothing to leave, which is what the
+    /// default is for.
+    fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        Err(RunFailure::nothing_left_running(program, args))
+    }
+
+    /// As [`leave_running`](Runner::leave_running), with the command's stdin
+    /// left open, for a command that answers what it is told.
+    ///
+    /// A runner that starts nothing has nothing to leave, which is what the
+    /// default is for.
+    fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        Err(RunFailure::nothing_left_running(program, args))
+    }
+}
+
+/// A command left running, which is stopped when this is dropped.
+pub struct LeftRunning {
+    /// What it prints, taken by whoever reads it. Ends when the command does.
+    pub prints: Option<Box<dyn BufRead + Send>>,
+    /// Its stdin, taken by whoever writes to it. None where it was given none.
+    pub hears: Option<Box<dyn Write + Send>>,
+    _stopped_when_dropped: Box<dyn Send>,
+}
+
+impl LeftRunning {
+    /// Something printing `prints`, and stopped by dropping `stops`.
+    pub fn printing(prints: impl BufRead + Send + 'static, stops: impl Send + 'static) -> Self {
+        Self {
+            prints: Some(Box::new(prints)),
+            hears: None,
+            _stopped_when_dropped: Box::new(stops),
+        }
+    }
+
+    /// The same, told whatever is written to `hears`.
+    pub fn hearing(self, hears: impl Write + Send + 'static) -> Self {
+        Self {
+            hears: Some(Box::new(hears)),
+            ..self
+        }
+    }
+}
+
+/// A child killed when this is dropped, and reaped on a thread of its own:
+/// whoever drops it may be the thread that answers the keyboard.
+struct Stopped(Option<Child>);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = std::thread::Builder::new().spawn(move || child.wait());
+        }
+    }
 }
 
 /// A command that failed, and what it wrote to stdout first: empty where it
@@ -1237,6 +1301,36 @@ impl Runner for RealRunner {
             .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
         answered(program, args, &env, out).map_err(|printed| printed.failure)
     }
+
+    fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        left_running(program, args, Stdio::null)
+    }
+
+    fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+        left_running(program, args, Stdio::piped)
+    }
+}
+
+/// `program` started and left running, with `stdin` for its stdin.
+fn left_running(
+    program: &str,
+    args: &[&str],
+    stdin: fn() -> Stdio,
+) -> Result<LeftRunning, RunFailure> {
+    let env = Env::new();
+    let mut child = start(program, args, None, &env, |cmd| {
+        with_its_output_kept(cmd)
+            .stdin(stdin())
+            .stderr(Stdio::null())
+    })
+    .map_err(|e| RunFailure::could_not_start(program, args, None, &env, &e))?;
+    let prints = child.stdout.take().expect("stdout was piped");
+    let hears = child.stdin.take();
+    let running = LeftRunning::printing(BufReader::new(prints), Stopped(Some(child)));
+    Ok(match hears {
+        Some(hears) => running.hearing(hears),
+        None => running,
+    })
 }
 
 /// What a finished run of `program` with `args` and `env` hands back: its
@@ -1661,6 +1755,12 @@ pub mod testing {
                 .map_err(|printed| printed.failure)
         }
 
+        /// Prints the answer staged for the call, and ends.
+        fn leave_running(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
+            let printed = self.run(program, args, None, &Env::new())?;
+            Ok(LeftRunning::printing(std::io::Cursor::new(printed), ()))
+        }
+
         fn run_keeping_stdout(
             &self,
             program: &str,
@@ -1765,6 +1865,70 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_command_left_running_is_read_as_it_prints_and_stopped_when_let_go() {
+        let mut running = RealRunner
+            .leave_running("sh", &["-c", "echo $$; exec sleep 600"])
+            .expect("sh is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+        let mut said = String::new();
+        prints.read_line(&mut said).expect("it prints its pid");
+        let pid: libc::pid_t = said.trim().parse().expect("a pid");
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = || unsafe { libc::kill(pid, 0) } == 0;
+        assert!(there(), "it is still running");
+
+        drop(running);
+
+        let giving_up = Instant::now() + Duration::from_secs(5);
+        while there() {
+            assert!(Instant::now() < giving_up, "it was stopped, and reaped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(prints.read_line(&mut said).expect("the pipe closed"), 0);
+    }
+
+    #[test]
+    fn a_command_left_answering_answers_each_thing_it_is_told() {
+        let mut running = RealRunner
+            .leave_answering("cat", &[])
+            .expect("cat is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+        let mut hears = running.hears.take().expect("its stdin is open");
+
+        for told in ["one\n", "two\n"] {
+            hears.write_all(told.as_bytes()).expect("it is listening");
+            let mut said = String::new();
+            prints.read_line(&mut said).expect("it answers");
+            assert_eq!(said, told);
+        }
+    }
+
+    /// A `bdi` that is killed drops nothing, and the system closes its pipes.
+    #[test]
+    fn a_command_left_answering_is_told_when_nothing_more_is_coming() {
+        let mut running = RealRunner
+            .leave_answering("sh", &["-c", "cat; echo ended"])
+            .expect("sh is on the PATH");
+        let mut prints = running.prints.take().expect("nobody else has taken it");
+
+        drop(running.hears.take());
+
+        let mut said = String::new();
+        prints.read_line(&mut said).expect("it says it ended");
+        assert_eq!(said, "ended\n");
+    }
+
+    #[test]
+    fn a_command_that_cannot_be_started_is_not_left_running() {
+        let refused = RealRunner.leave_running("bdi-no-such-program", &[]);
+
+        assert_eq!(
+            refused.err().map(|failure| failure.kind),
+            Some(FailureKind::NotInstalled)
+        );
+    }
 
     /// The two shapes bd writes when it cannot open a tracker: a credential
     /// the server refuses, and a server that does not answer. Both name a

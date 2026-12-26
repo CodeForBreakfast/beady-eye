@@ -5,7 +5,7 @@
 //! putting it back however the run ends is what its `Drop` is for. They are
 //! one module because the drawing reaches into the rows it draws.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, Stdout};
 use std::mem::ManuallyDrop;
 use std::time::Duration;
@@ -22,7 +22,7 @@ use ratatui::crossterm::terminal::{
 use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
-use crate::app::Awaited;
+use crate::app::{Awaited, Focused};
 use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::picture::{Fetched, Fetches};
@@ -34,7 +34,7 @@ use crate::model::types::{Comment, PaneKey};
 use crate::view::a2ui::picture::{Cell, Pictures};
 use crate::view::a2ui::{self, Operated, Pressable, Pressed, Surface};
 use crate::view::bindings::key_bindings;
-use crate::view::draw::TailBand;
+use crate::view::draw::{Dated, TailBand};
 use crate::view::forest::{self, Forest};
 use crate::view::lines::Place;
 use crate::view::offered;
@@ -53,6 +53,7 @@ use super::keys::{bead_key_rows, bindings, forest_key_rows};
 use super::leaving;
 use super::opener::{Opens, SystemOpener};
 use super::pictured::Pictured;
+use super::stillness::{Stillness, Watching};
 use crate::app::due_after;
 use crate::app::Reloaded;
 
@@ -169,6 +170,15 @@ struct Shown {
     tailing: Option<PaneKey>,
     /// Where the band is with the pane read it is waiting on.
     reading: Reading,
+    /// Whether that pane is polled, or waited on until it draws.
+    stillness: Stillness,
+    /// The whole of what the last read found, before any crop, or nothing
+    /// where the pane could not be read.
+    found: Option<Vec<String>>,
+    /// What the last read of the pane was cut and sized to, and when it was
+    /// answered.
+    asked_for: Option<(u16, Option<Crop>)>,
+    answered_at: Option<DateTime<Utc>>,
     /// How many of the pane's lines the band had room for on the last frame,
     /// which is how many a read asks for. The band's height follows the
     /// forest's, so the frame is what knows it.
@@ -241,7 +251,7 @@ struct Shown {
     /// following a reference moves the selection, and a guard reading the
     /// bead a reader has left would take the window down on the very move
     /// they asked for.
-    viewing: Option<BeadKey>,
+    viewing: Option<Viewing>,
     /// The beads followed to reach the one the window is on, each with where
     /// the window was looking when it was left, most recent last.
     ///
@@ -262,6 +272,15 @@ struct Shown {
     at_startup: Retiring,
     /// The pictures the bead window draws.
     pictured: Pictured,
+    /// The projects whose lines the last frame drew, or nothing before the
+    /// first frame, where any of them may turn out to be on it.
+    dated: Option<Dated>,
+}
+
+/// A bead the bead window is on, and when it came to it.
+struct Viewing {
+    bead: BeadKey,
+    since: DateTime<Utc>,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -307,6 +326,10 @@ impl Shown {
             panes,
             clipboard,
             reading: Reading::Nothing,
+            stillness: Stillness::MOVING,
+            found: None,
+            asked_for: None,
+            answered_at: None,
             room: tail::LINES,
             drawing,
             due: None,
@@ -332,6 +355,7 @@ impl Shown {
             standing: Vec::new(),
             at_startup: Retiring::settled(at_startup, started),
             pictured: Pictured::new(fetches),
+            dated: None,
         };
         // Asked for here rather than waited for: the first frame is drawn on
         // the answer to this arriving, not on the provider getting round to it.
@@ -378,9 +402,19 @@ impl Shown {
     /// Being told again what it already says is not a change: a collection
     /// coming back with another waiting behind it names the same projects as
     /// often as not, and a redraw that puts the same frame back is a redraw
-    /// for nothing.
+    /// for nothing. Nor is a read of a project whose mark is not on the
+    /// screen, which is drawn when something puts the mark there.
     fn collecting(&mut self, awaited: &[Awaited]) -> bool {
-        let changed = self.collecting != awaited;
+        let changed = match &self.dated {
+            None => self.collecting != awaited,
+            Some(dated) => dated.shown.iter().any(|project| {
+                let waited = |awaited| {
+                    Awaited::longest_for(awaited, project)
+                        .map(|read| (read.asked_at, read.patience))
+                };
+                waited(&self.collecting) != waited(awaited)
+            }),
+        };
         self.collecting = awaited.to_vec();
         changed
     }
@@ -388,7 +422,13 @@ impl Shown {
     /// Say which projects nothing has vouched for lately, reporting whether
     /// the screen is any different for it — which being told again is not.
     fn lapsed(&mut self, projects: &[String]) -> bool {
-        let changed = self.lapsed != projects;
+        let changed = match &self.dated {
+            None => self.lapsed != projects,
+            Some(dated) => dated
+                .shown
+                .iter()
+                .any(|project| self.lapsed.contains(project) != projects.contains(project)),
+        };
         self.lapsed = projects.to_vec();
         changed
     }
@@ -403,36 +443,65 @@ impl Shown {
     /// that is turning, so a project read a moment ago is due a redraw well
     /// inside the frame.
     ///
-    /// The ages are asked of `read_at` rather than of the lines, so a project
-    /// drawn under any rule the forest has is covered by it. A project that is
-    /// read and not drawn costs a redraw nobody sees, which is cheaper than
-    /// the line that quietly stops being true.
+    /// Only what the last frame shows sets one. A project whose line is off
+    /// the screen, under a window or drawn nowhere has nothing on it to go
+    /// stale, and whatever brings the line back is drawn for itself. A line
+    /// too narrow for its age is due when the age next takes fewer columns,
+    /// because it may fit then.
     ///
-    /// The mark is asked once of the collection, where the ages are asked one
-    /// project at a time. Which projects a collection names decides which
-    /// *lines* turn, and cannot decide when the screen is next due: every line
-    /// a collection names turns on the one clock, so a frame falls due as soon
-    /// as any of them is turning. Asking it per project would be a second way
-    /// of reaching the same answer — and a collection running before anything
-    /// it names has come back has no project in `read_at` to be asked about
-    /// anyway, which is the startup frame.
+    /// Before the first frame there is nothing to ask that of, so every
+    /// project read and every read outstanding counts.
     fn holds_for(&self, now: DateTime<Utc>) -> Option<Duration> {
-        let snapshot = self.forest.snapshot();
-        let ageing = snapshot
-            .read_at
-            .values()
-            .filter_map(|at| Freshness::of(Some(*at), None, true, now));
-        let turning = self
-            .collecting
+        let read_at = &self.forest.snapshot().read_at;
+        let ageing = read_at
             .iter()
+            .filter(|(project, _)| {
+                self.dated
+                    .as_ref()
+                    .is_none_or(|dated| dated.shown.contains(*project))
+            })
+            .filter_map(|(_, at)| Freshness::of(Some(*at), None, true, now));
+        let turning = self
+            .reads_shown()
+            .into_iter()
             .filter_map(|awaited| Freshness::of(None, Some(awaited), true, now));
+        let cramped = self
+            .dated
+            .iter()
+            .flat_map(|dated| &dated.cramped)
+            .filter_map(|project| phrase::shortens_in(*read_at.get(project)?, now));
 
         turning
-            .into_iter()
             .chain(ageing)
             .filter_map(|how_fresh| phrase::holds_for(how_fresh, now))
+            .chain(cramped)
             .chain(self.at_startup.retires_in(now))
             .min()
+    }
+
+    /// The reads the marks on the screen are about.
+    fn reads_shown(&self) -> Vec<&Awaited> {
+        match &self.dated {
+            None => self.collecting.iter().collect(),
+            Some(dated) => dated
+                .shown
+                .iter()
+                .filter_map(|project| Awaited::longest_for(&self.collecting, project))
+                .collect(),
+        }
+    }
+
+    /// Whether the last frame shows when a project was read that `read_at`
+    /// now dates to another instant.
+    fn dates_moved(&self, read_at: &BTreeMap<String, DateTime<Utc>>) -> bool {
+        let before = &self.forest.snapshot().read_at;
+        self.dated.as_ref().is_none_or(|dated| {
+            dated
+                .shown
+                .iter()
+                .chain(&dated.cramped)
+                .any(|project| before.get(project) != read_at.get(project))
+        })
     }
 
     /// Everything this run has to say about itself, in the order the foot
@@ -455,11 +524,22 @@ impl Shown {
     fn retail(&mut self) {
         self.tailing = tail::target(&self.forest).pane().cloned();
         self.tail = tail::tail(&self.forest);
+        self.leave_the_pane();
         if self.reading == Reading::Outstanding {
             self.reading = Reading::Superseded;
         }
         self.due = None;
         self.ask();
+    }
+
+    /// Be done with the pane that was on the band.
+    fn leave_the_pane(&mut self) {
+        if self.stillness.is_waited_on() {
+            self.panes.unwatch();
+        }
+        self.panes.done_reading();
+        self.stillness = Stillness::MOVING;
+        self.found = None;
     }
 
     /// Ask the provider for the pane the band is waiting on, where it is
@@ -485,7 +565,7 @@ impl Shown {
     /// rows on the band stand until the answer lands: a band that said it
     /// was reading the pane every time it did would say nothing else.
     fn reread(&mut self, now: DateTime<Utc>) {
-        if self.reading != Reading::Nothing || !self.due.is_some_and(|due| due <= now) {
+        if self.rereads_in(now) != Some(Duration::ZERO) {
             return;
         }
         if let Some(pane) = self.tailing.clone() {
@@ -497,10 +577,28 @@ impl Shown {
     /// way;
     /// what arms the next read is that answer landing.
     fn read(&mut self, pane: PaneKey) {
-        let rows = tail::rows_to_read(self.crop_for(&pane), self.room);
+        let (rows, crop) = self.asks_for(&pane);
         self.panes.read(&pane, rows);
+        self.asked_for = Some((rows, crop));
         self.reading = Reading::Outstanding;
         self.due = None;
+    }
+
+    /// How many rows a read of `pane` asks for now, and where they are cut.
+    fn asks_for(&self, pane: &PaneKey) -> (u16, Option<Crop>) {
+        let crop = self.crop_for(pane);
+        (tail::rows_to_read(crop, self.room), crop)
+    }
+
+    /// Whether the band has grown, or its pane is cut elsewhere, since the
+    /// read it is drawn from. A polled pane is read again within the interval
+    /// anyway, and one being waited on may draw nothing for an hour.
+    fn outgrown(&self) -> bool {
+        self.stillness.is_waited_on()
+            && self
+                .tailing
+                .as_ref()
+                .is_some_and(|pane| self.asked_for != Some(self.asks_for(pane)))
     }
 
     /// Where the reader has the tail cut the screen of the agent in `pane`,
@@ -514,8 +612,14 @@ impl Shown {
     /// where it is not going to be: no pane on the band, a read still out,
     /// or an interval too long to reach.
     fn rereads_in(&self, now: DateTime<Utc>) -> Option<Duration> {
-        self.due
-            .map(|due| (due - now).to_std().unwrap_or(Duration::ZERO))
+        if self.reading != Reading::Nothing {
+            return None;
+        }
+        let due = self.due?;
+        if self.outgrown() {
+            return Some(Duration::ZERO);
+        }
+        Some((due - now).to_std().unwrap_or(Duration::ZERO))
     }
 
     /// Take what a check of the config file found, reporting whether the
@@ -606,11 +710,42 @@ impl Shown {
                     return false;
                 }
                 let crop = self.crop_for(&pane);
+                // Judged before the crop: the provider says each time any of
+                // the pane draws.
+                let found = read.as_ref().ok().cloned();
+                let moving = found.is_none() || found != self.found;
+                self.found = found;
                 let read = tail::read(pane, read, crop);
                 let changed = read != self.tail;
                 self.tail = read;
-                self.due = due_after(now, self.drawing.tail_every);
+                self.answered_at = Some(now);
+                let (watching, after) = self.stillness.read(moving, self.drawing.tail_every);
+                match (watching, &self.tailing) {
+                    (Watching::Begins, Some(pane)) => self.panes.watch(pane),
+                    (Watching::Ends, _) => self.panes.unwatch(),
+                    _ => {}
+                }
+                self.due = due_after(now, after);
                 changed
+            }
+            Answer::Drew { pane } => {
+                let out = self.reading != Reading::Nothing;
+                let answered = self.answered_at.unwrap_or(now);
+                let polled = due_after(answered, self.drawing.tail_every);
+                let within = polled.is_none_or(|polled| now < polled);
+                if self.tailing.as_ref() == Some(&pane) && self.stillness.drew(out, within) {
+                    self.due = polled;
+                }
+                false
+            }
+            Answer::Unwatched { pane } => {
+                if self.tailing.as_ref() == Some(&pane) && self.stillness.is_waited_on() {
+                    self.stillness = Stillness::Unsaid;
+                    if self.reading == Reading::Nothing {
+                        self.due = due_after(now, self.drawing.tail_every);
+                    }
+                }
+                false
             }
             // A focus that worked is its own report: the pane is in front of
             // the reader. A refusal is said at the foot rather than on the
@@ -648,6 +783,7 @@ impl Shown {
                     self.reading = Reading::Superseded;
                 }
                 self.due = None;
+                self.leave_the_pane();
             }
             TailBand::Hidden => {
                 self.tail_band = TailBand::Shown;
@@ -1139,13 +1275,14 @@ impl Shown {
     }
 
     /// Forget the writes the read on screen has caught up with, which may
-    /// have landed before bd's answer to one of them did.
-    fn caught_up(&mut self) {
+    /// have landed before bd's answer to one of them did. Reports whether
+    /// there were any.
+    fn caught_up(&mut self) -> bool {
         let read = self.forest.snapshot();
         self.unread.read(
             |bead| read.node(bead),
             |project| read.read_at.get(project).copied(),
-        );
+        )
     }
 
     /// Go to a bead matching what has been typed into the prompt, counting
@@ -1195,11 +1332,16 @@ impl Shown {
         true
     }
 
-    fn collected(&mut self, snapshot: Snapshot) {
+    /// Take a snapshot just collected, reporting whether the screen has
+    /// changed. One that found nothing moved changes only how long ago a
+    /// project was read, and that only where a line on the screen says it.
+    fn collected(&mut self, snapshot: Snapshot) -> bool {
+        let dates_moved = self.dates_moved(&snapshot.read_at);
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
-        self.forest.refresh(snapshot);
-        self.caught_up();
+        let work_moved = self.forest.refresh(snapshot);
+        let caught_up = self.caught_up();
+        let release_moved = self.settle_release();
         // The pane is on the band's own clock. What a collection can do to
         // the band is move the selection off the pane it is showing.
         self.follow();
@@ -1210,6 +1352,7 @@ impl Shown {
         self.settle_surface();
         // Or move the bead's comments on.
         self.read_comments();
+        work_moved || dates_moved || caught_up || release_moved
     }
 
     fn apply(&mut self, action: Action) -> bool {
@@ -1228,7 +1371,7 @@ impl Shown {
             let opened = show::selected(&self.forest).is_some();
             if opened {
                 self.show = Show::default();
-                self.viewing = self.selected_bead().cloned();
+                self.view_the_selected();
                 self.settle_surface();
                 // The way back out of a window is the forest it was opened
                 // over, whatever the last one was opened over.
@@ -1291,7 +1434,8 @@ impl Shown {
 
     /// Whether the selection is still on the bead the view was opened on.
     fn bead_still_shown(&self) -> bool {
-        self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
+        let viewing = self.viewing.as_ref().map(|viewing| &viewing.bead);
+        viewing.is_some() && viewing == self.selected_bead()
     }
 
     /// Put the selected bead's id on the terminal's clipboard and say so at
@@ -1664,7 +1808,7 @@ impl Shown {
         }
         self.trail.push((came_from, self.show.clone()));
         self.show = Show::default();
-        self.viewing = Some(key);
+        self.view_the_selected();
         self.settle_surface();
         self.read_comments();
         self.moved(true);
@@ -1725,7 +1869,7 @@ impl Shown {
         while let Some((place, show)) = self.trail.pop() {
             if self.forest.go_to_place(&place) {
                 self.show = show;
-                self.viewing = self.selected_bead().cloned();
+                self.view_the_selected();
                 self.settle_ring();
                 self.settle_surface();
                 self.read_comments();
@@ -1734,6 +1878,48 @@ impl Shown {
             }
         }
         false
+    }
+
+    /// Take the bead the selection is on for the one the window is on from
+    /// now.
+    fn view_the_selected(&mut self) {
+        self.viewing = self.selected_bead().cloned().map(|bead| Viewing {
+            bead,
+            since: Utc::now(),
+        });
+        self.settle_release();
+    }
+
+    /// Hold a release back until the agents have been listed since the window
+    /// came to its bead, reporting whether that changes what the bead offers.
+    fn settle_release(&mut self) -> bool {
+        let Some(viewing) = &self.viewing else {
+            return false;
+        };
+        let offered = self.offers_a_release();
+        let listed_at = self.forest.snapshot().agents_listed_at;
+        let listed = listed_at.is_some_and(|at| at >= viewing.since);
+        self.unread.agents_listed(listed);
+        offered != self.offers_a_release()
+    }
+
+    fn offers_a_release(&self) -> bool {
+        show::selected(&self.forest)
+            .is_some_and(|node| self.unread.of(node).takes(Write::Release, node))
+    }
+
+    /// What the collector is told the view is on.
+    fn focused_on(&self) -> Focused {
+        let claim_with_no_agent =
+            show::selected(&self.forest).is_some_and(|node| offered::released_from(node).is_some());
+        Focused {
+            on: self.forest.focused_on(),
+            on_a_release_since: self
+                .viewing
+                .as_ref()
+                .filter(|_| claim_with_no_agent)
+                .map(|viewing| viewing.since),
+        }
     }
 
     /// The bead the selection is on: a bead's own row, or a tree's header,
@@ -1972,8 +2158,7 @@ fn one_line(text: &str) -> String {
 /// broken. A window goes on last because it sits over the forest rather
 /// than in place of it.
 ///
-/// Answers how many of the pane's lines the band has room for under its rule,
-/// hidden or not, so a band brought back asks for a band's worth.
+/// Answers what the frame settles for whoever draws the next one.
 #[allow(clippy::too_many_arguments)]
 fn paint(
     frame: &mut Frame,
@@ -1986,10 +2171,10 @@ fn paint(
     collecting: &[Awaited],
     lapsed: &[String],
     now: DateTime<Utc>,
-) -> u16 {
+) -> Settled {
     let bands = draw::regions(frame.area(), forest.lines().len(), tail_band);
     forest.fit(bands.forest.height as usize);
-    draw::draw(frame, bands, forest, layout, collecting, lapsed, now, foot);
+    let dated = draw::draw(frame, bands, forest, layout, collecting, lapsed, now, foot);
     draw::draw_tail(frame, bands.tail, tail);
     match over {
         Over::Nothing => {}
@@ -2022,10 +2207,22 @@ fn paint(
             }
         }
     }
-    draw::regions(frame.area(), forest.lines().len(), TailBand::Shown)
-        .tail
-        .height
-        .saturating_sub(1)
+    Settled {
+        room: draw::regions(frame.area(), forest.lines().len(), TailBand::Shown)
+            .tail
+            .height
+            .saturating_sub(1),
+        dated: Dated::on(dated, frame.buffer_mut()),
+    }
+}
+
+/// What only a finished frame can say.
+struct Settled {
+    /// How many of the pane's lines the band has room for under its rule,
+    /// hidden or not, so a band brought back asks for a band's worth.
+    room: u16,
+    /// The projects whose freshness is on the frame.
+    dated: Dated,
 }
 
 /// The window over the forest, where one is up, with what drawing it needs:
@@ -2109,8 +2306,8 @@ impl PutBack for CrosstermBackend<Stdout> {
 }
 
 impl<B: PutBack> View for Screen<B> {
-    fn collected(&mut self, snapshot: Snapshot) {
-        self.shown.collected(snapshot);
+    fn collected(&mut self, snapshot: Snapshot) -> bool {
+        self.shown.collected(snapshot)
     }
 
     fn collecting(&mut self, awaited: &[Awaited]) -> bool {
@@ -2209,8 +2406,8 @@ impl<B: PutBack> View for Screen<B> {
         }
     }
 
-    fn focused_on(&self) -> BTreeSet<BeadKey> {
-        self.shown.forest.focused_on()
+    fn focused_on(&self) -> Focused {
+        self.shown.focused_on()
     }
 
     fn follow(&mut self) -> bool {
@@ -2266,6 +2463,7 @@ impl<B: PutBack> View for Screen<B> {
             pictured,
             read,
             unread,
+            dated,
             ..
         } = &mut self.shown;
         let over = match showing {
@@ -2304,7 +2502,7 @@ impl<B: PutBack> View for Screen<B> {
             background: drawing.background,
         };
         self.terminal.draw(|frame| {
-            *room = paint(
+            let settled = paint(
                 frame,
                 forest,
                 &drawing.layout,
@@ -2315,7 +2513,9 @@ impl<B: PutBack> View for Screen<B> {
                 collecting,
                 lapsed,
                 now,
-            )
+            );
+            *room = settled.room;
+            *dated = Some(settled.dated);
         })?;
         Ok(())
     }
@@ -2334,6 +2534,7 @@ mod tests {
     mod driven;
     mod fold_keys;
     mod sessions;
+    mod still;
 
     use super::*;
     use crate::app::Wanted;
@@ -2374,6 +2575,7 @@ mod tests {
     use ratatui::layout::Rect;
     use ratatui::style::{Modifier, Style};
     use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
     use std::os::fd::AsRawFd;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
@@ -2835,6 +3037,9 @@ mod tests {
             read_at: BTreeMap::new(),
             vouched_elsewhere: Default::default(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             collected: trees,
             out_of_focus: BTreeSet::new(),
             projects: vec!["grove".to_string()],
@@ -3124,9 +3329,27 @@ mod tests {
     struct Asking {
         reads: Arc<Mutex<Vec<String>>>,
         focuses: Arc<Mutex<Vec<String>>>,
+        /// Each watch as it began, and `-` for each time one was ended.
+        watches: Arc<Mutex<Vec<String>>>,
+        /// How many reads had been asked for each time reading was done with.
+        done_after: Arc<Mutex<Vec<usize>>>,
     }
 
     impl Asking {
+        fn done_after(&self) -> Vec<usize> {
+            self.done_after
+                .lock()
+                .expect("no test panics holding this")
+                .clone()
+        }
+
+        fn watches(&self) -> Vec<String> {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .clone()
+        }
+
         fn reads(&self) -> Vec<String> {
             self.reads
                 .lock()
@@ -3155,6 +3378,28 @@ mod tests {
                 .lock()
                 .expect("no test panics holding this")
                 .push(pane.id.clone());
+        }
+
+        fn watch(&self, pane: &PaneKey) {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .push(pane.id.clone());
+        }
+
+        fn unwatch(&self) {
+            self.watches
+                .lock()
+                .expect("no test panics holding this")
+                .push("-".to_string());
+        }
+
+        fn done_reading(&self) {
+            let reads = self.reads().len();
+            self.done_after
+                .lock()
+                .expect("no test panics holding this")
+                .push(reads);
         }
     }
 
@@ -3919,7 +4164,11 @@ mod tests {
             .snapshot()
             .node(&bead("grove", "ark-7d8"))
             .expect("the bead is read");
-        assert_eq!(shown.unread.of(node), crate::view::unread::Unread::Nothing);
+        assert_eq!(
+            shown.unread.of(node),
+            crate::view::unread::Unread::AgentsUnlisted,
+            "nothing is left for a read to catch up with"
+        );
     }
 
     /// A click on a Button presses it, and the column it landed in decides
@@ -6267,6 +6516,27 @@ mod tests {
         assert!(shown.bead_still_shown(), "the way back closed the window");
     }
 
+    /// A listing made while the window was on one bead was made before the
+    /// reader came to the next, so each waits for one of its own.
+    #[test]
+    fn each_bead_the_window_comes_to_waits_for_the_agents_to_be_listed() {
+        let mut shown = shown_on_the_bead_that_names_beads();
+        let unlisted = |shown: &Shown| {
+            let node = show::selected(&shown.forest).expect("the window is on a bead");
+            shown.unread.of(node) == crate::view::unread::Unread::AgentsUnlisted
+        };
+        assert!(unlisted(&shown), "the bead it was opened on");
+
+        shown.unread.agents_listed(true);
+        assert!(shown.apply(Action::NextRelated));
+        assert!(shown.follow_related());
+        assert!(unlisted(&shown), "the bead followed to");
+
+        shown.unread.agents_listed(true);
+        assert!(shown.retrace());
+        assert!(unlisted(&shown), "the bead gone back to");
+    }
+
     /// On the bead the window was opened on there is nowhere further back, and
     /// saying so is what leaves the view for the forest.
     #[test]
@@ -7026,6 +7296,211 @@ mod tests {
 
         assert_eq!(panes.reads(), filled);
         assert_eq!(shown.rereads_in(answered + EVERY), None);
+    }
+
+    /// The band over a pane that has stopped changing: read at each interval
+    /// until it is waited on. Hands back when the last answer landed.
+    fn waiting_on_a_still_pane() -> (Shown, Asking, DateTime<Utc>) {
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        let mut now = an_instant();
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now);
+        while panes.watches().is_empty() {
+            now += EVERY;
+            shown.reread(now);
+            assert!(panes.reads().len() < 10, "the pane is never waited on");
+            shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now);
+        }
+        assert_eq!(panes.watches(), [A_SELECTED_PANE]);
+        (shown, panes, now)
+    }
+
+    fn drew(pane: &str) -> Answer {
+        Answer::Drew {
+            pane: pane_key(pane),
+        }
+    }
+
+    #[test]
+    fn a_still_pane_is_not_read_until_it_draws() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.reread(now + EVERY * 8);
+        assert_eq!(panes.reads().len(), read_so_far, "it drew nothing");
+
+        assert!(!shown.tailed(drew(A_SELECTED_PANE), now + EVERY * 8));
+        shown.reread(now + EVERY * 8);
+        assert_eq!(panes.reads().len(), read_so_far + 1);
+    }
+
+    /// The interval holds however fast a pane draws.
+    #[test]
+    fn a_pane_that_draws_at_once_is_read_no_sooner_than_its_interval() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.tailed(drew(A_SELECTED_PANE), now + EVERY / 5);
+
+        assert_eq!(shown.rereads_in(now + EVERY / 5), Some(EVERY * 4 / 5));
+        shown.reread(now + EVERY / 5);
+        assert_eq!(panes.reads().len(), read_so_far);
+    }
+
+    #[test]
+    fn a_pane_that_starts_changing_is_polled_again() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let later = now + EVERY * 8;
+        shown.tailed(drew(A_SELECTED_PANE), later);
+        shown.reread(later);
+
+        assert!(shown.tailed(read(A_SELECTED_PANE, &["something new"]), later));
+
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(later), Some(EVERY));
+    }
+
+    /// A pane that draws nothing can still be read out of date: the band
+    /// grows with the forest, and asks for as many rows as it has.
+    #[test]
+    fn a_still_pane_is_read_again_once_the_band_has_room_for_more_of_it() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        let read_so_far = panes.reads().len();
+
+        shown.room = tail::LINES + 7;
+
+        assert_eq!(shown.rereads_in(now), Some(Duration::ZERO));
+        shown.reread(now);
+        assert_eq!(
+            panes.reads()[read_so_far..],
+            [format!("{A_SELECTED_PANE} {}", tail::LINES + 7)]
+        );
+    }
+
+    #[test]
+    fn a_pane_the_provider_stops_speaking_for_is_polled() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+
+        shown.tailed(
+            Answer::Unwatched {
+                pane: pane_key(A_SELECTED_PANE),
+            },
+            now,
+        );
+
+        for turn in 1..10 {
+            assert_eq!(shown.rereads_in(now + EVERY * (turn - 1)), Some(EVERY));
+            shown.reread(now + EVERY * turn);
+            shown.tailed(read(A_SELECTED_PANE, &["what it says"]), now + EVERY * turn);
+        }
+        assert_eq!(panes.watches(), [A_SELECTED_PANE], "and not watched again");
+    }
+
+    /// herdr says each time any of a pane draws, the rows a crop leaves off
+    /// among them.
+    #[test]
+    fn a_pane_changing_only_where_it_is_cropped_is_not_waited_on() {
+        let (mut shown, panes) = shown_cropping_claude_code_over("claude");
+        let now = an_instant();
+        shown.tailed(read(A_SELECTED_PANE, &A_CLAUDE_CODE_SCREEN), now);
+        let drawn = shown.tail.clone();
+
+        for turn in 0..10 {
+            let mut screen = A_CLAUDE_CODE_SCREEN.map(str::to_string);
+            let last = screen.len() - 1;
+            screen[last] = format!("{} {turn}", screen[last]);
+            let screen: Vec<&str> = screen.iter().map(String::as_str).collect();
+            shown.tailed(read(A_SELECTED_PANE, &screen), now);
+            assert_eq!(shown.tail, drawn, "the change is where the crop cuts");
+        }
+
+        assert_eq!(panes.watches(), Vec::<String>::new());
+    }
+
+    /// A pane nobody could read is not known to be still, and its refusal
+    /// comes off the band as soon as it can be read again.
+    #[test]
+    fn a_pane_that_cannot_be_read_stays_polled() {
+        let refused = || Answer::Read {
+            pane: pane_key(A_SELECTED_PANE),
+            read: Err(RunFailure::not_installed("herdr", "no such file")),
+        };
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+
+        for turn in 0..10 {
+            let now = an_instant() + EVERY * turn;
+            shown.reread(now);
+            shown.tailed(refused(), now);
+            assert_eq!(shown.rereads_in(now), Some(EVERY));
+        }
+        assert_eq!(panes.watches(), Vec::<String>::new());
+
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        shown.tailed(refused(), now);
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(now), Some(EVERY));
+    }
+
+    /// The provider is told before the next pane is asked for, so what it
+    /// lets go of is never what it opened for that pane.
+    #[test]
+    fn hiding_the_band_or_moving_on_is_the_end_of_reading_its_pane() {
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), an_instant());
+        let opened = panes.done_after().len();
+        let reads = panes.reads().len();
+
+        press(&mut shown, KeyCode::Char('t'));
+        assert_eq!(panes.done_after()[opened..], [reads]);
+
+        let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+        shown.tailed(read(A_SELECTED_PANE, &["what it says"]), an_instant());
+        to_the_last_row(&mut shown);
+        assert_eq!(panes.done_after().get(opened), Some(&reads));
+        assert!(panes.reads().len() > reads, "the next pane was asked for");
+    }
+
+    /// The first read of a pane is news of it whatever the last pane showed,
+    /// so two that show the same are each waited on after as many reads.
+    #[test]
+    fn a_pane_showing_what_the_last_one_did_is_not_taken_for_still() {
+        let waited_on_after_leaving_one_that_says = |said: &str| {
+            let (mut shown, panes) = shown_asking(a_staffed_grove(6));
+            let mut now = an_instant();
+            shown.tailed(read(A_SELECTED_PANE, &[said]), now);
+            to_the_last_row(&mut shown);
+            let asked = panes.reads().last().cloned().expect("a pane is asked for");
+            let (pane, _) = asked.split_once(' ').expect("the pane, then the rows");
+            (1..10).find(|_| {
+                shown.reread(now);
+                shown.tailed(read(pane, &["what this one says"]), now);
+                now += EVERY;
+                !panes.watches().is_empty()
+            })
+        };
+
+        let after_another = waited_on_after_leaving_one_that_says("something else");
+        assert!(after_another.is_some());
+        assert_eq!(
+            waited_on_after_leaving_one_that_says("what this one says"),
+            after_another
+        );
+    }
+
+    /// Word of a pane the band has left says nothing of the one it is on.
+    #[test]
+    fn moving_on_or_hiding_the_band_ends_the_watch() {
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        press(&mut shown, KeyCode::Char('t'));
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        assert_eq!(shown.rereads_in(now), None);
+
+        let (mut shown, panes, now) = waiting_on_a_still_pane();
+        to_the_last_row(&mut shown);
+        assert_eq!(panes.watches(), [A_SELECTED_PANE, "-"]);
+        let read_so_far = panes.reads();
+        shown.tailed(drew(A_SELECTED_PANE), now);
+        shown.reread(now);
+        assert_eq!(panes.reads(), read_so_far);
     }
 
     /// A pane that has said nothing new since the last read is the common

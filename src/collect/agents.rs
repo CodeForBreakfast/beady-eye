@@ -1,15 +1,17 @@
 //! What the sessions on this machine answer about their panes, whichever
 //! program answers it.
 //!
-//! Four questions, and `bdi` asks a session nothing else. How one reaches a
+//! Five questions, and `bdi` asks a session nothing else. How one reaches a
 //! session — herdr's command line today, another multiplexer some day — is an
 //! adapter's business, and this is the line it stays behind.
 //!
-//! All four are answered in full here. The two that must not hold up the
+//! All five are answered in full here. The three that must not hold up the
 //! thread reading keys are made asynchronous in `collect::panes`, once, over
 //! whichever provider a run was given.
 
-use crate::collect::run::RunFailure;
+use std::time::SystemTime;
+
+use crate::collect::run::{LeftRunning, RunFailure};
 use crate::model::types::{Pane, PaneKey};
 
 /// The agent provider: the sessions on this machine, the panes each holds,
@@ -26,15 +28,46 @@ pub trait Agents: Send + Sync {
     /// not running holds no pane and is not here.
     fn sessions(&self) -> Result<Vec<String>, RunFailure>;
 
+    /// The same, asked outright by a provider that otherwise keeps its answer.
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        self.sessions()
+    }
+
+    /// Whether `sessions` may answer as it last did, so that a session can
+    /// have started with nothing there to say so.
+    fn keeps_its_sessions(&self) -> bool {
+        false
+    }
+
     /// Every pane one session holds, each with where it is working and what
     /// it is showing.
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure>;
+
+    /// When the server answering for `session` started, where the provider
+    /// can say without starting a process. A session under the same name
+    /// whose server started at another time holds other panes, so a view keeps
+    /// what one listed for a while only where this is known. A provider that
+    /// lists for next to nothing need not say.
+    fn server_started_at(&self, _session: &str) -> Option<SystemTime> {
+        None
+    }
 
     /// The last `lines` rows one pane drew, in the styling it drew them in.
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure>;
 
     /// Bring a pane to the front. The only write `bdi` makes to an agent provider.
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure>;
+
+    /// Hear each time a pane draws, starting with once for how it stands.
+    /// Nothing where this provider cannot say, which leaves a pane to be
+    /// read again and again.
+    fn watch(&self, _pane: &PaneKey) -> Option<LeftRunning> {
+        None
+    }
+
+    /// Nobody is reading a pane any more, so let go of anything kept open to
+    /// read one with. The next `read` opens what it needs again.
+    fn done_reading(&self) {}
 }
 
 /// No provider, for a run that reports nothing from a pane. It says it is
@@ -79,8 +112,20 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).sessions()
     }
 
+    fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
+        (**self).sessions_now()
+    }
+
+    fn keeps_its_sessions(&self) -> bool {
+        (**self).keeps_its_sessions()
+    }
+
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         (**self).list(session)
+    }
+
+    fn server_started_at(&self, session: &str) -> Option<SystemTime> {
+        (**self).server_started_at(session)
     }
 
     fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
@@ -89,6 +134,14 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
 
     fn focus(&self, pane: &PaneKey) -> Result<(), RunFailure> {
         (**self).focus(pane)
+    }
+
+    fn watch(&self, pane: &PaneKey) -> Option<LeftRunning> {
+        (**self).watch(pane)
+    }
+
+    fn done_reading(&self) {
+        (**self).done_reading();
     }
 }
 
@@ -101,6 +154,17 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
 
+    #[test]
+    fn a_shared_provider_is_asked_outright_which_sessions_it_runs() {
+        let shared: Arc<dyn Agents> = Arc::new(Fake::with_a_session_started_unseen("kadath"));
+
+        assert_eq!(shared.sessions().expect("it answers"), [A_SESSION]);
+        assert_eq!(
+            shared.sessions_now().expect("it answers"),
+            [A_SESSION, "kadath"]
+        );
+    }
+
     /// A run holds its provider as an `Arc` and asks it through that, so every
     /// question this crate ever puts to a provider goes through the forwarding
     /// impl rather than to the adapter directly. Nothing else reaches it: the
@@ -109,7 +173,9 @@ mod tests {
     #[test]
     fn a_shared_provider_answers_as_the_one_it_holds() {
         let alone = Fake::holding(vec![pane("w:p1", "/srv/work", PaneStatus::Idle)])
-            .showing("w:p1", ["what the pane drew"]);
+            .showing("w:p1", ["what the pane drew"])
+            .listed_by_a_process()
+            .started_at(SystemTime::UNIX_EPOCH);
         let shared: Arc<dyn Agents> = Arc::new(alone);
 
         assert_eq!(shared.name(), THE_FAKE);
@@ -120,6 +186,11 @@ mod tests {
         assert_eq!(
             shared.list(A_SESSION).expect("the provider holds one pane")[0].pane_id,
             "w:p1"
+        );
+        assert!(shared.keeps_its_sessions());
+        assert_eq!(
+            shared.server_started_at(A_SESSION),
+            Some(SystemTime::UNIX_EPOCH)
         );
         assert_eq!(
             shared.read(&key("w:p1"), 1).expect("the pane was staged"),
@@ -236,6 +307,9 @@ pub mod testing {
         unanswering: BTreeMap<String, RunFailure>,
         reads: BTreeMap<PaneKey, Result<Vec<String>, RunFailure>>,
         focus: Option<RunFailure>,
+        listed_by_a_process: bool,
+        started_at: Option<SystemTime>,
+        starting_unseen: Option<String>,
         asked: Mutex<Vec<Asked>>,
     }
 
@@ -263,6 +337,43 @@ pub mod testing {
         /// to list its panes rather than answering.
         pub fn not_answering_for(mut self, session: &str, failure: RunFailure) -> Self {
             self.unanswering.insert(session.to_string(), failure);
+            self
+        }
+
+        /// This provider, starting a process for each listing, keeping the
+        /// sessions it listed and saying when each server started, as herdr
+        /// does.
+        pub fn listed_by_a_process(mut self) -> Self {
+            self.listed_by_a_process = true;
+            self.started_at.get_or_insert(SystemTime::UNIX_EPOCH);
+            self
+        }
+
+        /// This provider, with the server of each session started at `at`.
+        pub fn started_at(mut self, at: SystemTime) -> Self {
+            self.started_at = Some(at);
+            self
+        }
+
+        /// This provider, unable to say when any server started.
+        pub fn started_at_no_known_time(mut self) -> Self {
+            self.started_at = None;
+            self
+        }
+
+        /// A provider running `session` with one pane in it, started unseen.
+        pub fn with_a_session_started_unseen(session: &str) -> Self {
+            Self::holding(vec![in_session(
+                pane("w:p1", "/srv/work", PaneStatus::Idle),
+                session,
+            )])
+            .starting_unseen(session)
+        }
+
+        /// This provider, with `session` started since it last listed the
+        /// ones it runs and nothing to say so.
+        pub fn starting_unseen(mut self, session: &str) -> Self {
+            self.starting_unseen = Some(session.to_string());
             self
         }
 
@@ -315,6 +426,12 @@ pub mod testing {
         }
 
         fn sessions(&self) -> Result<Vec<String>, RunFailure> {
+            let mut sessions = self.sessions_now()?;
+            sessions.retain(|session| self.starting_unseen.as_ref() != Some(session));
+            Ok(sessions)
+        }
+
+        fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
             self.note(Asked::Sessions);
             if let Some(failure) = &self.sessions {
                 return Err(failure.clone());
@@ -346,6 +463,14 @@ pub mod testing {
                 .filter(|pane| pane.session == session)
                 .cloned()
                 .collect())
+        }
+
+        fn keeps_its_sessions(&self) -> bool {
+            self.listed_by_a_process
+        }
+
+        fn server_started_at(&self, _session: &str) -> Option<SystemTime> {
+            self.started_at
         }
 
         fn read(&self, pane: &PaneKey, lines: u16) -> Result<Vec<String>, RunFailure> {
