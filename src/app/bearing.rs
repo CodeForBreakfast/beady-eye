@@ -1318,14 +1318,21 @@ mod tests {
 
     /// A claim naming a pane that is gone is a finding, except beneath a bead
     /// whose own claim is live, in whatever project and tree that one is. So a
-    /// lease let go there changes what is said of the drawn bead.
+    /// lease let go there changes what is said of the drawn bead, one bead up
+    /// or two.
     #[test]
     fn a_lease_let_go_above_a_drawn_bead_is_drawn_at_once() {
-        for above in ["dun-7", "fer-7"] {
+        for above in ["dun-7", "dun-9", "fer-7", "fer-13"] {
             let mut beads = dunwich_and_ferry();
-            let claimed = row(&mut beads, "dun-1");
+            let claimed = row(&mut beads, "dun-1.1");
             claimed["status"] = "in_progress".into();
             claimed["metadata"] = json!({"agent_pane": "w:gone"});
+            for (project, id, on) in [(0, "dun-9", "dun-7"), (1, "fer-13", "fer-7")] {
+                let on_a_drawn_bead = json!([{"depends_on_id": "dun-1.1", "type": "blocks"}]);
+                row(&mut beads, on)["dependencies"] = on_a_drawn_bead;
+                files(&mut beads, project, json!({ "id": id }));
+                waits_on(row(&mut beads, id), on);
+            }
             let covering = row(&mut beads, above);
             covering["status"] = "in_progress".into();
             covering["assignee"] = "Mira Vance".into();
@@ -1337,7 +1344,8 @@ mod tests {
             let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
 
             assert_eq!(after, rebuilt, "{above}");
-            assert_ne!(after.trees, before.trees, "{above}");
+            let findings = |drawn: &Snapshot| drawn.trees[0].counts.anomalies;
+            assert_eq!((findings(&before), findings(&after)), (0, 1), "{above}");
         }
     }
 
@@ -1506,8 +1514,8 @@ mod tests {
     /// The view is on `dun-1`, whose child is worked in `w:p1`, and an agent
     /// session live in `w:p7` watches it. `w:p2`, `w:p5` and `w:p7` are on
     /// beads the view leaves out, `w:p3` is on none, and two of ferry's beads
-    /// name `w:p6`.
-    fn seven_panes() -> Vec<Pane> {
+    /// name `w:p6`. `w:p8` is in a directory no project covers.
+    fn panes_at_work() -> Vec<Pane> {
         let working = |id: &str, project: &str| pane(id, project, PaneStatus::Working);
         vec![
             working("w:p1", DUNWICH),
@@ -1515,6 +1523,7 @@ mod tests {
             working("w:p3", FERRY),
             working("w:p5", DUNWICH),
             working("w:p6", FERRY),
+            working("w:p8", "/srv/elsewhere"),
             holding_agent(working("w:p7", FERRY), "77bf"),
         ]
     }
@@ -1557,10 +1566,10 @@ mod tests {
             collection.collect(&cfg, &panes, &trackers, wanted, Filter::All, at)
         };
         let (mut standing, mut rebuilt) = (Collection::default(), Collection::default());
-        draw(&mut rebuilt, seven_panes(), 0);
+        draw(&mut rebuilt, panes_at_work(), 0);
         rebuilt.forget_the_last_drawing();
         [
-            draw(&mut standing, seven_panes(), 0),
+            draw(&mut standing, panes_at_work(), 0),
             draw(&mut standing, later.clone(), 20),
             draw(&mut rebuilt, later, 20),
         ]
@@ -1600,7 +1609,7 @@ mod tests {
             }),
         ];
         for (what, change) in changes {
-            let mut panes = seven_panes();
+            let mut panes = panes_at_work();
             change(&mut panes);
 
             let [before, after, rebuilt] = drawn_of_the_panes(panes);
@@ -1612,7 +1621,7 @@ mod tests {
 
     #[test]
     fn a_change_to_a_pane_that_something_drawn_shows_is_drawn_at_once() {
-        let changes: [PaneChange; 12] = [
+        let changes: [PaneChange; 13] = [
             ("the status of one on a drawn bead", |panes| {
                 held(panes, "w:p1").agent_status = PaneStatus::Blocked;
             }),
@@ -1639,23 +1648,23 @@ mod tests {
                 panes.retain(|pane| pane.pane_id != "w:p1");
             }),
             ("one that starts", |panes| {
-                panes.push(pane("w:p8", FERRY, PaneStatus::Working));
+                panes.push(pane("w:p9", FERRY, PaneStatus::Working));
             }),
             ("one that moves to another project", |panes| {
                 held(panes, "w:p2").cwd = DUNWICH.into();
             }),
-            ("one that comes to name a bead", |panes| {
-                held(panes, "w:p3").display_agent = Some("fer-2".to_string());
+            ("one that comes to name a drawn bead", |panes| {
+                held(panes, "w:p2").display_agent = Some("dun-1.1".to_string());
             }),
-            (
-                "one no configured project holds, as it says something",
-                |panes| {
-                    held(panes, "w:p3").cwd = "/srv/elsewhere".into();
-                },
-            ),
+            ("one that ends as another starts in its place", |panes| {
+                held(panes, "w:p2").pane_id = "w:p9".to_string();
+            }),
+            ("the status of one in no project", |panes| {
+                held(panes, "w:p8").agent_status = PaneStatus::Blocked;
+            }),
         ];
         for (what, change) in changes {
-            let mut panes = seven_panes();
+            let mut panes = panes_at_work();
             change(&mut panes);
 
             let [before, after, rebuilt] = drawn_of_the_panes(panes);

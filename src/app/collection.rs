@@ -3142,7 +3142,6 @@ when = {{ labels = "human-move", issue_type = "gate" }}
                 "the filter",
                 Drawing {
                     filter: Filter::LiveAgents,
-                    panes: no_panes(),
                     ..Drawing::of(DUNWICH_TREE)
                 },
             ),
@@ -3210,10 +3209,85 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             assert!(
                 before.collected != after.collected
                     || before.trees != after.trees
-                    || before.agents != after.agents,
+                    || before.agents != after.agents
+                    || before.filter != after.filter,
                 "{what} changes what is drawn"
             );
             assert_eq!(after, fresh, "{what}");
+        }
+    }
+
+    /// Trackers whose watcher says how far it can be relied on.
+    struct WatcherSays {
+        trackers: Fakes,
+        unanswered: BTreeSet<String>,
+        behind: BTreeSet<String>,
+        is_down: bool,
+    }
+
+    impl WatcherSays {
+        fn nothing() -> Self {
+            Self {
+                trackers: dunwich(),
+                unanswered: BTreeSet::new(),
+                behind: BTreeSet::new(),
+                is_down: false,
+            }
+        }
+    }
+
+    impl Trackers for WatcherSays {
+        fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
+            self.trackers.of(project)
+        }
+
+        fn unanswered_by_the_watcher(&self) -> BTreeSet<String> {
+            self.unanswered.clone()
+        }
+
+        fn behind_the_journal(&self) -> BTreeSet<String> {
+            self.behind.clone()
+        }
+
+        fn the_watcher_is_down(&self) -> bool {
+            self.is_down
+        }
+    }
+
+    #[test]
+    fn what_the_watcher_says_of_itself_is_drawn_at_once() {
+        let named = || BTreeSet::from(["dunwich".to_string()]);
+        let says = [
+            WatcherSays {
+                unanswered: named(),
+                ..WatcherSays::nothing()
+            },
+            WatcherSays {
+                behind: named(),
+                ..WatcherSays::nothing()
+            },
+            WatcherSays {
+                is_down: true,
+                ..WatcherSays::nothing()
+            },
+        ];
+        let drawn = |standing: &mut Collection, trackers: &WatcherSays| {
+            let (cfg, wanted) = (one_project(), dunwich_alone());
+            let drawn = standing.collect(&cfg, &panes(), trackers, &wanted, Filter::All, now());
+            (
+                drawn.unanswered_by_the_watcher,
+                drawn.behind_the_journal,
+                drawn.watcher_down,
+            )
+        };
+        for later in says {
+            let mut standing = Collection::default();
+            let before = drawn(&mut standing, &WatcherSays::nothing());
+
+            let after = drawn(&mut standing, &later);
+
+            assert_ne!(after, before);
+            assert_eq!(after, drawn(&mut Collection::default(), &later));
         }
     }
 
