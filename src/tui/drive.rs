@@ -948,7 +948,10 @@ fn answered(
         Event::Clicked { row, .. } => view.clicked(row),
         Event::Scrolled(notch) => view.scrolled(notch),
         Event::Resize => true,
-        Event::Changed(wanted) => asked_for(view, outstanding, wanted),
+        Event::Changed(wanted) => {
+            reading.moved(&wanted);
+            asked_for(view, outstanding, wanted)
+        }
         Event::Taking(stopped) => view.taking(stopped),
         Event::Covered(covered) => {
             reading.covered(&covered, Utc::now());
@@ -957,7 +960,10 @@ fn answered(
         Event::Vouched { project, as_of } => {
             let now = Utc::now();
             let as_of = as_of.unwrap_or(now);
+            // The rows on the screen are not the ones vouched for while the
+            // redraw for a new focus is on its way, which brings the date.
             reading.vouched(&project, as_of, outstanding.awaits(&project), now)
+                && focus.is_answered()
                 && view.vouched(&project, as_of)
         }
         Event::Collected(snapshot) => {
@@ -1257,6 +1263,8 @@ pub(super) mod tests {
         /// Whether every collection brings back what the screen already says.
         collections_find_nothing_moved: bool,
         collected: usize,
+        /// The date each snapshot shown gave arkham's rows.
+        arkham_read_at: Vec<Option<DateTime<Utc>>>,
         /// Each project the view was told is still current, and as of when.
         vouched: Vec<(String, DateTime<Utc>)>,
         /// What each look that drew nothing told the view.
@@ -1356,8 +1364,10 @@ pub(super) mod tests {
     }
 
     impl View for Recorder {
-        fn collected(&mut self, _snapshot: Snapshot) -> bool {
+        fn collected(&mut self, snapshot: Snapshot) -> bool {
             self.collected += 1;
+            self.arkham_read_at
+                .push(snapshot.read_at.get("arkham").copied());
             !self.collections_find_nothing_moved
         }
 
@@ -3786,6 +3796,52 @@ pub(super) mod tests {
         assert_eq!(read, []);
         assert_eq!(view.vouched, [("arkham".to_string(), as_of)]);
         assert!(view.awaited.is_empty(), "{:?}", view.awaited);
+    }
+
+    /// A vouch heard while a read is out dates what the read brings, unless
+    /// news of the project came after it: those are other rows.
+    #[test]
+    fn news_of_a_project_ends_a_vouch_heard_before_it() {
+        let read_at = Utc::now() - TimeDelta::seconds(20);
+        let vouched_at = Utc::now() - TimeDelta::seconds(10);
+        let brought = || {
+            Event::Collected(Box::new(Snapshot {
+                read_at: BTreeMap::from([("arkham".to_string(), read_at)]),
+                ..a_snapshot()
+            }))
+        };
+        let last_dated = |events: Vec<Event>| {
+            let reading = a_run_reading(nothing_armed());
+            let (_, view) = reads_asked_for(reading, events, Duration::from_millis(50));
+            view.arkham_read_at.last().copied().flatten()
+        };
+        let news = || Event::Changed(arkham());
+        let vouch = || vouched("arkham", Some(vouched_at));
+
+        assert_eq!(
+            last_dated(vec![news(), vouch(), brought()]),
+            Some(vouched_at)
+        );
+        assert_eq!(
+            last_dated(vec![news(), vouch(), news(), brought(), brought()]),
+            Some(read_at)
+        );
+    }
+
+    /// The last read's rows are not on the screen while the redraw for a new
+    /// focus is on its way, so a vouch for them dates none that are.
+    #[test]
+    fn an_answer_heard_under_a_focus_since_left_dates_nothing_on_the_screen() {
+        let (_, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![
+                Event::Key(key(KeyCode::Char('F'))),
+                vouched("arkham", Some(Utc::now())),
+            ],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(view.vouched, []);
     }
 
     /// A watcher that still cannot reach a tracker gives no time, and the

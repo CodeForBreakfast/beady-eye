@@ -2054,8 +2054,10 @@ view dates the project's rows by the time that answer gives, and puts off the
 project's poll, as a read that found nothing would. The date is the answer's
 and not the moment it came, because the watcher also sends one to say that a
 project has lapsed. An answer that comes while a read of the project is on its
-way dates the rows that read brings, not the older ones on the screen. A poll
-that comes round while the watcher is answering for the project is put off too,
+way dates the rows that read brings, not the older ones on the screen, unless
+the project moves again first. An answer dates only the rows it was about, so
+older rows from a watcher that has taken over keep their own date. A poll that
+comes round while the watcher is answering for the project is put off too,
 since the watcher says when the project moves. Where the watcher reaches the
 project another way, the view reads it for itself, and each answer about it
 starts a read, as it does for `bdi web`.
