@@ -1063,13 +1063,15 @@ the tracker has stopped answering; `tail_refresh_millis` is how often the tail
 asks herdr for the selected pane while the pane is changing. A pane that has
 stopped changing is read again when herdr says it has drawn.
 
-`agent_refresh_seconds` is how long the view keeps what a herdr session last
-said of its agents before it asks again. The default is 10, and 0 asks each
-time the view reads a project. Asking starts a `herdr` process for each
-session, and a view of many projects reads one about every second, so a quiet
-view spends much of its CPU there. In return, a change to an agent shows up to
-that much later, about half of it on average. That covers its status and
-title, an agent starting or leaving, and a herdr server that was killed.
+The view asks each herdr session for its agents as it reads a project, and
+`agent_refresh_seconds` is the least time between one ask and the next. The
+default is 10, and 0 asks at every read. Asking starts a `herdr` process for
+each session, and a view of many projects reads one about every second, so a
+quiet view spends much of its CPU there. In return, a change to an agent shows
+up to that much later than asking at every read would show it. That covers its
+status and title, an agent starting or leaving, and a herdr server that was
+killed. A lower number than the time between reads changes nothing, so a view
+of one project that is read every 30 seconds asks every 30 seconds.
 
 These wait for no interval: a view opening, the refresh key, a herdr session
 starting or stopping, and anything the view is about to say is wrong because

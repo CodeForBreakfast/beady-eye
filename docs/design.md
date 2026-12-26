@@ -2039,7 +2039,11 @@ is younger than `[tui] agent_refresh_seconds`**, ten by default, and asks the
 session again once it is not. A collection that comes back over a kept listing
 says when the next is due, and the loop has the agents listed then if no
 project's news has by that time. A view that rarely reads a project would
-otherwise go on showing them as they were. These list at once:
+otherwise go on showing them as they were. So an agent's change shows at most
+one interval later than it would with every collection listing. A collection
+that listed every session itself says no time, and the next one lists or says.
+The interval only ever takes listings away: a view of one project read every
+30 seconds lists every 30 seconds. These list at once:
 
 - **the first collection and `^R`**, and a config the reader has written, which
   each ask for everything;

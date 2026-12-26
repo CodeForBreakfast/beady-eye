@@ -3416,6 +3416,8 @@ pub(super) mod tests {
         assert!(*at >= due);
     }
 
+    /// Keeping a listing only ever takes listings away, so none is added
+    /// between one collection that lists and the next.
     #[test]
     fn agents_listed_at_the_last_collection_are_due_at_no_time_of_their_own() {
         let asked = asked_once_left_alone(
