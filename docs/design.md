@@ -2036,6 +2036,25 @@ with the projects dated by the later read. What a drawing is made from is
 noted before it is made, so what the watcher says meanwhile is drawn by the
 next.
 
+**Nor does one whose changes reach nothing drawn.** A project read again is
+compared with what it last answered, bead by bead, and the trees already drawn
+are handed on unless a change could alter them. These could:
+
+- a change to a drawn bead, to one it names by an edge, or to one it hangs
+  beneath in any project;
+- a new edge to any of those, and a bead filed under an id something waits on
+  and no project held;
+- bd saying anything else of whether one of them is ready;
+- a pane that a bead takes, lets go or contests, since the panes with no bead
+  and the conflicts are said wherever the bead is;
+- a root that comes or goes, on a board with no focus. On a focused one, only
+  a root whose tree holds one of those beads;
+- a project that fails or recovers.
+
+Beads are told apart here by id alone, and a change that cannot be placed
+draws, so this can draw for nothing and never leaves a change undrawn. The
+time the project is next read is taken from the new answer either way.
+
 **A project's links are worked out once for each read of it.** When one
 project moves, how the others' beads nest is kept, and only the beads naming
 something their own project lacks are looked at for edges that cross.

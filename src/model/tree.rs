@@ -334,6 +334,20 @@ impl Nesting {
         tied.into_iter().map(|at| &self.by_id.beads[at])
     }
 
+    /// The beads the one by `id` hangs beneath in this answer.
+    pub fn over<'s>(&'s self, id: &str) -> impl Iterator<Item = &'s Arc<Bead>> + 's {
+        self.by_id
+            .place_of(id)
+            .into_iter()
+            .flat_map(|at| &self.over[at])
+            .map(|&over| &self.by_id.beads[over])
+    }
+
+    /// Whether any bead of the answer carries the prefix `id` does.
+    pub fn carries_the_prefix_of(&self, id: &str) -> bool {
+        self.by_id.prefixes.contains(prefix_of(id))
+    }
+
     /// Order the answer into a tree under one root.
     ///
     /// A bead has as many places as there are ways down to it, and is drawn

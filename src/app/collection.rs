@@ -32,6 +32,7 @@ use crate::model::tree::{self, Across, Assembled, Unreachable};
 use crate::model::types::{Bead, Pane};
 use crate::model::watching::{self, ProjectWatchers};
 
+use super::bearing::{Bearing, Reader};
 use super::tracker::{
     open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt, Refresh, RootUnread,
     Tailed,
@@ -220,6 +221,9 @@ pub struct Collection {
     /// The last drawing, for a collection that finds nothing it was made
     /// from has moved.
     last_drawn: Option<LastDrawn>,
+    /// Each project read again since the last drawing, with the answer that
+    /// was drawn from, or nothing where the project gave none then or since.
+    replaced: BTreeMap<String, Option<ProjectWork>>,
 }
 
 /// Whether a read found its project's tracker had moved since the read
@@ -273,11 +277,14 @@ struct ReachedFrom {
 /// A drawing, and what it was made from. Its trees are shared with whoever
 /// was handed it, so holding it keeps no second copy of them.
 struct LastDrawn {
+    /// How many reads the collection had taken in.
+    reads_taken: u64,
     from: DrawnFrom,
     cfg: Config,
     /// When it stops being true with nothing it was made from moving.
     until: Option<DateTime<Utc>>,
     snapshot: Snapshot,
+    bearing: Bearing,
 }
 
 impl LastDrawn {
@@ -288,14 +295,13 @@ impl LastDrawn {
     }
 }
 
-/// Everything a drawing is made from but the config and the clock.
+/// Everything a drawing is made from but the reads, the config and the clock.
 ///
 /// The watcher is heard on a thread of its own, so what it says is taken once
 /// for a drawing and the drawing made from that alone. What it says meanwhile
 /// is then in neither, and the next collection finds it has moved.
 #[derive(PartialEq)]
 struct DrawnFrom {
-    reads_taken: u64,
     listed: Provided,
     filter: Filter,
     focus: BTreeSet<BeadKey>,
@@ -395,6 +401,12 @@ impl Collection {
         self.drawn_after(cfg, agents, trackers, &|_| false, filter, now)
     }
 
+    /// Build every tree at the next collection, whatever has moved.
+    #[cfg(test)]
+    pub(super) fn forget_the_last_drawing(&mut self) {
+        self.last_drawn = None;
+    }
+
     /// Draw from here on only the trees holding one of `beads`, or every
     /// tree where there are none.
     pub fn focus_on(&mut self, beads: impl IntoIterator<Item = BeadKey>) {
@@ -427,12 +439,17 @@ impl Collection {
             provider,
         };
         let from = self.drawing_from(cfg, trackers, listed, filter);
-        if let Some(standing) = self.drawn_already(cfg, &from, now) {
+        let replaced = std::mem::take(&mut self.replaced);
+        if let Some(standing) = self.drawn_already(cfg, &from, &replaced, now) {
             return standing;
         }
-        let (snapshot, from) = self.drawn(cfg, trackers, from, now);
+        drop(replaced);
+        let ((snapshot, bearing), from) = self.drawn(cfg, trackers, from, now);
+        self.replaced.clear();
         if !self.once {
             self.last_drawn = Some(LastDrawn {
+                reads_taken: self.reads_taken,
+                bearing,
                 from,
                 cfg: cfg.clone(),
                 until: self.turns_over_at(cfg, now),
@@ -451,7 +468,6 @@ impl Collection {
         filter: Filter,
     ) -> DrawnFrom {
         DrawnFrom {
-            reads_taken: self.reads_taken,
             listed,
             filter,
             focus: self.focus.clone(),
@@ -469,24 +485,105 @@ impl Collection {
     }
 
     /// The last drawing, dated as the reads standing now are, where nothing
-    /// it was made from has moved.
+    /// it was made from has moved. `replaced` is each project read again
+    /// since, with what it answered then.
     fn drawn_already(
-        &self,
+        &mut self,
         cfg: &Config,
         from: &DrawnFrom,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
         now: DateTime<Utc>,
     ) -> Option<Snapshot> {
         let last = self
             .last_drawn
             .as_ref()
             .filter(|last| last.from == *from && last.cfg == *cfg && last.stands_at(now))?;
+        if last.reads_taken != self.reads_taken
+            && !self.nothing_drawn_moved(cfg, last, from, replaced)
+        {
+            return None;
+        }
+        let out_of_focus = self.left_out_since(cfg, last, replaced);
         let read_here = &self.widened(cfg);
-        Some(Snapshot {
+        let standing = Snapshot {
             generated_at: now,
             read_at: self.read_at(read_here),
             vouched_elsewhere: self.vouched_elsewhere(read_here),
+            speaks_until: self.speaks_until(read_here),
+            out_of_focus,
             ..last.snapshot.clone()
+        };
+        let reads_taken = self.reads_taken;
+        if let Some(last) = &mut self.last_drawn {
+            last.reads_taken = reads_taken;
+            last.snapshot.out_of_focus = standing.out_of_focus.clone();
+        }
+        Some(standing)
+    }
+
+    /// Whether every project read again since `last` was drawn has moved only
+    /// in what that drawing drew nothing of.
+    fn nothing_drawn_moved(
+        &self,
+        cfg: &Config,
+        last: &LastDrawn,
+        from: &DrawnFrom,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
+    ) -> bool {
+        replaced.iter().all(|(project, was)| {
+            let now = self
+                .read
+                .get(project)
+                .and_then(|read| read.work.as_ref().ok());
+            let (Some(was), Some(now)) = (was, now) else {
+                return false;
+            };
+            let reader = Reader::of(
+                project,
+                cfg.reads(project),
+                !self.focus.is_empty(),
+                &cfg.join,
+                &from.listed.panes,
+                &from.listed.out_of_reach,
+            );
+            !last.bearing.is_touched_by(was, now, &reader)
         })
+    }
+
+    /// The roots left out of focus as `last` was drawn, but for the ones that
+    /// have come and gone in the projects read again since.
+    fn left_out_since(
+        &self,
+        cfg: &Config,
+        last: &LastDrawn,
+        replaced: &BTreeMap<String, Option<ProjectWork>>,
+    ) -> BTreeSet<BeadKey> {
+        let mut left_out = last.snapshot.out_of_focus.clone();
+        if self.focus.is_empty() {
+            return left_out;
+        }
+        for (project, was) in replaced.iter().filter(|(project, _)| cfg.reads(project)) {
+            let now = self
+                .read
+                .get(project)
+                .and_then(|read| read.work.as_ref().ok());
+            let (Some(was), Some(now)) = (was, now) else {
+                continue;
+            };
+            let roots = |work: &ProjectWork| -> BTreeSet<BeadKey> {
+                work.roots
+                    .iter()
+                    .map(|(root, _)| BeadKey {
+                        project: project.clone(),
+                        id: root.clone(),
+                    })
+                    .collect()
+            };
+            let (before, after) = (roots(was), roots(now));
+            left_out.retain(|root| !before.contains(root) || after.contains(root));
+            left_out.extend(after.difference(&before).cloned());
+        }
+        left_out
     }
 
     /// When a drawing made at `now` stops being true with nothing written
@@ -635,11 +732,11 @@ impl Collection {
         trackers: &dyn Trackers,
         mut from: DrawnFrom,
         now: DateTime<Utc>,
-    ) -> (Snapshot, DrawnFrom) {
+    ) -> ((Snapshot, Bearing), DrawnFrom) {
         loop {
             self.reach_across(cfg);
             match self.draw(cfg, &from, now) {
-                Ok(mut snapshot) => {
+                Ok((mut snapshot, bearing)) => {
                     let read_here = self.widened(cfg);
                     let in_config_order = |named: &BTreeSet<String>| {
                         read_here
@@ -653,7 +750,7 @@ impl Collection {
                         in_config_order(&from.unanswered_by_the_watcher);
                     snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
                     snapshot.watcher_down = from.watcher_down;
-                    return (snapshot, from);
+                    return ((snapshot, bearing), from);
                 }
                 Err(needed) => {
                     self.read_on_demand.extend(needed.iter().cloned());
@@ -827,7 +924,7 @@ impl Collection {
                         .read(journal);
                 }
                 self.reads_taken += 1;
-                self.read.insert(
+                let was = self.read.insert(
                     project.name.clone(),
                     Read {
                         at: as_of.unwrap_or(now),
@@ -837,6 +934,11 @@ impl Collection {
                         taken_at: at.map(|at| *at),
                     },
                 );
+                if self.last_drawn.is_some() {
+                    self.replaced
+                        .entry(project.name.clone())
+                        .or_insert_with(|| was.and_then(|read| read.work.ok()));
+                }
             }
             Err(failure) => {
                 self.found.insert(project.name.clone(), Found::Moved);
@@ -851,6 +953,9 @@ impl Collection {
                     .unwrap_or_default();
                 let taken_at = taken_at.map(ReadAt::after_a_failure);
                 self.reads_taken += 1;
+                if self.last_drawn.is_some() {
+                    self.replaced.insert(project.name.clone(), None);
+                }
                 self.read.insert(
                     project.name.clone(),
                     Read {
@@ -952,7 +1057,7 @@ impl Collection {
         cfg: &Config,
         from: &DrawnFrom,
         now: DateTime<Utc>,
-    ) -> Result<Snapshot, BTreeSet<String>> {
+    ) -> Result<(Snapshot, Bearing), BTreeSet<String>> {
         let Provided {
             panes,
             out_of_reach,
@@ -1104,7 +1209,23 @@ impl Collection {
         );
         snapshot.out_of_focus = out_of_focus;
         snapshot.watched_by_unknown = watched_by_unknown;
-        Ok(snapshot)
+        let bearing = if self.once {
+            Bearing::default()
+        } else {
+            Bearing::of(
+                &self.focus,
+                focused
+                    .iter()
+                    .filter_map(|(project, _, read)| Some((*project, &**read.as_ref().ok()?))),
+                self.reached.trees.values().flat_map(BTreeMap::values),
+                &answered
+                    .iter()
+                    .map(|(project, work)| (*project, &**work.nesting(project)))
+                    .collect(),
+                &edges.waiting,
+            )
+        };
+        Ok((snapshot, bearing))
     }
 
     /// What has been read, in the order the config names the projects. The

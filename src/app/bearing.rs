@@ -1,0 +1,968 @@
+//! Whether a project's new answer bears on anything the last drawing drew.
+//!
+//! A view reads every project its trees could reach into, and nearly every
+//! change to one of those is to a bead its trees reach nothing of. So the
+//! drawing says once what it was made from, bead by bead, and an answer that
+//! moved is compared with the one before it. Only the beads that changed are
+//! looked at, so telling costs far less than drawing again does.
+//!
+//! It errs towards drawing. Beads are told apart by id alone, though two
+//! projects can hold beads of one id, and a change nothing here can place is
+//! one that bears.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::config::Join;
+use crate::model::edges::Related;
+use crate::model::join::{BeadKey, OutOfReach};
+use crate::model::tree::{Assembled, Nesting};
+use crate::model::types::{Bead, Dependency, Pane};
+
+use super::tracker::{ProjectWork, RootUnread};
+
+/// Every bead a drawing was made from, by the part it played.
+#[derive(Default)]
+pub(super) struct Bearing {
+    /// The beads drawn, each bead a drawn one names by an edge, and `above`.
+    near: HashSet<String>,
+    /// The beads drawn, and every bead in any project one of them hangs
+    /// beneath, however far up. A new way down to a drawn bead ends at one.
+    above: HashSet<String>,
+    /// The beads any tree, drawn or left out, reaches in a project other than
+    /// its own. An agent on one is joined for the tree that reached it.
+    borrowed: HashSet<String>,
+    /// The ids any tree waits on that no project holds a bead for.
+    awaited: HashSet<String>,
+}
+
+/// Where a drawing found a bead: its project, and its id there.
+type Placed<'a> = (&'a str, &'a str);
+
+impl Bearing {
+    /// What bears on a drawing of `drawn`, each tree with its project, for a
+    /// board focused on `focus`. A bead focused on bears on it whether or not
+    /// any tree holds it yet.
+    ///
+    /// `reaching` is every tree that reaches into another project, whether
+    /// drawn or not. `nestings` is each project's answer, and `waiting` the
+    /// beads in other projects waiting on each of a project's.
+    pub(super) fn of<'a>(
+        focus: impl IntoIterator<Item = &'a BeadKey>,
+        drawn: impl IntoIterator<Item = (&'a str, &'a Assembled)>,
+        reaching: impl IntoIterator<Item = &'a Assembled>,
+        nestings: &BTreeMap<&'a str, &'a Nesting>,
+        waiting: &'a BTreeMap<String, BTreeMap<String, Vec<Related>>>,
+    ) -> Self {
+        let mut bearing = Bearing::default();
+        let mut climbing: Vec<Placed<'a>> = Vec::new();
+        let mut climbed: HashSet<Placed<'a>> = HashSet::new();
+        for key in focus {
+            let at = (key.project.as_str(), key.id.as_str());
+            climbed.insert(at);
+            climbing.push(at);
+        }
+        for (project, tree) in drawn {
+            for (at, bead) in tree.beads.iter().enumerate() {
+                let own = tree.external.get(&at).map_or(project, String::as_str);
+                bearing.near.extend(names(bead).map(str::to_string));
+                if climbed.insert((own, &bead.id)) {
+                    climbing.push((own, &bead.id));
+                }
+            }
+        }
+        while let Some((project, id)) = climbing.pop() {
+            bearing.above.insert(id.to_string());
+            let own = nestings
+                .get(project)
+                .into_iter()
+                .flat_map(|nesting| nesting.over(id))
+                .map(|over| (project, over.id.as_str()));
+            let elsewhere = waiting
+                .get(project)
+                .and_then(|waiting| waiting.get(id))
+                .into_iter()
+                .flatten()
+                .filter_map(|over| Some((over.project.as_deref()?, over.id.as_str())));
+            climbing.extend(
+                own.chain(elsewhere)
+                    .filter(|over| climbed.insert(*over))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        bearing.near.extend(bearing.above.iter().cloned());
+
+        for tree in reaching {
+            let borrowed = tree.external.keys().map(|at| tree.beads[*at].id.clone());
+            bearing.borrowed.extend(borrowed);
+            let awaited = tree.orphaned.values().flatten();
+            bearing
+                .awaited
+                .extend(awaited.map(|awaited| awaited.id.clone()));
+        }
+        bearing
+    }
+
+    /// Whether a change from `was` to `now` can alter anything drawn.
+    pub(super) fn is_touched_by(&self, was: &ProjectWork, now: &ProjectWork, by: &Reader) -> bool {
+        let changed = changed(&was.beads, &now.beads);
+        let mut regrown = false;
+        for (was_bead, now_bead) in &changed {
+            let either = || was_bead.iter().chain(now_bead);
+            let named_in = |ids: &HashSet<String>| {
+                either()
+                    .any(|bead| ids.contains(&bead.id) || names(bead).any(|on| ids.contains(on)))
+            };
+            if either().any(|bead| self.near.contains(&bead.id)) || named_in(&self.above) {
+                return true;
+            }
+            let moved = edges(*was_bead) != edges(*now_bead);
+            let agent_moved = was_bead.and_then(|bead| by.agent_of(bead))
+                != now_bead.and_then(|bead| by.agent_of(bead));
+            if moved && named_in(&self.borrowed)
+                || agent_moved && either().any(|bead| self.borrowed.contains(&bead.id))
+            {
+                return true;
+            }
+            if was_bead.is_none()
+                && either().any(|bead| {
+                    self.awaited.contains(&bead.id)
+                        || !was.nesting(by.project).carries_the_prefix_of(&bead.id)
+                })
+            {
+                return true;
+            }
+            if by.is_rooted {
+                if now_bead.is_none() || by.abroad(*was_bead, was) != by.abroad(*now_bead, now) {
+                    return true;
+                }
+                regrown |= moved || agent_moved;
+            }
+        }
+        by.is_rooted && self.is_touched_by_the_trees(was, now, regrown, by)
+            || self.is_touched_by_readiness(was, now)
+    }
+
+    /// Whether the roots that came or went can alter anything drawn, or what
+    /// the trees left out hold for the agents to be joined to. `regrown` is
+    /// whether a bead moved, or an agent moved on one.
+    fn is_touched_by_the_trees(
+        &self,
+        was: &ProjectWork,
+        now: &ProjectWork,
+        regrown: bool,
+        by: &Reader,
+    ) -> bool {
+        let (before, after) = (rooted(was), rooted(now));
+        let how = |read: Option<&&Rooted>| {
+            read.map(|read| read.as_ref().map(|_| ()).map_err(Clone::clone))
+        };
+        let moved: Vec<&Rooted> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|root| how(before.get(*root)) != how(after.get(*root)))
+            .flat_map(|root| before.get(root).into_iter().chain(after.get(root)))
+            .copied()
+            .collect();
+        // A root with no tree is said under any focus.
+        let is_drawn = |read: &Rooted| {
+            !by.is_focused
+                || read.as_ref().map_or(true, |tree| {
+                    tree.beads.iter().any(|bead| self.near.contains(&bead.id))
+                })
+        };
+        moved.iter().any(|read| is_drawn(read))
+            || (regrown || !moved.is_empty()) && by.agents_in(was) != by.agents_in(now)
+    }
+
+    /// Whether bd says anything else of whether a bead drawn, or one a drawn
+    /// bead names, is ready. That can turn on a bead far from both.
+    fn is_touched_by_readiness(&self, was: &ProjectWork, now: &ProjectWork) -> bool {
+        self.near.iter().any(|id| {
+            was.readiness.ready.contains(id) != now.readiness.ready.contains(id)
+                || was.readiness.blocked_by.get(id) != now.readiness.blocked_by.get(id)
+        })
+    }
+}
+
+/// The project an answer is of, and what the drawing makes of it.
+pub(super) struct Reader<'a> {
+    project: &'a str,
+    /// Whether the project's own trees are drawn, rather than only what
+    /// others reach in it.
+    is_rooted: bool,
+    /// Whether the board is focused, so that a tree holding none of the beads
+    /// focused on is left out.
+    is_focused: bool,
+    join: &'a Join,
+    /// The ids of the panes there are, or that a session gone quiet had.
+    panes: HashSet<&'a str>,
+    /// The agent sessions live in one of them.
+    sessions: HashSet<&'a str>,
+    /// The ids the panes name as their bead.
+    named_by_a_pane: HashSet<&'a str>,
+}
+
+/// The pane and the agent session a bead names.
+type Agent<'b> = (Option<&'b String>, Option<&'b String>);
+
+impl<'a> Reader<'a> {
+    pub(super) fn of(
+        project: &'a str,
+        is_rooted: bool,
+        is_focused: bool,
+        join: &'a Join,
+        panes: &'a [Pane],
+        out_of_reach: &'a OutOfReach,
+    ) -> Self {
+        Self {
+            project,
+            is_rooted,
+            is_focused,
+            join,
+            panes: panes
+                .iter()
+                .map(|pane| pane.pane_id.as_str())
+                .chain(out_of_reach.pane_ids.iter().map(String::as_str))
+                .collect(),
+            sessions: panes
+                .iter()
+                .filter_map(Pane::live_agent_session)
+                .chain(out_of_reach.agent_sessions.iter().map(String::as_str))
+                .collect(),
+            named_by_a_pane: panes
+                .iter()
+                .filter_map(|pane| pane.display_agent.as_deref())
+                .collect(),
+        }
+    }
+
+    /// The agent `bead` names, where the join would make anything of it: one
+    /// on a pane that is there, or on a bead a pane names.
+    fn agent_of<'b>(&self, bead: &'b Bead) -> Option<Agent<'b>> {
+        let pane = bead.metadata.get(&self.join.pane_key);
+        let session = bead.metadata.get(&self.join.agent_session_key);
+        let is_joined = pane.is_some_and(|pane| self.panes.contains(pane.as_str()))
+            || session.is_some_and(|session| self.sessions.contains(session.as_str()))
+            || self.named_by_a_pane.contains(bead.id.as_str());
+        is_joined.then_some((pane, session))
+    }
+
+    /// The agent named by each bead of the trees `work` roots that names one.
+    fn agents_in<'b>(&self, work: &'b ProjectWork) -> BTreeMap<&'b str, Agent<'b>> {
+        work.roots
+            .iter()
+            .filter_map(|(_, read)| read.as_ref().ok())
+            .flat_map(|tree| &tree.beads)
+            .filter_map(|bead| Some((bead.id.as_str(), self.agent_of(bead)?)))
+            .collect()
+    }
+
+    /// The edges of `bead` that name something `work` does not hold.
+    fn abroad<'b>(&self, bead: Option<&'b Arc<Bead>>, work: &ProjectWork) -> Vec<&'b Dependency> {
+        let held = work.nesting(self.project);
+        bead.into_iter()
+            .flat_map(|bead| &bead.dependencies)
+            .filter(|edge| {
+                edge.project.as_deref().is_some_and(|to| to != self.project)
+                    || held.bead(&edge.on).is_none()
+            })
+            .collect()
+    }
+}
+
+/// A root's tree, or why it has none.
+type Rooted = Result<Assembled, RootUnread>;
+
+/// Each root of `work`, with its tree.
+fn rooted(work: &ProjectWork) -> BTreeMap<&str, &Rooted> {
+    work.roots
+        .iter()
+        .map(|(root, read)| (root.as_str(), read))
+        .collect()
+}
+
+/// Every id `bead` names by an edge.
+fn names(bead: &Bead) -> impl Iterator<Item = &str> {
+    bead.dependencies
+        .iter()
+        .map(|edge| edge.on.as_str())
+        .chain(bead.parent.as_deref())
+}
+
+/// What places `bead` among the others: every edge of its own, or nothing
+/// where there is no bead.
+fn edges(bead: Option<&Arc<Bead>>) -> Option<(&[Dependency], Option<&str>)> {
+    bead.map(|bead| (bead.dependencies.as_slice(), bead.parent.as_deref()))
+}
+
+/// A bead as it was and as it is, with nothing on the side that lacks it.
+type Changed<'a> = (Option<&'a Arc<Bead>>, Option<&'a Arc<Bead>>);
+
+/// Each bead `was` and `now` differ on. A read hands on the very bead it was
+/// handed where that has not changed, so most are told by where they are held.
+fn changed<'a>(was: &'a [Arc<Bead>], now: &'a [Arc<Bead>]) -> Vec<Changed<'a>> {
+    let held =
+        |beads: &[Arc<Bead>]| -> HashSet<*const Bead> { beads.iter().map(Arc::as_ptr).collect() };
+    let (before, after) = (held(was), held(now));
+    let mut gone: HashMap<&str, &Arc<Bead>> = was
+        .iter()
+        .filter(|bead| !after.contains(&Arc::as_ptr(bead)))
+        .map(|bead| (bead.id.as_str(), bead))
+        .collect();
+    let mut changed: Vec<Changed<'a>> = now
+        .iter()
+        .filter(|bead| !before.contains(&Arc::as_ptr(bead)))
+        .map(|bead| (gone.remove(bead.id.as_str()), Some(bead)))
+        .collect();
+    changed.extend(gone.into_values().map(|bead| (Some(bead), None)));
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::collection::Collection;
+    use crate::app::fixtures::{beads, now, DUNWICH, FERRY};
+    use crate::app::Wanted;
+    use crate::collect::agents::testing::{holding_agent, pane, Fake as Provider};
+    use crate::collect::run::FailureKind;
+    use crate::collect::tracker::testing::{Fake, Fakes};
+    use crate::config::Config;
+    use crate::model::snapshot::{Filter, Snapshot};
+    use crate::model::types::PaneStatus;
+    use chrono::TimeDelta;
+    use pretty_assertions::assert_eq;
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    // ---- any change at all ----------------------------------------------
+
+    /// Numbers that look like chance and come out the same every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 16) as usize % sides
+        }
+
+        /// Whether one roll in `sides` came up.
+        fn once_in(&mut self, sides: usize) -> bool {
+            self.roll(sides) == 0
+        }
+
+        fn one_of<'a>(&mut self, of: &[&'a str]) -> &'a str {
+            of[self.roll(of.len())]
+        }
+    }
+
+    /// The projects of a world, each with the prefix its beads carry. Two
+    /// chose the same one, so that one id can name a bead of each.
+    const PROJECTS: [(&str, &str, &str); 4] = [
+        ("dunwich", DUNWICH, "dun-"),
+        ("ferry", FERRY, "fer-"),
+        ("kadath", "/srv/work/kadath", "kad-"),
+        ("lander", "/srv/work/lander", "dun-"),
+    ];
+
+    const PANES: [(&str, usize); 3] = [("w:p1", 0), ("w:p2", 1), ("w:p3", 2)];
+
+    /// What four trackers hold and say, written over at random.
+    struct World {
+        dice: Dice,
+        beads: [Vec<Value>; 4],
+        ready: [BTreeSet<String>; 4],
+        blocked: [BTreeSet<(String, String)>; 4],
+        /// The bead a pane names for itself.
+        named_by_a_pane: String,
+    }
+
+    impl World {
+        const ROOM: usize = 9;
+
+        fn of(seed: u64) -> Self {
+            let mut world = World {
+                dice: Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+                beads: Default::default(),
+                ready: Default::default(),
+                blocked: Default::default(),
+                named_by_a_pane: String::new(),
+            };
+            world.named_by_a_pane = world.any_id();
+            for project in 0..PROJECTS.len() {
+                for _ in 0..4 + world.dice.roll(4) {
+                    world.adds_a_bead(project);
+                }
+            }
+            world
+        }
+
+        fn any_id_of(&mut self, project: usize) -> String {
+            format!("{}{}", PROJECTS[project].2, self.dice.roll(Self::ROOM))
+        }
+
+        fn any_id(&mut self) -> String {
+            let project = self.dice.roll(PROJECTS.len());
+            self.any_id_of(project)
+        }
+
+        /// An edge from a bead of `project`, mostly to another of its own.
+        fn any_edge(&mut self, project: usize) -> Value {
+            let on = match self.dice.roll(8) {
+                0 => self.any_id(),
+                1 => {
+                    let to = self.dice.roll(PROJECTS.len());
+                    format!("{}:{}", PROJECTS[to].0, self.any_id_of(to))
+                }
+                _ => self.any_id_of(project),
+            };
+            let edge = self
+                .dice
+                .one_of(&["blocks", "parent-child", "blocks", "related"]);
+            json!({"depends_on_id": on, "type": edge})
+        }
+
+        fn adds_a_bead(&mut self, project: usize) {
+            let id = self.any_id_of(project);
+            if self.beads[project].iter().any(|bead| bead["id"] == id) {
+                return;
+            }
+            self.beads[project].push(json!({
+                "id": id, "title": "as filed", "status": "open", "dependencies": [], "metadata": {},
+            }));
+            let at = self.beads[project].len() - 1;
+            for _ in 0..self.dice.roll(3) {
+                self.changes_an_edge(project, at);
+            }
+            if self.dice.once_in(3) {
+                self.changes_the_agent(project, at);
+            }
+        }
+
+        fn changes_an_edge(&mut self, project: usize, at: usize) {
+            let edge = self.any_edge(project);
+            let lets_go = self.dice.once_in(2);
+            let bead = &mut self.beads[project][at];
+            let edges = bead["dependencies"].as_array_mut().expect("the edges");
+            if lets_go {
+                edges.pop();
+            } else if edge["type"] != "parent-child"
+                || edges.iter().all(|edge| edge["type"] != "parent-child")
+            {
+                edges.push(edge);
+            }
+            let parent = edges
+                .iter()
+                .find(|edge| edge["type"] == "parent-child")
+                .map(|edge| edge["depends_on_id"].clone());
+            bead["parent"] = parent.unwrap_or(Value::Null);
+        }
+
+        fn changes_the_agent(&mut self, project: usize, at: usize) {
+            let mut metadata = json!({});
+            match self.dice.one_of(&["w:p1", "w:p2", "w:p3", "w:gone", ""]) {
+                "" => {}
+                pane => metadata["agent_pane"] = pane.into(),
+            }
+            if self.dice.once_in(3) {
+                metadata["agent_session"] = self.dice.one_of(&["9a2e", "gone"]).into();
+            }
+            self.beads[project][at]["metadata"] = metadata;
+        }
+
+        /// One change to one bead, as anybody at work on any project makes.
+        fn moves(&mut self) {
+            let project = self.dice.roll(PROJECTS.len());
+            let at = self.dice.roll(self.beads[project].len().max(1));
+            let change = self.dice.roll(9);
+            if self.beads[project].is_empty() || change == 0 {
+                return self.adds_a_bead(project);
+            }
+            let id = self.beads[project][at]["id"]
+                .as_str()
+                .expect("an id")
+                .to_string();
+            match change {
+                1 => drop(self.beads[project].remove(at)),
+                2 => self.changes_an_edge(project, at),
+                3 => self.changes_the_agent(project, at),
+                4 => {
+                    if !self.ready[project].remove(&id) {
+                        self.ready[project].insert(id);
+                    }
+                }
+                5 => {
+                    let by = (id, self.any_id_of(project));
+                    if !self.blocked[project].remove(&by) {
+                        self.blocked[project].insert(by);
+                    }
+                }
+                6 | 7 => {
+                    let status = self
+                        .dice
+                        .one_of(&["open", "in_progress", "closed", "blocked"]);
+                    self.beads[project][at]["status"] = status.into();
+                }
+                _ => {
+                    let title = format!("said again {}", self.dice.roll(1000));
+                    self.beads[project][at]["title"] = title.into();
+                }
+            }
+        }
+
+        /// A bead `project` holds, or now and then one it does not yet.
+        fn any_bead_of(&mut self, project: usize) -> BeadKey {
+            let held: Vec<String> = self.beads[project]
+                .iter()
+                .filter_map(|bead| bead["id"].as_str().map(str::to_string))
+                .collect();
+            let id = match self.dice.once_in(8) {
+                true => self.any_id_of(project),
+                false => held[self.dice.roll(held.len())].clone(),
+            };
+            BeadKey {
+                project: PROJECTS[project].0.to_string(),
+                id,
+            }
+        }
+
+        fn trackers(&self) -> Fakes {
+            (0..PROJECTS.len()).fold(Fakes::default(), |trackers, at| {
+                let rows = Value::Array(self.beads[at].clone()).to_string();
+                let ready = self.ready[at].iter().map(String::as_str);
+                let mut fake = Fake::holding(beads(&rows))
+                    .ready(ready)
+                    .without_a_fingerprint();
+                for (id, _) in &self.blocked[at] {
+                    let by: Vec<&str> = self.blocked[at]
+                        .iter()
+                        .filter(|(blocked, _)| blocked == id)
+                        .map(|(_, by)| by.as_str())
+                        .collect();
+                    fake = fake.blocked(id, &by);
+                }
+                trackers.with(PROJECTS[at].0, fake)
+            })
+        }
+
+        fn panes(&self) -> Provider {
+            let mut panes: Vec<_> = PANES
+                .iter()
+                .map(|(id, project)| pane(id, PROJECTS[*project].1, PaneStatus::Working))
+                .collect();
+            panes[0].display_agent = Some(self.named_by_a_pane.clone());
+            let second = holding_agent(panes.remove(1), "9a2e");
+            panes.insert(1, second);
+            Provider::holding(panes)
+        }
+    }
+
+    fn every_project() -> Config {
+        let projects: String = PROJECTS
+            .iter()
+            .map(|(name, path, _)| format!("[[projects]]\nname = \"{name}\"\npath = \"{path}\"\n"))
+            .collect();
+        Config::from_toml(&projects).expect("the config parses")
+    }
+
+    fn hands_on_the_trees_of(later: &Snapshot, earlier: &Snapshot) -> bool {
+        later.collected.len() == earlier.collected.len()
+            && later
+                .collected
+                .iter()
+                .zip(&earlier.collected)
+                .all(|(later, earlier)| Arc::ptr_eq(later, earlier))
+    }
+
+    /// Each view over a run of worlds, drawn beside one that forgets its last
+    /// drawing before each change: whatever moves in any project, the two
+    /// draw the same.
+    ///
+    /// How often the first built nothing is held as well, because a view that
+    /// always built would pass the rest.
+    fn draws_as_building_every_tree_again_would(cfg: &Config, is_focused: bool, at_least: usize) {
+        const WORLDS: u64 = 60;
+        const CHANGES: i64 = 12;
+
+        let mut built_nothing = 0;
+        for seed in 1..=WORLDS {
+            let mut world = World::of(seed);
+            let focus = is_focused.then(|| world.any_bead_of(0));
+            let (mut kept, mut rebuilt) = (Collection::default(), Collection::default());
+            kept.focus_on(focus.clone());
+            rebuilt.focus_on(focus);
+            let mut last: Option<Snapshot> = None;
+            for change in 0..=CHANGES {
+                let (trackers, panes) = (world.trackers(), world.panes());
+                let at = now() + TimeDelta::seconds(change);
+                let drawn_by = |collection: &mut Collection| {
+                    let wanted = &Wanted::Everything;
+                    collection.collect(cfg, &panes, &trackers, wanted, Filter::All, at)
+                };
+                rebuilt.forget_the_last_drawing();
+                let drawn = drawn_by(&mut kept);
+                assert_eq!(
+                    drawn,
+                    drawn_by(&mut rebuilt),
+                    "world {seed}, change {change}"
+                );
+                if let Some(last) = &last {
+                    built_nothing += usize::from(hands_on_the_trees_of(&drawn, last));
+                }
+                last = Some(drawn);
+                world.moves();
+            }
+        }
+        let share = built_nothing * 100 / (WORLDS as usize * CHANGES as usize);
+        assert!(share >= at_least, "only {share}% of changes built nothing");
+    }
+
+    fn one_project_of_every() -> Config {
+        every_project().scoped_to_the_project_holding(Path::new(DUNWICH))
+    }
+
+    #[test]
+    fn a_view_of_one_bead_draws_every_change_in_every_project() {
+        draws_as_building_every_tree_again_would(&every_project(), true, 50);
+    }
+
+    #[test]
+    fn a_view_of_every_tree_draws_every_change_in_every_project() {
+        draws_as_building_every_tree_again_would(&every_project(), false, 10);
+    }
+
+    #[test]
+    fn a_view_of_one_bead_draws_every_change_its_project_reaches() {
+        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 70);
+    }
+
+    #[test]
+    fn a_view_of_one_project_draws_every_change_its_trees_reach() {
+        draws_as_building_every_tree_again_would(&one_project_of_every(), false, 50);
+    }
+
+    // ---- each kind of change --------------------------------------------
+
+    /// Dunwich's `dun-1` is the tree the view is on. It waits on ferry's
+    /// `fer-2`, and is related to `dun-5`, a tree of its own. Ferry's `fer-3`
+    /// is worked in ferry's pane, and nothing names the other pane there.
+    fn dunwich_and_ferry() -> [Vec<Value>; 2] {
+        let bead = |id: &str, edges: Value| {
+            json!({
+                "id": id, "title": format!("{id} as filed"), "status": "open",
+                "dependencies": edges, "metadata": {},
+            })
+        };
+        let under = |parent: &str| json!([{"depends_on_id": parent, "type": "parent-child"}]);
+        let mut worked = bead("fer-3", json!([]));
+        worked["metadata"] = json!({"agent_pane": "w:p2"});
+        let mut beads = [
+            vec![
+                bead("dun-1", json!([])),
+                bead(
+                    "dun-1.1",
+                    json!([
+                        {"depends_on_id": "dun-1", "type": "parent-child"},
+                        {"depends_on_id": "fer-2", "type": "blocks"},
+                        {"depends_on_id": "dun-5", "type": "related"},
+                    ]),
+                ),
+                bead("dun-5", json!([])),
+                bead("dun-5.1", under("dun-5")),
+            ],
+            vec![bead("fer-2", json!([])), worked, bead("fer-9", json!([]))],
+        ];
+        for bead in beads.iter_mut().flatten() {
+            hangs(bead);
+        }
+        beads
+    }
+
+    /// Say `bead`'s parent as its row does, from its edges.
+    fn hangs(bead: &mut Value) {
+        let parent = bead["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|edge| edge["type"] == "parent-child")
+            .map(|edge| edge["depends_on_id"].clone());
+        bead["parent"] = parent.unwrap_or(Value::Null);
+    }
+
+    fn held_by(beads: &[Vec<Value>; 2], ready: &[&str]) -> Fakes {
+        let holding = |beads: &[Value]| {
+            let rows = Value::Array(beads.to_vec()).to_string();
+            Fake::holding(super::super::fixtures::beads(&rows))
+                .ready(ready.iter().copied())
+                .without_a_fingerprint()
+        };
+        Fakes::default()
+            .with("dunwich", holding(&beads[0]))
+            .with("ferry", holding(&beads[1]))
+    }
+
+    /// What a view on `dun-1`, or on everything, draws of the two projects
+    /// and then of `later`, and what a view opened on `later` would.
+    fn drawn_before_and_after(later: &Fakes, is_focused: bool) -> [Snapshot; 3] {
+        let cfg = crate::app::fixtures::two_projects();
+        let panes = Provider::holding(vec![
+            pane("w:p2", FERRY, PaneStatus::Working),
+            pane("w:p3", FERRY, PaneStatus::Working),
+        ]);
+        let focus = is_focused.then(|| BeadKey {
+            project: "dunwich".to_string(),
+            id: "dun-1".to_string(),
+        });
+        let draw = |collection: &mut Collection, trackers: &Fakes, at| {
+            collection.focus_on(focus.clone());
+            let wanted = &Wanted::Everything;
+            collection.collect(&cfg, &panes, trackers, wanted, Filter::All, at)
+        };
+        let mut standing = Collection::default();
+        let at = now() + TimeDelta::seconds(20);
+        [
+            draw(&mut standing, &held_by(&dunwich_and_ferry(), &[]), now()),
+            draw(&mut standing, later, at),
+            draw(&mut Collection::default(), later, at),
+        ]
+    }
+
+    /// The bead `id` of `beads`, to be written over.
+    fn row<'b>(beads: &'b mut [Vec<Value>; 2], id: &str) -> &'b mut Value {
+        beads
+            .iter_mut()
+            .flatten()
+            .find(|bead| bead["id"] == id)
+            .expect("the bead is there")
+    }
+
+    fn files(beads: &mut [Vec<Value>; 2], project: usize, mut bead: Value) {
+        bead["title"] = "filed since".into();
+        if bead["dependencies"].is_null() {
+            bead["dependencies"] = json!([]);
+        }
+        bead["status"] = "open".into();
+        hangs(&mut bead);
+        beads[project].push(bead);
+    }
+
+    fn waits_on(bead: &mut Value, on: &str) {
+        let edges = bead["dependencies"].as_array_mut().expect("the edges");
+        edges.push(json!({"depends_on_id": on, "type": "blocks"}));
+    }
+
+    type Change = (&'static str, fn(&mut [Vec<Value>; 2]));
+
+    /// Everything outside a tree that alters what a view of it draws is drawn
+    /// at the collection that finds it.
+    #[test]
+    fn a_change_outside_a_tree_that_alters_it_is_drawn_at_once() {
+        let changes: [Change; 12] = [
+            ("a bead filed under a drawn one", |beads| {
+                let under = json!([{"depends_on_id": "dun-1.1", "type": "parent-child"}]);
+                files(beads, 0, json!({"id": "dun-1.2", "dependencies": under}));
+            }),
+            ("a bead that now waits on a drawn one", |beads| {
+                waits_on(row(beads, "dun-5.1"), "dun-1.1");
+            }),
+            (
+                "another project's bead that now waits on a drawn one",
+                |beads| {
+                    waits_on(row(beads, "fer-9"), "dun-1.1");
+                },
+            ),
+            ("a gate a drawn bead now waits on", |beads| {
+                files(beads, 0, json!({"id": "dun-8", "issue_type": "gate"}));
+                waits_on(row(beads, "dun-1"), "dun-8");
+            }),
+            ("a bead now beneath one a drawn bead waits on", |beads| {
+                waits_on(row(beads, "fer-2"), "fer-9");
+            }),
+            ("a linked bead's title", |beads| {
+                row(beads, "dun-5")["title"] = "said again".into();
+            }),
+            ("a linked bead's status", |beads| {
+                row(beads, "dun-5")["status"] = "closed".into();
+            }),
+            ("a blocker closing in another project", |beads| {
+                row(beads, "fer-2")["status"] = "closed".into();
+            }),
+            ("a blocker's id held by a second project", |beads| {
+                files(beads, 0, json!({"id": "fer-2"}));
+            }),
+            ("a pane that no bead named taken by one", |beads| {
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p3"});
+            }),
+            ("a pane let go by its bead", |beads| {
+                row(beads, "fer-3")["metadata"] = json!({});
+            }),
+            ("two beads that now name one pane", |beads| {
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p2"});
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            change(&mut beads);
+
+            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+
+            assert_eq!(after, fresh, "{what}");
+            assert!(!after.says_the_same_as(&before), "{what} is on the screen");
+        }
+    }
+
+    /// What bd says of a drawn bead's readiness can move with no bead of the
+    /// tree, nor any it names, having changed.
+    #[test]
+    fn a_drawn_bead_turning_ready_is_drawn_at_once() {
+        let later = held_by(&dunwich_and_ferry(), &["dun-1"]);
+
+        let [before, after, fresh] = drawn_before_and_after(&later, true);
+
+        assert_eq!(after, fresh);
+        assert_ne!(after.trees, before.trees);
+    }
+
+    #[test]
+    fn a_view_of_every_tree_draws_a_new_root_and_a_count_at_once() {
+        let changes: [Change; 2] = [
+            ("a new root", |beads| {
+                files(beads, 1, json!({"id": "fer-10"}))
+            }),
+            ("a count of what is finished", |beads| {
+                row(beads, "fer-9")["status"] = "closed".into();
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            change(&mut beads);
+
+            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), false);
+
+            assert_eq!(after, fresh, "{what}");
+            assert_ne!(after.trees, before.trees, "{what}");
+        }
+    }
+
+    /// A project that stops answering, and the same one answering again with
+    /// nothing in it moved.
+    #[test]
+    fn a_project_that_fails_and_one_that_recovers_are_drawn_at_once() {
+        let failure = crate::app::fixtures::failing(FailureKind::Unavailable);
+        let up = || held_by(&dunwich_and_ferry(), &[]);
+        let down = || {
+            up().with(
+                "ferry",
+                Fake::holding(Vec::new())
+                    .failing(
+                        crate::collect::tracker::testing::Asked::All,
+                        failure.clone(),
+                    )
+                    .without_a_fingerprint(),
+            )
+        };
+        let cfg = crate::app::fixtures::two_projects();
+        let mut standing = Collection::default();
+        let mut failed = |trackers: &Fakes| {
+            let (panes, wanted) = (Provider::holding(Vec::new()), &Wanted::Everything);
+            let drawn = standing.collect(&cfg, &panes, trackers, wanted, Filter::All, now());
+            (drawn.failed_projects.len(), drawn.trees.len())
+        };
+
+        assert_eq!(failed(&up()), (0, 5));
+        assert_eq!(failed(&down()), (1, 2));
+        assert_eq!(failed(&up()), (0, 5));
+    }
+
+    /// A change to a bead that reaches nothing drawn leaves the trees as they
+    /// were built, and dates its project by the read that found it.
+    #[test]
+    fn a_change_that_reaches_nothing_drawn_builds_no_tree() {
+        let changes: [Change; 8] = [
+            ("a title", |beads| {
+                row(beads, "fer-9")["title"] = "said again".into();
+            }),
+            ("what a bead with an agent on it says", |beads| {
+                row(beads, "fer-3")["description"] = "more of it".into();
+            }),
+            ("a status", |beads| {
+                row(beads, "dun-5.1")["status"] = "in_progress".into();
+            }),
+            ("a bead closed, and its tree gone with it", |beads| {
+                row(beads, "fer-9")["status"] = "closed".into();
+            }),
+            ("a bead filed under one left out", |beads| {
+                let under = json!([{"depends_on_id": "dun-5.1", "type": "parent-child"}]);
+                files(beads, 0, json!({"id": "dun-5.2", "dependencies": under}));
+            }),
+            ("a root left out", |beads| {
+                files(beads, 1, json!({"id": "fer-10"}))
+            }),
+            ("an edge between two left out", |beads| {
+                waits_on(row(beads, "fer-9"), "fer-3");
+            }),
+            ("a claim naming a pane that is gone", |beads| {
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:gone"});
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            change(&mut beads);
+
+            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+
+            assert!(hands_on_the_trees_of(&after, &before), "{what}");
+            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after.read_at["ferry"], now() + TimeDelta::seconds(20));
+        }
+    }
+
+    /// When a project is next read turns on the soonest of its beads put off,
+    /// which nothing draws and the loop waits for.
+    #[test]
+    fn a_change_that_builds_no_tree_still_says_when_to_read_next() {
+        let mut beads = dunwich_and_ferry();
+        row(&mut beads, "fer-9")["status"] = "deferred".into();
+        row(&mut beads, "fer-9")["defer_until"] = "2026-08-30T12:30:00Z".into();
+
+        let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+
+        assert!(hands_on_the_trees_of(&after, &before));
+        assert_eq!(before.speaks_until.get("ferry"), None);
+        assert_eq!(after.speaks_until["ferry"], now() + TimeDelta::minutes(30));
+        assert_eq!(after, fresh);
+    }
+
+    /// Two changes that each build nothing leave the last trees standing, and
+    /// the third is compared with what the second left.
+    #[test]
+    fn changes_are_told_from_the_last_read_and_not_the_last_drawing() {
+        let cfg = crate::app::fixtures::two_projects();
+        let panes = Provider::holding(Vec::new());
+        let mut standing = Collection::default();
+        standing.focus_on([BeadKey {
+            project: "dunwich".to_string(),
+            id: "dun-1".to_string(),
+        }]);
+        let mut beads = dunwich_and_ferry();
+        let mut draw = |beads: &[Vec<Value>; 2]| {
+            let (trackers, wanted) = (held_by(beads, &[]), &Wanted::Everything);
+            standing.collect(&cfg, &panes, &trackers, wanted, Filter::All, now())
+        };
+        let first = draw(&beads);
+        files(&mut beads, 1, json!({"id": "fer-10"}));
+        draw(&beads);
+        row(&mut beads, "fer-10")["title"] = "said again".into();
+        assert!(hands_on_the_trees_of(&draw(&beads), &first));
+
+        waits_on(row(&mut beads, "fer-10"), "dun-1.1");
+        let reached = draw(&beads);
+        let waited_on = crate::app::fixtures::node(&reached.trees[0], "dun-1.1");
+        assert_eq!(waited_on.blocks[0].id, "fer-10");
+    }
+}
