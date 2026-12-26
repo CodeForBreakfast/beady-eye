@@ -171,12 +171,15 @@ def stop_where_one_has_ended(views):
 
 
 def builds_named(parse, views):
-    """Each build's label and binary, refused where two share a label."""
+    """Each build's label and binary, refused where two share a label or one
+    cannot name its view's socket."""
     builds = [view.split("=", 1) for view in views]
     if any(len(build) != 2 for build in builds):
         parse.error("each view is LABEL=BINARY")
     if len({label for label, _ in builds}) != len(builds):
         parse.error("each view needs a label of its own")
+    if any(not label or "/" in label for label, _ in builds):
+        parse.error("a label names its view's socket, so it must be one file name")
     return builds
 
 
