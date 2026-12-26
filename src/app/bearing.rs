@@ -10,7 +10,7 @@
 //! projects can hold beads of one id, and a change nothing here can place is
 //! one that bears.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::config::Join;
@@ -144,8 +144,9 @@ impl Bearing {
     }
 
     /// Whether the roots that came or went can alter anything drawn, or what
-    /// the trees left out hold for the agents to be joined to. `regrown` is
-    /// whether a bead moved, or an agent moved on one.
+    /// the trees left out hold for the agents to be joined to, there and in
+    /// the projects they reach into. `regrown` is whether a bead moved, or an
+    /// agent moved on one.
     fn is_touched_by_the_trees(
         &self,
         was: &ProjectWork,
@@ -172,7 +173,9 @@ impl Bearing {
                 })
         };
         moved.iter().any(|read| is_drawn(read))
-            || (regrown || !moved.is_empty()) && by.agents_in(was) != by.agents_in(now)
+            || (regrown || !moved.is_empty())
+                && (by.agents_in(was) != by.agents_in(now)
+                    || reaching_out(&before) != reaching_out(&after))
     }
 
     /// Whether bd says anything else of whether a bead drawn, or one a drawn
@@ -282,6 +285,16 @@ fn rooted(work: &ProjectWork) -> BTreeMap<&str, &Rooted> {
         .collect()
 }
 
+/// The beads of `trees` that name something their own project does not hold.
+fn reaching_out<'a>(trees: &BTreeMap<&str, &'a Rooted>) -> BTreeSet<&'a str> {
+    trees
+        .values()
+        .filter_map(|read| read.as_ref().ok())
+        .flat_map(|tree| &tree.orphaned_dependencies)
+        .map(String::as_str)
+        .collect()
+}
+
 /// Every id `bead` names by an edge.
 fn names(bead: &Bead) -> impl Iterator<Item = &str> {
     bead.dependencies
@@ -334,9 +347,7 @@ mod tests {
     use chrono::TimeDelta;
     use pretty_assertions::assert_eq;
     use serde_json::{json, Value};
-    use std::collections::BTreeSet;
     use std::path::Path;
-    use std::sync::Arc;
 
     // ---- any change at all ----------------------------------------------
 
@@ -722,7 +733,7 @@ mod tests {
     }
 
     /// What a view on `dun-1`, or on everything, draws of the two projects
-    /// and then of `later`, and what a view opened on `later` would.
+    /// and then of `later`, and what it would by building every tree again.
     fn drawn_before_and_after(later: &Fakes, is_focused: bool) -> [Snapshot; 3] {
         let cfg = crate::app::fixtures::two_projects();
         drawn_under(
@@ -749,12 +760,15 @@ mod tests {
             collection.collect(cfg, &panes, trackers, wanted, Filter::All, at)
         };
         let [first, later] = readings;
-        let mut standing = Collection::default();
+        let (mut standing, mut rebuilt) = (Collection::default(), Collection::default());
         let at = now() + TimeDelta::seconds(20);
+        let before = draw(&mut standing, first, now());
+        draw(&mut rebuilt, first, now());
+        rebuilt.forget_the_last_drawing();
         [
-            draw(&mut standing, first, now()),
+            before,
             draw(&mut standing, later, at),
-            draw(&mut Collection::default(), later, at),
+            draw(&mut rebuilt, later, at),
         ]
     }
 
@@ -844,9 +858,9 @@ mod tests {
             let mut beads = dunwich_and_ferry();
             change(&mut beads);
 
-            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+            let [before, after, rebuilt] = drawn_before_and_after(&held_by(&beads, &[]), true);
 
-            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after, rebuilt, "{what}");
             assert!(!after.says_the_same_as(&before), "{what} is on the screen");
         }
     }
@@ -879,12 +893,48 @@ mod tests {
             let first = held_by(&beads, &[]);
             change(&mut beads);
 
-            let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+            let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
 
-            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after, rebuilt, "{what}");
             assert_eq!(
                 (before.conflicts.len(), after.conflicts.len()),
                 (0, 1),
+                "{what}"
+            );
+        }
+    }
+
+    /// And one that only a tree left out reached goes with that tree, or with
+    /// the way down to it.
+    #[test]
+    fn an_agent_that_no_tree_now_reaches_is_drawn_gone_at_once() {
+        let cfg =
+            crate::app::fixtures::two_projects().scoped_to_the_project_holding(Path::new(DUNWICH));
+        let changes: [Change; 2] = [
+            ("its tree finished", |beads| {
+                row(beads, "dun-8")["status"] = "closed".into();
+            }),
+            ("a finished bead let go by its tree", |beads| {
+                row(beads, "dun-8")["dependencies"] = json!([]);
+            }),
+        ];
+        for (what, change) in changes {
+            let mut beads = dunwich_and_ferry();
+            row(&mut beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p1"});
+            files(&mut beads, 0, json!({"id": "dun-9"}));
+            waits_on(row(&mut beads, "dun-9"), "ferry:fer-9");
+            files(&mut beads, 0, json!({"id": "dun-8"}));
+            waits_on(row(&mut beads, "dun-8"), "dun-9");
+            row(&mut beads, "dun-9")["status"] = "closed".into();
+            let first = held_by(&beads, &[]);
+            change(&mut beads);
+
+            let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+
+            assert_eq!(after, rebuilt, "{what}");
+            assert_eq!(
+                (before.conflicts.len(), after.conflicts.len()),
+                (1, 0),
                 "{what}"
             );
         }
@@ -917,9 +967,9 @@ mod tests {
             let first = held_by(&beads, &[]);
             change(&mut beads);
 
-            let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+            let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
 
-            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after, rebuilt, "{what}");
             assert_eq!(before.projects, ["dunwich"], "{what}");
             assert_eq!(after.projects, ["dunwich", "ferry"], "{what}");
         }
@@ -935,9 +985,9 @@ mod tests {
         files(&mut beads, 1, json!({"id": "zog-2"}));
         let cfg = crate::app::fixtures::two_projects();
 
-        let [before, after, fresh] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
+        let [before, after, rebuilt] = drawn_under(&cfg, [&first, &held_by(&beads, &[])], true);
 
-        assert_eq!(after, fresh);
+        assert_eq!(after, rebuilt);
         assert_ne!(after.trees, before.trees);
     }
 
@@ -970,9 +1020,9 @@ mod tests {
     fn a_drawn_bead_turning_ready_is_drawn_at_once() {
         let later = held_by(&dunwich_and_ferry(), &["dun-1"]);
 
-        let [before, after, fresh] = drawn_before_and_after(&later, true);
+        let [before, after, rebuilt] = drawn_before_and_after(&later, true);
 
-        assert_eq!(after, fresh);
+        assert_eq!(after, rebuilt);
         assert_ne!(after.trees, before.trees);
     }
 
@@ -990,9 +1040,9 @@ mod tests {
             let mut beads = dunwich_and_ferry();
             change(&mut beads);
 
-            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), false);
+            let [before, after, rebuilt] = drawn_before_and_after(&held_by(&beads, &[]), false);
 
-            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after, rebuilt, "{what}");
             assert_ne!(after.trees, before.trees, "{what}");
         }
     }
@@ -1062,10 +1112,10 @@ mod tests {
             let mut beads = dunwich_and_ferry();
             change(&mut beads);
 
-            let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+            let [before, after, rebuilt] = drawn_before_and_after(&held_by(&beads, &[]), true);
 
             assert!(hands_on_the_trees_of(&after, &before), "{what}");
-            assert_eq!(after, fresh, "{what}");
+            assert_eq!(after, rebuilt, "{what}");
             assert_eq!(after.read_at["ferry"], now() + TimeDelta::seconds(20));
         }
     }
@@ -1078,12 +1128,12 @@ mod tests {
         row(&mut beads, "fer-9")["status"] = "deferred".into();
         row(&mut beads, "fer-9")["defer_until"] = "2026-08-30T12:30:00Z".into();
 
-        let [before, after, fresh] = drawn_before_and_after(&held_by(&beads, &[]), true);
+        let [before, after, rebuilt] = drawn_before_and_after(&held_by(&beads, &[]), true);
 
         assert!(hands_on_the_trees_of(&after, &before));
         assert_eq!(before.speaks_until.get("ferry"), None);
         assert_eq!(after.speaks_until["ferry"], now() + TimeDelta::minutes(30));
-        assert_eq!(after, fresh);
+        assert_eq!(after, rebuilt);
     }
 
     /// Two changes that each build nothing leave the last trees standing, and
