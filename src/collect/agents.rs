@@ -43,15 +43,11 @@ pub trait Agents: Send + Sync {
     /// it is showing.
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure>;
 
-    /// Whether listing `session` starts a process, which costs enough that a
-    /// view keeps the answer for a while rather than ask at every collection.
-    fn listing_starts_a_process(&self, _session: &str) -> bool {
-        false
-    }
-
     /// When the server answering for `session` started, where the provider
     /// can say without starting a process. A session under the same name
-    /// whose server started at another time holds other panes.
+    /// whose server started at another time holds other panes, so a view keeps
+    /// what one listed for a while only where this is known. A provider that
+    /// lists for next to nothing need not say.
     fn server_started_at(&self, _session: &str) -> Option<SystemTime> {
         None
     }
@@ -128,10 +124,6 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).list(session)
     }
 
-    fn listing_starts_a_process(&self, session: &str) -> bool {
-        (**self).listing_starts_a_process(session)
-    }
-
     fn server_started_at(&self, session: &str) -> Option<SystemTime> {
         (**self).server_started_at(session)
     }
@@ -195,7 +187,6 @@ mod tests {
             shared.list(A_SESSION).expect("the provider holds one pane")[0].pane_id,
             "w:p1"
         );
-        assert!(shared.listing_starts_a_process(A_SESSION));
         assert!(shared.keeps_its_sessions());
         assert_eq!(
             shared.server_started_at(A_SESSION),
@@ -475,10 +466,6 @@ pub mod testing {
         }
 
         fn keeps_its_sessions(&self) -> bool {
-            self.listed_by_a_process
-        }
-
-        fn listing_starts_a_process(&self, _session: &str) -> bool {
             self.listed_by_a_process
         }
 

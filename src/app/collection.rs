@@ -1466,8 +1466,7 @@ impl Collection {
     ///
     /// The provider is asked which sessions it runs, once, and outright where it
     /// has not been for `kept_for`. Each session is then asked for its panes, but
-    /// for one whose last answer cost a process, came since that outright ask and
-    /// is known to have come from the server running now, which that answer
+    /// for one whose last answer came since that outright ask and is known to have come from the server running now, which that answer
     /// stands for. A session that will not
     /// answer is a finding about that session and takes nothing from the others:
     /// its state is carried beside the panes of the sessions that did answer,
@@ -1550,9 +1549,7 @@ impl Collection {
         let heard_before = self.sessions_heard_at.replace(now);
         for name in sessions {
             let server_started_at = agents.server_started_at(&name);
-            let is_kept = kept_since.is_some()
-                && agents.listing_starts_a_process(&name)
-                && server_started_at.is_some();
+            let is_kept = kept_since.is_some() && server_started_at.is_some();
             let answered_at = self
                 .last_answered
                 .get(&name)

@@ -258,10 +258,6 @@ impl Agents for Herdr<'_> {
         })
     }
 
-    fn listing_starts_a_process(&self, _session: &str) -> bool {
-        true
-    }
-
     /// When the session's socket was made, which a server does as it starts.
     fn server_started_at(&self, session: &str) -> Option<SystemTime> {
         written_at(self.listed().as_ref()?.sockets.get(session)?)
