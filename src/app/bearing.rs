@@ -2202,6 +2202,49 @@ mod tests {
         }
     }
 
+    /// The trees left out can run to thousands, and an open view collects
+    /// about once a second.
+    #[test]
+    fn the_trees_left_out_are_listed_again_only_where_one_comes_or_goes() {
+        let cfg = crate::app::fixtures::two_projects();
+        let panes = Provider::holding(Vec::new());
+        let mut standing = Collection::default();
+        standing.focus_on([BeadKey {
+            project: "dunwich".to_string(),
+            id: "dun-1".to_string(),
+        }]);
+        let mut draw = |beads: &[Vec<Value>; 2], is_read: bool| {
+            let trackers = held_by(beads, &[]);
+            if is_read {
+                let wanted = &Wanted::Everything;
+                standing.collect(&cfg, &panes, &trackers, wanted, Filter::All, now())
+            } else {
+                standing.redraw(&cfg, &panes, &trackers, Filter::All, now())
+            }
+        };
+        let shares_its_list_with = |later: &Snapshot, earlier: &Snapshot| {
+            Arc::ptr_eq(&later.out_of_focus, &earlier.out_of_focus)
+        };
+        let fer_10 = BeadKey {
+            project: "ferry".to_string(),
+            id: "fer-10".to_string(),
+        };
+
+        let mut beads = dunwich_and_ferry();
+        let first = draw(&beads, true);
+        assert!(!first.out_of_focus.is_empty());
+        assert!(shares_its_list_with(&draw(&beads, false), &first));
+        row(&mut beads, "fer-9")["title"] = "said again".into();
+        assert!(shares_its_list_with(&draw(&beads, true), &first));
+
+        files(&mut beads, 1, json!({"id": "fer-10"}));
+        let with_another = draw(&beads, true);
+        assert!(hands_on_the_trees_of(&with_another, &first));
+        assert!(with_another.out_of_focus.contains(&fer_10));
+        assert!(!first.out_of_focus.contains(&fer_10));
+        assert!(shares_its_list_with(&draw(&beads, false), &with_another));
+    }
+
     /// When a project is next read turns on the soonest of its beads put off,
     /// which nothing draws and the loop waits for.
     #[test]

@@ -73,7 +73,7 @@ pub(in crate::tui) fn a_snapshot() -> Snapshot {
         agents_due_at: None,
         read_for_a_pane: BTreeSet::new(),
         collected: vec![tree],
-        out_of_focus: BTreeSet::new(),
+        out_of_focus: Arc::default(),
         projects: vec!["arkham".to_string()],
         views: Vec::new(),
         scope: Scope::default(),

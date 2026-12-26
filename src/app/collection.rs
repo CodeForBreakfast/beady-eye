@@ -689,7 +689,7 @@ impl Collection {
             ..last.snapshot.clone()
         };
         if let Some(last) = &mut self.last_drawn {
-            last.snapshot.out_of_focus = standing.out_of_focus.clone();
+            last.snapshot.out_of_focus = Arc::clone(&standing.out_of_focus);
         }
         Some(standing)
     }
@@ -730,8 +730,8 @@ impl Collection {
         cfg: &Config,
         last: &LastDrawn,
         replaced: &BTreeMap<String, Option<ProjectWork>>,
-    ) -> BTreeSet<BeadKey> {
-        let mut left_out = last.snapshot.out_of_focus.clone();
+    ) -> Arc<BTreeSet<BeadKey>> {
+        let mut left_out = Arc::clone(&last.snapshot.out_of_focus);
         if self.focus.is_empty() {
             return left_out;
         }
@@ -753,8 +753,11 @@ impl Collection {
                     .collect()
             };
             let (before, after) = (roots(was), roots(now));
-            left_out.retain(|root| !before.contains(root) || after.contains(root));
-            left_out.extend(after.difference(&before).cloned());
+            if before != after {
+                let left_out = Arc::make_mut(&mut left_out);
+                left_out.retain(|root| !before.contains(root) || after.contains(root));
+                left_out.extend(after.difference(&before).cloned());
+            }
         }
         left_out
     }
@@ -1394,7 +1397,7 @@ impl Collection {
             from.filter,
             now,
         );
-        snapshot.out_of_focus = out_of_focus;
+        snapshot.out_of_focus = Arc::new(out_of_focus);
         snapshot.watched_by_unknown = watched_by_unknown;
         let bearing = if self.once {
             Bearing::default()

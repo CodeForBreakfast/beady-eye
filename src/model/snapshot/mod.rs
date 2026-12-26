@@ -744,7 +744,7 @@ pub struct Snapshot {
     /// nothing being there. Not part of the JSON contract: `--json` is
     /// never focused.
     #[serde(skip)]
-    pub out_of_focus: BTreeSet<BeadKey>,
+    pub out_of_focus: Arc<BTreeSet<BeadKey>>,
     /// When each configured project's tracker was last read.
     ///
     /// Not `generated_at`, which is when the snapshot was drawn. A refresh
@@ -920,7 +920,7 @@ impl Snapshot {
             watcher_down: false,
             watched_by_unknown: Vec::new(),
             collected: Vec::new(),
-            out_of_focus: BTreeSet::new(),
+            out_of_focus: Arc::default(),
             read_at: BTreeMap::new(),
             vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),

@@ -746,7 +746,7 @@ pub(crate) mod tests {
             agents: a_provider(agents),
             filter: Filter::All,
             collected: trees.clone(),
-            out_of_focus: BTreeSet::new(),
+            out_of_focus: Arc::default(),
             trees,
             projects,
             views: Vec::new(),

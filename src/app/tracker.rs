@@ -2495,7 +2495,7 @@ dunwich = ["bdi-404"]
 
         assert_eq!(drawn_roots(&focused), vec![("dunwich", "dun-4")]);
         assert_eq!(
-            focused.out_of_focus,
+            *focused.out_of_focus,
             BTreeSet::from([crate::model::join::BeadKey {
                 project: "dunwich".to_string(),
                 id: "dun-7".to_string(),

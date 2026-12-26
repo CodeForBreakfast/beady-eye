@@ -404,7 +404,7 @@ mod tests {
             agents_due_at: None,
             read_for_a_pane: BTreeSet::new(),
             collected: vec![tree],
-            out_of_focus: BTreeSet::new(),
+            out_of_focus: Arc::default(),
             projects: vec!["dunwich".to_string()],
             views: Vec::new(),
             scope: Scope::default(),

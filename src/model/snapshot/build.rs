@@ -317,7 +317,7 @@ pub fn build(
         watcher_down: false,
         watched_by_unknown: Vec::new(),
         collected: trees,
-        out_of_focus: BTreeSet::new(),
+        out_of_focus: Arc::default(),
         read_at,
         vouched_elsewhere,
         speaks_until,
