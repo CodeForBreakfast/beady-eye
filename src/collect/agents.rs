@@ -28,10 +28,15 @@ pub trait Agents: Send + Sync {
     /// not running holds no pane and is not here.
     fn sessions(&self) -> Result<Vec<String>, RunFailure>;
 
-    /// The same, asked outright by a provider that otherwise keeps its answer
-    /// for a while.
+    /// The same, asked outright by a provider that otherwise keeps its answer.
     fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
         self.sessions()
+    }
+
+    /// Whether `sessions` may answer as it last did, so that a session can
+    /// have started with nothing there to say so.
+    fn keeps_its_sessions(&self) -> bool {
+        false
     }
 
     /// Every pane one session holds, each with where it is working and what
@@ -115,6 +120,10 @@ impl<A: Agents + ?Sized> Agents for std::sync::Arc<A> {
         (**self).sessions_now()
     }
 
+    fn keeps_its_sessions(&self) -> bool {
+        (**self).keeps_its_sessions()
+    }
+
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         (**self).list(session)
     }
@@ -187,6 +196,7 @@ mod tests {
             "w:p1"
         );
         assert!(shared.listing_starts_a_process(A_SESSION));
+        assert!(shared.keeps_its_sessions());
         assert_eq!(
             shared.server_started_at(A_SESSION),
             Some(SystemTime::UNIX_EPOCH)
@@ -339,8 +349,9 @@ pub mod testing {
             self
         }
 
-        /// This provider, starting a process for each listing and saying when
-        /// each server started, as herdr does.
+        /// This provider, starting a process for each listing, keeping the
+        /// sessions it listed and saying when each server started, as herdr
+        /// does.
         pub fn listed_by_a_process(mut self) -> Self {
             self.listed_by_a_process = true;
             self.started_at.get_or_insert(SystemTime::UNIX_EPOCH);
@@ -461,6 +472,10 @@ pub mod testing {
                 .filter(|pane| pane.session == session)
                 .cloned()
                 .collect())
+        }
+
+        fn keeps_its_sessions(&self) -> bool {
+            self.listed_by_a_process
         }
 
         fn listing_starts_a_process(&self, _session: &str) -> bool {

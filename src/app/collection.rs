@@ -215,6 +215,8 @@ pub struct Collection {
     asked_outright_at: Option<DateTime<Utc>>,
     /// When the provider last said which sessions it runs.
     sessions_heard_at: Option<DateTime<Utc>>,
+    /// When it was last asked so outright.
+    sessions_asked_at: Option<DateTime<Utc>>,
     /// The beads the panes in hand named in each project when it was last
     /// read. Its trees are the ones those panes lead to, so panes naming
     /// others have it read again.
@@ -397,12 +399,10 @@ struct LastAnswered {
     unseen_since: Option<DateTime<Utc>>,
 }
 
-impl LastAnswered {
-    /// When this answered, where it is less than `kept_for` ago. A clock put
-    /// back says nothing about how long ago it was.
-    fn standing_since(&self, kept_for: TimeDelta, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.at.filter(|&at| at <= now && now - at < kept_for)
-    }
+/// Whether an answer given `at` is less than `kept_for` old. A clock put back
+/// says nothing about how long ago it was.
+fn still_stands(at: DateTime<Utc>, kept_for: TimeDelta, now: DateTime<Utc>) -> bool {
+    at <= now && now - at < kept_for
 }
 
 /// One project's events journal as a collection has read it.
@@ -550,7 +550,7 @@ impl Collection {
         let listed = if asks_outright {
             self.every_pane_now(agents, now)
         } else {
-            self.every_pane(agents, agents.sessions(), cfg.tui.agent_refresh(), now)
+            self.every_pane(agents, cfg.tui.agent_refresh(), now)
         };
         let mut read_for_a_pane = self.named_otherwise_by(&listed, cfg);
         let reading = |project: &str| named(project) || read_for_a_pane.contains(project);
@@ -1462,7 +1462,7 @@ impl Collection {
 
     /// Every pane as it stands now, with nothing kept from an earlier listing.
     fn every_pane_now(&mut self, agents: &dyn Agents, now: DateTime<Utc>) -> Provided {
-        let listed = self.every_pane(agents, agents.sessions_now(), TimeDelta::zero(), now);
+        let listed = self.every_pane(agents, TimeDelta::zero(), now);
         self.asked_outright_at = listed.provider.state.answered().then_some(now);
         listed
     }
@@ -1470,10 +1470,11 @@ impl Collection {
     /// Every pane on the machine, how asking for them went, and the ids of the
     /// panes this run is missing.
     ///
-    /// The provider is asked which sessions it runs, once, and then each session
-    /// for its panes, but for one whose last answer cost a process, is less
-    /// than `kept_for` old and is known to have come from the server running
-    /// now, which that answer stands for. A session that will not
+    /// The provider is asked which sessions it runs, once, and outright where it
+    /// has not been for `kept_for`. Each session is then asked for its panes, but
+    /// for one whose last answer cost a process, is less than `kept_for` old and
+    /// is known to have come from the server running now, which that answer
+    /// stands for. A session that will not
     /// answer is a finding about that session and takes nothing from the others:
     /// its state is carried beside the panes of the sessions that did answer,
     /// which are drawn as they would be had it never existed. A provider that will
@@ -1508,10 +1509,22 @@ impl Collection {
     fn every_pane(
         &mut self,
         agents: &dyn Agents,
-        sessions: Result<Vec<String>, RunFailure>,
         kept_for: TimeDelta,
         now: DateTime<Utc>,
     ) -> Provided {
+        let due_after = |at: DateTime<Utc>| {
+            at.checked_add_signed(kept_for)
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
+        };
+        let sessions_since = self
+            .sessions_asked_at
+            .filter(|&at| agents.keeps_its_sessions() && still_stands(at, kept_for, now));
+        let sessions = if sessions_since.is_some() {
+            agents.sessions()
+        } else {
+            self.sessions_asked_at = Some(now);
+            agents.sessions_now()
+        };
         let sessions = match sessions {
             Ok(sessions) => sessions,
             Err(failure) => {
@@ -1537,7 +1550,7 @@ impl Collection {
         let mut panes = Vec::new();
         let mut read = Vec::with_capacity(sessions.len());
         let mut out_of_reach = OutOfReach::default();
-        let mut due_at: Option<DateTime<Utc>> = None;
+        let mut due_at = sessions_since.map(due_after);
         let heard_before = self.sessions_heard_at.replace(now);
         for name in sessions {
             let server_started_at = agents.server_started_at(&name);
@@ -1546,11 +1559,10 @@ impl Collection {
                 .last_answered
                 .get(&name)
                 .filter(|answered| is_kept && answered.server_started_at == server_started_at)
-                .and_then(|answered| answered.standing_since(kept_for, now));
+                .and_then(|answered| answered.at)
+                .filter(|&at| still_stands(at, kept_for, now));
             let state = if let Some(at) = kept_since {
-                let due = at
-                    .checked_add_signed(kept_for)
-                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                let due = due_after(at);
                 due_at = Some(due_at.map_or(due, |soonest| soonest.min(due)));
                 if let Some(answered) = self.last_answered.get_mut(&name) {
                     answered.unseen_since = Some(at);
@@ -3771,6 +3783,7 @@ when = {{ labels = "human-move", issue_type = "gate" }}
             r#",{"id":"dun-3","title":"finished long ago","status":"closed",
                 "priority":2,"issue_type":"task"}]"#,
         );
+        let elsewhere = tree.replace("w:p1", "w:p9");
         let mut view = Open::reading(one_project());
         let before = view.reads(seconds(0), &tree, &in_p1());
         assert_eq!(roots(&before), ["dun-7"]);
@@ -3781,7 +3794,7 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         )])
         .listed_by_a_process()
         .starting_unseen("kadath");
-        let (found, _) = view.redraws(seconds(10), &tree, &only_in_kadath);
+        let found = view.reads(seconds(3), &elsewhere, &only_in_kadath);
 
         assert_eq!(orphaned(&found), ["dun-7.1"]);
         assert_eq!(roots(&found), ["dun-3", "dun-7"]);
@@ -4011,17 +4024,40 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         .starting_unseen("kadath")
     }
 
-    /// The panes were listed for this very collection, and of the sessions
-    /// known to be running, which is not all of them.
+    /// The view goes by the sessions it last heard of, which is not all of
+    /// those running.
     #[test]
     fn a_claim_from_a_session_started_unseen_is_never_flagged() {
         let mut view = Open::reading(one_project());
         view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
 
         let agents = in_a_session_started_unseen();
-        let snap = view.reads(seconds(10), &a_root_over(CLAIMED_IN_P1), &agents);
+        let snap = view.reads(seconds(3), &a_root_over(CLAIMED_IN_P1), &agents);
 
         assert_eq!(orphaned(&snap), Vec::<&str>::new());
+    }
+
+    /// Nothing else would have the view look again where no session it knows
+    /// of has a listing to keep.
+    #[test]
+    fn a_session_started_unseen_is_drawn_once_the_sessions_are_due() {
+        let starts_unseen_in = |mut view: Open| {
+            let agents = in_a_session_started_unseen().started_at_no_known_time();
+            view.reads(seconds(0), &a_root_over(UNCLAIMED), &nobody());
+            [3, 10].map(|after| {
+                let snap = view.reads(seconds(after), &a_root_over(UNCLAIMED), &agents);
+                (snap.unattributed.len(), snap.agents_due_at)
+            })
+        };
+
+        assert_eq!(
+            starts_unseen_in(Open::reading(one_project())),
+            [(0, Some(now() + seconds(10))), (1, None)]
+        );
+        assert_eq!(
+            starts_unseen_in(Open::listing_every(0)),
+            [(1, None), (1, None)]
+        );
     }
 
     #[test]
@@ -4032,9 +4068,9 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         assert_eq!(orphaned(&flagged), ["dun-7.1"]);
 
         let agents = in_a_session_started_unseen();
-        let kept = view.reads(seconds(10), &tree, &agents);
+        let kept = view.reads(seconds(3), &tree, &agents);
         assert_eq!(orphaned(&kept), ["dun-7.1"], "the flag was up already");
-        let snap = view.collects(seconds(11), &tree, &agents, &Wanted::Everything);
+        let snap = view.collects(seconds(4), &tree, &agents, &Wanted::Everything);
 
         assert_eq!(orphaned(&snap), Vec::<&str>::new());
     }
@@ -4149,17 +4185,17 @@ when = {{ labels = "human-move", issue_type = "gate" }}
         view.collects(seconds(0), &tree, &nobody(), &Wanted::Everything);
 
         let agents = in_a_session_started_unseen();
-        let due = view.reads(seconds(10), &tree, &agents);
-        assert_eq!(orphaned(&due), ["dun-7.1"], "the flag was up already");
-        assert_eq!(due.agents_listed_at, Some(now()));
+        let kept = view.reads(seconds(3), &tree, &agents);
+        assert_eq!(orphaned(&kept), ["dun-7.1"], "the flag was up already");
+        assert_eq!(kept.agents_listed_at, Some(now()));
 
         view.standing.told(Focused {
             on: BTreeSet::new(),
-            on_a_release_since: Some(now() + seconds(10)),
+            on_a_release_since: Some(now() + seconds(3)),
         });
-        let settled = view.reads(seconds(11), &tree, &agents);
+        let settled = view.reads(seconds(4), &tree, &agents);
         assert_eq!(orphaned(&settled), Vec::<&str>::new());
-        assert_eq!(settled.agents_listed_at, Some(now() + seconds(11)));
+        assert_eq!(settled.agents_listed_at, Some(now() + seconds(4)));
     }
 
     /// Nothing said which sessions there are, so nothing says a claim's agent

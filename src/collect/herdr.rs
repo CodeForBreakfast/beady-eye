@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -94,19 +94,16 @@ impl SessionList {
 /// A server that is killed leaves its socket where it was, so nothing here
 /// moves for it. Its session is asked for its panes and does not answer,
 /// which is what has the sessions listed again. Nor does anything move for a
-/// session listed as stopped while its server is starting, so no listing is
-/// kept past [`LISTED_FOR`].
+/// session listed as stopped while its server is starting, which only an
+/// outright ask finds.
 struct Listed {
-    /// When, or nothing once a session it holds has not answered.
-    at: Option<Instant>,
+    /// Whether every session asked for its panes since has answered.
+    answers: bool,
     running: Vec<String>,
     /// Each session's socket, by the session's name.
     sockets: BTreeMap<String, PathBuf>,
     stood: BTreeMap<PathBuf, Option<SystemTime>>,
 }
-
-/// How long one listing of the sessions may stand.
-const LISTED_FOR: Duration = Duration::from_secs(30);
 
 /// When each of `places` was last written to, or nothing for one that is not
 /// there.
@@ -197,16 +194,15 @@ impl<'r> Herdr<'r> {
         self.listed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The sessions running, as they were last listed where that is less than
-    /// `kept_for` ago and nothing has moved since.
-    fn sessions_listed_within(&self, kept_for: Duration) -> Result<Vec<String>, RunFailure> {
+    /// The sessions running, as they were last listed where they `may_be_kept`
+    /// and nothing has moved since.
+    fn running(&self, may_be_kept: bool) -> Result<Vec<String>, RunFailure> {
         let mut listed = self.listed();
         let standing = listed
             .as_ref()
             .map(|listed| as_they_stand(listed.stood.keys()));
         if let (Some(listed), Some(standing)) = (listed.as_ref(), &standing) {
-            let is_recent = listed.at.is_some_and(|at| at.elapsed() < kept_for);
-            if listed.stood == *standing && is_recent {
+            if may_be_kept && listed.answers && listed.stood == *standing {
                 return Ok(listed.running.clone());
             }
         }
@@ -220,7 +216,7 @@ impl<'r> Herdr<'r> {
         *listed = sessions.places().map(|places| {
             let mut before = standing.unwrap_or_default();
             Listed {
-                at: Some(Instant::now()),
+                answers: true,
                 running: running.clone(),
                 sockets: sessions.sockets(),
                 stood: places
@@ -242,17 +238,21 @@ impl Agents for Herdr<'_> {
     }
 
     fn sessions(&self) -> Result<Vec<String>, RunFailure> {
-        self.sessions_listed_within(LISTED_FOR)
+        self.running(true)
     }
 
     fn sessions_now(&self) -> Result<Vec<String>, RunFailure> {
-        self.sessions_listed_within(Duration::ZERO)
+        self.running(false)
+    }
+
+    fn keeps_its_sessions(&self) -> bool {
+        true
     }
 
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         agent_list(self.runner, session).inspect_err(|_| {
             if let Some(listed) = self.listed().as_mut() {
-                listed.at = None;
+                listed.answers = false;
             }
         })
     }
@@ -892,7 +892,9 @@ mod tests {
         }
 
         std::fs::File::open(named)
-            .and_then(|named| named.set_modified(SystemTime::now() + Duration::from_secs(60)))
+            .and_then(|named| {
+                named.set_modified(SystemTime::now() + std::time::Duration::from_secs(60))
+            })
             .expect("it is ours to date");
 
         assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
@@ -925,34 +927,6 @@ mod tests {
             herdr.sessions().expect("herdr answers"),
             Vec::<String>::new()
         );
-    }
-
-    /// A session listed while its server is starting reads as stopped, and
-    /// nothing is written once the server answers.
-    #[test]
-    fn a_listing_is_kept_no_longer_than_its_time() {
-        let kept = Kept::named("herdr-session-starting");
-        let runner = FakeRunner::default().in_turn(
-            LISTING,
-            vec![
-                Ok(kept.listing(false)),
-                Ok(kept.listing(false)),
-                Ok(kept.listing(true)),
-            ],
-        );
-        let herdr = Herdr::new(&runner);
-        herdr.sessions().expect("herdr answers");
-        assert_eq!(
-            herdr.sessions().expect("herdr answers"),
-            Vec::<String>::new()
-        );
-
-        if let Some(listed) = herdr.listed().as_mut() {
-            let aged = listed.at.and_then(|at| at.checked_sub(LISTED_FOR));
-            listed.at = Some(aged.expect("a clock that old"));
-        }
-
-        assert_eq!(herdr.sessions().expect("herdr answers"), ["kadath"]);
     }
 
     /// With no session listed, nothing says where one would start.

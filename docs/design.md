@@ -793,9 +793,10 @@ state, and the collector polls it, as *When a view lists the agents* says.
 `herdr session list` is asked again only once a session may have started or stopped, which shows as a
 write to its directory or its socket, both named in the listing. A server that
 is killed writes to neither, and its session not answering `agent list` has
-the sessions listed again, so it is noticed at the next listing. A session listed as stopped while its server is
-still starting shows neither way, so no listing is kept past 30 seconds, nor
-where an answer has to rest on every session there is.
+the sessions listed again, so it is noticed at the next listing. A session
+listed as stopped while its server is still starting shows neither way, so the
+sessions are kept no longer than the agents are, nor where an answer has to
+rest on every session there is.
 
 ## The join
 
@@ -2067,7 +2068,10 @@ The interval only ever takes listings away: a view of one project read every
   only once the agents have been listed since it came to the bead.
 
 `herdr session list` is asked outright for `^R`, for a new flag and on such a
-claim, whatever the last one said.
+claim, whatever the last one said, and otherwise once the last outright ask is
+as old as the interval. A collection that went by an earlier one says when that
+is due too, so a session caught as it started shows at most one interval later,
+even where no other session is running.
 
 A listing that names other beads than a project was last read under has that
 project read again, because a pane can bring a tree onto the screen. A project

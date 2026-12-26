@@ -428,6 +428,10 @@ impl<A: Agents> Agents for WithHc<'_, A> {
         with_the_apps(self.others.sessions_now(), self.hc.sessions_now())
     }
 
+    fn keeps_its_sessions(&self) -> bool {
+        self.others.keeps_its_sessions()
+    }
+
     fn list(&self, session: &str) -> Result<Vec<Pane>, RunFailure> {
         self.holding(session).list(session)
     }
@@ -705,6 +709,7 @@ mod tests {
 
         assert!(both.listing_starts_a_process(A_SESSION));
         assert!(!both.listing_starts_a_process(SESSION));
+        assert!(both.keeps_its_sessions());
     }
 
     #[test]
