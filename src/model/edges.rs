@@ -486,8 +486,6 @@ mod tests {
         assert_eq!(projects, vec![Some("dunwich"), Some("harbour")]);
     }
 
-    /// An edge naming the project it sits in crosses nothing, whatever it
-    /// holds.
     /// Every project is asked for the one id its own lacks, and for none of
     /// the others the bead names.
     #[test]
@@ -538,6 +536,8 @@ mod tests {
         assert_eq!(waiting_on("ferry:dun-2"), ["ferry"]);
     }
 
+    /// An edge naming the project it sits in crosses nothing, whatever it
+    /// holds.
     #[test]
     fn an_edge_naming_its_own_project_is_not_held_elsewhere() {
         let ferry = parse_shared_beads(
