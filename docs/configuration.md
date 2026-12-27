@@ -1528,10 +1528,10 @@ watcher that brings beads says the project changed. An answer that brings
 none vouches for the project, and stands its poll down as a producer covering
 it would. Three kinds of answer say nothing: one the watcher could not read,
 one it holds since its own producer fell silent, and one from a tracker that
-this config gives another `path`, `environment_command` or `server`. The
-first answer to vouch after one of those says the project changed, since
-the tracker may have moved meanwhile. A watcher that is not running, or
-stops, is looked for again every `poll_seconds`.
+this config gives another `path`, `environment_command`, `server` or
+`address`. The first answer to vouch after one of those says the project
+changed, since the tracker may have moved meanwhile. A watcher that is not
+running, or stops, is looked for again every `poll_seconds`.
 
 Wherever the watcher answers for a project, `bdi gates` reads the project's
 gates, the beads they hold back and the beads a bead gate awaits from what
