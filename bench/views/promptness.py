@@ -95,6 +95,8 @@ def main():
 
                 view.heard.append(hear)
                 views.append(view)
+            for view in views:
+                view.drain()
             time.sleep(5)
             stop_where_one_has_ended(views)
             took = {label: [] for label, _ in builds}

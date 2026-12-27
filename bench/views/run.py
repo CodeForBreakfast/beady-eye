@@ -109,7 +109,11 @@ def usage_of_one(pid):
 
 
 class View:
-    """One bdi in a pty of its own, drained for as long as it runs."""
+    """One bdi in a pty of its own, drained from `drain` for as long as it runs.
+
+    Starting one forks this process, and a child forked while another thread
+    runs can hang on a lock that thread held. So every view is started before
+    any is drained."""
 
     def __init__(self, label, binary, root, sockets, env=None, config=None):
         self.label = label
@@ -130,9 +134,12 @@ class View:
                 os._exit(127)
         self.pid = pid
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
-        threading.Thread(target=self._drain, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
 
-    def _drain(self):
+    def drain(self):
+        self.reader.start()
+
+    def _read(self):
         while True:
             try:
                 got = os.read(self.fd, 1 << 16)
@@ -251,6 +258,8 @@ def main():
                            "rss_kb", "beads_changed", "agents_working"])
             for label, binary in builds:
                 views.append(View(label, binary, opts.root, sockets))
+            for view in views:
+                view.drain()
             time.sleep(opts.warm_up)
             stop_where_one_has_ended(views)
             for view in views:
