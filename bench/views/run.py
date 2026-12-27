@@ -193,7 +193,8 @@ def builds_named(parse, views):
 def tree_now(binary, root):
     """Each bead of the trees that hold the root, by its key, with everywhere
     it hangs, and how many of their agents work, or nothing where any project,
-    tree or agent session gave no answer."""
+    tree or agent session gave no answer, or a project's latest writes are
+    missing from it."""
     project, bead = root.split(":", 1)
     try:
         ran = subprocess.run([binary, "--json", "--all", root], capture_output=True, text=True,
@@ -202,7 +203,7 @@ def tree_now(binary, root):
         trees, agents = answer["trees"], answer["agents"]
         silent = "not-answering" in [agents["state"], *(s["state"] for s in agents["sessions"])]
         unread = any(tree["tracker"] != "ok" for tree in trees)
-        if answer["failed_projects"] or unread or silent:
+        if answer["failed_projects"] or answer["behind_the_journal"] or unread or silent:
             return None
     except (ValueError, KeyError, subprocess.TimeoutExpired):
         return None
