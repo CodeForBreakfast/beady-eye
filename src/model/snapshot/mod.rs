@@ -12,7 +12,7 @@ mod listing;
 
 #[cfg(feature = "testing")]
 pub use build::said_by;
-pub use build::{build, build_tree, Said};
+pub use build::{build, build_tree, on_no_bead, Said};
 pub use listing::{DependencyListing, Listing, Only, ReadyListing};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +68,18 @@ impl AgentProvider {
     /// The agent the provider named in `pane`, where it named one.
     pub fn agent_in(&self, pane: &PaneKey) -> Option<&str> {
         self.pane_agents.get(pane).map(String::as_str)
+    }
+
+    /// Whether this says what `other` does of how asking for the panes went,
+    /// whichever agents were in them.
+    pub fn answered_as(&self, other: &AgentProvider) -> bool {
+        let Self {
+            provider,
+            state,
+            sessions,
+            pane_agents: _,
+        } = self;
+        *provider == other.provider && *state == other.state && *sessions == other.sessions
     }
 
     /// The sessions the provider named and that did not answer for their

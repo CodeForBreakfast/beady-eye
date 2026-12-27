@@ -2184,8 +2184,6 @@ are handed on unless a change could alter them. These could:
   project answers for, or that a bead reached in another project names, and the
   first or last bead a project holds under a prefix;
 - bd saying anything else of whether one of them is ready;
-- a pane that a bead takes, lets go or contests, since the panes with no bead
-  and the conflicts are said wherever the bead is;
 - a root that comes or goes, on a board with no focus. On a focused one, only
   a root whose tree holds one of those beads;
 - a project that fails or recovers.
@@ -2204,9 +2202,22 @@ written again beside the trees already drawn, so it says the new state as soon
 as a tree would have. An agent in a directory no project covers has a row that
 gives its status alone, so a new title or label there draws nothing at all.
 
-A pane that starts, ends, moves to another directory, or changes its agent, its
-agent session or its `display_agent` may join another bead, so each of those
-builds the trees again, whichever pane it is.
+**Nor is one built for an agent that may be on another bead, until joining the
+agents again says that it is on one drawn.** These may each put an agent
+somewhere else:
+
+- a pane that starts, ends, moves to another directory, or changes its agent,
+  its agent session or its `display_agent`;
+- a bead left out that takes an agent, lets one go, or comes or goes with one;
+- a session that starts or stops watching any bead.
+
+So the agents are joined to every tree again, which costs less than
+building the trees does. The trees already drawn are handed on where every bead
+in them has the agent, the watchers and the seat above it that it had, and the
+conflicts are the same. An agent that started or ended on no bead gains or
+loses its row beside them. Where anything a tree or a conflict says has
+changed, the trees are built from that same join, at the same collection. A
+session that stops or starts answering always builds them.
 
 **A project's links are worked out once for each read of it.** When one
 project moves, how the others' beads nest is kept, and only the beads naming

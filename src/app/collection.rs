@@ -10,7 +10,7 @@
 //! `tracker`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Deref;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::SystemTime;
@@ -23,16 +23,16 @@ use crate::collect::tracker::{OpenFailure, Trackers, Watches};
 use crate::collect::worktree;
 use crate::config::{Config, Project, Scope};
 use crate::model::edges::{self, Crossed, Relations};
-use crate::model::join::{self, BeadKey, Listed, OutOfReach, Places, ProjectRows};
+use crate::model::join::{self, BeadKey, Joined, Listed, OutOfReach, Places, ProjectRows};
 use crate::model::snapshot::{
-    self, AgentProvider, Collected, FailedProject, Filter, ProviderState, Said, Session,
-    SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
+    self, AgentProvider, Collected, FailedProject, Filter, LoosePane, ProviderState, Said, Session,
+    SessionState, Snapshot, TrackerFailure, TrackerState, Tree, UnconfiguredPane,
 };
 use crate::model::tree::{self, Across, Assembled, Moved, Unreachable};
 use crate::model::types::{Bead, Pane};
 use crate::model::watching::{self, ProjectWatchers};
 
-use super::bearing::{Bearing, Reader};
+use super::bearing::{Bearing, Reader, Touch};
 use super::flags::{self, Flag};
 use super::tracker::{
     on_the_command_line, open_failure, refresh_project, tracker_failure, ProjectWork, ReadAt,
@@ -354,6 +354,54 @@ struct LastDrawn {
     until: Option<DateTime<Utc>>,
     snapshot: Snapshot,
     bearing: Bearing,
+    /// Of the beads it draws alone.
+    attending: Attending,
+}
+
+/// What the agents are to the beads, wherever a drawing says it.
+struct Attending {
+    joined: Joined,
+    /// Who watches each project's beads, for each a watcher answers for.
+    watching: BTreeMap<String, ProjectWatchers>,
+}
+
+/// Beads, each by its project and its id there.
+type Beads<'a> = HashSet<(&'a str, &'a str)>;
+
+impl Attending {
+    /// Whether this says of the beads `drawn`, and of the conflicts, what
+    /// `last` does, which says it of those beads alone.
+    fn says_as(&self, last: &Attending, drawn: &Beads<'_>) -> bool {
+        let is_watched_as = |(project, last): (&String, &ProjectWatchers)| {
+            self.watching.get(project).is_some_and(|now| {
+                let of_the_drawn = now
+                    .by_bead
+                    .iter()
+                    .filter(|(id, _)| drawn.contains(&(project.as_str(), id.as_str())));
+                now.whole == last.whole && of_the_drawn.eq(&last.by_bead)
+            })
+        };
+        self.joined.says_as(&last.joined, is_among(drawn))
+            && self.watching.len() == last.watching.len()
+            && last.watching.iter().all(is_watched_as)
+    }
+
+    /// This, of the beads `drawn` alone.
+    fn of_the_beads(mut self, drawn: &Beads<'_>) -> Self {
+        for (project, watchers) in &mut self.watching {
+            watchers
+                .by_bead
+                .retain(|id, _| drawn.contains(&(project.as_str(), id.as_str())));
+        }
+        Self {
+            joined: self.joined.of_the_beads(is_among(drawn)),
+            watching: self.watching,
+        }
+    }
+}
+
+fn is_among<'a>(beads: &'a Beads<'a>) -> impl Fn(&BeadKey) -> bool + 'a {
+    |bead| beads.contains(&(bead.project.as_str(), bead.id.as_str()))
 }
 
 impl LastDrawn {
@@ -365,7 +413,7 @@ impl LastDrawn {
 
     /// Whether this says of every agent what a drawing over `listed` would.
     fn says_all_of(&self, listed: &Provided) -> bool {
-        if !self.from.listed.builds_the_same_as(listed, &self.bearing) {
+        if self.from.listed.touch_of(listed, &self.bearing) != Touch::Nothing {
             return false;
         }
         let (unattributed, unconfigured) = self.snapshot.on_no_bead_in(&listed.panes);
@@ -390,10 +438,9 @@ struct DrawnFrom {
 }
 
 impl DrawnFrom {
-    /// Whether what `bearing` builds from this is what it would from `other`,
-    /// but for the reads: the same in everything, or in everything but what
-    /// agents no tree or conflict shows say of themselves.
-    fn builds_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
+    /// How far this going to `later` can reach into what was drawn from it, as
+    /// `bearing` says, but for the reads.
+    fn touch_of(&self, later: &DrawnFrom, bearing: &Bearing) -> Touch {
         let DrawnFrom {
             listed,
             filter,
@@ -403,13 +450,19 @@ impl DrawnFrom {
             behind_the_journal,
             watcher_down,
         } = self;
-        listed.builds_the_same_as(&other.listed, bearing)
-            && *filter == other.filter
-            && *focus == other.focus
-            && *watches == other.watches
-            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
-            && *behind_the_journal == other.behind_the_journal
-            && *watcher_down == other.watcher_down
+        let is_as_before = *filter == later.filter
+            && *focus == later.focus
+            && *unanswered_by_the_watcher == later.unanswered_by_the_watcher
+            && *behind_the_journal == later.behind_the_journal
+            && *watcher_down == later.watcher_down;
+        if !is_as_before {
+            return Touch::Trees;
+        }
+        let by_watching = match *watches == later.watches {
+            true => Touch::Nothing,
+            false => Touch::Agents,
+        };
+        by_watching.max(listed.touch_of(&later.listed, bearing))
     }
 }
 
@@ -424,19 +477,19 @@ struct Provided {
 }
 
 impl Provided {
-    /// Whether `bearing` builds of this what it would of `other`: the same, or
-    /// the same but for what agents no tree or conflict shows say of
-    /// themselves.
-    fn builds_the_same_as(&self, other: &Provided, bearing: &Bearing) -> bool {
+    /// How far this going to `later` can reach into what was drawn from it, as
+    /// `bearing` says.
+    fn touch_of(&self, later: &Provided, bearing: &Bearing) -> Touch {
         let Provided {
             panes,
             out_of_reach,
             provider,
             due_at: _,
         } = self;
-        *out_of_reach == other.out_of_reach
-            && *provider == other.provider
-            && bearing.builds_the_same_from(panes, &other.panes)
+        if *out_of_reach != later.out_of_reach || !provider.answered_as(&later.provider) {
+            return Touch::Trees;
+        }
+        bearing.touched_by_panes(panes, &later.panes)
     }
 
     /// Whether every session's panes are here, listed now or kept.
@@ -783,22 +836,27 @@ impl Collection {
     ) -> Snapshot {
         let from = self.drawing_from(cfg, trackers, listed, filter);
         let replaced = std::mem::take(&mut self.replaced);
-        if let Some(standing) = self.drawn_already(cfg, &from, &replaced, now) {
-            return standing;
-        }
+        let touch = self.touch_since_last_drawn(cfg, &from, &replaced, now);
+        let last = self.last_drawn.take_if(|_| touch != Touch::Trees);
+        let standing = last.map(|mut last| {
+            last.snapshot.out_of_focus = self.left_out_since(cfg, &last, &replaced);
+            last
+        });
+        self.last_drawn = None;
         drop(replaced);
-        let ((snapshot, bearing), from) = self.drawn(cfg, trackers, from, now);
+        let drawn = match standing {
+            Some(last) if touch == Touch::Nothing => {
+                let on_no_bead = last.snapshot.on_no_bead_in(&from.listed.panes);
+                self.handed_on(cfg, last, from, on_no_bead, now)
+            }
+            standing => self.drawn(cfg, trackers, from, standing, now),
+        };
         self.replaced.clear();
-        if !self.once {
-            self.flags = Some(flags::resting_on_a_listing(&snapshot, &cfg.join));
-            self.last_drawn = Some(LastDrawn {
-                from,
-                cfg: cfg.clone(),
-                until: self.turns_over_at(cfg, &bearing, now),
-                bearing,
-                snapshot: snapshot.clone(),
-            });
+        if self.once {
+            return drawn.snapshot;
         }
+        let snapshot = drawn.snapshot.clone();
+        self.last_drawn = Some(drawn);
         snapshot
     }
 
@@ -827,63 +885,33 @@ impl Collection {
         }
     }
 
-    /// The last drawing, dated as the reads standing now are and with each
-    /// agent on no bead as it stands now, where nothing its trees and its
-    /// conflicts were made from has moved. `replaced` is each project read
-    /// again since, with what it answered then.
-    fn drawn_already(
-        &mut self,
+    /// How far what has moved since the last drawing can reach into it.
+    /// `replaced` is each project read again since, with what it answered
+    /// then.
+    fn touch_since_last_drawn(
+        &self,
         cfg: &Config,
         from: &DrawnFrom,
         replaced: &BTreeMap<String, Option<ProjectWork>>,
         now: DateTime<Utc>,
-    ) -> Option<Snapshot> {
-        let last = self.last_drawn.as_ref().filter(|last| {
-            last.from.builds_the_same_as(from, &last.bearing)
-                && last.cfg == *cfg
-                && last.stands_at(now)
-                && self.nothing_drawn_moved(cfg, last, from, replaced)
-        })?;
-        let out_of_focus = self.left_out_since(cfg, last, replaced);
-        let (unattributed, unconfigured) = last.snapshot.on_no_bead_in(&from.listed.panes);
-        let read_here = &self.widened(cfg);
-        let standing = Snapshot {
-            generated_at: now,
-            read_at: self.read_at(read_here),
-            vouched_elsewhere: self.vouched_elsewhere(read_here),
-            speaks_until: self.speaks_until(read_here),
-            agents_listed_at: self.asked_outright_at,
-            agents_due_at: from.listed.due_at,
-            out_of_focus,
-            unattributed,
-            unconfigured,
-            ..last.snapshot.clone()
+    ) -> Touch {
+        let Some(last) = self.last_drawn.as_ref() else {
+            return Touch::Trees;
         };
-        if let Some(last) = &mut self.last_drawn {
-            let kept = &mut last.snapshot;
-            kept.out_of_focus = Arc::clone(&standing.out_of_focus);
-            kept.unattributed.clone_from(&standing.unattributed);
-            kept.unconfigured.clone_from(&standing.unconfigured);
+        if last.cfg != *cfg || !last.stands_at(now) {
+            return Touch::Trees;
         }
-        Some(standing)
-    }
-
-    /// Whether every project read again since `last` was drawn has moved only
-    /// in what that drawing drew nothing of.
-    fn nothing_drawn_moved(
-        &self,
-        cfg: &Config,
-        last: &LastDrawn,
-        from: &DrawnFrom,
-        replaced: &BTreeMap<String, Option<ProjectWork>>,
-    ) -> bool {
-        replaced.iter().all(|(project, was)| {
+        let mut touch = last.from.touch_of(from, &last.bearing);
+        for (project, was) in replaced {
+            if touch == Touch::Trees {
+                break;
+            }
             let now = self
                 .read
                 .get(project)
                 .and_then(|read| read.work.as_ref().ok());
             let (Some(was), Some(now)) = (was, now) else {
-                return false;
+                return Touch::Trees;
             };
             let reader = Reader::of(
                 project,
@@ -893,8 +921,41 @@ impl Collection {
                 &from.listed.panes,
                 &from.listed.out_of_reach,
             );
-            !last.bearing.is_touched_by(was, now, &reader)
-        })
+            touch = touch.max(last.bearing.touched_by(was, now, &reader));
+        }
+        touch
+    }
+
+    /// `last` as it still stands, over what a drawing made now is made from:
+    /// dated as the reads standing now are, with `on_no_bead`, the panes on
+    /// no bead now, in a project and in none.
+    fn handed_on(
+        &self,
+        cfg: &Config,
+        last: LastDrawn,
+        from: DrawnFrom,
+        on_no_bead: (Vec<LoosePane>, Vec<UnconfiguredPane>),
+        now: DateTime<Utc>,
+    ) -> LastDrawn {
+        let (unattributed, unconfigured) = on_no_bead;
+        let read_here = &self.widened(cfg);
+        let snapshot = Snapshot {
+            generated_at: now,
+            agents: from.listed.provider.clone(),
+            read_at: self.read_at(read_here),
+            vouched_elsewhere: self.vouched_elsewhere(read_here),
+            speaks_until: self.speaks_until(read_here),
+            agents_listed_at: self.asked_outright_at,
+            agents_due_at: from.listed.due_at,
+            unattributed,
+            unconfigured,
+            ..last.snapshot
+        };
+        LastDrawn {
+            from,
+            snapshot,
+            ..last
+        }
     }
 
     /// The roots left out of focus as `last` was drawn, but for the ones that
@@ -1084,37 +1145,39 @@ impl Collection {
     /// Everything standing drawn, reading as well any project the scope left
     /// out that holds a drawn bead's blocker.
     ///
-    /// Hands back what it was drawn from as well, which is taken again after
-    /// each project it reads.
+    /// `standing` is the last drawing where the agents alone have moved since.
+    /// It is handed on where they are to its beads what they were.
     fn drawn(
         &mut self,
         cfg: &Config,
         trackers: &dyn Trackers,
         mut from: DrawnFrom,
+        mut standing: Option<LastDrawn>,
         now: DateTime<Utc>,
-    ) -> ((Snapshot, Bearing), DrawnFrom) {
+    ) -> LastDrawn {
         loop {
             self.reach_across(cfg);
-            match self.draw(cfg, &from, now) {
-                Ok((mut snapshot, bearing)) => {
-                    let read_here = self.widened(cfg);
-                    let in_config_order = |named: &BTreeSet<String>| {
-                        read_here
-                            .read()
-                            .map(|project| &project.name)
-                            .filter(|name| named.contains(*name))
-                            .cloned()
-                            .collect()
-                    };
-                    snapshot.unanswered_by_the_watcher =
-                        in_config_order(&from.unanswered_by_the_watcher);
-                    snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
-                    snapshot.watcher_down = from.watcher_down;
-                    snapshot.agents_listed_at = self.asked_outright_at;
-                    snapshot.agents_due_at = from.listed.due_at;
-                    return ((snapshot, bearing), from);
+            match self.attending(cfg, &from, now) {
+                Ok(attending) => {
+                    let last = standing.take();
+                    let last = last.filter(|last| self.is_attended_as(cfg, &attending, last));
+                    if let Some(last) = last {
+                        let on_no_bead = snapshot::on_no_bead(
+                            &from.listed.panes,
+                            &attending.joined,
+                            &self.widened(cfg),
+                            &self.read_for_reach(cfg),
+                        );
+                        return self.handed_on(cfg, last, from, on_no_bead, now);
+                    }
+                    let drawn = self.draw(cfg, from, attending, now);
+                    if !self.once {
+                        self.flags = Some(flags::resting_on_a_listing(&drawn.snapshot, &cfg.join));
+                    }
+                    return drawn;
                 }
                 Err(needed) => {
+                    standing = None;
                     self.read_on_demand.extend(needed.iter().cloned());
                     let reading = self.widened(cfg);
                     self.read(
@@ -1423,22 +1486,19 @@ impl Collection {
         };
     }
 
-    /// Everything standing, in config order, however much of it this
-    /// collection just read. Where a project `cfg`'s scope would take in holds
-    /// a drawn bead's blocker, it hands back those projects instead.
-    ///
-    /// Only a project `cfg` reads contributes trees of its own. One read on
-    /// demand draws only what those trees reach in it.
-    fn draw(
+    /// What the agents are to the beads of every tree standing. Where a
+    /// project `cfg`'s scope would take in holds a drawn bead's blocker, it
+    /// hands back those projects instead.
+    fn attending(
         &self,
         cfg: &Config,
         from: &DrawnFrom,
         now: DateTime<Utc>,
-    ) -> Result<(Snapshot, Bearing), BTreeSet<String>> {
+    ) -> Result<Attending, BTreeSet<String>> {
         let Provided {
             panes,
             out_of_reach,
-            provider: agents,
+            provider: _,
             due_at: _,
         } = &from.listed;
         let rooted = cfg;
@@ -1451,21 +1511,6 @@ impl Collection {
         if !needed.is_empty() {
             return Err(needed);
         }
-        let edges = self
-            .reached
-            .edges
-            .get_or_init(|| edges::crossed_in(&across(&answered, &[])));
-        let (focused, left_out): (Vec<Drawn<'_>>, Vec<Drawn<'_>>) = drawn
-            .iter()
-            .copied()
-            .partition(|tree| drawn_under(&self.focus, tree));
-        let out_of_focus: BTreeSet<BeadKey> = left_out
-            .iter()
-            .map(|(project, root, _)| BeadKey {
-                project: project.to_string(),
-                id: root.to_string(),
-            })
-            .collect();
 
         // One resolve over every project's rows at once. A pane names its bead
         // by id alone, and only the whole set tells a match from a prefix
@@ -1512,9 +1557,8 @@ impl Collection {
                 joined.cover(project, assembled, now);
             }
         }
-        let joined = &joined;
 
-        let watching: BTreeMap<&str, ProjectWatchers> = cfg
+        let watching = cfg
             .read()
             .filter_map(|project| {
                 let watches = from.watches.get(&project.name)?;
@@ -1522,9 +1566,64 @@ impl Collection {
                     by_bead: watching::in_panes(watches.agent_sessions.clone(), panes),
                     whole: watches.whole,
                 };
-                Some((project.name.as_str(), watchers))
+                Some((project.name.clone(), watchers))
             })
             .collect();
+        Ok(Attending { joined, watching })
+    }
+
+    /// Whether `attending` says of the beads drawn now what it did as `last`
+    /// was drawn.
+    fn is_attended_as(&self, cfg: &Config, attending: &Attending, last: &LastDrawn) -> bool {
+        let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
+        let drawn = reaching_across(&answered, &cfg.scope, &self.reached.trees);
+        let focused = drawn.iter().filter(|tree| drawn_under(&self.focus, tree));
+        attending.says_as(&last.attending, &beads_of(focused))
+    }
+
+    /// The projects read only for what the trees of others reach in them.
+    fn read_for_reach(&self, rooted: &Config) -> BTreeSet<String> {
+        self.widened(rooted)
+            .read()
+            .filter(|project| !rooted.reads(&project.name))
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    /// Everything standing, in config order, however much of it this
+    /// collection just read, with the agents `attending` it.
+    ///
+    /// Only a project `cfg` reads contributes trees of its own. One read on
+    /// demand draws only what those trees reach in it.
+    fn draw(
+        &self,
+        cfg: &Config,
+        from: DrawnFrom,
+        attending: Attending,
+        now: DateTime<Utc>,
+    ) -> LastDrawn {
+        let agents = &from.listed.provider;
+        let Attending { joined, watching } = &attending;
+        let rooted = cfg;
+        let cfg = &self.widened(rooted);
+        let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
+        let drawn = reaching_across(&answered, &rooted.scope, &self.reached.trees);
+        let edges = self
+            .reached
+            .edges
+            .get_or_init(|| edges::crossed_in(&across(&answered, &[])));
+        let (focused, left_out): (Vec<Drawn<'_>>, Vec<Drawn<'_>>) = drawn
+            .iter()
+            .copied()
+            .partition(|tree| drawn_under(&self.focus, tree));
+        let out_of_focus: BTreeSet<BeadKey> = left_out
+            .iter()
+            .map(|(project, root, _)| BeadKey {
+                project: project.to_string(),
+                id: root.to_string(),
+            })
+            .collect();
+
         let watched_by_unknown = cfg
             .read()
             .map(|project| &project.name)
@@ -1564,12 +1663,6 @@ impl Collection {
 
         let speaks_until = self.speaks_until(cfg);
 
-        let read_for_reach = cfg
-            .read()
-            .filter(|project| !rooted.reads(&project.name))
-            .map(|project| project.name.clone())
-            .collect();
-
         let mut snapshot = snapshot::build(
             Collected {
                 trees,
@@ -1577,9 +1670,9 @@ impl Collection {
                 read_at: self.read_at(cfg),
                 vouched_elsewhere: self.vouched_elsewhere(cfg),
                 speaks_until,
-                read_for_reach,
+                read_for_reach: self.read_for_reach(rooted),
             },
-            panes,
+            &from.listed.panes,
             joined,
             cfg,
             agents.clone(),
@@ -1588,6 +1681,18 @@ impl Collection {
         );
         snapshot.out_of_focus = Arc::new(out_of_focus);
         snapshot.watched_by_unknown = watched_by_unknown;
+        let in_config_order = |named: &BTreeSet<String>| {
+            cfg.read()
+                .map(|project| &project.name)
+                .filter(|name| named.contains(*name))
+                .cloned()
+                .collect()
+        };
+        snapshot.unanswered_by_the_watcher = in_config_order(&from.unanswered_by_the_watcher);
+        snapshot.behind_the_journal = in_config_order(&from.behind_the_journal);
+        snapshot.watcher_down = from.watcher_down;
+        snapshot.agents_listed_at = self.asked_outright_at;
+        snapshot.agents_due_at = from.listed.due_at;
         let bearing = if self.once {
             Bearing::default()
         } else {
@@ -1605,7 +1710,14 @@ impl Collection {
             )
         };
         let bearing = bearing.with_the_panes_of(&snapshot);
-        Ok((snapshot, bearing))
+        LastDrawn {
+            cfg: rooted.clone(),
+            until: self.turns_over_at(rooted, &bearing, now),
+            attending: attending.of_the_beads(&beads_of(&focused)),
+            from,
+            snapshot,
+            bearing,
+        }
     }
 
     /// What has been read, in the order the config names the projects. The
@@ -2056,6 +2168,20 @@ fn drawn_under(focus: &BTreeSet<BeadKey>, (project, _, read): &Drawn<'_>) -> boo
             }),
             Err(_) => true,
         }
+}
+
+/// Every bead of the trees `drawn`.
+fn beads_of<'a: 't, 't>(drawn: impl IntoIterator<Item = &'t Drawn<'a>>) -> Beads<'t> {
+    drawn
+        .into_iter()
+        .filter_map(|(project, _, read)| Some((*project, &**read.as_ref().ok()?)))
+        .flat_map(|(project, assembled)| {
+            assembled.beads.iter().enumerate().map(move |(at, bead)| {
+                let own = assembled.external.get(&at).map_or(project, String::as_str);
+                (own, bead.id.as_str())
+            })
+        })
+        .collect()
 }
 
 /// What each bead of `drawn` is tied to, by the project whose answer holds it.

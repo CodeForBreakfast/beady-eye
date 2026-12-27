@@ -335,6 +335,43 @@ pub struct Joined {
 }
 
 impl Joined {
+    /// This, of the beads `is_drawn` names alone, with every conflict.
+    #[must_use]
+    pub fn of_the_beads(mut self, is_drawn: impl Fn(&BeadKey) -> bool) -> Self {
+        self.agents.retain(|bead, _| is_drawn(bead));
+        self.refused.retain(|bead, _| is_drawn(bead));
+        self.out_of_reach.retain(&is_drawn);
+        self.under_a_seat.retain(&is_drawn);
+        self.places = Places::default();
+        self
+    }
+
+    /// Whether this says of the beads `is_drawn` names, and of the conflicts,
+    /// what `other` does, which says it of those beads alone.
+    pub fn says_as(&self, other: &Self, is_drawn: impl Fn(&BeadKey) -> bool) -> bool {
+        let Self {
+            agents,
+            refused,
+            out_of_reach,
+            under_a_seat,
+            conflicts,
+            places: _,
+        } = other;
+        *conflicts == self.conflicts
+            && agents
+                .iter()
+                .eq(self.agents.iter().filter(|(bead, _)| is_drawn(bead)))
+            && refused
+                .iter()
+                .eq(self.refused.iter().filter(|(bead, _)| is_drawn(bead)))
+            && out_of_reach
+                .iter()
+                .eq(self.out_of_reach.iter().filter(|bead| is_drawn(bead)))
+            && under_a_seat
+                .iter()
+                .eq(self.under_a_seat.iter().filter(|bead| is_drawn(bead)))
+    }
+
     /// Note every bead beneath a seat in `assembled`, a tree of `project`'s.
     ///
     /// A tree holds everything beneath its root, so every bead above another

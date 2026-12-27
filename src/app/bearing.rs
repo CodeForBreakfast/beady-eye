@@ -29,6 +29,18 @@ use crate::model::types::{Bead, Dependency, Pane, PaneKey, Status};
 
 use super::tracker::{ProjectWork, RootUnread};
 
+/// How far something that moved can reach into a drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Touch {
+    /// Nothing drawn can differ, but for the row of an agent on no bead.
+    Nothing,
+    /// The agents may be on other beads, watch others or say otherwise of
+    /// themselves. Joining them again says whether anything drawn differs.
+    Agents,
+    /// Anything drawn may differ.
+    Trees,
+}
+
 /// Every bead a drawing was made from, by the part it played.
 #[derive(Default)]
 pub(super) struct Bearing {
@@ -144,16 +156,20 @@ impl Bearing {
         self
     }
 
-    /// Whether the trees and the conflicts drawn from `was` are the ones `now`
-    /// would have: the panes differ only in what the agents of some that
-    /// neither shows say of themselves. A pane that came or went, or changed
-    /// hands or place, may join another bead, so any such alters them.
-    pub(super) fn builds_the_same_from(&self, was: &[Pane], now: &[Pane]) -> bool {
-        was.len() == now.len()
+    /// How far the panes going from `was` to `now` reaches into the trees and
+    /// the conflicts: nowhere, where they differ only in what the agents of
+    /// some that neither shows say of themselves. A pane that came or went, or
+    /// changed hands or place, may join another bead.
+    pub(super) fn touched_by_panes(&self, was: &[Pane], now: &[Pane]) -> Touch {
+        let is_untouched = was.len() == now.len()
             && was
                 .iter()
                 .zip(now)
-                .all(|(was, now)| was == now || was.is_held_as(now) && !self.shows(now))
+                .all(|(was, now)| was == now || was.is_held_as(now) && !self.shows(now));
+        match is_untouched {
+            true => Touch::Nothing,
+            false => Touch::Agents,
+        }
     }
 
     fn shows(&self, pane: &Pane) -> bool {
@@ -176,10 +192,11 @@ impl Bearing {
         }
     }
 
-    /// Whether a change from `was` to `now` can alter anything drawn.
-    pub(super) fn is_touched_by(&self, was: &ProjectWork, now: &ProjectWork, by: &Reader) -> bool {
+    /// How far a change from `was` to `now` can reach into what is drawn.
+    pub(super) fn touched_by(&self, was: &ProjectWork, now: &ProjectWork, by: &Reader) -> Touch {
         let changed = changed(&was.beads, &now.beads);
-        let mut regrown = false;
+        let mut touch = Touch::Nothing;
+        let (mut regrown, mut rejoined) = (false, false);
         for (was_bead, now_bead) in &changed {
             let either = || was_bead.iter().chain(now_bead);
             let named_in = |ids: &HashSet<String>| {
@@ -191,15 +208,14 @@ impl Bearing {
                 either().any(|bead| self.near.contains(&bead.id)) || named_in(&self.above);
             if either().any(|bead| self.drawn.contains(&bead.id))
                 || is_linked && (moved || linked(*was_bead) != linked(*now_bead))
+                || moved && named_in(&self.borrowed)
             {
-                return true;
+                return Touch::Trees;
             }
             let agent_moved = was_bead.and_then(|bead| by.agent_of(bead))
                 != now_bead.and_then(|bead| by.agent_of(bead));
-            if moved && named_in(&self.borrowed)
-                || agent_moved && either().any(|bead| self.borrowed.contains(&bead.id))
-            {
-                return true;
+            if agent_moved && either().any(|bead| self.borrowed.contains(&bead.id)) {
+                touch = Touch::Agents;
             }
             let lacking = match (was_bead, now_bead) {
                 (None, _) => Some(was),
@@ -213,30 +229,36 @@ impl Bearing {
                 };
                 either().any(|bead| holds_none_like(bead))
             }) {
-                return true;
+                return Touch::Trees;
             }
             if by.is_rooted {
                 if by.abroad(*was_bead, was) != by.abroad(*now_bead, now) {
-                    return true;
+                    return Touch::Trees;
                 }
-                regrown |= moved || agent_moved;
+                regrown |= moved;
+                rejoined |= agent_moved;
             }
         }
-        by.is_rooted && self.is_touched_by_the_trees(was, now, regrown, by)
-            || self.is_touched_by_readiness(was, now)
+        if self.is_touched_by_readiness(was, now) {
+            return Touch::Trees;
+        }
+        match by.is_rooted {
+            true => touch.max(self.touched_by_the_trees(was, now, [regrown, rejoined], by)),
+            false => touch,
+        }
     }
 
-    /// Whether the roots that came or went can alter anything drawn, or what
-    /// the trees left out hold for the agents to be joined to, there and in
-    /// the projects they reach into. `regrown` is whether a bead moved, or an
-    /// agent moved on one.
-    fn is_touched_by_the_trees(
+    /// How far the roots that came or went can reach into what is drawn, with
+    /// what the trees left out hold for the agents to be joined to, there and
+    /// in the projects they reach into. `regrown` is whether a bead moved, and
+    /// `rejoined` whether an agent moved on one.
+    fn touched_by_the_trees(
         &self,
         was: &ProjectWork,
         now: &ProjectWork,
-        regrown: bool,
+        [regrown, rejoined]: [bool; 2],
         by: &Reader,
-    ) -> bool {
+    ) -> Touch {
         let (before, after) = (rooted(was), rooted(now));
         let how = |read: Option<&&Rooted>| {
             read.map(|read| read.as_ref().map(|_| ()).map_err(Clone::clone))
@@ -255,10 +277,16 @@ impl Bearing {
                     tree.beads.iter().any(|bead| self.near.contains(&bead.id))
                 })
         };
-        moved.iter().any(|read| is_drawn(read))
-            || (regrown || !moved.is_empty())
-                && (by.agents_in(was) != by.agents_in(now)
-                    || by.reached_from(was) != by.reached_from(now))
+        let regrown = regrown || !moved.is_empty();
+        if moved.iter().any(|read| is_drawn(read))
+            || regrown && by.reached_from(was) != by.reached_from(now)
+        {
+            Touch::Trees
+        } else if (regrown || rejoined) && by.agents_in(was) != by.agents_in(now) {
+            Touch::Agents
+        } else {
+            Touch::Nothing
+        }
     }
 
     /// Whether bd says anything else of whether a bead drawn, or one a drawn
@@ -527,6 +555,9 @@ mod tests {
         panes: Vec<Pane>,
         /// The agent sessions that watch each bead.
         watched: [BTreeMap<String, BTreeSet<String>>; 4],
+        /// Whether a watcher says who watches each project's beads, and says
+        /// it of every one.
+        watcher_says: [Option<bool>; 4],
         /// Whether each tracker answers nothing.
         is_down: [bool; 4],
     }
@@ -544,6 +575,7 @@ mod tests {
                 blocked: Default::default(),
                 panes: Vec::new(),
                 watched: Default::default(),
+                watcher_says: [Some(true), Some(true), Some(true), Some(false)],
                 is_down: Default::default(),
             };
             for (id, project, session) in PANES {
@@ -798,6 +830,10 @@ mod tests {
         }
 
         fn changes_who_watches(&mut self, project: usize) {
+            if self.dice.once_in(6) {
+                self.watcher_says[project] = self.dice.one_of(&[None, Some(true), Some(false)]);
+                return;
+            }
             let id = self.any_id_of(project);
             let session = self.dice.one_of(&["9a2e", "77bf", "gone"]).to_string();
             let watching = self.watched[project].entry(id).or_default();
@@ -918,12 +954,12 @@ mod tests {
         }
 
         fn trackers(&self) -> WatchedBy {
-            let watches = (0..PROJECTS.len()).map(|at| {
+            let watches = (0..PROJECTS.len()).filter_map(|at| {
                 let watches = Watches {
                     agent_sessions: self.watched[at].clone(),
-                    whole: at != 3,
+                    whole: self.watcher_says[at]?,
                 };
-                (PROJECTS[at].0.to_string(), watches)
+                Some((PROJECTS[at].0.to_string(), watches))
             });
             WatchedBy {
                 trackers: self.fakes(),
@@ -1109,12 +1145,12 @@ mod tests {
 
     #[test]
     fn a_view_of_one_bead_that_looks_draws_every_change_in_the_panes() {
-        looks_as_building_every_tree_again_would(true, [20, 10]);
+        looks_as_building_every_tree_again_would(true, [20, 30]);
     }
 
     #[test]
     fn a_view_of_every_tree_that_looks_draws_every_change_in_the_panes() {
-        looks_as_building_every_tree_again_would(false, [5, 8]);
+        looks_as_building_every_tree_again_would(false, [20, 25]);
     }
 
     fn one_project_of_every() -> Config {
@@ -1123,22 +1159,22 @@ mod tests {
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_in_every_project() {
-        draws_as_building_every_tree_again_would(&every_project(), true, 25);
+        draws_as_building_every_tree_again_would(&every_project(), true, 40);
     }
 
     #[test]
     fn a_view_of_every_tree_draws_every_change_in_every_project() {
-        draws_as_building_every_tree_again_would(&every_project(), false, 5);
+        draws_as_building_every_tree_again_would(&every_project(), false, 15);
     }
 
     #[test]
     fn a_view_of_one_bead_draws_every_change_its_project_reaches() {
-        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 40);
+        draws_as_building_every_tree_again_would(&one_project_of_every(), true, 65);
     }
 
     #[test]
     fn a_view_of_one_project_draws_every_change_its_trees_reach() {
-        draws_as_building_every_tree_again_would(&one_project_of_every(), false, 25);
+        draws_as_building_every_tree_again_would(&one_project_of_every(), false, 52);
     }
 
     // ---- the trees kept across projects ---------------------------------
@@ -2027,7 +2063,7 @@ mod tests {
             }
         }
         let share = built_nothing * 100 / (WORLDS as usize * CHANGES as usize);
-        assert!(share >= 10, "only {share}% of changes built nothing");
+        assert!(share >= 54, "only {share}% of changes built nothing");
     }
 
     // ---- each kind of change --------------------------------------------
@@ -2795,7 +2831,7 @@ mod tests {
     /// were built, and dates its project by the read that found it.
     #[test]
     fn a_change_that_reaches_nothing_drawn_builds_no_tree() {
-        let changes: [Change; 10] = [
+        let changes: [Change; 15] = [
             ("what a linked bead says beyond its link", |beads| {
                 row(beads, "dun-5")["description"] = "more of it".into();
             }),
@@ -2829,6 +2865,22 @@ mod tests {
             }),
             ("a claim naming a pane that is gone", |beads| {
                 row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:gone"});
+            }),
+            ("an agent let go by a bead left out", |beads| {
+                row(beads, "fer-3")["metadata"] = json!({});
+            }),
+            ("an agent on no bead taken by one left out", |beads| {
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p3"});
+            }),
+            ("an agent passed between two left out", |beads| {
+                row(beads, "fer-3")["metadata"] = json!({});
+                row(beads, "fer-9")["metadata"] = json!({"agent_pane": "w:p2"});
+            }),
+            ("a bead with an agent on it closed", |beads| {
+                row(beads, "fer-3")["status"] = "closed".into();
+            }),
+            ("a bead with an agent on it taken away", |beads| {
+                beads[1].retain(|bead| bead["id"] != "fer-3");
             }),
         ];
         for (what, change) in changes {
@@ -2987,24 +3039,98 @@ mod tests {
     /// what it would of `later` by building every tree again.
     fn drawn_of_the_panes(later: Vec<Pane>) -> [Snapshot; 3] {
         let trackers = beads_worked_in_the_panes();
+        drawn_of([(&trackers, panes_at_work()), (&trackers, later)])
+    }
+
+    /// What the view on `dun-1` draws of the first reading and then of the
+    /// second, and what it would of the second by building every tree again.
+    fn drawn_of(readings: [(&WatchedBy, Vec<Pane>); 2]) -> [Snapshot; 3] {
         let cfg = crate::app::fixtures::two_projects();
-        let draw = |collection: &mut Collection, panes: Vec<Pane>, seconds| {
+        let draw = |collection: &mut Collection, reading: usize| {
+            let (trackers, panes) = &readings[reading];
             collection.focus_on([BeadKey {
                 project: "dunwich".to_string(),
                 id: "dun-1".to_string(),
             }]);
-            let (panes, wanted) = (Provider::holding(panes), &Wanted::Everything);
-            let at = now() + TimeDelta::seconds(seconds);
-            collection.collect(&cfg, &panes, &trackers, wanted, Filter::All, at)
+            let (panes, wanted) = (Provider::holding(panes.clone()), &Wanted::Everything);
+            let at = now() + TimeDelta::seconds(20 * reading as i64);
+            collection.collect(&cfg, &panes, *trackers, wanted, Filter::All, at)
         };
         let (mut standing, mut rebuilt) = (Collection::default(), Collection::default());
-        draw(&mut rebuilt, panes_at_work(), 0);
+        draw(&mut rebuilt, 0);
         rebuilt.forget_every_tree();
         [
-            draw(&mut standing, panes_at_work(), 0),
-            draw(&mut standing, later.clone(), 20),
-            draw(&mut rebuilt, later, 20),
+            draw(&mut standing, 0),
+            draw(&mut standing, 1),
+            draw(&mut rebuilt, 1),
         ]
+    }
+
+    /// A session that comes to watch a bead, or stops, is drawn beside the
+    /// bead where it is drawn, and builds no tree where it is not.
+    #[test]
+    fn who_watches_a_bead_builds_a_tree_only_where_the_bead_is_drawn() {
+        type Watching = fn(&mut BTreeMap<String, Watches>);
+        let changes: [(&str, bool, Watching); 6] = [
+            (
+                "a session that comes to watch one left out",
+                false,
+                |watches| {
+                    watches
+                        .get_mut("dunwich")
+                        .expect("dunwich")
+                        .agent_sessions
+                        .insert("dun-5".to_string(), BTreeSet::from(["9a2e".to_string()]));
+                },
+            ),
+            (
+                "a session that comes to watch a drawn one",
+                true,
+                |watches| {
+                    watches
+                        .get_mut("dunwich")
+                        .expect("dunwich")
+                        .agent_sessions
+                        .insert("dun-1.1".to_string(), BTreeSet::from(["9a2e".to_string()]));
+                },
+            ),
+            (
+                "a session that stops watching a drawn one",
+                true,
+                |watches| {
+                    let watches = watches.get_mut("dunwich").expect("dunwich");
+                    watches.agent_sessions.clear();
+                },
+            ),
+            (
+                "a watcher that no longer says of every bead",
+                true,
+                |watches| {
+                    watches.get_mut("dunwich").expect("dunwich").whole = false;
+                },
+            ),
+            ("a watcher that stops answering", true, |watches| {
+                watches.clear();
+            }),
+            ("a watcher that starts answering", true, |watches| {
+                let whole = Watches {
+                    agent_sessions: BTreeMap::new(),
+                    whole: true,
+                };
+                watches.insert("ferry".to_string(), whole);
+            }),
+        ];
+        for (what, is_drawn, change) in changes {
+            let before = beads_worked_in_the_panes();
+            let mut later = beads_worked_in_the_panes();
+            change(&mut later.watches);
+
+            let [before, after, rebuilt] =
+                drawn_of([(&before, panes_at_work()), (&later, panes_at_work())]);
+
+            assert_eq!(after, rebuilt, "{what}");
+            assert_eq!(!hands_on_the_trees_of(&after, &before), is_drawn, "{what}");
+        }
     }
 
     type PaneChange = (&'static str, fn(&mut Vec<Pane>));
@@ -3102,9 +3228,69 @@ mod tests {
         }
     }
 
-    /// What can change in a pane that alters the trees or the conflicts drawn,
-    /// or may.
-    fn changed_in_sight() -> [PaneChange; 16] {
+    /// What can change in a pane beside what its agent says, with nothing a
+    /// tree or a conflict says altered.
+    fn changed_out_of_sight() -> [PaneChange; 12] {
+        [
+            ("one that starts on no bead", |panes| {
+                panes.push(pane("w:p9", FERRY, PaneStatus::Working));
+            }),
+            ("one that starts in no project", |panes| {
+                panes.push(pane("w:p9", "/srv/aside", PaneStatus::Working));
+            }),
+            ("one that ends on no bead", |panes| {
+                panes.retain(|pane| pane.pane_id != "w:p3");
+            }),
+            ("one that ends in no project", |panes| {
+                panes.retain(|pane| pane.pane_id != "w:p8");
+            }),
+            ("one that ends as another starts in its place", |panes| {
+                held(panes, "w:p2").pane_id = "w:p9".to_string();
+            }),
+            ("one on a bead left out that ends", |panes| {
+                panes.retain(|pane| pane.pane_id != "w:p5");
+            }),
+            ("one on no bead that moves to another project", |panes| {
+                held(panes, "w:p3").cwd = DUNWICH.into();
+            }),
+            (
+                "one on no bead that comes to name one no project holds",
+                |panes| {
+                    held(panes, "w:p3").display_agent = Some("Mira Vance".to_string());
+                },
+            ),
+            ("one in no project that moves", |panes| {
+                held(panes, "w:p8").cwd = "/srv/aside".into();
+            }),
+            ("one on no bead that comes to name one left out", |panes| {
+                held(panes, "w:p3").display_agent = Some("fer-1".to_string());
+            }),
+            ("the agent of one on no bead", |panes| {
+                held(panes, "w:p3").agent = Some("ferryman".to_string());
+            }),
+            ("the status of one in a conflict", |panes| {
+                held(panes, "w:p6").agent_status = PaneStatus::Blocked;
+            }),
+        ]
+    }
+
+    /// An agent that starts or ends joins no bead drawn far more often than
+    /// one, so it gains or loses its row beside the trees as they stand.
+    #[test]
+    fn a_change_to_a_pane_that_nothing_drawn_shows_is_drawn_at_once_and_builds_no_tree() {
+        for (what, change) in changed_out_of_sight() {
+            let mut panes = panes_at_work();
+            change(&mut panes);
+
+            let [before, after, rebuilt] = drawn_of_the_panes(panes);
+
+            assert!(hands_on_the_trees_of(&after, &before), "{what}");
+            assert_eq!(after, rebuilt, "{what}");
+        }
+    }
+
+    /// What can change in a pane that alters the trees or the conflicts drawn.
+    fn changed_in_sight() -> [PaneChange; 12] {
         [
             ("the status of one on a drawn bead", |panes| {
                 held(panes, "w:p1").agent_status = PaneStatus::Blocked;
@@ -3114,9 +3300,6 @@ mod tests {
             }),
             ("the label of one in a conflict", |panes| {
                 says(held(panes, "w:p6"), "mooring");
-            }),
-            ("the status of one in a conflict", |panes| {
-                held(panes, "w:p6").agent_status = PaneStatus::Blocked;
             }),
             (
                 "the label of one on no bead watching a drawn one",
@@ -3137,8 +3320,10 @@ mod tests {
             ("one that ends", |panes| {
                 panes.retain(|pane| pane.pane_id != "w:p1");
             }),
-            ("one that starts", |panes| {
-                panes.push(pane("w:p9", FERRY, PaneStatus::Working));
+            ("one that starts on a drawn bead", |panes| {
+                let mut started = pane("w:p9", DUNWICH, PaneStatus::Working);
+                started.display_agent = Some("dun-1".to_string());
+                panes.push(started);
             }),
             ("one that moves to another project", |panes| {
                 held(panes, "w:p2").cwd = DUNWICH.into();
@@ -3146,20 +3331,8 @@ mod tests {
             ("one that comes to name a drawn bead", |panes| {
                 held(panes, "w:p2").display_agent = Some("dun-1.1".to_string());
             }),
-            ("one that ends as another starts in its place", |panes| {
-                held(panes, "w:p2").pane_id = "w:p9".to_string();
-            }),
-            ("one on no bead that moves to another project", |panes| {
-                held(panes, "w:p3").cwd = DUNWICH.into();
-            }),
-            (
-                "one on no bead that comes to name one no project holds",
-                |panes| {
-                    held(panes, "w:p3").display_agent = Some("Mira Vance".to_string());
-                },
-            ),
-            ("one in no project that moves", |panes| {
-                held(panes, "w:p8").cwd = "/srv/aside".into();
+            ("one that joins a conflict", |panes| {
+                held(panes, "w:p3").display_agent = Some("dun-1".to_string());
             }),
         ]
     }
@@ -3216,6 +3389,9 @@ mod tests {
         };
         let changes = as_said(said_out_of_sight().into(), || Look::DrewNothing)
             .chain(as_said(said_on_no_bead().into(), || Look::BuiltNothing))
+            .chain(as_said(changed_out_of_sight().into(), || {
+                Look::BuiltNothing
+            }))
             .chain(as_said(changed_in_sight().into(), || Look::Built));
         for ((what, change), expected) in changes {
             let mut panes = panes_at_work();
