@@ -28,7 +28,7 @@ use crate::model::snapshot::{
     self, AgentProvider, Collected, FailedProject, Filter, ProviderState, Said, Session,
     SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
 };
-use crate::model::tree::{self, Across, Assembled, Unreachable};
+use crate::model::tree::{self, Across, Assembled, Moved, Unreachable};
 use crate::model::types::{Bead, Pane};
 use crate::model::watching::{self, ProjectWatchers};
 
@@ -306,13 +306,17 @@ pub struct Watched {
     pub failed_projects: Vec<FailedProject>,
 }
 
-/// The trees that reach into another project's answer, kept from one
-/// collection to the next until what they were assembled from changes.
+/// Trees, each by its project and then its root.
+type ByRoot = BTreeMap<String, BTreeMap<String, Assembled>>;
+
+/// The trees that reach into another project's answer, each kept from one
+/// collection to the next until what it was assembled from changes.
 #[derive(Default)]
 struct Reached {
     from: Option<ReachedFrom>,
-    /// Each tree by its project and then its root.
-    trees: BTreeMap<String, BTreeMap<String, Assembled>>,
+    trees: ByRoot,
+    /// What the reads taken in since have moved.
+    moved: Moved,
     /// The edges crossing between the answers the trees were assembled
     /// from, found when a drawing first needs them. A read that widens
     /// assembles the trees again after each round, and draws only after the
@@ -330,6 +334,15 @@ struct ReachedFrom {
     /// Every project that answered, and whether it draws trees of its own.
     answered: Vec<(String, bool)>,
     not_read: Vec<(String, Option<String>)>,
+}
+
+impl ReachedFrom {
+    /// Whether the same projects answered and the same did not, so that a
+    /// tree of one can differ from the other's only by what has moved in the
+    /// answers.
+    fn is_of_the_same_projects_as(&self, other: &ReachedFrom) -> bool {
+        self.answered == other.answered && self.not_read == other.not_read
+    }
 }
 
 /// A drawing, and what it was made from. Its trees are shared with whoever
@@ -569,8 +582,39 @@ impl Collection {
 
     /// Build every tree at the next collection, whatever has moved.
     #[cfg(test)]
-    pub(super) fn forget_the_last_drawing(&mut self) {
+    pub(super) fn forget_every_tree(&mut self) {
+        self.draw_again();
+        self.reached = Reached::default();
+    }
+
+    /// Draw at the next collection, whatever has moved.
+    #[cfg(test)]
+    pub(super) fn draw_again(&mut self) {
         self.last_drawn = None;
+    }
+
+    /// The trees reaching across projects, where nothing read since they were
+    /// looked over has moved.
+    #[cfg(test)]
+    pub(super) fn trees_across(&self) -> Option<&ByRoot> {
+        let from = self.reached.from.as_ref()?;
+        (from.reads_taken == self.reads_taken).then_some(&self.reached.trees)
+    }
+
+    /// Whether every bead of those trees is the very one its project's answer
+    /// holds now, rather than another copy of it.
+    #[cfg(test)]
+    pub(super) fn trees_across_hold_beads_as_last_read(&self) -> bool {
+        self.reached.trees.iter().all(|(root_project, trees)| {
+            trees.values().all(|tree| {
+                tree.beads.iter().enumerate().all(|(at, bead)| {
+                    let project = tree.external.get(&at).unwrap_or(root_project);
+                    let work = self.read[project].work.as_ref().ok();
+                    work.and_then(|work| work.nesting(project).bead(&bead.id))
+                        .is_some_and(|held| Arc::ptr_eq(held, bead))
+                })
+            })
+        })
     }
 
     /// Draw from here on only the trees holding one of `beads`, or every
@@ -1224,6 +1268,16 @@ impl Collection {
                         .read(journal);
                 }
                 self.reads_taken += 1;
+                if self.reached.from.is_some() {
+                    let was = self.read.get(&project.name);
+                    match was.and_then(|read| read.work.as_ref().ok()) {
+                        Some(was) => {
+                            let nestings = [was, &*work].map(|work| work.nesting(&project.name));
+                            self.reached.moved.count_in(nestings[0], nestings[1]);
+                        }
+                        None => self.reached.moved = Moved::everything(),
+                    }
+                }
                 let was = self.read.insert(
                     project.name.clone(),
                     Read {
@@ -1317,9 +1371,10 @@ impl Collection {
         });
     }
 
-    /// Assemble again the trees reaching into another project's answer,
-    /// where what they were assembled from has changed since.
+    /// Assemble again each tree reaching into another project's answer that
+    /// what has changed since may have altered.
     fn reach_across(&mut self, rooted: &Config) {
+        let last = std::mem::take(&mut self.reached);
         let cfg = &self.widened(rooted);
         let answered: Vec<(&str, &ProjectWork)> = self.that_answered(cfg).collect();
         let not_read = not_read(cfg, &answered);
@@ -1334,15 +1389,19 @@ impl Collection {
                 .map(|(project, prefix)| (project.to_string(), prefix.map(str::to_string)))
                 .collect(),
         };
-        if self.reached.from.as_ref() == Some(&from) {
+        if last.from.as_ref() == Some(&from) {
+            self.reached = last;
             return;
         }
-        let trees = assembled_across(&answered, &not_read, &rooted.scope);
+        let standing = match &last.from {
+            Some(was) if was.is_of_the_same_projects_as(&from) => last.trees,
+            _ => ByRoot::new(),
+        };
+        let trees = assembled_across(&answered, &not_read, &rooted.scope, standing, &last.moved);
         self.reached = Reached {
             from: Some(from),
             trees,
-            edges: OnceLock::new(),
-            relations: OnceLock::new(),
+            ..Reached::default()
         };
     }
 
@@ -1856,7 +1915,7 @@ impl Deref for Assembly<'_> {
 fn reaching_across<'a>(
     answered: &[(&'a str, &'a ProjectWork)],
     rooted: &Scope,
-    reached: &'a BTreeMap<String, BTreeMap<String, Assembled>>,
+    reached: &'a ByRoot,
 ) -> Vec<Drawn<'a>> {
     answered
         .iter()
@@ -1884,11 +1943,16 @@ fn reaching_across<'a>(
 /// every answer, and a run with none reads nothing twice. `not_read` is the
 /// configured projects that gave no answer, each with the prefix its config
 /// states.
+///
+/// One of `standing`, the trees last assembled so, is taken as it stands
+/// unless what has `moved` since may have altered it.
 fn assembled_across(
     answered: &[(&str, &ProjectWork)],
     not_read: &[(&str, Option<&str>)],
     rooted: &Scope,
-) -> BTreeMap<String, BTreeMap<String, Assembled>> {
+    mut standing: ByRoot,
+    moved: &Moved,
+) -> ByRoot {
     let waiting: Vec<(&str, &str)> = answered
         .iter()
         .filter(|(project, _)| rooted.reads(project))
@@ -1903,13 +1967,21 @@ fn assembled_across(
         })
         .collect();
     if waiting.is_empty() {
-        return BTreeMap::new();
+        return ByRoot::new();
     }
 
     let across = across(answered, not_read);
-    let mut trees: BTreeMap<String, BTreeMap<String, Assembled>> = BTreeMap::new();
+    let mut trees = ByRoot::new();
     for (project, root) in waiting {
-        if let Ok(assembled) = across.assemble(project, root) {
+        let as_it_stands = standing
+            .get_mut(project)
+            .and_then(|trees| trees.remove(root))
+            .filter(|tree| !moved.may_alter(tree));
+        let assembled = match as_it_stands {
+            Some(tree) => Ok(tree),
+            None => across.assemble(project, root),
+        };
+        if let Ok(assembled) = assembled {
             trees
                 .entry(project.to_string())
                 .or_default()

@@ -1270,7 +1270,11 @@ hold is one its tree already reports as an orphaned dependency, so a collection 
 again, across every answer read, only a tree reporting one, and a run with no
 such bead reads no answer twice. The drawing reads every project's standing
 answer, so a refresh of one project redraws what other projects' trees hold
-of it.
+of it. An open view keeps each tree assembled so until a bead moves that could
+alter it: one the tree holds or waits on, one that comes or goes under an id
+the tree names, or one that comes to hang beneath a bead it holds. It assembles
+them all again where the projects that answer change, or their order, or the
+prefixes their beads carry or the config states.
 
 ### Folds, elision and what rests open
 

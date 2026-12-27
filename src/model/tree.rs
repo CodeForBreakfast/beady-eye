@@ -2,7 +2,8 @@
 //! the beads no edge places, and where a tree that reaches one of those has
 //! to start.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -14,7 +15,7 @@ use crate::model::types::{Bead, Dependency, Edge};
 /// value rather than character by character, so `t.2` sorts before `t.10`.
 /// Everything else — letters, punctuation, digit runs of equal value —
 /// compares as written.
-pub(crate) fn numeric_id_order(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn numeric_id_order(a: &str, b: &str) -> Ordering {
     // Bytes rather than chars: UTF-8 orders as the chars it encodes, and no
     // byte of a multi-byte char is an ASCII digit.
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
@@ -487,7 +488,7 @@ struct Reached<K> {
 
 /// Siblings sort by state, then priority, then id in numeric order — so
 /// `.2` comes before `.10` on an epic with more than nine children.
-fn render_order(a: &Bead, b: &Bead) -> std::cmp::Ordering {
+fn render_order(a: &Bead, b: &Bead) -> Ordering {
     a.status
         .rank()
         .cmp(&b.status.rank())
@@ -933,6 +934,9 @@ impl<'a> Across<'a> {
 
     /// Order the answers into a tree under `project`'s bead `root`.
     pub fn assemble(&self, project: &str, root: &str) -> anyhow::Result<Assembled> {
+        #[cfg(test)]
+        ASSEMBLED_ACROSS.with(|roots| roots.borrow_mut().push(root.to_string()));
+
         let Some(root) = self
             .answers
             .place_of(project)
@@ -998,6 +1002,102 @@ impl<'a> Across<'a> {
         }
         kids
     }
+}
+
+/// What has moved in the answers a set of trees was assembled across, for
+/// telling which of the trees it may have altered.
+///
+/// A tree is made from the beads it holds, from what hangs beneath each, and
+/// from which answers hold an id one of them names. So a bead it does not
+/// hold alters it only by coming or going under such an id, by coming to hang
+/// beneath a bead it holds, or as one of several under an id it waits on.
+///
+/// Beads are told apart by id alone, though two projects can hold beads of
+/// one id, so this errs towards assembling a tree again.
+#[derive(Default)]
+pub struct Moved {
+    /// Every bead that changed, came or went.
+    beads: HashSet<String>,
+    /// The ones that came or went.
+    came_or_went: HashSet<String>,
+    /// Every bead that one of `beads` names as its parent, before or since.
+    parents: HashSet<String>,
+    /// Whether any tree may be altered, whatever it holds.
+    everything: bool,
+}
+
+impl Moved {
+    pub fn everything() -> Self {
+        Self {
+            everything: true,
+            ..Self::default()
+        }
+    }
+
+    /// Count in what moved as one project's answer went from `was` to `now`.
+    ///
+    /// Why no answer holds a bead turns on the prefixes each answer carries,
+    /// so an answer that carries others may alter any tree.
+    pub fn count_in(&mut self, was: &Nesting, now: &Nesting) {
+        self.everything |= was.by_id.prefixes != now.by_id.prefixes;
+        let mut before = was.by_id.beads.iter().peekable();
+        let mut after = now.by_id.beads.iter().peekable();
+        loop {
+            let first = match (before.peek(), after.peek()) {
+                (None, None) => return,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(was), Some(now)) => was.id.cmp(&now.id),
+            };
+            let was = before.next_if(|_| first.is_le());
+            let now = after.next_if(|_| first.is_ge());
+            if was.map(Arc::as_ptr) == now.map(Arc::as_ptr) {
+                continue;
+            }
+            for bead in was.into_iter().chain(now) {
+                self.beads.insert(bead.id.clone());
+                if first.is_ne() {
+                    self.came_or_went.insert(bead.id.clone());
+                }
+                let parents = bead
+                    .dependencies
+                    .iter()
+                    .filter(|named| named.edge == Edge::ParentChild);
+                self.parents.extend(parents.map(|named| named.on.clone()));
+            }
+        }
+    }
+
+    /// Whether `tree` may no longer be what assembling it again would make.
+    pub fn may_alter(&self, tree: &Assembled) -> bool {
+        let is_altered = |bead: &Arc<Bead>| {
+            self.beads.contains(&bead.id)
+                || self.parents.contains(&bead.id)
+                || bead
+                    .dependencies
+                    .iter()
+                    .any(|named| self.came_or_went.contains(&named.on))
+        };
+        self.everything
+            || tree.beads.iter().any(is_altered)
+            || tree
+                .orphaned
+                .values()
+                .flatten()
+                .any(|awaited| self.beads.contains(&awaited.id))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASSEMBLED_ACROSS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The root of each tree this thread has assembled across projects since it
+/// was last asked this, so a test can say what a move costs.
+#[cfg(test)]
+pub(crate) fn assembled_across_projects() -> Vec<String> {
+    ASSEMBLED_ACROSS.with(|roots| roots.take())
 }
 
 #[cfg(test)]

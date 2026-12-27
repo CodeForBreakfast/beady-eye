@@ -531,6 +531,8 @@ mod tests {
         panes: Vec<Pane>,
         /// The agent sessions that watch each bead.
         watched: [BTreeMap<String, BTreeSet<String>>; 4],
+        /// Whether each tracker answers nothing.
+        is_down: [bool; 4],
     }
 
     impl World {
@@ -546,6 +548,7 @@ mod tests {
                 blocked: Default::default(),
                 panes: Vec::new(),
                 watched: Default::default(),
+                is_down: Default::default(),
             };
             for (id, project, session) in PANES {
                 let pane = pane(id, PROJECTS[project].1, PaneStatus::Working);
@@ -942,6 +945,10 @@ mod tests {
                         .collect();
                     fake = fake.blocked(id, &by);
                 }
+                if self.is_down[at] {
+                    let why = crate::app::fixtures::failing(FailureKind::Unavailable);
+                    fake = fake.failing(crate::collect::tracker::testing::Asked::All, why);
+                }
                 trackers.with(PROJECTS[at].0, fake)
             })
         }
@@ -994,7 +1001,7 @@ mod tests {
                     let wanted = &Wanted::Everything;
                     collection.collect(cfg, &panes, &trackers, wanted, filter, at)
                 };
-                rebuilt.forget_the_last_drawing();
+                rebuilt.forget_every_tree();
                 let drawn = drawn_by(&mut kept);
                 assert_eq!(
                     drawn,
@@ -1048,7 +1055,7 @@ mod tests {
                 let (trackers, panes) = (world.trackers(), world.panes());
                 let at = now() + TimeDelta::seconds(change);
                 let wanted = &Wanted::Everything;
-                rebuilt.forget_the_last_drawing();
+                rebuilt.forget_every_tree();
                 let drawn = rebuilt.collect(&cfg, &panes, &trackers, wanted, filter, at);
                 if has_news {
                     shown = Some(view.collect(&cfg, &panes, &trackers, wanted, filter, at));
@@ -1117,6 +1124,544 @@ mod tests {
         draws_as_building_every_tree_again_would(&one_project_of_every(), false, 25);
     }
 
+    // ---- the trees kept across projects ---------------------------------
+
+    /// What a config says of the projects of a world, written over at random.
+    struct Says {
+        /// The projects by their place in `PROJECTS`, in the order named.
+        order: [usize; 4],
+        states_its_prefix: [bool; 4],
+        /// The one project the run is of, where it is not of every one.
+        alone: Option<usize>,
+        /// A bead of dunwich's named as a root.
+        root: Option<String>,
+    }
+
+    impl Says {
+        fn of(dice: &mut Dice) -> Self {
+            let mut says = Says {
+                order: [0, 1, 2, 3],
+                states_its_prefix: [false; 4],
+                alone: None,
+                root: None,
+            };
+            for _ in 0..3 {
+                says.changes(dice);
+            }
+            says
+        }
+
+        fn changes(&mut self, dice: &mut Dice) {
+            let project = dice.roll(4);
+            match dice.roll(5) {
+                0 => self.order.swap(project, dice.roll(4)),
+                1 | 2 => self.states_its_prefix[project] ^= true,
+                3 => self.alone = [None, None, Some(0), Some(1)][project],
+                _ => self.root = [None, Some(format!("dun-{}", dice.roll(9)))][project % 2].clone(),
+            }
+        }
+
+        fn config(&self) -> Config {
+            let mut said: String = self
+                .order
+                .iter()
+                .map(|&at| {
+                    let (name, path, prefix) = PROJECTS[at];
+                    let prefix = match self.states_its_prefix[at] {
+                        true => format!("prefix = \"{}\"\n", prefix.trim_end_matches('-')),
+                        false => String::new(),
+                    };
+                    format!("[[projects]]\nname = \"{name}\"\npath = \"{path}\"\n{prefix}")
+                })
+                .collect();
+            if let Some(root) = &self.root {
+                said += &format!("[roots.explicit]\ndunwich = [\"{root}\"]\n");
+            }
+            let cfg = Config::from_toml(&said).expect("the config parses");
+            match self.alone {
+                Some(at) => cfg.scoped_to_the_project_holding(Path::new(PROJECTS[at].1)),
+                None => cfg,
+            }
+        }
+    }
+
+    impl World {
+        /// Two trees across projects that each turn on beads they do not hold,
+        /// and those beads. A bead of ferry's waits on kadath's and is related
+        /// to another of ferry's. One of kadath's waits on ferry's, and on an
+        /// id that dunwich and lander each hold a finished bead under.
+        fn turns_on_beads_no_tree_holds(&mut self) -> [(usize, String); 3] {
+            let [related, aside] = self.two_ids_of(1);
+            let [waiting, beyond] = self.two_ids_of(2);
+            let shared = self.any_id_of(0);
+            self.holds_instead(2, &beyond, "open", &[]);
+            self.holds_instead(1, &aside, "open", &[]);
+            self.holds_instead(1, &related, "open", &[&format!("kadath:{beyond}")]);
+            let held = self.beads[1].last_mut().expect("the bead just held");
+            let edges = held["dependencies"].as_array_mut().expect("the edges");
+            edges.push(json!({"depends_on_id": aside, "type": "related"}));
+            self.holds_instead(2, &waiting, "open", &[&format!("ferry:{aside}"), &shared]);
+            for project in [0, 3] {
+                self.holds_instead(project, &shared, "closed", &[]);
+            }
+            [(1, aside), (0, shared.clone()), (3, shared)]
+        }
+
+        /// `project`'s bead `id` goes, finishes or reopens, or is filed again.
+        fn comes_goes_or_finishes(&mut self, project: usize, id: &str) {
+            let mut held = self.beads[project].iter().filter(|bead| bead["id"] == id);
+            let status = match held.next().map(|bead| bead["status"] == "closed") {
+                Some(_) if self.dice.once_in(2) => {
+                    return self.beads[project].retain(|bead| bead["id"] != id);
+                }
+                Some(true) => "open",
+                _ => "closed",
+            };
+            self.holds_instead(project, id, status, &[]);
+        }
+    }
+
+    /// A view beside one that keeps no tree, over worlds whose beads, panes,
+    /// trackers and config change. Whatever moves, the two draw the same and
+    /// hold the same trees across projects, and the first holds no copy of a
+    /// bead but the one last read.
+    ///
+    /// Half the time the view would draw again whatever moved, so that more
+    /// trees are looked over. The other half, what moves while it draws
+    /// nothing has to count once it does.
+    ///
+    /// How many trees it assembled is held as well, because a view that kept
+    /// none would pass the rest.
+    #[test]
+    fn a_view_keeping_trees_across_projects_draws_as_one_that_keeps_none() {
+        const WORLDS: u64 = 300;
+        const CHANGES: i64 = 16;
+
+        let assembled = crate::model::tree::assembled_across_projects;
+        let (mut kept, mut built, mut looked_over) = (0, 0, 0);
+        for seed in 1..=WORLDS {
+            let mut world = World::of(seed);
+            let mut says = Says::of(&mut world.dice);
+            let focus = world.dice.once_in(2).then(|| world.any_bead_of(0));
+            let turned_on = world.turns_on_beads_no_tree_holds();
+            let [mut view, mut rebuilt] = std::array::from_fn(|_| {
+                let mut collection = Collection::default();
+                collection.focus_on(focus.clone());
+                collection
+            });
+            for change in 0..=CHANGES {
+                let (cfg, trackers, panes) = (says.config(), world.trackers(), world.panes());
+                let at = now() + TimeDelta::seconds(change);
+                let drawn_by = |collection: &mut Collection| {
+                    let wanted = &Wanted::Everything;
+                    collection.collect(&cfg, &panes, &trackers, wanted, Filter::All, at)
+                };
+                let when = format!("world {seed}, change {change}");
+                if world.dice.once_in(2) {
+                    view.draw_again();
+                }
+                rebuilt.forget_every_tree();
+                assembled();
+                let drawn = drawn_by(&mut view);
+                let by_the_view = assembled().len();
+                assert_eq!(drawn, drawn_by(&mut rebuilt), "{when}");
+                let by_the_other = assembled().len();
+
+                if let Some(trees) = view.trees_across() {
+                    assert_eq!(Some(trees), rebuilt.trees_across(), "{when}");
+                    assert!(view.trees_across_hold_beads_as_last_read(), "{when}");
+                    looked_over += by_the_other;
+                    built += by_the_view;
+                    kept += by_the_other.saturating_sub(by_the_view);
+                }
+                for _ in 0..world.dice.one_of(&[1, 1, 1, 2, 4]) {
+                    match world.dice.roll(12) {
+                        0 => says.changes(&mut world.dice),
+                        1 => {
+                            let project = world.dice.roll(4);
+                            world.is_down[project] ^= true;
+                        }
+                        2 | 3 => {
+                            let (project, id) = &turned_on[world.dice.roll(turned_on.len())];
+                            world.comes_goes_or_finishes(*project, id);
+                        }
+                        _ => world.moves(),
+                    }
+                }
+            }
+        }
+        assert!(
+            kept * 100 >= looked_over * 40,
+            "of {looked_over} trees, {built} were assembled again"
+        );
+    }
+
+    type Rows = BTreeMap<&'static str, Vec<Value>>;
+
+    /// Four trees across projects, each on a bead of dunwich's. `dun-1` waits
+    /// on ferry's `fer-2`, on `shr-1`, which ferry and kadath both hold, and
+    /// on `zog-1` and `fer-10`, which nobody does. It names `fer-9` and
+    /// `dun-30` by an edge of another kind, and nobody holds `dun-30`. `dun-5`
+    /// waits on kadath's `kad-1` and is related to `dun-9`. `dun-8` waits on
+    /// ferry's `fer-20`, beneath which `fer-21` is. `dun-7` waits on `dun-31`
+    /// and is related to `dun-32`, which its edges say are dunwich's and
+    /// nobody holds.
+    fn four_trees_across() -> Rows {
+        let bead = |id: &str, on: &[(&str, &str)]| {
+            let edges: Vec<Value> = on
+                .iter()
+                .map(|(kind, on)| json!({"depends_on_id": on, "type": kind}))
+                .collect();
+            let mut bead = json!({
+                "id": id, "title": "as filed", "status": "open", "priority": 2,
+                "dependencies": edges, "metadata": {},
+            });
+            hangs(&mut bead);
+            bead
+        };
+        let mut finished = bead("shr-1", &[]);
+        finished["status"] = "closed".into();
+        let of_dun_1 = [
+            ("blocks", "fer-2"),
+            ("blocks", "shr-1"),
+            ("blocks", "zog-1"),
+            ("blocks", "fer-10"),
+            ("related", "ferry:fer-9"),
+            ("related", "dun-30"),
+        ];
+        BTreeMap::from([
+            (
+                "dunwich",
+                vec![
+                    bead("dun-1", &of_dun_1),
+                    bead("dun-5", &[("blocks", "kad-1"), ("related", "dun-9")]),
+                    bead(
+                        "dun-7",
+                        &[("blocks", "dunwich:dun-31"), ("related", "dunwich:dun-32")],
+                    ),
+                    bead("dun-8", &[("blocks", "fer-20")]),
+                    bead("dun-9", &[]),
+                    bead("fer-90", &[]),
+                ],
+            ),
+            (
+                "ferry",
+                vec![
+                    bead("fer-2", &[]),
+                    bead("fer-4", &[]),
+                    bead("fer-9", &[]),
+                    bead("fer-20", &[]),
+                    bead("fer-21", &[("parent-child", "fer-20")]),
+                    bead("shr-1", &[]),
+                ],
+            ),
+            (
+                "kadath",
+                vec![bead("kad-1", &[]), bead("kad-2", &[]), finished],
+            ),
+        ])
+    }
+
+    fn holding(rows: &Rows) -> Fakes {
+        rows.iter()
+            .fold(Fakes::default(), |trackers, (name, rows)| {
+                let rows = beads(&Value::Array(rows.clone()).to_string());
+                trackers.with(name, Fake::holding(rows).without_a_fingerprint())
+            })
+    }
+
+    fn three_projects() -> Config {
+        Config::from_toml(&format!(
+            "[[projects]]\nname = \"dunwich\"\npath = \"{DUNWICH}\"\n\
+             [[projects]]\nname = \"ferry\"\npath = \"{FERRY}\"\n\
+             [[projects]]\nname = \"kadath\"\npath = \"/srv/work/kadath\"\n"
+        ))
+        .expect("the config parses")
+    }
+
+    /// The bead `id` of `project`, to be written over.
+    fn held_in<'b>(rows: &'b mut Rows, project: &str, id: &str) -> &'b mut Value {
+        rows.get_mut(project)
+            .and_then(|rows| rows.iter_mut().find(|bead| bead["id"] == id))
+            .expect("the bead is there")
+    }
+
+    fn filed(rows: &mut Rows, project: &str, id: &str) {
+        let bead = json!({
+            "id": id, "title": "filed since", "status": "open", "priority": 2,
+            "dependencies": [], "metadata": {},
+        });
+        rows.get_mut(project).expect("the project").push(bead);
+    }
+
+    fn gone(rows: &mut Rows, project: &str, id: &str) {
+        let rows = rows.get_mut(project).expect("the project");
+        rows.retain(|bead| bead["id"] != id);
+    }
+
+    /// One view that is drawn as things move, beside one that keeps no tree.
+    struct Beside {
+        view: Collection,
+        rebuilt: Collection,
+    }
+
+    impl Beside {
+        fn drawing(cfg: &Config, trackers: &Fakes) -> Self {
+            let mut beside = Beside {
+                view: Collection::default(),
+                rebuilt: Collection::default(),
+            };
+            beside.draws(cfg, trackers, &[]);
+            beside
+        }
+
+        /// Draw both over what `trackers` say now, and hand back the root of
+        /// each tree across projects the view assembled for it.
+        fn draws(&mut self, cfg: &Config, trackers: &Fakes, panes: &[Pane]) -> Vec<String> {
+            let panes = Provider::holding(panes.to_vec());
+            let drawn_by = |collection: &mut Collection| {
+                let wanted = &Wanted::Everything;
+                collection.collect(cfg, &panes, trackers, wanted, Filter::All, now())
+            };
+            self.rebuilt.forget_every_tree();
+            crate::model::tree::assembled_across_projects();
+            let drawn = drawn_by(&mut self.view);
+            let assembled = crate::model::tree::assembled_across_projects();
+            assert_eq!(drawn, drawn_by(&mut self.rebuilt));
+            if let Some(trees) = self.view.trees_across() {
+                assert_eq!(Some(trees), self.rebuilt.trees_across());
+                assert!(self.view.trees_across_hold_beads_as_last_read());
+            }
+            assembled
+        }
+    }
+
+    const EVERY_TREE_ACROSS: [&str; 4] = ["dun-1", "dun-5", "dun-7", "dun-8"];
+
+    /// Each kind of move that can alter a tree across projects assembles that
+    /// tree again, and leaves the others as they stand.
+    #[test]
+    fn a_move_assembles_again_the_trees_across_projects_that_it_could_alter() {
+        type Move = (&'static str, fn(&mut Rows), &'static [&'static str]);
+        let moves: [Move; 21] = [
+            (
+                "a bead a tree holds says something else",
+                |rows| held_in(rows, "ferry", "fer-2")["title"] = "said again".into(),
+                &["dun-1"],
+            ),
+            (
+                "a bead further down does",
+                |rows| held_in(rows, "ferry", "fer-21")["priority"] = 0.into(),
+                &["dun-8"],
+            ),
+            (
+                "a bead a tree holds goes",
+                |rows| gone(rows, "ferry", "fer-2"),
+                &["dun-1"],
+            ),
+            (
+                "one is filed under an id a tree waits on",
+                |rows| filed(rows, "ferry", "fer-10"),
+                &["dun-1"],
+            ),
+            (
+                "one is filed in the waiting bead's project",
+                |rows| filed(rows, "dunwich", "fer-2"),
+                &["dun-1"],
+            ),
+            (
+                "one is filed under an id a tree names by another edge",
+                |rows| filed(rows, "dunwich", "dun-30"),
+                &["dun-1"],
+            ),
+            (
+                "one that a tree only names by another edge goes",
+                |rows| gone(rows, "dunwich", "dun-9"),
+                &["dun-5"],
+            ),
+            (
+                "one an edge says is of its own project is filed",
+                |rows| filed(rows, "dunwich", "dun-31"),
+                &["dun-7"],
+            ),
+            (
+                "a bead comes to hang beneath one a tree holds",
+                |rows| {
+                    let edge = json!([{"depends_on_id": "fer-2", "type": "parent-child"}]);
+                    held_in(rows, "ferry", "fer-4")["dependencies"] = edge;
+                    hangs(held_in(rows, "ferry", "fer-4"));
+                },
+                &["dun-1"],
+            ),
+            (
+                "one hangs there no longer",
+                |rows| {
+                    held_in(rows, "ferry", "fer-21")["dependencies"] = json!([]);
+                    hangs(held_in(rows, "ferry", "fer-21"));
+                },
+                &["dun-8"],
+            ),
+            (
+                "the unfinished one of two sharing an id finishes",
+                |rows| held_in(rows, "ferry", "shr-1")["status"] = "closed".into(),
+                &["dun-1"],
+            ),
+            (
+                "the finished one of two sharing an id reopens",
+                |rows| held_in(rows, "kadath", "shr-1")["status"] = "open".into(),
+                &["dun-1"],
+            ),
+            (
+                "one of two sharing an id goes",
+                |rows| gone(rows, "kadath", "shr-1"),
+                &EVERY_TREE_ACROSS,
+            ),
+            (
+                "a project gains its first bead of a prefix",
+                |rows| filed(rows, "kadath", "zog-7"),
+                &EVERY_TREE_ACROSS,
+            ),
+            (
+                "a project stops answering",
+                |rows| drop(rows.remove("kadath")),
+                &EVERY_TREE_ACROSS,
+            ),
+            (
+                "a bead that no tree across projects holds or names moves",
+                |rows| held_in(rows, "kadath", "kad-2")["title"] = "said again".into(),
+                &[],
+            ),
+            (
+                "one is filed that none names",
+                |rows| filed(rows, "ferry", "fer-30"),
+                &[],
+            ),
+            (
+                "one that a tree only names by another edge moves",
+                |rows| held_in(rows, "ferry", "fer-9")["title"] = "said again".into(),
+                &[],
+            ),
+            (
+                "a bead comes to wait on one a tree holds",
+                |rows| waits_on(held_in(rows, "ferry", "fer-4"), "fer-2"),
+                &[],
+            ),
+            (
+                "a tree across projects comes to be",
+                |rows| waits_on(held_in(rows, "dunwich", "dun-9"), "kad-2"),
+                &["dun-9"],
+            ),
+            (
+                "one finishes",
+                |rows| held_in(rows, "dunwich", "dun-5")["status"] = "closed".into(),
+                &[],
+            ),
+        ];
+        let cfg = three_projects();
+        for (what, moving, altered) in moves {
+            let first = four_trees_across();
+            let mut later = four_trees_across();
+            moving(&mut later);
+            let down = |rows: &Rows| match rows.contains_key("kadath") {
+                true => holding(rows),
+                false => holding(rows).without_the_credential_it_asked_for("kadath"),
+            };
+            for (from, to) in [(&first, &later), (&later, &first)] {
+                let mut beside = Beside::drawing(&cfg, &down(from));
+                let assembled = beside.draws(&cfg, &down(to), &[]);
+                if std::ptr::eq(from, &first) {
+                    assert_eq!(assembled, altered, "{what}");
+                }
+            }
+        }
+    }
+
+    /// Each thing the config says that a tree across projects turns on has
+    /// every one assembled again.
+    #[test]
+    fn a_config_that_could_alter_a_tree_across_projects_assembles_them_all_again() {
+        let config = |projects: &str| Config::from_toml(projects).expect("the config parses");
+        let project = |name: &str, more: &str| {
+            format!("[[projects]]\nname = \"{name}\"\npath = \"/srv/work/{name}\"\n{more}")
+        };
+        let [dunwich, ferry, kadath] = ["dunwich", "ferry", "kadath"].map(|name| project(name, ""));
+        let down = project("lander", "");
+        let first = config(&(dunwich.clone() + &ferry + &kadath + &down));
+        let changes = [
+            (
+                "the order of the projects",
+                dunwich.clone() + &kadath + &ferry + &down,
+            ),
+            (
+                "the prefix a silent project states",
+                dunwich.clone() + &ferry + &kadath + &project("lander", "prefix = \"zog\"\n"),
+            ),
+            ("which projects there are", dunwich + &ferry + &kadath),
+        ];
+        let trackers =
+            || holding(&four_trees_across()).without_the_credential_it_asked_for("lander");
+        for (what, later) in changes {
+            let mut beside = Beside::drawing(&first, &trackers());
+            assert_eq!(
+                beside.draws(&config(&later), &trackers(), &[]),
+                EVERY_TREE_ACROSS,
+                "{what}"
+            );
+        }
+        let mut beside = Beside::drawing(&first, &trackers());
+        let alone = first.scoped_to_the_project_holding(Path::new("/srv/work/dunwich"));
+        beside.draws(&alone, &trackers(), &[]);
+        assert_eq!(beside.view.trees_across().map(BTreeMap::len), Some(1));
+    }
+
+    /// A finished bead is the root of a tree only while a pane names it, or
+    /// the config does.
+    #[test]
+    fn a_new_root_has_its_tree_assembled_across_projects_and_no_other() {
+        let mut rows = four_trees_across();
+        held_in(&mut rows, "dunwich", "dun-5")["status"] = "closed".into();
+        let trackers = holding(&rows);
+        let cfg = three_projects();
+
+        let mut beside = Beside::drawing(&cfg, &trackers);
+        let on_it = [named(pane("w:p1", DUNWICH, PaneStatus::Working), "dun-5")];
+        assert_eq!(beside.draws(&cfg, &trackers, &on_it), ["dun-5"]);
+        assert_eq!(beside.draws(&cfg, &trackers, &[]), [""; 0]);
+
+        let mut naming = three_projects();
+        let roots = &mut naming.roots.explicit;
+        roots.insert("dunwich".to_string(), vec!["dun-5".to_string()]);
+        assert_eq!(beside.draws(&naming, &trackers, &[]), ["dun-5"]);
+    }
+
+    /// Two moves that each draw nothing on a view of `dun-7` are counted once
+    /// a third has it draw.
+    #[test]
+    fn every_move_since_a_tree_across_projects_was_assembled_counts() {
+        let cfg = three_projects();
+        let mut rows = four_trees_across();
+        let mut beside = Beside::drawing(&cfg, &holding(&rows));
+        let on = BeadKey {
+            project: "dunwich".to_string(),
+            id: "dun-7".to_string(),
+        };
+        beside.view.focus_on([on.clone()]);
+        beside.rebuilt.focus_on([on]);
+        beside.draws(&cfg, &holding(&rows), &[]);
+
+        held_in(&mut rows, "ferry", "fer-2")["title"] = "said again".into();
+        assert_eq!(beside.draws(&cfg, &holding(&rows), &[]), [""; 0]);
+        held_in(&mut rows, "ferry", "fer-20")["title"] = "said again".into();
+        assert_eq!(beside.draws(&cfg, &holding(&rows), &[]), [""; 0]);
+        assert_eq!(beside.view.trees_across(), None, "nothing was drawn again");
+
+        held_in(&mut rows, "dunwich", "dun-7")["title"] = "said again".into();
+        assert_eq!(
+            beside.draws(&cfg, &holding(&rows), &[]),
+            ["dun-1", "dun-7", "dun-8"]
+        );
+    }
+
     // ---- the same over a listing kept a while ---------------------------
 
     /// What `snapshot` says is wrong for want of an agent, or for one that is
@@ -1179,7 +1724,7 @@ mod tests {
                 let drawn_by = |collection: &mut Collection, cfg: &Config| {
                     collection.collect_news_of_every_project(cfg, &panes, &trackers, at)
                 };
-                rebuilt.forget_the_last_drawing();
+                rebuilt.forget_every_tree();
                 let drawn = drawn_by(&mut view, &keeping);
                 let up_to_date = drawn_by(&mut beside, &listing);
                 let when = format!("world {seed}, change {change}");
@@ -1446,7 +1991,7 @@ mod tests {
                 let drawn_by = |collection: &mut Collection| {
                     collection.collect_news_of_every_project(&cfg, &provider, &trackers, at)
                 };
-                rebuilt.forget_the_last_drawing();
+                rebuilt.forget_every_tree();
                 let drawn = drawn_by(&mut view);
                 assert_eq!(
                     drawn,
@@ -1575,7 +2120,7 @@ mod tests {
         let at = now() + TimeDelta::seconds(20);
         let before = draw(&mut standing, first, now());
         draw(&mut rebuilt, first, now());
-        rebuilt.forget_the_last_drawing();
+        rebuilt.forget_every_tree();
         [
             before,
             draw(&mut standing, later, at),
@@ -2057,7 +2602,7 @@ mod tests {
         });
         let before = draw(&mut standing, &silent, first, 10);
         draw(&mut rebuilt, &silent, first, 10);
-        rebuilt.forget_the_last_drawing();
+        rebuilt.forget_every_tree();
         [
             before,
             draw(&mut standing, &silent, later, 11),
@@ -2432,7 +2977,7 @@ mod tests {
         };
         let (mut standing, mut rebuilt) = (Collection::default(), Collection::default());
         draw(&mut rebuilt, panes_at_work(), 0);
-        rebuilt.forget_the_last_drawing();
+        rebuilt.forget_every_tree();
         [
             draw(&mut standing, panes_at_work(), 0),
             draw(&mut standing, later.clone(), 20),
