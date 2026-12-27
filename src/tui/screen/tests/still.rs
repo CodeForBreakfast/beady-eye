@@ -338,6 +338,8 @@ fn a_vouch_changes_only_the_age_of_the_project_it_is_of() {
     assert!(!screen.vouched("arkham", later), "nor was that ever read");
     assert!(screen.vouched("grove", later));
     assert!(!screen.vouched("grove", later), "and it says so already");
+    let late = an_instant() + seconds(4);
+    assert!(!screen.vouched("grove", late), "nor does one heard late");
 
     let frame = frame_at(&mut screen, Showing::Forest, later);
     let line = line_of(&frame, "grove").expect("the line is drawn");

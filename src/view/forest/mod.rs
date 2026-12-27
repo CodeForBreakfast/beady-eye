@@ -182,12 +182,15 @@ impl Forest {
     }
 
     /// Date `project`'s rows as current `as_of` then, where any have been
-    /// read, and report whether that is another date.
+    /// read and none is known to be current since, and report whether that is
+    /// another date.
     pub fn date(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
         self.snapshot
             .read_at
             .get_mut(project)
-            .is_some_and(|read_at| std::mem::replace(read_at, as_of) != as_of)
+            .filter(|read_at| **read_at < as_of)
+            .map(|read_at| *read_at = as_of)
+            .is_some()
     }
 
     /// Every session was last asked for its panes `at`, and they are as the

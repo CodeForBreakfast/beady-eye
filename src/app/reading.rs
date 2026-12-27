@@ -196,7 +196,10 @@ impl Reading {
         now: DateTime<Utc>,
     ) -> bool {
         if is_awaited {
-            self.vouched_meanwhile.insert(vouched.to_string(), as_of);
+            self.vouched_meanwhile
+                .entry(vouched.to_string())
+                .and_modify(|at| *at = as_of.max(*at))
+                .or_insert(as_of);
             return false;
         }
         for project in self
@@ -207,7 +210,7 @@ impl Reading {
             project.vouched(now, as_of);
         }
         if let Some(drawn) = self.drawn.get_mut(vouched) {
-            drawn.vouched_at = Some(as_of);
+            drawn.vouched_at = drawn.vouched_at.max(Some(as_of));
         }
         true
     }
@@ -409,6 +412,19 @@ mod tests {
 
         came_back(&mut reading, at(22));
         assert_eq!(dated(&mut reading, at(18), false), at(20));
+    }
+
+    /// What the watcher said first can be heard last.
+    #[test]
+    fn a_vouch_heard_late_dates_rows_no_earlier_than_one_before_it() {
+        for is_awaited in [false, true] {
+            let mut reading = arkham_read();
+            reading.vouched("arkham", at(20), is_awaited, at(21));
+
+            reading.vouched("arkham", at(10), is_awaited, at(22));
+
+            assert_eq!(dated(&mut reading, at(0), false), at(20), "{is_awaited}");
+        }
     }
 
     /// A watcher that takes over from another may hold older rows than the
