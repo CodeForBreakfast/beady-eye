@@ -26,7 +26,16 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "ignoreEffectSuggestionsInTscExitCode": false
+        "ignoreEffectSuggestionsInTscExitCode": false,
+        // Effect 4 marks these modules unstable, and offers no stable equivalent.
+        "allowedUnstableApis": [
+          "effect/FileSystem",
+          "effect/process/ChildProcess",
+          "effect/process/ChildProcessSpawner",
+          "@effect/platform-node/NodeFileSystem",
+          "@effect/platform-node/NodeRuntime",
+          "@effect/platform-node/NodeServices"
+        ]
       }
     ]
   },
