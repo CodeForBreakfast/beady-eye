@@ -392,6 +392,52 @@ fn a_look_that_drew_nothing_lets_a_release_be_offered() {
     assert_eq!(run.writing.made().len(), 1, "{:?}", run.writing.made());
 }
 
+/// A clock put back while the window is open leaves when it opened still to
+/// come, and no listing would be taken as made since until the clock came
+/// round again.
+#[test]
+fn a_clock_put_back_under_the_window_still_lets_a_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+    let (mut screen, _) = run.screen();
+    driven(
+        &mut screen,
+        &waiting(run.events([walked(), pressed([KeyCode::Enter])])),
+    );
+    let listed_now = || Snapshot {
+        agents_listed_at: Some(Utc::now()),
+        ..collected(&claimed, &[])
+    };
+    let viewing = screen.shown.viewing.as_mut();
+    viewing.expect("the window is on a bead").since = Utc::now() + chrono::TimeDelta::hours(1);
+
+    screen.collected(listed_now());
+    assert!(
+        !screen.shown.offers_a_release(),
+        "when that listing was made says nothing of when the window opened"
+    );
+
+    screen.collected(listed_now());
+    assert!(screen.shown.offers_a_release());
+}
+
+/// Agents listed before the clock was put back read as listed since a window
+/// that opened after it was.
+#[test]
+fn agents_listed_before_the_clock_was_put_back_let_no_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+
+    run.after([
+        redrawn_over(&claimed, &[], once_the_window_is_up()),
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("u"),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+}
+
 /// The collector is told while the window is on a claim it could release,
 /// and from when, and told again once the window is down.
 #[test]

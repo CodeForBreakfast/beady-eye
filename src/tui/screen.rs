@@ -281,6 +281,22 @@ struct Shown {
 struct Viewing {
     bead: BeadKey,
     since: DateTime<Utc>,
+    /// When the agents had last been listed as the window came to the bead. A
+    /// clock put back since that listing has it read as made after `since`.
+    listed_before: Option<DateTime<Utc>>,
+}
+
+impl Viewing {
+    /// Whether agents last listed at `listed_at` have been listed since the
+    /// window came to its bead. A clock put back leaves no telling when that
+    /// was, so the window is taken to have come to it at `now`.
+    fn has_agents_listed(&mut self, listed_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+        if now < self.since {
+            self.since = now;
+            self.listed_before = listed_at;
+        }
+        listed_at != self.listed_before && listed_at.is_some_and(|at| at >= self.since)
+    }
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -1907,6 +1923,7 @@ impl Shown {
         self.viewing = self.selected_bead().cloned().map(|bead| Viewing {
             bead,
             since: Utc::now(),
+            listed_before: self.forest.snapshot().agents_listed_at,
         });
         self.settle_release();
     }
@@ -1914,12 +1931,12 @@ impl Shown {
     /// Hold a release back until the agents have been listed since the window
     /// came to its bead, reporting whether that changes what the bead offers.
     fn settle_release(&mut self) -> bool {
-        let Some(viewing) = &self.viewing else {
+        let offered = self.offers_a_release();
+        let Some(viewing) = &mut self.viewing else {
             return false;
         };
-        let offered = self.offers_a_release();
         let listed_at = self.forest.snapshot().agents_listed_at;
-        let listed = listed_at.is_some_and(|at| at >= viewing.since);
+        let listed = viewing.has_agents_listed(listed_at, Utc::now());
         self.unread.agents_listed(listed);
         offered != self.offers_a_release()
     }

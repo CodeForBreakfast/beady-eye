@@ -2115,7 +2115,8 @@ listing. At 0, every look and every collection lists. These list at once:
 - **every look and collection while the bead view is on a claim with no live
   agent**.
   `u` releases the claim on the strength of that, so the bead view offers it
-  only once the agents have been listed since it came to the bead.
+  only once the agents have been listed since it came to the bead. A machine's
+  clock put back meanwhile has it wait for one listing more.
 
 `herdr session list` is asked outright for `^R`, for a new flag and on such a
 claim, whatever the last one said, and otherwise with the agents once the
