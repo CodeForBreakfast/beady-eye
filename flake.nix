@@ -175,7 +175,13 @@
 
         bd = (pkgs.extend (pkgs.lib.composeExtensions beads.overlays.default
           (final: prev: {
-            beads-unwrapped = prev.beads-unwrapped.override { inherit buildGoModule; };
+            beads-unwrapped = (prev.beads-unwrapped.override { inherit buildGoModule; }).overrideAttrs (build: {
+              # beads' packaging sets go.mod's `go` line to the Go it builds
+              # with, and Go refuses a `toolchain` line naming the same one.
+              postPatch = build.postPatch + ''
+                go mod edit -toolchain=none
+              '';
+            });
           }))).beads;
 
         beady-eye = beadyEyeFor pkgs;
