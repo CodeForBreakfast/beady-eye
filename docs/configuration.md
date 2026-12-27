@@ -289,18 +289,49 @@ far, so a run straight after a journalled write shows it. Past that, the run
 gives the project as the watcher last read it, and names it in
 `behind_the_journal` and on stderr.
 
-### A project with no checkout
+**`on_dolt_server = true`** says that this checkout's tracker is on the
+server [`[dolt]`](#the-dolt-server) names, and `bdi` then tells bd to reach it
+there.
 
-A tracker on a Dolt server can be read from a machine holding no checkout of
-its project. The entry names the tracker's **`database`** in place of a
-`path`, and **`[dolt]`** names the server every such entry sits on:
+### The Dolt server
+
+**`[dolt]`** names one Dolt server, for the entries whose trackers are on it:
 
 ```toml
 [dolt]
 host = "db.example.invalid"
 port = 3306
-user = "reader"    # the user every entry below is read as, unless it names its own
+user = "reader"    # for a project with no checkout, unless it names its own
 
+[[projects]]
+name = "kadath"
+path = "/home/you/dev/kadath"
+on_dolt_server = true
+```
+
+**A checkout on a server needs `on_dolt_server` for `bdi bd`, `bdi read` and a
+writable `bdi web` from bd 1.4.2.** That bd sends no password to a server that
+only the checkout's `.beads` names, until something else has confirmed it. A
+shell can confirm it by exporting `BEADS_DOLT_SERVER_HOST`, but those three
+pass on no choice of tracker their caller exports. A server the project's own
+environment names, such as in its `.envrc`, still reaches bd without the key.
+
+With the key, `bdi` sets `BEADS_DOLT_SERVER_HOST` and `_PORT` from `[dolt]`
+and `BEADS_DOLT_SERVER_MODE=1` for every bd it runs for the project. They win
+over what the checkout and its environment name, so `[dolt]` may name a proxy
+in front of the server. The database and the user still come from the
+checkout. Leave the key out for a checkout on another server or in bd's
+embedded storage, because bd would look for its database on this server.
+
+`bdi` refuses the key on a project naming a `database`.
+
+### A project with no checkout
+
+A tracker on a Dolt server can be read from a machine holding no checkout of
+its project. The entry names the tracker's **`database`** in place of a
+`path`, and the server is the one [`[dolt]`](#the-dolt-server) names:
+
+```toml
 [[projects]]
 name = "innsmouth"
 database = "innsmouth"
@@ -309,12 +340,12 @@ credential_command = "secret-tool lookup tracker innsmouth"
 repo = "innsmouth/harbour"    # where a gate naming no repository waits
 ```
 
-bd is told where the tracker is in `BEADS_DOLT_SERVER_HOST`, `_PORT`,
+bd is told where the tracker is in `BEADS_DOLT_SERVER_HOST`, `_PORT`, `_MODE`,
 `_DATABASE` and `_USER`, and finds no `.beads` of the project's. An entry
-needs all four, because bd would take any it is not told from the shell `bdi`
-was started in. So `bdi` runs
-it in a directory of its own under `~/.cache/beady-eye/trackers/`, one per
-database, and makes that directory again whenever it is gone. The password
+needs a host, a port, a database and a user, because bd would take any it is
+not told from the shell `bdi` was started in. So `bdi` runs it in a directory
+of its own under `~/.cache/beady-eye/trackers/`, one per database, and makes
+that directory again whenever it is gone. The password
 comes from the entry's `credential_command` or the shell `bdi` was started in,
 as it does for a checkout. A user that only reads the database is enough for
 `bdi`'s view and the watcher. The light-touch writes, from `bdi bd`, the view
@@ -1775,7 +1806,8 @@ gates`.
 tracker on a Dolt server authenticates, and the password reaches bd in
 `BEADS_DOLT_PASSWORD`, from the shell `bdi` was started in or from that
 project's `credential_command`. Where the tracker is comes from the project's
-checkout, or from `[dolt]` for a project naming a `database`. The store
+checkout, or from [`[dolt]`](#the-dolt-server) for a project naming a
+`database` or `on_dolt_server`. The store
 `bd init` makes is embedded Dolt,
 authenticates to nothing, and needs neither.
 

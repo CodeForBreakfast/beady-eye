@@ -45,6 +45,10 @@
 #                            bd would record it under: the `--actor=` the call
 #                            opens with, or else BEADS_ACTOR, or else BD_ACTOR,
 #                            which is bd's own order, and `-` where none is.
+#   BDI_SHIM_BD_SERVER       file this appends every call to, after the server
+#                            bd was told the tracker sits on: `host:port mode`
+#                            from BEADS_DOLT_SERVER_HOST, _PORT and _MODE, each
+#                            `-` where it is unset.
 #   BDI_SHIM_BD_HANGS_WHILE  path to the flag. Touch it and every bd call from
 #                            then on waits until it goes away; write a call's
 #                            opening words into it and only the calls starting
@@ -130,6 +134,11 @@ fi
 
 if [ -n "${BDI_SHIM_BD_ACTED:-}" ]; then
   printf '%s %s\n' "$actor" "$asked" >>"$BDI_SHIM_BD_ACTED"
+fi
+
+if [ -n "${BDI_SHIM_BD_SERVER:-}" ]; then
+  printf '%s:%s %s %s\n' "${BEADS_DOLT_SERVER_HOST:--}" "${BEADS_DOLT_SERVER_PORT:--}" \
+    "${BEADS_DOLT_SERVER_MODE:--}" "$asked" >>"$BDI_SHIM_BD_SERVER"
 fi
 
 # Held after the call has been read rather than before, so the flag can name
