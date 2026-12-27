@@ -362,6 +362,15 @@ impl LastDrawn {
     fn stands_at(&self, now: DateTime<Utc>) -> bool {
         self.snapshot.generated_at <= now && self.until.is_none_or(|until| now < until)
     }
+
+    /// Whether this says of every agent what a drawing over `listed` would.
+    fn says_all_of(&self, listed: &Provided) -> bool {
+        if !self.from.listed.builds_the_same_as(listed, &self.bearing) {
+            return false;
+        }
+        let (unattributed, unconfigured) = self.snapshot.on_no_bead_in(&listed.panes);
+        unattributed == self.snapshot.unattributed && unconfigured == self.snapshot.unconfigured
+    }
 }
 
 /// Everything a drawing is made from but the reads, the config and the clock.
@@ -381,10 +390,10 @@ struct DrawnFrom {
 }
 
 impl DrawnFrom {
-    /// Whether what `bearing` draws from this is what it would from `other`,
-    /// but for the reads: the same in everything, or in everything but panes
-    /// it does not show.
-    fn draws_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
+    /// Whether what `bearing` builds from this is what it would from `other`,
+    /// but for the reads: the same in everything, or in everything but what
+    /// agents no tree or conflict shows say of themselves.
+    fn builds_the_same_as(&self, other: &DrawnFrom, bearing: &Bearing) -> bool {
         let DrawnFrom {
             listed,
             filter,
@@ -394,7 +403,7 @@ impl DrawnFrom {
             behind_the_journal,
             watcher_down,
         } = self;
-        listed.draws_the_same_as(&other.listed, bearing)
+        listed.builds_the_same_as(&other.listed, bearing)
             && *filter == other.filter
             && *focus == other.focus
             && *watches == other.watches
@@ -415,9 +424,10 @@ struct Provided {
 }
 
 impl Provided {
-    /// Whether `bearing` draws of this what it would of `other`: the same, or
-    /// the same but for what agents it does not show say of themselves.
-    fn draws_the_same_as(&self, other: &Provided, bearing: &Bearing) -> bool {
+    /// Whether `bearing` builds of this what it would of `other`: the same, or
+    /// the same but for what agents no tree or conflict shows say of
+    /// themselves.
+    fn builds_the_same_as(&self, other: &Provided, bearing: &Bearing) -> bool {
         let Provided {
             panes,
             out_of_reach,
@@ -426,7 +436,7 @@ impl Provided {
         } = self;
         *out_of_reach == other.out_of_reach
             && *provider == other.provider
-            && bearing.shows_the_same_of(panes, &other.panes)
+            && bearing.builds_the_same_from(panes, &other.panes)
     }
 
     /// Whether every session's panes are here, listed now or kept.
@@ -545,9 +555,10 @@ impl Collection {
     ) -> CameBack {
         let heard_before = self.sessions_heard_at;
         let listed = self.listed_for(cfg, agents, false, heard_before, now);
-        let stands = self.last_drawn.as_ref().is_some_and(|last| {
-            last.stands_at(now) && last.from.listed.draws_the_same_as(&listed, &last.bearing)
-        });
+        let stands = self
+            .last_drawn
+            .as_ref()
+            .is_some_and(|last| last.stands_at(now) && last.says_all_of(&listed));
         if stands {
             return CameBack::AsBefore(Looked {
                 at: now,
@@ -816,9 +827,10 @@ impl Collection {
         }
     }
 
-    /// The last drawing, dated as the reads standing now are, where nothing
-    /// it was made from has moved. `replaced` is each project read again
-    /// since, with what it answered then.
+    /// The last drawing, dated as the reads standing now are and with each
+    /// agent on no bead as it stands now, where nothing its trees and its
+    /// conflicts were made from has moved. `replaced` is each project read
+    /// again since, with what it answered then.
     fn drawn_already(
         &mut self,
         cfg: &Config,
@@ -827,12 +839,13 @@ impl Collection {
         now: DateTime<Utc>,
     ) -> Option<Snapshot> {
         let last = self.last_drawn.as_ref().filter(|last| {
-            last.from.draws_the_same_as(from, &last.bearing)
+            last.from.builds_the_same_as(from, &last.bearing)
                 && last.cfg == *cfg
                 && last.stands_at(now)
                 && self.nothing_drawn_moved(cfg, last, from, replaced)
         })?;
         let out_of_focus = self.left_out_since(cfg, last, replaced);
+        let (unattributed, unconfigured) = last.snapshot.on_no_bead_in(&from.listed.panes);
         let read_here = &self.widened(cfg);
         let standing = Snapshot {
             generated_at: now,
@@ -842,10 +855,15 @@ impl Collection {
             agents_listed_at: self.asked_outright_at,
             agents_due_at: from.listed.due_at,
             out_of_focus,
+            unattributed,
+            unconfigured,
             ..last.snapshot.clone()
         };
         if let Some(last) = &mut self.last_drawn {
-            last.snapshot.out_of_focus = Arc::clone(&standing.out_of_focus);
+            let kept = &mut last.snapshot;
+            kept.out_of_focus = Arc::clone(&standing.out_of_focus);
+            kept.unattributed.clone_from(&standing.unattributed);
+            kept.unconfigured.clone_from(&standing.unconfigured);
         }
         Some(standing)
     }

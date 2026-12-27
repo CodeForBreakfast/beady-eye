@@ -2072,7 +2072,7 @@ listing of the agents is due. It lists the agents as the next section says, and
 collects where a pane or a session that is drawn has moved, where a pane has
 come to name another bead, or where a lease or a claim's age has turned. Every
 agent on the machine says over and over how it is getting on, so a look that
-finds no more than that, in panes the view does not show, draws nothing. It
+finds no more than that, in words the view does not show, draws nothing. It
 still says when the agents were listed, which a release waits for, and it asks
 again for a bead's comments where the last read of them failed.
 
@@ -2193,12 +2193,17 @@ Beads are told apart here by id alone, and a change that cannot be placed
 draws, so this can draw for nothing and never leaves a change undrawn. The
 time the project is next read is taken from the new answer either way.
 
-**Nor does one whose panes say only what nothing drawn shows.** Every agent on
-the machine says over and over how it is getting on, in its pane's status, its
-title and its labels, and a view shows few of them. It shows the panes on its
-beads, on no bead, in a directory no project covers and in a conflict, and that
-of an agent watching one of its beads. Any other pane may say what it likes. A
-pane that starts, ends, moves to another directory, or changes its agent, its
+**Nor is a tree built because an agent says how it is getting on, unless a tree
+or a conflict shows it.** Every agent on the machine says that over and over, in
+its pane's status, its title and its labels, and a view's trees show few of
+them: the ones on its beads, and the ones watching one of its beads. A
+conflict shows the agent in a pane it is about. Any other agent may say what it
+likes and no tree is built for it. Where it is on no bead, its own row is
+written again beside the trees already drawn, so it says the new state as soon
+as a tree would have. An agent in a directory no project covers has a row that
+gives its status alone, so a new title or label there draws nothing at all.
+
+A pane that starts, ends, moves to another directory, or changes its agent, its
 agent session or its `display_agent` may join another bead, so each of those
 builds the trees again, whichever pane it is.
 

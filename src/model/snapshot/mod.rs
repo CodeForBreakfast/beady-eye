@@ -675,6 +675,20 @@ pub struct LoosePane {
     pub claim_refused: bool,
 }
 
+impl LoosePane {
+    fn of(pane: &Pane, project: &str, claim_refused: bool) -> Self {
+        Self {
+            pane: pane.key(),
+            project: project.to_string(),
+            cwd: pane.cwd.display().to_string(),
+            pane_status: pane.agent_status.clone(),
+            display_agent: pane.display_agent.clone(),
+            title: pane.caption().map(str::to_string),
+            claim_refused,
+        }
+    }
+}
+
 /// A live pane whose directory sits under no `[[projects]]` entry. `bdi` has
 /// not failed to attribute it; it has never been told the project exists, so
 /// there was no tracker to look in. There is no project to name, and the
@@ -684,6 +698,16 @@ pub struct UnconfiguredPane {
     pub pane: PaneKey,
     pub cwd: String,
     pub pane_status: PaneStatus,
+}
+
+impl UnconfiguredPane {
+    fn of(pane: &Pane) -> Self {
+        Self {
+            pane: pane.key(),
+            cwd: pane.cwd.display().to_string(),
+            pane_status: pane.agent_status.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -875,6 +899,26 @@ impl Snapshot {
                 .iter()
                 .zip(&other.collected)
                 .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
+    }
+
+    /// The panes on no bead as `panes` have them now, where each is held as it
+    /// was when this was drawn and so is on no bead still.
+    pub fn on_no_bead_in(&self, panes: &[Pane]) -> (Vec<LoosePane>, Vec<UnconfiguredPane>) {
+        let listed = |key: &PaneKey| {
+            panes
+                .iter()
+                .find(|pane| pane.pane_id == key.id && pane.session == key.session)
+        };
+        let unattributed = self.unattributed.iter().filter_map(|was| {
+            let pane = listed(&was.pane)?;
+            Some(LoosePane::of(pane, &was.project, was.claim_refused))
+        });
+        let unconfigured = self.unconfigured.iter();
+        let unconfigured = unconfigured.filter_map(|was| listed(&was.pane));
+        (
+            unattributed.collect(),
+            unconfigured.map(UnconfiguredPane::of).collect(),
+        )
     }
 
     /// The projects a run is about, before any of them has been read.
