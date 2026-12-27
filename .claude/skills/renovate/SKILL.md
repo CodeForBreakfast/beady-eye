@@ -101,10 +101,10 @@ gh api -H 'Accept: application/vnd.github.raw' \
   'repos/gastownhall/beads/contents/CHANGELOG.md?ref=<new tag>'
 ```
 
-**A release that migrates the schema is a schema decision.** The comment on
-the flake's `beads` input says why the pin and the tracker's schema move
-together. Name the migration in a comment, leave the pull request open, and
-stop.
+**A release that migrates the schema is a schema decision.** The pin ships in
+a release of bdi before any tracker is migrated, as the comment on the flake's
+`beads` input says, so it waits until the migration is planned. Name the
+migration in a comment, leave the pull request open, and stop.
 
 **Check every entry against what bdi asks of bd.** `src/collect/` spells every
 bd command line bdi runs, and this lists them:
