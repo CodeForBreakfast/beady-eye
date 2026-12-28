@@ -12,6 +12,7 @@
 
 use super::fold_keys::collected;
 use super::*;
+use crate::app::{CameBack, Looked};
 use crate::collect::comments::Commented;
 use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::OpenFailure;
@@ -294,12 +295,32 @@ fn a_release_on_a_bead_with_no_orphaned_claim_writes_nothing() {
     assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
 }
 
+/// `tracker` drawn again for the bead window going up, over the agents as
+/// they were listed at `listed_at`.
+fn redrawn_over(tracker: &str, panes: &[&str], listed_at: DateTime<Utc>) -> Vec<Event> {
+    vec![Event::Redrawn(Box::new(Snapshot {
+        agents_listed_at: Some(listed_at),
+        ..collected(tracker, panes)
+    }))]
+}
+
+/// An instant after any window these tests open.
+fn once_the_window_is_up() -> DateTime<Utc> {
+    Utc::now() + chrono::TimeDelta::days(1)
+}
+
 /// A claim no pane holds is released at the press, naming its holder.
 #[test]
 fn a_claim_with_no_live_agent_is_released_naming_its_holder() {
-    let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
 
-    run.after([walked(), pressed([KeyCode::Enter]), typed("u")]);
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        redrawn_over(&claimed, &[], once_the_window_is_up()),
+        typed("u"),
+    ]);
 
     assert_eq!(
         run.writing.made(),
@@ -312,23 +333,155 @@ fn a_claim_with_no_live_agent_is_released_naming_its_holder() {
     );
 }
 
+/// The forest may be drawn over agents listed some seconds ago, and an agent
+/// that has started since still holds its claim. So the window offers and
+/// takes a release only once the agents have been listed since it opened.
+#[test]
+fn a_release_waits_for_the_agents_to_be_listed_since_the_window_opened() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+    let offered = |screen: &[String]| screen.last().is_some_and(|foot| foot.contains("u release"));
+
+    let (opened, _) = run.after([walked(), pressed([KeyCode::Enter]), typed("u")]);
+    assert!(!offered(&opened), "{opened:#?}");
+    assert!(
+        says(&opened, "claimed"),
+        "the flag itself stands: {opened:#?}"
+    );
+
+    let before = Utc::now() - chrono::TimeDelta::seconds(5);
+    let (stale, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        redrawn_over(&claimed, &[], before),
+        typed("u"),
+    ]);
+    assert!(!offered(&stale), "{stale:#?}");
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+
+    let (listed, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        redrawn_over(&claimed, &[], once_the_window_is_up()),
+    ]);
+    assert!(offered(&listed), "{listed:#?}");
+}
+
+/// A look that finds nothing drawn has moved still says that the agents were
+/// listed, which is all a release waits for.
+#[test]
+fn a_look_that_drew_nothing_lets_a_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+
+    run.after([walked(), pressed([KeyCode::Enter]), looked(), typed("u")]);
+
+    // The collector was told of the claim as the window opened and has yet to
+    // answer, so what a look before then found is of another board.
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+
+    let before = Utc::now() - chrono::TimeDelta::seconds(5);
+    run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        redrawn_over(&claimed, &[], before),
+        looked(),
+        typed("u"),
+    ]);
+
+    assert_eq!(run.writing.made().len(), 1, "{:?}", run.writing.made());
+}
+
+/// A clock put back while the window is open leaves when it opened still to
+/// come, and no listing would be taken as made since until the clock came
+/// round again.
+#[test]
+fn a_clock_put_back_under_the_window_still_lets_a_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+    let (mut screen, _) = run.screen();
+    driven(
+        &mut screen,
+        &waiting(run.events([walked(), pressed([KeyCode::Enter])])),
+    );
+    let listed_now = || Snapshot {
+        agents_listed_at: Some(Utc::now()),
+        ..collected(&claimed, &[])
+    };
+    let viewing = screen.shown.viewing.as_mut();
+    viewing.expect("the window is on a bead").since = Utc::now() + chrono::TimeDelta::hours(1);
+
+    screen.collected(listed_now());
+    assert!(
+        !screen.shown.offers_a_release(),
+        "when that listing was made says nothing of when the window opened"
+    );
+
+    screen.collected(listed_now());
+    assert!(screen.shown.offers_a_release());
+}
+
+/// Agents listed before the clock was put back read as listed since a window
+/// that opened after it was.
+#[test]
+fn agents_listed_before_the_clock_was_put_back_let_no_release_be_offered() {
+    let claimed = claimed_by_carter("{}");
+    let run = Run::over(&claimed).naming_its_project();
+
+    run.after([
+        redrawn_over(&claimed, &[], once_the_window_is_up()),
+        walked(),
+        pressed([KeyCode::Enter]),
+        typed("u"),
+    ]);
+
+    assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
+}
+
+/// The collector is told while the window is on a claim it could release,
+/// and from when, and told again once the window is down.
+#[test]
+fn the_collector_is_told_while_the_window_is_on_a_claim_with_no_live_agent() {
+    let told = |tracker: &str| -> Vec<bool> {
+        let run = Run::over(tracker).naming_its_project();
+        let (mut screen, _) = run.screen();
+        let (ask, asked) = mpsc::channel();
+        let steps = [walked(), pressed([KeyCode::Enter]), pressed([KeyCode::Esc])];
+        drive(
+            &mut screen,
+            &waiting(run.events(steps)),
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+        let asks = asked.try_iter();
+        asks.filter_map(|asked| match asked {
+            crate::app::Asked::Focused(focused) => Some(focused.on_a_release_since.is_some()),
+            _ => None,
+        })
+        .collect()
+    };
+
+    assert_eq!(told(&claimed_by_carter("{}")), [true, false]);
+    assert_eq!(told(THE_DESCRIBED_SUBTREE), Vec::<bool>::new());
+}
+
 /// The claim is judged at the press, not when the window was drawn, so an
 /// agent that came back since keeps its claim. bd's own check on the holder
 /// cannot catch this, because the holder is the same.
 #[test]
 fn a_claim_whose_agent_came_back_is_not_released() {
     let run = Run::over(&claimed_by_carter("{}")).naming_its_project();
-    let seated = collected(
+    let seated = redrawn_over(
         &claimed_by_carter(&format!(r#"{{"agent_pane":"{THE_PANE}"}}"#)),
         &[THE_PANE],
+        once_the_window_is_up(),
     );
 
-    run.after([
-        walked(),
-        pressed([KeyCode::Enter]),
-        vec![Event::Collected(Box::new(seated))],
-        typed("u"),
-    ]);
+    run.after([walked(), pressed([KeyCode::Enter]), seated, typed("u")]);
 
     assert!(run.writing.made().is_empty(), "{:?}", run.writing.made());
 }
@@ -747,6 +900,44 @@ fn comments_read_again_are_shown_though_the_read_before_failed() {
     assert_eq!(run.commenting.for_comments().len(), 2);
     assert_eq!(window_over(&screen).as_deref(), Some(THE_TREE));
     assert!(says(&screen, "The crane is booked."), "{screen:#?}");
+}
+
+/// A look at the agents that drew nothing, once the window these tests open
+/// is up.
+fn looked() -> Vec<Event> {
+    vec![Event::Looked(CameBack::AsBefore(Looked {
+        at: Utc::now(),
+        agents_due_at: None,
+        agents_listed_at: Some(once_the_window_is_up()),
+    }))]
+}
+
+/// With no project having news, no collection comes to ask again for comments
+/// that could not be read, so a look does.
+#[test]
+fn comments_not_read_are_asked_for_again_at_the_next_look() {
+    let run = Run::over(&commented_on(1)).naming_its_project();
+
+    let (screen, _) = run.after([
+        walked(),
+        pressed([KeyCode::Enter]),
+        looked(),
+        read_for(the_tree(), Err(unavailable())),
+        looked(),
+        looked(),
+        read_for(the_tree(), Ok(the_comments())),
+        looked(),
+    ]);
+
+    assert_eq!(
+        run.commenting.for_comments().len(),
+        2,
+        "asked for once more"
+    );
+    assert!(
+        !says(&screen, "its comments could not be read"),
+        "{screen:#?}"
+    );
 }
 
 /// Comments read after a read that failed take the failure off the foot.

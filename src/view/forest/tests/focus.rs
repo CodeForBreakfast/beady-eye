@@ -1197,7 +1197,7 @@ fn a_fold_shut_over_live_work_in_a_tree_the_focus_left_out_stays_shut() {
         let mut narrowed = overlapping(&panes);
         narrowed.trees.retain(|tree| tree.root == "qua-1");
         narrowed.collected.retain(|tree| tree.root == "qua-1");
-        narrowed.out_of_focus = BTreeSet::from([key("dunwich", "wha-2")]);
+        narrowed.out_of_focus = BTreeSet::from([key("dunwich", "wha-2")]).into();
         forest.refresh(narrowed);
         forest.apply(Action::FocusForest);
         forest.refresh(overlapping(&panes));
@@ -1229,7 +1229,7 @@ fn live_work_arriving_on_a_bead_the_focused_tree_shares_spends_a_fold_shut_over_
     let mut narrowed = pair(&[]);
     narrowed.trees.retain(|tree| tree.root == "qua-1");
     narrowed.collected.retain(|tree| tree.root == "qua-1");
-    narrowed.out_of_focus = BTreeSet::from([key("dunwich", "wha-2")]);
+    narrowed.out_of_focus = BTreeSet::from([key("dunwich", "wha-2")]).into();
     forest.refresh(narrowed);
     toggle_fold_of(&mut forest, "qua-1");
     assert_eq!(fold_of(&forest, "qua-1"), Some(false));

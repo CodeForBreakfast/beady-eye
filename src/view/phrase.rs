@@ -408,6 +408,17 @@ pub fn holds_for(freshness: Freshness, now: DateTime<Utc>) -> Option<Duration> {
     turning.into_iter().chain(ageing).min()
 }
 
+/// How long until the age of a read is said in the next unit up, where it
+/// takes fewer columns than it did: `59s ago` and then `1m ago`. Nothing for
+/// one already said in days, which only gets longer.
+pub fn shortens_in(read_at: DateTime<Utc>, now: DateTime<Utc>) -> Option<Duration> {
+    let elapsed = (now - read_at).num_milliseconds().max(0);
+    [MINUTE, HOUR, DAY]
+        .into_iter()
+        .find(|unit| elapsed < *unit)
+        .map(|unit| Duration::from_millis((unit - elapsed) as u64))
+}
+
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
@@ -2349,6 +2360,28 @@ mod tests {
                 Some(Duration::from_secs(86_400)),
             ]
         );
+    }
+
+    /// Held to the words themselves: at the instant it names they are shorter
+    /// than the instant before, and nowhere sooner are they shorter than now.
+    #[test]
+    fn an_age_shortens_when_it_is_said_in_the_next_unit_up() {
+        let read = an_instant();
+        for elapsed in [0, 1, 9_999, 59_999, 60_000, 599_000, 3_599_999, 3_600_000] {
+            let now = read + TimeDelta::milliseconds(elapsed);
+            let left = shortens_in(read, now).expect("a unit up from here");
+            let then = now + TimeDelta::from_std(left).expect("a delta");
+            let before = then - TimeDelta::milliseconds(1);
+
+            assert!(
+                age(then - read).len() < age(before - read).len(),
+                "{} is not shorter than {}",
+                age(then - read),
+                age(before - read)
+            );
+            assert!(age(before - read).len() >= age(now - read).len());
+        }
+        assert_eq!(shortens_in(read, read + TimeDelta::days(1)), None);
     }
 
     /// Never nothing. A deadline of no time at all would wake the loop, find

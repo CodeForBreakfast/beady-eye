@@ -265,42 +265,7 @@ pub fn build(
     let trees: Vec<Arc<Tree>> = trees.into_iter().map(Arc::new).collect();
     let (shown, hidden) = partition(&trees, agents.state, filter);
 
-    // Taken against the panes that came away with nothing rather than read
-    // off the disagreements alone: several panes naming one bead leaves each
-    // of them free to hold some other bead by the exact direction, and the
-    // pane a bead's own key named wins outright over one that named it back.
-    // Either would otherwise have a working pane's row saying its claim was
-    // refused.
-    let refused: HashSet<PaneKey> = joined
-        .conflicts
-        .iter()
-        .flat_map(Conflict::refused_panes)
-        .collect();
-
-    let (mut unattributed, mut unconfigured) = (Vec::new(), Vec::new());
-    for pane in join::unattributed(panes, joined) {
-        let cwd = pane.cwd.display().to_string();
-        match join::project_of(pane, &cfg.projects) {
-            // A pane in a project this run left out is on another desktop's
-            // work: neither drawn nor reported.
-            Some(project)
-                if !cfg.reads(&project.name) || read_for_reach.contains(&project.name) => {}
-            Some(project) => unattributed.push(LoosePane {
-                claim_refused: refused.contains(&pane.key()),
-                pane: pane.key(),
-                project: project.name.clone(),
-                cwd,
-                pane_status: pane.agent_status.clone(),
-                display_agent: pane.display_agent.clone(),
-                title: pane.caption().map(str::to_string),
-            }),
-            None => unconfigured.push(UnconfiguredPane {
-                pane: pane.key(),
-                cwd,
-                pane_status: pane.agent_status.clone(),
-            }),
-        }
-    }
+    let (unattributed, unconfigured) = on_no_bead(panes, joined, cfg, &read_for_reach);
 
     Snapshot {
         generated_at: now,
@@ -318,14 +283,54 @@ pub fn build(
         watcher_down: false,
         watched_by_unknown: Vec::new(),
         collected: trees,
-        out_of_focus: BTreeSet::new(),
+        out_of_focus: Arc::default(),
         read_at,
         vouched_elsewhere,
         speaks_until,
+        agents_listed_at: None,
+        agents_due_at: None,
+        read_for_a_pane: BTreeSet::new(),
         projects: cfg.read().map(|p| p.name.clone()).collect(),
         views: cfg.views.iter().map(|view| view.name.clone()).collect(),
         scope: cfg.scope.clone(),
     }
+}
+
+/// The panes `joined` put on no bead: each in a project that is drawn, and
+/// each in a directory no project covers. `read_for_reach` is the projects
+/// read only for what the trees of others reach in them.
+pub fn on_no_bead(
+    panes: &[Pane],
+    joined: &Joined,
+    cfg: &Config,
+    read_for_reach: &BTreeSet<String>,
+) -> (Vec<LoosePane>, Vec<UnconfiguredPane>) {
+    // Taken against the panes that came away with nothing rather than read
+    // off the disagreements alone: several panes naming one bead leaves each
+    // of them free to hold some other bead by the exact direction, and the
+    // pane a bead's own key named wins outright over one that named it back.
+    // Either would otherwise have a working pane's row saying its claim was
+    // refused.
+    let refused: HashSet<PaneKey> = joined
+        .conflicts
+        .iter()
+        .flat_map(Conflict::refused_panes)
+        .collect();
+
+    let (mut unattributed, mut unconfigured) = (Vec::new(), Vec::new());
+    for pane in join::unattributed(panes, joined) {
+        match joined.places.project_of(&pane.key()) {
+            // A pane in a project this run left out is on another desktop's
+            // work: neither drawn nor reported.
+            Some(project) if !cfg.reads(project) || read_for_reach.contains(project) => {}
+            Some(project) => {
+                let claim_refused = refused.contains(&pane.key());
+                unattributed.push(LoosePane::of(pane, project, claim_refused));
+            }
+            None => unconfigured.push(UnconfiguredPane::of(pane)),
+        }
+    }
+    (unattributed, unconfigured)
 }
 
 #[cfg(test)]

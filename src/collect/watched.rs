@@ -53,6 +53,33 @@ pub struct Through<O> {
     catching_up: Option<CatchingUp>,
 }
 
+/// What a view is told of a project it reads through the watcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromTheWatcher {
+    Heard(Heard),
+    /// The watcher answered again with nothing moved, as of the time it
+    /// gives. It gives none where it still cannot reach the tracker.
+    Vouched {
+        project: String,
+        as_of: Option<DateTime<Utc>>,
+    },
+}
+
+/// Where a view that reads through the watcher is told what it said.
+pub struct ToAView(pub Sender<FromTheWatcher>);
+
+impl Report for ToAView {
+    fn report(&self, heard: Heard) -> bool {
+        self.0.send(FromTheWatcher::Heard(heard)).is_ok()
+    }
+
+    fn vouched(&self, project: String, as_of: Option<DateTime<Utc>>) -> bool {
+        self.0
+            .send(FromTheWatcher::Vouched { project, as_of })
+            .is_ok()
+    }
+}
+
 /// Where a project's journal ends, where it can be told.
 type JournalHead = dyn Fn(&Project) -> Option<u64> + Send + Sync;
 
@@ -133,8 +160,11 @@ struct Holding {
 
 /// What a run that stays is told of what the watcher moved.
 enum Tells {
-    /// A view's: each project whose answer closed or whose watches moved,
-    /// as changed, since the view draws what the watcher holds. Once the
+    /// A view's: each project whose answer closed with something moved, or
+    /// whose watches moved, as changed, since the view draws what the watcher
+    /// holds. One whose answer closed with nothing moved is vouched for,
+    /// unless the run reads it for itself, which has no other word of when to
+    /// read it. Once the
     /// watcher goes, each project it answered for is changed too, since the
     /// view now draws it as held. Each project still unanswered when the
     /// hold is up is changed again, since the view reads it for itself from
@@ -153,8 +183,10 @@ enum Tells {
 
 /// What one line from the watcher moved.
 enum Moved {
-    /// The answer for a project closed.
+    /// The answer for a project closed, saying what the last did not.
     Answer(String),
+    /// The answer for a project closed, and only its time is new.
+    Nothing(String),
     /// Who watches the beads of a project.
     Watches(String),
 }
@@ -162,6 +194,11 @@ enum Moved {
 /// What the run is told of one project.
 enum Telling {
     Heard(Heard),
+    /// The watcher answers for it as it did.
+    Vouched {
+        project: String,
+        as_of: Option<DateTime<Utc>>,
+    },
     /// The watcher no longer answers for it.
     Unanswered(String),
 }
@@ -171,6 +208,7 @@ impl Telling {
     fn to(self, report: &dyn Report) -> bool {
         match self {
             Telling::Heard(heard) => report.report(heard),
+            Telling::Vouched { project, as_of } => report.vouched(project, as_of),
             Telling::Unanswered(project) => report.unanswered(project),
         }
     }
@@ -180,16 +218,24 @@ impl Tells {
     /// What the run is told of `moved`, as the watcher now holds `said`.
     fn of(&self, said: &Watcher, moved: &Moved) -> Option<Telling> {
         match (self, moved) {
-            (Tells::EveryMove(_), Moved::Answer(project) | Moved::Watches(project)) => {
-                Some(Telling::Heard(Heard::Changed(project.clone())))
+            (Tells::EveryMove(_), Moved::Nothing(project)) if said.answers_for(project) => {
+                let told = said.current.get(project)?;
+                Some(Telling::Vouched {
+                    project: project.clone(),
+                    as_of: told.as_of.filter(|_| told.unreachable.is_none()),
+                })
             }
+            (
+                Tells::EveryMove(_),
+                Moved::Answer(project) | Moved::Nothing(project) | Moved::Watches(project),
+            ) => Some(Telling::Heard(Heard::Changed(project.clone()))),
             (Tells::WhatAProducerWould { .. }, Moved::Watches(_)) => None,
             (
                 Tells::WhatAProducerWould {
                     reaches,
                     vouched_at,
                 },
-                Moved::Answer(project),
+                Moved::Answer(project) | Moved::Nothing(project),
             ) => {
                 let told = said.current.get(project)?;
                 let vouches = told.unreachable.is_none()
@@ -354,7 +400,8 @@ impl<O: Trackers> Through<O> {
     }
 
     /// As [`Self::watcher_at`], for a run that stays. Each answer the
-    /// watcher closes is said on `telling`, as a producer's report is. A
+    /// watcher closes is said on `telling`, as a producer's report is, or as
+    /// a vouch where nothing in it has moved. A
     /// watcher that goes is looked for again every `again_every`, as one
     /// that was not there is. What it last said of each project stands
     /// until it has been gone as long as a run waits on a watcher to answer,
@@ -365,7 +412,7 @@ impl<O: Trackers> Through<O> {
         at: Option<&Path>,
         projects: impl IntoIterator<Item = &'p str>,
         otherwise: O,
-        telling: Sender<Heard>,
+        telling: impl Report,
         again_every: Duration,
     ) -> Self {
         let staying = Staying {
@@ -400,6 +447,12 @@ impl<O: Trackers> Through<O> {
             otherwise,
             catching_up: None,
         }
+    }
+
+    /// Whether the watcher is answering this run for `project`, from the
+    /// tracker its config reaches, so that it says when the project moves.
+    pub fn answers_for(&self, project: &str) -> bool {
+        self.watcher.said().answers_for(project)
     }
 
     /// Have the watcher read again every project it is watched for, as a
@@ -525,8 +578,7 @@ impl<O: Trackers> Trackers for Through<O> {
     fn watches(&self, project: &str) -> Option<Watches> {
         let said = self.watcher.said();
         let told = said.current.get(project)?;
-        let answering = !said.around.contains(project) && !said.held.contains_key(project);
-        answering.then(|| Watches {
+        said.answers_for(project).then(|| Watches {
             agent_sessions: said.watches.get(project).cloned().unwrap_or_default(),
             whole: told.watching,
         })
@@ -631,6 +683,27 @@ struct Told {
     /// The `seq` of the project's journal that the beads are at least as
     /// new as, where the watcher said.
     seq: Option<u64>,
+}
+
+impl Told {
+    /// Whether a view would take from this what it did from `before`, but for
+    /// when it was current.
+    fn says_the_same_as(&self, before: &Told) -> bool {
+        let Told {
+            beads: _,
+            change,
+            as_of: _,
+            unreachable,
+            reach,
+            watching,
+            lapsed: _,
+            seq: _,
+        } = self;
+        *change == before.change
+            && *unreachable == before.unreachable
+            && *reach == before.reach
+            && *watching == before.watching
+    }
 }
 
 /// One bead as the watcher sent it, with the readiness bd gives it.
@@ -822,6 +895,14 @@ impl Watcher {
         }
     }
 
+    /// Whether a watcher connected now answers for `project`, and this run
+    /// takes its answer.
+    fn answers_for(&self, project: &str) -> bool {
+        self.current.contains_key(project)
+            && !self.around.contains(project)
+            && !self.held.contains_key(project)
+    }
+
     /// The projects a watcher that is answering leaves to this run: those
     /// it answers around, and each whose hold ran out and that it has not
     /// answered for since.
@@ -986,6 +1067,7 @@ impl Watcher {
                     return None;
                 }
                 let standing = self.standing(&project);
+                let before = standing.clone();
                 let mut told = match (self.arriving.remove(&project), standing) {
                     (None, Some(standing)) => standing,
                     (arrived, _) => {
@@ -1005,9 +1087,14 @@ impl Watcher {
                     TrackerState::Unreachable(failure) => Some(failure),
                     _ => None,
                 };
+                let is_as_before = before.is_some_and(|before| told.says_the_same_as(&before));
                 self.current.insert(project.clone(), Arc::new(told));
                 self.answered(&project);
-                return Some(Some(Moved::Answer(project)));
+                return Some(Some(if is_as_before {
+                    Moved::Nothing(project)
+                } else {
+                    Moved::Answer(project)
+                }));
             }
             // A watcher from before the brief form refuses it as malformed.
             Line::Refused { reason, .. }
@@ -1670,6 +1757,264 @@ path = "/srv/work/ferry"
             .map(|tracker| ids(tracker.as_ref()));
         assert_eq!(read, Ok(vec!["dun-1".to_string()]));
         assert!(own.tracker("dunwich").asked().is_empty());
+    }
+
+    // ---- an answer with nothing moved -----------------------------------
+
+    /// A watcher that says a line of each batch at a time, the next batch
+    /// once the test has sent for it.
+    fn a_watcher_on_cue(named: &str, batches: Vec<Vec<String>>) -> (PathBuf, mpsc::Sender<()>) {
+        let at = a_socket(named);
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (cue, cued) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut connection, _) = watcher.accept().expect("the run connects");
+            for batch in batches {
+                if cued.recv().is_err() {
+                    return;
+                }
+                for line in batch {
+                    writeln!(connection, "{line}").expect("the run reads");
+                }
+            }
+            let _ = cued.recv();
+        });
+        (at, cue)
+    }
+
+    /// `line` with each of `fields` written over.
+    fn saying(line: &str, fields: serde_json::Value) -> String {
+        let mut line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+        for (field, value) in fields.as_object().expect("the fields") {
+            line[field] = value.clone();
+        }
+        line.to_string()
+    }
+
+    fn a_view_of<'t>(
+        at: &Path,
+        own: &'t Fakes,
+    ) -> (Through<&'t Fakes>, mpsc::Receiver<FromTheWatcher>) {
+        let (telling, told) = mpsc::channel();
+        let names = ["dunwich", "ferry"];
+        let through = Through::staying(Some(at), names, own, ToAView(telling), A_MOMENT);
+        (through, told)
+    }
+
+    fn news(project: &str) -> Result<FromTheWatcher, mpsc::RecvTimeoutError> {
+        Ok(FromTheWatcher::Heard(changed(project)))
+    }
+
+    fn vouched(as_of: Option<&str>) -> Result<FromTheWatcher, mpsc::RecvTimeoutError> {
+        Ok(FromTheWatcher::Vouched {
+            project: "dunwich".to_string(),
+            as_of: as_of.map(|as_of| as_of.parse().expect("an instant")),
+        })
+    }
+
+    fn unreachable() -> serde_json::Value {
+        json!({ "unreachable": { "reason": "auth", "command": A_COMMAND } })
+    }
+
+    /// The time is the one the line gives, whenever it comes, since a line
+    /// saying that a project has lapsed is as old as the last word of it.
+    #[test]
+    fn a_view_is_told_of_an_answer_with_nothing_moved_as_a_vouch_as_of_its_time() {
+        let first = fresh("dunwich", json!("ok"));
+        let at = a_watcher_saying(
+            "watched-vouch",
+            vec![
+                bead("dunwich", "dun-1", true, &[]),
+                first.clone(),
+                saying(&first, json!({ "as_of": "2026-08-30T12:00:00Z", "seq": 9 })),
+                saying(
+                    &first,
+                    json!({ "as_of": "2026-08-30T12:00:00Z", "lapsed": true }),
+                ),
+            ],
+        );
+        let own = own_trackers();
+        let (_through, told) = a_view_of(&at, &own);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            vouched(Some("2026-08-30T12:00:00Z"))
+        );
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            vouched(Some("2026-08-30T12:00:00Z")),
+            "a lapse is as old as the last word"
+        );
+    }
+
+    /// Everything a read takes from an answer is news where it moves, and
+    /// none where it stays as it moved to.
+    #[test]
+    fn a_view_is_told_of_whatever_an_answer_moves_as_a_change() {
+        let first = fresh("dunwich", json!("ok"));
+        let elsewhere = json!({ "path": "/srv/old/dunwich", "environment_command": null });
+        for (what, begun_with, moved) in [
+            (
+                "a bead",
+                vec![bead("dunwich", "dun-1", false, &[])],
+                first.clone(),
+            ),
+            ("a bead gone", vec![gone("dun-1")], first.clone()),
+            (
+                "the tracker out of reach",
+                Vec::new(),
+                saying(&first, json!({ "tracker": unreachable() })),
+            ),
+            (
+                "how it is reached",
+                Vec::new(),
+                saying(&first, json!({ "reach": elsewhere })),
+            ),
+            (
+                "whether it says who watches a bead",
+                Vec::new(),
+                saying(&first, json!({ "watching": false })),
+            ),
+        ] {
+            let begins = [bead("dunwich", "dun-1", true, &[]), first.clone()];
+            let lines = begins
+                .into_iter()
+                .chain(begun_with)
+                .chain([moved.clone(), moved, first.clone()])
+                .collect();
+            let at = a_watcher_saying("watched-moves", lines);
+            let own = own_trackers();
+            let (_through, told) = a_view_of(&at, &own);
+
+            assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"), "{what}");
+            assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"), "{what}");
+            assert!(
+                matches!(
+                    told.recv_timeout(A_MOMENT),
+                    Ok(FromTheWatcher::Vouched { .. })
+                ),
+                "{what} said again"
+            );
+            let back = told.recv_timeout(A_MOMENT);
+            match what {
+                "a bead" | "a bead gone" => {
+                    assert!(matches!(back, Ok(FromTheWatcher::Vouched { .. })), "{what}");
+                }
+                _ => assert_eq!(back, news("dunwich"), "{what} moved back"),
+            }
+        }
+    }
+
+    /// A tracker still out of reach has no time to be current as of, so the
+    /// failure is dated by the word of it.
+    #[test]
+    fn a_view_is_told_no_time_of_a_tracker_still_out_of_reach() {
+        let failed = saying(
+            &fresh("dunwich", json!("ok")),
+            json!({ "tracker": unreachable() }),
+        );
+        let at = a_watcher_saying("watched-still-out", vec![failed.clone(), failed]);
+        let own = own_trackers();
+        let (_through, told) = a_view_of(&at, &own);
+
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert_eq!(told.recv_timeout(A_MOMENT), vouched(None));
+    }
+
+    /// A project the view reads for itself, from another tracker than the
+    /// watcher does, is read at each answer, since the watcher's saying that
+    /// nothing moved says nothing of the view's own.
+    #[test]
+    fn a_view_is_told_of_every_answer_about_a_project_it_reads_for_itself() {
+        let elsewhere = fresh_reaching(
+            "dunwich",
+            json!("ok"),
+            json!({ "path": "/srv/old/dunwich", "environment_command": null }),
+        );
+        let (at, cue) = a_watcher_on_cue(
+            "watched-own",
+            vec![vec![elsewhere.clone()], vec![elsewhere.clone(), elsewhere]],
+        );
+        let own = own_trackers();
+        let cfg = projects();
+        let (through, told) = a_view_of(&at, &own);
+        cue.send(()).expect("the watcher waits");
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        let read = through
+            .of(project(&cfg, "dunwich"))
+            .map(|tracker| ids(tracker.as_ref()));
+        assert_eq!(read, Ok(Vec::new()), "read for itself");
+
+        cue.send(()).expect("the watcher waits");
+
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert!(!through.answers_for("dunwich"));
+    }
+
+    /// The first answer of a watcher that has come back is news whatever it
+    /// says, since it takes the project out of the hold.
+    #[test]
+    fn a_view_is_told_of_the_first_answer_of_a_watcher_come_back_as_a_change() {
+        let first = fresh("dunwich", json!("ok"));
+        let at = a_watcher_going_and_coming_back(
+            "watched-vouch-back",
+            vec![first.clone()],
+            vec![first.clone(), first],
+        );
+        let own = own_trackers();
+        let (telling, told) = mpsc::channel();
+        let _through = Through::staying(
+            Some(&at),
+            ["dunwich"],
+            &own,
+            ToAView(telling),
+            Duration::from_millis(20),
+        );
+
+        for what in ["its answer", "its going", "its coming back"] {
+            assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"), "{what}");
+        }
+        assert_eq!(
+            told.recv_timeout(A_MOMENT),
+            vouched(Some("2026-08-30T11:59:30Z"))
+        );
+    }
+
+    /// `bdi web` reads a project at each answer about it, so it is told of
+    /// one with nothing moved as it is of any other.
+    #[test]
+    fn a_run_told_of_no_vouches_hears_every_answer_as_a_change() {
+        let line = fresh("dunwich", json!("ok"));
+        let at = a_watcher_saying("watched-web", vec![line.clone(), line.clone(), line]);
+        let own = own_trackers();
+        let (_through, told) = staying(&at, &own, A_MOMENT);
+
+        for _ in 0..3 {
+            assert_eq!(told.recv_timeout(A_MOMENT), Ok(changed("dunwich")));
+        }
+    }
+
+    /// Only a watcher connected now says when a project moves.
+    #[test]
+    fn a_watcher_answers_for_a_project_from_its_answer_until_it_goes() {
+        let (at, cue) = a_watcher_on_cue(
+            "watched-answers-for",
+            vec![vec![fresh("dunwich", json!("ok"))]],
+        );
+        let own = own_trackers();
+        let (through, told) = a_view_of(&at, &own);
+        assert!(!through.answers_for("dunwich"), "it has said nothing yet");
+
+        cue.send(()).expect("the watcher waits");
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert!(through.answers_for("dunwich"));
+        assert!(!through.answers_for("ferry"));
+
+        drop(cue);
+        assert_eq!(told.recv_timeout(A_MOMENT), news("dunwich"));
+        assert!(!through.answers_for("dunwich"), "what it said is only held");
     }
 
     fn watching(project: &str, id: &str, agent_sessions: &[&str]) -> String {
