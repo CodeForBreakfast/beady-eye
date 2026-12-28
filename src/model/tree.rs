@@ -2,7 +2,8 @@
 //! the beads no edge places, and where a tree that reaches one of those has
 //! to start.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -14,7 +15,7 @@ use crate::model::types::{Bead, Dependency, Edge};
 /// value rather than character by character, so `t.2` sorts before `t.10`.
 /// Everything else — letters, punctuation, digit runs of equal value —
 /// compares as written.
-pub(crate) fn numeric_id_order(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn numeric_id_order(a: &str, b: &str) -> Ordering {
     // Bytes rather than chars: UTF-8 orders as the chars it encodes, and no
     // byte of a multi-byte char is an ASCII digit.
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
@@ -180,6 +181,41 @@ pub(crate) fn states_the_prefix_of(stated: &str, id: &str) -> bool {
     prefix_of(id).strip_suffix('-') == Some(stated.trim_end_matches('-'))
 }
 
+/// One answer's beads, each found by its id.
+pub struct ById {
+    /// In id order, so a bead's place among them sorts as its id does.
+    beads: Vec<Arc<Bead>>,
+    /// Every prefix one of them carries.
+    prefixes: BTreeSet<String>,
+}
+
+impl ById {
+    fn of(beads: &[Arc<Bead>]) -> Self {
+        // Last first, so that of two rows of one id the later is kept.
+        let mut beads: Vec<Arc<Bead>> = beads.iter().rev().cloned().collect();
+        beads.sort_by(|a, b| a.id.cmp(&b.id));
+        beads.dedup_by(|later, kept| later.id == kept.id);
+        let mut prefixes: BTreeSet<String> = BTreeSet::new();
+        for bead in &beads {
+            let prefix = prefix_of(&bead.id);
+            if !prefixes.contains(prefix) {
+                prefixes.insert(prefix.to_string());
+            }
+        }
+        Self { beads, prefixes }
+    }
+
+    fn place_of(&self, id: &str) -> Option<usize> {
+        self.beads
+            .binary_search_by(|bead| bead.id.as_str().cmp(id))
+            .ok()
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        self.place_of(id).is_some()
+    }
+}
+
 /// What one answer's edges do, read once for every tree drawn from it: the
 /// same edges nest the same beads whichever root is being drawn, and an edge
 /// naming a bead the answer does not hold is gone from every tree alike.
@@ -190,19 +226,22 @@ pub(crate) fn states_the_prefix_of(stated: &str, id: &str) -> bool {
 /// cannot finish until its blockers do, so a blocker sits under the bead it
 /// blocks. An edge kind beads may add later has no settled direction against
 /// completion, so it nests nothing.
-pub struct Nesting<'a> {
-    by_id: BTreeMap<&'a str, &'a Arc<Bead>>,
+///
+/// It borrows nothing, so a project's is kept for as long as the answer it
+/// was read from stands. Every bead here is named by its place in `by_id`.
+pub struct Nesting {
+    by_id: Arc<ById>,
     /// The beads beneath each bead, in render order: siblings sort by state,
     /// then priority, then id in numeric order — so `.2` comes before `.10`
     /// on an epic with more than nine children.
-    children: BTreeMap<&'a str, Vec<&'a str>>,
+    children: Vec<Vec<usize>>,
     /// The beads each bead sits beneath: `children` read the other way.
-    over: BTreeMap<&'a str, Vec<&'a str>>,
+    over: Vec<Vec<usize>>,
     /// Beads naming a dependency the answer does not hold, of any kind.
-    waiting_on_the_absent: BTreeSet<&'a str>,
+    waiting_on_the_absent: BTreeSet<usize>,
     /// Of those, the ones whose absent dependency would have placed them. An
     /// edge kind that nests nothing takes no place away by going missing.
-    lost_their_place: BTreeSet<&'a str>,
+    lost_their_place: BTreeSet<usize>,
 }
 
 #[cfg(test)]
@@ -217,71 +256,97 @@ pub(crate) fn nestings_on_this_thread() -> usize {
     NESTINGS.with(std::cell::Cell::get)
 }
 
-impl<'a> Nesting<'a> {
+impl Nesting {
     /// Read every edge in the answer once, in the one place that says which
     /// way each kind runs — so a kind beads adds later is answered here and
     /// nowhere else.
-    pub fn of(beads: &'a [Arc<Bead>]) -> Self {
+    pub fn of(beads: &[Arc<Bead>]) -> Self {
         #[cfg(test)]
         NESTINGS.with(|count| count.set(count.get() + 1));
 
-        let by_id: BTreeMap<&str, &Arc<Bead>> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
-        let mut children: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let by_id = ById::of(beads);
+        let beads = &by_id.beads;
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); beads.len()];
         let mut waiting_on_the_absent = BTreeSet::new();
         let mut lost_their_place = BTreeSet::new();
 
-        for &bead in by_id.values() {
+        for (at, bead) in beads.iter().enumerate() {
             for edge in &bead.dependencies {
+                let named = by_id.place_of(&edge.on).filter(|_| edge.project.is_none());
+                let Some(named) = named else {
+                    waiting_on_the_absent.insert(at);
+                    // Only the end that would have hung *under* the absent
+                    // bead lost anything by it going. A blocker the answer no
+                    // longer holds would have been drawn beneath the bead
+                    // waiting on it, and takes nothing away from where that
+                    // bead itself is drawn.
+                    if edge.edge == Edge::ParentChild {
+                        lost_their_place.insert(at);
+                    }
+                    continue;
+                };
                 // Which bead this edge draws under which. An edge kind beads
                 // may add later has no settled direction against completion,
                 // so it nests nothing.
-                let nests: Option<(&'a str, &'a str)> = match edge.edge {
-                    Edge::ParentChild => Some((&edge.on, &bead.id)),
-                    Edge::Blocks => Some((&bead.id, &edge.on)),
-                    Edge::Other(_) => None,
-                };
-
-                if edge.project.is_none() && by_id.contains_key(edge.on.as_str()) {
-                    if let Some((over, under)) = nests {
-                        children.entry(over).or_default().insert(under);
-                    }
-                    continue;
-                }
-
-                waiting_on_the_absent.insert(bead.id.as_str());
-                // Only the end that would have hung *under* the absent bead
-                // lost anything by it going. A blocker the answer no longer
-                // holds would have been drawn beneath the bead waiting on it,
-                // and takes nothing away from where that bead itself is drawn.
-                if let Some((_, under)) = nests.filter(|(over, _)| *over == edge.on) {
-                    lost_their_place.insert(under);
+                match edge.edge {
+                    Edge::ParentChild => children[named].push(at),
+                    Edge::Blocks => children[at].push(named),
+                    Edge::Other(_) => {}
                 }
             }
         }
 
-        let children: BTreeMap<&str, Vec<&str>> = children
-            .into_iter()
-            .map(|(parent, kids)| {
-                let mut kids: Vec<&str> = kids.into_iter().collect();
-                kids.sort_by(|a, b| render_order(by_id[a], by_id[b]));
-                (parent, kids)
-            })
-            .collect();
-
-        let mut over: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (parent, kids) in &children {
-            for kid in kids {
-                over.entry(kid).or_default().push(parent);
+        let mut over: Vec<Vec<usize>> = vec![Vec::new(); beads.len()];
+        for (parent, kids) in children.iter_mut().enumerate() {
+            kids.sort_unstable();
+            kids.dedup();
+            kids.sort_by(|&a, &b| render_order(&beads[a], &beads[b]));
+            for &kid in kids.iter() {
+                over[kid].push(parent);
             }
         }
 
         Nesting {
-            by_id,
+            by_id: Arc::new(by_id),
             children,
             over,
             waiting_on_the_absent,
             lost_their_place,
         }
+    }
+
+    /// The answer's bead by `id`, where it holds one.
+    pub fn bead(&self, id: &str) -> Option<&Arc<Bead>> {
+        Some(&self.by_id.beads[self.by_id.place_of(id)?])
+    }
+
+    /// Every bead an edge that nests ties to any of `ids`, once each, in id
+    /// order.
+    pub fn tied_to<'i>(
+        &self,
+        ids: impl IntoIterator<Item = &'i str>,
+    ) -> impl Iterator<Item = &Arc<Bead>> {
+        let tied: BTreeSet<usize> = ids
+            .into_iter()
+            .filter_map(|id| self.by_id.place_of(id))
+            .flat_map(|at| self.children[at].iter().chain(&self.over[at]))
+            .copied()
+            .collect();
+        tied.into_iter().map(|at| &self.by_id.beads[at])
+    }
+
+    /// The beads the one by `id` hangs beneath in this answer.
+    pub fn over<'s>(&'s self, id: &str) -> impl Iterator<Item = &'s Arc<Bead>> + 's {
+        self.by_id
+            .place_of(id)
+            .into_iter()
+            .flat_map(|at| &self.over[at])
+            .map(|&over| &self.by_id.beads[over])
+    }
+
+    /// Whether any bead of the answer carries the prefix `id` does.
+    pub fn carries_the_prefix_of(&self, id: &str) -> bool {
+        self.by_id.prefixes.contains(prefix_of(id))
     }
 
     /// Order the answer into a tree under one root.
@@ -296,26 +361,25 @@ impl<'a> Nesting<'a> {
     /// `Across` reads, so a tree assembled from one answer draws no orphaned
     /// dependency beneath a bead.
     pub fn assemble(&self, root: &str) -> anyhow::Result<Assembled> {
-        let Some((&root, _)) = self.by_id.get_key_value(root) else {
+        let Some(root) = self.by_id.place_of(root) else {
             bail!("bd's answer holds no bead {root} to draw a tree from");
         };
         Ok(assemble(
             root,
-            |id| self.beneath(id),
-            |id| (self.by_id[id], None),
-            |id| self.waiting_on_the_absent.contains(id),
+            |at| self.beneath(at),
+            |at| (&self.by_id.beads[at], None),
+            |at| self.waiting_on_the_absent.contains(&at),
             |_| Vec::new(),
         ))
     }
 
-    /// The beads beneath `id` in this answer, in render order, each with the
-    /// kind of edge that hangs it there.
-    fn beneath(&self, id: &str) -> Vec<(&'a str, Edge)> {
-        self.children
-            .get(id)
-            .into_iter()
-            .flatten()
-            .map(|&child| (child, edge_between(self.by_id[child], id)))
+    /// The beads beneath the one at `at` in this answer, in render order,
+    /// each with the kind of edge that hangs it there.
+    fn beneath(&self, at: usize) -> Vec<(usize, Edge)> {
+        let beads = &self.by_id.beads;
+        self.children[at]
+            .iter()
+            .map(|&child| (child, edge_between(&beads[child], &beads[at].id)))
             .collect()
     }
 
@@ -327,7 +391,7 @@ impl<'a> Nesting<'a> {
     pub fn adrift(&self) -> Vec<String> {
         self.lost_their_place
             .iter()
-            .map(|id| id.to_string())
+            .map(|&at| self.by_id.beads[at].id.clone())
             .collect()
     }
 
@@ -347,13 +411,16 @@ impl<'a> Nesting<'a> {
     /// A bead can hang under more than one, so this is a set rather than one
     /// id.
     pub fn top_of(&self, id: &str) -> Vec<String> {
-        let mut above: BTreeSet<&str> = BTreeSet::new();
-        let mut climbing: Vec<&str> = vec![id];
+        let Some(at) = self.by_id.place_of(id) else {
+            return vec![id.to_string()];
+        };
+        let mut above: BTreeSet<usize> = BTreeSet::new();
+        let mut climbing: Vec<usize> = vec![at];
         while let Some(reached) = climbing.pop() {
             if !above.insert(reached) {
                 continue;
             }
-            climbing.extend(self.over.get(reached).into_iter().flatten());
+            climbing.extend(&self.over[reached]);
         }
 
         // A bead nothing nests is where a tree starts, and a loop has no such
@@ -363,10 +430,10 @@ impl<'a> Nesting<'a> {
         // round, so which one is arbitrary and has only to be the same every
         // time. Adding one and asking again covers a component with more
         // than one loop over it.
-        let mut tops: BTreeSet<&str> = above
+        let mut tops: BTreeSet<usize> = above
             .iter()
             .copied()
-            .filter(|reached| !self.over.contains_key(reached))
+            .filter(|&reached| self.over[reached].is_empty())
             .collect();
         loop {
             let drawn = under(tops.iter().copied(), &self.children);
@@ -381,31 +448,30 @@ impl<'a> Nesting<'a> {
         // another tree already draws puts every bead in it on the screen
         // twice.
         for top in tops.clone() {
-            let without: BTreeSet<&str> =
+            let without: BTreeSet<usize> =
                 tops.iter().copied().filter(|kept| *kept != top).collect();
             let drawn = under(without.iter().copied(), &self.children);
             if above.iter().all(|reached| drawn.contains(reached)) {
-                tops.remove(top);
+                tops.remove(&top);
             }
         }
 
-        tops.into_iter().map(str::to_string).collect()
+        tops.into_iter()
+            .map(|top| self.by_id.beads[top].id.clone())
+            .collect()
     }
 }
 
 /// Every bead a walk down from `from` reaches, a bead already reached ending
 /// the branch it repeats on.
-fn under<'a>(
-    from: impl IntoIterator<Item = &'a str>,
-    children: &BTreeMap<&'a str, Vec<&'a str>>,
-) -> BTreeSet<&'a str> {
-    let mut reached: BTreeSet<&str> = BTreeSet::new();
-    let mut going: Vec<&str> = from.into_iter().collect();
+fn under(from: impl IntoIterator<Item = usize>, children: &[Vec<usize>]) -> BTreeSet<usize> {
+    let mut reached: BTreeSet<usize> = BTreeSet::new();
+    let mut going: Vec<usize> = from.into_iter().collect();
     while let Some(bead) = going.pop() {
         if !reached.insert(bead) {
             continue;
         }
-        going.extend(children.get(bead).into_iter().flatten().copied());
+        going.extend(&children[bead]);
     }
     reached
 }
@@ -422,7 +488,7 @@ struct Reached<K> {
 
 /// Siblings sort by state, then priority, then id in numeric order — so
 /// `.2` comes before `.10` on an epic with more than nine children.
-fn render_order(a: &Bead, b: &Bead) -> std::cmp::Ordering {
+fn render_order(a: &Bead, b: &Bead) -> Ordering {
     a.status
         .rank()
         .cmp(&b.status.rank())
@@ -556,21 +622,9 @@ fn reach<K: Copy + Ord>(root: K, beneath: &impl Fn(K) -> Vec<(K, Edge)>) -> Reac
     found
 }
 
-/// A bead in one of several projects' answers: which answer, and its id there.
-type Held<'a> = (usize, &'a str);
-
-/// The one answer, other than answer `at`, that holds a bead by `id`, where
-/// `at` holds none itself. `holding` is which answers hold a bead of each id.
-pub(crate) fn held_by_one_other(
-    holding: &BTreeMap<&str, Vec<usize>>,
-    at: usize,
-    id: &str,
-) -> Option<usize> {
-    match holding.get(id)?.as_slice() {
-        [only] if *only != at => Some(*only),
-        _ => None,
-    }
-}
+/// A bead in one of several projects' answers: which answer, and its place
+/// there.
+type Held = (usize, usize);
 
 /// Several projects' answers read together, to say what a bead waits on that
 /// its own project's answer does not hold.
@@ -586,11 +640,7 @@ pub(crate) fn held_by_one_other(
 pub struct Answers<'a> {
     /// The project each of `by_id` is the answer of.
     projects: Vec<&'a str>,
-    by_id: Vec<BTreeMap<&'a str, &'a Arc<Bead>>>,
-    /// Which answers hold a bead of each id.
-    holding: BTreeMap<&'a str, Vec<usize>>,
-    /// Which answers hold a bead carrying each prefix.
-    carrying: BTreeMap<&'a str, BTreeSet<usize>>,
+    by_id: Vec<Arc<ById>>,
     /// The configured projects that gave no answer, each with the prefix its
     /// config states, where it states one.
     not_read: Vec<(&'a str, Option<&'a str>)>,
@@ -603,33 +653,37 @@ impl<'a> Answers<'a> {
         answers: impl IntoIterator<Item = (&'a str, &'a [Arc<Bead>])>,
         not_read: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Self {
-        let answers = answers.into_iter().map(|(project, beads)| {
-            let by_id = beads.iter().map(|bead| (bead.id.as_str(), bead)).collect();
-            (project, by_id)
-        });
-        Self::by_id(answers.collect(), not_read)
+        let answers = answers
+            .into_iter()
+            .map(|(project, beads)| (project, Arc::new(ById::of(beads))));
+        Self::by_id(answers, not_read)
     }
 
     fn by_id(
-        answers: Vec<(&'a str, BTreeMap<&'a str, &'a Arc<Bead>>)>,
+        answers: impl IntoIterator<Item = (&'a str, Arc<ById>)>,
         not_read: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Self {
-        let (projects, by_id): (Vec<&str>, Vec<BTreeMap<_, _>>) = answers.into_iter().unzip();
-        let mut holding: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        let mut carrying: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
-        for (at, answer) in by_id.iter().enumerate() {
-            for &id in answer.keys() {
-                holding.entry(id).or_default().push(at);
-                carrying.entry(prefix_of(id)).or_default().insert(at);
-            }
-        }
+        let (projects, by_id) = answers.into_iter().unzip();
         Self {
             projects,
             by_id,
-            holding,
-            carrying,
             not_read: not_read.into_iter().collect(),
         }
+    }
+
+    fn bead(&self, (answer, at): Held) -> &Arc<Bead> {
+        &self.by_id[answer].beads[at]
+    }
+
+    /// The answers that hold a bead by `id`, each with that bead.
+    fn holding<'s>(&'s self, id: &'s str) -> impl Iterator<Item = Held> + 's {
+        #[cfg(test)]
+        ASKED_OF_EVERY_PROJECT.with(|asked| asked.borrow_mut().push(id.to_string()));
+
+        self.by_id
+            .iter()
+            .enumerate()
+            .filter_map(move |(answer, by_id)| Some((answer, by_id.place_of(id)?)))
     }
 
     fn place_of(&self, project: &str) -> Option<usize> {
@@ -648,7 +702,7 @@ impl<'a> Answers<'a> {
         let mut held: Vec<&Arc<Bead>> = self
             .held_elsewhere(at, bead)
             .into_iter()
-            .map(|(at, id)| self.by_id[at][id])
+            .map(|held| self.bead(held))
             .collect();
         held.sort_by(|a, b| render_order(a, b));
         Beyond::of(
@@ -659,21 +713,30 @@ impl<'a> Answers<'a> {
     }
 
     /// The bead in another project's answer that `dependency` of a bead in
-    /// answer `at` names, where it names one.
-    fn elsewhere(&self, at: usize, dependency: &Dependency) -> Option<Held<'a>> {
-        if dependency.edge != Edge::Blocks {
-            return None;
-        }
-        let only = match &dependency.project {
-            Some(project) => self.place_of(project)?,
-            None => held_by_one_other(&self.holding, at, &dependency.on)?,
+    /// answer `at` waits on, where it waits on one.
+    fn elsewhere(&self, at: usize, dependency: &Dependency) -> Option<Held> {
+        self.named_elsewhere(at, dependency)
+            .filter(|_| dependency.edge == Edge::Blocks)
+    }
+
+    /// The bead in another project's answer that `dependency` of a bead in
+    /// answer `at` names, by an edge of any kind.
+    fn named_elsewhere(&self, at: usize, dependency: &Dependency) -> Option<Held> {
+        let held = match &dependency.project {
+            Some(project) => {
+                let named = self.place_of(project)?;
+                (named, self.by_id[named].place_of(&dependency.on)?)
+            }
+            None => {
+                let mut holding = self.holding(&dependency.on);
+                holding.next().filter(|_| holding.next().is_none())?
+            }
         };
-        let (&id, _) = self.by_id[only].get_key_value(dependency.on.as_str())?;
-        Some((only, id))
+        (held.0 != at).then_some(held)
     }
 
     /// Every bead of another project that `bead`, in answer `at`, waits on.
-    fn held_elsewhere(&self, at: usize, bead: &Bead) -> BTreeSet<Held<'a>> {
+    fn held_elsewhere(&self, at: usize, bead: &Bead) -> BTreeSet<Held> {
         bead.dependencies
             .iter()
             .filter(|dependency| !self.held_by(at, dependency))
@@ -688,7 +751,7 @@ impl<'a> Answers<'a> {
             .project
             .as_deref()
             .is_none_or(|project| project == self.projects[at])
-            && self.by_id[at].contains_key(dependency.on.as_str())
+            && self.by_id[at].holds(&dependency.on)
     }
 
     /// Whether the bead waits on something no answer holds for it.
@@ -717,9 +780,9 @@ impl<'a> Answers<'a> {
                 let why = self.unreachable(id, project);
                 let may_block = match why {
                     Unreachable::NotRead { .. } | Unreachable::HeldByUnread { .. } => true,
-                    Unreachable::HeldBySeveral { .. } => self.holding[id]
-                        .iter()
-                        .any(|&holder| !self.by_id[holder][id].status.is_finished()),
+                    Unreachable::HeldBySeveral { .. } => self
+                        .holding(id)
+                        .any(|held| !self.bead(held).status.is_finished()),
                     Unreachable::NotHeld { .. } | Unreachable::Unconfigured => false,
                 };
                 OrphanedDependency {
@@ -753,18 +816,19 @@ impl<'a> Answers<'a> {
             }
             return Unreachable::Unconfigured;
         }
-        let named = |answers: &mut dyn Iterator<Item = usize>| {
+        let named = |answers: &mut dyn Iterator<Item = usize>| -> Vec<String> {
             answers.map(|at| self.projects[at].to_string()).collect()
         };
-        if let Some(holders) = self.holding.get(id).filter(|holders| holders.len() > 1) {
-            return Unreachable::HeldBySeveral {
-                projects: named(&mut holders.iter().copied()),
-            };
+        let holders = named(&mut self.holding(id).map(|(answer, _)| answer));
+        if holders.len() > 1 {
+            return Unreachable::HeldBySeveral { projects: holders };
         }
-        if let Some(carriers) = self.carrying.get(prefix_of(id)) {
-            return Unreachable::NotHeld {
-                projects: named(&mut carriers.iter().copied()),
-            };
+        let carriers = named(
+            &mut (0..self.by_id.len())
+                .filter(|&at| self.by_id[at].prefixes.contains(prefix_of(id))),
+        );
+        if !carriers.is_empty() {
+            return Unreachable::NotHeld { projects: carriers };
         }
         let not_read_stating = |wanted: &dyn Fn(Option<&str>) -> bool| -> Vec<String> {
             self.not_read
@@ -847,64 +911,212 @@ impl Beyond {
 /// project's bead holds it beneath itself as it would a bead of its own.
 pub struct Across<'a> {
     answers: Answers<'a>,
-    nestings: Vec<Nesting<'a>>,
+    nestings: Vec<Arc<Nesting>>,
 }
 
 impl<'a> Across<'a> {
     /// Every project's answer, by its project, and the configured projects
     /// that gave none, each with the prefix its config states.
     pub fn of(
-        answers: impl IntoIterator<Item = (&'a str, Nesting<'a>)>,
+        answers: impl IntoIterator<Item = (&'a str, impl Into<Arc<Nesting>>)>,
         not_read: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
     ) -> Self {
-        let (projects, nestings): (Vec<&str>, Vec<Nesting>) = answers.into_iter().unzip();
-        let by_id = nestings.iter().map(|nesting| nesting.by_id.clone());
+        let (projects, nestings): (Vec<&str>, Vec<Arc<Nesting>>) = answers
+            .into_iter()
+            .map(|(project, nesting)| (project, nesting.into()))
+            .unzip();
+        let by_id = nestings.iter().map(|nesting| Arc::clone(&nesting.by_id));
         Across {
-            answers: Answers::by_id(projects.into_iter().zip(by_id).collect(), not_read),
+            answers: Answers::by_id(projects.into_iter().zip(by_id), not_read),
             nestings,
         }
     }
 
     /// Order the answers into a tree under `project`'s bead `root`.
     pub fn assemble(&self, project: &str, root: &str) -> anyhow::Result<Assembled> {
+        #[cfg(test)]
+        ASSEMBLED_ACROSS.with(|roots| roots.borrow_mut().push(root.to_string()));
+
         let Some(root) = self
             .answers
             .place_of(project)
-            .and_then(|at| Some((at, *self.nestings[at].by_id.get_key_value(root)?.0)))
+            .and_then(|at| Some((at, self.nestings[at].by_id.place_of(root)?)))
         else {
             bail!("{project}'s answer holds no bead {root} to draw a tree from");
         };
         Ok(assemble(
             root,
             |key| self.beneath(key),
-            |(at, id)| {
-                let external = (at != root.0).then_some(self.answers.projects[at]);
-                (self.bead((at, id)), external)
+            |held| {
+                let external = (held.0 != root.0).then_some(self.answers.projects[held.0]);
+                (self.answers.bead(held), external)
             },
-            |key| self.answers.unheld(key.0, self.bead(key)),
-            |key| self.answers.orphaned(key.0, self.bead(key)),
+            |held| self.answers.unheld(held.0, self.answers.bead(held)),
+            |held| self.answers.orphaned(held.0, self.answers.bead(held)),
         ))
     }
 
-    fn bead(&self, (at, id): Held<'a>) -> &'a Arc<Bead> {
-        self.nestings[at].by_id[id]
+    /// Each edge of any kind that names a bead another project's answer
+    /// holds: the project and the bead it is an edge of, the edge, and the
+    /// project and the bead it names.
+    ///
+    /// Only a bead naming something its own answer lacks can have one.
+    pub fn crossing(&self) -> impl Iterator<Item = Crossing<'_>> {
+        self.nestings
+            .iter()
+            .enumerate()
+            .flat_map(move |(at, nesting)| {
+                nesting
+                    .waiting_on_the_absent
+                    .iter()
+                    .map(|&waiting| &nesting.by_id.beads[waiting])
+                    .flat_map(move |bead| bead.dependencies.iter().map(move |edge| (bead, edge)))
+                    .filter(move |(_, dependency)| !self.answers.held_by(at, dependency))
+                    .filter_map(move |(bead, dependency)| {
+                        let held = self.answers.named_elsewhere(at, dependency)?;
+                        Some(Crossing {
+                            from: (self.answers.projects[at], bead),
+                            dependency,
+                            to: (self.answers.projects[held.0], self.answers.bead(held)),
+                        })
+                    })
+            })
     }
 
     /// The beads beneath one, its own answer's and every other project's
     /// bead it waits on, in one render order.
-    fn beneath(&self, (at, id): Held<'a>) -> Vec<(Held<'a>, Edge)> {
+    fn beneath(&self, (at, bead): Held) -> Vec<(Held, Edge)> {
         let mut kids: Vec<(Held, Edge)> = self.nestings[at]
-            .beneath(id)
+            .beneath(bead)
             .into_iter()
             .map(|(kid, edge)| ((at, kid), edge))
             .collect();
-        let elsewhere = self.answers.held_elsewhere(at, self.bead((at, id)));
+        let elsewhere = self
+            .answers
+            .held_elsewhere(at, self.answers.bead((at, bead)));
         if !elsewhere.is_empty() {
             kids.extend(elsewhere.into_iter().map(|held| (held, Edge::Blocks)));
-            kids.sort_by(|(a, _), (b, _)| render_order(self.bead(*a), self.bead(*b)));
+            kids.sort_by(|(a, _), (b, _)| {
+                render_order(self.answers.bead(*a), self.answers.bead(*b))
+            });
         }
         kids
     }
+}
+
+/// What has moved in the answers a set of trees was assembled across, for
+/// telling which of the trees it may have altered.
+///
+/// A tree is made from the beads it holds, from what hangs beneath each, and
+/// from which answers hold an id one of them names. So a bead it does not
+/// hold alters it only by coming or going under such an id, by coming to hang
+/// beneath a bead it holds, or as one of several under an id it waits on.
+///
+/// Beads are told apart by id alone, though two projects can hold beads of
+/// one id, so this errs towards assembling a tree again.
+#[derive(Default)]
+pub struct Moved {
+    /// Every bead that changed, came or went.
+    beads: HashSet<String>,
+    /// The ones that came or went.
+    came_or_went: HashSet<String>,
+    /// Every bead that one of `beads` names as its parent, before or since.
+    parents: HashSet<String>,
+    /// Whether any tree may be altered, whatever it holds.
+    everything: bool,
+}
+
+impl Moved {
+    pub fn everything() -> Self {
+        Self {
+            everything: true,
+            ..Self::default()
+        }
+    }
+
+    /// Count in what moved as one project's answer went from `was` to `now`.
+    ///
+    /// Why no answer holds a bead turns on the prefixes each answer carries,
+    /// so an answer that carries others may alter any tree.
+    pub fn count_in(&mut self, was: &Nesting, now: &Nesting) {
+        self.everything |= was.by_id.prefixes != now.by_id.prefixes;
+        let mut before = was.by_id.beads.iter().peekable();
+        let mut after = now.by_id.beads.iter().peekable();
+        loop {
+            let first = match (before.peek(), after.peek()) {
+                (None, None) => return,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(was), Some(now)) => was.id.cmp(&now.id),
+            };
+            let was = before.next_if(|_| first.is_le());
+            let now = after.next_if(|_| first.is_ge());
+            if was.map(Arc::as_ptr) == now.map(Arc::as_ptr) {
+                continue;
+            }
+            for bead in was.into_iter().chain(now) {
+                self.beads.insert(bead.id.clone());
+                if first.is_ne() {
+                    self.came_or_went.insert(bead.id.clone());
+                }
+                let parents = bead
+                    .dependencies
+                    .iter()
+                    .filter(|named| named.edge == Edge::ParentChild);
+                self.parents.extend(parents.map(|named| named.on.clone()));
+            }
+        }
+    }
+
+    /// Whether `tree` may no longer be what assembling it again would make.
+    pub fn may_alter(&self, tree: &Assembled) -> bool {
+        let is_altered = |bead: &Arc<Bead>| {
+            self.beads.contains(&bead.id)
+                || self.parents.contains(&bead.id)
+                || bead
+                    .dependencies
+                    .iter()
+                    .any(|named| self.came_or_went.contains(&named.on))
+        };
+        self.everything
+            || tree.beads.iter().any(is_altered)
+            || tree
+                .orphaned
+                .values()
+                .flatten()
+                .any(|awaited| self.beads.contains(&awaited.id))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASSEMBLED_ACROSS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The root of each tree this thread has assembled across projects since it
+/// was last asked this, so a test can say what a move costs.
+#[cfg(test)]
+pub(crate) fn assembled_across_projects() -> Vec<String> {
+    ASSEMBLED_ACROSS.with(|roots| roots.take())
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASKED_OF_EVERY_PROJECT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The ids this thread has asked every project's answer for since it was last
+/// asked this, so a test can say what a search costs.
+#[cfg(test)]
+pub(crate) fn asked_of_every_project() -> Vec<String> {
+    ASKED_OF_EVERY_PROJECT.with(std::cell::RefCell::take)
+}
+
+/// One edge from a bead in one project's answer to a bead in another's.
+pub struct Crossing<'a> {
+    pub from: (&'a str, &'a Bead),
+    pub dependency: &'a Dependency,
+    pub to: (&'a str, &'a Arc<Bead>),
 }
 
 /// The beads at which a walk drawing every way down cuts a loop: each is

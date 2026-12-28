@@ -12,14 +12,14 @@ use std::thread;
 use ratatui::crossterm::event::{self, KeyEventKind, MouseButton, MouseEventKind};
 use signal_hook::iterator::Signals;
 
-use crate::app::Asked;
+use crate::app::{Asked, CameBack};
 use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes::{self, Heard, Reported, Socket};
 use crate::collect::comments::{self, Comments};
 use crate::collect::panes::{Aside, Panes};
 use crate::collect::picture::{Fetcher, Fetches};
-use crate::collect::watched;
+use crate::collect::watched::{self, FromTheWatcher};
 use crate::collect::writes::{Writer, Writes};
 use crate::view::{Notch, Notice};
 
@@ -104,6 +104,7 @@ pub(super) fn wire(
         watching_at,
         watcher_at,
         from_the_watcher,
+        answered_for: _,
         passing_on,
     } = hearing;
     let (to_the_loop, events) = mpsc::channel();
@@ -218,9 +219,9 @@ impl Changes for Inbound {
 }
 
 /// The source for the projects read through the watcher: each is read
-/// again once the watcher has answered for it, and once the watcher has
-/// gone, after which it is read some other way.
-struct Watched(Receiver<Heard>);
+/// again once the watcher has answered for it with something moved, and once
+/// the watcher has gone, after which it is read some other way.
+struct Watched(Receiver<FromTheWatcher>);
 
 impl Changes for Watched {
     fn next(&mut self) -> Option<Event> {
@@ -245,18 +246,18 @@ fn report(source: &mut dyn Changes, to: &Sender<Event>) {
 /// A config the reader has written comes down the same channel and answers
 /// with nothing, which is what keeps it in order against the reads: it is
 /// taken before the collection that reads under it, and the loop that sent
-/// both has to know nothing about where either has got to.
+/// both has to know nothing about where either has got to. Only a look can
+/// be answered with no drawing.
 pub(super) fn collector(mut collect: Collecting, asked: &Receiver<Asked>, to: &Sender<Event>) {
     while let Ok(asked) = asked.recv() {
-        let redrawn = matches!(asked, Asked::Focused(_));
-        let Some(snapshot) = collect(asked) else {
-            continue;
-        };
-        let snapshot = Box::new(snapshot);
-        let event = if redrawn {
-            Event::Redrawn(snapshot)
-        } else {
-            Event::Collected(snapshot)
+        let is_a_look = asked == Asked::Look;
+        let is_redrawn = matches!(asked, Asked::Focused(_));
+        let event = match collect(asked) {
+            None => continue,
+            Some(drawn) if is_a_look => Event::Looked(drawn),
+            Some(CameBack::Anew(snapshot)) if is_redrawn => Event::Redrawn(snapshot),
+            Some(CameBack::Anew(snapshot)) => Event::Collected(snapshot),
+            Some(CameBack::AsBefore(_)) => continue,
         };
         if to.send(event).is_err() {
             return;
@@ -490,6 +491,83 @@ mod tests {
             events.recv_timeout(A_MOMENT).ok(),
             Some(Event::Covered("ferry".to_string())),
             "and which one it said it covers, which asks for no read"
+        );
+    }
+
+    /// What the watcher said moved is read, and what it said did not is only
+    /// dated.
+    #[test]
+    fn what_the_watcher_said_is_reported_as_news_or_as_a_vouch() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (telling, told) = mpsc::channel();
+        let as_of = chrono::Utc::now();
+        telling
+            .send(FromTheWatcher::Heard(Heard::Changed("arkham".to_string())))
+            .expect("the source is watching");
+        telling
+            .send(FromTheWatcher::Vouched {
+                project: "arkham".to_string(),
+                as_of: Some(as_of),
+            })
+            .expect("the source is watching");
+        drop(telling);
+
+        report(&mut Watched(told), &to_the_loop);
+
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                Event::Changed(arkham()),
+                Event::Vouched {
+                    project: "arkham".to_string(),
+                    as_of: Some(as_of),
+                },
+            ]
+        );
+    }
+
+    /// Each kind of ask comes back as its own event, since a redraw answers a
+    /// change of focus, a look answers neither that nor a read, and only a
+    /// look can come back with nothing drawn.
+    #[test]
+    fn what_the_collector_made_of_each_ask_comes_back_as_what_was_asked() {
+        let (to_the_loop, events) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        let as_before = crate::app::Looked {
+            at: chrono::Utc::now(),
+            agents_due_at: None,
+            agents_listed_at: None,
+        };
+        let drawn = crate::tui::fixtures::a_snapshot();
+        let mut looks = [CameBack::AsBefore(as_before), drawn.clone().into()].into_iter();
+        for asking in [
+            Asked::Read(arkham()),
+            Asked::Focused(crate::app::Focused::default()),
+            Asked::Look,
+            Asked::Look,
+        ] {
+            ask.send(asking).expect("the collector is there");
+        }
+        drop(ask);
+        let made = drawn.clone();
+
+        collector(
+            Box::new(move |asked| match asked {
+                Asked::Look => looks.next(),
+                _ => Some(made.clone().into()),
+            }),
+            &asked,
+            &to_the_loop,
+        );
+
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                Event::Collected(Box::new(drawn.clone())),
+                Event::Redrawn(Box::new(drawn.clone())),
+                Event::Looked(CameBack::AsBefore(as_before)),
+                Event::Looked(drawn.into()),
+            ]
         );
     }
 

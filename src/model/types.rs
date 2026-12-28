@@ -526,6 +526,30 @@ impl Pane {
         self.agent_session_id()
     }
 
+    /// Whether `other` is this same pane, held by the same agent in the same
+    /// place, whatever the agent says of how it is getting on.
+    pub fn is_held_as(&self, other: &Pane) -> bool {
+        let Pane {
+            session,
+            pane_id,
+            cwd,
+            agent,
+            agent_session,
+            display_agent,
+            cwd_in_the_main_working_tree,
+            title: _,
+            state_labels: _,
+            agent_status: _,
+        } = self;
+        *session == other.session
+            && *pane_id == other.pane_id
+            && *cwd == other.cwd
+            && *agent == other.agent
+            && *agent_session == other.agent_session
+            && *display_agent == other.display_agent
+            && *cwd_in_the_main_working_tree == other.cwd_in_the_main_working_tree
+    }
+
     /// This pane, with where its directory sits in the main working tree.
     pub fn with_cwd_in_the_main_working_tree(mut self, cwd: Option<PathBuf>) -> Self {
         self.cwd_in_the_main_working_tree = cwd;
@@ -623,6 +647,51 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_is_held_as_it_was_whatever_its_agent_says_and_not_once_it_moves() {
+        let at_work = Pane::answered(
+            "default".to_string(),
+            "w1:p4".to_string(),
+            PathBuf::from("/srv/work/dunwich"),
+            PaneStatus::Working,
+        );
+        let mut says_more = at_work.clone();
+        says_more.agent_status = PaneStatus::Idle;
+        says_more.title = Some("read the almanac".to_string());
+        says_more
+            .state_labels
+            .insert("idle".to_string(), "mooring".to_string());
+        assert!(says_more.is_held_as(&at_work));
+
+        let main_tree = Some(PathBuf::from("/srv/work/ferry"));
+        let moved: [Pane; 6] = [
+            Pane {
+                session: "standing-agents".to_string(),
+                ..at_work.clone()
+            },
+            Pane {
+                pane_id: "w1:p5".to_string(),
+                ..at_work.clone()
+            },
+            Pane {
+                cwd: PathBuf::from("/srv/work/ferry"),
+                ..at_work.clone()
+            },
+            Pane {
+                agent: Some("claude".to_string()),
+                ..at_work.clone()
+            },
+            Pane {
+                display_agent: Some("dun-1".to_string()),
+                ..at_work.clone()
+            },
+            at_work.clone().with_cwd_in_the_main_working_tree(main_tree),
+        ];
+        for pane in moved {
+            assert!(!pane.is_held_as(&at_work), "{pane:?}");
+        }
+    }
 
     #[test]
     fn work_in_flight_ranks_ahead_of_work_that_is_finished() {

@@ -12,10 +12,11 @@ use chrono::Utc;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-use crate::app::{armed_unread, Arming, Asked, Outstanding, Reading, Reload, Wanted};
+use crate::app::{armed_unread, Arming, Asked, CameBack, Outstanding, Reading, Reload, Wanted};
 use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes::{Heard, Reported};
+use crate::collect::watched::FromTheWatcher;
 use crate::config::Config;
 use crate::model::snapshot::{Filter, Snapshot};
 use crate::view::Notice;
@@ -31,14 +32,16 @@ mod leaving;
 mod opener;
 mod pictured;
 mod screen;
+mod stillness;
 mod wire;
 
 /// What the collector thread does with each thing it is asked for.
 ///
-/// A read answers with a snapshot. A config the reader has written answers
+/// A read answers with a snapshot, and a look with one only where something
+/// drawn has moved. A config the reader has written answers
 /// with nothing at all, because it draws nothing by itself: what it changes
 /// is what every read after it reads.
-pub type Collecting = Box<dyn FnMut(Asked) -> Option<Snapshot> + Send>;
+pub type Collecting = Box<dyn FnMut(Asked) -> Option<CameBack> + Send>;
 
 /// Where what a writer says on the inbound channel is passed on to.
 pub type PassingOn = Box<dyn Fn(&Heard) + Send>;
@@ -54,7 +57,10 @@ pub struct Hearing {
     pub watcher_at: Option<PathBuf>,
     /// Each project the watcher has answered for, or can no longer answer
     /// for.
-    pub from_the_watcher: Receiver<Heard>,
+    pub from_the_watcher: Receiver<FromTheWatcher>,
+    /// Whether the watcher is answering for a project, which then says when
+    /// the project moves and need not be polled.
+    pub answered_for: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Where each thing a writer says on the inbound channel is passed on
     /// to, since what the watcher holds is what the view reads.
     pub passing_on: PassingOn,
@@ -139,6 +145,7 @@ pub fn run(
     // is where a config the reader has written is taken, so the loop is what
     // writes them.
     let reported = Reported::watching(projects);
+    let answered_for = Arc::clone(&hearing.answered_for);
     // Held, not discarded: the socket comes off the filesystem when this
     // returns, so the run that made it is the run that clears it away.
     let (events, ask, panes, writes, comments, fetches, _socket, from_the_wiring) = wire(
@@ -187,7 +194,9 @@ pub fn run(
         &events,
         &ask,
         outstanding,
-        Reading::of(armed, reported).unread(armed_unread(&arms, cfg)),
+        Reading::of(armed, reported)
+            .unread(armed_unread(&arms, cfg))
+            .answered_for(move |project| answered_for(project)),
         &arms,
         reload,
     );

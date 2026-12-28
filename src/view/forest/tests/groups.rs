@@ -67,6 +67,7 @@ fn an_empty_group_draws_nothing() {
             out_of_reach: BTreeSet::new(),
             under_a_seat: BTreeSet::new(),
             conflicts: Vec::new(),
+            places: joined.places,
         },
         &cfg(),
         a_provider(ProviderState::Answering),

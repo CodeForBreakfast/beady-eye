@@ -177,6 +177,15 @@ impl Armed {
         Some(Wanted::Project(self.project.clone()))
     }
 
+    /// Put off a poll that has come round, as a read coming back does, where
+    /// whatever answers for the project says when it moves. The instant its
+    /// last read stops speaking is no poll, and is left to ask.
+    pub(super) fn puts_off_its_poll(&mut self, now: DateTime<Utc>) {
+        if self.at.is_some_and(|at| at <= now) {
+            self.at = self.due_from(now);
+        }
+    }
+
     /// How long until it asks, or nothing where it is not going to ask at
     /// all: a project that does not poll, and one whose read has not come
     /// back yet.
@@ -219,6 +228,15 @@ impl Armed {
         self.unanswered = false;
         self.speaks_until = speaks_until;
         self.at = self.due_from(at);
+        self.vouched_at = self.vouched_at.max(Some(as_of));
+    }
+
+    /// What this project's rows were answered from says that nothing has
+    /// moved, and was current as of `as_of`. That does for the rows what a
+    /// read finding nothing would, and leaves what the last read said of the
+    /// tracker as it was.
+    pub(super) fn vouched(&mut self, now: DateTime<Utc>, as_of: DateTime<Utc>) {
+        self.at = self.due_from(now);
         self.vouched_at = self.vouched_at.max(Some(as_of));
     }
 
@@ -642,6 +660,88 @@ mod tests {
         armed.covered(at(120));
 
         assert_eq!(armed.asks(at(1_000_000)), None);
+    }
+
+    // ---- rows answered from what a watcher holds --------------------------
+
+    /// A watcher's word that nothing moved puts the poll off as the read it
+    /// saves would have.
+    #[test]
+    fn a_vouch_puts_the_next_poll_an_interval_after_it() {
+        let mut armed = polling();
+        armed.came_back(&arkham(), at(100), at(100), None);
+
+        armed.vouched(at(120), at(119));
+
+        assert_eq!(armed.asks(at(149)), None);
+        assert_eq!(armed.asks(at(150)), Some(arkham()));
+    }
+
+    /// The default poll stands down for a producer, for good. A vouch only
+    /// puts it off, so it is there once the watcher has gone.
+    #[test]
+    fn a_vouch_never_stands_the_poll_down() {
+        let mut armed = polling_until_covered();
+        armed.came_back(&arkham(), at(100), at(100), None);
+
+        for vouched_at in [120, 140, 160] {
+            armed.vouched(at(vouched_at), at(vouched_at));
+        }
+
+        assert_eq!(armed.asks(at(190)), Some(arkham()));
+    }
+
+    #[test]
+    fn a_vouch_does_not_push_out_the_instant_a_read_stops_speaking() {
+        let mut armed = polling();
+        armed.came_back(&arkham(), at(100), at(100), Some(at(125)));
+
+        armed.vouched(at(120), at(120));
+
+        assert_eq!(armed.asks(at(124)), None);
+        assert_eq!(armed.asks(at(125)), Some(arkham()));
+    }
+
+    /// A line saying that a project has lapsed carries the time it was last
+    /// current, which keeps it from lapsing no longer than that did.
+    #[test]
+    fn a_vouch_keeps_a_project_from_lapsing_from_the_time_it_gives() {
+        let mut armed = not_polling();
+        armed.came_back(&arkham(), at(100), at(100), None);
+
+        armed.vouched(at(150), at(140));
+        assert!(!armed.lapsed(at(199)));
+        armed.vouched(at(190), at(140));
+        assert!(armed.lapsed(at(200)));
+    }
+
+    /// A project whose tracker the watcher cannot reach keeps the poll a read
+    /// that failed brought back, since a vouch reaches no tracker either.
+    #[test]
+    fn a_vouch_leaves_a_project_whose_read_went_unanswered_polling() {
+        let mut armed = polling_until_covered();
+        armed.covered(at(90));
+        armed.came_back(&arkham(), at(100), at(100), None);
+        armed.went_unanswered(at(100));
+
+        armed.vouched(at(120), at(120));
+
+        assert_eq!(armed.asks(at(150)), Some(arkham()));
+    }
+
+    /// Only the poll is put off: the instant a read stops speaking passes
+    /// with nothing written, whoever answers for the project.
+    #[test]
+    fn a_poll_put_off_leaves_the_instant_a_read_stops_speaking_to_ask() {
+        let mut armed = polling();
+        armed.came_back(&arkham(), at(100), at(100), Some(at(140)));
+        armed.puts_off_its_poll(at(130));
+        assert_eq!(armed.asks(at(130)), None);
+        assert_eq!(armed.asks_in(at(130)), Some(Duration::from_secs(10)));
+
+        armed.puts_off_its_poll(at(140));
+
+        assert_eq!(armed.asks(at(140)), Some(arkham()));
     }
 
     const COVERED_FOR: Duration = Duration::from_secs(60);

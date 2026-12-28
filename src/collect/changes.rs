@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{fmt, fs, thread};
 
+use chrono::{DateTime, Utc};
+
 /// The variable naming the directory this login session owns, which is where
 /// the socket goes when nothing tells `bdi` where to put it.
 ///
@@ -145,6 +147,14 @@ pub trait Report: Send + Sync + 'static {
     /// whether a producer covers it. A change, where nothing tells the two
     /// apart.
     fn unanswered(&self, project: String) -> bool {
+        self.report(Heard::Changed(project))
+    }
+
+    /// As [`Self::report`], of a watcher that has answered for `project`
+    /// again with nothing in it moved, as of `as_of`, or that still cannot
+    /// reach its tracker where that is nothing. A change, where nothing tells
+    /// the two apart.
+    fn vouched(&self, project: String, _as_of: Option<DateTime<Utc>>) -> bool {
         self.report(Heard::Changed(project))
     }
 }

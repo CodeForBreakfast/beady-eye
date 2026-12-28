@@ -1,7 +1,7 @@
 //! The rules that say a bead's claim and the pane behind it have come apart,
 //! or that a bead waits with nobody watching it.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 
 use crate::config::Anomalies;
@@ -93,6 +93,24 @@ pub fn detect(
     }
 
     fired
+}
+
+/// The soonest instant after `now` at which [`detect`] can say something
+/// else of `bead` with nothing written and no pane moved: its lease running
+/// out, or its claim going untouched for another whole day.
+pub fn turns_over_at(bead: &Bead, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let a_day_more_untouched = bead
+        .updated_at
+        .filter(|_| bead.status == Status::InProgress)
+        .and_then(|updated| {
+            let days = TimeDelta::try_days((now - updated).num_days() + 1)?;
+            updated.checked_add_signed(days)
+        });
+    [bead.lease_expires_at, a_day_more_untouched]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now)
+        .min()
 }
 
 /// The `unwatched` rule on `bead`, which `project`'s tracker holds.

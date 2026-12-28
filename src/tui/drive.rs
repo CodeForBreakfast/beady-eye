@@ -6,23 +6,23 @@
 //! terminal, a forest or a tail, and nothing that produces an event names
 //! the loop.
 
-use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::app::{
-    reads_under, Arming, Asked, Awaited, Outstanding, Reading, Reload, Reloaded, Wanted,
+    reads_under, Arming, Asked, Awaited, CameBack, Focused, Looked, Outstanding, Reading, Reload,
+    Reloaded, Wanted,
 };
 use crate::collect::changes::Heard;
 use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
 use crate::collect::picture::Fetched;
+use crate::collect::watched::FromTheWatcher;
 use crate::collect::writes::Wrote;
-use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
 use crate::view::{phrase, Action, Motion, Notch, Said, Typing};
 
@@ -53,11 +53,19 @@ pub(super) enum Event {
     /// Something outside says it covers this project and nothing in it has
     /// moved, so there is nothing to read.
     Covered(String),
+    /// The watcher has answered for this project again and nothing in it has
+    /// moved, as of when it says, or as of now where it says nothing.
+    Vouched {
+        project: String,
+        as_of: Option<DateTime<Utc>>,
+    },
     /// A collection has come back.
     Collected(Box<Snapshot>),
     /// What was standing, drawn again under a new focus. No read was asked
     /// for it, so it answers none.
     Redrawn(Box<Snapshot>),
+    /// A look for what no project's news tells of has come back.
+    Looked(CameBack),
     /// The provider has said what is on a pane, or would not say.
     Tailed(Answer),
     /// bd has answered a write made from the bead window.
@@ -88,6 +96,16 @@ impl From<Heard> for Event {
                 Event::Changed(Wanted::Project(project))
             }
             Heard::Covered(project) => Event::Covered(project),
+        }
+    }
+}
+
+/// Whatever the watcher said of a project the view reads through it.
+impl From<FromTheWatcher> for Event {
+    fn from(said: FromTheWatcher) -> Self {
+        match said {
+            FromTheWatcher::Heard(heard) => Event::from(heard),
+            FromTheWatcher::Vouched { project, as_of } => Event::Vouched { project, as_of },
         }
     }
 }
@@ -190,8 +208,16 @@ pub(super) enum Landed {
 /// nothing about rows, and the view knows the rows and only the names of the
 /// keys it is handed.
 pub(super) trait View {
-    /// Show a snapshot just collected, in place of the one on the screen.
-    fn collected(&mut self, snapshot: Snapshot);
+    /// Show a snapshot just collected, in place of the one on the screen,
+    /// reporting whether the screen has changed.
+    fn collected(&mut self, snapshot: Snapshot) -> bool;
+    /// The rows of `project` on the screen were still current as of `as_of`.
+    /// Whether that changes the screen.
+    fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool;
+    /// The agents were looked at, and nothing drawn had moved. Whether that
+    /// changes the screen, which a release waiting for them to be listed
+    /// does.
+    fn looked(&mut self, looked: Looked) -> bool;
 
     /// Say which reads are outstanding, or that none are, reporting whether
     /// the screen has changed.
@@ -361,10 +387,11 @@ pub(super) trait View {
     /// the view down when the answer is no.
     fn bead_still_shown(&self) -> bool;
 
-    /// The beads the forest is focused on, or none. The loop tells the
-    /// collector whenever this changes, so a collection builds only the
-    /// trees the screen draws.
-    fn focused_on(&self) -> BTreeSet<BeadKey>;
+    /// The beads the forest is focused on, and whether the bead window is on
+    /// a claim it could offer to release. The loop tells the collector
+    /// whenever this changes, so a collection builds only the trees the
+    /// screen draws, and lists the agents each time a release rests on it.
+    fn focused_on(&self) -> Focused;
 
     /// Press the Button or input the bead view's ring is on, or go to the
     /// bead it is on, reporting whether it did either.
@@ -474,6 +501,7 @@ pub(super) fn drive(
             view,
             &outstanding,
             &reading,
+            &focus,
             reload.as_ref(),
             drawn_at,
             Utc::now(),
@@ -513,6 +541,7 @@ pub(super) fn drive(
         let told = asks_for_what_is_due(view, &mut outstanding, &mut reading, now);
         let lapsed = view.lapsed(&reading.lapsed(now));
         focus.refocused(view, ask);
+        focus.looks(ask, now);
         outstanding.sends(ask, now);
         view.reread(now);
         // A run reading a config file looks at it here; a run that found no
@@ -629,13 +658,13 @@ fn ran_out(view: &dyn View, drawn_at: DateTime<Utc>, now: DateTime<Utc>) -> bool
 
 /// How long the loop may sleep: until what is drawn stops being true, until a
 /// project asks for itself or lapses, until the read at the front is due to
-/// leave, until the band is due to read its pane again, or until the config
-/// file is due to be looked at — whichever comes first, and nothing where
-/// none of them will.
+/// leave, until the band is due to read its pane again, until the config file
+/// is due to be looked at, or until the agents are due to be looked at again —
+/// whichever comes first, and nothing where none of them will.
 ///
-/// Six deadlines where there was one, and the loop tells them apart only by
-/// doing all six things when it wakes. What that costs is asking each of
-/// the six whether it is due on a wake that was one of the others'; what it
+/// Seven deadlines where there was one, and the loop tells them apart only by
+/// doing all seven things when it wakes. What that costs is asking each of
+/// the seven whether it is due on a wake that was one of the others'; what it
 /// saves is a second way for the loop to be woken.
 ///
 /// Two instants, because the screen's deadline is about the frame on it and
@@ -647,6 +676,7 @@ fn sleeps_for(
     view: &dyn View,
     outstanding: &Outstanding,
     reading: &Reading,
+    focus: &Focus,
     reload: Option<&Reload>,
     drawn_at: DateTime<Utc>,
     now: DateTime<Utc>,
@@ -662,6 +692,7 @@ fn sleeps_for(
         view.rereads_in(now),
         reload.and_then(|reload| reload.checks_in(now)),
         reading.next_due_in(now),
+        focus.looks_in(now),
     ]
     .into_iter()
     .flatten()
@@ -917,37 +948,59 @@ fn answered(
         Event::Clicked { row, .. } => view.clicked(row),
         Event::Scrolled(notch) => view.scrolled(notch),
         Event::Resize => true,
-        Event::Changed(wanted) => asked_for(view, outstanding, wanted),
+        Event::Changed(wanted) => {
+            reading.moved(&wanted);
+            asked_for(view, outstanding, wanted)
+        }
         Event::Taking(stopped) => view.taking(stopped),
         Event::Covered(covered) => {
             reading.covered(&covered, Utc::now());
             false
         }
+        Event::Vouched { project, as_of } => {
+            let now = Utc::now();
+            let as_of = as_of.unwrap_or(now);
+            // The rows on the screen are not the ones vouched for while the
+            // redraw for a new focus is on its way, which brings the date.
+            reading.vouched(&project, as_of, outstanding.awaits(&project), now)
+                && focus.is_answered()
+                && view.vouched(&project, as_of)
+        }
         Event::Collected(snapshot) => {
+            let read = outstanding.came_back();
+            let now = Utc::now();
+            reading.read_unasked(&snapshot, |project| outstanding.awaits(project), now);
             reading.came_back(
-                outstanding.came_back(),
+                read,
                 &snapshot.projects,
                 &snapshot.speaks_until,
                 &snapshot.vouched_elsewhere,
                 &snapshot.failed_projects,
-                Utc::now(),
+                now,
             );
-            if focus.is_answered() {
-                shows(view, showing, *snapshot);
-            }
+            focus.looked(snapshot.generated_at, snapshot.agents_due_at);
+            let snapshot =
+                reading.as_vouched_for(*snapshot, |project| outstanding.awaits(project), now);
+            let shown = focus.is_answered() && shows(view, showing, snapshot);
             // Told after the rows land, and told whatever came of the
             // collection that ended: another may have been waiting behind
             // it, and where none was, a line left saying it was being
             // read would say so over rows that had already arrived.
-            view.collecting(outstanding.awaited());
-            true
+            let told = view.collecting(outstanding.awaited());
+            shown || told
         }
         Event::Redrawn(snapshot) => {
             focus.redrawn();
-            if focus.is_answered() {
-                shows(view, showing, *snapshot);
-            }
-            true
+            focus.looked(snapshot.generated_at, snapshot.agents_due_at);
+            shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
+        }
+        Event::Looked(CameBack::Anew(snapshot)) => {
+            focus.look_came_back(snapshot.generated_at, snapshot.agents_due_at, Utc::now());
+            shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
+        }
+        Event::Looked(CameBack::AsBefore(looked)) => {
+            focus.look_came_back(looked.at, looked.agents_due_at, Utc::now());
+            focus.is_answered() && view.looked(looked)
         }
         Event::Tailed(answer) => view.tailed(answer, Utc::now()),
         Event::DrawsPictures(draws) => view.draws_pictures(draws),
@@ -973,35 +1026,107 @@ fn answered(
     Some(pressed || changed)
 }
 
-/// The beads the collector was last told the view is focused on, and how
-/// many of those tellings it has yet to answer with a redraw.
+/// Show a snapshot that no read was asked for.
+fn shows_unasked(
+    view: &mut dyn View,
+    showing: &mut Showing,
+    outstanding: &Outstanding,
+    reading: &mut Reading,
+    focus: &Focus,
+    snapshot: Snapshot,
+) -> bool {
+    let is_awaited = |project: &str| outstanding.awaits(project);
+    let now = Utc::now();
+    reading.read_unasked(&snapshot, is_awaited, now);
+    let snapshot = reading.as_vouched_for(snapshot, is_awaited, now);
+    focus.is_answered() && shows(view, showing, snapshot)
+}
+
+/// How long the collector goes without looking at the agents, whatever else
+/// is quiet. No project's news says that one has moved, nor that a session
+/// has started, nor that the time a flag turns on has come.
+const LOOKS_EVERY: TimeDelta = TimeDelta::seconds(1);
+
+/// What the collector was last told the view is on, how many of those
+/// tellings it has yet to answer with a redraw, and when it is next to look
+/// at the agents.
 ///
 /// The collector answers its asks one at a time and in order, so any
 /// snapshot arriving while a telling is unanswered was drawn under a focus
 /// the view has left. Shown, it would draw the trees of that focus, and
 /// the view would take a bead it is now focused on for gone.
 struct Focus {
-    told: BTreeSet<BeadKey>,
+    told: Focused,
     unanswered: usize,
+    /// When the agents were last looked at, and are to be next. Nothing
+    /// before the first collection, and none while a look is on its way.
+    looks: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    is_looking: bool,
 }
 
 impl Focus {
-    fn starting(told: BTreeSet<BeadKey>) -> Self {
+    fn starting(told: Focused) -> Self {
         Focus {
             told,
             unanswered: 0,
+            looks: None,
+            is_looking: false,
         }
     }
 
-    /// Tell the collector the beads the view is focused on, where they are
-    /// not the ones it was last told. A key, or a collection that ended the
-    /// focus, changes them.
+    /// Tell the collector what the view is on, where that is not what it was
+    /// last told. A key, or a collection that ended the focus, changes what
+    /// the view is on.
     fn refocused(&mut self, view: &dyn View, ask: &Sender<Asked>) {
         let focused_on = view.focused_on();
         if focused_on != self.told && ask.send(Asked::Focused(focused_on.clone())).is_ok() {
             self.told = focused_on;
             self.unanswered += 1;
         }
+    }
+
+    /// The agents were looked at `at`, by a collection or a look, with the
+    /// next listing of them due at `due` where one was kept.
+    fn looked(&mut self, at: DateTime<Utc>, due: Option<DateTime<Utc>>) {
+        let next = at + LOOKS_EVERY;
+        self.looks = Some((at, due.map_or(next, |due| due.min(next))));
+    }
+
+    /// Have the collector look at the agents, where that is due.
+    fn looks(&mut self, ask: &Sender<Asked>, now: DateTime<Utc>) {
+        if self.looks_in(now) == Some(Duration::ZERO) {
+            // Only a collector that has gone takes no ask, and then no look
+            // is ever due again.
+            let _ = ask.send(Asked::Look);
+            self.is_looking = true;
+        }
+    }
+
+    /// The look on its way came back at `now`, having begun `at`. One that
+    /// took longer than there is between looks is not followed by another at
+    /// once.
+    fn look_came_back(
+        &mut self,
+        at: DateTime<Utc>,
+        due: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) {
+        self.is_looking = false;
+        let is_slow = now - at >= LOOKS_EVERY;
+        self.looked(if is_slow { now } else { at }, due.filter(|_| !is_slow));
+    }
+
+    /// How long until the agents are due to be looked at, or nothing where a
+    /// look or a redraw on its way does it. A clock put back since the last
+    /// look says nothing about how long ago that was, so one is due.
+    fn looks_in(&self, now: DateTime<Utc>) -> Option<Duration> {
+        let (last, next) = self
+            .looks
+            .filter(|_| !self.is_looking && self.is_answered())?;
+        Some(match now < last {
+            true => Duration::ZERO,
+            false => (next - now).to_std().unwrap_or_default(),
+        })
     }
 
     fn redrawn(&mut self) {
@@ -1014,9 +1139,11 @@ impl Focus {
     }
 }
 
-/// Show a snapshot in place of the one on the screen.
-fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) {
-    view.collected(snapshot);
+/// Show a snapshot in place of the one on the screen, reporting whether the
+/// screen has changed.
+fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) -> bool {
+    let was_showing = *showing;
+    let changed = view.collected(snapshot);
     // A collection that moved the selection off the bead the view was
     // opened on takes the view down with it: drawn from the selection, it
     // would show another bead, or nothing, under a title the reader did not
@@ -1034,6 +1161,7 @@ fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) {
     if *showing == Showing::Writing && !view.entering() {
         *showing = Showing::Bead;
     }
+    changed || *showing != was_showing
 }
 
 /// Ask for a read, and say so on the screen at the instant it was asked for
@@ -1060,6 +1188,8 @@ pub(super) mod tests {
     use crate::app::Armed;
     use crate::collect::changes::Reported;
     use crate::config::{Config, Poll};
+    use crate::model::join::BeadKey;
+    use crate::model::snapshot::{FailedProject, TrackerFailure};
     use crate::tui::fixtures::{a_snapshot, arkham, ferry, reading, A_MOMENT, PATIENCE};
     use crate::tui::keys::tests::{control, key};
     use crate::tui::wire::collector;
@@ -1067,7 +1197,7 @@ pub(super) mod tests {
     use chrono::TimeDelta;
     use ratatui::crossterm::event::KeyCode;
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
@@ -1130,10 +1260,18 @@ pub(super) mod tests {
         /// Whether a collection takes the selection off the bead the view
         /// was opened on, for the tests about one landing behind the view.
         collection_moves_the_selection: bool,
+        /// Whether every collection brings back what the screen already says.
+        collections_find_nothing_moved: bool,
         collected: usize,
+        /// The date each snapshot shown gave arkham's rows.
+        arkham_read_at: Vec<Option<DateTime<Utc>>>,
+        /// Each project the view was told is still current, and as of when.
+        vouched: Vec<(String, DateTime<Utc>)>,
+        /// What each look that drew nothing told the view.
+        looked: Vec<Looked>,
         /// The beads the forest is focused on, which a test sets between
         /// events as a key or a collection would.
-        focused_on: BTreeSet<BeadKey>,
+        focused_on: Focused,
         /// What the view was told is outstanding, in the order it was told.
         /// What and not how many: a project line answers for its own rows, so
         /// a test that only counted could not tell a refresh of one project
@@ -1226,8 +1364,21 @@ pub(super) mod tests {
     }
 
     impl View for Recorder {
-        fn collected(&mut self, _snapshot: Snapshot) {
+        fn collected(&mut self, snapshot: Snapshot) -> bool {
             self.collected += 1;
+            self.arkham_read_at
+                .push(snapshot.read_at.get("arkham").copied());
+            !self.collections_find_nothing_moved
+        }
+
+        fn vouched(&mut self, project: &str, as_of: DateTime<Utc>) -> bool {
+            self.vouched.push((project.to_string(), as_of));
+            true
+        }
+
+        fn looked(&mut self, looked: Looked) -> bool {
+            self.looked.push(looked);
+            false
         }
 
         fn collecting(&mut self, awaited: &[Awaited]) -> bool {
@@ -1332,10 +1483,10 @@ pub(super) mod tests {
         /// was focused, as the forest does.
         fn apply(&mut self, action: Action) -> bool {
             self.applied.push(action);
-            if action == Action::FocusForest && self.focused_on.is_empty() {
-                self.focused_on.insert(a_focused_bead());
+            if action == Action::FocusForest && self.focused_on.on.is_empty() {
+                self.focused_on.on.insert(a_focused_bead());
             } else if action == Action::FocusForest {
-                self.focused_on.clear();
+                self.focused_on.on.clear();
             }
             match action {
                 Action::ShowBead => !self.not_a_bead,
@@ -1363,7 +1514,7 @@ pub(super) mod tests {
             !(self.collection_moves_the_selection && self.collected > 0)
         }
 
-        fn focused_on(&self) -> BTreeSet<BeadKey> {
+        fn focused_on(&self) -> Focused {
             self.focused_on.clone()
         }
 
@@ -3054,6 +3205,50 @@ pub(super) mod tests {
         );
     }
 
+    /// CameBack or not is the view's to say of a collection, as it is of a key.
+    /// One that takes the window down has changed the screen whatever the
+    /// view says of the rows.
+    #[test]
+    fn a_collection_is_drawn_where_the_view_says_it_changed_the_screen() {
+        let drawn_for = |view: Recorder, events: Vec<Event>| {
+            let mut view = view;
+            let (ask, _asked) = mpsc::channel();
+            drive(
+                &mut view,
+                &waiting(events),
+                &ask,
+                at_once(),
+                a_run_reading(nothing_armed()),
+                &polling_every_interval(),
+                nothing_watched(),
+            )
+            .expect("the loop runs");
+            view.drawn()
+        };
+        let redrawn = || Event::Redrawn(Box::new(a_snapshot()));
+        let nothing_moved = Recorder {
+            collections_find_nothing_moved: true,
+            ..Recorder::default()
+        };
+
+        assert_eq!(drawn_for(Recorder::default(), vec![redrawn()]), 2);
+        assert_eq!(drawn_for(nothing_moved, vec![redrawn()]), 1);
+
+        let taking_the_window_down = Recorder {
+            collections_find_nothing_moved: true,
+            collection_moves_the_selection: true,
+            ..Recorder::default()
+        };
+        assert_eq!(
+            drawn_for(
+                taking_the_window_down,
+                vec![Event::Key(key(KeyCode::Enter)), redrawn()]
+            ),
+            3,
+            "the opening frame, the window going up, and it coming down"
+        );
+    }
+
     /// The loop sleeps until the first of three deadlines, and a screen that
     /// nothing can stale with no read waiting and nothing armed does not sleep
     /// at all — it waits on the channel until something happens.
@@ -3069,6 +3264,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 Utc::now(),
                 Utc::now()
@@ -3090,6 +3286,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &outstanding,
                 &a_run_reading(vec![sooner]),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
@@ -3102,12 +3299,122 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &outstanding,
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
             ),
             A_LONG_WINDOW.to_std().ok(),
             "and with nothing armed, the window is what is left to wait for"
+        );
+    }
+
+    /// How long the loop sleeps at `now` with nothing to wait for but the
+    /// agents.
+    fn sleeps_for_the_agents(focus: &Focus, now: DateTime<Utc>) -> Option<Duration> {
+        sleeps_for(
+            &Recorder::default(),
+            &at_once(),
+            &a_run_reading(nothing_armed()),
+            focus,
+            None,
+            now,
+            now,
+        )
+    }
+
+    /// The agents are looked at once a second whether or not any project has
+    /// news, and sooner where a listing kept from before falls due sooner.
+    #[test]
+    fn the_loop_sleeps_until_the_agents_are_due_to_be_looked_at_again() {
+        let now = Utc::now();
+        let sleeps = |due: Option<TimeDelta>| {
+            let mut focus = Focus::starting(Focused::default());
+            focus.looked(now, due.map(|due| now + due));
+            sleeps_for_the_agents(&focus, now)
+        };
+
+        assert_eq!(sleeps(None), Some(Duration::from_secs(1)));
+        assert_eq!(
+            sleeps(Some(TimeDelta::seconds(10))),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            sleeps(Some(TimeDelta::milliseconds(300))),
+            Some(Duration::from_millis(300))
+        );
+    }
+
+    /// Before anything is drawn there is nothing for a look to find moved.
+    #[test]
+    fn the_loop_waits_for_the_first_collection_before_it_looks() {
+        let now = Utc::now();
+
+        assert_eq!(
+            sleeps_for_the_agents(&Focus::starting(Focused::default()), now),
+            None
+        );
+    }
+
+    /// Whatever is on its way looks at the agents, so the loop sleeps until
+    /// it is back rather than ask again at once.
+    #[test]
+    fn a_look_or_a_redraw_on_its_way_leaves_no_look_due() {
+        let now = Utc::now();
+        let (ask, _asked) = mpsc::channel();
+        let overdue = || {
+            let mut focus = Focus::starting(Focused::default());
+            focus.looked(now - TimeDelta::seconds(5), None);
+            focus
+        };
+
+        let mut looking = overdue();
+        looking.looks(&ask, now);
+        assert_eq!(sleeps_for_the_agents(&looking, now), None);
+
+        let mut redrawing = overdue();
+        let refocused = Recorder {
+            focused_on: on_the_focused_bead(),
+            ..Recorder::default()
+        };
+        redrawing.refocused(&refocused, &ask);
+        assert_eq!(sleeps_for_the_agents(&redrawing, now), None);
+        redrawing.redrawn();
+        assert_eq!(sleeps_for_the_agents(&redrawing, now), Some(Duration::ZERO));
+    }
+
+    /// A look made to wait on a session that will not answer takes as long as
+    /// it takes, and the next leaves the same gap after it.
+    #[test]
+    fn a_slow_look_is_not_followed_by_another_at_once() {
+        let now = Utc::now();
+        let sleeps_after = |took: TimeDelta| {
+            let mut focus = Focus::starting(Focused::default());
+            focus.look_came_back(now - took, Some(now - took + TimeDelta::seconds(2)), now);
+            sleeps_for_the_agents(&focus, now)
+        };
+
+        assert_eq!(
+            sleeps_after(TimeDelta::milliseconds(300)),
+            Some(Duration::from_millis(700))
+        );
+        assert_eq!(
+            sleeps_after(TimeDelta::seconds(5)),
+            Some(Duration::from_secs(1))
+        );
+    }
+
+    /// A clock put back says nothing about how long ago the last look was, so
+    /// the next does not wait for the clock to come round again.
+    #[test]
+    fn a_clock_put_back_has_the_agents_looked_at() {
+        let now = Utc::now();
+        let mut focus = Focus::starting(Focused::default());
+        focus.looked(now, Some(now + TimeDelta::seconds(10)));
+
+        assert_eq!(
+            sleeps_for_the_agents(&focus, now - TimeDelta::hours(1)),
+            Some(Duration::ZERO)
         );
     }
 
@@ -3128,6 +3435,7 @@ pub(super) mod tests {
                 &view,
                 &outstanding,
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
@@ -3155,6 +3463,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 Some(&reload),
                 now,
                 now
@@ -3212,6 +3521,13 @@ pub(super) mod tests {
         }
     }
 
+    fn on_the_focused_bead() -> Focused {
+        Focused {
+            on: BTreeSet::from([a_focused_bead()]),
+            on_a_release_since: None,
+        }
+    }
+
     /// The collector is told the beads the forest is focused on each time
     /// they change, and only then. What it draws again for them answers no
     /// read, so nothing outstanding is said to have come back.
@@ -3240,8 +3556,8 @@ pub(super) mod tests {
         assert_eq!(
             asked.try_iter().collect::<Vec<_>>(),
             [
-                Asked::Focused(BTreeSet::from([a_focused_bead()])),
-                Asked::Focused(BTreeSet::new())
+                Asked::Focused(on_the_focused_bead()),
+                Asked::Focused(Focused::default())
             ]
         );
         assert_eq!(view.collected, 1, "the redraw is shown");
@@ -3250,6 +3566,347 @@ pub(super) mod tests {
             "and nothing is said about the reads: {:?}",
             view.awaited
         );
+    }
+
+    /// The asks that reach a collector answering none of them, from the
+    /// events handed to a loop that is stopped once nothing is asked for
+    /// `quiet`, each with when it came.
+    fn asked_once_left_alone(events: Vec<Event>, quiet: Duration) -> Vec<(Asked, DateTime<Utc>)> {
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        for event in events {
+            to.send(event).expect("the loop's end is open");
+        }
+        let hearing = thread::spawn(move || {
+            let mut heard = Vec::new();
+            while let Ok(ask) = asked.recv_timeout(quiet) {
+                heard.push((ask, Utc::now()));
+            }
+            let _ = to.send(Event::Signalled);
+            heard
+        });
+
+        drive(
+            &mut Recorder::default(),
+            &from,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+        hearing.join().expect("the asks are heard")
+    }
+
+    /// With no project reporting and none polling, the agents are looked at
+    /// again when a listing kept from before falls due, and once.
+    #[test]
+    fn the_agents_are_looked_at_when_they_fall_due_whatever_else_is_quiet() {
+        let due = Utc::now() + TimeDelta::milliseconds(50);
+        let kept = Snapshot {
+            agents_due_at: Some(due),
+            ..a_snapshot()
+        };
+
+        let asked = asked_once_left_alone(
+            vec![Event::Collected(Box::new(kept))],
+            Duration::from_millis(500),
+        );
+
+        let [(ask, at)] = &asked[..] else {
+            panic!("asked for one look: {asked:?}");
+        };
+        assert_eq!(*ask, Asked::Look);
+        assert!(*at >= due);
+    }
+
+    /// A collection that listed every session says no time for the next, and
+    /// the look a second later finds when that is.
+    #[test]
+    fn a_collection_that_listed_every_session_is_looked_past_within_a_second() {
+        let listed = a_snapshot();
+        let at = listed.generated_at;
+        assert_eq!(listed.agents_due_at, None);
+
+        let asked = asked_once_left_alone(
+            vec![Event::Collected(Box::new(listed))],
+            Duration::from_millis(1_500),
+        );
+
+        let [(ask, asked_at)] = &asked[..] else {
+            panic!("asked for one look: {asked:?}");
+        };
+        assert_eq!(*ask, Asked::Look);
+        assert!(
+            *asked_at - at >= TimeDelta::seconds(1),
+            "{}",
+            *asked_at - at
+        );
+    }
+
+    /// However long nothing else is heard, each look that comes back finding
+    /// nothing moved is followed by another, and none starts a read.
+    #[test]
+    fn the_agents_are_looked_at_again_and_again_with_nothing_else_heard() {
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        let first = Snapshot {
+            generated_at: Utc::now() - TimeDelta::seconds(1),
+            ..a_snapshot()
+        };
+        to.send(Event::Collected(Box::new(first)))
+            .expect("the loop's end is open");
+        let collecting = thread::spawn(move || {
+            let mut heard = Vec::new();
+            while heard.len() < 4 {
+                heard.push(asked.recv_timeout(A_MOMENT).expect("another look"));
+                let at = Utc::now();
+                let _ = to.send(Event::Looked(CameBack::AsBefore(Looked {
+                    at,
+                    agents_due_at: Some(at + TimeDelta::milliseconds(20)),
+                    agents_listed_at: None,
+                })));
+            }
+            let _ = to.send(Event::Signalled);
+            heard
+        });
+        let mut view = Recorder::default();
+
+        drive(
+            &mut view,
+            &from,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        let heard = collecting.join().expect("the asks are heard");
+        assert_eq!(heard, vec![Asked::Look; 4]);
+        assert!(view.looked.len() >= 3, "{:?}", view.looked);
+        assert_eq!(view.collected, 1, "none of them drew anything");
+        assert!(view.awaited.iter().all(Vec::is_empty), "{:?}", view.awaited);
+    }
+
+    /// A look that found something moved shows it, as a redraw does, and
+    /// answers no read.
+    #[test]
+    fn a_look_that_finds_something_moved_is_shown() {
+        let mut view = Recorder::default();
+        let (ask, _asked) = mpsc::channel();
+        let events = waiting(vec![Event::Looked(a_snapshot().into())]);
+
+        drive(
+            &mut view,
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(nothing_armed()),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        assert_eq!(view.collected, 1);
+        assert!(view.awaited.is_empty(), "{:?}", view.awaited);
+    }
+
+    // ---- the watcher saying nothing moved --------------------------------
+
+    /// arkham, read already and polling every `every`, for a run whose
+    /// watcher does or does not answer for it.
+    fn arkham_read(every: Duration, is_answered_for: bool) -> Reading {
+        let mut reading = Reading::of(
+            vec![Armed::polling("arkham".to_string(), Some(every))],
+            nothing_reported(),
+        )
+        .answered_for(move |_| is_answered_for);
+        let read = Snapshot {
+            projects: vec!["arkham".to_string()],
+            ..a_snapshot()
+        };
+        reading.came_back(
+            Some(arkham()),
+            &read.projects,
+            &read.speaks_until,
+            &read.vouched_elsewhere,
+            &read.failed_projects,
+            Utc::now(),
+        );
+        reading
+    }
+
+    /// What is asked for while `events` arrive and for `wait` after, looks at
+    /// the agents left out, and the view it left.
+    fn reads_asked_for(
+        reading: Reading,
+        events: Vec<Event>,
+        wait: Duration,
+    ) -> (Vec<Wanted>, Recorder) {
+        let mut view = Recorder::default();
+        let (to, from) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        for event in events {
+            to.send(event).expect("the loop's end is open");
+        }
+        let stopping = thread::spawn(move || {
+            thread::sleep(wait);
+            let _ = to.send(Event::Signalled);
+        });
+        drive(
+            &mut view,
+            &from,
+            &ask,
+            at_once(),
+            reading,
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+        stopping.join().expect("the loop was stopped");
+        let read = asked.try_iter().filter_map(|asked| match asked {
+            Asked::Read(wanted) => Some(wanted),
+            _ => None,
+        });
+        (read.collect(), view)
+    }
+
+    fn vouched(project: &str, as_of: Option<DateTime<Utc>>) -> Event {
+        Event::Vouched {
+            project: project.to_string(),
+            as_of,
+        }
+    }
+
+    /// An answer that says nothing has moved asks for no read, and dates the
+    /// project's rows by the time it gives.
+    #[test]
+    fn an_answer_with_nothing_moved_starts_no_read_and_dates_the_project() {
+        let as_of = Utc::now() - TimeDelta::seconds(7);
+
+        let (read, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![vouched("arkham", Some(as_of))],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(read, []);
+        assert_eq!(view.vouched, [("arkham".to_string(), as_of)]);
+        assert!(view.awaited.is_empty(), "{:?}", view.awaited);
+    }
+
+    /// A vouch heard while a read is out dates what the read brings, unless
+    /// news of the project came after it: those are other rows.
+    #[test]
+    fn news_of_a_project_ends_a_vouch_heard_before_it() {
+        let read_at = Utc::now() - TimeDelta::seconds(20);
+        let vouched_at = Utc::now() - TimeDelta::seconds(10);
+        let brought = || {
+            Event::Collected(Box::new(Snapshot {
+                read_at: BTreeMap::from([("arkham".to_string(), read_at)]),
+                ..a_snapshot()
+            }))
+        };
+        let last_dated = |events: Vec<Event>| {
+            let reading = a_run_reading(nothing_armed());
+            let (_, view) = reads_asked_for(reading, events, Duration::from_millis(50));
+            view.arkham_read_at.last().copied().flatten()
+        };
+        let news = || Event::Changed(arkham());
+        let vouch = || vouched("arkham", Some(vouched_at));
+
+        assert_eq!(
+            last_dated(vec![news(), vouch(), brought()]),
+            Some(vouched_at)
+        );
+        assert_eq!(
+            last_dated(vec![news(), vouch(), news(), brought(), brought()]),
+            Some(read_at)
+        );
+    }
+
+    /// The last read's rows are not on the screen while the redraw for a new
+    /// focus is on its way, so a vouch for them dates none that are.
+    #[test]
+    fn an_answer_heard_under_a_focus_since_left_dates_nothing_on_the_screen() {
+        let (_, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![
+                Event::Key(key(KeyCode::Char('F'))),
+                vouched("arkham", Some(Utc::now())),
+            ],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(view.vouched, []);
+    }
+
+    /// A watcher that still cannot reach a tracker gives no time, and the
+    /// failure is as fresh as its word of it.
+    #[test]
+    fn an_answer_that_gives_no_time_is_dated_as_it_arrives() {
+        let before = Utc::now();
+
+        let (_, view) = reads_asked_for(
+            a_run_reading(nothing_armed()),
+            vec![vouched("arkham", None)],
+            Duration::from_millis(50),
+        );
+
+        let [(_, as_of)] = &view.vouched[..] else {
+            panic!("told once: {:?}", view.vouched);
+        };
+        assert!(*as_of >= before);
+    }
+
+    /// The poll is for a project nothing says anything of. One a watcher is
+    /// answering for is read when the watcher says it has moved.
+    #[test]
+    fn a_poll_asks_for_nothing_while_a_watcher_answers_for_the_project() {
+        let every = Duration::from_millis(40);
+        let polled = |is_answered_for| {
+            let wait = Duration::from_millis(400);
+            reads_asked_for(arkham_read(every, is_answered_for), Vec::new(), wait).0
+        };
+
+        assert_eq!(polled(true), []);
+        assert_eq!(polled(false), [arkham()]);
+    }
+
+    /// Nor does the poll of one the watcher answers for and has news of wait
+    /// behind anything: the news is what asks.
+    #[test]
+    fn news_of_a_project_a_watcher_answers_for_is_read_at_once() {
+        let (read, _) = reads_asked_for(
+            arkham_read(AN_INTERVAL, true),
+            vec![Event::Changed(arkham())],
+            Duration::from_millis(50),
+        );
+
+        assert_eq!(read, [arkham()]);
+    }
+
+    /// A collection behind a look for the agents comes back saying they are
+    /// still due. The look on its way lists them, so no other is asked for.
+    #[test]
+    fn a_collection_behind_a_look_for_the_agents_asks_for_no_other() {
+        let overdue = || Snapshot {
+            agents_due_at: Some(Utc::now() - TimeDelta::seconds(1)),
+            ..a_snapshot()
+        };
+
+        let asked = asked_once_left_alone(
+            vec![
+                Event::Collected(Box::new(overdue())),
+                Event::Collected(Box::new(overdue())),
+            ],
+            Duration::from_millis(200),
+        );
+
+        assert_eq!(asked.len(), 1, "{asked:?}");
     }
 
     /// A snapshot drawn under a focus the reader has since left is not
@@ -3672,6 +4329,7 @@ pub(super) mod tests {
                 &view,
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 drawn_at,
                 now
@@ -3684,6 +4342,7 @@ pub(super) mod tests {
                 &view,
                 &at_once(),
                 &a_run_reading(nothing_armed()),
+                &Focus::starting(Focused::default()),
                 None,
                 drawn_at,
                 now
@@ -3777,6 +4436,151 @@ pub(super) mod tests {
         );
     }
 
+    /// A snapshot that read arkham because of what a pane names, and whose
+    /// read of it stops speaking at once.
+    fn arkham_read_for_a_pane() -> Snapshot {
+        Snapshot {
+            read_for_a_pane: BTreeSet::from(["arkham".to_string()]),
+            speaks_until: BTreeMap::from([("arkham".to_string(), Utc::now())]),
+            ..a_snapshot()
+        }
+    }
+
+    /// The reads the loop has sent once `events` have come, with arkham and
+    /// ferry polling so seldom that neither is due by then.
+    fn reads_sent_after(events: Vec<Event>, outstanding: Outstanding) -> Vec<Wanted> {
+        let (ask, asked) = mpsc::channel();
+        let seldom = |project: &str| Armed::polling(project.to_string(), Some(AN_INTERVAL));
+
+        drive(
+            &mut Recorder::default(),
+            &waiting(events),
+            &ask,
+            outstanding,
+            a_run_reading(vec![seldom("arkham"), seldom("ferry")]),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        drop(ask);
+        reads(asked)
+    }
+
+    /// Whichever drawing read it, a project read because of what a pane
+    /// names is due again when that read stops speaking for its tracker.
+    #[test]
+    fn a_project_read_for_a_pane_is_asked_for_when_that_read_stops_speaking() {
+        let anything = || Event::Key(key(KeyCode::Char('x')));
+        let redrawn = Event::Redrawn(Box::new(arkham_read_for_a_pane()));
+        assert_eq!(
+            reads_sent_after(vec![redrawn, anything()], at_once()),
+            [arkham()]
+        );
+
+        let collected = Event::Collected(Box::new(arkham_read_for_a_pane()));
+        assert_eq!(
+            reads_sent_after(
+                vec![Event::Changed(ferry()), collected, anything()],
+                at_once()
+            ),
+            [ferry(), arkham()]
+        );
+    }
+
+    /// A read a pane brought on that cannot reach the tracker is tried again
+    /// at the project's poll, though a producer has stood the poll down.
+    #[test]
+    fn a_project_read_for_a_pane_is_polled_again_where_that_read_failed() {
+        let sent_after = |failed_projects: Vec<FailedProject>| {
+            let (ask, asked) = mpsc::channel();
+            let drawn = Snapshot {
+                failed_projects,
+                speaks_until: BTreeMap::new(),
+                ..arkham_read_for_a_pane()
+            };
+            let events = waiting(vec![
+                Event::Covered("arkham".to_string()),
+                Event::Redrawn(Box::new(drawn)),
+                Event::Key(key(KeyCode::Char('x'))),
+            ]);
+            let until_covered =
+                Armed::as_poll_says("arkham".to_string(), Poll::UntilCovered, Duration::ZERO);
+            drive(
+                &mut Recorder::default(),
+                &events,
+                &ask,
+                at_once(),
+                a_run_reading(vec![until_covered]),
+                &polling_every_interval(),
+                nothing_watched(),
+            )
+            .expect("the loop runs");
+            drop(ask);
+            reads(asked)
+        };
+        let failed = FailedProject {
+            project: "arkham".to_string(),
+            tracker: TrackerFailure::Unavailable {
+                command: None,
+                said: None,
+                unanswered: false,
+            },
+        };
+
+        assert_eq!(sent_after(Vec::new()), []);
+        assert_eq!(sent_after(vec![failed]), [arkham()]);
+    }
+
+    /// A pane can bring on a tree that is the first to need a project the
+    /// scope left out, which is polled from that redraw on.
+    #[test]
+    fn a_project_a_redraw_was_the_first_to_need_is_polled_from_then_on() {
+        let (ask, asked) = mpsc::channel();
+        let drawn = Snapshot {
+            projects: vec!["arkham".to_string()],
+            ..a_snapshot()
+        };
+        let events = waiting(vec![
+            Event::Redrawn(Box::new(drawn)),
+            Event::Key(key(KeyCode::Char('x'))),
+        ]);
+        let unread = vec![Armed::polling("arkham".to_string(), Some(Duration::ZERO))];
+
+        drive(
+            &mut Recorder::default(),
+            &events,
+            &ask,
+            at_once(),
+            a_run_reading(Vec::new()).unread(unread),
+            &polling_every_interval(),
+            nothing_watched(),
+        )
+        .expect("the loop runs");
+
+        drop(ask);
+        assert_eq!(reads(asked), [arkham()]);
+    }
+
+    /// The read already on its way is what says when the project is due
+    /// next, so one a pane brought on meanwhile asks for no other.
+    #[test]
+    fn a_project_read_for_a_pane_while_its_own_read_is_on_its_way_asks_for_nothing() {
+        let sent = reads_sent_after(
+            vec![
+                Event::Changed(arkham()),
+                Event::Key(key(KeyCode::Char('x'))),
+                Event::Redrawn(Box::new(arkham_read_for_a_pane())),
+                Event::Key(key(KeyCode::Char('x'))),
+                // An ask made meanwhile is sent once that read comes back.
+                Event::Collected(Box::new(a_snapshot())),
+            ],
+            at_once(),
+        );
+
+        assert_eq!(sent, [arkham()]);
+    }
+
     /// Rows another process read, such as a watcher's last answer held after
     /// it went, vouch for the project only from when that process read them.
     #[test]
@@ -3790,7 +4594,15 @@ pub(super) mod tests {
         };
 
         assert_eq!(
-            lapsed_once_collected(collected),
+            lapsed_once_collected(collected.clone()),
+            Some(vec!["arkham".to_string()])
+        );
+        let read_for_a_pane = Snapshot {
+            read_for_a_pane: BTreeSet::from(["arkham".to_string()]),
+            ..collected
+        };
+        assert_eq!(
+            lapsed_once(Event::Redrawn(Box::new(read_for_a_pane)), at_once()),
             Some(vec!["arkham".to_string()])
         );
     }
@@ -3807,15 +4619,16 @@ pub(super) mod tests {
         assert_eq!(lapsed_once_collected(collected), Some(Vec::new()));
     }
 
-    /// What the view was last told had lapsed, once `collected` comes back
-    /// for arkham, which does not poll and lapses a minute after a vouch.
     fn lapsed_once_collected(collected: Snapshot) -> Option<Vec<String>> {
+        lapsed_once(Event::Collected(Box::new(collected)), started())
+    }
+
+    /// What the view was last told had lapsed, once `drawn` comes back for
+    /// arkham, which does not poll and lapses a minute after a vouch.
+    fn lapsed_once(drawn: Event, outstanding: Outstanding) -> Option<Vec<String>> {
         let mut view = Recorder::default();
         let (ask, _asked) = mpsc::channel();
-        let events = waiting(vec![
-            Event::Collected(Box::new(collected)),
-            Event::Key(key(KeyCode::Char('x'))),
-        ]);
+        let events = waiting(vec![drawn, Event::Key(key(KeyCode::Char('x')))]);
         let not_polling =
             Armed::polling("arkham".to_string(), None).lapsing_after(Duration::from_secs(60));
 
@@ -3823,7 +4636,7 @@ pub(super) mod tests {
             &mut view,
             &events,
             &ask,
-            started(),
+            outstanding,
             a_run_reading(vec![not_polling]),
             &polling_every_interval(),
             nothing_watched(),
@@ -3878,6 +4691,7 @@ pub(super) mod tests {
                 &Recorder::default(),
                 &at_once(),
                 &a_run_reading(vec![lapsing]),
+                &Focus::starting(Focused::default()),
                 None,
                 now,
                 now
@@ -4549,7 +5363,7 @@ pub(super) mod tests {
             collector(
                 Box::new(move |_| {
                     let _ = held.recv();
-                    Some(a_snapshot())
+                    Some(a_snapshot().into())
                 }),
                 &asked,
                 &collecting,

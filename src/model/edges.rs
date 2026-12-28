@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::model::tree::held_by_one_other;
-use crate::model::types::{Bead, Dependency, Edge, Status};
+use crate::model::tree::{Across, Crossing, Nesting};
+use crate::model::types::{Bead, Edge, Status};
 
 /// A bead an edge ties this one to: its id, and what the answer said of it
 /// where the answer held its row. Both absent where it did not, which is a
@@ -47,12 +47,18 @@ pub fn relations(beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
     relations_of(&beads.iter().map(|bead| bead.id.as_str()).collect(), beads)
 }
 
-/// What each of `wanted` is tied to, by the whole answer. A tie carries the
-/// other bead's title, so the ties of a bead nothing draws are not kept.
+/// What each of `wanted` is tied to, by the whole answer.
+#[cfg(any(test, feature = "testing"))]
 pub fn relations_of(wanted: &BTreeSet<&str>, beads: &[Arc<Bead>]) -> BTreeMap<String, Relations> {
-    let by_id: BTreeMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), &**b)).collect();
+    relations_in(wanted, &Nesting::of(beads))
+}
+
+/// What each of `wanted` is tied to, by the whole answer `nesting` was read
+/// from. A tie carries the other bead's title, so the ties of a bead nothing
+/// draws are not kept.
+pub fn relations_in(wanted: &BTreeSet<&str>, nesting: &Nesting) -> BTreeMap<String, Relations> {
     let related = |id: &str, project: Option<&String>, edge: Edge| {
-        let row = by_id.get(id).filter(|_| project.is_none());
+        let row = nesting.bead(id).filter(|_| project.is_none());
         Related {
             id: id.to_string(),
             project: project.cloned(),
@@ -62,9 +68,9 @@ pub fn relations_of(wanted: &BTreeSet<&str>, beads: &[Arc<Bead>]) -> BTreeMap<St
         }
     };
 
-    let mut relations: BTreeMap<String, Relations> = beads
+    let mut relations: BTreeMap<String, Relations> = wanted
         .iter()
-        .filter(|bead| wanted.contains(bead.id.as_str()))
+        .filter_map(|id| nesting.bead(id))
         .map(|bead| {
             let mut ties = Relations::default();
             for dependency in &bead.dependencies {
@@ -82,7 +88,7 @@ pub fn relations_of(wanted: &BTreeSet<&str>, beads: &[Arc<Bead>]) -> BTreeMap<St
         })
         .collect();
 
-    for bead in by_id.values() {
+    for bead in nesting.tied_to(wanted.iter().copied()) {
         for dependency in &bead.dependencies {
             if dependency.project.is_some() {
                 continue;
@@ -134,21 +140,29 @@ pub struct Crossed {
 }
 
 /// The edges crossing between `answers`, each project's by its name.
+#[cfg(any(test, feature = "testing"))]
 pub fn crossed(answers: &[(&str, &[Arc<Bead>])]) -> Crossed {
-    let by_id: Vec<BTreeMap<&str, &Arc<Bead>>> = answers
-        .iter()
-        .map(|(_, beads)| {
-            let mut by_id = BTreeMap::new();
-            for bead in *beads {
-                by_id.entry(bead.id.as_str()).or_insert(bead);
-            }
-            by_id
-        })
-        .collect();
+    crossed_in(&Across::of(
+        answers
+            .iter()
+            .map(|(project, beads)| (*project, Nesting::of(beads))),
+        [],
+    ))
+}
+
+/// The edges crossing between the answers `across` reads as one.
+pub fn crossed_in(across: &Across) -> Crossed {
+    #[cfg(test)]
+    CROSSINGS.with(|count| count.set(count.get() + 1));
+
     let mut waiting: BTreeMap<String, BTreeMap<String, Vec<Related>>> = BTreeMap::new();
     let mut elsewhere: BTreeMap<String, BTreeMap<Named, Elsewhere>> = BTreeMap::new();
-    for (at, bead, dependency, held_by) in crossing(answers) {
-        let (waiter, holder) = (answers[at].0, answers[held_by].0);
+    for Crossing {
+        from: (waiter, bead),
+        dependency,
+        to: (holder, held),
+    } in across.crossing()
+    {
         if dependency.edge == Edge::Blocks {
             waiting
                 .entry(holder.to_string())
@@ -163,15 +177,13 @@ pub fn crossed(answers: &[(&str, &[Arc<Bead>])]) -> Crossed {
                     title: Some(bead.title.clone()),
                 });
         }
-        if let Some(held) = by_id[held_by].get(dependency.on.as_str()) {
-            elsewhere.entry(waiter.to_string()).or_default().insert(
-                (dependency.project.clone(), dependency.on.clone()),
-                Elsewhere {
-                    project: holder.to_string(),
-                    bead: Arc::clone(held),
-                },
-            );
-        }
+        elsewhere.entry(waiter.to_string()).or_default().insert(
+            (dependency.project.clone(), dependency.on.clone()),
+            Elsewhere {
+                project: holder.to_string(),
+                bead: Arc::clone(held),
+            },
+        );
     }
     for waiters in waiting.values_mut().flat_map(BTreeMap::values_mut) {
         waiters.sort_by(|a, b| (&a.project, &a.id).cmp(&(&b.project, &b.id)));
@@ -189,42 +201,6 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn crossings_on_this_thread() -> usize {
     CROSSINGS.with(std::cell::Cell::get)
-}
-
-/// Each edge of a bead in answer `at` naming an id its own answer lacks and
-/// exactly one other answer holds, with that answer.
-fn crossing<'a>(
-    answers: &'a [(&str, &[Arc<Bead>])],
-) -> impl Iterator<Item = (usize, &'a Bead, &'a Dependency, usize)> + 'a {
-    #[cfg(test)]
-    CROSSINGS.with(|count| count.set(count.get() + 1));
-
-    let mut holding: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (at, (_, beads)) in answers.iter().enumerate() {
-        for bead in *beads {
-            holding.entry(bead.id.as_str()).or_default().push(at);
-        }
-    }
-    answers
-        .iter()
-        .enumerate()
-        .flat_map(|(at, (_, beads))| beads.iter().map(move |bead| (at, &**bead)))
-        .flat_map(|(at, bead)| bead.dependencies.iter().map(move |dep| (at, bead, dep)))
-        .filter_map(move |(at, bead, dependency)| {
-            let held_by = match &dependency.project {
-                Some(project) => answers
-                    .iter()
-                    .position(|(read, _)| read == project)
-                    .filter(|&named| named != at)
-                    .filter(|named| {
-                        holding
-                            .get(dependency.on.as_str())
-                            .is_some_and(|holders| holders.contains(named))
-                    })?,
-                None => held_by_one_other(&holding, at, &dependency.on)?,
-            };
-            Some((at, bead, dependency, held_by))
-        })
 }
 
 #[cfg(test)]
@@ -508,6 +484,56 @@ mod tests {
             .map(|related| related.project.as_deref())
             .collect();
         assert_eq!(projects, vec![Some("dunwich"), Some("harbour")]);
+    }
+
+    /// Every project is asked for the one id its own lacks, and for none of
+    /// the others the bead names.
+    #[test]
+    fn only_an_id_its_own_project_lacks_is_asked_of_every_project() {
+        let dunwich = parse_shared_beads(
+            r#"[{"id":"dun-1","title":"the root","status":"open"},
+                {"id":"dun-2","title":"held here","status":"open"},
+                {"id":"dun-1.1","title":"the waiting one","status":"open",
+                 "dependencies":[{"depends_on_id":"dun-1","type":"parent-child"},
+                                 {"depends_on_id":"dun-2","type":"blocks"},
+                                 {"depends_on_id":"fer-1","type":"blocks"}]}]"#,
+        )
+        .expect("the rows parse");
+        let ferry = parse_shared_beads(r#"[{"id":"fer-1","title":"abroad","status":"open"}]"#)
+            .expect("the rows parse");
+        let nested = [
+            ("dunwich", Nesting::of(&dunwich)),
+            ("ferry", Nesting::of(&ferry)),
+        ];
+        let across = Across::of(nested, []);
+        crate::model::tree::asked_of_every_project();
+
+        let crossed = crossed_in(&across);
+
+        assert_eq!(crate::model::tree::asked_of_every_project(), ["fer-1"]);
+        assert_eq!(crossed.waiting["ferry"]["fer-1"][0].id, "dun-1.1");
+    }
+
+    /// An id two projects hold is the named one's where the edge names a
+    /// project, and its own project's where it names none.
+    #[test]
+    fn an_id_its_own_project_holds_crosses_only_where_the_edge_names_another() {
+        let waiting_on = |on: &str| {
+            let rows = format!(
+                r#"[{{"id":"dun-2","title":"held here too","status":"open"}},
+                    {{"id":"dun-1","title":"the waiting one","status":"open",
+                     "dependencies":[{{"depends_on_id":"{on}","type":"blocks"}},
+                                     {{"depends_on_id":"fer-none","type":"blocks"}}]}}]"#
+            );
+            let dunwich = parse_shared_beads(&rows).expect("the rows parse");
+            let ferry = parse_shared_beads(r#"[{"id":"dun-2","title":"abroad","status":"open"}]"#)
+                .expect("the rows parse");
+            let answers = [("dunwich", &dunwich[..]), ("ferry", &ferry[..])];
+            crossed(&answers).waiting.into_keys().collect::<Vec<_>>()
+        };
+
+        assert_eq!(waiting_on("dun-2"), Vec::<String>::new());
+        assert_eq!(waiting_on("ferry:dun-2"), ["ferry"]);
     }
 
     /// An edge naming the project it sits in crosses nothing, whatever it

@@ -19,6 +19,9 @@ use crate::view::Write;
 pub enum Unread {
     /// None that the read has not caught up with.
     Nothing,
+    /// None, and the agents are yet to be listed since the window opened, so
+    /// nothing vouches for a claim still having no live agent.
+    AgentsUnlisted,
     /// A write handed to bd, which has yet to answer.
     UnderWay(Write),
     /// The last write bd took, with what the writes bd took leave the bead
@@ -32,6 +35,7 @@ impl Unread {
     pub fn standing(self, node: &Node) -> Option<Standing> {
         match self {
             Unread::Nothing => Some(Standing::of(node)),
+            Unread::AgentsUnlisted => Some(Standing::of(node).before_a_listing()),
             Unread::UnderWay(_) => None,
             Unread::Taken(_, standing) => Some(standing),
         }
@@ -61,6 +65,7 @@ impl Unread {
 #[derive(Debug, Default)]
 pub struct UnreadWrites {
     made: Vec<Made>,
+    agents_unlisted: bool,
 }
 
 #[derive(Debug)]
@@ -79,6 +84,12 @@ impl UnreadWrites {
             write,
             taken: None,
         });
+    }
+
+    /// Whether the agents have been listed since the window opened, which a
+    /// release waits for.
+    pub fn agents_listed(&mut self, listed: bool) {
+        self.agents_unlisted = !listed;
     }
 
     /// bd's answer, at `at`, to the first write to `bead` it had yet to
@@ -103,11 +114,13 @@ impl UnreadWrites {
     /// once the read no longer holds its bead, or began reading the bead's
     /// project once bd had taken the write. A read begun before that may
     /// show the bead as it stood before the write, whatever it shows.
+    /// Reports whether any was forgotten.
     pub fn read<'a>(
         &mut self,
         node: impl Fn(&BeadKey) -> Option<&'a Node>,
         read_at: impl Fn(&str) -> Option<DateTime<Utc>>,
-    ) {
+    ) -> bool {
+        let unread = self.made.len();
         self.made.retain(|made| {
             let Some(taken) = made.taken else {
                 return true;
@@ -115,12 +128,18 @@ impl UnreadWrites {
             node(&made.bead).is_some()
                 && !read_at(&made.bead.project).is_some_and(|read| read >= taken)
         });
+        self.made.len() != unread
     }
 
     /// Where the writes made to `node` stand: each taken one changes what
     /// it changes of the bead as last read, in the order bd took them.
     pub fn of(&self, node: &Node) -> Unread {
-        let mut standing = Standing::of(node);
+        let (nothing_made, mut standing) = if self.agents_unlisted {
+            let standing = Standing::of(node).before_a_listing();
+            (Unread::AgentsUnlisted, standing)
+        } else {
+            (Unread::Nothing, Standing::of(node))
+        };
         let mut last = None;
         for made in self.made.iter().filter(|made| node.is(&made.bead)) {
             if made.taken.is_none() {
@@ -129,7 +148,7 @@ impl UnreadWrites {
             standing = standing.after(made.write);
             last = Some(made.write);
         }
-        last.map_or(Unread::Nothing, |write| Unread::Taken(write, standing))
+        last.map_or(nothing_made, |write| Unread::Taken(write, standing))
     }
 }
 
@@ -165,6 +184,29 @@ mod tests {
             |bead| node.is(bead).then_some(node),
             |project| (project == node.project).then_some(began),
         );
+    }
+
+    /// Everything but a release stands on the bead as it was read, so nothing
+    /// else waits for the agents, and a write bd has taken since lets no
+    /// release through early.
+    #[test]
+    fn only_a_release_waits_for_the_agents_to_be_listed() {
+        let mut node = a_node("ark-1");
+        node.status = Status::InProgress;
+        node.assignee = Some("carter".to_string());
+        node.anomalies = vec![Anomaly::OrphanClaim { refused: None }];
+        let mut unread = UnreadWrites::default();
+        let listed = unread.of(&node).taken(&node);
+        assert!(listed.contains(&Write::Release));
+
+        unread.agents_listed(false);
+        let mut unlisted = listed.clone();
+        unlisted.retain(|write| *write != Write::Release);
+        assert_eq!(unread.of(&node).taken(&node), unlisted);
+
+        unread.handed(node.key(), Write::Comment);
+        unread.answered(&node.key(), Write::Comment, false, at(1));
+        assert_eq!(unread.of(&node).taken(&node), unlisted);
     }
 
     #[test]

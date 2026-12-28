@@ -12,7 +12,7 @@ mod listing;
 
 #[cfg(feature = "testing")]
 pub use build::said_by;
-pub use build::{build, build_tree, Said};
+pub use build::{build, build_tree, on_no_bead, Said};
 pub use listing::{DependencyListing, Listing, Only, ReadyListing};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +68,18 @@ impl AgentProvider {
     /// The agent the provider named in `pane`, where it named one.
     pub fn agent_in(&self, pane: &PaneKey) -> Option<&str> {
         self.pane_agents.get(pane).map(String::as_str)
+    }
+
+    /// Whether this says what `other` does of how asking for the panes went,
+    /// whichever agents were in them.
+    pub fn answered_as(&self, other: &AgentProvider) -> bool {
+        let Self {
+            provider,
+            state,
+            sessions,
+            pane_agents: _,
+        } = self;
+        *provider == other.provider && *state == other.state && *sessions == other.sessions
     }
 
     /// The sessions the provider named and that did not answer for their
@@ -675,6 +687,20 @@ pub struct LoosePane {
     pub claim_refused: bool,
 }
 
+impl LoosePane {
+    fn of(pane: &Pane, project: &str, claim_refused: bool) -> Self {
+        Self {
+            pane: pane.key(),
+            project: project.to_string(),
+            cwd: pane.cwd.display().to_string(),
+            pane_status: pane.agent_status.clone(),
+            display_agent: pane.display_agent.clone(),
+            title: pane.caption().map(str::to_string),
+            claim_refused,
+        }
+    }
+}
+
 /// A live pane whose directory sits under no `[[projects]]` entry. `bdi` has
 /// not failed to attribute it; it has never been told the project exists, so
 /// there was no tracker to look in. There is no project to name, and the
@@ -684,6 +710,16 @@ pub struct UnconfiguredPane {
     pub pane: PaneKey,
     pub cwd: String,
     pub pane_status: PaneStatus,
+}
+
+impl UnconfiguredPane {
+    fn of(pane: &Pane) -> Self {
+        Self {
+            pane: pane.key(),
+            cwd: pane.cwd.display().to_string(),
+            pane_status: pane.agent_status.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -744,7 +780,7 @@ pub struct Snapshot {
     /// nothing being there. Not part of the JSON contract: `--json` is
     /// never focused.
     #[serde(skip)]
-    pub out_of_focus: BTreeSet<BeadKey>,
+    pub out_of_focus: Arc<BTreeSet<BeadKey>>,
     /// When each configured project's tracker was last read.
     ///
     /// Not `generated_at`, which is when the snapshot was drawn. A refresh
@@ -769,6 +805,24 @@ pub struct Snapshot {
     /// a `--json` consumer is handed the `defer_until`s themselves.
     #[serde(skip)]
     pub speaks_until: BTreeMap<String, DateTime<Utc>>,
+    /// When every session running was last asked for its panes, with nothing
+    /// kept from an earlier listing, or nothing where that has not been done
+    /// or no provider answered. A release waits for one, because a session
+    /// can start with nothing to show for it. Not part of the JSON contract.
+    #[serde(skip)]
+    pub agents_listed_at: Option<DateTime<Utc>>,
+    /// When the next listing is due, where this was drawn from one kept from
+    /// an earlier collection. Carried for the loop, which has the agents
+    /// listed then whatever else it is waiting for. Not part of the JSON
+    /// contract.
+    #[serde(skip)]
+    pub agents_due_at: Option<DateTime<Utc>>,
+    /// The projects read for this only because the panes had come to name
+    /// other beads in them, which nothing asked for. Carried for the loop,
+    /// which asks for each again from the read it last had. Not part of the
+    /// JSON contract.
+    #[serde(skip)]
+    pub read_for_a_pane: BTreeSet<String>,
     /// Every project the config names, in the order it names them —
     /// including the ones no collection has reached yet.
     ///
@@ -796,6 +850,89 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether `other` says what this does of everything but when: the same
+    /// work, the same agents and the same projects read, whatever the
+    /// instants they were read and drawn at.
+    pub fn says_the_same_as(&self, other: &Snapshot) -> bool {
+        let Snapshot {
+            generated_at: _,
+            read_at,
+            vouched_elsewhere: _,
+            speaks_until: _,
+            agents_listed_at: _,
+            agents_due_at: _,
+            read_for_a_pane: _,
+            agents,
+            filter,
+            trees,
+            hidden_trees,
+            failed_projects,
+            unattributed,
+            unconfigured,
+            conflicts,
+            projects_named_without_git,
+            unanswered_by_the_watcher,
+            behind_the_journal,
+            watcher_down,
+            watched_by_unknown,
+            collected,
+            out_of_focus,
+            projects,
+            views,
+            scope,
+        } = self;
+        *agents == other.agents
+            && *filter == other.filter
+            && *failed_projects == other.failed_projects
+            && *unattributed == other.unattributed
+            && *unconfigured == other.unconfigured
+            && *conflicts == other.conflicts
+            && *projects_named_without_git == other.projects_named_without_git
+            && *unanswered_by_the_watcher == other.unanswered_by_the_watcher
+            && *behind_the_journal == other.behind_the_journal
+            && *watcher_down == other.watcher_down
+            && *watched_by_unknown == other.watched_by_unknown
+            && *out_of_focus == other.out_of_focus
+            && *projects == other.projects
+            && *views == other.views
+            && *scope == other.scope
+            && read_at.keys().eq(other.read_at.keys())
+            && *hidden_trees == other.hidden_trees
+            && *trees == other.trees
+            && *collected == other.collected
+    }
+
+    /// Whether every tree collected is one `other` holds too, rather than
+    /// one built again.
+    pub fn shares_its_trees_with(&self, other: &Snapshot) -> bool {
+        self.collected.len() == other.collected.len()
+            && self
+                .collected
+                .iter()
+                .zip(&other.collected)
+                .all(|(mine, theirs)| Arc::ptr_eq(mine, theirs))
+    }
+
+    /// The panes on no bead as `panes` have them now, where each is held as it
+    /// was when this was drawn and so is on no bead still.
+    pub fn on_no_bead_in(&self, panes: &[Pane]) -> (Vec<LoosePane>, Vec<UnconfiguredPane>) {
+        let listed = |key: &PaneKey| {
+            panes
+                .iter()
+                .find(|pane| pane.pane_id == key.id && pane.session == key.session)
+        };
+        let unattributed = self.unattributed.iter().filter_map(|was| {
+            let pane = listed(&was.pane)?;
+            Some(LoosePane::of(pane, &was.project, was.claim_refused))
+        });
+        let unconfigured = self.unconfigured.iter();
+        let unconfigured = unconfigured.filter_map(|was| listed(&was.pane));
+        (
+            unattributed.collect(),
+            unconfigured.map(UnconfiguredPane::of).collect(),
+        )
+    }
+
     /// The projects a run is about, before any of them has been read.
     ///
     /// What the first frame of a run is drawn from. Every other field is
@@ -839,10 +976,13 @@ impl Snapshot {
             watcher_down: false,
             watched_by_unknown: Vec::new(),
             collected: Vec::new(),
-            out_of_focus: BTreeSet::new(),
+            out_of_focus: Arc::default(),
             read_at: BTreeMap::new(),
             vouched_elsewhere: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
+            agents_listed_at: None,
+            agents_due_at: None,
+            read_for_a_pane: BTreeSet::new(),
             projects,
             views: Vec::new(),
             scope,

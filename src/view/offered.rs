@@ -74,6 +74,15 @@ impl Standing {
         }
     }
 
+    /// The bead before its agents have been listed since the reader came to
+    /// it, which leaves no word fresh enough to release its claim on.
+    pub fn before_a_listing(self) -> Self {
+        Standing {
+            releasable: false,
+            ..self
+        }
+    }
+
     /// Whether bd's `human` commands answer the bead.
     pub fn awaits_a_human(self) -> bool {
         self.needs_a_human && !self.closed
