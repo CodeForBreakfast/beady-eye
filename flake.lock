@@ -7,16 +7,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1793782897,
-        "narHash": "sha256-nfPAhOrqmEMHHmkrLzxFHbldeUrRRyJiPYtwOVoC6ao=",
+        "lastModified": 1797886234,
+        "narHash": "sha256-fWNbwm9yVvrroCy4KrhOcdc2YLdLiAzqFkrvkNhpSI4=",
         "owner": "gastownhall",
         "repo": "beads",
-        "rev": "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde",
+        "rev": "581c4b783230bee1a89d4f4818922f19881697cc",
         "type": "github"
       },
       "original": {
         "owner": "gastownhall",
-        "ref": "v1.3.4",
+        "ref": "v1.4.2",
         "repo": "beads",
         "type": "github"
       }

@@ -865,8 +865,8 @@ impl Reader<'_> {
     ///
     /// Every subcommand composed here is a read, and that rests on the command
     /// lines below rather than on bd. It does not mean a read leaves the
-    /// tracker alone, because bd writes to one on its own account. The pinned bd
-    /// 1.3.0 leaves two lock files behind even on a read it answers. A bd older
+    /// tracker alone, because bd writes to one on its own account. bd 1.3.0
+    /// leaves two lock files behind even on a read it answers. A bd older
     /// than 1.3.0 also rewrites `.beads/.local_version` and runs its schema
     /// auto-migration on finding itself newer than the bd that last opened that
     /// tracker, before the subcommand runs and whatever the subcommand is,

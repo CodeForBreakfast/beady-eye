@@ -8,11 +8,12 @@
     # nixpkgs pin is never read.
     #
     # The checks and the container image run this bd. A bd on a schema other
-    # than the tracker's cannot read it: an older one refuses a newer schema,
-    # and 1.3.0 fails every issue read on a v53 server for want of its `leases`
-    # table. So for the image, the pin and the tracker's schema move together —
-    # treat it as a schema decision, not a version bump.
-    beads.url = "github:gastownhall/beads/v1.3.4";
+    # than the tracker's cannot read it, and from 1.4 bd migrates a tracker
+    # only when `bd migrate schema` tells it to. So a pin that moves the schema
+    # ships in a release before any tracker moves. That release's notes say the
+    # image needs a migrated tracker, and whoever runs the image deploys it as
+    # they migrate theirs.
+    beads.url = "github:gastownhall/beads/v1.4.2";
     beads.inputs.nixpkgs.follows = "nixpkgs";
     # The dependency build is its own derivation here, and crane is what makes
     # one. It declares no inputs of its own, so it costs a lock entry and
@@ -161,22 +162,25 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # The beads release's go.mod pins modules with known CVEs that a later
-        # version fixes, so bd's build moves each past its fix with a patch to
-        # go.mod and go.sum. The module download then reads only that lockfile:
-        # no `go get` or `go mod tidy` runs under the pinned hash, because
-        # either lets the Go proxy choose a version. The patch is made outside
-        # the build by `go mod edit -require=<module>@<version>` and
-        # `go mod tidy` on beads' source, and is dropped once the beads pin
-        # carries the fixes itself.
+        # nixpkgs' Go is behind the fixes of known CVEs, so bd and the image's
+        # gh are built with a later one. It goes once nixpkgs carries 1.27.5.
+        goPastItsFixes = pkgs.go_1_27.overrideAttrs {
+          version = "1.27.5";
+          src = pkgs.fetchurl {
+            url = "https://go.dev/dl/go1.27.5.src.tar.gz";
+            hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
+          };
+        };
+        buildGoModule = pkgs.buildGo127Module.override { go = goPastItsFixes; };
+
         bd = (pkgs.extend (pkgs.lib.composeExtensions beads.overlays.default
           (final: prev: {
-            beads-unwrapped = prev.beads-unwrapped.override (prevArgs: {
-              buildGoModule = args: prevArgs.buildGoModule (args // {
-                patches = (args.patches or [ ])
-                  ++ [ ./nix/bd-modules-past-their-fixes.patch ];
-                vendorHash = "sha256-121rFtTwMUS/MPjAZ4I8wy57GgMPGytyZaBIVU1Ivbc=";
-              });
+            beads-unwrapped = (prev.beads-unwrapped.override { inherit buildGoModule; }).overrideAttrs (build: {
+              # beads' packaging sets go.mod's `go` line to the Go it builds
+              # with, and Go refuses a `toolchain` line naming the same one.
+              postPatch = build.postPatch + ''
+                go mod edit -toolchain=none
+              '';
             });
           }))).beads;
 
@@ -3697,20 +3701,14 @@ and a second line"
             git.buildInputs;
           makeFlags = git.makeFlags ++ [ "NO_OPENSSL=1" "NO_CURL=1" ];
         });
-        # nixpkgs' Go and gh are both behind the fixes of known CVEs, so the
-        # image's gh is built with a later Go and with its modules moved, by a
-        # patch made the way bd's is. The Go goes once nixpkgs carries 1.27.5,
-        # and the patch once its gh requires golang.org/x/net v0.64.0.
-        imageGo = pkgs.go_1_27.overrideAttrs {
-          version = "1.27.5";
-          src = pkgs.fetchurl {
-            url = "https://go.dev/dl/go1.27.5.src.tar.gz";
-            hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
-          };
-        };
-        imageGh = (pkgs.gh.override {
-          buildGoModule = pkgs.buildGo127Module.override { go = imageGo; };
-        }).overrideAttrs (gh: {
+        # nixpkgs' gh pins a module with known CVEs that a later version fixes,
+        # so its build moves the module past its fix with a patch to go.mod and
+        # go.sum. The module download then reads only that lockfile: no `go get`
+        # or `go mod tidy` runs under the pinned hash, because either lets the
+        # Go proxy choose a version. The patch is made outside the build by
+        # `go mod edit -require=<module>@<version>` and `go mod tidy` on gh's
+        # source, and goes once nixpkgs' gh requires golang.org/x/net v0.64.0.
+        imageGh = (pkgs.gh.override { inherit buildGoModule; }).overrideAttrs (gh: {
           patches = (gh.patches or [ ])
             ++ [ ./nix/gh-modules-past-their-fixes.patch ];
           vendorHash = "sha256-3Wg83fmfeiGVzxoDcsdVCaqhk30t38H2CbD2t8ZrS9g=";

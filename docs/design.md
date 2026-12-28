@@ -1835,7 +1835,7 @@ auto-migration on a store whose schema is behind it. With the flag it does
 neither: it opens the store read-only, and refuses a store whose schema is
 behind it rather than migrate it.
 
-Measured 2026-09-24 on bd 1.3.0, the version the flake pins, against throwaway
+Measured 2026-09-24 on bd 1.3.0, which the flake pinned then, against throwaway
 embedded stores in a temporary directory and never against a live tracker. The
 environment held only `PATH` and a throwaway `HOME`, so that `-C` alone
 resolved the tracker. It is bd's behaviour that decides every figure below, not
@@ -1899,8 +1899,8 @@ Three things follow, and what `bdi` claims is built on all three.
 behind is refused until something else migrates it, and it degrades in the
 meantime like any tracker whose read fails.
 
-**The migration is still silent and still one-shot, but it is no longer
-`bdi`'s to spend.** What migrated the store was the next bd run without
+**On bd 1.3 the migration is still silent and still one-shot, but it is no
+longer `bdi`'s to spend.** What migrated the store was the next bd run without
 `--readonly`: a plain `list --json`, exit 0, stdout parsing, nothing on stderr.
 It leaves the tracker at the new version, so every read after it is quiet, and
 damage a migration did is invisible from the moment after it happened.
