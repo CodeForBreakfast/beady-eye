@@ -48,6 +48,16 @@ fn a_home_naming_two_projects(named: &str, settings: &str) -> PathBuf {
 
 /// `bdi` run from arkham's checkout with `args`.
 fn bdi(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> Output {
+    bdi_exporting(home, tracker, args, &[])
+}
+
+/// The same, run from a shell that also exports `exported`.
+fn bdi_exporting(
+    home: &Path,
+    tracker: &ShimmedTracker,
+    args: &[&str],
+    exported: &[(&str, &str)],
+) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdi"))
         .args(args)
         .current_dir(home.join("arkham"))
@@ -57,6 +67,7 @@ fn bdi(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> Output {
         .env_remove("BDI_PROJECT")
         .env("XDG_RUNTIME_DIR", home)
         .envs(tracker.environment())
+        .envs(exported.iter().copied())
         .output()
         .expect("bdi runs")
 }
@@ -85,6 +96,46 @@ fn a_closed_bead_in_another_project_is_read_with_its_comments_and_dependents() {
     assert_eq!(tracker.calls_for("kadath"), [asked]);
     assert_eq!(tracker.calls_for("arkham"), Vec::<String>::new());
     std::fs::remove_dir_all(home).expect("the home is ours to remove");
+}
+
+/// bd is told of the server the config puts the project on, and of none where
+/// the config puts it on none. A server the caller exports never reaches it.
+#[test]
+fn only_the_config_says_which_server_a_read_reaches() {
+    let on_the_dolt_server =
+        "on_dolt_server = true\n\n[dolt]\nhost = \"db.example.invalid\"\nport = 3306\n";
+    let asked = "show --json --include-comments --include-dependents --id=kad-1";
+    for (named, settings, server) in [
+        ("server-from-the-caller", "", "-:- -"),
+        (
+            "server-from-the-config",
+            on_the_dolt_server,
+            "db.example.invalid:3306 1",
+        ),
+    ] {
+        let home = a_home_naming_two_projects(named, settings);
+        let tracker = ShimmedTracker::beside(&home);
+        tracker.answers_for("kadath", asked, A_CLOSED_BEAD);
+
+        let out = bdi_exporting(
+            &home,
+            &tracker,
+            &["read", "kadath", "show", "kad-1"],
+            &[
+                ("BEADS_DOLT_SERVER_HOST", "caller.example.invalid"),
+                ("BEADS_DOLT_SERVER_PORT", "3399"),
+                ("BEADS_DOLT_SERVER_MODE", "1"),
+            ],
+        );
+
+        assert!(out.status.success(), "{named}: {}", said(&out.stderr));
+        assert_eq!(
+            tracker.calls_with_the_server(),
+            [format!("{server} {asked}")],
+            "{named}"
+        );
+        std::fs::remove_dir_all(home).expect("the home is ours to remove");
+    }
 }
 
 #[test]

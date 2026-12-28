@@ -184,6 +184,9 @@ pub fn tracker_env(
     if let Some(server) = &project.server {
         env.extend(where_it_sits(server));
     }
+    if let Some(address) = &project.address {
+        env.extend(reached_at(&address.host, address.port));
+    }
     if project.events_journal {
         env.insert(EVENTS_JOURNAL_VAR.to_string(), "1".to_string());
     }
@@ -279,11 +282,26 @@ pub fn trackers_kept_here() -> Option<PathBuf> {
 /// The variables bd reads where a tracker sits before anything in its
 /// `.beads`, so they say it whatever an environment command produced.
 fn where_it_sits(server: &Server) -> Env {
+    let mut env = reached_at(&server.host, server.port);
+    env.insert(
+        "BEADS_DOLT_SERVER_DATABASE".to_string(),
+        server.database.clone(),
+    );
+    env.insert("BEADS_DOLT_SERVER_USER".to_string(), server.user.clone());
+    env
+}
+
+/// The variables that send bd to the Dolt server listening at `host` and
+/// `port`. bd 1.4.2 sends a password to a server only where something other
+/// than the checkout's own files names it, and these are how the config does.
+///
+/// The mode goes with them because bd takes a loopback host as naming no
+/// server, and would open embedded storage where the checkout names no mode.
+fn reached_at(host: &str, port: u16) -> Env {
     [
-        ("BEADS_DOLT_SERVER_HOST", server.host.clone()),
-        ("BEADS_DOLT_SERVER_PORT", server.port.to_string()),
-        ("BEADS_DOLT_SERVER_DATABASE", server.database.clone()),
-        ("BEADS_DOLT_SERVER_USER", server.user.clone()),
+        ("BEADS_DOLT_SERVER_HOST", host.to_string()),
+        ("BEADS_DOLT_SERVER_PORT", port.to_string()),
+        ("BEADS_DOLT_SERVER_MODE", "1".to_string()),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
@@ -637,6 +655,7 @@ mod tests {
     use super::*;
     use crate::collect::run::testing::{every_failure_kind, FakeRunner};
     use crate::collect::run::{FailureKind, RealRunner};
+    use crate::config::Address;
     use std::path::PathBuf;
 
     #[test]
@@ -680,6 +699,8 @@ mod tests {
             database: None,
             user: None,
             server: None,
+            on_dolt_server: false,
+            address: None,
             environment_command: None,
             credential_command: None,
             prefix: None,
@@ -1122,6 +1143,8 @@ mod tests {
             database: None,
             user: None,
             server: None,
+            on_dolt_server: false,
+            address: None,
             environment_command: None,
             credential_command: Some("op read the/password".to_string()),
             prefix: None,
@@ -1193,6 +1216,7 @@ mod tests {
                     "db.example.invalid".to_string()
                 ),
                 ("BEADS_DOLT_SERVER_PORT".to_string(), "3306".to_string()),
+                ("BEADS_DOLT_SERVER_MODE".to_string(), "1".to_string()),
                 (
                     "BEADS_DOLT_SERVER_DATABASE".to_string(),
                     "arkham".to_string()
@@ -1244,6 +1268,45 @@ mod tests {
             "the environment is entered in the directory kept for the tracker"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The config's address outranks one entering the directory produced, and
+    /// the tracker's database and user stay the checkout's to say. The mode
+    /// goes with them, because bd reads a loopback host without it as no
+    /// server at all where the checkout names no mode.
+    #[test]
+    fn a_checkout_on_the_dolt_server_is_read_at_the_address_the_config_gives() {
+        let project = Project {
+            on_dolt_server: true,
+            address: Some(Address {
+                host: "127.0.0.1".to_string(),
+                port: 3310,
+            }),
+            ..entered_with_direnv()
+        };
+        let runner = direnv_allowing().with(
+            &entering_the_directory(),
+            &exported(&[
+                ("BEADS_DOLT_SERVER_HOST", "db.example.invalid"),
+                ("BEADS_DOLT_SERVER_PORT", "3306"),
+                ("BEADS_DOLT_SERVER_DATABASE", "arkham"),
+            ]),
+        );
+
+        let env = tracker_env(&runner, &project, None, None).unwrap();
+
+        assert_eq!(
+            env,
+            Env::from(
+                [
+                    ("BEADS_DOLT_SERVER_HOST", "127.0.0.1"),
+                    ("BEADS_DOLT_SERVER_PORT", "3310"),
+                    ("BEADS_DOLT_SERVER_MODE", "1"),
+                    ("BEADS_DOLT_SERVER_DATABASE", "arkham"),
+                ]
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+            )
+        );
     }
 
     /// Two entries naming one database keep one directory, and a collection
@@ -1330,6 +1393,8 @@ mod tests {
             database: None,
             user: None,
             server: None,
+            on_dolt_server: false,
+            address: None,
             environment_command: None,
             credential_command: Some(command.to_string()),
             prefix: None,

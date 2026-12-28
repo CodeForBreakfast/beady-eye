@@ -164,6 +164,16 @@ pub struct Project {
     /// and `[dolt]` once the whole config has been read.
     #[serde(skip)]
     pub server: Option<Server>,
+    /// Whether this checkout's tracker is on the server `[dolt]` names.
+    ///
+    /// Per project because `[dolt]` is one server and the checkouts may be on
+    /// several, or on none.
+    #[serde(default)]
+    pub on_dolt_server: bool,
+    /// Where bd reaches the server this checkout's tracker is on, settled
+    /// from `on_dolt_server` and `[dolt]` once the whole config has been read.
+    #[serde(skip)]
+    pub address: Option<Address>,
     /// A command that runs another command in the environment this project's
     /// tracker is read in — `direnv exec .`, `nix develop -c`, `mise exec --`.
     /// `bdi` appends the probe that reads the environment back, so the config
@@ -357,19 +367,23 @@ impl Project {
                 .as_ref()
                 .map(|command| command.words().into_iter().map(str::to_string).collect()),
             server: self.server.clone(),
+            address: self.address.clone(),
         }
     }
 }
 
 /// The directory a project's tracker is read in, the environment command it
-/// is read through, and the server it sits on where it has no checkout: what
-/// decides which tracker bd reaches.
+/// is read through, the server it sits on where it has no checkout, and where
+/// its checkout's server listens where the config says: what decides which
+/// tracker bd reaches.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Reach {
     pub path: PathBuf,
     pub environment_command: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Server>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Address>,
 }
 
 /// How `bdi` reads the herdr app's terminals.
@@ -381,8 +395,8 @@ pub struct Hc {
     pub session_label: Option<String>,
 }
 
-/// The Dolt server that every project naming a `database` sits on, named as
-/// bd's own `dolt.host`, `dolt.port` and `dolt.user` name it.
+/// The Dolt server that every project naming a `database` sits on, and every
+/// checkout that says `on_dolt_server`, named as bd's own `dolt.host`, `dolt.port` and `dolt.user` name it.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dolt {
@@ -415,24 +429,59 @@ impl Dolt {
         if database.is_empty() || database == ".." || database.contains(['/', '\\']) {
             anyhow::bail!("{name}'s database {database:?} is not a database name");
         }
-        let Some(host) = &self.host else {
-            anyhow::bail!("{name} names a database, but [dolt] names no host to find it on");
-        };
-        let Some(port) = self.port else {
-            anyhow::bail!("{name} names a database, but [dolt] names no port to find it on");
-        };
+        let Address { host, port } = self.address_for(&format!("{name} names a database"))?;
         let Some(user) = project.user.clone().or_else(|| self.user.clone()) else {
             anyhow::bail!(
                 "{name} names a database, but neither it nor [dolt] names a user to read it as"
             );
         };
         Ok(Some(Server {
-            host: host.clone(),
+            host,
             port,
             database: database.clone(),
             user,
         }))
     }
+
+    /// Where bd reaches this server for `project`, or nothing for a project
+    /// that is not a checkout said to be on it.
+    fn address_of(&self, project: &Project) -> anyhow::Result<Option<Address>> {
+        let name = &project.name;
+        if !project.on_dolt_server {
+            return Ok(None);
+        }
+        if project.database.is_some() {
+            anyhow::bail!(
+                "{name} names a database, which is on the [dolt] server already; remove \
+                 on_dolt_server"
+            );
+        }
+        self.address_for(&format!("{name} says on_dolt_server"))
+            .map(Some)
+    }
+
+    /// Where this server listens, or a refusal that opens with what `asked`
+    /// for it.
+    fn address_for(&self, asked: &str) -> anyhow::Result<Address> {
+        let Some(host) = &self.host else {
+            anyhow::bail!("{asked}, but [dolt] names no host to find it on");
+        };
+        let Some(port) = self.port else {
+            anyhow::bail!("{asked}, but [dolt] names no port to find it on");
+        };
+        Ok(Address {
+            host: host.clone(),
+            port,
+        })
+    }
+}
+
+/// Where a Dolt server listens, as bd is told it with `BEADS_DOLT_SERVER_HOST`
+/// and `_PORT`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Address {
+    pub host: String,
+    pub port: u16,
 }
 
 /// Where one tracker sits on a Dolt server, as bd is told it with
@@ -1314,6 +1363,7 @@ impl Config {
         let mut cfg: Config = table.try_into()?;
         for project in &mut cfg.projects {
             project.server = cfg.dolt.server_of(project)?;
+            project.address = cfg.dolt.address_of(project)?;
             project.poll = project.poll.beside(project.serve);
             if let Some(repo) = &project.repo {
                 if !names_a_repository(repo) {
@@ -1834,6 +1884,8 @@ path = "/home/user/dev/kadath"
                     database: None,
                     user: None,
                     server: None,
+                    on_dolt_server: false,
+                    address: None,
                     environment_command: None,
                     credential_command: Some("secret-tool lookup tracker arkham".to_string()),
                     prefix: None,
@@ -1850,6 +1902,8 @@ path = "/home/user/dev/kadath"
                     database: None,
                     user: None,
                     server: None,
+                    on_dolt_server: false,
+                    address: None,
                     environment_command: None,
                     credential_command: Some(
                         "cat /home/user/dev/kadath/.beads-password".to_string()
@@ -2294,6 +2348,8 @@ when = { labels = "human-move", issue_type = "gate" }
             database: None,
             user: None,
             server: None,
+            on_dolt_server: false,
+            address: None,
             environment_command: None,
             credential_command: None,
             prefix: None,
@@ -2709,6 +2765,100 @@ path = "/home/user/kadath"
         };
 
         assert_ne!(on("db.example.invalid"), on("other.example.invalid"));
+    }
+
+    /// The checkout still says which database and user are the tracker's, so
+    /// the entry takes no more from `[dolt]` than where the server listens.
+    #[test]
+    fn a_checkout_said_to_be_on_the_dolt_server_is_reached_at_its_address() {
+        let cfg = Config::from_toml(
+            r#"
+[dolt]
+host = "db.example.invalid"
+port = 3306
+user = "reader"
+
+[[projects]]
+name = "arkham"
+path = "/home/user/arkham"
+on_dolt_server = true
+
+[[projects]]
+name = "dunwich"
+path = "/home/user/dunwich"
+"#,
+        )
+        .expect("parses");
+
+        let reached: Vec<_> = cfg
+            .projects
+            .iter()
+            .map(|p| (p.address.clone(), p.server.clone()))
+            .collect();
+        assert_eq!(
+            reached,
+            [
+                (
+                    Some(Address {
+                        host: "db.example.invalid".to_string(),
+                        port: 3306,
+                    }),
+                    None
+                ),
+                (None, None),
+            ]
+        );
+    }
+
+    /// The watcher and the view compare how each reaches a project, so an
+    /// entry moved onto the server is not taken for the one before the move.
+    #[test]
+    fn a_checkout_on_the_dolt_server_does_not_reach_as_one_that_is_not() {
+        let reaching = |on_dolt_server: bool| {
+            Config::from_toml(&format!(
+                "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\n[[projects]]\nname = \"arkham\"\npath = \"/home/user/arkham\"\non_dolt_server = {on_dolt_server}\n"
+            ))
+            .expect("parses")
+            .projects[0]
+                .reach()
+        };
+
+        assert_ne!(reaching(true), reaching(false));
+    }
+
+    #[test]
+    fn a_checkout_on_a_dolt_server_the_config_does_not_place_is_refused() {
+        for (dolt, missing) in [
+            ("", "host"),
+            ("[dolt]\nhost = \"db.example.invalid\"\n", "port"),
+        ] {
+            let err = Config::from_toml(&format!(
+                "{dolt}[[projects]]\nname = \"arkham\"\npath = \"/home/user/arkham\"\non_dolt_server = true\n"
+            ))
+            .unwrap_err()
+            .to_string();
+
+            assert!(
+                err.contains("arkham") && err.contains(missing),
+                "got: {err}"
+            );
+        }
+    }
+
+    /// A project naming a database already sits on the `[dolt]` server, so
+    /// the key could only repeat it or contradict it.
+    #[test]
+    fn a_project_naming_a_database_and_on_dolt_server_is_refused() {
+        let err = Config::from_toml(
+            "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n[[projects]]\nname = \"arkham\"\ndatabase = \"arkham\"\non_dolt_server = true\n",
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            err.contains("arkham") && err.contains("on_dolt_server"),
+            "got: {err}"
+        );
     }
 
     #[test]

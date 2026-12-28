@@ -739,7 +739,7 @@ enum Line {
         as_of: Option<DateTime<Utc>>,
         tracker: TrackerState,
         protocol: Option<u32>,
-        reach: Option<Reach>,
+        reach: Option<Box<Reach>>,
         #[serde(default)]
         watching: bool,
         #[serde(default)]
@@ -1079,7 +1079,7 @@ impl Watcher {
                     }
                 };
                 told.as_of = as_of;
-                told.reach = reach;
+                told.reach = reach.map(|reach| *reach);
                 told.watching = watching;
                 told.lapsed = lapsed;
                 told.seq = seq;

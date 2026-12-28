@@ -5657,6 +5657,51 @@ const CLOSED: &str = "close -- dun-0tp";
 /// The config's table naming the one actor a writable `bdi web` writes as.
 const WRITES_AS_CARTER: &str = "[web]\nactor = \"carter\"\n";
 
+/// A writable run tells bd of the server the config puts the project on, and
+/// of none where the config puts it on none, for its reads and its writes
+/// alike. A server the shell that started `bdi web` exports never reaches bd.
+#[test]
+fn only_the_config_says_which_server_a_writable_web_reaches() {
+    let on_the_dolt_server =
+        "on_dolt_server = true\n[dolt]\nhost = \"db.example.invalid\"\nport = 3306\n";
+    for (named, settings, server) in [
+        ("web-server-from-the-caller", "", "-:- - "),
+        (
+            "web-server-from-the-config",
+            on_the_dolt_server,
+            "db.example.invalid:3306 1 ",
+        ),
+    ] {
+        let home =
+            a_home_naming_one_project_settled(named, &format!("{settings}{WRITES_AS_CARTER}"));
+        let tracker = a_tracker_taking_the_comment(&home);
+        let (_web, address) = bdi_web(
+            &home,
+            &tracker,
+            &["--writes"],
+            None,
+            &[
+                ("BEADS_DOLT_SERVER_HOST", "caller.example.invalid"),
+                ("BEADS_DOLT_SERVER_PORT", "3399"),
+                ("BEADS_DOLT_SERVER_MODE", "1"),
+            ],
+        );
+        until_it_has_read(&address);
+
+        the_comment_posted_to(&address);
+
+        let calls = tracker.calls_with_the_server();
+        assert!(
+            calls.contains(&format!("{server}{COMMENTED}")),
+            "{named}: {calls:?}"
+        );
+        assert!(
+            calls.iter().all(|call| call.starts_with(server)),
+            "{named}: {calls:?}"
+        );
+    }
+}
+
 /// A database the shell that started `bdi web` exports never reaches bd, so
 /// a comment lands where the project's own config says. Only the project's
 /// tracker has an answer, so a redirected write is refused.

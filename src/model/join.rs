@@ -834,6 +834,8 @@ mod tests {
             database: None,
             user: None,
             server: None,
+            on_dolt_server: false,
+            address: None,
             environment_command: None,
             credential_command: None,
             prefix: None,

@@ -1284,6 +1284,7 @@ mod tests {
                 ".".to_string(),
             ]),
             server: None,
+            address: None,
         };
         let line: Value = serde_json::from_str(&freshness_line(
             "dunwich",

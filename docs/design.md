@@ -93,7 +93,7 @@ coin one — and say so.**
 | **freshness** | *coined* | how stale one project's rows are, said beside its name: a mark for how the read of it is going, and how long ago the rows were last read. Neither `bd` nor herdr has a word for it. |
 | **armed** | *coined* | a project set to ask to be read again at a known instant. Neither project names it: the ask is `bdi`'s own. Armed by the read that came back and disarmed by the ask it makes, so a project always has a read outstanding or an ask armed — a project with neither is a project nothing will ever read again. A project with a producer and no poll is never armed. |
 | **hold** | *coined* | the minute a view goes on drawing what a watcher that has gone last said of each project, before it reads the project itself (see *A view reads through the watcher*). Neither project has a watcher to lose. |
-| **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, and the server and database where the entry names a database in place of a checkout. Together they decide the tracker bd reaches. Neither project names them together. |
+| **reach** | *coined* | the `path` and `environment_command` a project's config entry gives, the server and database where the entry names a database in place of a checkout, and the server's address where a checkout's entry says `on_dolt_server`. Together they decide the tracker bd reaches. Neither project names them together. |
 | **written** | *coined* | a project `bdi` has just made a light-touch write to: a `written <project>` line on the watcher's socket. The watcher reads the project again, and tells no watch of it how current it is until a read begun since the line has come back. Neither project names this: the channel is `bdi`'s own. |
 | **covered** | *coined* | a project something outside `bdi` has said it is watching, with nothing changed: a `covered <project>` line on the inbound channel. A covered line, and a read of the project coming back, each vouch for its rows for `[changes] covered_for_seconds`. The first covered line stands down the poll of a project that says nothing about `poll`, for the rest of the run. A project that does not poll and that nothing has vouched for in that time has **lapsed**, and its mark says so. Neither project names this: the channel is `bdi`'s own. |
 | **look** | *coined* | a view's check, about once a second, for what no project's news tells of: an agent, a herdr session or the clock having moved something drawn. It lists the agents that are due and collects only where one has (see *What starts a collection*). Neither project has a word for it. |
@@ -1469,6 +1469,7 @@ reproduce, and the rungs compose rather than excluding one another:
 | `environment_command = "…"` | what that command produces, `bdi` appending its own `env -0` to read it back |
 | both commands | what the environment command produces, with the credential command run inside it and its stdout replacing the password |
 | `database = "…"` in place of a `path` | any of the above, entered in a directory `bdi` keeps for the database, with the server `[dolt]` names set in bd's `BEADS_DOLT_SERVER_*` variables over whatever the environment holds |
+| `on_dolt_server = true` beside a `path` | any of the above, with the host and port `[dolt]` names, and server mode, set over whatever the environment holds |
 
 A project read by `database` has no checkout, and so no git remotes from
 which gh could take the repository a gate naming none waits in. Its entry
@@ -3011,7 +3012,8 @@ config gives the project, which together decide the tracker bd reaches, with
 the command as a list of words. A project read from its server with no
 checkout adds `server`, which holds its `host` and `database`, and its `port`
 and `user` where the config names them. Its `path` is then the directory
-`bdi` keeps for that database. A consumer watching one bead is sent its
+`bdi` keeps for that database. A checkout whose entry says `on_dolt_server`
+adds `address` instead, with the `host` and `port` `[dolt]` names. A consumer watching one bead is sent its
 project's freshness line.
 
 `protocol` is the version of every line the watcher sends about a watch. A
