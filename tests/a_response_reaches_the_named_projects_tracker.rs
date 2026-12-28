@@ -21,6 +21,13 @@ const RESPONDED: &str = "human respond kad-1 -r yes";
 /// from a file. The shim answers nothing for it, so the response goes inline.
 const ASKED_WHAT_IT_TAKES: &str = "human respond --help";
 
+/// A server exported by whoever runs `bdi`.
+const A_SERVER_THE_CALLER_CHOSE: [(&str, &str); 3] = [
+    ("BEADS_DOLT_SERVER_HOST", "caller.example.invalid"),
+    ("BEADS_DOLT_SERVER_PORT", "3399"),
+    ("BEADS_DOLT_SERVER_MODE", "1"),
+];
+
 /// A `HOME` whose config names two projects, each in a directory of its own,
 /// with `kadath` settled by `settings`.
 fn a_home_naming_two_projects(named: &str, settings: &str) -> PathBuf {
@@ -314,6 +321,60 @@ fn a_response_reaches_a_tracker_on_a_server() {
         .join(".cache/beady-eye/trackers/kadath/.beads/metadata.json")
         .exists());
     std::fs::remove_dir_all(home).expect("the home is ours to remove");
+}
+
+/// A server the caller exports is as much a choice of tracker as a database
+/// is, so none of it reaches bd.
+#[test]
+fn a_server_the_caller_exports_never_reaches_bd() {
+    let home = a_home_naming_two_projects("respond-ignores-exported-server", "");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("kadath", RESPONDED, CLOSED);
+
+    let out = bdi_exporting(
+        &home,
+        &tracker,
+        "bd kadath human respond kad-1 -r yes",
+        &A_SERVER_THE_CALLER_CHOSE,
+    );
+
+    assert!(out.status.success(), "{}", said(&out.stderr));
+    assert_eq!(
+        tracker.calls_with_the_server(),
+        [
+            format!("-:- - {ASKED_WHAT_IT_TAKES}"),
+            format!("-:- - {RESPONDED}")
+        ]
+    );
+}
+
+/// bd 1.4.2 sends no password to a server that only the checkout's own files
+/// name, so a project the config puts on the `[dolt]` server has bd told of
+/// that server, whatever the caller exports.
+#[test]
+fn a_checkout_on_the_dolt_server_is_written_to_on_the_server_the_config_names() {
+    let home = a_home_naming_two_projects(
+        "respond-on-the-dolt-server",
+        "on_dolt_server = true\n\n[dolt]\nhost = \"db.example.invalid\"\nport = 3306\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.answers_for("kadath", RESPONDED, CLOSED);
+
+    let out = bdi_exporting(
+        &home,
+        &tracker,
+        "bd kadath human respond kad-1 -r yes",
+        &A_SERVER_THE_CALLER_CHOSE,
+    );
+
+    assert!(out.status.success(), "{}", said(&out.stderr));
+    assert_eq!(
+        tracker.calls_with_the_server(),
+        [
+            format!("db.example.invalid:3306 1 {ASKED_WHAT_IT_TAKES}"),
+            format!("db.example.invalid:3306 1 {RESPONDED}")
+        ]
+    );
 }
 
 /// What bd says and how it exits are the caller's, so a widget can tell a
