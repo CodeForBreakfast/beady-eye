@@ -40,6 +40,7 @@ pub struct ShimmedTracker {
     called_for: PathBuf,
     journalled: PathBuf,
     acted: PathBuf,
+    server: PathBuf,
     unanswered: PathBuf,
     hangs_while: PathBuf,
     holding: PathBuf,
@@ -61,6 +62,7 @@ impl ShimmedTracker {
             called_for: beside.join("bd-called-for"),
             journalled: beside.join("bd-journalled"),
             acted: beside.join("bd-acted"),
+            server: beside.join("bd-server"),
             unanswered: beside.join("bd-unanswered"),
             hangs_while: beside.join("bd-hangs"),
             holding: beside.join("bd-holding"),
@@ -92,6 +94,10 @@ impl ShimmedTracker {
         environment.push((
             "BDI_SHIM_BD_ACTED".to_string(),
             self.acted.display().to_string(),
+        ));
+        environment.push((
+            "BDI_SHIM_BD_SERVER".to_string(),
+            self.server.display().to_string(),
         ));
         environment.push((
             "BDI_SHIM_BD_UNANSWERED".to_string(),
@@ -279,6 +285,16 @@ impl ShimmedTracker {
     /// under.
     pub fn acted_calls(&self) -> Vec<String> {
         std::fs::read_to_string(&self.acted)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Every call `bd` was asked, each after the server it was told the
+    /// tracker sits on, as `host:port mode` with `-` for each it was not told.
+    pub fn calls_with_the_server(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.server)
             .unwrap_or_default()
             .lines()
             .map(str::to_string)
