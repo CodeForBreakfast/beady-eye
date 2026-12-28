@@ -162,20 +162,9 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # nixpkgs' Go is behind the fixes of known CVEs, so bd and the image's
-        # gh are built with a later one. It goes once nixpkgs carries 1.27.5.
-        goPastItsFixes = pkgs.go_1_27.overrideAttrs {
-          version = "1.27.5";
-          src = pkgs.fetchurl {
-            url = "https://go.dev/dl/go1.27.5.src.tar.gz";
-            hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
-          };
-        };
-        buildGoModule = pkgs.buildGo127Module.override { go = goPastItsFixes; };
-
         bd = (pkgs.extend (pkgs.lib.composeExtensions beads.overlays.default
           (final: prev: {
-            beads-unwrapped = (prev.beads-unwrapped.override { inherit buildGoModule; }).overrideAttrs (build: {
+            beads-unwrapped = prev.beads-unwrapped.overrideAttrs (build: {
               # beads' packaging sets go.mod's `go` line to the Go it builds
               # with, and Go refuses a `toolchain` line naming the same one.
               postPatch = build.postPatch + ''
@@ -3701,23 +3690,11 @@ and a second line"
             git.buildInputs;
           makeFlags = git.makeFlags ++ [ "NO_OPENSSL=1" "NO_CURL=1" ];
         });
-        # nixpkgs' gh pins a module with known CVEs that a later version fixes,
-        # so its build moves the module past its fix with a patch to go.mod and
-        # go.sum. The module download then reads only that lockfile: no `go get`
-        # or `go mod tidy` runs under the pinned hash, because either lets the
-        # Go proxy choose a version. The patch is made outside the build by
-        # `go mod edit -require=<module>@<version>` and `go mod tidy` on gh's
-        # source, and goes once nixpkgs' gh requires golang.org/x/net v0.64.0.
-        imageGh = (pkgs.gh.override { inherit buildGoModule; }).overrideAttrs (gh: {
-          patches = (gh.patches or [ ])
-            ++ [ ./nix/gh-modules-past-their-fixes.patch ];
-          vendorHash = "sha256-3Wg83fmfeiGVzxoDcsdVCaqhk30t38H2CbD2t8ZrS9g=";
-        });
         imageRoot = pkgs.buildEnv {
           name = "beady-eye-image-root";
           paths = [
             beady-eye
-            imageGh
+            pkgs.gh
             bd
             imageGit
             pkgs.bash
