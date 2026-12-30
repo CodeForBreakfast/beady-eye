@@ -915,15 +915,16 @@ impl Watcher {
         unanswered
     }
 
-    /// The watcher has said nothing for its patience, so every project it has
-    /// left unanswered has had its wait, whether or not a caller's own ran
-    /// out first.
+    /// The watcher has said nothing for its patience, so it is given up on.
+    /// Every project it has left unanswered has had its wait, whether or not
+    /// a caller's own ran out first.
     fn fell_silent(&mut self) {
         let unanswered = self
             .asked
             .iter()
             .filter(|project| !self.current.contains_key(*project));
         self.slow_to_answer.extend(unanswered.cloned());
+        self.hang_up();
     }
 
     /// What a wait that ran out on a project says of it. A run that stays
@@ -3675,6 +3676,24 @@ path = "/srv/work/dunwich"
 
         assert!(is_not_waited_on(&shared), "waited again");
         shared.stop();
+    }
+
+    /// A watcher that has gone quiet is not one still reading, from the
+    /// moment it is given up on.
+    #[test]
+    fn a_one_shot_reads_for_itself_as_soon_as_a_watcher_once_heard_is_given_up_on() {
+        let (run, mut watcher) = UnixStream::pair().expect("a pair of sockets");
+        let from = BufReader::new(run.try_clone().expect("a second handle"));
+        let shared = listening(None, ["dunwich"], Finished::Whole, ENDLESS_PATIENCE, None);
+        assert!(shared.said().connected(run));
+        writeln!(watcher, r#"{{"line":"alive"}}"#).expect("the run reads");
+
+        watch(from, &shared, SHORT_PATIENCE, None);
+
+        assert!(matches!(
+            shared.answer_within("dunwich", ENDLESS_PATIENCE),
+            Reply::Unanswered
+        ));
     }
 
     #[test]
