@@ -236,12 +236,13 @@ def tree_run(opts, environment, directory):
             sys.stderr.buffer.write(terminal.heard)
 
         # Before the keys, which can scroll everything a refresh redraws away.
-        pressed, own = terminal.press(opts.refresh.encode())
-        full = terminal.settle(COLLECTION_SETTLES, terminal.frame() or
-                               sys.exit("the refresh drew nothing"))
-        yield "refresh, wall", (full - pressed) * 1000
-        yield "refresh, own processor time", (own_processor_time(terminal.pid) - own) * 1000
-        yield "peak memory after a refresh too, MiB", status_kib(terminal.pid, "VmHWM") / 1024
+        if opts.refresh:
+            pressed, own = terminal.press(opts.refresh.encode())
+            full = terminal.settle(COLLECTION_SETTLES, terminal.frame() or
+                                   sys.exit("the refresh drew nothing"))
+            yield "refresh, wall", (full - pressed) * 1000
+            yield "refresh, own processor time", (own_processor_time(terminal.pid) - own) * 1000
+            yield "peak memory after a refresh too, MiB", status_kib(terminal.pid, "VmHWM") / 1024
 
         for _ in range(opts.presses):
             pressed, own = terminal.press(opts.key.encode())
@@ -316,7 +317,7 @@ def main():
     taking.add_argument("--runs", type=int, default=10)
     taking.add_argument("--presses", type=int, default=100, help="of the key in each tree run, or as many as reach the last row")
     taking.add_argument("--key", default="j")
-    taking.add_argument("--refresh", default="\x12")
+    taking.add_argument("--refresh", default="\x12", help="empty for an executable that has no such key")
     taking.add_argument("--argument", action="append", default=[], help="given to the tree")
     taking.add_argument("--frame-end", default=RATATUI_ENDS_A_FRAME, metavar="REGEX")
     taking.add_argument("--show", action="store_true", help="write what the tree drew to stderr")
