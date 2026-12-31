@@ -1,0 +1,160 @@
+/// The trees one read of a tracker is drawn as.
+namespace bdi.model
+
+/// The rows of a tree, then the beads it loops back to and those that name one nobody holds.
+priv fn told(a: Answers, tree: Tree) -> str {
+    let out = rows(a, tree)
+    let .Some(found) = tree.found else { return out }
+    for at in found.cycles { out.push(" loops at ${a.bead(found.beads[at]).id}") }
+    for at in found.with_orphaned { out.push(" orphan ${a.bead(found.beads[at]).id}") }
+    out
+}
+
+priv fn trees_with(config: bdi.config.Config, held: Vec<Vec<bdi.tracker.Bead>>, panes: Vec<bdi.agents.Pane>) -> Vec<str> {
+    let a = answers(config, held)
+    let all: Vec<str> = [told(a, tree) for tree in a.trees(config, Listed.of(panes, config, OutOfReach {}))]
+    all.sort()
+    all
+}
+
+/// The trees drawn of ark's beads, with nobody at work.
+priv fn trees_of(beads: Vec<bdi.tracker.Bead>) -> Vec<str> { trees_with(config(["ark"]), [beads.clone()], []) }
+
+priv fn in_status(move b: bdi.tracker.Bead, status: bdi.tracker.Status) -> bdi.tracker.Bead { bdi.tracker.Bead { status: status.clone(), ..b } }
+
+/// A closed bead under each of `parents`, the first of which its row calls its parent.
+priv fn done_under(id: str, parents: Vec<str>) -> bdi.tracker.Bead {
+    let out = closed(bead(id, if parents.is_empty() { "" } else { parents[0] }, []))
+    for i in 1..parents.len() { out.dependencies.push(waits_on(parents[i], .ParentChild)) }
+    out
+}
+
+test "every unfinished bead is drawn, in the tree it hangs under, and finished work alone draws none" {
+    let beads: Vec<bdi.tracker.Bead> = [
+        closed(bead("ark-7", "", [])), bead("ark-7.1", "ark-7", []), closed(bead("ark-8", "", [])), closed(bead("ark-8.1", "ark-8", [])),
+        in_status(bead("ark-9", "", []), .Deferred), in_status(bead("ark-10", "", []), .Pinned), in_status(bead("ark-11", "", []), .Hooked),
+        bdi.tracker.Bead { ephemeral: true, ..bead("ark-wisp-a", "", []) }, bead("ark-wisp-a.1", "ark-wisp-a", []), closed(bdi.tracker.Bead { ephemeral: true, ..bead("ark-wisp-b", "", []) }),
+    ]
+    assert trees_of(beads) == ["ark-11", "ark-7 .ark-7.1", "ark-9", "ark-wisp-a .ark-wisp-a.1"].to_vec()
+    assert trees_of([bead("ark-1", "", []), bead("ark-1.1", "ark-1", [])]) == ["ark-1 .ark-1.1"].to_vec()
+    assert trees_of([bead("ark-lone", "", [])]) == ["ark-lone"].to_vec()
+}
+
+test "a chain of beads with no parent is one tree, whoever is on the last of it" {
+    let chain: Vec<bdi.tracker.Bead> = [bead("ark-c1", "", ["ark-c2"]), bead("ark-c2", "", ["ark-c3"]), bead("ark-c3", "", ["ark-c4"]), bead("ark-c4", "", ["ark-c5"]), bead("ark-c5", "", [])]
+    let whole = "ark-c1 .ark-c2 ..ark-c3 ...ark-c4 ....ark-c5"
+    assert trees_of(chain) == [whole.clone()].to_vec()
+    assert trees_with(config(["ark"]), [chain.clone()], [pane("w1", "/srv/ark", "ark-c5")]) == [whole.clone()].to_vec()
+    // One the config names stands in a tree of its own as well.
+    let named = config(["ark"])
+    named.projects[0].explicit_roots = ["ark-c3"]
+    assert trees_with(named, [chain], []) == [whole, "ark-c3 .ark-c4 ..ark-c5"].to_vec()
+}
+
+test "a bead only a closed one places is drawn under that" {
+    assert trees_of([closed(bead("ark-5", "", ["ark-5.1"])), bead("ark-5.1", "", [])]) == ["ark-5 .ark-5.1"].to_vec()
+}
+
+test "a loop is one tree, and says where it was cut" {
+    assert trees_of([bead("ark-1", "", ["ark-2"]), bead("ark-2", "", ["ark-1"])]) == ["ark-1 .ark-2 loops at ark-1"].to_vec()
+}
+
+test "a chain of parents that comes round is drawn from where it repeats" {
+    // The rows name each other as parent, and no edge says so.
+    let looping: Vec<bdi.tracker.Bead> = [bdi.tracker.Bead { parent: .Some("ark-7.1"), ..closed(bead("ark-7", "", [])) }, bdi.tracker.Bead { parent: .Some("ark-7"), ..claimed(bead("ark-7.1", "", []), "") }]
+    assert trees_of(looping) == ["ark-7.1"].to_vec()
+}
+
+test "a bead that lost its parent is a root, even where another bead waits on it" {
+    assert trees_of([bead("ark-2", "", ["ark-7.9"]), bead("ark-7.9", "ark-404", []), bead("ark-7", "", [])]) == ["ark-2 .ark-7.9 orphan ark-7.9", "ark-7", "ark-7.9 orphan ark-7.9"].to_vec()
+}
+
+test "finished work that lost a parent is drawn from the top of what is left around it" {
+    assert trees_of([closed(bead("ark-5", "", [])), done_under("ark-5.1", ["ark-404", "ark-5"])]) == ["ark-5 .ark-5.1 orphan ark-5.1"].to_vec()
+    assert trees_of([done_under("ark-3", ["ark-404"]), done_under("ark-3.1", ["ark-3", "ark-405"])]) == ["ark-3 .ark-3.1 orphan ark-3 orphan ark-3.1"].to_vec()
+}
+
+test "finished work under a loop is drawn from inside it, beside any top there is, and once" {
+    let looped = [done_under("ark-9", ["ark-9b"]), done_under("ark-9b", ["ark-9"])].to_vec()
+    let under = looped.clone()
+    under.push(done_under("ark-9.1", ["ark-9", "ark-404"]))
+    assert trees_of(under) == ["ark-9 .ark-9.1 .ark-9b loops at ark-9 orphan ark-9.1"].to_vec()
+
+    let both = looped.clone()
+    both.push(closed(bead("ark-6", "", [])))
+    both.push(done_under("ark-6.1", ["ark-6", "ark-9", "ark-404"]))
+    assert trees_of(both) == ["ark-6 .ark-6.1 orphan ark-6.1", "ark-9 .ark-6.1 .ark-9b loops at ark-9 orphan ark-6.1"].to_vec()
+
+    // The lost bead is met before the loop it is under, and the loop draws it.
+    let before = looped.clone()
+    before.push(done_under("ark-2a", ["ark-9", "ark-404"]))
+    assert trees_of(before) == ["ark-9 .ark-2a .ark-9b loops at ark-9 orphan ark-2a"].to_vec()
+}
+
+test "finished work is drawn for a parent it lost, and for nothing else it names" {
+    assert trees_of([closed(bead("ark-2", "", ["ark-404"]))]).is_empty()
+    let related = closed(bead("ark-2", "", []))
+    related.dependencies.push(bdi.tracker.Dependency { on: "ark-404", project: .None, edge: .None })
+    assert trees_of([related]).is_empty()
+}
+
+test "a bead a tree draws is not a root as well for having lost another parent" {
+    let twice = claimed(bead("ark-7.1", "ark-7", []), "")
+    twice.dependencies.push(waits_on("ark-404", .ParentChild))
+    assert trees_of([bead("ark-7", "", []), twice]) == ["ark-7 .ark-7.1 orphan ark-7.1"].to_vec()
+}
+
+test "a root the config names is drawn once, only in its project, and is told missing where it is not held" {
+    let both = config(["ark", "dun"])
+    both.projects[0].explicit_roots = ["ark-7", "x-4", "ark-404"]
+    let done = closed(bead("x-4", "", []))
+    assert trees_with(both, [[bead("ark-7", "", []), done.clone()], [bead("x-1", "", []), done]], []) == ["ark-404?", "ark-7", "x-1", "x-4"].to_vec()
+}
+
+test "a root nobody holds is never hidden" {
+    let ark = config(["ark"])
+    ark.projects[0].explicit_roots = ["ark-404"]
+    let trees = answers(ark, [[bead("ark-7", "", [])]]).trees(ark, nobody(ark))
+    assert trees.any({ tree => tree.root == "ark-404" && tree.found.is_none() && tree.is_shown(.LiveAgents, .Answering([])) })
+}
+
+test "an edge that names its own project nests as one that names none" {
+    assert trees_of([bead("ark-1", "", ["ark:ark-2", "ark:ark-9"]), bead("ark-2", "", [])]) == ["ark-1 .ark-2 orphan ark-1"].to_vec()
+}
+
+test "a pane draws the tree its bead is in, for the project the pane is in and no other" {
+    let both = config(["ark", "dun"])
+    let done = closed(bead("x-4", "", []))
+    let held: Vec<Vec<bdi.tracker.Bead>> = [[bead("ark-7", "", []), closed(bead("ark-7.3", "ark-7", [])), done.clone()], [bead("x-1", "", []), done]]
+    let without = ["ark-7 .ark-7.3", "x-1"].to_vec()
+    assert trees_with(both, held, []) == without
+    assert trees_with(both, held, [pane("w1", "/srv/ark", "x-4")]) == ["ark-7 .ark-7.3", "x-1", "x-4"].to_vec()
+    for (cwd, names) in [("/srv/ark", "ark-7.3"), ("/srv/elsewhere", "x-4"), ("/srv/ark", "reviewing the docs")] {
+        assert (names.clone(), trees_with(both, held, [pane("w1", cwd, names)])) == (names.clone(), without.clone())
+    }
+    let s = look(both, answers(both, held), [pane("w1", "/srv/ark", "reviewing the docs")], OutOfReach {})
+    assert s.loose.len() == 1 && s.loose[0].pane.key == at("w1")
+}
+
+test "what is ready and what blocks a bead are the tracker's word, though the blocker is in no tree" {
+    let ark = config(["ark"])
+    let a = answers(ark, [[]])
+    let ready: Set<str> = Set.new()
+    ready.insert("ark-2")
+    let blocked_by: Map<str, Vec<str>> = Map.new()
+    blocked_by.insert("ark-1", ["ark-9"])
+    a.take(.{ at: 0 }, bdi.tracker.Answer { beads: [bead("ark-1", "", []), bead("ark-2", "", [])], ready, blocked_by })
+    let s = look(ark, a, [], OutOfReach {})
+    let (one, two) = (s.of(.{ project: .{ at: 0 }, at: 0 }), s.of(.{ project: .{ at: 0 }, at: 1 }))
+    assert !one.ready && one.blocked_by == ["ark-9"] && two.ready && two.blocked_by.is_empty()
+}
+
+test "two trackers may hold beads of one name, and each project is drawn from its own" {
+    let both = config(["ark", "dun"])
+    let a = answers(both, [[bead("x-1", "", ["x-2"]), bead("x-2", "", [])], [bead("x-1", "", []), bead("x-2", "x-1", [])]])
+    assert [(tree.project.at, rows(a, tree)) for tree in a.trees(both, nobody(both))] == [(0u64, "x-1 .x-2"), (1u64, "x-1 .x-2")].to_vec()
+    // One that holds nothing draws nothing, and one that was not read is not said to be.
+    let empty = answers(both, [])
+    empty.take(.{ at: 0 }, bdi.tracker.Answer { beads: [], ready: Set.new(), blocked_by: Map.new() })
+    assert empty.trees(both, nobody(both)).is_empty() && empty.is_read(.{ at: 0 }) && !empty.is_read(.{ at: 1 })
+}
