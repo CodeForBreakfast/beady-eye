@@ -48,7 +48,9 @@ first and capture against that. `tests/fixtures/` and the docs' worked examples
 share one invented vocabulary; extend it rather than starting a second.
 
 To run `bdi`, or anything else, on the same input every time with no tracker
-and no agents, use [the invented dataset](docs/invented-dataset.md).
+and no agents, use [the invented dataset](docs/invented-dataset.md). To find out
+whether another executable gives what `bdi` gives on it, use [the
+comparison](docs/compared-with-bdi.md).
 
 [CLAUDE.md](CLAUDE.md) has the working notes on the traps: what a pty test must
 do about draining the terminal, and how an absence assertion goes wrong on this

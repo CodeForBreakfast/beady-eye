@@ -30,6 +30,8 @@
 //! * the screen put back together from what reached the wire, as the row a
 //!   word is on or as every row's text — [`row_of`], [`rows_of`],
 //!   [`rows_drawn`];
+//! * the whole of what a terminal shows, colours and attributes with the text,
+//!   whatever bytes drew it — [`screen::Screen`];
 //! * a run's open descriptors counted, and the run brought to its open-files
 //!   limit from outside it — [`descriptors`].
 //!
@@ -45,6 +47,7 @@
 #[cfg(target_os = "linux")]
 pub mod descriptors;
 pub mod driver;
+pub mod screen;
 pub mod shims;
 pub mod web;
 

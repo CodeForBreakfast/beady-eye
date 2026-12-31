@@ -68,7 +68,13 @@ pub const A_NOTCH_DOWN: &[u8] = b"\x1b[<65;1;1M";
 struct Said {
     at: Duration,
     bytes: Vec<u8>,
+    /// How many bytes it had written with these.
+    so_far: usize,
 }
+
+/// Many times what any run here draws. A run that writes more goes on being
+/// drained, and what it writes from then on is not kept.
+const KEPT: usize = 1 << 28;
 
 /// Where in what `bdi` has said a test is reading from. Handed out by
 /// [`Driven::send`], so what a keystroke was answered with can be asked for
@@ -95,6 +101,9 @@ pub struct Mark {
 /// then moves it there.
 const THE_CURSOR_HIDDEN: &[u8] = b"\x1b[?25l";
 const THE_CURSOR_SHOWN: &[u8] = b"\x1b[?25h";
+
+/// More bytes than showing the cursor and moving it take.
+const THE_END_OF_A_FRAME: usize = 32;
 
 /// What ratatui writes first when the terminal has changed size, flushed on
 /// its own before it paints anything.
@@ -283,6 +292,7 @@ impl Driven {
         let giving_up = Instant::now() + patience;
         while Instant::now() < giving_up {
             self.hear_what_is_waiting();
+            assert!(!self.has_said_too_much(), "bdi never stops drawing");
             if satisfied(self) {
                 return;
             }
@@ -399,6 +409,14 @@ impl Driven {
         }
     }
 
+    /// The place before anything `bdi` has said.
+    pub fn start(&self) -> Mark {
+        Mark {
+            at: 0,
+            whole_screen: false,
+        }
+    }
+
     /// Read until `bdi` has died, and hand back everything it wrote after
     /// `since`.
     ///
@@ -451,6 +469,12 @@ impl Driven {
             ),
             |driven| super::contains(&driven.everything(), ENTER_ALTERNATE_SCREEN),
         );
+        self.send_now(keys)
+    }
+
+    /// The same, for a test that has seen for itself that what is running is
+    /// ready for a key.
+    pub fn send_now(&mut self, keys: &[u8]) -> Mark {
         let mut said = self.said.lock().expect("the drain is running");
         hear_what_is_waiting(&self.terminal, self.started, &mut said);
         let at = Mark {
@@ -522,6 +546,52 @@ impl Driven {
             }
         });
         answer
+    }
+
+    /// What `bdi` has written after `since`, with `since` moved on past it, so
+    /// that a test keeping up with a long run copies each byte once.
+    pub fn heard_since(&self, since: &mut Mark) -> Vec<u8> {
+        self.heard_between(since, None)
+    }
+
+    /// The same, and nothing written after `until`.
+    pub fn heard_until(&self, since: &mut Mark, until: Mark) -> Vec<u8> {
+        self.heard_between(since, Some(until.at))
+    }
+
+    fn heard_between(&self, since: &mut Mark, until: Option<usize>) -> Vec<u8> {
+        let said = self.said.lock().expect("the drain is running");
+        let until = until.unwrap_or(said.len());
+        let heard = said[since.at..until]
+            .iter()
+            .flat_map(|said| said.bytes.iter().copied())
+            .collect();
+        since.at = until;
+        heard
+    }
+
+    /// Whether `bdi` has written more than is kept of it.
+    pub fn has_said_too_much(&self) -> bool {
+        let said = self.said.lock().expect("the drain is running");
+        said.last().is_some_and(|last| last.so_far > KEPT)
+    }
+
+    /// Whether what [`Driven::answer_to`] waits for has arrived.
+    pub fn has_answered(&self, since: Mark) -> bool {
+        if since.whole_screen {
+            return the_answer(&self.said_since(since), true).is_some();
+        }
+        // The end of a frame is in the last of what was said, so a wait that
+        // asks this again and again copies no more than that.
+        let said = self.said.lock().expect("the drain is running");
+        let mut last = Vec::new();
+        for run in said[since.at..].iter().rev() {
+            last.splice(0..0, run.bytes.iter().copied());
+            if last.len() >= THE_END_OF_A_FRAME {
+                break;
+            }
+        }
+        ends_a_frame(&last)
     }
 
     /// Everything `bdi` wrote after `since`, as it stands now.
@@ -626,6 +696,10 @@ impl Drop for Driven {
     /// to empty, and the only handle to the far end is the one this holds:
     /// stopping first is a `wait` for a child that cannot finish dying.
     fn drop(&mut self) {
+        // It leads a group of its own, so whatever it started goes with it.
+        if let Ok(None) = self.child.try_wait() {
+            unsafe { libc::kill(-self.pid(), libc::SIGKILL) };
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.draining.store(false, Ordering::Relaxed);
@@ -676,7 +750,7 @@ fn drain_into(
         let hung_up = polling.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
         let mut said = said.lock().expect("the drain owns what it heard");
         match read_now(terminal, started) {
-            Some(heard) => said.push(heard),
+            Some(heard) => keep(&mut said, heard),
             // Nothing left, on a pty nothing will write to again.
             None if hung_up => return,
             None => {}
@@ -688,8 +762,12 @@ fn drain_into(
 /// drain appends through, so no read is in flight and nothing read is
 /// unappended: what this leaves behind is a pty a read would find empty.
 fn hear_what_is_waiting(terminal: &OwnedFd, started: Instant, said: &mut Vec<Said>) {
-    while let Some(waiting) = read_now(terminal, started) {
-        said.push(waiting);
+    // One that is never empty is left to the drain once no more of it is kept.
+    while said.last().is_none_or(|last| last.so_far <= KEPT) {
+        let Some(waiting) = read_now(terminal, started) else {
+            return;
+        };
+        keep(said, waiting);
     }
 }
 
@@ -708,7 +786,20 @@ fn read_now(terminal: &OwnedFd, started: Instant) -> Option<Said> {
     (read > 0).then(|| Said {
         at: started.elapsed(),
         bytes: buffer[..read as usize].to_vec(),
+        so_far: 0,
     })
+}
+
+fn keep(said: &mut Vec<Said>, mut heard: Said) {
+    let before = said.last().map_or(0, |last| last.so_far);
+    if before > KEPT {
+        return;
+    }
+    heard.so_far = before + heard.bytes.len();
+    if heard.so_far > KEPT {
+        heard.bytes.clear();
+    }
+    said.push(heard);
 }
 
 /// Everything said after a mark, or after a resize everything from the last
@@ -726,8 +817,8 @@ fn the_answer(said: &[u8], whole_screen: bool) -> Option<&[u8]> {
     ends_a_frame(answer).then_some(answer)
 }
 
-/// Whether nothing but the cursor's move follows the cursor being hidden or
-/// shown, which is the last thing a frame writes.
+/// Whether a frame's last bytes are there: the cursor hidden, or shown and
+/// then moved.
 fn ends_a_frame(said: &[u8]) -> bool {
     let Some(toggled) = said
         .windows(THE_CURSOR_HIDDEN.len())
@@ -736,7 +827,7 @@ fn ends_a_frame(said: &[u8]) -> bool {
         return false;
     };
     match &said[toggled + THE_CURSOR_HIDDEN.len()..] {
-        [] => true,
+        [] => said[toggled..].starts_with(THE_CURSOR_HIDDEN),
         [b'\x1b', b'[', at @ .., b'H'] => at.iter().all(|b| b.is_ascii_digit() || *b == b';'),
         _ => false,
     }
