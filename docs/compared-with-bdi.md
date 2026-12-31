@@ -92,9 +92,8 @@ adds what no size of the dataset holds:
   copy that opens by the rule in force at the start is checked.
 - **The band** that shows an agent's pane.
 - **How far down the forest is scrolled when `F` puts it back.** In `bdi` that
-  depends on how long the bead was focused for. The suite focuses on what is
-  selected there again, which has to be the same bead, and then types `g` and
-  compares the forest from its first row.
+  depends on how long the bead was focused for. The suite focuses on a terminal
+  tall enough for the whole forest, and compares all of it there.
 - **A screen that comes right and then goes wrong** before the next key, if that
   key puts it right again.
 - **What is drawn while projects are being read,** and anything that needs the

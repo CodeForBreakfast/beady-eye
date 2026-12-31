@@ -35,7 +35,6 @@ const TOLD_OF_A_VALUE: usize = 200;
 pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &[&str]) {
     let [bdi, other] = [("bdi", bdi), ("it", other)].map(|(named, executable)| {
         let printing = dataset.path().join(format!("printed-by-{named}"));
-        let _alone = alone();
         Printing::by(
             named,
             dataset.run(executable, arguments),
@@ -81,6 +80,7 @@ impl Printing {
                 print_no_more_than(at_most)
             });
         }
+        let _alone = alone();
         let ran = command.spawn().expect("the run starts");
         Self {
             named,
@@ -138,9 +138,15 @@ fn differences(bdi: &Output, other: &Output) -> Vec<String> {
     if bdi.status != other.status {
         found.push(format!("bdi: {}, it: {}", bdi.status, other.status));
     }
-    let [bdi_said, it_said] = [bdi, other].map(|ran| String::from_utf8_lossy(&ran.stderr));
-    if bdi_said != it_said {
-        found.push(format!("on stderr, bdi: {bdi_said:?}, it: {it_said:?}"));
+    if bdi.stderr != other.stderr {
+        let from = first_apart(&bdi.stderr, &other.stderr);
+        let [bdi, it] = [bdi, other].map(|ran| {
+            let told = ran.stderr[from..].iter().take(TOLD_OF_A_VALUE).copied();
+            String::from_utf8_lossy(&told.collect::<Vec<u8>>()).into_owned()
+        });
+        found.push(format!(
+            "on stderr from byte {from}, bdi: {bdi:?}, it: {it:?}"
+        ));
     }
     let wrote = serde_json::from_slice(&bdi.stdout).expect("bdi writes JSON");
     match serde_json::from_slice(&other.stdout) {
@@ -148,6 +154,14 @@ fn differences(bdi: &Output, other: &Output) -> Vec<String> {
         Err(why) => found.push(format!("it wrote no JSON: {why}")),
     }
     found
+}
+
+fn first_apart(one: &[u8], other: &[u8]) -> usize {
+    let shared = one
+        .iter()
+        .zip(other)
+        .take_while(|(one, other)| one == other);
+    shared.count()
 }
 
 /// Every place two values differ, by its path from the top.

@@ -35,14 +35,12 @@ const TOLD: usize = 8;
 pub enum Step {
     /// One key, as a terminal sends it.
     Key(&'static str),
-    /// `F`, which puts back the forest a bead was focused in, with that bead
-    /// selected. It has to be the last step.
+    /// `F`, which puts back the forest a bead was focused in.
     ///
-    /// How far down the forest comes back depends on whether `bdi` had
-    /// finished building the focused tree when it was left, and it scrolls
-    /// once more if it has yet to build the forest again. Nothing on the
-    /// screen says either. So the selection is compared by focusing on it
-    /// again, and the forest from its first row, which `g` goes to.
+    /// On a terminal too short for all of it, how far down it comes back
+    /// depends on whether `bdi` had finished building the focused tree when
+    /// it was left, which nothing on the screen says. So this is for a
+    /// terminal that all of it fits on.
     ForestPutBack,
     /// Each character of this, as a key of its own.
     Typed(&'static str),
@@ -132,7 +130,7 @@ impl SideBySide {
         });
         // This takes `bdi`'s band away and gives its rows to the tree. An
         // executable with no band has nothing to do for it.
-        both.press("t", reading);
+        both.press("t", reading, |before, now| before != now);
         let whole = &both.bdi.shows;
         assert!(whole.is_alternate, "bdi draws on the ordinary screen");
         assert!(
@@ -145,11 +143,16 @@ impl SideBySide {
     pub fn walk(&mut self, steps: &[Step]) {
         for step in steps {
             match *step {
-                Step::Key(key) => self.press(key, ANSWERING),
-                Step::ForestPutBack => self.put_the_forest_back(),
+                Step::Key(key) => self.press(key, ANSWERING, |before, now| before != now),
+                // The foot says at once that nothing is focused, and the bead
+                // that was is selected. The forest follows, so its words are
+                // waited for.
+                Step::ForestPutBack => self.press("F", ANSWERING, |before, now| {
+                    words_above_the_foot(before) != words_above_the_foot(now)
+                }),
                 Step::Typed(keys) => {
                     for key in keys.chars() {
-                        self.press(&key.to_string(), ANSWERING);
+                        self.press(&key.to_string(), ANSWERING, |before, now| before != now);
                     }
                 }
                 Step::Resized(rows, columns) => self.resize(rows, columns),
@@ -158,13 +161,14 @@ impl SideBySide {
     }
 
     /// Type `key` at both, and wait until `bdi` has answered it and the other
-    /// shows the same.
-    fn press(&mut self, key: &str, patience: Duration) {
+    /// shows the same. `answers` says, of `bdi`'s screens before and after,
+    /// whether the second holds the whole answer.
+    fn press(&mut self, key: &str, patience: Duration, answers: fn(&Seen, &Seen) -> bool) {
         self.done.push(key.escape_debug().to_string());
         let before = self.bdi.shows.clone();
         let since = self.bdi.driven.send_now(key.as_bytes());
         self.other.driven.send_now(key.as_bytes());
-        self.wait_for_the_answer(&before, since, patience);
+        self.wait_for_the_answer(since, patience, |now| answers(&before, now));
     }
 
     fn resize(&mut self, rows: u16, columns: u16) {
@@ -176,44 +180,22 @@ impl SideBySide {
             drawing.shows = drawing.screen.seen();
             drawing.driven.resize(rows, columns)
         });
-        self.wait_for_the_answer(&before, since, ANSWERING);
+        self.wait_for_the_answer(since, ANSWERING, |now| before != *now);
     }
 
     /// Every step has to change the screen, because a `bdi` that has yet to
     /// answer could not otherwise be told from one that has.
-    fn wait_for_the_answer(&mut self, before: &Seen, since: Mark, patience: Duration) {
+    fn wait_for_the_answer(
+        &mut self,
+        since: Mark,
+        patience: Duration,
+        is_whole: impl Fn(&Seen) -> bool,
+    ) {
         self.wait(patience, "bdi has answered", |bdi, _| {
-            bdi.driven.has_answered(since) && bdi.shows != *before
+            bdi.driven.has_answered(since) && is_whole(&bdi.shows)
         });
         self.wait(patience, "both show the same screen", |bdi, other| {
             bdi.shows == other.shows
-        });
-    }
-
-    fn put_the_forest_back(&mut self) {
-        self.leave_the_focus();
-        self.press("F", ANSWERING);
-        self.leave_the_focus();
-        self.press("g", ANSWERING);
-    }
-
-    /// The foot says at once that nothing is focused, and the bead that was
-    /// is selected. The forest follows, so its words are waited for.
-    fn leave_the_focus(&mut self) {
-        self.done.push("F".into());
-        let focused = words_above_the_foot(&self.bdi.shows);
-        for drawing in [&mut self.bdi, &mut self.other] {
-            drawing.driven.send_now(b"F");
-        }
-        let is_back = |drawing: &Drawing| words_above_the_foot(&drawing.shows) != focused;
-        self.wait(ANSWERING, "both have put the forest back", |bdi, other| {
-            let foot = |drawing: &Drawing| drawing.shows.rows.last().cloned();
-            // Wherever each is scrolled to, the same forest fills as many rows.
-            is_back(bdi)
-                && is_back(other)
-                && blank_rows(&bdi.shows) == blank_rows(&other.shows)
-                && foot(bdi) == foot(other)
-                && bdi.shows.cursor == other.shows.cursor
         });
     }
 
@@ -256,8 +238,9 @@ impl SideBySide {
         }
         let giving_up = Instant::now() + ANSWERING;
         let [bdi, other] = [&mut self.bdi, &mut self.other].map(|drawing| loop {
-            if let Some(exited) = drawing.driven.exited() {
-                drawing.look();
+            let exited = drawing.driven.exited();
+            drawing.look();
+            if let Some(exited) = exited {
                 let unfinished = drawing.screen.unfinished().escape_ascii();
                 assert!(
                     unfinished.clone().next().is_none(),
@@ -281,11 +264,6 @@ impl SideBySide {
             differences(bdi.1, other.1).join("\n")
         );
     }
-}
-
-fn blank_rows(seen: &Seen) -> usize {
-    let rows = words_above_the_foot(seen);
-    rows.iter().filter(|row| row.is_empty()).count()
 }
 
 fn words_above_the_foot(seen: &Seen) -> Vec<String> {

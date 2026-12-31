@@ -150,8 +150,9 @@ const SEARCHING: &[Step] = &[
     Key(ENTER),
 ];
 
+/// This and the next stay on the terminal that the whole forest fits on, for
+/// the reason [`ForestPutBack`] gives.
 const FOCUSING: &[Step] = &[
-    AN_ORDINARY_SIZE,
     Key("/"),
     Typed("Reopen THE old"),
     Key(ENTER),
@@ -163,12 +164,12 @@ const FOCUSING: &[Step] = &[
 
 /// On a bead some way down a tree, which is then drawn as the root of its own.
 const FOCUSING_DEEPER: &[Step] = &[
-    AN_ORDINARY_SIZE,
     Key("/"),
     Typed("claimed twice"),
     Key(ENTER),
     Key("F"),
     ForestPutBack,
+    Key("j"),
 ];
 
 const CHANGING_SIZE: &[Step] = &[
