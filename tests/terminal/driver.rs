@@ -741,7 +741,11 @@ fn drain_into(
 /// drain appends through, so no read is in flight and nothing read is
 /// unappended: what this leaves behind is a pty a read would find empty.
 fn hear_what_is_waiting(terminal: &OwnedFd, started: Instant, said: &mut Vec<Said>) {
-    while let Some(waiting) = read_now(terminal, started) {
+    // One that is never empty is left to the drain once no more of it is kept.
+    while said.last().is_none_or(|last| last.so_far <= KEPT) {
+        let Some(waiting) = read_now(terminal, started) else {
+            return;
+        };
         keep(said, waiting);
     }
 }

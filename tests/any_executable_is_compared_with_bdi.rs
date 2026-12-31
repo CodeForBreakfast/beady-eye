@@ -546,6 +546,7 @@ mod a_screen {
             ("a\x1b[31;1m ", "a "),
             ("\x1b[7;41m ", "\x1b[7;42m "),
             ("\x1b[7;31m ", "\x1b[41m "),
+            ("\x1b[7;3;31m ", "\x1b[41m "),
             ("\x1b[58;5;1ma", "a"),
             // A row filled to its end, and the one after it.
             ("0123456789a", "0123456789\r\na"),
@@ -585,6 +586,20 @@ mod a_screen {
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("at column 0"), "{found:?}");
         assert!(found[0].contains("BOLD"), "{found:?}");
+    }
+
+    #[test]
+    fn of_another_size_is_told_apart_where_the_words_are_the_same() {
+        let [mut one, mut other] = [Screen::new(3, 10), Screen::new(2, 12)];
+        [&mut one, &mut other].map(|screen| screen.take(b"a"));
+        assert_eq!(
+            differences(&one.seen(), &other.seen()),
+            [
+                "bdi: 3 rows, it: 2",
+                "row 0: bdi: 10 wide, it: 12",
+                "row 1: bdi: 10 wide, it: 12",
+            ]
+        );
     }
 
     #[test]

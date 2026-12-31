@@ -133,13 +133,13 @@ impl SideBySide {
         let has_read = |drawing: &Drawing| {
             !drawing.shows.row(foot).is_empty() && !drawing.shows.text().contains(BEING_READ)
         };
-        both.wait(reading, "both have read every project", |bdi, other| {
-            bdi.driven.has_answered(start) && has_read(bdi) && has_read(other)
-        });
         // The band is under the tree, so until it is gone only the top of the
         // screen is the same with a band and without.
-        both.wait(reading, "both show the same first row", |bdi, other| {
-            bdi.shows.rows[0] == other.shows.rows[0]
+        both.wait(reading, "both have read every project", |bdi, other| {
+            bdi.driven.has_answered(start)
+                && has_read(bdi)
+                && has_read(other)
+                && bdi.shows.rows[0] == other.shows.rows[0]
         });
         assert!(shows_the_band(&both.bdi.shows), "bdi draws no band");
         // This takes `bdi`'s band away and gives its rows to the tree. An
@@ -306,6 +306,10 @@ pub fn differences(bdi: &Seen, other: &Seen) -> Vec<String> {
             screen(other)
         ));
     }
+    if bdi.rows.len() != other.rows.len() {
+        let high = (bdi.rows.len(), other.rows.len());
+        found.push(format!("bdi: {} rows, it: {}", high.0, high.1));
+    }
     if bdi.cursor != other.cursor {
         found.push(format!(
             "the cursor: bdi: {:?}, it: {:?}",
@@ -318,9 +322,12 @@ pub fn differences(bdi: &Seen, other: &Seen) -> Vec<String> {
         }
         let (says, it_says) = (bdi.row(at), other.row(at));
         found.push(if says == it_says {
-            let column = (0..row.len())
-                .find(|column| row[*column] != its[*column])
-                .expect("the rows differ in a cell");
+            let apart = row.iter().zip(its).position(|(cell, it)| cell != it);
+            let Some(column) = apart else {
+                let wide = (row.len(), its.len());
+                found.push(format!("row {at}: bdi: {} wide, it: {}", wide.0, wide.1));
+                continue;
+            };
             let look = |cell: &Cell| format!("{:?} {:?}", cell.text, cell.look);
             format!(
                 "row {at}: {says}\n  at column {column}\n  bdi: {}\n  it:  {}",

@@ -62,6 +62,9 @@ impl Cell {
     fn as_seen(&self) -> Self {
         let mut seen = self.clone();
         let look = &mut seen.look;
+        if seen.text == " " {
+            look.attributes -= Modifier::ITALIC;
+        }
         let shows = look.attributes.intersection(SHOWN_WITHOUT_TEXT);
         if seen.text == " " && shows.is_empty() {
             look.text = Color::Reset;
