@@ -1,0 +1,182 @@
+/// The forest drawn from one bead.
+namespace bdi.view
+
+/// Everything, focused on `id`.
+priv fn forest_focused(filter: bdi.model.Filter, id: str) -> Forest {
+    let f = Forest.new(forest_everything(), filter)
+    forest_press_on(mut f, id, .FocusOrNot)
+    assert f.is_focused() && on(f) == id
+    f
+}
+
+/// What is drawn of the projects without the focus, and of the groups below them.
+const FOREST_ELSEWHERE: str = """
+▾ fer  ✓ 0s ago
+  └── ⚠ 1 unclaimed pane
+      └── ◍ p9 working  /srv/fer
+▾ ⚠ 1 project could not be read
+  └── fer: this project's credential command failed · nothing was read
+▾ ⚠ 1 pane working outside every configured project
+  └── ◍ pF working  /srv/spike
+▾ ⚠ 1 conflicting claim
+  └── ark · ark-7.1: claimed by 2 panes: p3 in default, p4 in default · none is shown on it
+"""
+
+test "a focus leaves no other root and no quiet tree, and every pane and group where it was" {
+    let f = forest_focused(.LiveAgents, "ark-7")
+    let quiet = "  └── ⚠ 2 unclaimed panes\n      ├── ◍ p3 working  ark-7.1  /srv/ark  a claim on this pane was refused\n      └── ◍ p4 working  ark-7.1  /srv/ark  a claim on this pane was refused\n"
+    let below = FOREST_ELSEWHERE.trim()
+    assert forest_shape(f) == "▾ ark  ✓ 0s ago  4/9  2 agents  ⚠ 1\n  ├── ○ ark-7\n  │   ├── ⚠ 1 bead depends on a bead not in this tree\n  │   ├─▸ ○ .1\n  │   ├─▸ ○ .7\n  │   ├── ✓ .4\n  │   └─▸ ✓ 3 more finished beads with no agent\n$quiet$below\n"
+    let g = forest_focused(.LiveAgents, "ark-7.1")
+    assert forest_shape(g) == "▾ ark  ✓ 0s ago  0/3\n  ├─▸ ○ ark-7.1\n  │   └── ⚠ 1 bead depends on a bead not in this tree\n$quiet$below\n"
+}
+
+test "a project without the focus counts nothing of the roots held back in it" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_go_to_a_quiet_tree(mut f)
+    f.apply(.FocusOrNot)
+    // A quiet tree is drawn where a root is, and the group it was in with it.
+    assert forest_told(f)[0] == "▾ ark  ✓ 0s ago" && forest_shape(f).contains("▾ hbr  ✓ 0s ago  0/2\n  └─▸ ○ hbr-3\n") && count(f, "no live agent") == 0
+}
+
+test "a bead focused on under a root is told whole, and those under it against it" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_press_on(mut f, "ark-7.1", .Fold)
+    f.apply(.FocusOrNot)
+    let rooted = forest_shape(f)
+    assert rooted.contains("  ├── ○ ark-7.1\n  │   ├── ⚠ 1 bead depends on a bead not in this tree\n  │   ├── ○ .1\n  │   └── ○ .2\n")
+    press(mut f, [.Move(.Last), .Move(.First)])
+    assert forest_shape(f) == rooted
+}
+
+test "leaving a focus goes back to its bead from anywhere, and to the folds as they are" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_step_to(mut f, forest_line_of(f, "▾ fer"))
+    f.apply(.Fold)
+    let was = forest_shape(f)
+    forest_press_on(mut f, "ark-7", .FocusOrNot)
+    press(mut f, [.Move(.Last), .FocusOrNot])
+    assert forest_shape(f) == was && on(f) == "ark-7" && was.contains("▸ fer")
+    f.apply(.FocusOrNot)
+    forest_press_on(mut f, "ark-7.1", .Fold)
+    f.apply(.FocusOrNot)
+    assert !f.is_focused() && forest_fold(f, "ark-7.1") == .Some(.Open)
+    forest_press_on(mut f, "ark-7", .FocusOrNot)
+    assert forest_fold(f, "ark-7.1") == .Some(.Open)
+}
+
+test "once the bead focused on has gone the next press focuses afresh" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_press_on(mut f, "ark-7.1", .Fold)
+    forest_press_on(mut f, "ark-7.1.1", .FocusOrNot)
+    f.refresh(forest_everything_of(forest_without(FOREST_STATION, "ark-7.1.1"), FOREST_HARBOUR))
+    assert !f.is_focused() && count(f, "1 tree with no live agent") == 1
+    forest_press_on(mut f, "ark-7.1", .FocusOrNot)
+    assert f.is_focused() && count(f, "1 tree with no live agent") == 0
+}
+
+test "a tracker that refuses leaves the focus, the reader and every other project as they were, until it answers" {
+    let f = forest_focused(.All, "hbr-3")
+    let was = forest_shape(f)
+    // The lines over it move while it cannot be read.
+    f.refresh(forest_everything_of("ark-1 @p1", "!"))
+    let said = forest_told_at(f, f.selected)
+    assert f.is_focused() && said == "  └── ⚠ hbr-3  this project's credential command failed · nothing was read"
+    assert count(f, "ark-1") == 0 && forest_line_of(f, "◍ p9") > 0 && forest_fold_at(f, f.selected).is_none()
+    f.refresh(forest_everything())
+    assert forest_shape(f) == was && on(f) == "hbr-3"
+}
+
+test "a focus on a bead that is moved draws what focusing on it there would" {
+    let moved = forest_marked(forest_without(FOREST_STATION, "ark-7.1.2"), "ark-7.7", "\nark-7.1.2 ^ark-7")
+    let followed = Forest.new(forest_everything(), .LiveAgents)
+    forest_press_on(mut followed, "ark-7.1", .Fold)
+    forest_press_on(mut followed, "ark-7.1.2", .FocusOrNot)
+    followed.refresh(forest_everything_of(moved, FOREST_HARBOUR))
+    let there = Forest.new(forest_everything_of(moved, FOREST_HARBOUR), .LiveAgents)
+    forest_press_on(mut there, "ark-7.1.2", .FocusOrNot)
+    assert forest_shape(followed) == forest_shape(there)
+    // A root filed under another is followed as well.
+    let f = forest("hbr-3\nhbr-9\nhbr-9.1 ^hbr-9 ready")
+    forest_press_on(mut f, "hbr-9", .FocusOrNot)
+    f.refresh(look(staged("hbr-3\nhbr-9 ^hbr-3\nhbr-9.1 ^hbr-9 ready")))
+    assert f.is_focused() && forest_beads(f) == "hbr-9 hbr-9.1"
+}
+
+test "a bead focused on that is closed is still the root" {
+    let f = forest_focused(.LiveAgents, "ark-7.1")
+    f.refresh(forest_everything_of(forest_marked(FOREST_STATION, "ark-7.1", "closed"), FOREST_HARBOUR))
+    assert f.is_focused() && forest_beads(f) == "ark-7.1" && forest_says(f, "ark-7.1").contains("1/3")
+}
+
+test "a run roots nothing" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    let was = forest_shape(f)
+    forest_step_to(mut f, forest_line_of(f, "3 more finished"))
+    f.apply(.FocusOrNot)
+    assert !f.is_focused() && forest_shape(f) == was
+}
+
+test "a focus on a bead from a run, or on one under a bead in it, leaves the rest of the run drawn nowhere" {
+    for (holds, other, id) in [(FOREST_STATION, "ark-7.3", "ark-7.2"), (FOREST_DEPOT, "dep-1.3", "dep-1.2.1")] {
+        let f = forest_on(holds, [std.text.split_whitespace(holds)[0].clone()])
+        f.apply(.FoldAll(.All(.Open)))
+        forest_press_on(mut f, id, .FocusOrNot)
+        assert forest_beads(f) == id && count(f, "more finished") == 0 && sought(mut f, other) == "nowhere"
+    }
+}
+
+test "a root nobody holds is not drawn beside a focus" {
+    let f = Forest.new(forest_with_a_missing_root("ark-1", "dun-1", "dun-7"), .All)
+    forest_press_on(mut f, "dun-1", .FocusOrNot)
+    assert count(f, "dun-7") == 0
+}
+
+test "a search counts what is under the focus from its top, and can go to every one" {
+    let f = forest_focused(.LiveAgents, "ark-7.1")
+    let _ = sought(mut f, "ark-7")
+    f.apply(.Move(.First))
+    assert sought(mut f, "ark-7.") == "ark-7.1 1/3" && stepped(mut f, true) == "ark-7.1.1 2/3" && stepped(mut f, true) == "ark-7.1.2 3/3"
+    f.apply(.Move(.Last))
+    assert stepped(mut f, true) == "ark-7.1 1/3" && sought(mut f, "survey") == "nowhere"
+    // The bead focused on comes first though its tree is not its project's first.
+    let g = forest("hbr-1 @p1\nhbr-3\nhbr-3.1 ^hbr-3 ready")
+    forest_press_on(mut g, "hbr-3.1", .FocusOrNot)
+    g.apply(.Move(.First))
+    assert sought(mut g, "hbr") == "hbr-3.1 1/1"
+}
+
+test "a search goes through the beads in the order they are drawn, focused or not" {
+    for id in ["", "ark-7.1"] {
+        let f = Forest.new(forest_everything(), .LiveAgents)
+        if !id.is_empty() { forest_press_on(mut f, id, .FocusOrNot) }
+        f.apply(.FoldAll(.All(.Open)))
+        let drawn = std.text.split_whitespace(forest_beads(f))
+        f.apply(.Move(.First))
+        let found: Vec<str> = [sought(mut f, "")]
+        for _i in 1..drawn.len() { found.push(stepped(mut f, true)) }
+        assert found == ["${drawn[i]} ${i + 1}/${drawn.len()}" for i in 0..drawn.len()]
+    }
+}
+
+test "a fold shut over somebody in a tree the focus leaves out stays shut, whoever the two trees share" {
+    for live in ["wha-2.1", "qua-1.2"] {
+        let f = forest_on(FOREST_QUAY, [live.clone()])
+        forest_press_on(mut f, "wha-2", .FoldBeneath(.All(.Shut)))
+        forest_press_on(mut f, "qua-1", .FocusOrNot)
+        for _look in 0..2 { f.refresh(forest_look(staged(FOREST_QUAY), [live.clone()])) }
+        f.apply(.FocusOrNot)
+        f.refresh(forest_look(staged(FOREST_QUAY), [live.clone()]))
+        assert forest_fold(f, "wha-2") == .Some(.Shut)
+    }
+}
+
+test "somebody new on a bead the focus shares with another tree opens a fold shut over it" {
+    let f = forest(FOREST_QUAY)
+    forest_press_on(mut f, "qua-1", .FocusOrNot)
+    f.refresh(look(staged(FOREST_QUAY)))
+    press(mut f, [.FoldBeneath(.All(.Shut)), .FocusOrNot])
+    assert forest_fold(f, "qua-1") == .Some(.Shut)
+    f.refresh(forest_look(staged(FOREST_QUAY), ["qua-1.2"]))
+    assert forest_fold(f, "qua-1") == .Some(.Open)
+}

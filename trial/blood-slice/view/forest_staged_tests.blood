@@ -1,0 +1,231 @@
+/// The trees the forest's tests stand on, and what they ask of a forest.
+namespace bdi.view
+
+/// A spine four beads deep with a quiet branch beside it.
+const FOREST_TOWER: str = """
+tow-1
+tow-1.1 ^tow-1
+tow-1.1.1 ^tow-1.1
+tow-1.1.1.1 ^tow-1.1.1
+tow-1.2 ^tow-1
+tow-1.2.1 ^tow-1.2
+"""
+
+/// A finished run with a finished run inside it.
+const FOREST_DEPOT: str = """
+dep-1
+dep-1.1 ^dep-1
+dep-1.2 ^dep-1 closed
+dep-1.2.1 ^dep-1.2 closed
+dep-1.2.2 ^dep-1.2 closed
+dep-1.2.3 ^dep-1.2 closed
+dep-1.3 ^dep-1 closed
+dep-1.4 ^dep-1 closed
+"""
+
+/// Finished beads over one still worked and one an agent never left.
+const FOREST_RELAY: str = """
+rly-2
+rly-2.1 ^rly-2
+rly-2.2 ^rly-2 closed
+rly-2.2.1 ^rly-2.2 closed
+rly-2.2.1.1 ^rly-2.2.1
+rly-2.3 ^rly-2 closed
+rly-2.4 ^rly-2 closed
+rly-2.4.1 ^rly-2.4 closed
+rly-2.5 ^rly-2 closed
+rly-2.5.1 ^rly-2.5 closed
+rly-2.6 ^rly-2 closed
+"""
+
+/// A closed branch over work still to do, one finished all the way down, and one that is neither.
+const FOREST_SIDING: str = """
+sdg-4
+sdg-4.1 ^sdg-4 closed
+sdg-4.1.1 ^sdg-4.1 closed
+sdg-4.1.1.1 ^sdg-4.1.1
+sdg-4.1.1.2 ^sdg-4.1.1
+sdg-4.1.2 ^sdg-4.1
+sdg-4.1.3 ^sdg-4.1 closed
+sdg-4.2 ^sdg-4 closed
+sdg-4.2.1 ^sdg-4.2 closed
+sdg-4.3 ^sdg-4
+sdg-4.3.1 ^sdg-4.3
+"""
+
+/// A bead that is a child of the root and blocks its own sibling.
+const FOREST_SLUICE: str = """
+slu-1
+slu-1.1 ^slu-1
+slu-1.1.1 ^slu-1.1
+slu-1.2 ^slu-1 <slu-1.1
+"""
+
+/// A bead under each half of a tree, with one of its own.
+const FOREST_TWICE: str = """
+dun-8
+dun-8.1 ^dun-8
+dun-8.2 ^dun-8 <dun-9
+dun-9 ^dun-8.1
+dun-9.1 ^dun-9
+"""
+
+/// Two finished branches that wait on one finished bead between them, in a run of four.
+const FOREST_SHARED: str = """
+lck-1
+lck-1.5 ^lck-1 claimed
+lck-1.1 ^lck-1 <lck-2 closed
+lck-1.2 ^lck-1 <lck-2 closed
+lck-1.3 ^lck-1 closed
+lck-1.4 ^lck-1 closed
+lck-2 closed
+"""
+
+/// Two trees that hold one bead, each with more under it and beside it.
+const FOREST_QUAY: str = """
+qua-1
+qua-1.2 ^qua-1
+qua-1.2.1 ^qua-1.2
+wha-2 <qua-1.2
+wha-2.1 ^wha-2
+wha-2.3 ^wha-2
+"""
+
+/// Somebody on the root and on a finished bead, a wait on a bead nobody holds, and a finished run.
+const FOREST_STATION: str = """
+ark-7
+ark-7.1 ^ark-7
+ark-7.1.1 ^ark-7.1
+ark-7.1.2 ^ark-7.1
+ark-7.2 ^ark-7 closed #Survey-mast
+ark-7.3 ^ark-7 closed
+ark-7.4 ^ark-7 closed
+ark-7.5 ^ark-7 closed
+ark-7.7 ^ark-7 <ark-6 #Survey-marks
+"""
+
+const FOREST_HARBOUR: str = "hbr-3\nhbr-3.1 ^hbr-3 #Survey-silt"
+
+/// Every tree here, and who is on it where a test wants somebody at work.
+priv fn forest_trees() -> Vec<(str, Vec<str>)> {
+    [
+        (FOREST_TOWER, ["tow-1.1.1.1"]), (FOREST_DEPOT, ["dep-1.1"]), (FOREST_RELAY, ["rly-2.2.1.1", "rly-2.4.1"]), (FOREST_SIDING, ["sdg-4.3"]),
+        (FOREST_SLUICE, ["slu-1.1"]), (FOREST_TWICE, ["dun-9.1"]), (FOREST_SHARED, ["lck-1.3"]), (FOREST_QUAY, ["qua-1.2.1"]), (FOREST_STATION, ["ark-7", "ark-7.4"]),
+    ]
+}
+
+/// A look at `projects` with a pane in the project of each bead of `on`, calling itself by it, so
+/// that somebody is on the bead whatever its state.
+priv fn forest_look(projects: Vec<Staged>, on: Vec<str>) -> Seen { look_with(projects, forest_panes(projects, on), configured(projects)) }
+
+priv fn forest_panes(projects: Vec<Staged>, on: Vec<str>) -> Vec<bdi.agents.Pane> {
+    let panes: Vec<bdi.agents.Pane> = []
+    for id in on {
+        let home = "ark"
+        for project in projects {
+            for line in project.holds.lines() {
+                if line == id || line.starts_with("$id ") { home = project.name.clone() }
+            }
+        }
+        panes.push(bdi.agents.Pane { display_agent: .Some(id.clone()), ..pane_at("w-$id", "/srv/$home") })
+    }
+    panes
+}
+
+priv fn forest_on(holds: str, on: Vec<str>) -> Forest { Forest.new(forest_look(staged(holds), on), .All) }
+
+/// Ark at work, fer refusing with a pane in it, hbr quiet, two panes calling themselves by one
+/// bead and one pane in no project.
+priv fn forest_everything() -> Seen { forest_everything_of(FOREST_STATION, FOREST_HARBOUR) }
+
+priv fn forest_everything_of(ark: str, hbr: str) -> Seen {
+    let projects: Vec<Staged> = [Staged { name: "ark", holds: ark.clone() }, Staged { name: "fer", holds: "!" }, Staged { name: "hbr", holds: hbr.clone() }]
+    let panes = forest_panes(projects, ["ark-7", "ark-7.4"])
+    for id in ["p3", "p4"] { panes.push(bdi.agents.Pane { display_agent: .Some("ark-7.1"), ..pane_at(id, "/srv/ark") }) }
+    panes.push(pane_at("p9", "/srv/fer"))
+    panes.push(pane_at("pF", "/srv/spike"))
+    look_with(projects, panes, configured(projects))
+}
+
+/// The beads drawn, down the screen.
+priv fn forest_beads(f: Forest) -> str {
+    let out: Vec<str> = []
+    for at in 0..f.laid.rows {
+        if forest_bead_at(f, at) is .Some(id) { out.push(id) }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn forest_bead_at(f: Forest, at: u64) -> Option<str> {
+    let .Some(row) = f.laid.row(at) else { return .None }
+    if f.laid.what(row) is .Bead(on) { .Some(f.ground.seen.report.answers.bead(on.bead).id.clone()) } else { .None }
+}
+
+/// Each line the bead is drawn on.
+priv fn forest_lines_of(f: Forest, id: str) -> Vec<u64> { [at for at in 0..f.laid.rows if forest_bead_at(f, at) == .Some(id.clone())] }
+
+priv fn forest_fold_at(f: Forest, at: u64) -> Option<Fold> { if f.laid.row(at) is .Some(row) { f.laid.blocks[row.block()].fold } else { .None } }
+
+/// The fold of the first line the bead is drawn on.
+priv fn forest_fold(f: Forest, id: str) -> Option<Fold> { forest_fold_at(f, forest_lines_of(f, id)[0]) }
+
+/// What each line says, wide enough to say all of it, with no more than two spaces together.
+priv fn forest_told(f: Forest) -> Vec<str> { [forest_told_at(f, at) for at in 0..f.laid.rows] }
+
+priv fn forest_told_at(f: Forest, at: u64) -> str {
+    let .Some(row) = f.laid.row(at) else { return "" }
+    let line = f.line(row, [Asking.No for _p in f.ground.seen.read_at], NOON)
+    let lead = line.identity[0].text.len()
+    let text = at_width(line, 240)
+    if text.len() <= lead { return text }
+    let said = text[lead..].clone()
+    while said.contains("   ") { said = said.replace("   ", "  ") }
+    "${text[..lead]}$said"
+}
+
+/// What the first line the bead is drawn on says, after what leads it.
+priv fn forest_says(f: Forest, id: str) -> str { forest_told_at(f, forest_lines_of(f, id)[0]) }
+
+/// The lines, those of beads cut to their shape and which bead each is.
+priv fn forest_shape(f: Forest) -> str {
+    let out = ""
+    for at in 0..f.laid.rows {
+        let said = forest_told_at(f, at)
+        if forest_bead_at(f, at).is_some() && f.laid.row(at) is .Some(row) {
+            said = std.text.join([piece.text.clone() for piece in f.line(row, [Asking.No for _p in f.ground.seen.read_at], NOON).identity], "").trim_end()
+        }
+        out.push(said)
+        out.push("\n")
+    }
+    out
+}
+
+/// The first line that says `what`.
+priv fn forest_line_of(f: Forest, what: str) -> u64 {
+    let at: Option<u64> = forest_told(f).find_index({ line => line.contains(what) })
+    assert at.is_some()
+    at ?? 0
+}
+
+/// Steps down to line `at`, the way a reader does.
+priv fn forest_step_to(mut f: Forest, at: u64) {
+    f.apply(.Move(.First))
+    for _i in 0..f.laid.rows {
+        if f.selected < at { f.apply(.Move(.Down)) }
+    }
+    assert f.selected == at
+}
+
+priv fn forest_press_on(mut f: Forest, id: str, action: Action) {
+    forest_step_to(mut f, forest_lines_of(f, id)[0])
+    f.apply(action)
+}
+
+/// `holds` with `more` said of the bead.
+priv fn forest_marked(holds: str, id: str, more: str) -> str {
+    let out: Vec<str> = []
+    for line in holds.lines() { out.push(if line == id || line.starts_with("$id ") { "$line $more" } else { line.clone() }) }
+    std.text.join(out, "\n")
+}
+
+priv fn forest_without(holds: str, id: str) -> str { std.text.join(holds.lines().filter({ line => line != id && !line.starts_with("$id ") }), "\n") }

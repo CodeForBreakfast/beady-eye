@@ -1,0 +1,85 @@
+/// Another project's bead, drawn under one of this project's that waits on it.
+namespace bdi.view
+
+const FOREST_WAITED_ON: str = "dun-7\ndun-7.1 ^dun-7\ndun-8 closed"
+
+/// Ark's bead waiting on two of dun's, the finished one drawn by no tree of dun's own.
+priv fn forest_across(on: Vec<str>) -> Seen { forest_look(with("hbr-1 <dun-7 <dun-8", "dun", FOREST_WAITED_ON), on) }
+
+priv fn forest_dun(id: str) -> bdi.model.BeadKey { .{ project: "dun", id: id.clone() } }
+
+/// The project and id of each bead a search for nothing in particular goes through.
+priv fn forest_keys(mut f: Forest) -> Vec<str> {
+    f.apply(.Move(.First))
+    let found: Vec<str> = []
+    let origin = f.origin()
+    let landed: Option<Landed> = .Some(f.seek("", origin))
+    while landed is .Some(.On { bead, of, .. }) && found.len() < of {
+        found.push("${bead.project}:${bead.id}")
+        landed = f.seek_again(true)
+    }
+    found
+}
+
+test "work that waits on another project's open bead opens no fold, and does once that is closed" {
+    for (dun, is_drawn) in [("dun-7", false), ("dun-7 closed", true)] {
+        let f = Forest.new(look(with("hbr-0\nhbr-1 ^hbr-0 <dun-7 ready", "dun", dun)), .All)
+        assert !forest_lines_of(f, "hbr-1").is_empty() == is_drawn
+    }
+}
+
+test "another project's bead is that project's wherever it is drawn and sought, and opens what waits on it" {
+    let f = Forest.new(forest_across(["dun-7.1"]), .All)
+    assert forest_fold(f, "hbr-1") == .Some(.Open) && forest_beads(f) == "hbr-1 dun-7 dun-7.1 dun-8 dun-7 dun-7.1"
+    for at in forest_lines_of(f, "dun-7.1") {
+        assert f.laid.row(at) is .Some(row) && f.ground.place(f.laid, row) is .Some(place) && place.key() == forest_dun("dun-7.1")
+    }
+    assert forest_keys(mut f) == ["ark:hbr-1", "dun:dun-7", "dun:dun-7.1", "dun:dun-8", "dun:dun-7", "dun:dun-7.1"]
+}
+
+test "a fold shut over another project's bead, or a project over it, is given up down to who arrives there" {
+    for from in ["hbr-1", "▾ ark"] {
+        let f = Forest.new(forest_across(["dun-7"]), .All)
+        forest_step_to(mut f, forest_line_of(f, from))
+        f.apply(.FoldBeneath(.All(.Shut)))
+        assert forest_lines_of(f, "dun-7").len() == 1
+        f.refresh(forest_across(["dun-7", "dun-7.1"]))
+        assert forest_lines_of(f, "dun-7.1").len() == 2
+    }
+}
+
+test "a bead is found in another project's tree where only that draws it, and never by an id of the wrong project" {
+    let f = Forest.new(forest_across(["dun-7.1"]), .All)
+    let place = f.ground.place_of(forest_dun("dun-8"))
+    assert place is .Some(place) && place.tree.id == "hbr-1" && place.key() == forest_dun("dun-8")
+    assert f.ground.place_of(.{ project: "ark", id: "dun-7" }).is_none()
+    // Its own project's tree is where it is found first, unless a focus is over it elsewhere.
+    assert f.ground.place_of(forest_dun("dun-7.1")) is .Some(own) && own.tree == forest_dun("dun-7")
+    forest_press_on(mut f, "hbr-1", .FocusOrNot)
+    assert f.ground.place_of(forest_dun("dun-7.1")) is .Some(under) && under.tree.id == "hbr-1"
+}
+
+test "a focus on another project's bead keeps what it draws that project's" {
+    let f = Forest.new(forest_across(["dun-7.1"]), .All)
+    forest_go_to_copy(mut f, "dun-7", 0)
+    press(mut f, [.FocusOrNot, .Fold, .Fold])
+    assert forest_beads(f) == "dun-7 dun-7.1" && forest_keys(mut f) == ["dun:dun-7", "dun:dun-7.1"]
+}
+
+test "a focus on a bead only another project draws holds while either of the two does not answer" {
+    for (ark, dun) in [("!", FOREST_WAITED_ON), ("hbr-1 <dun-7 <dun-8", "!")] {
+        let f = Forest.new(forest_across(["dun-7.1"]), .All)
+        forest_go_to_copy(mut f, "dun-8", 0)
+        f.apply(.FocusOrNot)
+        f.refresh(look(with(ark, "dun", dun)))
+        assert f.is_focused() && forest_told_at(f, f.selected).contains("⚠ dun-8  this project's credential command failed")
+        f.refresh(forest_across(["dun-7.1"]))
+        assert forest_beads(f) == "dun-8" && on(f) == "dun-8"
+    }
+}
+
+test "another project's bead keeps its whole id under one its id runs on from" {
+    let f = Forest.new(look(with("hbr-1 <hbr-1.1", "dun", "hbr-1.1 ready")), .All)
+    f.apply(.FoldAll(.All(.Open)))
+    assert forest_told_at(f, 2) == "      └┄┄ ○ hbr-1.1  The hbr-1.1"
+}

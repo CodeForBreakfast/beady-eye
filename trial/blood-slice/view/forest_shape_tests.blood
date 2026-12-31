@@ -1,0 +1,341 @@
+/// How a forest is drawn before a reader touches it.
+namespace bdi.view
+
+test "every part of a look is drawn in its place, and only the trees nobody is on rest shut" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    assert forest_shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  4/9  2 agents  ⚠ 1
+          ├── ○ ark-7
+          │   ├── ⚠ 1 bead depends on a bead not in this tree
+          │   ├─▸ ○ .1
+          │   ├─▸ ○ .7
+          │   ├── ✓ .4
+          │   └─▸ ✓ 3 more finished beads with no agent
+          └── ⚠ 2 unclaimed panes
+              ├── ◍ p3 working  ark-7.1  /srv/ark  a claim on this pane was refused
+              └── ◍ p4 working  ark-7.1  /srv/ark  a claim on this pane was refused
+        ▾ fer  ✓ 0s ago
+          └── ⚠ 1 unclaimed pane
+              └── ◍ p9 working  /srv/fer
+        ▾ hbr  ✓ 0s ago  0/2
+          └─▸ 1 tree with no live agent
+        ▾ ⚠ 1 project could not be read
+          └── fer: this project's credential command failed · nothing was read
+        ▾ ⚠ 1 pane working outside every configured project
+          └── ◍ pF working  /srv/spike
+        ▾ ⚠ 1 conflicting claim
+          └── ark · ark-7.1: claimed by 2 panes: p3 in default, p4 in default · none is shown on it
+    """)
+}
+
+test "the way down to somebody at work, to work that could start and to a claim is open, and nothing beside it" {
+    let staffed = forest_on(FOREST_TOWER, ["tow-1.1.1.1"])
+    let ready = forest(forest_marked(FOREST_TOWER, "tow-1.1.1.1", "ready"))
+    let claimed = forest(forest_marked(FOREST_TOWER, "tow-1.1.1.1", "claimed"))
+    for f in [staffed, ready, claimed] {
+        assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.1.1.1 tow-1.2" && forest_fold(f, "tow-1.2") == .Some(.Shut)
+    }
+}
+
+test "nothing the forest shuts by itself hides somebody at work or trouble" {
+    for (holds, on) in forest_trees() {
+        let f = forest_on(holds, on)
+        let drawn = std.text.split_whitespace(forest_beads(f))
+        let is_any = false
+        let r: view bdi.report.Report = f.ground.seen.report
+        for tree in r.snapshot.trees {
+            let .Some(found) = tree.found else { continue }
+            for bead in found.beads {
+                if is_quiet(r, bead) { continue }
+                is_any = true
+                assert drawn.contains(r.answers.bead(bead).id)
+            }
+        }
+        assert is_any
+    }
+}
+
+test "nothing the forest shuts by itself hides a bead that could be started, wherever it stands" {
+    for (holds, _) in forest_trees() {
+        for line in holds.lines() {
+            if line.is_empty() || line.contains("closed") { continue }
+            let id = std.text.split_whitespace(line)[0].clone()
+            assert std.text.split_whitespace(forest_beads(forest(forest_marked(holds, id, "ready")))).contains(id)
+        }
+    }
+}
+
+test "a finished bead over somebody at work is open down to them, and the rest are counted" {
+    assert forest_shape(forest_on(FOREST_RELAY, ["rly-2.2.1.1", "rly-2.4.1"])) == spelt("""
+        ▾ ark  ✓ 0s ago  8/11  2 agents  ⚠ 1
+          └── ○ rly-2
+              ├── ○ .1
+              ├── ✓ .2
+              │   └── ✓ .1
+              │       └── ○ .1
+              ├── ✓ .4
+              │   └── ✓ .1
+              └─▸ ✓ 4 more finished beads with no agent
+    """)
+}
+
+test "a run is finished beads and nothing else, a pinned one with them" {
+    let f = forest("pin-1\npin-1.1 ^pin-1 claimed\npin-1.2 ^pin-1 closed\npin-1.3 ^pin-1 pinned\npin-1.4 ^pin-1 closed\npin-1.5 ^pin-1 blocked")
+    assert forest_beads(f) == "pin-1 pin-1.1 pin-1.5" && lines(f)[4] == "      └─▸ ✓ 3 more finished beads with no agent"
+    assert forest_says(f, "pin-1").ends_with("3/6")
+}
+
+test "a run counts a bead two of its branches wait on once" {
+    assert forest_shape(forest(FOREST_SHARED)) == spelt("""
+        ▾ ark  ✓ 0s ago  5/7  ⚠ 1
+          └── ○ lck-1
+              ├── ◐ .5
+              └─▸ ✓ 5 more finished beads with no agent
+    """)
+}
+
+test "a run opens onto its own beads, and a run inside it is counted again" {
+    let f = forest_on(FOREST_DEPOT, ["dep-1.1"])
+    let rests = forest_shape(f)
+    forest_step_to(mut f, forest_line_of(f, "6 more finished"))
+    f.apply(.Fold)
+    forest_press_on(mut f, "dep-1.2", .Fold)
+    assert forest_shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  6/8  1 agent
+          └── ○ dep-1
+              ├── ○ .1
+              └── ✓ 6 more finished beads with no agent
+                  ├── ✓ .2
+                  │   └─▸ ✓ 3 more finished beads with no agent
+                  ├── ✓ .3
+                  └── ✓ .4
+    """)
+    forest_step_to(mut f, forest_line_of(f, "6 more finished"))
+    f.apply(.ShutOrGoUp)
+    assert forest_shape(f) == rests
+}
+
+test "everything opened under a root draws the members of the runs in it" {
+    let f = forest_on(FOREST_DEPOT, ["dep-1.1"])
+    f.apply(.FoldBeneath(.All(.Open)))
+    assert forest_beads(f) == "dep-1 dep-1.1 dep-1.2 dep-1.2.1 dep-1.2.2 dep-1.2.3 dep-1.3 dep-1.4" && count(f, "more finished") == 2
+}
+
+/// Two finished branches, which are too few to be told as a count.
+const FOREST_TWO_FINISHED: str = "dep-1\ndep-1.1 ^dep-1\ndep-1.2 ^dep-1 closed\ndep-1.2.1 ^dep-1.2 closed\ndep-1.2.2 ^dep-1.2 closed\ndep-1.2.3 ^dep-1.2 closed\ndep-1.3 ^dep-1\ndep-1.4 ^dep-1 closed"
+
+test "a branch finished all the way down is one line that says so, and opens onto what it holds" {
+    let f = forest_on(FOREST_TWO_FINISHED, ["dep-1.1"])
+    assert forest_beads(f) == "dep-1 dep-1.1 dep-1.3 dep-1.2 dep-1.4" && forest_fold(f, "dep-1.2") == .Some(.Shut)
+    assert forest_says(f, "dep-1.2") == "      ├─▸ ✓ .2  The dep-1.2  4/4"
+    forest_press_on(mut f, "dep-1.2", .Fold)
+    assert forest_told_at(f, forest_lines_of(f, "dep-1.2")[0] + 1) == "      │   └─▸ ✓ 3 more finished beads with no agent"
+}
+
+test "a closed line shut over work says how much at any depth, and no other line does" {
+    let f = forest_on(FOREST_SIDING, ["sdg-4.3"])
+    assert forest_beads(f) == "sdg-4 sdg-4.3 sdg-4.1 sdg-4.2"
+    assert forest_says(f, "sdg-4.1").ends_with("3/6  3 unfinished beads beneath this")
+    assert forest_says(f, "sdg-4.2").ends_with("2/2") && forest_says(f, "sdg-4.3").ends_with("0/2  ◍ w-sdg-4.3 · working · inferred, not confirmed")
+    let deep = forest_on(forest_marked(FOREST_SIDING, "sdg-4.1.2", "closed"), ["sdg-4.3"])
+    assert forest_says(deep, "sdg-4.1").ends_with("2 unfinished beads beneath this")
+    // The states that look most like work in hand open nothing over them either.
+    let held = forest_on(forest_marked(forest_marked(FOREST_SIDING, "sdg-4.1.1.1", "blocked"), "sdg-4.1.2", "blocked"), ["sdg-4.3"])
+    assert forest_fold(held, "sdg-4.1") == .Some(.Shut) && forest_says(held, "sdg-4.1").ends_with("3 unfinished beads beneath this")
+}
+
+test "a closed branch opens down to work that could start, and what is left shut under it says what it hides" {
+    let f = forest_on(forest_marked(FOREST_SIDING, "sdg-4.1.2", "ready"), ["sdg-4.3"])
+    assert forest_beads(f) == "sdg-4 sdg-4.3 sdg-4.1 sdg-4.1.2 sdg-4.1.1 sdg-4.1.3 sdg-4.2"
+    assert forest_says(f, "sdg-4.1").ends_with("3/6") && forest_says(f, "sdg-4.1.1").ends_with("2 unfinished beads beneath this")
+}
+
+test "a closed root shut over work says how much, as any line does" {
+    let f = forest(forest_marked(FOREST_SIDING, "sdg-4", "closed"))
+    assert forest_beads(f) == "sdg-4" && forest_says(f, "sdg-4").ends_with("6/11  5 unfinished beads beneath this")
+}
+
+test "a line shut over somebody counts them beside its own, and says nothing of them once it is open" {
+    let f = forest_on(FOREST_SIDING, ["sdg-4.3", "sdg-4.3.1"])
+    assert forest_says(f, "sdg-4.3").ends_with("0/2  ◍ w-sdg-4.3 · working · inferred, not confirmed")
+    forest_press_on(mut f, "sdg-4.3", .Fold)
+    assert forest_says(f, "sdg-4.3").ends_with("0/2  ◍ w-sdg-4.3 · working · inferred, not confirmed  ◍ 1 agent beneath")
+    // The root says it exactly as a branch does.
+    forest_press_on(mut f, "sdg-4", .Fold)
+    assert forest_says(f, "sdg-4").ends_with("◍ 2 agents beneath")
+    let stale = forest_on(forest_marked(FOREST_SIDING, "sdg-4.3.1", "closed"), ["sdg-4.3.1"])
+    forest_press_on(mut stale, "sdg-4.3", .Fold)
+    assert forest_says(stale, "sdg-4.3").ends_with("◍ 1 agent beneath  ⚠ 1 bead to check")
+}
+
+test "somebody reached two ways down is counted once" {
+    let f = forest_on(FOREST_SHARED, ["lck-2"])
+    f.apply(.FoldAll(.All(.Open)))
+    assert forest_lines_of(f, "lck-2").len() == 2
+    forest_press_on(mut f, "lck-1", .Fold)
+    assert forest_says(f, "lck-1").contains("◍ 1 agent beneath")
+}
+
+test "a finished bead says nothing of the beads that waited on it" {
+    let f = forest("wtd-1\nwtd-1.1 ^wtd-1 <wtd-1.9 ready\nwtd-1.9 ^wtd-1 closed")
+    assert forest_says(f, "wtd-1.9") == "      └── ✓ .9  The wtd-1.9" && forest_says(f, "wtd-1.1").ends_with("1/2")
+}
+
+test "a bead on a loop counts what its own way down leaves beneath it" {
+    let f = forest_on("cyc-1\ncyc-1.1 ^cyc-1 <cyc-1\ncyc-1.2 ^cyc-1.1 closed", ["cyc-1.1"])
+    assert forest_lines_of(f, "cyc-1.1").len() == 1 && forest_says(f, "cyc-1.1").contains("1/2")
+}
+
+test "every line of a bead says what its own way down has beneath it" {
+    for (holds, on) in forest_trees() {
+        let f = forest_on(holds, on)
+        f.apply(.FoldAll(.All(.Open)))
+        let r: view bdi.report.Report = f.ground.seen.report
+        for at in 0..f.laid.rows {
+            let assert .Some(row) = f.laid.row(at)
+            if !(f.laid.what(row) is .Bead(_)) { continue }
+            let assert .Some(place) = f.ground.place(f.laid, row)
+            let assert .Some((tree, way)) = f.ground.locate(place)
+            let assert .Some(found) = r.snapshot.trees[tree].found
+            let walked = Beneath {}
+            for under in bdi.model.beneath(found.under, way[way.len() - 1], way.slice(0, way.len() - 1)) { walked.add(r, found.beads[under]) }
+            assert f.laid.what(row) is .Bead(on) && on.beneath == walked
+        }
+    }
+}
+
+test "a line leads with four columns a level, shut or open, and the ids over it rebuild its own" {
+    let is_any_short = false
+    for (holds, on) in forest_trees() {
+        for opens in [false, true] {
+            let f = forest_on(holds, on)
+            if opens { f.apply(.FoldAll(.All(.Open))) }
+            let above: Vec<str> = []
+            for at in 0..f.laid.rows {
+                let .Some(row) = f.laid.row(at) else { continue }
+                let said = [piece.text.clone() for piece in f.line(row, [.No], NOON).identity if !piece.text.trim().is_empty()]
+                assert bdi.grid.width(said[0]) == if row.steps.len() == 1 { 2 } else { 4 * row.steps.len() - 2 }
+                if !(f.laid.what(row) is .Bead(_)) { continue }
+                let .Some(place) = f.ground.place(f.laid, row) else { continue }
+                above = above.slice(0, place.steps.len())
+                let id = said[2].clone()
+                if id.starts_with(".") {
+                    is_any_short = true
+                    id = "${above[above.len() - 1]}$id"
+                }
+                assert id == place.key().id
+                above.push(id)
+            }
+        }
+    }
+    assert is_any_short
+}
+
+test "a bead hangs on a dashed arm under what it blocks and on a solid one under its parent" {
+    let f = forest_on(FOREST_SLUICE, ["slu-1.1"])
+    assert forest_shape(f) == "▾ ark  ✓ 0s ago  0/4  1 agent\n  └── ○ slu-1\n      ├─▸ ○ .1\n      └── ○ .2\n          └┄▸ ○ slu-1.1\n"
+    f.apply(.FoldBeneath(.All(.Open)))
+    assert forest_shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  0/4  1 agent
+          └── ○ slu-1
+              ├── ○ .1
+              │   └── ○ .1
+              └── ○ .2
+                  └┄┄ ○ slu-1.1
+                      └── ○ .1
+    """)
+}
+
+/// Harbour's bead, or one under it, waiting on beads of dun that are there and that are not.
+priv fn forest_waiting(ark: str, on: Vec<str>) -> Forest { Forest.new(forest_look(with(ark, "dun", "dun-7"), on), .All) }
+
+test "a bead nobody holds is told after the ones that hang there, ahead of the finished run" {
+    let f = forest_waiting("hbr-1 <dun-404 <dun-7", [])
+    forest_press_on(mut f, "hbr-1", .Fold)
+    assert forest_told(f).slice(1, 5) == [
+        "  └── ○ hbr-1  The hbr-1  0/2", "      ├── ⚠ 1 bead depends on a bead not in this tree", "      ├┄┄ ○ dun-7  The dun-7", "      └┄┄ ⚠ dun-404  no such bead in dun",
+    ].to_vec()
+    let worked = forest_waiting("hbr-1\nhbr-1.1 ^hbr-1 <dun-404 <dun-7\nhbr-1.2 ^hbr-1", ["dun-7"])
+    assert forest_shape(worked).contains("  └── ○ hbr-1\n      ├── ⚠ 1 bead depends on a bead not in this tree\n      ├── ○ .1\n      │   ├┄┄ ○ dun-7\n      │   └┄┄ ⚠ dun-404  no such bead in dun\n      └── ○ .2\n")
+    let several = forest_waiting("hbr-1\nhbr-1.1 ^hbr-1 <dun-7 <dun-404 <dun-405", [])
+    several.apply(.FoldAll(.All(.Open)))
+    assert forest_shape(several).contains("      └── ○ .1\n          ├┄┄ ○ dun-7\n          ├┄┄ ⚠ dun-404  no such bead in dun\n          └┄┄ ⚠ dun-405  no such bead in dun\n")
+    let finished = "hbr-1\nhbr-1.1 ^hbr-1 <dun-404\nhbr-1.1.1 ^hbr-1.1 closed\nhbr-1.1.2 ^hbr-1.1 closed\nhbr-1.1.3 ^hbr-1.1 closed"
+    let (by_hand, at_once) = (forest_waiting(finished, []), forest_waiting(finished, []))
+    forest_press_on(mut by_hand, "hbr-1", .Fold)
+    forest_press_on(mut by_hand, "hbr-1.1", .Fold)
+    at_once.apply(.FoldAll(.All(.Open)))
+    for f in [by_hand, at_once] {
+        let at = forest_line_of(f, "dun-404")
+        assert lines(f)[at] == "          ├┄┄ ⚠ dun-404  no such bead in dun" && lines(f)[at + 1].starts_with("          └") && lines(f)[at + 1].contains("3 more finished")
+    }
+}
+
+test "a bead that waits only on one nobody holds folds over the line that says so" {
+    let f = forest_waiting("hbr-1\nhbr-1.1 ^hbr-1 <dun-404", [])
+    forest_press_on(mut f, "hbr-1", .Fold)
+    assert forest_fold(f, "hbr-1.1") == .Some(.Shut) && count(f, "dun-404") == 0
+    forest_press_on(mut f, "hbr-1.1", .Fold)
+    assert count(f, "dun-404") == 1
+}
+
+test "a forest with nothing in it says so whatever is pressed" {
+    for action in [Action.FoldBeneath(.All(.Open)), .FoldBeneath(.All(.Shut)), .FoldAll(.All(.Open)), .Fold, .Move(.Last), .FocusOrNot] {
+        let f = forest("")
+        f.apply(action)
+        assert lines(f) == ["no unfinished work · every tracker was read"].to_vec()
+    }
+}
+
+test "a forest that holds any one thing does not say it holds nothing" {
+    let nothing = staged("")
+    for f in [
+        Forest.new(look(staged(FOREST_HARBOUR)), .LiveAgents), Forest.new(look(staged("!")), .LiveAgents),
+        Forest.new(look_with(nothing, [pane_at("p1", "/srv/ark")], configured(nothing)), .LiveAgents), Forest.new(look_with(nothing, [pane_at("p1", "/home")], configured(nothing)), .LiveAgents),
+    ] {
+        assert count(f, "no unfinished work") == 0 && lines(f).len() > 1
+    }
+}
+
+test "why only one project is read is said from the start, and below everything else" {
+    let unread = staged("?")
+    let config = configured(unread)
+    config.scope = .Directory(.{ at: 0 })
+    let said = lines(Forest.new(look_with(unread, [], config), .LiveAgents))
+    assert said.len() == 2 && said[1].starts_with("  reading ark, where bdi was started")
+    let read = staged("ark-1 @p1\nark-2 @p1")
+    config = configured(read)
+    config.scope = .Directory(.{ at: 0 })
+    said = lines(Forest.new(look_with(read, [], config), .LiveAgents))
+    assert said[said.len() - 2].contains("claimed by 2 beads") && said[said.len() - 1].starts_with("  reading ark")
+}
+
+test "an id wider than any on the screen is made room for before it is scrolled to" {
+    let f = forest("tow-1\ntow-1.1 ^tow-1\ntow-1.1.1000000 ^tow-1.1")
+    f.apply(.FoldAll(.All(.Open)))
+    let screen = f.draw(.{ columns: 60, rows: 3 }, [.No], Foot {}, NOON)
+    assert screen.row(1) == "  └── ○ tow-1     The tow-1${spaces(30)}0/3"
+}
+
+test "a badge lent to a line further down is made room for before it is scrolled to" {
+    let projects = staged("dun-19\ndun-19.1 ^dun-19 <dun-21\ndun-19.1.1 ^dun-19.1\ndun-21 >lent")
+    let config = configured(projects)
+    config.row.identity = [.Glyph, .Badge("lent"), .Id]
+    let f = Forest.new(look_with(projects, [], config), .All)
+    f.apply(.OpenOrGoDown)
+    assert forest_fold(f, "dun-19.1") == .Some(.Shut)
+    let screen = f.draw(.{ columns: 60, rows: 3 }, [.No], Foot {}, NOON)
+    assert screen.row(1).starts_with("  └── ○      dun-19")
+}
+
+test "a badge lent by what blocks a shut line keeps its link" {
+    let seen = look(staged("ark-1 <ark-2\nark-2"))
+    seen.report.answers.of[0].nesting.beads[1].badges.drawn = [bdi.tracker.Badged { link: .Some(LINKED), drawn_on: .Blocked, ..badge("418") }]
+    let f = Forest.new(move seen, .All)
+    f.apply(.FoldBeneath(.All(.Shut)))
+    let assert .Some(row) = f.laid.row(1)
+    let lent = f.line(row, [.No], NOON).title.filter { piece => piece.text == "418" }
+    assert lent.len() == 1 && lent[0].link == .Some(LINKED)
+    f.apply(.Fold)
+    assert !lines(f)[1].contains("418")
+}
