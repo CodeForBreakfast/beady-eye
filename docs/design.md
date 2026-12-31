@@ -122,7 +122,7 @@ coin one — and say so.**
 | **reference** | *coined* | a bead named on the web page: its glyph, its id second to its title, and a link that opens it. One component draws every one, a row of the forest and a bead the bead view names alike. Neither project draws a bead anywhere a reader can follow it. |
 | **address** | *coined* | where the web page shows one bead, `/<project>/<id>`, each part percent-encoded, with the project as the config names it. A client composes it from the bead's project and id and nothing else. |
 | **cell** | *coined* | one named thing a bead's row draws, in whichever block the row's layout puts it: a built-in — `glyph`, `id`, `title`, `badges`, `progress`, `agent`, `anomalies` — or one badge as `badge.<key>`. Notes and the fold's counts are not cells; they trail the state whatever the layout says. Neither project names the parts of a drawn row. |
-| **light-touch write** | *coined* | a small decision a person makes on a bead, which `bdi` carries to the tracker as one bd command: a comment, a close, a reopen, a response or a dismissal, a deferral, a released claim or a priority (see *Light-touch writes*). Neither project names the set. |
+| **light-touch write** | *coined* | a small write to a bead, which `bdi` carries to the tracker as one bd command: a comment, a close, a reopen, a response or a dismissal, a deferral, a released claim, a priority, or a metadata key the config allows. Most carry a decision a person made, and one to a metadata key can come from a script with nobody present (see *Light-touch writes*). Neither project names the set. |
 | A2UI surface | [A2UI](https://a2ui.org) | what an A2UI renderer draws from a `createSurface` message. A bead keeps one in its metadata under the convention [A2UI surfaces on beads](a2ui-surfaces.md) (see *A2UI surfaces*). Written in full, because this document also says "surface" in its everyday sense |
 
 ### Three different things are called "blocked"
@@ -154,7 +154,8 @@ Anything workflow-specific is expressed as configuration, not code. See
 ## Light-touch writes
 
 **`bdi` may make any write bd makes, and it carries the small decisions a
-person makes.** bd is built for agents to work on a person's behalf, so the
+person makes.** It also carries a small fact a script records under a metadata
+key the config allows. bd is built for agents to work on a person's behalf, so the
 bigger edits stay with agents: a title or a description, dependencies,
 labels, and filing a bead. A person asks an agent for one by commenting on the
 bead, and the plugin tells a session watching the bead of the comment.
@@ -180,6 +181,7 @@ light-touch write is one bd command:
 | release the claim of an agent that is gone | `bd unclaim --if-assignee` | `u` | no |
 | set the priority | `bd update --priority` | `p` | yes |
 | set or clear a bead's A2UI surface | `bd update --set-metadata` or `--unset-metadata`, on the key `[a2ui] surface_key` names | none | no |
+| set or clear another metadata key the config allows | `bd update --set-metadata` or `--unset-metadata`, on a key `[bd] writable_metadata` names | none | no |
 
 Each write goes into `bdi bd` once, in `collect/bd.rs`, and the terminal's
 bead view and a writable `bdi web` call the same function `bdi bd` does. That
@@ -196,11 +198,14 @@ so bd refuses it if the bead's assignee has changed since. Which writes a
 bead takes is one rule, in `view/offered.rs`, which both viewers read, so
 neither offers a write the other would refuse.
 
-The surface-key write is the one metadata write, as Graeme ruled. It sets or
-clears only the key the configuration names under `[a2ui] surface_key`, and
-refuses every other key. Where no key is named, it refuses every metadata
-write and says why. Only `bdi bd` carries it, and the terminal and the web
-page offer no form for it.
+A metadata write sets or clears only a key the configuration names, under
+`[a2ui] surface_key` or in `[bd] writable_metadata`, as Graeme ruled. A write
+to any other key is refused, and the refusal lists the keys allowed. `bdi`
+gives the keys in `writable_metadata` no meaning, as *Conventions are
+configuration* says. Only `bdi bd` carries a metadata write, and the terminal
+and the web page offer no form for it. It can come from a scheduled job with
+no person present, which has only the exit and stderr to go by, so both are
+bd's own.
 
 The terminal and `bdi bd` name no actor, so bd records the one the project's
 environment gives it, as it would for the person's own bd. A writable web page
@@ -633,7 +638,9 @@ same way, as badge keys and `join.pane_key` are:
 surface_key = "a2ui_surface"
 ```
 
-`bdi` draws nothing from a key no configuration names.
+`bdi` draws nothing from a key no configuration names. It writes none
+either: `[bd] writable_metadata` names the keys beside the surface's that
+`bdi bd` may set or clear.
 
 ## A2UI surfaces
 
