@@ -1,0 +1,514 @@
+/// The snapshot as `--json` prints it.
+namespace bdi.report
+
+/// `t` as RFC 3339 writes it, with as many digits of a second as it needs, three at a time.
+pub fn instant(t: std.time.Timestamp) -> str {
+    let written = std.time.format_rfc3339(t)
+    let dot: Option<u64> = try written.find(".")
+    let .Some(dot) = dot else { return written }
+    let digits = written[dot + 1..written.len() - 1].clone()
+    while digits.len() % 3 != 0 { digits.push("0") }
+    "${written[..dot]}.${digits}Z"
+}
+
+/// Everything the printed answer is made of.
+pub struct Report {
+    pub config: bdi.config.Config
+    pub answers: bdi.model.Answers
+    /// Why each project that did not answer did not.
+    pub unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)>
+    /// The projects asked, in the order they are configured.
+    pub asked: Vec<bdi.config.ProjectAt>
+    pub snapshot: bdi.model.Snapshot
+    pub filter: bdi.model.Filter
+}
+
+pub fn Report.printed(r: Report) -> std.bytes.Bytes {
+    let w = Writer {}
+    let s: view bdi.model.Snapshot = r.snapshot
+    w.open("{")
+    w.key("generated_at")
+    w.text(instant(s.at))
+    w.key("agents")
+    provider(mut w, s.provider)
+    w.key("filter")
+    // With no agents to go by there is nothing to filter on, and the filter asked for is still told.
+    w.text(if r.filter == .All { "all" } else { "live-agents" })
+    w.key("trees")
+    w.open("[")
+    let rows: Map<bdi.model.BeadAt, Row> = Map.new()
+    for tree in s.trees {
+        if tree.is_shown(r.filter, s.provider) { r.tree(mut w, tree, mut rows) }
+    }
+    w.close("]")
+    w.key("hidden_trees")
+    w.open("[")
+    for tree in s.trees {
+        if tree.is_shown(r.filter, s.provider) { continue }
+        w.open("{")
+        r.root(mut w, tree)
+        w.key("reason")
+        w.text("no-live-agent")
+        w.close("}")
+    }
+    w.close("]")
+    w.key("failed_projects")
+    w.open("[")
+    for (project, why) in r.unread {
+        w.open("{")
+        w.key("project")
+        w.text(r.config.name(project))
+        w.key("tracker")
+        unread(mut w, why)
+        w.close("}")
+    }
+    w.close("]")
+    w.key("unattributed")
+    w.open("[")
+    for loose in s.loose { r.loose(mut w, loose) }
+    w.close("]")
+    w.key("unconfigured")
+    w.open("[")
+    for pane in s.unconfigured {
+        w.open("{")
+        w.key("pane")
+        pane_key(mut w, pane.key)
+        w.key("cwd")
+        w.text(pane.cwd)
+        w.key("pane_status")
+        w.text(pane.status.written())
+        w.close("}")
+    }
+    w.close("]")
+    w.key("conflicts")
+    w.open("[")
+    for one in s.conflicts { conflict(mut w, one) }
+    w.close("]")
+    w.key("projects_named_without_git")
+    let guessed: Vec<str> = [p.name.clone() for p in r.config.projects if r.config.named_without_git]
+    w.texts(guessed)
+    watcher(mut w, [r.config.name(project).to_owned() for project in r.asked])
+    w.close("}")
+    w.out.push_str("\n")
+    move w.out
+}
+
+/// What bdi's watcher would say. This one asks no watcher, so who watches a bead is known of none.
+priv fn watcher(mut w: Writer, asked: Vec<str>) {
+    w.key("unanswered_by_the_watcher")
+    w.texts([])
+    w.key("behind_the_journal")
+    w.texts([])
+    w.key("watcher_down")
+    w.bare("false")
+    w.key("watched_by_unknown")
+    w.texts(asked)
+}
+
+priv fn provider(mut w: Writer, provider: bdi.agents.Provider) {
+    w.open("{")
+    w.key("provider")
+    w.text("herdr")
+    w.key("state")
+    w.text(match provider {
+        .Answering(_) => "answering",
+        .NotAnswering => "not-answering",
+        .Absent => "absent",
+    })
+    w.key("sessions")
+    w.open("[")
+    if provider is .Answering(sessions) {
+        for session in sessions {
+            w.open("{")
+            w.key("name")
+            w.text(session.name)
+            w.key("state")
+            w.text(if session.is_answering { "answering" } else { "not-answering" })
+            w.close("}")
+        }
+    }
+    w.close("]")
+    w.close("}")
+}
+
+priv fn Report.root(r: Report, mut w: Writer, tree: bdi.model.Tree) {
+    w.key("project")
+    w.text(r.config.name(tree.project))
+    w.key("root")
+    w.text(tree.root)
+    w.key("title")
+    w.text(if tree.found is .Some(found) { r.answers.bead(found.beads[0]).title.clone() } else { "" })
+}
+
+/// A bead's row as it is written, all but how deep it is and by what edge, which are written
+/// between the two parts. A bead is on a row for every way down to it, and there can be many.
+priv struct Row { before: std.bytes.Bytes, after: std.bytes.Bytes }
+
+/// How deep in the document a row stands.
+const ROW_DEPTH: u64 = 5
+
+priv fn Report.tree(r: Report, mut w: Writer, tree: bdi.model.Tree, mut rows: Map<bdi.model.BeadAt, Row>) {
+    w.open("{")
+    r.root(mut w, tree)
+    w.key("counts")
+    w.open("{")
+    for (name, count) in [("total", tree.counts.total), ("finished", tree.counts.finished), ("live_agents", tree.counts.live_agents), ("anomalies", tree.counts.anomalies)] {
+        w.key(name)
+        w.bare("$count")
+    }
+    w.close("}")
+    w.key("tracker")
+    w.text(if tree.found.is_some() { "ok" } else { "root-not-found" })
+    w.key("nodes")
+    w.open("[")
+    let orphans: Vec<str> = []
+    let cycles: Vec<str> = []
+    if tree.found is .Some(found) {
+        for bead in found.beads {
+            if !rows.contains(bead) { rows.insert(bead, r.row(bead)) }
+        }
+        found.each_row { placed =>
+            w.begin()
+            if rows.get_view(found.beads[placed.bead]) is .Some(row) {
+                w.out.push_bytes(row.before.view_of())
+                w.out.push_u64(placed.depth)
+                w.out.push_str(",\n          \"edge\": ")
+                w.out.push_str(if placed.edge is .Some(edge) { "\"${edge.written()}\"" } else { "null" })
+                w.out.push_bytes(row.after.view_of())
+            }
+        }
+        orphans = [r.answers.bead(found.beads[at]).id.clone() for at in found.with_orphaned]
+        cycles = [r.answers.bead(found.beads[at]).id.clone() for at in found.cycles]
+    }
+    w.close("]")
+    w.key("beads_with_orphaned_dependencies")
+    w.texts(orphans)
+    w.key("cycles")
+    w.texts(cycles)
+    w.close("}")
+}
+
+priv fn Report.row(r: Report, at: bdi.model.BeadAt) -> Row {
+    let bead = r.answers.bead(at)
+    let facts = r.snapshot.of(at)
+    let w = Writer { depth: ROW_DEPTH }
+    w.out.push_str("{")
+    w.key("project")
+    w.text(r.config.name(at.project))
+    w.key("id")
+    w.text(bead.id)
+    w.key("title")
+    w.text(bead.title)
+    w.key("status")
+    w.text(bead.status.written())
+    w.key("issue_type")
+    w.text(bead.issue_type)
+    w.key("priority")
+    w.bare("${bead.priority}")
+    w.key("depth")
+    let before = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+    w.is_keyed = false
+    w.key("ready")
+    w.bare("${facts.ready}")
+    w.key("blocked_by")
+    w.texts(facts.blocked_by)
+    w.key("started_at")
+    w.maybe(told(bead.started_at))
+    w.key("closed_at")
+    w.maybe(told(bead.closed_at))
+    w.key("badges")
+    w.open("[")
+    for badge in bead.badges.drawn { badged(mut w, badge) }
+    w.close("]")
+    w.key("agent")
+    if facts.agent is .Some(held) { agent(mut w, held) } else { w.bare("null") }
+    w.key("watched_by")
+    w.bare("null")
+    w.key("anomalies")
+    w.open("[")
+    for one in facts.anomalies { anomaly(mut w, one) }
+    w.close("]")
+    w.key("orphaned_dependencies")
+    w.open("[")
+    for one in facts.orphaned { r.orphaned(mut w, one) }
+    w.close("]")
+    w.close("}")
+    Row { before, after: move w.out }
+}
+
+priv fn told(t: Option<std.time.Timestamp>) -> Option<str> { if t is .Some(t) { .Some(instant(t)) } else { .None } }
+
+priv fn badged(mut w: Writer, badge: bdi.tracker.Badged) {
+    w.open("{")
+    w.key("key")
+    w.text(badge.key)
+    w.key("text")
+    w.text(badge.text)
+    w.key("short")
+    w.maybe(badge.short)
+    w.key("link")
+    w.maybe(badge.link)
+    w.key("colour")
+    w.maybe(if badge.colour is .Some(colour) { .Some(colour.written()) } else { .None })
+    w.key("drawn_on")
+    w.text(if badge.drawn_on == .Own { "own" } else { "blocked" })
+    w.close("}")
+}
+
+priv fn agent(mut w: Writer, agent: bdi.model.Agent) {
+    w.open("{")
+    w.key("pane")
+    pane_key(mut w, agent.pane)
+    w.key("pane_status")
+    w.text(agent.status.written())
+    w.key("title")
+    w.maybe(agent.caption)
+    w.key("source")
+    w.text(agent.source.written())
+    w.key("agent_session")
+    w.maybe(agent.session)
+    w.close("}")
+}
+
+priv fn anomaly(mut w: Writer, anomaly: bdi.model.Anomaly) {
+    w.open("{")
+    w.key("rule")
+    match anomaly {
+        .StaleClaim { days } => {
+            w.text("stale-claim")
+            w.key("days")
+            w.bare("$days")
+        }
+        .OrphanClaim { refused } => {
+            w.text("orphan-claim")
+            if refused is .Some(refused) {
+                w.key("refused")
+                conflict(mut w, refused)
+            }
+        }
+        .StalePane => w.text("stale-pane")
+    }
+    w.close("}")
+}
+
+priv fn Report.orphaned(r: Report, mut w: Writer, orphaned: bdi.model.Orphaned) {
+    w.open("{")
+    w.key("id")
+    w.text(orphaned.id)
+    w.key("reason")
+    match orphaned.why {
+        .NotHeld(projects) => r.reason(mut w, "not-held", projects)
+        .HeldBySeveral(projects) => r.reason(mut w, "held-by-several", projects)
+        .NotRead(projects) => r.reason(mut w, "not-read", projects)
+        .HeldByUnread(project) => {
+            w.text("held-by-unread")
+            w.key("project")
+            w.text(r.config.name(project))
+        }
+        .Unconfigured => w.text("unconfigured")
+    }
+    w.close("}")
+}
+
+priv fn Report.reason(r: Report, mut w: Writer, reason: str, projects: Vec<bdi.config.ProjectAt>) {
+    w.text(reason)
+    w.key("projects")
+    w.texts([r.config.name(project).to_owned() for project in projects])
+}
+
+priv fn Report.loose(r: Report, mut w: Writer, loose: bdi.model.Loose) {
+    w.open("{")
+    w.key("pane")
+    pane_key(mut w, loose.pane.key)
+    w.key("project")
+    w.text(r.config.name(loose.project))
+    w.key("cwd")
+    w.text(loose.pane.cwd)
+    w.key("pane_status")
+    w.text(loose.pane.status.written())
+    w.key("display_agent")
+    w.maybe(loose.pane.display_agent)
+    w.key("title")
+    w.maybe(loose.pane.caption)
+    w.key("claim_refused")
+    w.bare("${loose.claim_refused}")
+    w.close("}")
+}
+
+priv fn pane_key(mut w: Writer, pane: bdi.agents.PaneKey) {
+    w.open("{")
+    w.key("session")
+    w.text(pane.session)
+    w.key("id")
+    w.text(pane.id)
+    w.close("}")
+}
+
+priv fn pane_keys(mut w: Writer, name: str, panes: Vec<bdi.agents.PaneKey>) {
+    w.key(name)
+    w.open("[")
+    for pane in panes { pane_key(mut w, pane) }
+    w.close("]")
+}
+
+priv fn bead_key(mut w: Writer, bead: bdi.model.BeadKey) {
+    w.open("{")
+    w.key("project")
+    w.text(bead.project)
+    w.key("id")
+    w.text(bead.id)
+    w.close("}")
+}
+
+priv fn bead_keys(mut w: Writer, beads: Vec<bdi.model.BeadKey>) {
+    w.key("beads")
+    w.open("[")
+    for bead in beads { bead_key(mut w, bead) }
+    w.close("]")
+}
+
+priv fn conflict(mut w: Writer, conflict: bdi.model.Conflict) {
+    w.open("{")
+    w.key("conflict")
+    match conflict {
+        .BeadAndPaneDisagree { bead, named_by_bead, named_by_pane } => {
+            w.text("bead-and-pane-disagree")
+            w.key("bead")
+            bead_key(mut w, bead)
+            w.key("named_by_bead")
+            pane_key(mut w, named_by_bead)
+            w.key("named_by_pane")
+            pane_key(mut w, named_by_pane)
+        }
+        .SeveralPanesNameOneBead { bead, panes } => {
+            w.text("several-panes-name-one-bead")
+            w.key("bead")
+            bead_key(mut w, bead)
+            pane_keys(mut w, "panes", panes)
+        }
+        .SeveralBeadsNameOnePane { pane, caption, beads } => {
+            w.text("several-beads-name-one-pane")
+            w.key("pane")
+            pane_key(mut w, pane)
+            w.key("caption")
+            w.maybe(caption)
+            bead_keys(mut w, beads)
+        }
+        .PaneInAnotherProject { bead, pane, pane_project } => {
+            w.text("pane-in-another-project")
+            w.key("bead")
+            bead_key(mut w, bead)
+            w.key("pane")
+            pane_key(mut w, pane)
+            w.key("pane_project")
+            w.maybe(pane_project)
+        }
+        .PaneIdInSeveralSessions { bead, pane_id, sessions } => {
+            w.text("pane-id-in-several-sessions")
+            w.key("bead")
+            bead_key(mut w, bead)
+            w.key("pane_id")
+            w.text(pane_id)
+            w.key("sessions")
+            w.texts(sessions)
+        }
+        .SeveralBeadsNameOneAgentSession { agent_session, pane, caption, beads } => {
+            w.text("several-beads-name-one-agent-session")
+            w.key("agent_session")
+            w.text(agent_session)
+            w.key("pane")
+            pane_key(mut w, pane)
+            w.key("caption")
+            w.maybe(caption)
+            bead_keys(mut w, beads)
+        }
+        .AgentSessionInSeveralPanes { bead, agent_session, panes } => {
+            w.text("agent-session-in-several-panes")
+            w.key("bead")
+            bead_key(mut w, bead)
+            w.key("agent_session")
+            w.text(agent_session)
+            pane_keys(mut w, "panes", panes)
+        }
+        .PaneHoldsAnotherAgentSession { bead, pane, agent_session, pane_agent_session } => {
+            w.text("pane-holds-another-agent-session")
+            w.key("bead")
+            bead_key(mut w, bead)
+            w.key("pane")
+            pane_key(mut w, pane)
+            w.key("agent_session")
+            w.text(agent_session)
+            w.key("pane_agent_session")
+            w.text(pane_agent_session)
+        }
+    }
+    w.close("}")
+}
+
+/// Why a tracker was not read, under the reason `bdi` gives it.
+priv fn unread(mut w: Writer, why: bdi.tracker.Unread) {
+    w.open("{")
+    w.key("reason")
+    match why {
+        .Unopened(.NoCredential) => w.text("no-credential")
+        .Unopened(.NoEnvironment { error }) => {
+            w.text("no-environment")
+            if error is .Some(error) { member(mut w, "error", error) }
+        }
+        .Refused(failure) => refused(mut w, failure)
+    }
+    w.close("}")
+}
+
+priv fn member(mut w: Writer, key: str, value: str) {
+    w.key(key)
+    w.text(value)
+}
+
+priv fn refused(mut w: Writer, failure: bdi.run.Failure) {
+    match failure {
+        .Auth { command } => {
+            w.text("auth")
+            member(mut w, "command", command)
+        }
+        .Unanswered { command, said, .. } => {
+            w.text("unavailable")
+            member(mut w, "command", command)
+            member(mut w, "said", said)
+            w.key("unanswered")
+            w.bare("true")
+        }
+        .Unplaced { command, said } | .Gone { command, said } => {
+            w.text("unavailable")
+            member(mut w, "command", command)
+            member(mut w, "said", said)
+        }
+        .Unsupported { command } => {
+            w.text("unavailable")
+            member(mut w, "command", command)
+        }
+        .UnknownFlag { command } => {
+            w.text("unknown-flag")
+            member(mut w, "command", command)
+        }
+        .NotInstalled { command, .. } => {
+            w.text("not-installed")
+            member(mut w, "command", command)
+        }
+        .Unstartable { command, error } => {
+            w.text("unstartable")
+            member(mut w, "command", command)
+            member(mut w, "error", error)
+        }
+        .InstalledUnstartable { command, error } => {
+            w.text("installed-unstartable")
+            member(mut w, "command", command)
+            member(mut w, "error", error)
+        }
+        .Unreadable { read, cause } => {
+            w.text("parse")
+            member(mut w, "read", read)
+            member(mut w, "cause", cause)
+        }
+    }
+}

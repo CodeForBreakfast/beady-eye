@@ -1,0 +1,56 @@
+namespace bdi.model
+
+/// Orders two ids as a reader does, each run of digits by the number it writes: `ark-2` before
+/// `ark-10`. Of two that write one number, the digits themselves decide.
+pub fn by_number(a: str, b: str) -> Ordering {
+    let one: [u8] = a
+    let other: [u8] = b
+    let (i, j): (u64, u64) = (0, 0)
+    while i < one.len() && j < other.len() {
+        if std.text.is_ascii_digit(one[i]) && std.text.is_ascii_digit(other[j]) {
+            let (from_i, from_j) = (i, j)
+            while i < one.len() && std.text.is_ascii_digit(one[i]) { i += 1 }
+            while j < other.len() && std.text.is_ascii_digit(other[j]) { j += 1 }
+            let order = by_value(one[from_i..i], other[from_j..j])
+            if order != .Equal { return order }
+        } else {
+            if one[i] != other[j] { return one[i].cmp(other[j]) }
+            i += 1
+            j += 1
+        }
+    }
+    (one.len() - i).cmp(other.len() - j)
+}
+
+priv fn by_value(a: [u8], b: [u8]) -> Ordering {
+    let (one, other) = (without_zeros(a), without_zeros(b))
+    if one.len() != other.len() { return one.len().cmp(other.len()) }
+    let order = bytes_in_order(one, other)
+    if order != .Equal { order } else { bytes_in_order(a, b) }
+}
+
+priv fn without_zeros(digits: [u8]) -> [u8] {
+    let from: u64 = 0
+    while from < digits.len() && digits[from] == '0' { from += 1 }
+    digits[from..]
+}
+
+priv fn bytes_in_order(a: [u8], b: [u8]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
+
+/// The part of an id its tracker gives every bead, up to and with its first dash.
+pub fn prefix_of(id: str) -> str {
+    let dash: Option<u64> = try id.find("-")
+    if dash is .Some(at) { id[..at + 1].clone() } else { "" }
+}
+
+/// Whether `stated`, a prefix written in a config with its dash or without, is the one `id` has.
+priv fn states_the_prefix_of(stated: str, id: str) -> bool {
+    let bare = stated.clone()
+    while bare.ends_with("-") { bare = bare[..bare.len() - 1].clone() }
+    prefix_of(id) == "$bare-"
+}

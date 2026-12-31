@@ -1,0 +1,36 @@
+namespace bdi.agents
+
+const LIST: str = r#"{"sessions":[{"name":"default","running":true,"default":true,"session_dir":"/h","socket_path":"/h/herdr.sock"},{"name":"old","running":false},{"name":"harbour","running":true}]}"#
+
+test "only the sessions running are listed" {
+    provide { bdi.run.Runner.Script([bdi.run.says("herdr session list --json", LIST)], []) } {
+        assert sessions()? == [Running { name: "default", socket: .Some("/h/herdr.sock") }, Running { name: "harbour", socket: .None }]
+    }
+}
+
+const AGENTS: str = r#"{"id":"x","result":{"agents":[
+ {"pane_id":"w1:p1","cwd":"/srv/ark","agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"s-1"},"display_agent":"ark-1","title":"a title","state_labels":{"working":"splicing"},"agent_status":"working","focused":true},
+ {"pane_id":"w1:p2","cwd":"/srv/dun","agent":null,"agent_session":{"agent":"claude","kind":"path","source":"hook","value":"/x"},"title":"a title","agent_status":"napping"}]}}"#
+
+test "a pane says what runs in it and what it is doing" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([bdi.run.says("herdr --session harbour agent list", AGENTS)], []) } {
+        let panes = panes_in("harbour")?
+        assert panes[0].key == PaneKey { session: "harbour", id: "w1:p1" } && panes[0].display_agent == .Some("ark-1")
+        assert panes[0].status == .Working && panes[0].caption == .Some("splicing") && panes[0].live_agent_session() == .Some("s-1")
+        // Only an id names an agent session, and one with no agent in it is not live.
+        assert panes[1].agent.is_none() && panes[1].agent_session.is_none() && panes[1].caption == .Some("a title")
+        assert panes[1].status == .Other("napping") && panes[1].status.written() == "napping"
+    }
+}
+
+test "an answer that is not one is unreadable, and names what was asked" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([bdi.run.says("herdr --session harbour agent list", "{}")], []) } {
+        let failure = (try panes_in("harbour")).err()
+        assert failure is .Some(.Unreadable { read, .. }) && read == "agent list"
+    }
+}
+
+test "herdr missing is told apart from herdr not answering" {
+    assert Provider.failing(.NotInstalled { command: "", error: "" }) == .Absent
+    assert Provider.failing(.Unplaced { command: "", said: "" }) == .NotAnswering
+}

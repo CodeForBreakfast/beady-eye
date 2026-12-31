@@ -1,0 +1,220 @@
+/// What `bdi` makes of the trackers and the agents: the trees, who works each bead, and where
+/// the two disagree.
+namespace bdi.model
+
+/// A bead, by the project whose tracker holds it and its place there. It says nothing once that
+/// tracker is read again, when a [`BeadKey`] still does.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct BeadAt { pub project: bdi.config.ProjectAt, pub at: u64 }
+
+/// A bead by name, which is the same bead in every read.
+@derive(Eq, Ord, Hash, Show)
+pub struct BeadKey { pub project: str, pub id: str }
+
+/// A bead drawn under another.
+@derive(Copy, Eq, Show)
+pub struct Hung { pub bead: BeadAt, pub edge: bdi.tracker.Edge }
+
+/// One tracker's beads, in the order of their ids, and how they nest among themselves.
+pub struct Nesting {
+    pub beads: Vec<bdi.tracker.Bead>
+    pub ready: Set<str>
+    pub blocked_by: Map<str, Vec<str>>
+    priv places: Map<str, u64>
+    priv prefixes: Set<str>
+    /// The beads under each, as they are drawn, and the beads each is under.
+    priv under: Vec<Vec<Hung>>
+    priv over: Vec<Vec<u64>>
+    /// Whether each bead names one the tracker does not hold, and whether that one is its parent.
+    priv names_the_absent: Vec<bool>
+    priv lost_its_parent: Vec<bool>
+}
+
+/// What a project not read holds, which is nothing.
+pub fn Nesting.empty() -> Nesting {
+    Nesting.of(.{ at: 0 }, "", bdi.tracker.Answer { beads: [], ready: Set.new(), blocked_by: Map.new() })
+}
+
+/// Nests what `project`, called `name`, answered. Of two rows of one id the later stands.
+pub fn Nesting.of(project: bdi.config.ProjectAt, name: str, move answer: bdi.tracker.Answer) -> Nesting {
+    let bdi.tracker.Answer { beads: rows, ready, blocked_by } = move answer
+    let last: Map<str, u64> = Map.new()
+    for i in 0..rows.len() { last.insert(rows[i].id.clone(), i) }
+    let ids = last.keys_view().to_vec()
+    ids.sort()
+    let beads: Vec<bdi.tracker.Bead> = Vec.with_capacity(ids.len())
+    let places: Map<str, u64> = Map.new()
+    let prefixes: Set<str> = Set.new()
+    for i in 0..ids.len() {
+        beads.push(rows[last.lookup(ids[i]) ?? 0].clone())
+        places.insert(ids[i].clone(), i)
+        prefixes.insert(prefix_of(ids[i]))
+    }
+    let under: Vec<Vec<Hung>> = [[] for _i in 0..beads.len()]
+    let names_the_absent: Vec<bool> = Vec.filled(beads.len(), false)
+    let lost_its_parent: Vec<bool> = Vec.filled(beads.len(), false)
+    for at in 0..beads.len() {
+        for dependency in mut beads[at].dependencies {
+            // A bead may name its own project, and its own bead is no less its own for that.
+            if dependency.project == .Some(name.clone()) && places.contains(dependency.on) { dependency.project = .None }
+        }
+        for dependency in beads[at].dependencies {
+            let named: Option<u64> = if dependency.project.is_none() { places.lookup(dependency.on) } else { .None }
+            let .Some(named) = named else {
+                names_the_absent[at] = true
+                if dependency.edge == .Some(.ParentChild) { lost_its_parent[at] = true }
+                continue
+            }
+            match dependency.edge {
+                .Some(.ParentChild) => hang(mut under[named], Hung { bead: .{ project, at }, edge: .ParentChild })
+                .Some(.Blocks) => hang(mut under[at], Hung { bead: .{ project, at: named }, edge: .Blocks })
+                .None => {}
+            }
+        }
+    }
+    let over: Vec<Vec<u64>> = [[] for _i in 0..beads.len()]
+    for at in 0..beads.len() {
+        under[at].sort_by { a, b => as_drawn(beads[a.bead.at], beads[b.bead.at]) }
+        for hung in under[at] { over[hung.bead.at].push(at) }
+    }
+    Nesting { beads: move beads, ready: move ready, blocked_by: move blocked_by, places: move places, prefixes: move prefixes, under: move under, over: move over, names_the_absent: move names_the_absent, lost_its_parent: move lost_its_parent }
+}
+
+/// Hangs a bead once under each other. One both the child and the blocker of another is its child.
+priv fn hang(mut under: Vec<Hung>, hung: Hung) {
+    for held in mut under {
+        if held.bead == hung.bead {
+            if hung.edge == .ParentChild { held.edge = .ParentChild }
+            return
+        }
+    }
+    under.push(hung)
+}
+
+/// The order beads under one bead are drawn in: the work in hand first, then the more urgent.
+priv fn as_drawn(a: bdi.tracker.Bead, b: bdi.tracker.Bead) -> Ordering {
+    let by_status = a.status.rank().cmp(b.status.rank())
+    if by_status != .Equal { return by_status }
+    let by_priority = a.priority.cmp(b.priority)
+    if by_priority != .Equal { by_priority } else { by_number(a.id, b.id) }
+}
+
+pub fn Nesting.place_of(n: Nesting, id: str) -> Option<u64> { n.places.lookup(id) }
+
+/// The beads a tree has to start from for everything over `at` to be drawn, as few as do it.
+///
+/// A bead nothing is over is where a tree starts. A loop has no such bead, so where one is all
+/// that stands over a bead, the first of its own stands for it.
+priv fn Nesting.tops_over(n: Nesting, at: u64) -> Vec<u64> {
+    if n.over[at].is_empty() { return [at] }
+    let above: Set<u64> = Set.new()
+    let climbing: Vec<u64> = [at]
+    while (try climbing.pop()) is .Ok(reached) {
+        if !above.insert(reached) { continue }
+        for over in n.over[reached] { climbing.push(over) }
+    }
+    let climbed = above.items_view().to_vec()
+    climbed.sort()
+    let tops: Vec<u64> = climbed.filter { reached => n.over[reached].is_empty() }
+    while true {
+        let drawn = n.reached_from(tops)
+        let left = climbed.filter { reached => !drawn.contains(reached) }
+        if left.is_empty() { break }
+        tops.push(left[0])
+    }
+    tops.sort()
+    // One added to reach a loop can turn out to be under one added after it.
+    for top in tops.clone() {
+        let without: Vec<u64> = tops.filter { kept => kept != top }
+        let drawn = n.reached_from(without)
+        if climbed.all({ reached => drawn.contains(reached) }) { tops = without }
+    }
+    tops
+}
+
+priv fn Nesting.reached_from(n: Nesting, from: Vec<u64>) -> Set<u64> {
+    let reached: Set<u64> = Set.new()
+    let going = from.clone()
+    while (try going.pop()) is .Ok(at) {
+        if !reached.insert(at) { continue }
+        for hung in n.under[at] { going.push(hung.bead.at) }
+    }
+    reached
+}
+
+/// Where following a bead's parents ends.
+@derive(Copy, Eq)
+priv enum End {
+    /// At a bead with no parent.
+    Rootless(u64)
+    /// At one whose parent the tracker does not hold, or that is met again.
+    Stopped(u64)
+}
+
+/// The beads whose trees draw every unfinished bead and each of `named`, by their ids in order.
+pub fn Nesting.roots(n: Nesting, named: Vec<str>) -> Vec<u64> {
+    let ends: Vec<Option<End>> = Vec.filled(n.beads.len(), .None)
+    let met_in: Vec<u64> = Vec.filled(n.beads.len(), 0)
+    let climb: u64 = 0
+    let found: Set<u64> = Set.new()
+    let starts: Vec<u64> = []
+    for at in 0..n.beads.len() {
+        if !n.beads[at].status.is_finished() { starts.push(at) }
+    }
+    for id in named {
+        if n.place_of(id) is .Some(at) { starts.push(at) }
+    }
+    let climbed_from_top: Set<u64> = Set.new()
+    for start in starts {
+        climb += 1
+        let climbed: Vec<u64> = []
+        let at = start
+        let end: End = .Stopped(start)
+        while true {
+            if ends[at] is .Some(known) {
+                end = known
+                break
+            }
+            if met_in[at] == climb {
+                end = .Stopped(at)
+                break
+            }
+            met_in[at] = climb
+            climbed.push(at)
+            let .Some(parent) = n.beads[at].parent else {
+                end = .Rootless(at)
+                break
+            }
+            let .Some(over) = n.place_of(parent) else {
+                end = .Stopped(at)
+                break
+            }
+            at = over
+        }
+        for passed in climbed { ends[passed] = .Some(end) }
+        match end {
+            .Stopped(at) => { found.insert(at) }
+            .Rootless(at) => {
+                if climbed_from_top.insert(at) {
+                    for top in n.tops_over(at) { found.insert(top) }
+                }
+            }
+        }
+    }
+    let roots = found.items_view().to_vec()
+    roots.sort()
+    roots
+}
+
+/// The beads to start from for each whose parent is not held, and that is not drawn, to be.
+pub fn Nesting.adrift(n: Nesting, is_drawn: Set<u64>) -> Vec<u64> {
+    let tops: Set<u64> = Set.new()
+    for at in 0..n.beads.len() {
+        if n.lost_its_parent[at] && !is_drawn.contains(at) {
+            for top in n.tops_over(at) { tops.insert(top) }
+        }
+    }
+    let found = tops.items_view().to_vec()
+    found.sort()
+    found
+}

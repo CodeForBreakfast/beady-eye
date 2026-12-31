@@ -1,0 +1,85 @@
+/// One look at everything `bdi` reads.
+namespace bdi.app
+
+/// The time `bdi` tells by, which can be told to stand still so that two runs over the same
+/// answers come out the same. Waits go on being measured on a clock that moves.
+@derive(Copy, Eq)
+pub enum Wall { Moves, StandsAt(std.time.Timestamp) }
+
+const STANDS_AT: str = "BDI_CLOCK_STANDS_AT"
+
+/// The clock as the environment sets it.
+pub fn Wall.here() -> Wall needs { std.sys.Env } fails { bdi.Refusal } {
+    let .Some(written) = std.sys.Env.var(STANDS_AT) else { return .Moves }
+    let at = std.time.parse_rfc3339(written) catch {
+        std.Malformed { .. } => fail bdi.Refusal.of("it is not a date, a time and an offset").under("$STANDS_AT holds ${std.text.fmt_quoted(written)}, which is not an RFC 3339 time")
+    }
+    .StandsAt(at)
+}
+
+pub fn Wall.now(w: Wall) -> std.time.Timestamp needs { std.sys.Clock } {
+    match w {
+        .Moves => std.sys.Clock.wall(),
+        .StandsAt(at) => at,
+    }
+}
+
+/// What herdr has to say now, one session at a time.
+pub struct Heard { pub provider: bdi.agents.Provider, pub panes: Vec<bdi.agents.Pane> }
+
+pub fn hear() -> Heard needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks } {
+    let running = bdi.agents.sessions() catch { failure => return Heard { provider: bdi.agents.Provider.failing(failure), panes: [] } }
+    let answers = std.tasks.par_map(running) { session => try bdi.agents.panes_in(session.name) }
+    let sessions: Vec<bdi.agents.Session> = []
+    let panes: Vec<bdi.agents.Pane> = []
+    for i in 0..running.len() {
+        sessions.push(bdi.agents.Session { name: running[i].name.clone(), is_answering: answers[i].is_ok() })
+        if answers[i] is .Ok(listed) { panes.append_cloned(listed) }
+    }
+    Heard { provider: .Answering(sessions), panes }
+}
+
+/// The projects configured, with nothing read of any.
+pub fn nothing_read(config: bdi.config.Config) -> bdi.model.Answers {
+    bdi.model.Answers { of: [bdi.model.Standing { name: p.name.clone(), prefix: p.prefix.clone() } for p in config.projects] }
+}
+
+/// Reads each of `projects` at once.
+pub fn read_each(projects: Vec<bdi.config.ProjectAt>, config: bdi.config.Config, started: bdi.environment.Started, patience: bdi.tracker.Patience)
+    -> Vec<Result<bdi.tracker.Answer, bdi.tracker.Unread>>
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    std.tasks.par_map(projects) { project => try bdi.tracker.read(config.project(project), config.join, started, patience) }
+}
+
+/// Reads everything `config` asks for, and whatever else a bead it draws turns out to wait on.
+pub fn look(config: bdi.config.Config, started: bdi.environment.Started, filter: bdi.model.Filter, now: std.time.Timestamp) -> bdi.report.Report
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let patience = bdi.tracker.Patience.new(config.deadline)
+    let answers = nothing_read(config)
+    let unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)> = []
+    let asked = config.read()
+    let asking = asked.clone()
+    let (heard, answered) = all { hear(), read_each(asked, config, started, patience) }
+    let listed = bdi.model.Listed.of(heard.panes, config, bdi.model.OutOfReach {})
+    loop {
+        for i in 0..asking.len() {
+            match answered[i] {
+                .Ok(answer) => answers.take(asking[i], answer.clone())
+                .Err(why) => unread.push((asking[i], why.clone()))
+            }
+        }
+        let trees = answers.trees(config, listed)
+        let needed = answers.needed(trees, config.scope, asked)
+        if needed.is_empty() {
+            let snapshot = answers.snapshot(move trees, heard.provider, listed, config, now)
+            unread.sort_by { one, other => one.0.cmp(other.0) }
+            asked.sort()
+            return bdi.report.Report { config: config.clone(), answers: move answers, unread: move unread, asked: move asked, snapshot: move snapshot, filter }
+        }
+        answered = read_each(needed, config, started, patience)
+        asked.append_cloned(needed)
+        asking = needed
+    }
+}
