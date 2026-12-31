@@ -369,6 +369,7 @@ priv fn bead_of(row: std.json.DocNode, reading: Reading) -> Bead fails { Misread
             issue_type: text(row, "issue_type")? ?? ""
             parent: if parent == .Some("") { .None } else { parent }
             dependencies: dependencies(row)?
+            assignee: text(row, "assignee")?
             agent_pane: naming(metadata, reading.join.pane_key)
             agent_session: naming(metadata, reading.join.agent_session_key)
             updated_at: time(row, "updated_at")?

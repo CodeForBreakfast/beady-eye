@@ -168,6 +168,22 @@ test "a claim that comes to nothing has the agents asked again before it is told
     }
 }
 
+test "a claim that changes hands has the agents asked again, whatever pane it names" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let ann = CLAIMED.replace("\"status\"", "\"assignee\":\"ann\",\"status\"")
+        let bea = CLAIMED.replace("\"status\"", "\"assignee\":\"bea\",\"status\"")
+        let _ = ask(mut s, .Read(.Everything), START, script(["p1"], tracker("ark", ann)))
+        let _ = ask(mut s, .Look, after(1), script(["p1"], []))
+        // Nothing has changed, so the listing stands though the pane has come.
+        let same = ask(mut s, .Read(.One(ARK)), after(2), script(["p1", "p2"], tracker("ark", ann)))
+        assert same.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_none()
+        let next = ask(mut s, .Read(.One(ARK)), after(3), script(["p1", "p2"], tracker("ark", bea)))
+        assert next.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_some()
+    }
+}
+
 test "a claim grows a day staler without anybody writing it" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         herdr_is_running()?

@@ -19,7 +19,7 @@ pub struct Collected {
 /// Something wrong that a pane listed since may put right.
 @derive(Eq, Hash)
 priv enum Flag {
-    OrphanClaim { bead: bdi.model.BeadKey, pane: Option<str>, agent_session: Option<str>, refused: Option<bdi.model.Conflict> }
+    OrphanClaim { bead: bdi.model.BeadKey, assignee: Option<str>, pane: Option<str>, agent_session: Option<str>, refused: Option<bdi.model.Conflict> }
     StalePane { bead: bdi.model.BeadKey, pane: bdi.agents.PaneKey }
     Conflict(bdi.model.Conflict)
 }
@@ -194,7 +194,10 @@ priv fn flags_of(r: bdi.report.Report) -> Set<Flag> {
                 match anomaly {
                     .OrphanClaim { refused } => {
                         let bead = r.answers.bead(at)
-                        flags.insert(.OrphanClaim { bead: r.answers.key(at), pane: bead.agent_pane.clone(), agent_session: bead.agent_session.clone(), refused: refused.clone() })
+                        flags.insert(.OrphanClaim {
+                            bead: r.answers.key(at), assignee: bead.assignee.clone(), pane: bead.agent_pane.clone(), agent_session: bead.agent_session.clone(),
+                            refused: refused.clone(),
+                        })
                     }
                     .StalePane => if facts.agent is .Some(agent) { flags.insert(.StalePane { bead: r.answers.key(at), pane: agent.pane.clone() }) }
                     .StaleClaim { .. } => {}

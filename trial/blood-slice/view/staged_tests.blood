@@ -2,8 +2,8 @@
 namespace bdi.view
 
 /// A project's tracker: a bead a line, its id first, then what it is:
-/// `^x` under x, `<x` blocked by x, `@p` claimed from pane p, `#s` calling itself s, and
-/// `closed`, `claimed`, `pinned` or `ready`. `?` is one not read yet, and `!` one that refused.
+/// `^x` under x, `<x` blocked by x, `@p` claimed from pane p, `#s` calling itself s, `+s` with
+/// s on a badge, `>s` with s on a badge drawn on what it blocks, and `closed`, `claimed`, `pinned` or `ready`. `?` is one not read yet, and `!` one that refused.
 priv struct Staged { name: str, holds: str }
 
 const NOON: std.time.Timestamp = std.time.Timestamp { ns: 1_000_000 * 1_000_000_000 }
@@ -28,6 +28,7 @@ priv fn answered(holds: str, mut panes: Vec<bdi.agents.Pane>, project: str) -> b
             let rest = word[1..].clone()
             match word {
                 "closed" => bead.status = .Closed
+                "blocked" => bead.status = .Blocked
                 "pinned" => bead.status = .Pinned
                 "claimed" => bead.status = .InProgress
                 "ready" => { answer.ready.insert(bead.id.clone()) }
@@ -39,11 +40,17 @@ priv fn answered(holds: str, mut panes: Vec<bdi.agents.Pane>, project: str) -> b
                         bead.dependencies.push(waits_on(rest, .Blocks))
                     } else if word.starts_with("#") {
                         bead.title = rest
+                    } else if word.starts_with("+") {
+                        bead.badges.drawn.push(badge(rest))
+                    } else if word.starts_with(">") {
+                        bead.badges.drawn.push(bdi.tracker.Badged { drawn_on: .Blocked, ..badge(rest) })
                     } else {
                         bead.status = .InProgress
                         bead.agent_pane = .Some(rest.clone())
                         let claimed = pane_at(rest, "/srv/$project")
-                        if !panes.contains(claimed) { panes.push(claimed) }
+                        let is_there = false
+                        for one in panes { if one.key == claimed.key { is_there = true } }
+                        if !is_there { panes.push(claimed) }
                     }
                 }
             }
@@ -53,13 +60,19 @@ priv fn answered(holds: str, mut panes: Vec<bdi.agents.Pane>, project: str) -> b
     answer
 }
 
+/// A badge on the key `text`, which is all it says.
+priv fn badge(text: str) -> bdi.tracker.Badged {
+    bdi.tracker.Badged { key: text.clone(), text: text.clone(), short: .None, link: .None, colour: .None, drawn_on: .Own }
+}
+
 priv fn pane_at(id: str, cwd: str) -> bdi.agents.Pane {
     bdi.agents.Pane { key: .{ session: "default", id: id.clone() }, cwd: cwd.clone(), agent: .Some("claude"), status: .Working }
 }
 
 priv fn look(projects: Vec<Staged>) -> Seen { look_with(projects, [], configured(projects)) }
 
-/// A look at `projects` with `loose` panes beside the ones their beads claim.
+/// A look at `projects` with `loose` panes beside the ones their beads claim, or in place of
+/// those of them they are.
 priv fn look_with(projects: Vec<Staged>, loose: Vec<bdi.agents.Pane>, config: bdi.config.Config) -> Seen {
     let answers = bdi.model.Answers { of: [bdi.model.Standing { name: p.name.clone(), prefix: .None } for p in config.projects] }
     let unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)> = []
@@ -96,14 +109,17 @@ priv fn closed_up(line: str) -> str {
     "${line[..from]}  ${line[from..].trim()}"
 }
 
+/// Every line of the forest, with the space before what stands against its far edge closed up.
+priv fn lines(f: Forest) -> Vec<str> { [closed_up(line) for line in lines_as_drawn(f)] }
+
 /// Every line of the forest as it is drawn, but for the foot.
-priv fn lines(f: Forest) -> Vec<str> {
+priv fn lines_as_drawn(f: Forest) -> Vec<str> {
     let out: Vec<str> = []
     let row = f.laid.first()
     while row is .Some(on) {
         let screen = bdi.grid.Screen.blank(.{ columns: WIDE, rows: 1 })
         f.line(on, [Asking.No for _p in f.ground.seen.read_at], NOON).draw(mut screen, 0)
-        out.push(closed_up(screen.row(0)))
+        out.push(screen.row(0))
         row = f.laid.after(on)
     }
     out

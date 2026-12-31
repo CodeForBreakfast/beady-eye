@@ -232,7 +232,7 @@ priv fn Forest.keys(f: Forest, room: u64) -> str {
     if f.is_focused() && bdi.grid.width(full) <= room { full } else { KEYS.clone() }
 }
 
-priv fn Forest.foot(f: Forest, foot: Foot, width: u64) -> Line {
+pub fn Forest.foot(f: Forest, foot: Foot, width: u64) -> Line {
     if foot.prompt is .Some(query) { return plain_line("$SEEKING${query.typed}") }
     let answer: Vec<Piece> = []
     if foot.said is .Some(said) { answer.push(plain(said)) } else if f.is_focused() { answer.push(plain("showing focused beads")) }

@@ -83,6 +83,7 @@ pub struct Bead {
     pub parent: Option<str> = .None
     pub dependencies: Vec<Dependency> = []
     /// The pane it says its agent is in, and the agent session it says is working it.
+    pub assignee: Option<str> = .None
     pub agent_pane: Option<str> = .None
     pub agent_session: Option<str> = .None
     pub updated_at: Option<std.time.Timestamp> = .None

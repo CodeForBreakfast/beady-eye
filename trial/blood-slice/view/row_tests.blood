@@ -1,0 +1,173 @@
+namespace bdi.view
+
+const LINKED: str = "https://example.com/418"
+
+/// The line of a bead with these badges, under this layout.
+priv fn badged(badges: Vec<bdi.tracker.Badged>, layout: bdi.config.Layout) -> Line {
+    let projects = staged("ark-1 blocked")
+    let config = configured(projects)
+    config.row = layout.clone()
+    let s = look_with(projects, [], config)
+    let bead = bdi.model.BeadAt { project: .{ at: 0 }, at: 0 }
+    s.report.answers.of[0].nesting.beads[0].badges.drawn = badges.clone()
+    s.bead_line(OnABead { bead, under: .None, blockers: [], beneath: Beneath {} }, false, "", [0 for _cell in layout.identity])
+}
+
+priv fn drawn_at(line: Line, width: u64) -> str { closed_up(at_width(line, width)) }
+
+test "a bead says its glyph, its id and its title, then its badges, and how it stands" {
+    assert lines(forest("ark-1 #Tar ready +wet\nark-1.1 ^ark-1 closed\nark-1.2 ^ark-1 @p1"))[1] == "  └── ○ ark-1  Tar  wet  1/3"
+    assert lines(forest("ark-1 @p1 #Tar"))[1] == "  └── ◐ ark-1  Tar  ◍ p1 · working"
+}
+
+test "ids are filled out so that the titles under one another start together" {
+    let said = lines_as_drawn(forest("ark-1 ready\nark-1.1 ^ark-1 ready\nark-1.10 ^ark-1 ready"))
+    assert said[1].starts_with("  └── ○ ark-1  The ark-1") && said.slice(2, 4) == ["      ├── ○ .1     The ark-1.1", "      └── ○ .10    The ark-1.10"].to_vec()
+}
+
+test "each status has a glyph of its own, and one bd does not list says the word" {
+    let glyphs: Vec<str> = [glyph(status) for status in [bdi.tracker.Status.Open, .InProgress, .Blocked, .Closed, .Deferred, .Hooked, .Pinned]]
+    let all: Set<str> = Set.new()
+    for one in glyphs { all.insert(one.clone()) }
+    assert all.len() == 7 && unknown_status("moored") == "a status bdi does not recognise: “moored”"
+}
+
+test "a badge is a link where a terminal can be told so, and says why where it cannot" {
+    let linked = badged([bdi.tracker.Badged { link: .Some(LINKED), ..badge("418") }], bdi.config.Layout {})
+    assert linked.title[linked.title.len() - 1] == Piece { text: "418", style: palette.LINK, link: .Some(LINKED) }
+    let odd = badged([bdi.tracker.Badged { link: .Some("https://example.com/\u{7}"), ..badge("418") }], bdi.config.Layout {})
+    assert odd.title[odd.title.len() - 1].link.is_none() && drawn_at(odd, 90).ends_with("no link for 418: it holds a control character")
+}
+
+test "a short form stands for a badge only where it can carry the same link" {
+    let short = badged([bdi.tracker.Badged { short: .Some("#4"), link: .Some(LINKED), ..badge("pull request 418") }], bdi.config.Layout {})
+    assert drawn_at(short, 60).contains("pull request 418") && drawn_at(short, 24).ends_with("The ark-1  #4")
+    let odd = badged([bdi.tracker.Badged { short: .Some("\u{7}"), link: .Some(LINKED), ..badge("pull request 418") }], bdi.config.Layout {})
+    assert drawn_at(odd, 120).contains("no short form for pull request 418: it holds a control character")
+}
+
+test "a badge is the colour its config names, and otherwise that of its row" {
+    let coloured: Vec<bdi.tracker.Badged> = [
+        bdi.tracker.Badged { colour: .Some(.Status), ..badge("a") },
+        bdi.tracker.Badged { colour: .Some(.Slot(.Agent)), ..badge("b") },
+        bdi.tracker.Badged { colour: .Some(.Absolute(.Basic(5))), ..badge("c") },
+        badge("d"),
+    ]
+    let line = badged(coloured, bdi.config.Layout { title: [.Badges], ..bdi.config.Layout {} })
+    let styles: Vec<bdi.grid.Style> = [piece.style for piece in line.title if !piece.text.trim().is_empty()]
+    assert styles == [palette.STATUS_BLOCKED, palette.AGENT, bdi.grid.Style { fg: .Some(.Basic(5)) }, bdi.grid.Style {}].to_vec()
+}
+
+test "a row draws its cells in the order its config names, and a badge with a cell of its own only there" {
+    let layout = bdi.config.Layout { identity: [.Id, .Badge("wet"), .Glyph], title: [.Badges, .Title], state: [] , ..bdi.config.Layout {} }
+    assert drawn_at(badged([badge("dry"), badge("wet")], layout), 60) == "ark-1 wet ●  dry  The ark-1"
+}
+
+test "a row without the badge its identity has a cell for leaves the column blank" {
+    let projects = staged("ark-1 ready +wet\nark-2 ready")
+    let config = configured(projects)
+    config.row.identity = [.Badge("wet"), .Id]
+    let said = lines_as_drawn(Forest.new(look_with(projects, [], config), .All))
+    assert said.slice(1, 3) == ["  ├── wet ark-1  The ark-1", "  └──     ark-2  The ark-2"].to_vec()
+}
+
+test "a line shut over what blocks it draws the badges those lend, and its own first" {
+    let f = forest("ark-1 ready +own <ark-2 <ark-3\nark-2 >lent +kept\nark-3 closed >done")
+    go_to(mut f, "ark-1")
+    f.apply(.OpenOrGoDown)
+    go_to(mut f, "ark-1")
+    assert !lines(f)[1].contains("lent")
+    f.apply(.ShutOrGoUp)
+    assert lines(f)[1].contains("The ark-1  own  lent") && !lines(f)[1].contains("kept") && !lines(f)[1].contains("done")
+}
+
+test "a caption gives its room to the title before the pane it names is lost" {
+    let projects = staged("ark-1 @p1 #Tar-the-hull-from-stem-to-stern")
+    let captioned = bdi.agents.Pane { caption: .Some("tarring the third plank"), ..pane_at("p1", "/srv/ark") }
+    let s = look_with(projects, [captioned], configured(projects))
+    let bead = bdi.model.BeadAt { project: .{ at: 0 }, at: 0 }
+    let line = s.bead_line(OnABead { bead, under: .None, blockers: [], beneath: Beneath {} }, false, "", [0, 0])
+    assert at_width(line, 90).ends_with("◍ tarring the third plank · working")
+    assert at_width(line, 60) == "◐ ark-1  Tar-the-hull-from-stem-to-stern      ◍ p1 · working"
+}
+
+test "a bead somebody is on stands out, a finished one recedes, and one with trouble does not" {
+    let projects = staged("ark-1 ready\nark-1.1 ^ark-1 @p1\nark-1.2 ^ark-1 closed")
+    let f = Forest.new(look_with(projects, [], configured(projects)), .All)
+    let tones: Vec<bdi.grid.Style> = []
+    let row = f.laid.first()
+    while row is .Some(on) {
+        if f.laid.what(on) is .Bead(_) { tones.push(f.line(on, [.No], NOON).tone) }
+        row = f.laid.after(on)
+    }
+    assert tones == [palette.OPEN, palette.STAFFED, palette.FINISHED].to_vec()
+}
+
+priv fn first_line(f: Forest, asking: Asking, now: std.time.Timestamp) -> Line {
+    if f.laid.first() is .Some(row) { f.line(row, [asking], now) } else { plain_line("") }
+}
+
+test "a project says how it was read, by a mark beside its age" {
+    let f = forest("ark-1")
+    let later = std.time.Timestamp { ns: NOON.ns + 90 * 1_000_000_000 }
+    for (asking, mark) in [(Asking.No, "✓"), (.Unanswered, "⠿"), (.Lapsed, "?")] {
+        assert at_width(first_line(f, asking, later), 60).starts_with("▾ ark  $mark 1m ago")
+    }
+    let turning = at_width(first_line(f, .Yes, .{ ns: NOON.ns + 80 * 1_000_000 }), 60)
+    assert turning.starts_with("▾ ark  ⠙ 0s ago")
+    let unread = Forest.new(look(staged("?")), .All)
+    assert lines(unread) == ["▾ ark"].to_vec() && at_width(first_line(unread, .Yes, NOON), 60) == "▾ ark  ⠋"
+}
+
+test "a narrow project line gives up how it was read before its counts" {
+    let f = forest("ark-1 @p1")
+    let line = first_line(f, .No, NOON)
+    assert at_width(line, 31) == "▾ ark  ✓ 0s ago    0/1  1 agent"
+    assert at_width(line, 26) == "▾ ark         0/1  1 agent"
+}
+
+priv fn foot_of(f: Forest, foot: Foot, width: u64) -> str { at_width(f.foot(foot, width), width) }
+
+test "the foot says the keys, and what the last one came to against the far edge" {
+    let f = forest("ark-1")
+    assert foot_of(f, Foot {}, 60) == KEYS && foot_of(f, Foot { said: .Some("nothing matches \"q\"") }, 60).ends_with("nothing matches \"q\"")
+    // Said by halves it would say something else.
+    assert foot_of(f, Foot { said: .Some("nothing matches \"q\"") }, 40) == KEYS
+}
+
+test "the foot says that a bead is focused on, and offers the way back where there is room" {
+    let f = forest("ark-1")
+    f.apply(.FocusOrNot)
+    assert foot_of(f, Foot {}, 100) == "$WHOLE_FOREST$KEYS${spaces(100 - WHOLE_FOREST.len() - KEYS.len() - 21)}showing focused beads"
+    assert foot_of(f, Foot {}, 40) == KEYS
+}
+
+test "a foot with notices says each in full while it can, and the last of them shorter first" {
+    let f = forest("ark-1")
+    let both = Foot { notices: [.SessionUnanswered("quay"), .NotHearingOfChanges] }
+    assert foot_of(f, both, 200).starts_with("⚠ herdr session quay did not answer · its agents are not shown  ⚠ bdi cannot hear about changes · every project is polled instead")
+    assert foot_of(f, both, 200).ends_with(KEYS)
+    assert foot_of(f, both, 100).starts_with("⚠ herdr session quay did not answer · its agents are not shown  ⚠ polling for changes")
+    assert foot_of(f, both, 60).starts_with("⚠ quay not answering  ⚠ polling for changes") && !foot_of(f, both, 60).contains("keys")
+}
+
+test "the prompt takes the whole foot, with the cursor where the reader types" {
+    let f = forest("ark-1")
+    let query = Query {}
+    let _ = query.edit(.Insert("甲x"))
+    let _ = query.edit(.Back)
+    let foot = Foot { prompt: .Some(query.clone()), notices: [.NotHearingOfChanges] }
+    let screen = f.draw(.{ columns: 20, rows: 3 }, [.No], foot, NOON)
+    assert screen.row(2) == "/甲x" && screen.cursor == .Some(.{ column: 3, row: 2 })
+    // It stays on the row however far the text goes past it.
+    assert f.draw(.{ columns: 3, rows: 3 }, [.No], foot, NOON).cursor == .Some(.{ column: 2, row: 2 })
+}
+
+test "only the line the reader is on is reversed" {
+    let f = forest("ark-1 ready\nark-2 ready")
+    let was = f.draw(.{ columns: 40, rows: 6 }, [.No], Foot {}, NOON)
+    f.apply(.Move(.Down))
+    // Moving draws the line left and the line reached, and no other.
+    let sent = std.text.from_utf8_lossy(f.draw(.{ columns: 40, rows: 6 }, [.No], Foot {}, NOON).after(was).view_of())
+    assert sent.contains("The ark-1") && sent.contains("The ark-2") && !sent.contains("0s ago") && !sent.contains("keys")
+}
