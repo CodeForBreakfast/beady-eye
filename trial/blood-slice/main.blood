@@ -75,7 +75,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.os.ExitCleanup } {
 
 priv fn run(asked: Asked, started: bdi.environment.Started) -> u8
     needs {
-        bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks,
+        bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.sys.Process, std.tasks.Tasks,
         std.os.Libc, std.os.ExitCleanup,
     }
     fails { bdi.Refusal }
@@ -89,9 +89,13 @@ priv fn run(asked: Asked, started: bdi.environment.Started) -> u8
         return NOT_ASKED_RIGHT
     }
     let report = bdi.app.look(config, started, filter, wall.now())
-    std.sys.Stdio.write_out(report.printed().view_of()) catch {
-        // A reader that went before the end, as one that wants only the first lines does.
-        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) { fail bdi.Refusal.of(kind.message()) }
+    // Left alone, the signal for a reader that has gone ends the process before the write can say so.
+    let guard = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { .. } => fail bdi.Refusal.of("a reader that goes away could not be allowed for") }
+    let written = try std.sys.Stdio.write_out(report.printed().view_of())
+    std.sys.SigpipeGuard.restore(move guard)
+    if written is .Err(gone) {
+        // One that wants only the first lines goes before the end.
+        if !(gone.kind is .BrokenPipe) { fail bdi.Refusal.of(gone.kind.message()) }
     }
     0
 }

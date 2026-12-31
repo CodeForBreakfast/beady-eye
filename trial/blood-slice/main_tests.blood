@@ -9,7 +9,7 @@ extern service Pty {
 
 /// A terminal: the end this test reads and types at, and the name of the end a program is given.
 /// That end is held open here too, because with nobody at it the near one cannot be read.
-priv struct Terminal { near: i32, far: str, held: i32 }
+pub struct Terminal { near: i32, far: str, held: i32 }
 
 const ENTERED: str = "\u{1b}[?1049h"
 const LEFT: str = "\u{1b}[?1049l"
@@ -40,16 +40,16 @@ priv fn shell(script: str) -> str needs { std.sys.Process } {
     if out is .Some(out) { out.stdout.clone() } else { "" }
 }
 
-priv fn Terminal.sized(t: Terminal, columns: u64) needs { std.sys.Process } { let _ = shell("stty rows 40 cols $columns < ${t.far}") }
+pub fn Terminal.sized(t: Terminal, columns: u64) needs { std.sys.Process } { let _ = shell("stty rows 40 cols $columns < ${t.far}") }
 
-priv fn Terminal.mode(t: Terminal) -> str needs { std.sys.Process } { shell("stty -g < ${t.far}") }
+pub fn Terminal.mode(t: Terminal) -> str needs { std.sys.Process } { shell("stty -g < ${t.far}") }
 
-priv fn Terminal.close(t: Terminal) needs { std.sys.Fs } {
+pub fn Terminal.close(t: Terminal) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(std.os.from_raw(t.held))
     std.sys.Fs.close_quiet(std.os.from_raw(t.near))
 }
 
-priv fn Terminal.type_in(t: Terminal, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Terminal.type_in(t: Terminal, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.os.from_raw(t.near)
     let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
     let _ = std.os.into_raw(move fd)
@@ -57,16 +57,19 @@ priv fn Terminal.type_in(t: Terminal, text: str) needs { std.sys.Fs } fails { st
 }
 
 /// Reads what is drawn until `text` is, and answers whether it was.
-priv fn Terminal.shows(t: Terminal, text: str) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } { t.draws(text) ?? false }
+pub fn Terminal.shows(t: Terminal, text: str) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } { t.said_until(text).contains(text) }
 
-priv fn Terminal.draws(t: Terminal, text: str) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+/// All that is drawn until `text` is, or until it has been waited for long enough.
+pub fn Terminal.said_until(t: Terminal, text: str) -> str needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } { t.reads_until(text) ?? "" }
+
+pub fn Terminal.reads_until(t: Terminal, text: str) -> str needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     let registered = try std.sys.Poll.register(mut poller, t.near, .{ raw: 0 }, std.sys.Interest.of(.Readable))
     let seen = std.bytes.Bytes.new()
     let by = std.sys.Clock.now() + GIVING_UP.ns.to_u64()
     let ready: Vec<std.sys.PollEvent> = []
-    let is_shown = false
-    while registered.is_ok() && !is_shown && std.sys.Clock.now() < by {
+    let said = ""
+    while registered.is_ok() && !said.contains(text) && std.sys.Clock.now() < by {
         ready.clear()
         let _ = try std.sys.Poll.wait(mut poller, mut ready, .Some(100_000_000))
         if ready.is_empty() { continue }
@@ -74,14 +77,14 @@ priv fn Terminal.draws(t: Terminal, text: str) -> bool needs { std.sys.Fs, std.s
         let read: Result<u64, std.sys.IoError> = try std.sys.Fs.read_some(fd, mut seen)
         let _ = std.os.into_raw(move fd)
         if read.is_err() { break }
-        is_shown = std.text.from_utf8_lossy(seen.view_of()).contains(text)
+        said = std.text.from_utf8_lossy(seen.view_of())
     }
     std.sys.Poll.close(mut poller)?
-    is_shown
+    said
 }
 
 /// Starts the program on the terminal, in a home whose config names one project, or none.
-priv fn Terminal.starts(t: Terminal, home: str, path: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+pub fn Terminal.starts(t: Terminal, home: str, path: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let built = std.sys.Env.var("BDI_BUILT") ?? "./bdi"
     let command = std.sys.command("/bin/sh")
     command.args = ["-c", "program=$$(realpath \"$built\") && cd $home && exec \"$$program\" --all < ${t.far} > ${t.far} 2> /dev/null"]
@@ -99,7 +102,7 @@ priv fn a_home(config: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.F
 
 const ONE_PROJECT: str = "[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n"
 
-/// The commands the tests themselves run, and no bd, no herdr and no git.
+/// The commands the tests themselves run, and no bd and no herdr.
 const TOOLS: str = "/usr/bin:/bin:/run/current-system/sw/bin"
 
 /// How the program ends once `end` has been done to it, and whether it gave the terminal back.
