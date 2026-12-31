@@ -24,7 +24,7 @@ use compared::tree::{SideBySide, Step};
 use compared::{json, Dataset};
 use invented::Size;
 use terminal::screen::Screen;
-use Step::{Key, KeyThatRebuildsTheTree, Resized, Typed};
+use Step::{ForestPutBack, Key, Resized, Typed};
 
 const COMPARED: &str = "BDI_COMPARED";
 
@@ -153,13 +153,17 @@ const FOCUSING: &[Step] = &[
     Key("F"),
     Key("j"),
     Key("j"),
-    KeyThatRebuildsTheTree("F"),
-    // A bead some way down a tree, drawn as the root of its own.
+    ForestPutBack,
+];
+
+/// On a bead some way down a tree, which is then drawn as the root of its own.
+const FOCUSING_DEEPER: &[Step] = &[
+    AN_ORDINARY_SIZE,
     Key("/"),
     Typed("claimed twice"),
     Key(ENTER),
     Key("F"),
-    KeyThatRebuildsTheTree("F"),
+    ForestPutBack,
 ];
 
 const CHANGING_SIZE: &[Step] = &[
@@ -276,6 +280,12 @@ macro_rules! tests_of {
         $(#[$carried])?
         fn it_draws_the_same_while_focused_on_one_bead() {
             walked(FOCUSING);
+        }
+
+        #[test]
+        $(#[$carried])?
+        fn it_draws_the_same_while_focused_further_down_a_tree() {
+            walked(FOCUSING_DEEPER);
         }
 
         #[test]

@@ -14,7 +14,8 @@ $ BDI_COMPARED=path/to/executable cargo test --release \
 its name, at the end of the line to run less: `small::` is the quickest size,
 and `prints` is the JSON alone. An executable that differs is waited for before
 it is failed, up to half a minute for each key and two minutes for the first
-screen.
+screen. The whole of it takes several gigabytes of memory, and
+`--test-threads=2` at the end takes less.
 
 An ordinary `cargo test` holds `bdi` against itself at the small size. That is
 what says a difference is the executable's and not the suite's.
@@ -79,6 +80,10 @@ read of a tracker refused in its turn as well.
   bead or project named on the command line, `--beads`, and every subcommand. The
   copy that opens by the rule in force at the start is checked.
 - **The band** that shows an agent's pane.
+- **How far down the forest is scrolled when `F` puts it back.** In `bdi` that
+  depends on how long the bead was focused for. The suite focuses on what is
+  selected there again, which has to be the same bead, and then types `g` and
+  compares the forest from its first row.
 - **A screen that comes right and then goes wrong** before the next key, if that
   key puts it right again.
 - **What is drawn while projects are being read,** and anything that needs the
