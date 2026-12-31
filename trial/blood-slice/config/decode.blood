@@ -1,0 +1,451 @@
+/// The config file, read into settings that make sense together or refused with why they do not.
+namespace bdi.config
+
+priv struct Reading {
+    doc: bdi.toml.Document
+    /// The keys down to the table being read, for a refusal to name.
+    within: Vec<str> = []
+}
+
+const SECONDS_IN_A_CENTURY: i64 = 100 * 365 * 24 * 60 * 60
+
+/// The config `source` spells. A tracker on a server is read in a directory for its database
+/// under `trackers_kept_in`.
+pub fn Config.from_toml(source: str, trackers_kept_in: Option<str>) -> Config fails { bdi.Refusal } {
+    let doc = bdi.toml.parse(source) catch { unread => fail bdi.Refusal.of(unread.told(source)) }
+    let r = Reading { doc: move doc }
+    let root = r.doc.root()
+    refuse_metadata_keys_under_roots(r, root)?
+    known(r, root, ["projects", "roots", "badges", "anomalies", "join", "bd", "tui", "row", "dolt"])?
+    let shared = badges(mut r, root)?
+    let dolt = dolt_of(mut r, root)?
+    let projects: Vec<Project> = []
+    for t in tables(r, root, "projects")? { projects.push(project(mut r, t, dolt, trackers_kept_in)?) }
+    let c = Config { projects: move projects }
+    if table(r, root, "anomalies")? is .Some(t) {
+        r.within.push("anomalies")
+        known(r, t, ["stale_claim_days"])?
+        c.stale_claim_days = whole(r, t, "stale_claim_days", "i64")? ?? c.stale_claim_days
+        r.within.clear()
+    }
+    if table(r, root, "join")? is .Some(t) {
+        r.within.push("join")
+        known(r, t, ["pane_key", "agent_session_key"])?
+        c.join.pane_key = text(r, t, "pane_key")? ?? c.join.pane_key.clone()
+        c.join.agent_session_key = text(r, t, "agent_session_key")? ?? c.join.agent_session_key.clone()
+        r.within.clear()
+    }
+    let deadline: Option<i64> = .None
+    if table(r, root, "bd")? is .Some(t) {
+        r.within.push("bd")
+        known(r, t, ["deadline_seconds"])?
+        deadline = natural(r, t, "deadline_seconds")?
+        r.within.clear()
+    }
+    if table(r, root, "tui")? is .Some(t) {
+        r.within.push("tui")
+        known(r, t, ["refresh_seconds", "unanswered_after_seconds", "agent_refresh_seconds"])?
+        c.tui.refresh = seconds(r, t, "refresh_seconds")? ?? c.tui.refresh
+        c.tui.unanswered_after = seconds(r, t, "unanswered_after_seconds")? ?? c.tui.unanswered_after
+        c.tui.agent_refresh = seconds(r, t, "agent_refresh_seconds")? ?? c.tui.agent_refresh
+        r.within.clear()
+    }
+    if table(r, root, "row")? is .Some(t) { c.row = layout(mut r, t)? }
+    let explicit = explicit_roots(mut r, root)?
+
+    if c.projects.is_empty() { fail bdi.Refusal.of("config names no projects; bdi has nothing to read") }
+    if deadline is .Some(seconds) {
+        if seconds == 0 { fail bdi.Refusal.of("[bd] deadline_seconds is 0, which stops every bd as it starts; give it at least 1") }
+        c.deadline = std.time.seconds(std.num.min(seconds, SECONDS_IN_A_CENTURY))
+    }
+    refuse_a_name_used_twice(c.projects)?
+    for (named, ids) in explicit {
+        let .Some(project) = c.named(named) else {
+            fail bdi.Refusal.of("[roots.explicit] lists ${std.text.join(ids, ", ")} under $named, but there is no project called $named; the configured projects are ${names_of(c.projects)}")
+        }
+        c.projects[project.at].explicit_roots = ids.clone()
+    }
+    for p in mut c.projects { p.badges = with_its_own_ahead(shared, p.badges) }
+    refuse_a_row_that_cannot_be_drawn(c)?
+    c
+}
+
+priv fn refuse_metadata_keys_under_roots(r: Reading, root: bdi.toml.TableAt) fails { bdi.Refusal } {
+    if field(r, root, "roots") is .Some(.Table(roots)) && field(r, roots, "metadata_keys").is_some() {
+        fail bdi.Refusal.of("[roots] metadata_keys is no longer used, because every unfinished bead is now a root; remove it")
+    }
+}
+
+priv fn names_of(projects: Vec<Project>) -> str { std.text.join([p.name.clone() for p in projects], ", ") }
+
+priv fn refuse_a_name_used_twice(projects: Vec<Project>) fails { bdi.Refusal } {
+    let twice: Vec<str> = []
+    for i in 0..projects.len() {
+        for j in 0..i {
+            if projects[i].name == projects[j].name && !twice.contains(projects[i].name) { twice.push(projects[i].name.clone()) }
+        }
+    }
+    if twice.is_empty() { return }
+    twice.sort()
+    fail bdi.Refusal.of("each project needs a name of its own, and these are used more than once: ${std.text.join(twice, ", ")}")
+}
+
+/// `shared`, with each of a project's own badges standing ahead of the first shared one on its
+/// key. A value its own do not read falls through to the shared ones, and a key only the project
+/// names follows the rest.
+priv fn with_its_own_ahead(shared: Vec<Badge>, own: Vec<Badge>) -> Vec<Badge> {
+    let drawn: Vec<Badge> = []
+    let placed: Set<str> = Set.new()
+    for badge in shared {
+        if placed.insert(badge.key.clone()) {
+            for mine in own {
+                if mine.key == badge.key { drawn.push(mine.clone()) }
+            }
+        }
+        drawn.push(badge.clone())
+    }
+    for mine in own {
+        if !placed.contains(mine.key) { drawn.push(mine.clone()) }
+    }
+    drawn
+}
+
+priv fn refuse_a_row_that_cannot_be_drawn(c: Config) fails { bdi.Refusal } {
+    let seen: Set<Cell> = Set.new()
+    for cell in c.row.cells() {
+        if !seen.insert(cell.clone()) { fail bdi.Refusal.of("[row] names ${cell.written()} twice; name it in only one list") }
+    }
+    for cell in c.row.cells() {
+        let .Badge(key) = cell else { continue }
+        let defined = false
+        for p in c.projects {
+            for badge in p.badges {
+                if badge.key == key { defined = true }
+            }
+        }
+        if !defined {
+            fail bdi.Refusal.of("[row] names ${cell.written()}, but no [[badges]] or [[projects.badges]] entry defines it")
+        }
+    }
+}
+
+// What a table holds, as the type a setting takes.
+
+priv fn field(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<bdi.toml.Value> {
+    for entry in r.doc.entries(t) {
+        if entry.key == key { return .Some(entry.value.clone()) }
+    }
+    .None
+}
+
+/// `why`, with where it was found beneath it.
+priv fn refused(r: Reading, key: str, why: str) -> bdi.Refusal {
+    let path = [part.clone() for part in r.within]
+    if !key.is_empty() { path.push(key.clone()) }
+    if path.is_empty() { return bdi.Refusal.of("$why\n") }
+    bdi.Refusal.of("$why\nin `${std.text.join(path, ".")}`\n")
+}
+
+priv fn known(r: Reading, t: bdi.toml.TableAt, keys: [str]) fails { bdi.Refusal } {
+    for entry in r.doc.entries(t) {
+        let is_known = false
+        for key in keys {
+            if key == entry.key { is_known = true }
+        }
+        if is_known { continue }
+        let quoted: Vec<str> = []
+        for key in keys { quoted.push("`$key`") }
+        let expected = if quoted.len() == 1 {
+            "expected ${quoted[0]}"
+        } else if quoted.len() == 2 {
+            "expected ${quoted[0]} or ${quoted[1]}"
+        } else {
+            "expected one of ${std.text.join(quoted, ", ")}"
+        }
+        fail refused(r, "", "unknown field `${entry.key}`, $expected")
+    }
+}
+
+priv fn wrong_type(r: Reading, key: str, v: bdi.toml.Value, expected: str) -> bdi.Refusal {
+    refused(r, key, "invalid type: ${v.kind()}, expected $expected")
+}
+
+priv fn text(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<str> fails { bdi.Refusal } {
+    match field(r, t, key) {
+        .None => .None,
+        .Some(.Text(text)) => .Some(text.clone()),
+        .Some(other) => fail wrong_type(r, key, other, "a string"),
+    }
+}
+
+priv fn needed(r: Reading, t: bdi.toml.TableAt, key: str) -> str fails { bdi.Refusal } {
+    let .Some(text) = text(r, t, key)? else { fail refused(r, "", "missing field `$key`") }
+    text
+}
+
+priv fn flag(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<bool> fails { bdi.Refusal } {
+    match field(r, t, key) {
+        .None => .None,
+        .Some(.Flag(b)) => .Some(b),
+        .Some(other) => fail wrong_type(r, key, other, "a boolean"),
+    }
+}
+
+priv fn whole(r: Reading, t: bdi.toml.TableAt, key: str, kind: str) -> Option<i64> fails { bdi.Refusal } {
+    match field(r, t, key) {
+        .None => .None,
+        .Some(.Whole(n)) => .Some(n),
+        .Some(other) => fail wrong_type(r, key, other, kind),
+    }
+}
+
+priv fn natural(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<i64> fails { bdi.Refusal } {
+    let n = whole(r, t, key, "u64")?
+    if n is .Some(n) && n < 0 { fail refused(r, key, "invalid value: integer `$n`, expected u64") }
+    n
+}
+
+/// A wait in seconds. One past a century says no more than a century does.
+priv fn seconds(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<std.time.Duration> fails { bdi.Refusal } {
+    let .Some(n) = natural(r, t, key)? else { return .None }
+    .Some(std.time.seconds(std.num.min(n, SECONDS_IN_A_CENTURY)))
+}
+
+priv fn table(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<bdi.toml.TableAt> fails { bdi.Refusal } {
+    match field(r, t, key) {
+        .None => .None,
+        .Some(.Table(inner)) => .Some(inner),
+        .Some(other) => fail wrong_type(r, key, other, "a map"),
+    }
+}
+
+priv fn tables(r: Reading, t: bdi.toml.TableAt, key: str) -> Vec<bdi.toml.TableAt> fails { bdi.Refusal } {
+    let found: Vec<bdi.toml.TableAt> = []
+    match field(r, t, key) {
+        .None => {}
+        .Some(.List(items)) => {
+            for item in r.doc.items(items) {
+                let .Table(inner) = item else { fail wrong_type(r, key, item, "a map") }
+                found.push(inner)
+            }
+        }
+        .Some(other) => fail wrong_type(r, key, other, "a sequence")
+    }
+    found
+}
+
+priv fn texts_of(r: Reading, key: str, v: bdi.toml.Value) -> Vec<str> fails { bdi.Refusal } {
+    let .List(items) = v else { fail wrong_type(r, key, v, "a sequence") }
+    let texts: Vec<str> = []
+    for item in r.doc.items(items) {
+        let .Text(text) = item else { fail wrong_type(r, key, item, "a string") }
+        texts.push(text.clone())
+    }
+    texts
+}
+
+// The tables themselves.
+
+priv struct Dolt { host: Option<str> = .None, port: Option<u16> = .None, user: Option<str> = .None }
+
+priv fn dolt_of(mut r: Reading, root: bdi.toml.TableAt) -> Dolt fails { bdi.Refusal } {
+    let .Some(t) = table(r, root, "dolt")? else { return Dolt {} }
+    r.within.push("dolt")
+    known(r, t, ["host", "port", "user"])?
+    let port: Option<u16> = match whole(r, t, "port", "u16")? {
+        .None => .None,
+        .Some(n) => {
+            if n < 0 || n > 65535 { fail refused(r, "port", "invalid value: integer `$n`, expected u16") }
+            .Some(n.to_u16())
+        }
+    }
+    let dolt = Dolt { host: text(r, t, "host")?, port, user: text(r, t, "user")? }
+    r.within.clear()
+    dolt
+}
+
+/// Where the server listens, or a refusal that opens with what `asked` for it.
+priv fn Dolt.address_for(d: Dolt, asked: str) -> Address fails { bdi.Refusal } {
+    let .Some(host) = d.host.clone() else { fail bdi.Refusal.of("$asked, but [dolt] names no host to find it on") }
+    let .Some(port) = d.port else { fail bdi.Refusal.of("$asked, but [dolt] names no port to find it on") }
+    Address { host, port }
+}
+
+priv fn project(mut r: Reading, t: bdi.toml.TableAt, dolt: Dolt, kept_in: Option<str>) -> Project fails { bdi.Refusal } {
+    r.within.push("projects")
+    known(r, t, [
+        "name", "path", "database", "user", "on_dolt_server", "environment_command", "credential_command", "prefix", "poll",
+        "badges", "repo",
+    ])?
+    // First, because a key written after them is one of theirs, and the project only lacks it.
+    let badges = badges(mut r, t)?
+    let name = needed(r, t, "name")?
+    let tracker = tracker_of(r, t, name, dolt, kept_in)?
+    let repo = text(r, t, "repo")?
+    if repo is .Some(repo) && !names_a_repository(repo) {
+        fail bdi.Refusal.of("$name's repo ${std.text.fmt_quoted(repo)} is not a repository; write it as OWNER/REPO or HOST/OWNER/REPO")
+    }
+    let p = Project {
+        name: name.clone()
+        tracker: move tracker
+        entered: entered(r, t, name)?
+        credential_command: text(r, t, "credential_command")?
+        prefix: text(r, t, "prefix")?
+        poll: if flag(r, t, "poll")? ?? true { .Always } else { .Never }
+        repo: move repo
+        badges: move badges
+    }
+    r.within.clear()
+    p
+}
+
+priv fn tracker_of(r: Reading, t: bdi.toml.TableAt, name: str, dolt: Dolt, kept_in: Option<str>) -> Tracker fails { bdi.Refusal } {
+    let path = text(r, t, "path")? ?? ""
+    let user = text(r, t, "user")?
+    let on_dolt_server = flag(r, t, "on_dolt_server")? ?? false
+    let .Some(database) = text(r, t, "database")? else {
+        if path.is_empty() { fail bdi.Refusal.of("$name names neither a path nor a database; name one of them") }
+        if user.is_some() {
+            fail bdi.Refusal.of("$name names a user beside its path, and bd takes a checkout's user from the checkout; remove it, or name a database in place of the path")
+        }
+        let server: Option<Address> = if on_dolt_server { .Some(dolt.address_for("$name says on_dolt_server")?) } else { .None }
+        return .Checkout { path, server }
+    }
+    if !path.is_empty() { fail bdi.Refusal.of("$name names both a path and a database; name one of them") }
+    if database.is_empty() || database == ".." || database.contains("/") || database.contains(r"\") {
+        fail bdi.Refusal.of("$name's database ${std.text.fmt_quoted(database)} is not a database name")
+    }
+    let address = dolt.address_for("$name names a database")?
+    let .Some(user) = (if user.is_some() { user } else { dolt.user.clone() }) else {
+        fail bdi.Refusal.of("$name names a database, but neither it nor [dolt] names a user to read it as")
+    }
+    if on_dolt_server {
+        fail bdi.Refusal.of("$name names a database, which is on the [dolt] server already; remove on_dolt_server")
+    }
+    let .Some(kept_in) = kept_in else {
+        fail bdi.Refusal.of("$name is read from a directory under $$HOME, and this session has no $$HOME")
+    }
+    let directory = std.path.join(kept_in, database)
+    .Server { address: move address, database, user, kept_in: directory }
+}
+
+/// A program and its arguments, as one line split on its spaces or as a list of words.
+priv fn entered(r: Reading, t: bdi.toml.TableAt, name: str) -> Entered fails { bdi.Refusal } {
+    let words: Vec<str> = match field(r, t, "environment_command") {
+        .None => return .AsItsDirectorySays,
+        .Some(.Text(line)) => std.text.split_whitespace(line),
+        .Some(.List(items)) => texts_of(r, "environment_command", .List(items))?,
+        .Some(_) => fail refused(r, "environment_command", "data did not match any variant of untagged enum Command"),
+    }
+    if words.is_empty() || words[0].is_empty() {
+        fail bdi.Refusal.of("$name's environment_command is empty; name a program, or remove the setting")
+    }
+    let program = words.remove(0) catch { std.NotFound { .. } => "" }
+    .By { program, args: move words }
+}
+
+priv fn names_a_repository(repo: str) -> bool {
+    let parts = repo.split("/")
+    if parts.len() != 2 && parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+    }
+    true
+}
+
+priv fn badges(mut r: Reading, t: bdi.toml.TableAt) -> Vec<Badge> fails { bdi.Refusal } {
+    let found = tables(r, t, "badges")?
+    let depth = r.within.len()
+    r.within.push("badges")
+    let out: Vec<Badge> = []
+    for b in found {
+        known(r, b, ["key", "match", "when", "unless", "render", "short", "link", "colour", "drawn_on"])?
+        let matching: Option<Whole> = match text(r, b, "match")? {
+            .None => .None,
+            .Some(source) => .Some(pattern(r, "match", source)?),
+        }
+        out.push(Badge {
+            key: needed(r, b, "key")?
+            matching: move matching
+            when: conditions(r, b, "when")?
+            unless: conditions(r, b, "unless")?
+            render: needed(r, b, "render")?
+            short: text(r, b, "short")?
+            link: text(r, b, "link")?
+            colour: colour(r, b, "colour")?
+            drawn_on: drawn_on(r, b)?
+        })
+    }
+    r.within.truncate(depth)
+    out
+}
+
+priv fn pattern(r: Reading, key: str, source: str) -> Whole fails { bdi.Refusal } {
+    Whole.new(source) catch { bdi.pattern.NoPattern { why } => fail refused(r, key, "${std.text.fmt_quoted(source)} is no pattern: $why") }
+}
+
+priv fn conditions(r: Reading, t: bdi.toml.TableAt, key: str) -> Vec<Condition> fails { bdi.Refusal } {
+    let out: Vec<Condition> = []
+    let .Some(inner) = table(r, t, key)? else { return out }
+    for entry in r.doc.entries(inner) {
+        let .Text(source) = entry.value else { fail wrong_type(r, "$key.${entry.key}", entry.value, "a string") }
+        out.push(Condition { field: entry.key.clone(), pattern: pattern(r, "$key.${entry.key}", source)? })
+    }
+    out
+}
+
+priv fn colour(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<Colour> fails { bdi.Refusal } {
+    let .Some(written) = text(r, t, key)? else { return .None }
+    let .Some(colour) = Colour.named(written) else {
+        fail refused(r, key, "${std.text.fmt_quoted(written)} is neither a slot of bdi's palette nor a colour")
+    }
+    .Some(colour)
+}
+
+priv fn drawn_on(r: Reading, t: bdi.toml.TableAt) -> DrawnOn fails { bdi.Refusal } {
+    let .Some(written) = text(r, t, "drawn_on")? else { return .Own }
+    match written {
+        "own" => .Own,
+        "blocked" => .Blocked,
+        _ => fail refused(r, "drawn_on", "unknown variant `$written`, expected `own` or `blocked`"),
+    }
+}
+
+priv fn layout(mut r: Reading, t: bdi.toml.TableAt) -> Layout fails { bdi.Refusal } {
+    r.within.push("row")
+    known(r, t, ["identity", "title", "state", "open_id"])?
+    let drawn = Layout {}
+    let row = Layout {
+        identity: cells(r, t, "identity")? ?? drawn.identity.clone()
+        title: cells(r, t, "title")? ?? drawn.title.clone()
+        state: cells(r, t, "state")? ?? drawn.state.clone()
+        open_id: colour(r, t, "open_id")? ?? drawn.open_id
+    }
+    r.within.clear()
+    row
+}
+
+priv fn cells(r: Reading, t: bdi.toml.TableAt, key: str) -> Option<Vec<Cell>> fails { bdi.Refusal } {
+    let .Some(v) = field(r, t, key) else { return .None }
+    let out: Vec<Cell> = []
+    for written in texts_of(r, key, v)? {
+        let .Some(cell) = Cell.named(written) else {
+            fail refused(r, key, "${std.text.fmt_quoted(written)} is no cell of a row; bdi draws glyph, id, title, badges, progress, agent, anomalies, or one badge as badge.<key>")
+        }
+        out.push(move cell)
+    }
+    .Some(move out)
+}
+
+priv fn explicit_roots(mut r: Reading, root: bdi.toml.TableAt) -> Vec<(str, Vec<str>)> fails { bdi.Refusal } {
+    let out: Vec<(str, Vec<str>)> = []
+    let .Some(roots) = table(r, root, "roots")? else { return out }
+    r.within.push("roots")
+    known(r, roots, ["explicit"])?
+    if table(r, roots, "explicit")? is .Some(explicit) {
+        r.within.push("explicit")
+        for entry in r.doc.entries(explicit) { out.push((entry.key.clone(), texts_of(r, entry.key, entry.value)?)) }
+    }
+    r.within.clear()
+    out
+}

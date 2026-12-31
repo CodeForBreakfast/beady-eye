@@ -1,0 +1,97 @@
+namespace bdi.app
+
+/// Every printable key alone and with control, and each key that has a name.
+priv fn every_key() -> Vec<bdi.terminal.Key> {
+    let all: Vec<bdi.terminal.Key> = [.Enter, .Escape, .Tab, .Backspace, .Delete, .Up, .Down, .Left, .Right, .Home, .End, .PageUp, .PageDown, .Other]
+    for code in 0x20u8..=0x7e {
+        all.push(.Text(std.text.from_utf8_lossy([code].to_vec().view_of())))
+        all.push(.Control(code))
+    }
+    all
+}
+
+test "each key asks the forest for its own thing, and no other key asks it for anything" {
+    let bound: Vec<(bdi.terminal.Key, bdi.view.Action)> = [
+        (.Text("j"), .Move(.Down)), (.Down, .Move(.Down)), (.Text("k"), .Move(.Up)), (.Up, .Move(.Up)),
+        (.Text("h"), .ShutOrGoUp), (.Left, .ShutOrGoUp), (.Text("l"), .OpenOrGoDown), (.Right, .OpenOrGoDown),
+        (.Text("g"), .Move(.First)), (.Home, .Move(.First)), (.Text("G"), .Move(.Last)), (.End, .Move(.Last)),
+        (.Control('d'), .Move(.HalfDown)), (.PageDown, .Move(.HalfDown)), (.Control('u'), .Move(.HalfUp)), (.PageUp, .Move(.HalfUp)),
+        (.Text(" "), .Fold), (.Text("a"), .ShowOrHideQuietTrees), (.Text("F"), .FocusOrNot),
+        (.Text("e"), .FoldBeneath(.All(.Open))), (.Text("c"), .FoldBeneath(.All(.Shut))), (.Text("d"), .FoldBeneath(.AsTheyRest)),
+        (.Text("E"), .FoldAll(.All(.Open))), (.Text("C"), .FoldAll(.All(.Shut))), (.Text("D"), .FoldAll(.AsTheyRest)),
+    ]
+    let answered: u64 = 0
+    for key in every_key() {
+        if asked_by(key).is_some() { answered += 1 }
+    }
+    assert answered == bound.len()
+    for (key, action) in bound { assert asked_by(key) == .Some(action) }
+}
+
+test "the keys that are not the forest's leave, search or say nothing" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let leaving: Vec<bdi.terminal.Key> = []
+        let searching: Vec<bdi.terminal.Key> = []
+        for key in every_key() {
+            let is_leaving = a_view { mut v => v.press(key) == .Leave }
+            if is_leaving { leaving.push(key.clone()) }
+            let is_searching = a_view { mut v => v.press(key) == .Draw && v.search.is_some() }
+            if is_searching { searching.push(key.clone()) }
+        }
+        assert leaving == [bdi.terminal.Key.Control('c'), .Text("q")].to_vec() || leaving == [bdi.terminal.Key.Text("q"), .Control('c')].to_vec()
+        assert searching == [bdi.terminal.Key.Text("/")].to_vec()
+        for key in [bdi.terminal.Key.Text("?"), .Text("i"), .Text("z"), .Text("b"), .Control('z'), .Enter, .Escape, .Tab, .Other] {
+            assert a_view { mut v => v.press(key) == .Nothing && stands_on(v) == "ark-1" }
+        }
+    }
+}
+
+/// What is typed at the prompt, with the cursor standing where it is.
+priv fn at_the_prompt(v: View) -> str {
+    let .Some(search) = v.search else { return "no prompt" }
+    "${search.query.typed[..search.query.at]}|${search.query.typed[search.query.at..]}"
+}
+
+test "every key that types is text at the prompt, whatever it does in the forest" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/")
+            let all = ""
+            for code in 0x20u8..=0x7e { all.push(std.text.from_utf8_lossy([code].to_vec().view_of())) }
+            typed(mut v, all)
+            at_the_prompt(v) == "$all|"
+        }
+    }
+}
+
+test "the keys that edit a line edit the one at the prompt" {
+    let taken: Vec<(bdi.terminal.Key, str)> = [
+        (.Left, "tar th|e"), (.Right, "tar the|"), (.Home, "|tar the"), (.Control('a'), "|tar the"), (.End, "tar the|"), (.Control('e'), "tar the|"),
+        (.Backspace, "tar th|"), (.Delete, "tar the|"), (.Control('w'), "tar |"), (.Control('u'), "|"), (.Control('k'), "tar the|"),
+    ]
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (key, then) in taken {
+            assert a_view { mut v =>
+                typed(mut v, "/tar the")
+                let _ = v.press(key)
+                at_the_prompt(v) == then
+            }
+        }
+        assert a_view { mut v =>
+            typed(mut v, "/tar the")
+            let _ = v.press(.Home)
+            let _ = v.press(.Delete)
+            let is_cut = at_the_prompt(v) == "|ar the"
+            let _ = v.press(.Right)
+            let _ = v.press(.Control('k'))
+            is_cut && at_the_prompt(v) == "a|"
+        }
+        // A motion is no edit, and neither is a control key the prompt has no use for.
+        for key in [bdi.terminal.Key.Up, .Down, .PageUp, .Control('d'), .Control('z'), .Tab, .Other] {
+            assert a_view { mut v =>
+                typed(mut v, "/hull")
+                v.press(key) == .Nothing && at_the_prompt(v) == "hull|" && stands_on(v) == "ark-3"
+            }
+        }
+    }
+}

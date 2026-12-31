@@ -1,0 +1,173 @@
+/// The built program run on a terminal of its own, which only a whole process shows: which
+/// thread a signal goes to, and what is left behind. It is `./bdi`, or what BDI_BUILT names.
+namespace bdi
+
+extern service Pty {
+    fn unlockpt(fd: i32) -> i32 = "unlockpt"
+    fn ptsname_r(fd: i32, mut name: [u8]) -> i32 = "ptsname_r"
+}
+
+/// A terminal: the end this test reads and types at, and the name of the end a program is given.
+/// That end is held open here too, because with nobody at it the near one cannot be read.
+pub struct Terminal { near: i32, far: str, held: i32 }
+
+const ENTERED: str = "\u{1b}[?1049h"
+const LEFT: str = "\u{1b}[?1049l"
+
+/// A word drawn only once the project has been asked for, which nothing here can answer for.
+const READ: str = "could"
+
+const GIVING_UP: std.time.Duration = std.time.seconds(20)
+
+priv fn terminal() -> Terminal needs { std.sys.Fs, std.sys.Process, Pty } fails { std.sys.IoError } {
+    let near = std.os.into_raw(std.sys.Fs.open("/dev/ptmx", .ReadWrite)?)
+    assert Pty.unlockpt(near) == 0
+    let name: Vec<u8> = Vec.filled(64, 0)
+    assert Pty.ptsname_r(near, mut name.items.slice_mut(0, 64)) == 0
+    let len: u64 = 0
+    while name[len] != 0 { len += 1 }
+    let far = std.text.from_utf8_lossy(name.slice(0, len).view_of())
+    let t = Terminal { near, far: far.clone(), held: std.os.into_raw(std.sys.Fs.open(far, .ReadWrite)?) }
+    t.sized(120)
+    t
+}
+
+/// What `command` prints of the terminal's far end.
+priv fn shell(script: str) -> str needs { std.sys.Process } {
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", script.clone()]
+    let out: Option<std.sys.Output> = try std.sys.Process.run(command)
+    if out is .Some(out) { out.stdout.clone() } else { "" }
+}
+
+pub fn Terminal.sized(t: Terminal, columns: u64) needs { std.sys.Process } { let _ = shell("stty rows 40 cols $columns < ${t.far}") }
+
+pub fn Terminal.mode(t: Terminal) -> str needs { std.sys.Process } { shell("stty -g < ${t.far}") }
+
+pub fn Terminal.close(t: Terminal) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(std.os.from_raw(t.held))
+    std.sys.Fs.close_quiet(std.os.from_raw(t.near))
+}
+
+pub fn Terminal.type_in(t: Terminal, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(t.near)
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    let _ = std.os.into_raw(move fd)
+    written?
+}
+
+/// Reads what is drawn until `text` is, and answers whether it was.
+pub fn Terminal.shows(t: Terminal, text: str) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } { t.said_until(text).contains(text) }
+
+/// All that is drawn until `text` is, or until it has been waited for long enough.
+pub fn Terminal.said_until(t: Terminal, text: str) -> str needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } { t.reads_until(text) ?? "" }
+
+pub fn Terminal.reads_until(t: Terminal, text: str) -> str needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let registered = try std.sys.Poll.register(mut poller, t.near, .{ raw: 0 }, std.sys.Interest.of(.Readable))
+    let seen = std.bytes.Bytes.new()
+    let by = std.sys.Clock.now() + GIVING_UP.ns.to_u64()
+    let ready: Vec<std.sys.PollEvent> = []
+    let said = ""
+    while registered.is_ok() && !said.contains(text) && std.sys.Clock.now() < by {
+        ready.clear()
+        let _ = try std.sys.Poll.wait(mut poller, mut ready, .Some(100_000_000))
+        if ready.is_empty() { continue }
+        let fd = std.os.from_raw(t.near)
+        let read: Result<u64, std.sys.IoError> = try std.sys.Fs.read_some(fd, mut seen)
+        let _ = std.os.into_raw(move fd)
+        if read.is_err() { break }
+        said = std.text.from_utf8_lossy(seen.view_of())
+    }
+    std.sys.Poll.close(mut poller)?
+    said
+}
+
+/// Starts the program on the terminal, in a home whose config names one project, or none.
+pub fn Terminal.starts(t: Terminal, home: str, path: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let built = std.sys.Env.var("BDI_BUILT") ?? "./bdi"
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", "program=$$(realpath \"$built\") && cd $home && exec \"$$program\" --all < ${t.far} > ${t.far} 2> /dev/null"]
+    command.env = .Some(["HOME=$home", "PATH=$path"])
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() })?
+}
+
+priv fn a_home(config: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let home = std.r#test.TempDir.with_prefix("bdi")?
+    errdefer home.close_quiet()
+    std.sys.Fs.make_dir_all("${home.path()}/.config/beady-eye")?
+    if !config.is_empty() { std.sys.write_text("${home.path()}/.config/beady-eye/config.toml", config)? }
+    home
+}
+
+const ONE_PROJECT: str = "[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n"
+
+/// The commands the tests themselves run, and no bd and no herdr.
+const TOOLS: str = "/usr/bin:/bin:/run/current-system/sw/bin"
+
+/// How the program ends once `end` has been done to it, and whether it gave the terminal back.
+priv fn ended_by(end: str) -> (Option<std.sys.Exit>, bool) needs { Pty, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let t = terminal()?
+    let was = t.mode()
+    let home = a_home(ONE_PROJECT)?
+    defer home.close_quiet()
+    let child = t.starts(home.path(), TOOLS)?
+    let is_up = t.shows(READ)
+    let is_raw = t.mode() != was
+    if end == "q" { let _ = try t.type_in("q") } else { let _ = shell("kill -$end ${child.pid()}") }
+    let is_left = t.shows(LEFT)
+    let exit = ends_within(move child, 10_000_000_000)
+    let is_back = is_up && is_raw && is_left && t.mode() == was
+    t.close()
+    (exit, is_back)
+}
+
+test "each way of leaving the tree puts the terminal back and is no failure" {
+    provide { std.sys.Host, Pty } {
+        for end in ["q", "TERM", "INT", "HUP"] { assert ended_by(end)? == (Option<std.sys.Exit>.Some(.Code { code: 0 }), true) }
+    }
+}
+
+/// How the program ended, or nothing where it had to be made to.
+priv fn ends_within(move child: std.sys.IoChild, nanos: u64) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let exit: Option<std.sys.Exit> = child.wait_within(nanos) ?? .None
+    child.abort()
+    exit
+}
+
+test "a signal ends a run whose terminal has stopped taking what it draws" {
+    provide { std.sys.Host, Pty } {
+        let t = terminal()?
+        let home = a_home(ONE_PROJECT)?
+        defer home.close_quiet()
+        let child = t.starts(home.path(), TOOLS)?
+        let is_up = t.shows(READ)
+        // Nothing reads the terminal from here on, so drawing at one size after another fills it.
+        for i in 0u64..40 {
+            t.sized(if i % 2 == 0 { 300 } else { 120 })
+            std.sys.Clock.sleep(std.time.millis(110))
+        }
+        let _ = shell("kill -TERM ${child.pid()}")
+        let exit = ends_within(move child, 10_000_000_000)
+        t.close()
+        assert is_up && exit == .Some(.Code { code: 1 })
+    }
+}
+
+test "a signal ends a run that is still finding out what to read" {
+    provide { std.sys.Host, Pty } {
+        let t = terminal()?
+        let home = a_home("")?
+        defer home.close_quiet()
+        // With no config the directory is asked about, by a bd that never answers.
+        std.sys.write_text("${home.path()}/bd", "#!/bin/sh\ntouch ${home.path()}/asked\nexec sleep 60\n")?
+        let _ = shell("chmod +x ${home.path()}/bd")
+        let child = t.starts(home.path(), "${home.path()}:$TOOLS")?
+        let by = std.sys.Clock.now() + GIVING_UP.ns.to_u64()
+        while !(std.sys.Fs.exists("${home.path()}/asked") ?? false) && std.sys.Clock.now() < by { std.sys.Clock.sleep(std.time.millis(20)) }
+        let _ = shell("kill -INT ${child.pid()}")
+        let exit = ends_within(move child, 2_000_000_000)
+        t.close()
+        assert exit == .Some(.Code { code: 130 })
+    }
+}

@@ -1,0 +1,301 @@
+/// What a setup tells `bdi`, once it has been read and found to make sense.
+namespace bdi.config
+
+/// A project, by where it stands among the ones configured. It is what every other part of `bdi`
+/// names a project by, so that nothing can be asked of a project the config does not have.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ProjectAt { pub at: u64 }
+
+pub struct Config {
+    pub projects: Vec<Project>
+    pub scope: Scope = .Everything
+    /// The days a claim may go untouched before it is called stale.
+    pub stale_claim_days: i64 = 30
+    pub join: Join = Join {}
+    pub deadline: std.time.Duration = DEFAULT_DEADLINE
+    pub tui: Tui = Tui {}
+    pub row: Layout = Layout {}
+    /// git could not be run, so a project found without a config is named after its directory
+    /// rather than after its remote.
+    pub named_without_git: bool = false
+}
+
+pub const DEFAULT_DEADLINE: std.time.Duration = std.time.seconds(60)
+
+/// Which of the projects configured a run reads.
+@derive(Eq)
+pub enum Scope {
+    /// Every one: none holds the directory `bdi` was started in.
+    Everything
+    /// The one holding that directory.
+    Directory(ProjectAt)
+}
+
+pub fn Scope.reads(s: Scope, project: ProjectAt) -> bool {
+    match s {
+        .Everything => true,
+        .Directory(holding) => holding == project,
+    }
+}
+
+pub struct Project {
+    pub name: str
+    pub tracker: Tracker
+    pub entered: Entered = .AsItsDirectorySays
+    /// A command whose stdout is the tracker's password.
+    pub credential_command: Option<str> = .None
+    /// The prefix its beads' ids carry, for saying whose a bead is before its tracker answers.
+    pub prefix: Option<str> = .None
+    pub poll: Poll = .Always
+    /// The badges its beads draw, its own ahead of the shared ones on the same key.
+    pub badges: Vec<Badge> = []
+    /// The GitHub repository a gate naming none waits in, as `OWNER/REPO` or `HOST/OWNER/REPO`.
+    pub repo: Option<str> = .None
+    /// The beads whose trees are drawn beside the ones discovery finds.
+    pub explicit_roots: Vec<str> = []
+    /// Where else it is worked: its place in each working tree git lists.
+    pub worktrees: Vec<str> = []
+}
+
+/// Where a project's tracker is found.
+@derive(Eq)
+pub enum Tracker {
+    /// In the project's checkout, whose server listens at `server` where the config says.
+    Checkout { path: str, server: Option<Address> }
+    /// On a server, with no checkout. bd is run in `kept_in`, a directory of `bdi`'s own.
+    Server { address: Address, database: str, user: str, kept_in: str }
+}
+
+@derive(Eq)
+pub struct Address { pub host: str, pub port: u16 }
+
+/// The directory bd is run in for this tracker.
+pub fn Tracker.directory(t: Tracker) -> view str {
+    match t {
+        .Checkout { path, .. } => path,
+        .Server { kept_in, .. } => kept_in,
+    }
+}
+
+/// How the environment a tracker is read in is reached.
+@derive(Eq)
+pub enum Entered {
+    /// Through direnv where the directory holds an `.envrc`, and otherwise as `bdi` was started.
+    AsItsDirectorySays
+    /// Through this program and its arguments, which run another command.
+    By { program: str, args: Vec<str> }
+}
+
+@derive(Copy, Eq)
+pub enum Poll { Always, Never }
+
+/// How deeply `p` holds a directory, or nothing where it does not. A project inside another is
+/// the deeper, and wins what they share.
+pub fn Project.holds(p: Project, directory: str) -> Option<u64> {
+    let .Checkout { path, .. } = p.tracker else { return .None }
+    let deepest = bdi.path.depth_holding(path, directory)
+    for tree in p.worktrees {
+        if bdi.path.depth_holding(tree, directory) is .Some(depth) && depth > (deepest ?? 0) { deepest = .Some(depth) }
+    }
+    deepest
+}
+
+/// The project whose deepest working tree holds `directory`, the last of two as deep.
+pub fn Config.holding(c: Config, directory: str) -> Option<ProjectAt> {
+    let found: Option<(u64, ProjectAt)> = .None
+    for i in 0..c.projects.len() {
+        if c.projects[i].holds(directory) is .Some(depth) {
+            let shallower = if found is .Some((best, _)) { depth < best } else { false }
+            if !shallower { found = .Some((depth, ProjectAt { at: i })) }
+        }
+    }
+    if found is .Some((_, project)) { .Some(project) } else { .None }
+}
+
+/// The projects this run reads, in the order they are configured.
+pub fn Config.read(c: Config) -> Vec<ProjectAt> {
+    let all: Vec<ProjectAt> = []
+    for i in 0..c.projects.len() {
+        let project = ProjectAt { at: i }
+        if c.scope.reads(project) { all.push(project) }
+    }
+    all
+}
+
+pub fn Config.project(c: Config, project: ProjectAt) -> view Project { c.projects[project.at] }
+
+pub fn Config.name(c: Config, project: ProjectAt) -> view str { c.projects[project.at].name }
+
+pub fn Config.named(c: Config, name: str) -> Option<ProjectAt> {
+    for i in 0..c.projects.len() {
+        if c.projects[i].name == name { return .Some(ProjectAt { at: i }) }
+    }
+    .None
+}
+
+/// The metadata keys a claim names its agent by.
+pub struct Join {
+    pub pane_key: str = "agent_pane"
+    pub agent_session_key: str = "agent_session"
+}
+
+pub struct Tui {
+    /// How long a project waits after one read before it asks for the next.
+    pub refresh: std.time.Duration = std.time.seconds(30)
+    /// How long a read may go unanswered before the tracker is said to have stopped answering.
+    pub unanswered_after: std.time.Duration = std.time.seconds(30)
+    /// How long the agents one session listed stand before it is asked again.
+    pub agent_refresh: std.time.Duration = std.time.seconds(10)
+}
+
+/// A value of a bead drawn on its row.
+pub struct Badge {
+    pub key: str
+    pub matching: Option<Whole> = .None
+    pub when: Vec<Condition> = []
+    pub unless: Vec<Condition> = []
+    pub render: str
+    pub short: Option<str> = .None
+    pub link: Option<str> = .None
+    pub colour: Option<Colour> = .None
+    pub drawn_on: DrawnOn = .Own
+}
+
+/// A pattern that has to take the whole of a value.
+pub struct Whole { priv pattern: bdi.pattern.Pattern }
+
+pub fn Whole.new(source: str) -> Whole fails { bdi.pattern.NoPattern } {
+    Whole { pattern: bdi.pattern.Pattern.new("^(?:$source)$$")? }
+}
+
+pub fn Whole.takes(w: Whole, value: str) -> Option<bdi.pattern.Found> { w.pattern.find(value) }
+
+/// A field of a bead, and what it has to match.
+pub struct Condition { pub field: str, pub pattern: Whole }
+
+/// The rows a badge is drawn on.
+@derive(Copy, Eq)
+pub enum DrawnOn {
+    /// Its bead's own.
+    Own
+    /// And the row of each bead its bead blocks directly, while that row rests shut.
+    Blocked
+}
+
+/// What a badge or an open bead's id is drawn in.
+@derive(Copy, Eq)
+pub enum Colour {
+    /// The colour of the bead's own status.
+    Status
+    Slot(Slot)
+    Absolute(bdi.grid.Color)
+}
+
+/// The slots of `bdi`'s palette, by the names a config writes.
+@derive(Copy, Eq)
+pub enum Slot {
+    StatusOpen, StatusInProgress, StatusBlocked, StatusClosed, StatusDeferred
+    Identity, Agent, Attention
+    TierStaffed, TierOpen, TierFinished
+    Structure, Quiet, Page, Plain, Code, Selected, Title, Section, Heading, Emphasis, Strong, Link
+}
+
+const SLOTS: [(str, Slot); 23] = [
+    ("status_open", .StatusOpen), ("status_in_progress", .StatusInProgress), ("status_blocked", .StatusBlocked),
+    ("status_closed", .StatusClosed), ("status_deferred", .StatusDeferred), ("identity", .Identity), ("agent", .Agent),
+    ("attention", .Attention), ("tier_staffed", .TierStaffed), ("tier_open", .TierOpen), ("tier_finished", .TierFinished),
+    ("structure", .Structure), ("quiet", .Quiet), ("page", .Page), ("plain", .Plain), ("code", .Code),
+    ("selected", .Selected), ("title", .Title), ("section", .Section), ("heading", .Heading), ("emphasis", .Emphasis),
+    ("strong", .Strong), ("link", .Link),
+]
+
+pub fn Colour.named(written: str) -> Option<Colour> {
+    if written == "status" { return .Some(.Status) }
+    for (name, slot) in SLOTS {
+        if name == written { return .Some(.Slot(slot)) }
+    }
+    if bdi.grid.Color.named(written) is .Some(color) { .Some(.Absolute(color)) } else { .None }
+}
+
+/// The colour as a config writes it.
+pub fn Colour.written(c: Colour) -> str {
+    match c {
+        .Status => "status",
+        .Absolute(color) => color.written(),
+        .Slot(slot) => {
+            for (name, held) in SLOTS {
+                if held == slot { return name.clone() }
+            }
+            ""
+        }
+    }
+}
+
+/// What a row holds, block by block.
+pub struct Layout {
+    pub identity: Vec<Cell> = [.Glyph, .Id]
+    pub title: Vec<Cell> = [.Title, .Badges]
+    pub state: Vec<Cell> = [.Progress, .Agent, .Anomalies]
+    pub open_id: Colour = .Status
+}
+
+@derive(Eq, Hash)
+pub enum Cell {
+    Glyph
+    Id
+    Title
+    Badges
+    Progress
+    Agent
+    Anomalies
+    /// The badge on this key, drawn apart from the rest.
+    Badge(str)
+}
+
+pub fn Cell.written(c: Cell) -> str {
+    match c {
+        .Glyph => "glyph",
+        .Id => "id",
+        .Title => "title",
+        .Badges => "badges",
+        .Progress => "progress",
+        .Agent => "agent",
+        .Anomalies => "anomalies",
+        .Badge(key) => "badge.$key",
+    }
+}
+
+pub fn Cell.named(written: str) -> Option<Cell> {
+    match written {
+        "glyph" => .Some(.Glyph),
+        "id" => .Some(.Id),
+        "title" => .Some(.Title),
+        "badges" => .Some(.Badges),
+        "progress" => .Some(.Progress),
+        "agent" => .Some(.Agent),
+        "anomalies" => .Some(.Anomalies),
+        _ => {
+            if !written.starts_with("badge.") || written == "badge." { return .None }
+            .Some(.Badge(written["badge.".len()..].clone()))
+        }
+    }
+}
+
+/// Every cell a row draws, block after block.
+pub fn Layout.cells(l: Layout) -> Vec<Cell> {
+    let all: Vec<Cell> = []
+    for cell in l.identity { all.push(cell.clone()) }
+    for cell in l.title { all.push(cell.clone()) }
+    for cell in l.state { all.push(cell.clone()) }
+    all
+}
+
+/// Whether the badge on `key` is drawn in a cell of its own.
+pub fn Layout.names(l: Layout, key: str) -> bool {
+    for block in [l.identity.view_of(), l.title.view_of(), l.state.view_of()] {
+        for cell in block {
+            if cell is .Badge(named) && named == key { return true }
+        }
+    }
+    false
+}

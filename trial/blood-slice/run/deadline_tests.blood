@@ -1,0 +1,102 @@
+/// What becomes of a command once it has been waited for long enough, and of what it started.
+namespace bdi.run
+
+/// Long enough for a shell to start and finish on a machine at work.
+const ROOM: std.time.Duration = std.time.seconds(10)
+
+const BRIEFLY: std.time.Duration = std.time.millis(200)
+
+priv fn within(script: str, wait: std.time.Duration) -> Asked { Asked { within: .Some(wait), ..sh(script) } }
+
+/// What `path` holds once it holds a whole line, or nothing where none is ever written.
+priv fn line_written_to(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let by = std.sys.Clock.now() + ROOM.ns.to_u64()
+    while std.sys.Clock.now() < by {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        if text is .Some(text) && text.ends_with("\n") { return text.trim() }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    ""
+}
+
+/// Runs `asked` and answers whether it was given up on, and soon.
+priv fn is_given_up_on(asked: Asked) -> bool needs { Runner, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let failed = failure(asked)
+    failed is .Unanswered { at_cap, .. } && !at_cap && std.sys.Clock.now() - began < 3_000_000_000
+}
+
+test "a command that ends inside its deadline answers, or fails, as it would without one" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(within("printf hello", ROOM))? == "hello"
+            let script = "printf 'dial tcp 192.0.2.7:3306: i/o timeout' >&2; exit 1"
+            assert failure(within(script, ROOM)) == failure(sh(script)) && failure(within(script, ROOM)) is .Unanswered { .. }
+        }
+    }
+}
+
+test "a command stopped at its deadline is no longer running" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("deadline")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Runner.Live(inherited()) } {
+            let who = dir.join("who")?
+            assert is_given_up_on(within("echo $$$$ > $who; exec sleep 60", BRIEFLY))
+            let pid = line_written_to(who)
+            assert !pid.is_empty()
+            let gone = "for i in $(seq 200); do kill -0 $pid 2> /dev/null || { echo gone; exit; }; sleep 0.05; done"
+            assert Runner.run(sh(gone))? == "gone\n"
+        }
+    }
+}
+
+test "a command with a deadline is interrupted when bdi is" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            // The fifth field of a process's own account of itself is its group.
+            let group = r"cut -d ')' -f 2 | cut -d ' ' -f 4"
+            let its = Runner.run(within("cat /proc/$$$$/stat | $group", ROOM))?
+            let ours = std.sys.Fs.read_text("/proc/self/stat")?
+            assert its.trim() == std.text.split_whitespace(ours[(std.text.rfind(ours, ")")? + 1)..])[2]
+        }
+    }
+}
+
+test "a command whose helper outlives it is given up on, and nobody reads the helper after" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("deadline")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { Runner.Live(inherited()) } {
+            let heard = dir.join("heard")?
+            let helper = "trap '' PIPE; sleep 1; if echo still-there; then w=read; else w=unread; fi; echo $$w > $heard"
+            assert is_given_up_on(within("($helper) & exit 0", BRIEFLY))
+            assert line_written_to(heard) == "unread"
+        }
+    }
+}
+
+test "a command that never stops writing is given up on" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } { assert is_given_up_on(within("while :; do echo still-talking; done", BRIEFLY)) }
+    }
+}
+
+test "all a command and its helpers print is kept, however long or late" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(within("(sleep 0.3; echo late) & echo early", ROOM))? == "early\nlate\n"
+            assert Runner.run(within("yes ark | head -n 200000", ROOM))?.len() == 800_000
+            assert failure(within("(sleep 0.3; echo late >&2) & echo early >&2; exit 1", ROOM)) is .Unplaced { said, .. } && said == "early\nlate"
+        }
+    }
+}
+
+test "a command that floods stderr before it writes to stdout is read to the end" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(within("yes ark | head -n 200000 >&2; echo done", ROOM))? == "done\n"
+            assert Runner.run(sh("yes ark | head -n 200000 >&2; echo done"))? == "done\n"
+        }
+    }
+}

@@ -1,0 +1,25 @@
+namespace bdi.path
+
+test "a tree holds what sits beneath it, part by part" {
+    assert depth_holding("/srv/ark", "/srv/ark/src") == .Some(3)
+    assert depth_holding("/srv/ark/", "/srv//ark/.") == .Some(3)
+    assert depth_holding("/srv/ark", "/srv/arkham") == .None
+    assert depth_holding("/", "/srv") == .Some(1)
+    assert depth_holding("srv", "/srv") == .None
+}
+
+test "what is beneath, over and at the end of a path" {
+    assert beneath("/srv/ark", "/srv/ark/a/b") == .Some("a/b")
+    assert beneath("/srv/ark", "/srv/ark") == .Some("")
+    assert over("/srv/ark/") == .Some("/srv")
+    assert over("/srv") == .Some("/")
+    assert over("/") == .None
+    assert name("/srv/ark.git/") == .Some("ark.git")
+    assert name("/") == .None
+}
+
+test "a way up is folded as written" {
+    assert folded("/srv/ark/tree", "../.git/worktrees/tree") == "/srv/ark/.git/worktrees/tree"
+    assert folded("/srv", "/a/./b/../c") == "/a/c"
+    assert folded("/srv", "../../..") == "/"
+}

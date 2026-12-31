@@ -1,0 +1,267 @@
+namespace bdi.model
+
+priv fn names_session(move b: bdi.tracker.Bead, session: str) -> bdi.tracker.Bead { bdi.tracker.Bead { agent_session: .Some(session.clone()), ..b } }
+
+/// A bead of ark claimed from `pane` by `session`, either of them empty where it names none.
+priv fn seat(id: str, pane: str, session: str) -> bdi.tracker.Bead {
+    let b = claimed(bead(id, "", []), pane)
+    if session.is_empty() { b } else { names_session(b, session) }
+}
+
+/// A pane of ark with an agent in it, in this agent session, or in one herdr does not say.
+priv fn holding(id: str, session: str) -> bdi.agents.Pane {
+    bdi.agents.Pane { agent_session: if session.is_empty() { .None } else { .Some(session.clone()) }, ..pane(id, "/srv/ark", "") }
+}
+
+/// The pane, called `names`.
+priv fn calling(move p: bdi.agents.Pane, names: str) -> bdi.agents.Pane { bdi.agents.Pane { display_agent: .Some(names.clone()), ..p } }
+
+/// The pane with its agent gone, which herdr still says the session of.
+priv fn vacated(move p: bdi.agents.Pane) -> bdi.agents.Pane { bdi.agents.Pane { agent: .None, ..p } }
+
+priv fn elsewhere(move p: bdi.agents.Pane, cwd: str) -> bdi.agents.Pane { bdi.agents.Pane { cwd: cwd.clone(), ..p } }
+
+/// Which pane works ark's first bead and how that is known, or why the one it names does not.
+priv fn worked(s: Snapshot) -> str {
+    if first(s).agent is .Some(agent) { return "${agent.pane.id} by ${agent.source.written()}" }
+    for one in first(s).anomalies {
+        if one is .OrphanClaim { refused } { return if refused.is_some() { "refused" } else { "orphaned" } }
+    }
+    "nobody"
+}
+
+priv fn told(s: Snapshot) -> u64 { s.conflicts.len() }
+
+priv fn loose_in(s: Snapshot) -> Vec<str> { [if one.claim_refused { "${one.pane.key.id} refused" } else { one.pane.key.id.clone() } for one in s.loose] }
+
+test "an agent is told with what its pane says of it" {
+    let busy = bdi.agents.Pane { caption: .Some("splicing"), status: .Blocked, ..holding("w1", "s-1") }
+    let s = in_ark([seat("ark-1", "w1", "")], [busy])
+    assert first(s).agent == .Some(Agent { pane: at("w1"), status: .Blocked, caption: .Some("splicing"), source: .AgentPane, session: .Some("s-1") })
+    assert s.loose.is_empty() && told(s) == 0
+}
+
+test "a bead that names its agent's session is worked wherever that agent is" {
+    // The pane it names has since been given to another.
+    let moved = in_ark([seat("ark-1", "w1", "mine")], [holding("w1", "later"), holding("w2", "mine")])
+    assert worked(moved) == "w2 by agent_session" && told(moved) == 0 && loose_in(moved) == ["w1"]
+    // The pane it left still says its session, with nobody in it.
+    let resumed = in_ark([seat("ark-1", "w1", "mine")], [vacated(holding("w1", "mine")), holding("w2", "mine")])
+    assert worked(resumed) == "w2 by agent_session" && told(resumed) == 0
+}
+
+test "a session named that no pane has says nobody, and a pane left by its agent does too" {
+    let absent = in_ark([seat("ark-1", "", "mine")], [holding("w1", "other")])
+    assert worked(absent) == "orphaned" && told(absent) == 0 && loose_in(absent) == ["w1"]
+    let left = in_ark([seat("ark-1", "w1", "mine")], [vacated(holding("w1", "mine"))])
+    assert worked(left) == "orphaned" && told(left) == 0
+}
+
+test "the pane named is taken where herdr says no session for it, and whatever it has where the bead names none" {
+    let s = in_ark([seat("ark-1", "w1", "mine")], [holding("w1", "")])
+    assert worked(s) == "w1 by agent_pane" && first(s).agent is .Some(agent) && agent.session.is_none()
+    let any = in_ark([seat("ark-1", "w1", "")], [holding("w1", "any")])
+    assert worked(any) == "w1 by agent_pane" && first(any).agent is .Some(agent) && agent.session == .Some("any")
+}
+
+test "a pane that holds another agent is not the bead's, though the pane names it" {
+    let s = in_ark([seat("ark-1", "w1", "mine")], [holding("w1", "later")])
+    assert worked(s) == "refused" && loose_in(s) == ["w1 refused"]
+    assert worked(in_ark([seat("ark-1", "w1", "mine")], [calling(holding("w1", "later"), "ark-1")])) == "refused"
+    // Where it is in another project, that is what is told.
+    let away = in_ark([seat("ark-1", "w1", "mine")], [elsewhere(holding("w1", "later"), "/srv/ferry")])
+    assert away.conflicts == [.PaneInAnotherProject { bead: key("ark-1"), pane: at("w1"), pane_project: .None }] && worked(away) == "refused"
+}
+
+test "a session two panes hold is neither's, though one of them names the bead" {
+    let s = in_ark([seat("ark-1", "", "mine")], [holding("w1", "mine"), calling(holding("w2", "mine"), "ark-1")])
+    assert worked(s) == "refused" && s.conflicts == [.AgentSessionInSeveralPanes { bead: key("ark-1"), agent_session: "mine", panes: [at("w1"), at("w2")] }]
+    assert loose_in(s) == ["w1 refused", "w2 refused"]
+}
+
+test "beads that name one agent all go without it, and by whatever they agree on it is told" {
+    let both = in_ark([seat("ark-1", "", "mine"), seat("ark-2", "", "mine")], [holding("w1", "mine")])
+    assert worked(both) == "refused" && both.of(.{ project: .{ at: 0 }, at: 1 }).agent.is_none() && loose_in(both) == ["w1 refused"]
+    // One that names the agent and one that names its pane agree on the pane alone.
+    let mixed = in_ark([seat("ark-1", "", "mine"), seat("ark-2", "w1", "")], [bdi.agents.Pane { caption: .Some("caulking"), ..holding("w1", "mine") }])
+    assert mixed.conflicts == [.SeveralBeadsNameOnePane { pane: at("w1"), caption: .Some("caulking"), beads: [key("ark-1"), key("ark-2")] }]
+    for i in 0u64..2 { assert mixed.of(.{ project: .{ at: 0 }, at: i }).anomalies == [Anomaly.OrphanClaim { refused: .Some(mixed.conflicts[0].clone()) }].to_vec() }
+}
+
+test "a pane id two sessions hold is neither's until one of them names the bead" {
+    let quay = bdi.agents.PaneKey { session: "quay", id: "w1" }
+    let other = bdi.agents.Pane { key: quay.clone(), ..holding("w1", "") }
+    let s = in_ark([seat("ark-1", "w1", "")], [holding("w1", ""), other.clone()])
+    assert worked(s) == "refused" && loose_in(s) == ["w1 refused", "w1 refused"]
+    let settled = in_ark([seat("ark-1", "w1", "")], [holding("w1", ""), calling(other, "ark-1")])
+    assert first(settled).agent is .Some(agent) && agent.pane == quay && agent.source == .DisplayAgent
+    // What the bead wrote still names two.
+    assert told(settled) == 1 && settled.conflicts[0] is .PaneIdInSeveralSessions { .. }
+}
+
+test "where a bead and a pane each name another, the bead's word stands and the pane goes without" {
+    let s = in_ark([seat("ark-1", "w1", "")], [holding("w1", ""), calling(holding("w2", ""), "ark-1")])
+    assert worked(s) == "w1 by agent_pane" && told(s) == 1 && loose_in(s) == ["w2 refused"]
+    let agreed = in_ark([seat("ark-1", "w1", "")], [calling(holding("w1", ""), "ark-1")])
+    assert worked(agreed) == "w1 by agent_pane" && told(agreed) == 0
+}
+
+test "several panes that name one bead all go without it" {
+    let s = in_ark([seat("ark-1", "", "")], [calling(holding("w2", ""), "ark-1"), calling(holding("w1", ""), "ark-1")])
+    assert s.conflicts == [.SeveralPanesNameOneBead { bead: key("ark-1"), panes: [at("w1"), at("w2")] }]
+    assert worked(s) == "orphaned" && loose_in(s) == ["w2 refused", "w1 refused"]
+}
+
+test "a bead whose own word was refused still takes a pane that names it" {
+    let s = in_ark([seat("ark-1", "w1", ""), seat("ark-2", "w1", "")], [holding("w1", ""), calling(holding("w9", ""), "ark-1")])
+    assert worked(s) == "w9 by display_agent"
+    assert s.conflicts == [
+        .BeadAndPaneDisagree { bead: key("ark-1"), named_by_bead: at("w1"), named_by_pane: at("w9") },
+        .SeveralBeadsNameOnePane { pane: at("w1"), caption: .None, beads: [key("ark-1"), key("ark-2")] },
+    ]
+}
+
+test "what a pane calls its agent is mostly no bead's id, and says nothing" {
+    let s = in_ark([seat("ark-1", "", "")], [calling(holding("w1", ""), "mending the nets")])
+    assert worked(s) == "orphaned" && told(s) == 0 && loose_in(s) == ["w1"]
+}
+
+test "every way claims disagree names the panes it left with nothing" {
+    let (bead, w1, w2) = (key("ark-1"), at("w1"), at("w2"))
+    let quay = bdi.agents.PaneKey { session: "quay", id: "w1" }
+    for (one, panes) in [
+        (Conflict.BeadAndPaneDisagree { bead: bead.clone(), named_by_bead: w1.clone(), named_by_pane: w2.clone() }, [w2.clone()].to_vec()),
+        (.SeveralPanesNameOneBead { bead: bead.clone(), panes: [w1.clone(), w2.clone()] }, [w1.clone(), w2.clone()].to_vec()),
+        (.SeveralBeadsNameOnePane { pane: w1.clone(), caption: .None, beads: [bead.clone()] }, [w1.clone()].to_vec()),
+        (.PaneInAnotherProject { bead: bead.clone(), pane: w2.clone(), pane_project: .Some("dun") }, [w2.clone()].to_vec()),
+        (.PaneIdInSeveralSessions { bead: bead.clone(), pane_id: "w1", sessions: ["default", "quay"] }, [w1.clone(), quay].to_vec()),
+        (.SeveralBeadsNameOneAgentSession { agent_session: "s", pane: w1.clone(), caption: .None, beads: [bead.clone()] }, [w1.clone()].to_vec()),
+        (.AgentSessionInSeveralPanes { bead: bead.clone(), agent_session: "s", panes: [w1.clone(), w2.clone()] }, [w1.clone(), w2.clone()].to_vec()),
+        (.PaneHoldsAnotherAgentSession { bead: bead.clone(), pane: w1.clone(), agent_session: "s", pane_agent_session: "t" }, [w1.clone()].to_vec()),
+    ] { assert one.refused_panes() == panes }
+}
+
+// What a session that did not answer may hide.
+
+/// One look at ark with these panes and pane ids, and agent sessions, in sessions not answering.
+priv fn hiding(beads: Vec<bdi.tracker.Bead>, panes: Vec<bdi.agents.Pane>, pane_ids: Vec<str>, sessions: Vec<str>) -> Snapshot {
+    let hidden = OutOfReach {}
+    for id in pane_ids { hidden.pane_ids.insert(id.clone()) }
+    for session in sessions { hidden.agent_sessions.insert(session.clone()) }
+    let ark = config(["ark"])
+    look(ark, answers(ark, [beads.clone()]), panes, hidden)
+}
+
+test "a claim is out of reach only where a silent session last held what it names" {
+    let s = hiding([seat("ark-1", "w8", ""), seat("ark-2", "w9", "")], [holding("w1", "")], ["w8"], [])
+    assert worked(s) == "nobody" && s.of(.{ project: .{ at: 0 }, at: 1 }).anomalies == [Anomaly.OrphanClaim { refused: .None }].to_vec() && told(s) == 0
+    assert worked(hiding([seat("ark-1", "w8", "mine")], [], ["w8"], [])) == "nobody"
+    let by_session = hiding([seat("ark-1", "", "quiet"), seat("ark-2", "", "gone")], [], [], ["quiet"])
+    assert worked(by_session) == "nobody" && by_session.of(.{ project: .{ at: 0 }, at: 1 }).anomalies.len() == 1
+}
+
+test "a live pane of an id a silent session held too is nobody's, and that is no disagreement" {
+    let s = hiding([seat("ark-1", "w1", "")], [holding("w1", "")], ["w1"], [])
+    assert worked(s) == "nobody" && told(s) == 0 && loose_in(s) == ["w1"]
+}
+
+const UNSEEN: i64 = 1_000_000_007
+
+/// Two beads of ark that say the same, the first written a minute before a pane could open unseen
+/// and the second within that very second, and how each is worked.
+priv fn unseen(pane: str, session: str, panes: Vec<bdi.agents.Pane>) -> (str, Vec<str>) {
+    let beads: Vec<bdi.tracker.Bead> = [
+        bdi.tracker.Bead { updated_at: .Some(.{ ns: (UNSEEN - 60) * 1_000_000_000 }), ..seat("ark-1", pane, session) },
+        bdi.tracker.Bead { updated_at: .Some(.{ ns: UNSEEN * 1_000_000_000 }), ..seat("ark-2", pane, session) },
+    ]
+    let ark = config(["ark"])
+    let s = look(ark, answers(ark, [beads]), panes, OutOfReach { unseen_since: .Some(.{ ns: UNSEEN * 1_000_000_000 + 900_000_000 }) })
+    let said: Vec<str> = []
+    for at in 0u64..2 {
+        let anomalies = s.of(.{ project: .{ at: 0 }, at }).anomalies.clone()
+        said.push(if anomalies.is_empty() { "nobody" } else if anomalies[0] is .OrphanClaim { refused: .None } { "orphaned" } else { "refused" })
+    }
+    let blamed: Vec<str> = []
+    for one in s.conflicts {
+        if one is .PaneInAnotherProject { bead, .. } | .PaneHoldsAnotherAgentSession { bead, .. } { blamed.push(bead.id.clone()) }
+    }
+    (std.text.join(said, " "), blamed)
+}
+
+test "a bead written since a pane could open unseen may have its agent there" {
+    for (pane, session) in [("w2", ""), ("", "mine"), ("w2", "mine")] { assert unseen(pane, session, []) == ("orphaned nobody", []) }
+    // One that names no agent has none to hide.
+    assert unseen("", "", []) == ("orphaned orphaned", [])
+}
+
+test "what stands where a bead points may not be what it means, where a pane may have opened unseen" {
+    assert unseen("w1", "mine", [holding("w1", "other")]) == ("refused nobody", ["ark-1"])
+    let away = elsewhere(holding("w1", "mine"), "/srv/ferry")
+    assert unseen("w1", "", [away.clone()]) == ("refused nobody", ["ark-1"])
+    // Found by its session it is the very agent.
+    assert unseen("", "mine", [away]) == ("refused refused", ["ark-1", "ark-2"])
+}
+
+// Which project a pane is in.
+
+priv fn placed_in(config: bdi.config.Config, pane: bdi.agents.Pane) -> Option<bdi.config.ProjectAt> { Listed.of([pane.clone()], config, OutOfReach {}).places[0] }
+
+test "a pane is in the project whose directory is the deepest over it, by whole directories" {
+    let both = config(["ark", "dun"])
+    both.projects[1].worktrees = ["/srv/ark/wt"]
+    assert placed_in(both, pane("w1", "/srv/ark/wt/src", "")) == .Some(.{ at: 1 }) && placed_in(both, pane("w1", "/srv/ark/other", "")) == .Some(.{ at: 0 })
+    assert placed_in(both, pane("w1", "/srv/arkham", "")).is_none() && placed_in(both, pane("w1", "/srv", "")).is_none()
+}
+
+test "a pane no project holds is placed by where it would be in the main working tree" {
+    let both = config(["ark", "dun"])
+    let seated = bdi.agents.Pane { cwd_in_the_main_working_tree: .Some("/srv/ark/src"), ..pane("w1", "/tmp/one/src", "") }
+    assert placed_in(both, seated) == .Some(.{ at: 0 }) && placed_in(both, pane("w1", "/tmp/one/src", "")).is_none()
+    // Where one does hold it, that is where it is.
+    both.projects[1].worktrees = ["/tmp/one"]
+    assert placed_in(both, seated) == .Some(.{ at: 1 })
+    // And what is told of it names that project.
+    let two = config(["ark", "dun"])
+    let s = look(two, answers(two, [[], [seat("dun-1", "w1", "")]]), [seated], OutOfReach {})
+    assert s.conflicts == [.PaneInAnotherProject { bead: BeadKey { project: "dun", id: "dun-1" }, pane: at("w1"), pane_project: .Some("ark") }]
+}
+
+test "one id in two projects is two beads, and a pane is only on its own project's" {
+    let both = config(["ark", "dun"])
+    let held: Vec<Vec<bdi.tracker.Bead>> = [[seat("x-1", "", "")], [seat("x-1", "", "")]]
+    let s = look(both, answers(both, held), [calling(holding("w1", ""), "x-1")], OutOfReach {})
+    assert worked(s) == "w1 by display_agent" && s.of(.{ project: .{ at: 1 }, at: 0 }).agent.is_none() && told(s) == 0
+    assert [tree.counts.live_agents for tree in s.trees] == [1u64, 0].to_vec()
+    // Nor is it the other's by the other's own word.
+    let claiming: Vec<Vec<bdi.tracker.Bead>> = [[bead("x-1", "", [])], [seat("x-1", "w1", "")]]
+    let t = look(both, answers(both, claiming), [holding("w1", "")], OutOfReach {})
+    let crossed: Conflict = .PaneInAnotherProject { bead: BeadKey { project: "dun", id: "x-1" }, pane: at("w1"), pane_project: .Some("ark") }
+    assert t.conflicts == [crossed.clone()] && worked(t) == "nobody"
+    assert t.of(.{ project: .{ at: 1 }, at: 0 }).anomalies == [Anomaly.OrphanClaim { refused: .Some(crossed) }].to_vec()
+}
+
+test "a pane that names another project's bead is told, and the bead is owed no reason" {
+    let both = config(["ark", "dun"])
+    let s = look(both, answers(both, [[seat("ark-1", "", "")], [bead("dun-1", "", [])]]), [calling(elsewhere(holding("w1", ""), "/srv/dun"), "ark-1")], OutOfReach {})
+    assert s.conflicts == [.PaneInAnotherProject { bead: key("ark-1"), pane: at("w1"), pane_project: .Some("dun") }] && worked(s) == "orphaned"
+}
+
+test "a pane in a project left out names nothing here, and a bead here that names it is told where it is" {
+    let both = config(["ark", "dun"])
+    both.scope = .Directory(.{ at: 0 })
+    let there = elsewhere(holding("w1", ""), "/srv/dun/src")
+    let silent = look(both, answers(both, [[seat("ark-1", "", "")]]), [calling(there.clone(), "ark-1")], OutOfReach {})
+    assert worked(silent) == "orphaned" && told(silent) == 0 && silent.loose.is_empty() && silent.unconfigured.is_empty()
+    let named = look(both, answers(both, [[seat("ark-1", "w1", "")]]), [there], OutOfReach {})
+    assert named.conflicts == [.PaneInAnotherProject { bead: key("ark-1"), pane: at("w1"), pane_project: .Some("dun") }]
+}
+
+test "the metadata a bead names its agent by is what the config says" {
+    let ark = config(["ark"])
+    ark.join = bdi.config.Join { pane_key: "mooring", agent_session_key: "crew" }
+    let row = "[{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"in_progress\",\"metadata\":{\"mooring\":\"w1\",\"agent_pane\":\"w2\",\"crew\":\"mine\",\"agent_session\":\"other\"}}]"
+    let beads = bdi.tracker.beads_in(row, "list", bdi.tracker.Reading { join: ark.join.clone(), badges: [], repo: .None })?
+    let read = answers(ark, [beads])
+    assert worked(look(ark, read, [holding("w2", "other"), holding("w3", "mine")], OutOfReach {})) == "w3 by agent_session"
+    assert worked(look(ark, read, [holding("w1", ""), holding("w2", "")], OutOfReach {})) == "w1 by agent_pane"
+}

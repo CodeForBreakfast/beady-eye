@@ -1,0 +1,47 @@
+/// The terminal `bdi` draws on.
+namespace bdi.terminal
+
+/// The alternate screen, and what is pasted told apart from what is typed.
+const ENTERS: str = "\u{1b}[?1049h\u{1b}[?2004h\u{1b}[?25l\u{1b}[2J"
+const LEAVES: str = "\u{1b}[?2004l\u{1b}[0m\u{1b}[?1049l\u{1b}[?25h"
+
+pub const STDIN: i32 = 0
+const STDOUT: i32 = 1
+
+/// A terminal taken over, and how to give it back.
+pub struct Taken { priv mode: std.sys.TtyMode }
+
+pub fn is_there() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(STDOUT) }
+
+pub fn take() -> Taken needs { std.sys.Tty, std.sys.Stdio, std.os.ExitCleanup } fails { std.sys.IoError } {
+    // For a fault that ends the process where it stands.
+    let _ = try std.os.ExitCleanup.register(STDOUT, LEAVES, STDIN, 0)
+    let stdin = std.os.from_raw(STDIN)
+    let mode = try std.sys.Tty.raw_mode(stdin)
+    let _ = std.os.into_raw(move stdin)
+    let taken = Taken { mode: mode? }
+    std.sys.Stdio.write_out(ENTERS) catch {
+        gone => {
+            taken.give_back()
+            fail gone
+        }
+    }
+    taken
+}
+
+/// Puts the terminal back as it was found. One that has gone has nothing to put back.
+pub fn Taken.give_back(t: Taken) needs { std.sys.Tty, std.sys.Stdio, std.os.ExitCleanup } {
+    let _ = try std.sys.Stdio.write_out(LEAVES)
+    let stdin = std.os.from_raw(STDIN)
+    let _ = try std.sys.Tty.restore(stdin, t.mode)
+    let _ = std.os.into_raw(move stdin)
+    let _ = std.os.ExitCleanup.clear()
+}
+
+/// The size it is now, or nothing once it has gone.
+pub fn size() -> Option<bdi.grid.Size> needs { std.sys.Tty } {
+    let stdout = std.os.from_raw(STDOUT)
+    let found: Option<std.sys.Winsize> = try std.sys.Tty.winsize(stdout)
+    let _ = std.os.into_raw(move stdout)
+    if found is .Some(w) { .Some(.{ columns: w.cols.to_u64(), rows: w.rows.to_u64() }) } else { .None }
+}

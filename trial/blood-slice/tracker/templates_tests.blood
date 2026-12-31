@@ -1,0 +1,130 @@
+/// The badges a config draws on a bead, and what it is told of the parts it could not.
+namespace bdi.tracker
+
+const QUALIFIED: str = r"(?<owner>[^/]+)/(?<repo>[^#]+)#(?<number>[0-9]+)"
+const EITHER: str = r"(?:(?<owner>[^/]+)/(?<repo>[^#]+))?#?(?<number>[0-9]+)"
+const PULL: str = "https://forge.invalid/{owner}/{repo}/pull/{number}"
+
+/// A badge on `metadata.pr`, whose pattern is `matching`.
+priv fn on_pr(matching: str, render: str, short: Option<str>, link: Option<str>) -> bdi.config.Badge {
+    bdi.config.Badge { matching: whole(matching), short: short.clone(), link: link.clone(), ..badge("metadata.pr", render) }
+}
+
+priv fn badges_on(members: str, badges: Vec<bdi.config.Badge>) -> Badges fails { bdi.run.Failure } {
+    beads_in("[{\"id\":\"p-1\",\"title\":\"root\",\"status\":\"open\",$members}]", "list", Reading { badges: badges.clone(), ..reading() })?[0].badges.clone()
+}
+
+priv fn of_pr(value: str, badges: Vec<bdi.config.Badge>) -> Badges fails { bdi.run.Failure } { badges_on("\"metadata\":{\"pr\":\"$value\"}", badges)? }
+
+priv fn drawing(text: str, short: Option<str>, link: Option<str>) -> Badged {
+    Badged { key: "metadata.pr", text: text.clone(), short: short.clone(), link: link.clone(), colour: .None, drawn_on: .Own }
+}
+
+test "a badge says its text, its short form and its link out of one reading of the value" {
+    let both = on_pr(QUALIFIED, "⇢ {repo} #{number}", .Some("⇢ #{number}"), .Some(PULL))
+    let found = of_pr("dunwich/arkham#30", [both])?
+    assert found.drawn == [drawing("⇢ arkham #30", .Some("⇢ #30"), .Some("https://forge.invalid/dunwich/arkham/pull/30"))].to_vec() && found.undrawn.is_empty()
+    let plain = of_pr("dunwich/arkham#30", [badge("metadata.pr", "⇢ {}")])?
+    assert plain.drawn == [drawing("⇢ dunwich/arkham#30", .None, .None)].to_vec() && plain.undrawn.is_empty()
+}
+
+test "a form with a part the value never had is dropped and told, and the badge drawn all the same" {
+    let found = of_pr("30", [on_pr(EITHER, "⇢ #{number}", .Some("⇢ {repo}"), .Some(PULL))])?
+    assert found.drawn == [drawing("⇢ #30", .None, .None)].to_vec()
+    assert found.undrawn == [Undrawn.Link { key: "metadata.pr" }, .Short { key: "metadata.pr" }].to_vec()
+    // As one naming what its pattern could never take.
+    assert of_pr("30", [on_pr("(?<number>[0-9]+)", "⇢ #{number}", .None, .Some("https://forge.invalid/{repo}/{number}"))])?.undrawn == [Undrawn.Link { key: "metadata.pr" }].to_vec()
+    let whole = of_pr("dunwich/arkham#30", [on_pr(EITHER, "⇢ #{number}", .Some("⇢ {repo}"), .Some(PULL))])?
+    assert whole.undrawn.is_empty() && whole.drawn[0].short == .Some("⇢ arkham")
+}
+
+test "a badge that declines a value, or whose bead has none, draws nothing and is told of nothing" {
+    let promising = on_pr(QUALIFIED, "{}", .Some("{missing}"), .Some("{missing}"))
+    let found = of_pr("30", [promising.clone(), on_pr("https://.*", "{}", .Some("{missing}"), .None)])?
+    assert found.drawn.is_empty() && found.undrawn.is_empty()
+    for members in ["\"external_ref\":\"\"", "\"external_ref\":null", "\"metadata\":{\"other\":\"x\"}"] {
+        let found = badges_on(members, [promising.clone(), bdi.config.Badge { key: "external_ref", matching: .None, ..promising.clone() }])?
+        assert found.drawn.is_empty() && found.undrawn.is_empty()
+    }
+    assert of_pr("30", [])?.drawn.is_empty()
+}
+
+test "the first badge on a key that reads the value stands alone, and one passed over is told of nothing" {
+    let first = on_pr(QUALIFIED, "⇢ #{number}", .None, .None)
+    let any = on_pr(".*", "⇢ {}", .Some("{missing}"), .None)
+    let found = of_pr("dunwich/arkham#30", [first.clone(), any.clone()])?
+    assert found.drawn == [drawing("⇢ #30", .None, .None)].to_vec() && found.undrawn.is_empty()
+    assert of_pr("30", [first, any])?.drawn[0].text == "⇢ 30"
+}
+
+test "a badge carries its colour and the rows it is drawn on" {
+    let coloured = bdi.config.Badge { colour: .Some(.Status), drawn_on: .Blocked, ..badge("metadata.pr", "{}") }
+    let drawn = of_pr("x", [coloured])?.drawn.clone()
+    assert drawn[0].colour == .Some(.Status) && drawn[0].drawn_on == .Blocked
+}
+
+test "a pattern takes the whole of a value or none of it" {
+    let values: Vec<str> = ["human", "dependency", "pr", "a", "owner/repo#7", "⏸"]
+    for value in values {
+        let pattern = bdi.config.Whole.new(value)?
+        for near in values {
+            for candidate in [near.clone(), "in$near", "${near}e", "in${near}e", "$near $near", " $near", "$near\n", ""] {
+                assert (value.clone(), candidate.clone(), pattern.takes(candidate).is_some()) == (value.clone(), candidate.clone(), candidate == value)
+            }
+        }
+    }
+    // Each way through it has to take the whole.
+    let either = bdi.config.Whole.new("human|tide")?
+    assert either.takes("tide").is_some() && either.takes("human hands").is_none() && either.takes("ebb tide").is_none()
+}
+
+test "what is placed in a template is never read as one" {
+    assert of_pr("{topic}/arkham", [on_pr("(?<channel>[^/]+)/(?<topic>.+)", "{channel} · {topic}", .None, .None)])?.drawn[0].text == "{topic} · arkham"
+    assert of_pr("dun#7", [badge("metadata.pr", "{{}}")])?.drawn[0].text == "{dun#7}"
+}
+
+test "a template names any field of the bead, and what its own pattern took ahead of that" {
+    let gate = bdi.config.Badge { matching: whole("(?<title>[0-9]+)"), link: .Some("https://forge.invalid/{metadata.repo}/pull/{}"), ..badge("await_id", "{metadata.repo} {title} {issue_type}") }
+    let found = badges_on(r#""issue_type":"gate","await_id":"12","metadata":{"repo":"dunwich/arkham"}"#, [gate.clone()])?
+    assert found.drawn[0].text == "dunwich/arkham 12 gate" && found.drawn[0].link == .Some("https://forge.invalid/dunwich/arkham/pull/12")
+    let without = badges_on(r#""issue_type":"gate","await_id":"30""#, [gate])?
+    assert without.drawn[0].text == "{metadata.repo} 30 gate" && without.drawn[0].link.is_none() && without.undrawn == [Undrawn.Link { key: "await_id" }].to_vec()
+}
+
+// Through the config, as a reader writes them.
+
+priv fn configured_on(source: str, members: str) -> Vec<str> fails { bdi.Refusal, bdi.run.Failure } {
+    let config = bdi.config.Config.from_toml("[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n$source", .None)?
+    [one.text.clone() for one in badges_on(members, config.projects[0].badges)?.drawn]
+}
+
+test "a badge is drawn where every condition holds and no exclusion does" {
+    let asks = "[[badges]]\nkey = \"status\"\nwhen = { labels = \"human\", issue_type = \"task\" }\nrender = \"? asks\"\n"
+    let task = "\"issue_type\":\"task\""
+    assert configured_on(asks, "$task,\"labels\":[\"rigging\",\"human\"]")? == ["? asks"].to_vec()
+    for members in ["$task,\"labels\":[\"humane\"]", "$task,\"labels\":[]", "\"issue_type\":\"epic\",\"labels\":[\"human\"]"] { assert configured_on(asks, members)?.is_empty() }
+
+    let ours = "[[badges]]\nkey = \"metadata.repo\"\nunless = { \"metadata.outside\" = \"true\", labels = \"quiet\" }\nrender = \"{}\"\n"
+    assert configured_on(ours, "\"metadata\":{\"repo\":\"ark/ham\"}")? == ["ark/ham"].to_vec()
+    for members in ["\"metadata\":{\"repo\":\"ark/ham\",\"outside\":true}", "\"metadata\":{\"repo\":\"ark/ham\"},\"labels\":[\"quiet\"]"] { assert configured_on(ours, members)?.is_empty() }
+}
+
+test "a condition asks whether a field is there, and one that fails leaves the value to the next badge" {
+    let staffed = "[[badges]]\nkey = \"assignee\"\nwhen = { \"metadata.agent_pane\" = \"\" }\nrender = \"{}\"\n[[badges]]\nkey = \"status\"\nwhen = { \"metadata.agent_pane\" = \".+\" }\nrender = \"staffed\"\n"
+    assert configured_on(staffed, "\"assignee\":\"ada\"")? == ["ada"].to_vec()
+    assert configured_on(staffed, "\"assignee\":\"ada\",\"metadata\":{\"agent_pane\":\"w:p1\"}")? == ["staffed"].to_vec()
+    let either = "[[badges]]\nkey = \"status\"\nwhen = { labels = \"human\" }\nrender = \"? {}\"\n[[badges]]\nkey = \"status\"\nrender = \"{}\"\n"
+    assert configured_on(either, "\"labels\":[\"human\"]")? == ["? open"].to_vec() && configured_on(either, "\"labels\":[]")? == ["open"].to_vec()
+}
+
+test "a gate gh is asked about waits in its project's repository unless it names its own" {
+    let repo = [badge("metadata.repo", "{}")].to_vec()
+    for (members, waits_in) in [
+        ("\"await_type\":\"gh:pr\"", "ark/ark"), ("\"await_type\":\"gh:issue\"", "ark/ark"), ("\"await_type\":\"gh:release\"", "ark/ark"), ("\"await_type\":\"gh:run\"", "ark/ark"),
+        ("\"await_type\":\"gh:pr\",\"metadata\":{\"repo\":\"\"}", "ark/ark"), ("\"await_type\":\"gh:pr\",\"metadata\":{\"repo\":\"dun/dun\"}", "dun/dun"),
+        ("\"await_type\":\"timer\"", ""), ("\"await_type\":\"bead\"", ""), ("\"await_type\":\"human\"", ""), ("\"priority\":1", ""),
+    ] {
+        let bead = beads_in("[{\"id\":\"g\",\"title\":\"\",\"status\":\"open\",\"issue_type\":\"gate\",$members}]", "list", Reading { badges: repo.clone(), repo: .Some("ark/ark"), ..reading() })?[0].clone()
+        assert (members.clone(), std.text.join([one.text.clone() for one in bead.badges.drawn], "")) == (members.clone(), waits_in.clone())
+    }
+}

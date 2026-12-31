@@ -1,0 +1,224 @@
+namespace bdi.model
+
+/// Something about a claim that does not add up.
+@derive(Eq, Show)
+pub enum Anomaly {
+    /// Nobody has touched it for this many days.
+    StaleClaim { days: i64 }
+    /// No agent works it, and what refused the one it names, where something did.
+    OrphanClaim { refused: Option<Conflict> }
+    /// It is closed, and an agent is still on it.
+    StalePane
+}
+
+/// What `bdi` makes of one bead, which is the same in every tree that draws it.
+@derive(Eq)
+pub struct Facts {
+    pub ready: bool = false
+    pub blocked_by: Vec<str> = []
+    pub agent: Option<Agent> = .None
+    pub anomalies: Vec<Anomaly> = []
+    pub orphaned: Vec<Orphaned> = []
+}
+
+@derive(Copy, Eq, Show)
+pub struct Counts { pub total: u64 = 0, pub finished: u64 = 0, pub live_agents: u64 = 0, pub anomalies: u64 = 0 }
+
+/// A root, and everything drawn under it.
+pub struct Tree {
+    pub project: bdi.config.ProjectAt
+    pub root: str
+    /// Nothing where the config names a root its tracker does not hold.
+    pub found: Option<Assembled>
+    pub counts: Counts = Counts {}
+}
+
+/// Which trees are drawn.
+@derive(Copy, Eq, Show)
+pub enum Filter {
+    /// Those with an agent, or with something to say.
+    LiveAgents
+    All
+}
+
+/// Whether `t` is drawn. With no agents to go by, every tree is.
+pub fn Tree.is_shown(t: Tree, filter: Filter, provider: bdi.agents.Provider) -> bool {
+    filter == .All || !provider.answered() || t.found.is_none() || t.counts.live_agents > 0 || t.counts.anomalies > 0
+}
+
+/// A pane in a project this run reads, on no bead.
+@derive(Eq)
+pub struct Loose { pub pane: bdi.agents.Pane, pub project: bdi.config.ProjectAt, pub claim_refused: bool }
+
+/// Everything one look at the trackers and the agents came to.
+pub struct Snapshot {
+    pub at: std.time.Timestamp
+    pub provider: bdi.agents.Provider
+    /// Each project's trees together, in the order they are configured, the work in hand first.
+    pub trees: Vec<Tree>
+    /// What is known of each bead some tree draws, by its project and its place there.
+    priv facts: Vec<Vec<Facts>>
+    pub loose: Vec<Loose>
+    /// The panes in no project configured.
+    pub unconfigured: Vec<bdi.agents.Pane>
+    pub conflicts: Vec<Conflict>
+}
+
+pub fn Snapshot.of(s: Snapshot, b: BeadAt) -> view Facts { s.facts[b.project.at][b.at] }
+
+/// Every tree of the projects `config` reads.
+pub fn Answers.trees(a: Answers, config: bdi.config.Config, listed: Listed) -> Vec<Tree> {
+    let trees: Vec<Tree> = []
+    for project in config.read() {
+        if !a.is_read(project) { continue }
+        let nesting = a.nesting(project)
+        let own: Vec<Tree> = []
+        let is_drawn: Set<u64> = Set.new()
+        let grow = nesting.roots(listed.named_in(project))
+        for id in config.project(project).explicit_roots {
+            match nesting.place_of(id) {
+                .Some(at) => {
+                    if !grow.contains(at) { grow.push(at) }
+                }
+                .None => {
+                    if own.all({ tree => tree.root != id }) { own.push(Tree { project, root: id.clone(), found: .None }) }
+                }
+            }
+        }
+        for at in grow { own.push(a.tree(.{ project, at }, mut is_drawn)) }
+        for at in nesting.adrift(is_drawn) { own.push(a.tree(.{ project, at }, mut is_drawn)) }
+        own.sort_by { one, other => one.root.cmp(other.root) }
+        trees.append_move(move own)
+    }
+    trees
+}
+
+priv fn Answers.tree(a: Answers, root: BeadAt, mut is_drawn: Set<u64>) -> Tree {
+    let found = a.assemble(root)
+    for bead in found.beads {
+        if bead.project == root.project { is_drawn.insert(bead.at) }
+    }
+    Tree { project: root.project, root: a.bead(root).id.clone(), found: .Some(move found) }
+}
+
+/// The projects a tree here waits on and nobody has read, which `config` would read if asked.
+pub fn Answers.needed(a: Answers, trees: Vec<Tree>, scope: bdi.config.Scope, asked: Vec<bdi.config.ProjectAt>) -> Vec<bdi.config.ProjectAt> {
+    let needed: Vec<bdi.config.ProjectAt> = []
+    if scope == .Everything { return needed }
+    for tree in trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.with_orphaned {
+            for orphaned in a.orphaned(found.beads[at]) {
+                if orphaned.why is .HeldByUnread(project) && !scope.reads(project) && !asked.contains(project) && !needed.contains(project) {
+                    needed.push(project)
+                }
+            }
+        }
+    }
+    needed.sort()
+    needed
+}
+
+/// Joins `trees` to the agents and says what each bead comes to.
+pub fn Answers.snapshot(a: Answers, move trees: Vec<Tree>, provider: bdi.agents.Provider, listed: Listed, config: bdi.config.Config, now: std.time.Timestamp) -> Snapshot {
+    let seen: Set<BeadAt> = Set.new()
+    for tree in trees {
+        let .Some(found) = tree.found else { continue }
+        for bead in found.beads { seen.insert(bead) }
+    }
+    let drawn = seen.items_view().to_vec()
+    drawn.sort()
+    let joined = join(a, drawn, listed, config.join, config.scope)
+    let covered = a.under_a_seat(trees, joined, now)
+    let facts: Vec<Vec<Facts>> = [[Facts {} for _bead in standing.nesting.beads] for standing in a.of]
+    for bead in drawn {
+        let orphaned = a.orphaned(bead)
+        let (ready, blocked_by) = a.readiness(bead, orphaned)
+        let agent = joined.agents.lookup(bead)
+        let is_answered_for = !provider.answered() || agent.is_some() || joined.out_of_reach.contains(bead) || covered.contains(bead)
+        let anomalies = anomalies_of(a.bead(bead), agent.is_some(), is_answered_for, joined.refused.lookup(bead), config.stale_claim_days, now)
+        facts[bead.project.at][bead.at] = Facts { ready, blocked_by, agent: move agent, anomalies, orphaned }
+    }
+    for i in 0..trees.len() { trees[i].counts = a.counted(trees[i], facts) }
+    in_hand_first(mut trees)
+    let (loose, unconfigured) = on_no_bead(listed, joined, config.scope)
+    Snapshot { at: now, provider: provider.clone(), trees: move trees, facts: move facts, loose, unconfigured, conflicts: joined.conflicts.clone() }
+}
+
+pub fn Answers.counted(a: Answers, tree: Tree, facts: Vec<Vec<Facts>>) -> Counts {
+    let .Some(found) = tree.found else { return Counts {} }
+    let counts = Counts { total: found.beads.len() }
+    for bead in found.beads {
+        if a.bead(bead).status.is_finished() { counts.finished += 1 }
+        if facts[bead.project.at][bead.at].agent.is_some() { counts.live_agents += 1 }
+        if !facts[bead.project.at][bead.at].anomalies.is_empty() { counts.anomalies += 1 }
+    }
+    counts
+}
+
+/// The beads beneath one that somebody is on, or may be, who answers for them too.
+pub fn Answers.under_a_seat(a: Answers, trees: Vec<Tree>, joined: Joined, now: std.time.Timestamp) -> Set<BeadAt> {
+    let covered: Set<BeadAt> = Set.new()
+    let is_done: Set<BeadAt> = Set.new()
+    for tree in trees {
+        let .Some(found) = tree.found else { continue }
+        for at in 0..found.beads.len() {
+            let seat = found.beads[at]
+            let is_a_seat = joined.agents.contains(seat) || joined.out_of_reach.contains(seat) || a.bead(seat).claim_is_live(now)
+            if !is_a_seat || !is_done.insert(seat) { continue }
+            for under in beneath(found.under, at, []) { covered.insert(found.beads[under]) }
+        }
+    }
+    covered
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1_000_000_000
+
+/// `is_answered_for` says that somebody works the bead, or that nobody can say who does.
+priv fn anomalies_of(bead: bdi.tracker.Bead, has_agent: bool, is_answered_for: bool, refused: Option<Conflict>, stale_after: i64, now: std.time.Timestamp) -> Vec<Anomaly> {
+    if bead.status == .Closed { return if has_agent { [.StalePane] } else { [] } }
+    // An agent resting on work nobody has claimed is ordinary.
+    if bead.status != .InProgress { return [] }
+    let found: Vec<Anomaly> = []
+    if !is_answered_for && !bead.claim_is_live(now) { found.push(.OrphanClaim { refused: refused.clone() }) }
+    if bead.updated_at is .Some(updated) {
+        let days = (now.ns - updated.ns) / DAY
+        if days >= stale_after { found.push(.StaleClaim { days }) }
+    }
+    found
+}
+
+/// Orders each project's trees: one not found, then the more agents, then the more left to do.
+priv fn in_hand_first(mut trees: Vec<Tree>) {
+    trees.sort_by { a, b =>
+        if a.project != b.project { return a.project.cmp(b.project) }
+        if a.found.is_none() != b.found.is_none() { return if a.found.is_none() { .Less } else { .Greater } }
+        if a.counts.live_agents != b.counts.live_agents { return b.counts.live_agents.cmp(a.counts.live_agents) }
+        let (left, other) = (a.counts.total - a.counts.finished, b.counts.total - b.counts.finished)
+        if left != other { other.cmp(left) } else { a.root.cmp(b.root) }
+    }
+}
+
+/// The panes on no bead: those in a project this run reads, and those in none at all.
+priv fn on_no_bead(listed: Listed, joined: Joined, scope: bdi.config.Scope) -> (Vec<Loose>, Vec<bdi.agents.Pane>) {
+    let taken: Set<bdi.agents.PaneKey> = Set.new()
+    joined.agents.for_each { _, agent => let _ = taken.insert(agent.pane.clone()) }
+    let refused: Set<bdi.agents.PaneKey> = Set.new()
+    for conflict in joined.conflicts {
+        for pane in conflict.refused_panes() { refused.insert(pane.clone()) }
+    }
+    let loose: Vec<Loose> = []
+    let unconfigured: Vec<bdi.agents.Pane> = []
+    for i in 0..listed.panes.len() {
+        let pane = listed.panes[i].clone()
+        if taken.contains(pane.key) { continue }
+        match listed.places[i] {
+            .None => unconfigured.push(move pane)
+            .Some(project) => {
+                // One in a project left out is on work somebody else is looking at.
+                if scope.reads(project) { loose.push(Loose { claim_refused: refused.contains(pane.key), project, pane: move pane }) }
+            }
+        }
+    }
+    (loose, unconfigured)
+}

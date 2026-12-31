@@ -1,0 +1,99 @@
+namespace bdi.view
+
+priv fn at_width(line: Line, width: u64) -> str {
+    let screen = bdi.grid.Screen.blank(.{ columns: width, rows: 1 })
+    line.draw(mut screen, 0)
+    screen.row(0)
+}
+
+/// What the terminal is sent for the line.
+priv fn sent(line: Line, width: u64) -> str {
+    let screen = bdi.grid.Screen.blank(.{ columns: width, rows: 1 })
+    line.draw(mut screen, 0)
+    std.text.from_utf8_lossy(screen.after(bdi.grid.Screen.blank(.{ columns: 0, rows: 0 })).view_of())
+}
+
+priv fn shorter(text: str, short: str) -> Piece { Piece { text: text.clone(), short: .Some(short.clone()) } }
+
+priv fn tarring() -> Line { Line { identity: [plain("ark-1")], title: [plain("Tar the hull")], state: [plain("2/5")] } }
+
+test "how a line stands is set against the far edge, and its title gives way to it" {
+    assert at_width(tarring(), 30) == "ark-1  Tar the hull        2/5"
+    assert at_width(tarring(), 20) == "ark-1  Tar the…  2/5"
+    assert at_width(tarring(), 12) == "ark-1    2/5"
+    assert at_width(tarring(), 9) == "ark-1  2…"
+}
+
+test "what a line is about is the last thing to go" {
+    assert at_width(tarring(), 5) == "ark-1" && at_width(tarring(), 4) == "ark…" && at_width(tarring(), 0) == ""
+}
+
+test "a part that says nothing by halves is left out whole" {
+    let title_whole = Line { title_is_whole: true, ..tarring() }
+    assert at_width(title_whole, 24) == "ark-1  Tar the hull  2/5" && at_width(title_whole, 23) == "ark-1               2/5"
+    let state_whole = Line { state_is_whole: true, ..tarring() }
+    assert at_width(state_whole, 9) == "ark-1  T…"
+}
+
+test "a piece with a short form takes it only where there is no room, the longest saving first" {
+    let line = Line { identity: [plain("a")], state: [shorter("one hundred", "100"), plain(" "), shorter("seven", "7")] }
+    assert at_width(line, 20) == "a  one hundred seven"
+    assert at_width(line, 19) == "a         100 seven"
+    assert at_width(line, 10) == "a    100 7"
+}
+
+test "a state with a short form gives way to the title" {
+    let line = Line { state_briefly: .Some([plain("p1")]), ..Line { identity: [plain("ark-1")], title: [plain("Tar the hull")], state: [plain("tarring slowly")] } }
+    assert at_width(line, 36).ends_with("tarring slowly") && at_width(line, 34) == "ark-1  Tar the hull             p1"
+    assert at_width(line, 18) == "ark-1  Tar th…  p1"
+}
+
+test "a cut is counted in columns and never lands inside a character" {
+    let line = Line { identity: [plain("甲乙丙")] }
+    assert at_width(line, 6) == "甲乙丙" && at_width(line, 5) == "甲乙…" && at_width(line, 4) == "甲…"
+}
+
+test "a piece cut short keeps its link, and one cut away opens nothing" {
+    let line = Line { identity: [Piece { text: "pull 418", link: .Some("https://example.com/418") }] }
+    assert sent(line, 6).contains("https://example.com/418") && !sent(line, 1).contains("https://example.com/418")
+}
+
+test "ages are said in one unit, and say when they will change" {
+    for (seconds, said, stands) in [
+        (0i64, "0s ago", 1i64), (59, "59s ago", 1), (60, "1m ago", 60), (3599, "59m ago", 1), (3600, "1h ago", 3600), (86399, "23h ago", 1), (86400 * 400, "400d ago", 86400),
+        (-5, "0s ago", 1),
+    ] {
+        let (age, holds) = age(NOON, .{ ns: NOON.ns + seconds * 1_000_000_000 })
+        assert age == said && holds == std.time.seconds(stands)
+    }
+}
+
+test "why a tracker was not read is told with bd's own words on one line" {
+    assert not_read(.Refused(.Unanswered { command: "list", said: "dial tcp\n\n  refused ", at_cap: false })) == "the tracker did not answer · bd list · dial tcp refused"
+    assert not_read(.Refused(.Auth { command: "ready" })) == "the tracker rejected the credential · bd ready"
+    assert not_read(.Unopened(.NoEnvironment { error: .None })) == "could not set up this project's environment · nothing was read"
+    assert not_read(.Refused(.Unreadable { read: "list", cause: "expected value at line 1 column 1" })) == "bdi could not understand bd's answer · bd list · expected value at line 1 column 1"
+}
+
+priv fn moored(pane: str) -> bdi.agents.PaneKey { .{ session: "default", id: pane.clone() } }
+
+test "each way claims disagree is told in its own words" {
+    let bead = bdi.model.BeadKey { project: "ark", id: "ark-1" }
+    let other = bdi.model.BeadKey { project: "dun", id: "dun-1" }
+    for (one, said) in [
+        (bdi.model.Conflict.BeadAndPaneDisagree { bead: bead.clone(), named_by_bead: moored("p1"), named_by_pane: moored("p2") }, "ark · ark-1: the bead names pane p1 in default, but pane p2 in default claims it"),
+        (.SeveralPanesNameOneBead { bead: bead.clone(), panes: [moored("p1"), moored("p2")] }, "ark · ark-1: claimed by 2 panes: p1 in default, p2 in default · none is shown on it"),
+        (.SeveralBeadsNameOnePane { pane: moored("p1"), caption: .Some("tidying"), beads: [bead.clone(), other.clone()] }, "pane p1 in default “tidying” is claimed by 2 beads: ark · ark-1, dun · dun-1 · none is shown on it"),
+        (.PaneInAnotherProject { bead: bead.clone(), pane: moored("p1"), pane_project: .None }, "ark · ark-1: its pane p1 in default is in no configured project, not this project"),
+        (.PaneIdInSeveralSessions { bead: bead.clone(), pane_id: "p1", sessions: ["default", "quay"] }, "ark · ark-1: pane p1 is in 2 sessions: default, quay · cannot tell which is meant"),
+        (.PaneHoldsAnotherAgentSession { bead: bead.clone(), pane: moored("p1"), agent_session: "s1", pane_agent_session: "s2" }, "ark · ark-1: its pane p1 in default holds agent session s2, not s1"),
+    ] {
+        assert conflict(one) == said
+    }
+}
+
+test "counts are said in the singular of one" {
+    assert agents(1) == "1 agent" && agents(2) == "2 agents" && to_check(1) == "1 bead to check" && unclaimed(1) == "1 unclaimed pane"
+    assert elided(1) == "1 more finished bead with no agent" && unfinished_beneath(1) == "1 unfinished bead beneath this" && looped(2) == "2 beads in a dependency loop"
+    assert waiting_on_the_absent(1) == "1 bead depends on a bead not in this tree" && waiting_on_the_absent(2) == "2 beads depend on beads not in this tree"
+}

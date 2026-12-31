@@ -1,0 +1,257 @@
+/// The environment one project's tracker is read in.
+///
+/// A shell that has entered the project's directory is already set up for its tracker, so `bdi`
+/// enters the directory the same way rather than work out what entering it would have produced.
+namespace bdi.environment
+
+/// Why a project's tracker could not be opened, before any bd was run for it.
+@derive(Eq, Show)
+pub enum Unopened {
+    /// The project asked to be read in an environment that could not be produced. bd is not run
+    /// in `bdi`'s own instead, because that may be a bd the project did not ask for, and an older
+    /// one migrates a tracker it opens. `error` is why the command could not be started.
+    NoEnvironment { error: Option<str> }
+    /// Its `credential_command` would not run.
+    NoCredential
+}
+
+/// What is appended to a command that runs another, to read back the environment it runs it in.
+const PROBE: [str; 2] = ["env", "-0"]
+
+/// What this run was started with, and where it keeps what it captures.
+pub struct Started {
+    /// The environment `bdi`'s children inherit.
+    pub inherited: bdi.run.Env
+    /// The credential it holds, which a project naming none reaches its tracker on.
+    pub credential: Option<str>
+    /// The directory under this user's home for what `bdi` can make again.
+    pub cache: Option<str>
+}
+
+pub fn Started.here() -> Started needs { std.sys.Env } {
+    let all = bdi.run.Env.of(std.sys.Env.vars())
+    Started {
+        credential: all.get(bdi.run.CREDENTIAL)
+        cache: if std.sys.Env.var("HOME") is .Some(home) { .Some(std.path.join(home, ".cache/beady-eye")) } else { .None }
+        inherited: all.lent()
+    }
+}
+
+/// Where trackers on a server are read from, a directory for each database.
+pub fn Started.trackers(s: Started) -> Option<str> {
+    if s.cache is .Some(cache) { .Some(std.path.join(cache, "trackers")) } else { .None }
+}
+
+/// The variables `project`'s tracker is read with.
+pub fn of_tracker(project: bdi.config.Project, started: Started) -> bdi.run.Env needs { bdi.run.Runner, std.sys.Fs } fails { Unopened } {
+    let env = bdi.run.Env {}
+    if started.credential is .Some(credential) { env.set(bdi.run.CREDENTIAL, credential) }
+    let directory = project.tracker.directory().to_owned()
+    if project.tracker is .Server { kept_in, .. } {
+        keep_for_a_server(kept_in) catch { std.sys.IoError { .. } => fail .NoEnvironment { error: .None } }
+    }
+    match project.entered {
+        .By { program, args } => {
+            let is_direnv = program == "direnv" && args == DIRENV_ENTERS
+            env.lay_over(captured(directory, program, args, is_direnv, started)?)
+        }
+        .AsItsDirectorySays => {
+            if entered_by_direnv(directory) { env.lay_over(captured(directory, "direnv", DIRENV_ENTERS[..].to_vec(), true, started)?) }
+        }
+    }
+    match project.tracker {
+        .Server { address, database, user, .. } => {
+            env.lay_over(reached_at(address))
+            env.set("BEADS_DOLT_SERVER_DATABASE", database)
+            env.set("BEADS_DOLT_SERVER_USER", user)
+        }
+        .Checkout { server, .. } => {
+            if server is .Some(address) { env.lay_over(reached_at(address)) }
+        }
+    }
+    if project.credential_command is .Some(command) {
+        // It is lent the environment its project's directory supplies, but never the password it
+        // is being asked for.
+        let asked = bdi.run.Asked { program: "sh", args: ["-c", command.clone()], cwd: .Some(directory.clone()), env: env.lent() }
+        let password = bdi.run.Runner.run(asked) catch { _ => fail .NoCredential }
+        env.set(bdi.run.CREDENTIAL, without_line_end(password))
+    }
+    env
+}
+
+/// `s` without the line breaks a command ends its output with. A space may be part of a password.
+priv fn without_line_end(s: str) -> str {
+    let bytes: [u8] = s
+    let end = bytes.len()
+    while end > 0 && (bytes[end - 1] == '\n' || bytes[end - 1] == '\r') { end -= 1 }
+    s[..end].clone()
+}
+
+/// The variables that send bd to the server at `address`. The mode goes with them, because bd
+/// takes a loopback host as naming no server.
+priv fn reached_at(address: bdi.config.Address) -> bdi.run.Env {
+    bdi.run.Env.of([
+        ("BEADS_DOLT_SERVER_HOST", address.host.clone()),
+        ("BEADS_DOLT_SERVER_PORT", "${address.port}"),
+        ("BEADS_DOLT_SERVER_MODE", "1"),
+    ])
+}
+
+/// What bd has to find in a directory before it reads a tracker there: that the tracker is on a
+/// server, and no more, so that where on it comes from the environment alone.
+const ON_A_SERVER: str = r#"{"backend":"dolt","dolt_mode":"server"}"#
+
+priv fn keep_for_a_server(directory: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let beads = std.path.join(directory, ".beads")
+    make_private(beads)?
+    let metadata = std.path.join(beads, "metadata.json")
+    let held = std.sys.Fs.read(metadata) catch { std.sys.IoError { .. } => [] }
+    if !held.view_of().eq(ON_A_SERVER) { std.sys.write_text(metadata, ON_A_SERVER)? }
+}
+
+/// Only its owner may look in a directory `bdi` keeps, because what it holds can hold a password.
+const PRIVATE: u32 = 0x1c0
+
+/// Makes `path` and each directory over it that is missing.
+priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    if bdi.path.over(path) is .Some(over) { make_private(over)? }
+    std.sys.Fs.create_dir_mode(path, PRIVATE) catch {
+        std.sys.IoError { kind, path: at } => if !(kind is .Exists) { fail std.sys.io(kind, at) }
+    }
+}
+
+/// How direnv is asked to enter a directory. The one way whose capture is kept, because direnv
+/// can say when it stops being current.
+const DIRENV_ENTERS: [str; 2] = ["exec", "."]
+
+/// Whether the directory says it is entered by direnv, and the machine has a direnv to do it.
+priv fn entered_by_direnv(directory: str) -> bool needs { bdi.run.Runner, std.sys.Fs } {
+    let envrc = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(directory, ".envrc")))
+    envrc.is_ok() && bdi.run.Runner.finds("direnv", directory)
+}
+
+/// What running `program` with `args` in `directory` makes of the environment.
+priv fn captured(directory: str, program: str, args: Vec<str>, is_direnv: bool, started: Started) -> bdi.run.Env needs { bdi.run.Runner, std.sys.Fs } fails { Unopened } {
+    let kept_at: Option<str> = if is_direnv && started.cache is .Some(cache) { .Some(file_for(cache, directory)) } else { .None }
+    let current: Option<bdi.run.Env> = if kept_at is .Some(file) { recalled(file, directory, started.inherited) } else { .None }
+    let env = if current is .Some(current) {
+        current.clone()
+    } else {
+        let entered = enter(directory, program, args) catch { failure => fail .NoEnvironment { error: failure.never_started() } }
+        if kept_at is .Some(file) { keep(file, Kept.of(directory, started.inherited, entered)) }
+        entered
+    }
+    if is_direnv && !direnv_loads(directory)? { fail .NoEnvironment { error: .None } }
+    env
+}
+
+priv fn enter(directory: str, program: str, args: Vec<str>) -> bdi.run.Env needs { bdi.run.Runner } fails { bdi.run.Failure } {
+    let words = args.clone()
+    for word in PROBE { words.push(word.clone()) }
+    variables(bdi.run.Runner.run(bdi.run.Asked { program: program.clone(), args: move words, cwd: .Some(directory.clone()) })?)
+}
+
+/// The variables in an `env -0` answer. Whatever an `.envrc` printed comes ahead of the first,
+/// and no name holds a line break, so what precedes the last one in a name is not part of it.
+priv fn variables(out: str) -> bdi.run.Env {
+    let env = bdi.run.Env {}
+    for entry in out.split("\0") {
+        let .Ok(equals) = (try entry.find("=")) else { continue }
+        let named: view str = entry[..equals]
+        let from: u64 = if (try std.text.rfind(named, "\n")) is .Ok(line_break) { line_break + 1 } else { 0 }
+        if from < equals { env.set(named[from..], entry[equals + 1..]) }
+    }
+    env
+}
+
+/// Whether direnv finds an `.envrc` from `directory` and loads it. A capture cannot say: one
+/// refused with `direnv deny` runs the command anyway, with none of what the `.envrc` sets.
+priv fn direnv_loads(directory: str) -> bool needs { bdi.run.Runner } fails { Unopened } {
+    let asked = bdi.run.Asked { program: "direnv", args: ["status", "--json"], cwd: .Some(directory.clone()) }
+    let said = bdi.run.Runner.run(asked) catch { failure => fail .NoEnvironment { error: failure.never_started() } }
+    try {
+        let state = std.json.Cursor.new(said).field("state")?
+        let found = state.field("foundRC")?
+        found.field("allowed")?.as_u64()? == 0
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+/// One capture as it is kept on disk: what it was captured under, and what entering the directory
+/// changed. No variable `bdi` merely inherited is written, because whatever launched it may be
+/// carrying a secret no project set.
+@derive(std.Json)
+priv struct Kept {
+    path: str
+    /// A digest of the environment inherited.
+    handed: str
+    set: Vec<Variable>
+    unset: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Variable { name: str, value: str }
+
+/// direnv's record of what each variable held before, which holds inherited values.
+const RECORDS_WHAT_IT_OVERRODE: str = "DIRENV_DIFF"
+
+priv fn Kept.of(directory: str, inherited: bdi.run.Env, captured: bdi.run.Env) -> Kept {
+    let kept = Kept { path: directory.clone(), handed: digest(inherited), set: [], unset: [] }
+    captured.values.for_each { name, value =>
+        if name != RECORDS_WHAT_IT_OVERRODE && inherited.get(name) != .Some(value.clone()) {
+            kept.set.push(Variable { name: name.clone(), value: value.clone() })
+        }
+    }
+    inherited.values.for_each { name, _ =>
+        if captured.get(name).is_none() { kept.unset.push(name.clone()) }
+    }
+    kept
+}
+
+priv fn Kept.under(k: Kept, inherited: bdi.run.Env) -> bdi.run.Env {
+    let env = inherited.clone()
+    for name in k.unset { let _ = env.values.remove(name) }
+    for variable in k.set { env.set(variable.name, variable.value) }
+    env
+}
+
+priv fn digest(env: bdi.run.Env) -> str {
+    let entries: Vec<str> = []
+    env.values.for_each { name, value => entries.push("$name=$value") }
+    entries.sort()
+    std.enc.hex_str(std.crypto.sha256(std.text.join(entries, "\0")))
+}
+
+/// One file for each project, so that projects read side by side never write the same one.
+priv fn file_for(cache: str, directory: str) -> str {
+    let name = std.enc.hex_str(std.crypto.sha256(directory))
+    std.path.join(cache, "environments/${name[..32]}.json")
+}
+
+/// The capture kept in `file`, where it was made under the environment inherited now and direnv
+/// says nothing it watches has moved. Anything that cannot be trusted is captured afresh.
+priv fn recalled(file: str, directory: str, inherited: bdi.run.Env) -> Option<bdi.run.Env> needs { bdi.run.Runner, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let .Some(text) = text else { return .None }
+    let .Ok(kept) = (try std.json.decode<Kept>(text)) else { return .None }
+    if kept.path != directory || kept.handed != digest(inherited) { return .None }
+    let env = kept.under(inherited)
+    // Looked for on the PATH `bdi` has, because the kept one may find the project's own direnv.
+    let lent = env.lent()
+    let _ = lent.values.remove("PATH")
+    let asked = bdi.run.Asked { program: "direnv", args: ["export", "json"], cwd: .Some(directory.clone()), env: move lent }
+    let .Ok(moved) = (try bdi.run.Runner.run(asked)) else { return .None }
+    if moved.trim().is_empty() { .Some(env) } else { .None }
+}
+
+/// Keeps `kept` for the next run, which finds nothing where it cannot be written.
+priv fn keep(file: str, kept: Kept) needs { std.sys.Fs } {
+    try {
+        if bdi.path.over(file) is .Some(over) { make_private(over)? }
+        std.sys.write_text(file, std.json.encode(kept))?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+}

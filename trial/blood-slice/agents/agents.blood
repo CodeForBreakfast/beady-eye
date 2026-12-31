@@ -1,0 +1,162 @@
+/// The agents herdr reports: its sessions, their panes, and what runs in each.
+namespace bdi.agents
+
+/// A pane, by the session that has it. Two sessions mint the same ids.
+@derive(Eq, Ord, Hash, Show)
+pub struct PaneKey { pub session: str, pub id: str }
+
+@derive(Eq, Show)
+pub enum Status {
+    Idle
+    Working
+    Blocked
+    Done
+    /// One herdr has and `bdi` does not know.
+    Other(str)
+}
+
+pub fn Status.named(written: str) -> Status {
+    match written {
+        "idle" => .Idle,
+        "working" => .Working,
+        "blocked" => .Blocked,
+        "done" => .Done,
+        _ => .Other(written.clone()),
+    }
+}
+
+/// The status as herdr writes it.
+pub fn Status.written(s: Status) -> str {
+    match s {
+        .Idle => "idle",
+        .Working => "working",
+        .Blocked => "blocked",
+        .Done => "done",
+        .Other(written) => written.clone(),
+    }
+}
+
+@derive(Eq, Show)
+pub struct Pane {
+    pub key: PaneKey
+    pub cwd: str
+    /// The same place in the main working tree, where it is in a linked one.
+    pub cwd_in_the_main_working_tree: Option<str> = .None
+    /// The agent herdr recognises in it.
+    pub agent: Option<str> = .None
+    /// The id of the agent session it reports, whether or not that agent is still running.
+    pub agent_session: Option<str> = .None
+    /// What the pane calls its agent, which may be the id of a bead.
+    pub display_agent: Option<str> = .None
+    /// What the pane says it is doing.
+    pub caption: Option<str> = .None
+    pub status: Status
+}
+
+/// The session of the agent running in it now.
+pub fn Pane.live_agent_session(p: Pane) -> Option<str> { if p.agent.is_some() { p.agent_session.clone() } else { .None } }
+
+/// A session herdr is running, and the socket its server answers on.
+@derive(Eq, Show)
+pub struct Running { pub name: str, pub socket: Option<str> }
+
+@derive(std.Json)
+priv struct SessionList { sessions: Vec<SessionRow> }
+
+@derive(std.Json)
+priv struct SessionRow { name: str, running: bool, session_dir: Option<str> = .None, socket_path: Option<str> = .None }
+
+@derive(std.Json)
+priv struct AgentAnswer { result: AgentList }
+
+@derive(std.Json)
+priv struct AgentList { agents: Vec<AgentRow> }
+
+@derive(std.Json)
+priv struct AgentRow {
+    pane_id: str
+    cwd: str
+    agent: Option<str> = .None
+    agent_session: Option<SessionOfAgent> = .None
+    display_agent: Option<str> = .None
+    title: Option<str> = .None
+    state_labels: Map<str, str> = Map.new()
+    agent_status: str
+}
+
+@derive(std.Json)
+priv struct SessionOfAgent { agent: str, kind: str, source: str, value: str }
+
+/// The sessions running now, and every place that is written to when one starts or stops. There
+/// are none where herdr leaves one unsaid.
+pub struct Sessions { pub running: Vec<Running>, pub places: Vec<str> }
+
+pub fn sessions() -> Sessions needs { bdi.run.Runner } fails { bdi.run.Failure } {
+    let printed = bdi.run.Runner.run(bdi.run.Asked { program: "herdr", args: ["session", "list", "--json"] })?
+    let list = std.json.decode<SessionList>(printed) catch { bad => fail bdi.tracker.unreadable("session list", bad, printed) }
+    let running: Vec<Running> = []
+    let places: Set<str> = Set.new()
+    let is_every_place_said = true
+    for row in list.sessions {
+        if row.running { running.push(Running { name: row.name.clone(), socket: row.socket_path.clone() }) }
+        if !row.add_places(mut places) { is_every_place_said = false }
+    }
+    Sessions { running: move running, places: if is_every_place_said { places.items_view().to_vec() } else { [] } }
+}
+
+/// Adds the session's directory and its socket, what each is in, and where the default session
+/// keeps the named ones. Answers whether herdr said where they are.
+priv fn SessionRow.add_places(r: SessionRow, mut to: Set<str>) -> bool {
+    let .Some(directory) = r.session_dir else { return false }
+    let .Some(socket) = r.socket_path else { return false }
+    to.insert(std.path.join(directory, "sessions"))
+    for place in [directory.clone(), socket.clone()] {
+        let over: Option<str> = try std.path.parent(place)
+        if over is .Some(over) { to.insert(over) }
+        to.insert(place.clone())
+    }
+    true
+}
+
+/// The panes of `session`, each placed in its main working tree where it is in a linked one.
+pub fn panes_in(session: str) -> Vec<Pane> needs { bdi.run.Runner, std.sys.Fs } fails { bdi.run.Failure } {
+    let printed = bdi.run.Runner.run(bdi.run.Asked { program: "herdr", args: ["--session", session.clone(), "agent", "list"] })?
+    let answer = std.json.decode<AgentAnswer>(printed) catch { bad => fail bdi.tracker.unreadable("agent list", bad, printed) }
+    let panes: Vec<Pane> = []
+    for row in answer.result.agents { panes.push(row.in_session(session)) }
+    panes
+}
+
+priv fn AgentRow.in_session(r: AgentRow, session: str) -> Pane needs { std.sys.Fs } {
+    let labelled = r.state_labels.lookup(r.agent_status)
+    let is_named = if r.agent_session is .Some(held) { held.kind == "id" } else { false }
+    Pane {
+        key: PaneKey { session: session.clone(), id: r.pane_id.clone() }
+        cwd: r.cwd.clone()
+        cwd_in_the_main_working_tree: bdi.discovery.in_the_main_working_tree(r.cwd)
+        agent: r.agent.clone()
+        agent_session: if r.agent_session is .Some(held) && is_named { .Some(held.value.clone()) } else { .None }
+        display_agent: r.display_agent.clone()
+        caption: if labelled.is_some() { labelled } else { r.title.clone() }
+        status: Status.named(r.agent_status)
+    }
+}
+
+/// What herdr said of one of its sessions.
+@derive(Eq, Show)
+pub struct Session { pub name: str, pub is_answering: bool }
+
+/// Whether herdr could say what agents there are.
+@derive(Eq, Show)
+pub enum Provider {
+    /// It listed these sessions, though one of them may not have answered.
+    Answering(Vec<Session>)
+    NotAnswering
+    /// herdr is not installed.
+    Absent
+}
+
+pub fn Provider.answered(p: Provider) -> bool { p is .Answering(_) }
+
+/// Why no agent can be told of where the sessions could not be listed.
+pub fn Provider.failing(failure: bdi.run.Failure) -> Provider { if failure is .NotInstalled { .. } { .Absent } else { .NotAnswering } }

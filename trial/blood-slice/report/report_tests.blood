@@ -1,0 +1,458 @@
+/// One look over staged trackers and panes, read back out of the JSON it prints.
+namespace bdi.report
+
+/// A project's tracker: its rows, the ids bd calls ready, and what `bd blocked` prints.
+priv struct Tracked {
+    name: str
+    rows: str = "[]"
+    ready: Vec<str> = []
+    blocked: str = "[]"
+    /// What the listing comes to in place of the rows.
+    fails: Option<bdi.run.Failure> = .None
+}
+
+priv fn asks_bd(name: str, what: str) -> str { "bd -C /srv/$name --readonly $what" }
+
+priv fn Tracked.script(t: Tracked) -> Vec<bdi.run.Scripted> {
+    let list = asks_bd(t.name, "list --all --include-gates --limit 0 --json")
+    let ready: Vec<str> = ["{\"id\":\"$id\"}" for id in t.ready]
+    [
+        if t.fails is .Some(why) { bdi.run.fails_as(list, why.clone()) } else { bdi.run.says(list, t.rows) },
+        bdi.run.says(asks_bd(t.name, "query ephemeral=true --all --limit 0 --json"), "[]"),
+        bdi.run.says(asks_bd(t.name, "ready --brief --limit 0 --json"), "[${std.text.join(ready, ",")}]"),
+        bdi.run.says(asks_bd(t.name, "ready --type gate --brief --limit 0 --json"), "[]"),
+        bdi.run.says(asks_bd(t.name, "blocked --json"), t.blocked),
+    ]
+}
+
+/// herdr with one session to each name, holding those panes, or not answering.
+priv fn herdr(sessions: Vec<(str, Option<str>)>) -> Vec<bdi.run.Scripted> {
+    let named: Vec<str> = ["{\"name\":\"$name\",\"running\":true}" for (name, _) in sessions]
+    let script: Vec<bdi.run.Scripted> = [bdi.run.says("herdr session list --json", "{\"sessions\":[${std.text.join(named, ",")}]}")]
+    for (name, panes) in sessions {
+        let asked = "herdr --session $name agent list"
+        script.push(if panes is .Some(panes) {
+            bdi.run.says(asked, "{\"id\":\"x\",\"result\":{\"agents\":[$panes]}}")
+        } else {
+            bdi.run.fails_as(asked, .Unanswered { command: "agent list", said: "", at_cap: false })
+        })
+    }
+    script
+}
+
+priv fn holding(panes: str) -> Vec<bdi.run.Scripted> { herdr([("default", .Some(panes.clone()))]) }
+
+priv const NOW: str = "2026-08-30T12:00:00Z"
+
+/// What `bdi --json` prints with the projects of `config` at those trackers.
+priv fn printed(config: str, agents: Vec<bdi.run.Scripted>, trackers: Vec<Tracked>, filter: bdi.model.Filter) -> str
+    needs { std.sys.Clock, std.tasks.Tasks }
+    fails { bdi.Refusal, std.Malformed }
+{
+    let script: Vec<bdi.run.Scripted> = agents.clone()
+    for tracker in trackers { script.append_cloned(tracker.script()) }
+    let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+    let config = bdi.config.Config.from_toml(config, .Some("/cache/trackers"))?
+    provide { std.sys.MemFs, bdi.run.Runner.Script(move script, []) } {
+        bdi.app.look(config, started, filter, std.time.parse_rfc3339(NOW)?).printed().to_str()?
+    }
+}
+
+/// `json` with none of the space between its parts.
+priv fn compact(json: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let is_text = false
+    let is_escaped = false
+    for i in 0..json.len() {
+        let byte = json.byte(i)
+        if !is_text && (byte == ' ' || byte == '\n') { continue }
+        if is_escaped {
+            is_escaped = false
+        } else if is_text && byte == '\\' {
+            is_escaped = true
+        } else if byte == '"' {
+            is_text = !is_text
+        }
+        out.push_byte(byte)
+    }
+    out.to_str() ?? ""
+}
+
+/// The member of `json`, or the place in its list, that `step` names.
+priv fn stepped(json: str, step: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let at = std.json.Cursor.new(bytes.view_of())
+    let place: Option<u64> = (try std.num.parse_u64(step)).ok()
+    let found = if place is .Some(place) { at.index(place)? } else { at.field(step)? }
+    std.text.from_utf8_lossy(found.raw()?)
+}
+
+/// The part of `json` at `path`, whose steps are members and places in a list, or nothing.
+priv fn part(json: str, path: str) -> str {
+    let at = json.clone()
+    for step in path.split(".") {
+        let next: Result<str, std.json.Bad> = try stepped(at, step)
+        if next is .Ok(found) { at = found.clone() } else { return "nothing at $path" }
+    }
+    compact(at)
+}
+
+/// What the member `name` of the row of `id` in the tree at `tree` says.
+priv fn of_row(json: str, tree: u64, id: str, name: str) -> str {
+    for i in 0u64..100 {
+        let row = "trees.$tree.nodes.$i"
+        if part(json, "$row.id") == "\"$id\"" { return part(json, "$row.$name") }
+        if part(json, row).starts_with("nothing") { break }
+    }
+    "no row of $id"
+}
+
+/// The first row's member in each tree of `project`.
+priv fn tree_of(json: str, project: str) -> u64 {
+    for i in 0u64..20 { if part(json, "trees.$i.project") == "\"$project\"" { return i } }
+    99
+}
+
+const ARK: str = "[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n"
+const DUN: str = "[[projects]]\nname = \"dun\"\npath = \"/srv/dun\"\n"
+const INN: str = "[[projects]]\nname = \"inn\"\npath = \"/srv/inn\"\n"
+
+const WAITING: str = "[[badges]]\nkey = \"metadata.blocked_on\"\nmatch = \"human\"\nrender = \"⏸ waiting\"\n[anomalies]\nstale_claim_days = 7\n"
+
+/// An epic with a pane on it, a claimed task with none, a claim nothing has touched in weeks, a
+/// task bd calls ready, and a closed one a pane still sits on.
+const QUAY: str = r#"[
+ {"id":"ark-7","title":"mend the quay","status":"in_progress","priority":1,"issue_type":"epic","updated_at":"2026-08-29T09:00:00Z","started_at":"2026-08-20T09:00:00Z","metadata":{"agent_pane":"w:p1"}},
+ {"id":"ark-7.1","title":"point the wall","status":"in_progress","parent":"ark-7","dependencies":[{"depends_on_id":"ark-7","type":"parent-child"}],"priority":2,"issue_type":"task","updated_at":"2026-08-29T10:00:00Z","started_at":"2026-08-29T10:00:00Z","metadata":{"blocked_on":"human"}},
+ {"id":"ark-7.3","title":"lay the setts","status":"in_progress","parent":"ark-7","dependencies":[{"depends_on_id":"ark-7","type":"parent-child"}],"priority":1,"issue_type":"task","updated_at":"2026-07-01T09:00:00Z","started_at":"2026-07-01T09:00:00Z"},
+ {"id":"ark-7.4","title":"order the lime","status":"open","parent":"ark-7","dependencies":[{"depends_on_id":"ark-7","type":"parent-child"}],"priority":3,"issue_type":"chore"},
+ {"id":"ark-7.2","title":"sound the footing","status":"closed","parent":"ark-7","dependencies":[{"depends_on_id":"ark-7","type":"parent-child"}],"priority":2,"issue_type":"task","closed_at":"2026-08-28T09:00:00Z"}
+]"#
+
+/// p2 names a bead that names another pane, p9 names nothing and pF is in no project.
+const PANES: str = r#"
+ {"pane_id":"w:p1","cwd":"/srv/ark","agent_status":"working","title":"the quay"},
+ {"pane_id":"w:p2","cwd":"/srv/ark","agent_status":"idle","display_agent":"ark-7"},
+ {"pane_id":"w:p3","cwd":"/srv/ark","agent_status":"idle","display_agent":"ark-7.2"},
+ {"pane_id":"w:p9","cwd":"/srv/ark","agent_status":"blocked"},
+ {"pane_id":"w:pF","cwd":"/srv/spike","agent_status":"idle"}"#
+
+priv fn ark(rows: str) -> Tracked { Tracked { name: "ark", rows: rows.clone(), ready: ["ark-7.4"], blocked: r#"[{"id":"ark-7.1","blocked_by":["ark-9"]}]"# } }
+
+priv fn quay(filter: bdi.model.Filter) -> str needs { std.sys.Clock, std.tasks.Tasks } fails { bdi.Refusal, std.Malformed } {
+    printed("$ARK$WAITING", holding(PANES), [ark(QUAY)], filter)?
+}
+
+test "the answer says when it was made, who was asked and what was read" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = quay(.LiveAgents)?
+        for (path, said) in [
+            ("generated_at", r#""2026-08-30T12:00:00Z""#), ("agents", r#"{"provider":"herdr","state":"answering","sessions":[{"name":"default","state":"answering"}]}"#),
+            ("filter", r#""live-agents""#), ("hidden_trees", "[]"), ("failed_projects", "[]"), ("projects_named_without_git", "[]"),
+            ("unanswered_by_the_watcher", "[]"), ("behind_the_journal", "[]"), ("watcher_down", "false"), ("watched_by_unknown", r#"["ark"]"#),
+            ("trees.0.project", r#""ark""#), ("trees.0.root", r#""ark-7""#), ("trees.0.title", r#""mend the quay""#), ("trees.0.tracker", r#""ok""#),
+            ("trees.0.counts", r#"{"total":5,"finished":1,"live_agents":2,"anomalies":2}"#), ("trees.0.beads_with_orphaned_dependencies", "[]"), ("trees.0.cycles", "[]"),
+        ] {
+            assert part(json, path) == said
+        }
+        // The pane on a closed bead the tree already draws roots no second tree, and which projects
+        // were to be read is the screen's to say.
+        assert part(json, "trees.1").starts_with("nothing") && part(json, "scope").starts_with("nothing")
+        assert json.starts_with("{\n  \"generated_at\": \"2026") && json.ends_with("\n}\n")
+        assert part(quay(.All)?, "filter") == r#""all""#
+    }
+}
+
+test "a row carries every member there is, in order, and who watches it is not known" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = quay(.LiveAgents)?
+        // The work in hand comes first, so this is the second under the root.
+        assert part(json, "trees.0.nodes.2") == r#"{"project":"ark","id":"ark-7.1","title":"point the wall","status":"in_progress","issue_type":"task","priority":2,"depth":1,"edge":"parent-child","ready":false,"blocked_by":["ark-9"],"started_at":"2026-08-29T10:00:00Z","closed_at":null,"badges":[{"key":"metadata.blocked_on","text":"⏸ waiting","short":null,"link":null,"colour":null,"drawn_on":"own"}],"agent":null,"watched_by":null,"anomalies":[],"orphaned_dependencies":[]}"#
+        assert part(json, "trees.0.nodes.0.edge") == "null" && part(json, "trees.0.nodes.0.depth") == "0"
+        assert of_row(json, 0, "ark-7.2", "closed_at") == r#""2026-08-28T09:00:00Z""#
+        assert of_row(json, 0, "ark-7.4", "ready") == "true" && of_row(json, 0, "ark-7.4", "blocked_by") == "[]" && of_row(json, 0, "ark-7.4", "started_at") == "null"
+    }
+}
+
+test "an instant has as many digits of a second as it needs, three at a time" {
+    for (written, said) in [("2026-08-30T12:00:00.5Z", "2026-08-30T12:00:00.500Z"), ("2026-08-30T12:00:00.0001Z", "2026-08-30T12:00:00.000100Z"), ("2026-08-30T13:00:00+01:00", "2026-08-30T12:00:00Z")] {
+        assert instant(std.time.parse_rfc3339(written)?) == said
+    }
+}
+
+test "a badge is written with its short form, its link, its colour and where it is drawn" {
+    let badges = "[[badges]]\nkey = \"metadata.repo\"\nwhen = { await_type = \"gh:pr\", await_id = \"[0-9]+\" }\nmatch = \"(?<owner>[a-z]+)/(?<name>[a-z]+)\"\nrender = \"⇢ {name} #{await_id}\"\nshort = \"⇢ #{await_id}\"\nlink = \"https://example.com/{owner}/{name}/{await_id}\"\ncolour = \"bright-red\"\ndrawn_on = \"blocked\"\n"
+    let rows = r#"[{"id":"ark-1","title":"","status":"open","dependencies":[{"depends_on_id":"ark-2","type":"blocks"},{"depends_on_id":"ark-3","type":"blocks"}]},
+        {"id":"ark-2","title":"","status":"open","issue_type":"gate","await_type":"gh:pr","await_id":"12","metadata":{"repo":"dun/hull"}},
+        {"id":"ark-3","title":"","status":"open","issue_type":"gate","await_type":"gh:pr","await_id":"the-hull","metadata":{"repo":"dun/hull"}}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed("$ARK$badges", holding(""), [ark(rows)], .All)?
+        assert of_row(json, 0, "ark-2", "issue_type") == r#""gate""# && of_row(json, 0, "ark-2", "edge") == r#""blocks""#
+        assert of_row(json, 0, "ark-2", "badges") == r#"[{"key":"metadata.repo","text":"⇢ hull #12","short":"⇢ #12","link":"https://example.com/dun/hull/12","colour":"LightRed","drawn_on":"blocked"}]"#
+        assert of_row(json, 0, "ark-3", "badges") == "[]" && of_row(json, 0, "ark-1", "badges") == "[]"
+    }
+}
+
+test "a run kept as wisps is a tree beside the permanent work, a step under each thing it hangs from" {
+    let wisps = r#"[{"id":"ark-w","title":"mend it","status":"in_progress","parent":null,"issue_type":"molecule","ephemeral":true},
+        {"id":"ark-w1","title":"","status":"closed","parent":"ark-w","ephemeral":true,"dependencies":[{"depends_on_id":"ark-w","type":"parent-child"}]},
+        {"id":"ark-w2","title":"","status":"open","parent":"ark-w","issue_type":"gate","ephemeral":true,"dependencies":[{"depends_on_id":"ark-w","type":"parent-child"},{"depends_on_id":"ark-w1","type":"blocks"}]}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        // Asked before the tracker that has none, so that this is the answer it gets.
+        let script = holding("")
+        script.push(bdi.run.says(asks_bd("ark", "query ephemeral=true --all --limit 0 --json"), wisps))
+        let json = printed(ARK, script, [ark(QUAY)], .All)?
+        let run: u64 = if part(json, "trees.0.root") == r#""ark-w""# { 0 } else { 1 }
+        assert part(json, "trees.$run.title") == r#""mend it""# && part(json, "trees.${1 - run}.root") == r#""ark-7""#
+        let drawn: Vec<str> = ["${part(json, "trees.$run.nodes.$i.id")} ${part(json, "trees.$run.nodes.$i.depth")}" for i in 0u64..4]
+        assert drawn == [r#""ark-w" 0"#, r#""ark-w2" 1"#, r#""ark-w1" 2"#, r#""ark-w1" 1"#].to_vec()
+        assert of_row(json, run, "ark-w2", "edge") == r#""parent-child""#
+    }
+}
+
+test "an agent is written with its pane and which way it was found" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = quay(.LiveAgents)?
+        assert of_row(json, 0, "ark-7", "agent") == r#"{"pane":{"session":"default","id":"w:p1"},"pane_status":"working","title":"the quay","source":"agent_pane","agent_session":null}"#
+        assert of_row(json, 0, "ark-7.2", "agent.source") == r#""display_agent""#
+
+        let resumed = r#"{"pane_id":"w:p1","cwd":"/srv/ark","agent_status":"idle","agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"later"}},
+            {"pane_id":"w:p4","cwd":"/srv/ark","agent_status":"working","agent":"claude","title":"resumed","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"quay"}}"#
+        let row = r#"[{"id":"ark-7","title":"","status":"in_progress","metadata":{"agent_pane":"w:p1","agent_session":"quay"}}]"#
+        let json = printed(ARK, holding(resumed), [ark(row)], .LiveAgents)?
+        assert of_row(json, 0, "ark-7", "agent") == r#"{"pane":{"session":"default","id":"w:p4"},"pane_status":"working","title":"resumed","source":"agent_session","agent_session":"quay"}"#
+        assert part(json, "conflicts") == "[]"
+    }
+}
+
+test "a row carries everything wrong with it" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = quay(.LiveAgents)?
+        assert of_row(json, 0, "ark-7.3", "anomalies") == r#"[{"rule":"stale-claim","days":60}]"#
+        assert of_row(json, 0, "ark-7.2", "anomalies") == r#"[{"rule":"stale-pane"}]"# && of_row(json, 0, "ark-7", "anomalies") == "[]"
+        let alone = r#"[{"id":"ark-8","title":"","status":"in_progress","updated_at":"2026-07-01T09:00:00Z"}]"#
+        assert of_row(printed("$ARK$WAITING", holding(PANES), [ark(alone)], .All)?, 0, "ark-8", "anomalies") == r#"[{"rule":"orphan-claim"},{"rule":"stale-claim","days":60}]"#
+    }
+}
+
+test "a pane on no bead is written with its project, and one in none in a list of its own" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = quay(.LiveAgents)?
+        assert part(json, "unattributed") == r#"[{"pane":{"session":"default","id":"w:p2"},"project":"ark","cwd":"/srv/ark","pane_status":"idle","display_agent":"ark-7","title":null,"claim_refused":true},{"pane":{"session":"default","id":"w:p9"},"project":"ark","cwd":"/srv/ark","pane_status":"blocked","display_agent":null,"title":null,"claim_refused":false}]"#
+        assert part(json, "unconfigured") == r#"[{"pane":{"session":"default","id":"w:pF"},"cwd":"/srv/spike","pane_status":"idle"}]"#
+    }
+}
+
+/// The conflicts of ark's `rows` with `panes`, and what is wrong with the bead `on`.
+priv fn contested(rows: str, agents: Vec<bdi.run.Scripted>, on: str) -> (str, str) needs { std.sys.Clock, std.tasks.Tasks } fails { bdi.Refusal, std.Malformed } {
+    let json = printed("$ARK$DUN", agents, [ark(rows), Tracked { name: "dun" }], .All)?
+    (part(json, "conflicts"), of_row(json, 0, on, "anomalies"))
+}
+
+priv fn claim(id: str, metadata: str) -> str { "{\"id\":\"$id\",\"title\":\"\",\"status\":\"in_progress\",\"metadata\":{$metadata}}" }
+
+/// A pane in ark with an agent in the agent session `held`.
+priv fn seat(id: str, held: str) -> str { "{\"pane_id\":\"$id\",\"cwd\":\"/srv/ark\",\"agent_status\":\"working\",\"agent\":\"claude\",\"agent_session\":{\"agent\":\"claude\",\"kind\":\"id\",\"source\":\"hook\",\"value\":\"$held\"}}" }
+
+test "each way beads and panes disagree has its own members, on the list and on the claim it refuses" {
+    let by_pane = r#""agent_pane":"p1""#
+    let by_both = r#""agent_pane":"p1","agent_session":"s1""#
+    let one = "[${claim("ark-1", by_pane)}]"
+    let names_ark_1 = r#"{"pane_id":"p2","cwd":"/srv/ark","agent_status":"idle","display_agent":"ark-1"}"#
+    let captioned = r#"{"pane_id":"p1","cwd":"/srv/ark","agent_status":"idle","title":"the quay"}"#
+    let quiet_claim = r#"[{"id":"ark-1","title":"","status":"in_progress"}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (rows, agents, said) in [
+            ("[${claim("ark-1", by_pane)},${claim("ark-2", by_pane)}]", holding(captioned), r#"{"conflict":"several-beads-name-one-pane","pane":{"session":"default","id":"p1"},"caption":"the quay","beads":[{"project":"ark","id":"ark-1"},{"project":"ark","id":"ark-2"}]}"#),
+            (one.clone(), holding(captioned.replace("/srv/ark", "/srv/dun")), r#"{"conflict":"pane-in-another-project","bead":{"project":"ark","id":"ark-1"},"pane":{"session":"default","id":"p1"},"pane_project":"dun"}"#),
+            (one.clone(), holding(captioned.replace("/srv/ark", "/srv/gone")), r#"{"conflict":"pane-in-another-project","bead":{"project":"ark","id":"ark-1"},"pane":{"session":"default","id":"p1"},"pane_project":null}"#),
+            (one.clone(), herdr([("default", .Some(captioned.clone())), ("quay", .Some(captioned.clone()))]), r#"{"conflict":"pane-id-in-several-sessions","bead":{"project":"ark","id":"ark-1"},"pane_id":"p1","sessions":["default","quay"]}"#),
+            ("[${claim("ark-1", r#""agent_session":"s1""#)},${claim("ark-2", r#""agent_session":"s1""#)}]", holding(seat("p4", "s1")), r#"{"conflict":"several-beads-name-one-agent-session","agent_session":"s1","pane":{"session":"default","id":"p4"},"caption":null,"beads":[{"project":"ark","id":"ark-1"},{"project":"ark","id":"ark-2"}]}"#),
+            ("[${claim("ark-1", by_both)}]", holding("${seat("p4", "s1")},${seat("p5", "s1")}"), r#"{"conflict":"agent-session-in-several-panes","bead":{"project":"ark","id":"ark-1"},"agent_session":"s1","panes":[{"session":"default","id":"p4"},{"session":"default","id":"p5"}]}"#),
+            ("[${claim("ark-1", by_both)}]", holding(seat("p1", "s2")), r#"{"conflict":"pane-holds-another-agent-session","bead":{"project":"ark","id":"ark-1"},"pane":{"session":"default","id":"p1"},"agent_session":"s1","pane_agent_session":"s2"}"#),
+        ] {
+            let (conflicts, anomalies) = contested(rows, agents, "ark-1")?
+            assert conflicts == "[$said]" && anomalies == "[{\"rule\":\"orphan-claim\",\"refused\":$said}]"
+        }
+        // Only what a bead names is refused it, so one that named nothing has nothing refused.
+        let (conflicts, anomalies) = contested(quiet_claim, holding("$names_ark_1,${names_ark_1.replace("p2", "p3")}"), "ark-1")?
+        assert conflicts == r#"[{"conflict":"several-panes-name-one-bead","bead":{"project":"ark","id":"ark-1"},"panes":[{"session":"default","id":"p2"},{"session":"default","id":"p3"}]}]"# && anomalies == r#"[{"rule":"orphan-claim"}]"#
+        // Here the bead's word stands, so it is told and nothing is refused the bead.
+        let (conflicts, anomalies) = contested(one, holding("$captioned,$names_ark_1"), "ark-1")?
+        assert conflicts == r#"[{"conflict":"bead-and-pane-disagree","bead":{"project":"ark","id":"ark-1"},"named_by_bead":{"session":"default","id":"p1"},"named_by_pane":{"session":"default","id":"p2"}}]"# && anomalies == "[]"
+    }
+}
+
+test "what is wrong follows the agent session, and not the pane it was in" {
+    let rows = r#"[{"id":"ark-1","title":"","status":"in_progress","metadata":{"agent_pane":"p1","agent_session":"s1"}},{"id":"ark-1.1","title":"","status":"closed","parent":"ark-1","dependencies":[{"depends_on_id":"ark-1","type":"parent-child"}],"metadata":{"agent_pane":"p2","agent_session":"s4"}}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding("${seat("p1", "s2")},${seat("p4", "s4")}"), [ark(rows)], .LiveAgents)?
+        assert of_row(json, 0, "ark-1", "agent") == "null" && of_row(json, 0, "ark-1.1", "agent.pane.id") == r#""p4""#
+        assert of_row(json, 0, "ark-1.1", "anomalies") == r#"[{"rule":"stale-pane"}]"#
+        assert part(json, "unattributed.0.pane.id") == r#""p1""# && part(json, "unattributed.0.claim_refused") == "true" && part(json, "unattributed.1").starts_with("nothing")
+    }
+}
+
+test "a tracker that was not read is told by its project, with why" {
+    let command = "list --all"
+    let refusals: Vec<(bdi.run.Failure, str)> = [
+        (.Auth { command: command.clone() }, r#"{"reason":"auth","command":"list --all"}"#),
+        (.Unanswered { command: command.clone(), said: "dial tcp", at_cap: true }, r#"{"reason":"unavailable","command":"list --all","said":"dial tcp","unanswered":true}"#),
+        (.Unplaced { command: command.clone(), said: "it is \"sealed\"\n" }, r#"{"reason":"unavailable","command":"list --all","said":"it is \"sealed\"\n"}"#),
+        (.Gone { command: command.clone(), said: "no table" }, r#"{"reason":"unavailable","command":"list --all","said":"no table"}"#),
+        (.Unsupported { command: command.clone() }, r#"{"reason":"unavailable","command":"list --all"}"#),
+        (.UnknownFlag { command: command.clone() }, r#"{"reason":"unknown-flag","command":"list --all"}"#),
+        (.NotInstalled { command: command.clone(), error: "No such file" }, r#"{"reason":"not-installed","command":"list --all"}"#),
+        (.Unstartable { command: command.clone(), error: "Too many" }, r#"{"reason":"unstartable","command":"list --all","error":"Too many"}"#),
+        (.InstalledUnstartable { command: command.clone(), error: "Denied" }, r#"{"reason":"installed-unstartable","command":"list --all","error":"Denied"}"#),
+        (.Unreadable { read: "list", cause: "at line 1" }, r#"{"reason":"parse","read":"list","cause":"at line 1"}"#),
+    ]
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (why, said) in refusals {
+            let json = printed(ARK, holding(PANES), [Tracked { fails: .Some(why.clone()), ..ark("[]") }], .LiveAgents)?
+            assert part(json, "failed_projects") == "[{\"project\":\"ark\",\"tracker\":$said}]"
+            assert part(json, "trees") == "[]" && part(json, "hidden_trees") == "[]"
+            // Its panes are in it all the same.
+            assert part(json, "unattributed.0.project") == r#""ark""# && part(json, "unattributed.3.pane.id") == r#""w:p9""# && part(json, "unconfigured.1").starts_with("nothing")
+        }
+        let unopened = printed("${ARK}credential_command = \"say it\"\n${DUN}environment_command = \"mise exec\"\n", holding(""), [], .All)?
+        assert part(unopened, "failed_projects") == r#"[{"project":"ark","tracker":{"reason":"no-credential"}},{"project":"dun","tracker":{"reason":"no-environment"}}]"#
+        let unentered = holding("")
+        unentered.push(bdi.run.fails_as("mise exec env -0", .NotInstalled { command: "", error: "No such file" }))
+        assert part(printed("${ARK}environment_command = \"mise exec\"\n", unentered, [], .All)?, "failed_projects.0.tracker") == r#"{"reason":"no-environment","error":"No such file"}"#
+    }
+}
+
+test "a tracker holding nothing has no tree and is no failure" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding(PANES), [ark("[]")], .LiveAgents)?
+        assert part(json, "trees") == "[]" && part(json, "failed_projects") == "[]" && part(json, "hidden_trees") == "[]"
+    }
+}
+
+test "a root the config names and the tracker has not got is told so" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed("$ARK[roots.explicit]\nark = [\"ark-3\"]\n", holding(""), [ark("[]")], .All)?
+        assert part(json, "trees.0") == r#"{"project":"ark","root":"ark-3","title":"","counts":{"total":0,"finished":0,"live_agents":0,"anomalies":0},"tracker":"root-not-found","nodes":[],"beads_with_orphaned_dependencies":[],"cycles":[]}"#
+        assert part(json, "failed_projects") == "[]"
+    }
+}
+
+test "herdr missing, broken and silent leave every tree, and only missing is absent" {
+    let list = "herdr session list --json"
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (why, state) in [
+            (bdi.run.Failure.NotInstalled { command: "", error: "" }, "absent"), (.InstalledUnstartable { command: "", error: "" }, "not-answering"), (.Unanswered { command: "", said: "", at_cap: false }, "not-answering"),
+        ] {
+            let json = printed(ARK, [bdi.run.fails_as(list, why.clone())], [ark(QUAY)], .LiveAgents)?
+            assert part(json, "agents") == "{\"provider\":\"herdr\",\"state\":\"$state\",\"sessions\":[]}"
+            assert part(json, "trees.0.root") == r#""ark-7""# && part(json, "trees.0.counts.live_agents") == "0" && part(json, "unattributed") == "[]" && part(json, "conflicts") == "[]"
+        }
+    }
+}
+
+test "a tree nobody is on is named as hidden, and drawn where all are asked for" {
+    let rows = r#"[{"id":"ark-1","title":"mend the quay","status":"blocked"},{"id":"ark-1.1","title":"","status":"open","parent":"ark-1","dependencies":[{"depends_on_id":"ark-1","type":"parent-child"}]}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding(""), [ark(rows)], .LiveAgents)?
+        assert part(json, "trees") == "[]" && part(json, "hidden_trees") == r#"[{"project":"ark","root":"ark-1","title":"mend the quay","reason":"no-live-agent"}]"#
+        let all = printed(ARK, holding(""), [ark(rows)], .All)?
+        assert part(all, "trees.0.root") == r#""ark-1""# && part(all, "hidden_trees") == "[]"
+    }
+}
+
+test "one id in two trackers is two beads, and one tracker failing leaves the other's trees" {
+    let rows = r#"[{"id":"ark-7","title":"dredge the channel","status":"in_progress","metadata":{"agent_pane":"w:p5"}},{"id":"ark-7.1","title":"hire the dredger","status":"open","parent":"ark-7","dependencies":[{"depends_on_id":"ark-7","type":"parent-child"}]}]"#
+    let panes = r#"{"pane_id":"w:p1","cwd":"/srv/ark","agent_status":"working"},{"pane_id":"w:p5","cwd":"/srv/dun","agent_status":"working","title":"the channel"}"#
+    let dun = Tracked { name: "dun", rows }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed("$ARK$DUN", holding(panes), [ark(QUAY), dun.clone()], .LiveAgents)?
+        assert part(json, "trees.0.title") == r#""mend the quay""# && part(json, "trees.1.title") == r#""dredge the channel""# && part(json, "trees.1.project") == r#""dun""#
+        assert of_row(json, 0, "ark-7.1", "blocked_by") == r#"["ark-9"]"# && of_row(json, 1, "ark-7.1", "blocked_by") == "[]"
+        assert of_row(json, 0, "ark-7", "agent.pane.id") == r#""w:p1""# && of_row(json, 1, "ark-7", "agent.pane.id") == r#""w:p5""# && part(json, "conflicts") == "[]"
+
+        let one = printed("$ARK$DUN", holding(panes), [ark(QUAY), Tracked { fails: .Some(.Auth { command: "list" }), ..dun }], .LiveAgents)?
+        assert part(one, "failed_projects.0.project") == r#""dun""# && part(one, "trees.0.project") == r#""ark""# && part(one, "trees.1").starts_with("nothing")
+        assert part(one, "unattributed") == r#"[{"pane":{"session":"default","id":"w:p5"},"project":"dun","cwd":"/srv/dun","pane_status":"working","display_agent":null,"title":"the channel","claim_refused":false}]"#
+    }
+}
+
+test "a session that does not answer is named, and the panes of the others are still joined" {
+    let seated = r#"{"pane_id":"w:p1","cwd":"/srv/ark","agent_status":"working"}"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, herdr([("default", .Some("")), ("quay", .Some(seated.clone())), ("shed", .None)]), [ark(QUAY)], .LiveAgents)?
+        assert part(json, "agents.sessions") == r#"[{"name":"default","state":"answering"},{"name":"quay","state":"answering"},{"name":"shed","state":"not-answering"}]"#
+        assert of_row(json, 0, "ark-7", "agent.pane") == r#"{"session":"quay","id":"w:p1"}"#
+        // One look has no earlier listing to go by, so a claim it cannot place is told beside the
+        // session that may explain it.
+        let lost = printed(ARK, herdr([("default", .Some(seated.clone())), ("shed", .None)]), [ark("[${claim("ark-1", r#""agent_pane":"w:p7""#)}]")], .All)?
+        assert of_row(lost, 0, "ark-1", "anomalies") == r#"[{"rule":"orphan-claim"}]"# && part(lost, "agents.sessions.1.state") == r#""not-answering""#
+    }
+}
+
+const BEACON: str = r#"[{"id":"ark-1","title":"light the beacon","status":"open","dependencies":[{"depends_on_id":"dun-2","type":"blocks"}]}]"#
+
+/// The beacon's row, which bd calls ready, where the bead of dun it waits on is as `dun` says.
+priv fn beacon(config: str, others: Vec<Tracked>) -> (str, str, str) needs { std.sys.Clock, std.tasks.Tasks } fails { bdi.Refusal, std.Malformed } {
+    let all: Vec<Tracked> = [Tracked { ready: ["ark-1"], ..ark(BEACON) }]
+    all.append_cloned(others)
+    let json = printed(config, holding(""), all, .All)?
+    let tree = tree_of(json, "ark")
+    let orphaned = of_row(json, tree, "ark-1", "orphaned_dependencies")
+    assert (orphaned == "[]") == (part(json, "trees.$tree.beads_with_orphaned_dependencies") == "[]")
+    (of_row(json, tree, "ark-1", "ready"), of_row(json, tree, "ark-1", "blocked_by"), orphaned)
+}
+
+priv fn dun_2(status: str) -> Tracked { Tracked { name: "dun", rows: "[{\"id\":\"dun-2\",\"title\":\"\",\"status\":\"$status\"}]" } }
+
+test "a bead waiting on another project's is as ready as that bead leaves it, and says what is not held" {
+    let both = "$ARK$DUN"
+    let waits = r#"["dun-2"]"#
+    let inn = Tracked { name: "inn", rows: r#"[{"id":"dun-2","title":"","status":"closed"}]"# }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert beacon(both, [dun_2("open")])? == ("false", waits.clone(), "[]")
+        assert beacon(both, [dun_2("closed")])? == ("true", "[]", "[]") && beacon(both, [dun_2("pinned")])? == ("true", "[]", "[]")
+        assert beacon(both, [Tracked { name: "dun", rows: r#"[{"id":"dun-7","title":"","status":"open"}]"# }])? == ("true", "[]", r#"[{"id":"dun-2","reason":"not-held","projects":["dun"]}]"#)
+        assert beacon(ARK, [])? == ("true", "[]", r#"[{"id":"dun-2","reason":"unconfigured"}]"#)
+        assert beacon(both, [Tracked { fails: .Some(.Auth { command: "list" }), ..dun_2("open") }])? == ("false", "[]", r#"[{"id":"dun-2","reason":"not-read","projects":["dun"]}]"#)
+        // Two trackers hold it, so it waits on both.
+        let (ready, blocked, why) = beacon("$both$INN", [dun_2("in_progress"), inn.clone()])?
+        assert ready == "false" && blocked == waits && why == r#"[{"id":"dun-2","reason":"held-by-several","projects":["dun","inn"]}]"#
+        assert beacon("$both$INN", [dun_2("pinned"), inn])?.0 == "true"
+        let stated = beacon("$ARK$DUN prefix = \"dun\"\n", [Tracked { fails: .Some(.Auth { command: "list" }), ..dun_2("open") }])?
+        assert stated.0 == "false" && stated.2 == r#"[{"id":"dun-2","reason":"held-by-unread","project":"dun"}]"#
+    }
+}
+
+test "another project's bead is drawn as that project has it" {
+    let own = "[[projects.badges]]\nkey = \"metadata.blocked_on\"\nrender = "
+    let config = "$ARK$own\"ask ark\"\n$DUN$own\"ask dun\"\n"
+    let rows = r#"[{"id":"dun-2","title":"","status":"in_progress","metadata":{"agent_pane":"w:p1"}},{"id":"dun-2.1","title":"","status":"open","parent":"dun-2","dependencies":[{"depends_on_id":"dun-2","type":"parent-child"}],"metadata":{"blocked_on":"human"}}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(config, holding(r#"{"pane_id":"w:p1","cwd":"/srv/dun","agent_status":"working"}"#), [ark(BEACON), Tracked { name: "dun", rows, ready: ["dun-2.1"] }], .All)?
+        let tree = tree_of(json, "ark")
+        let drawn: Vec<str> = ["${part(json, "trees.$tree.nodes.$i.project")} ${part(json, "trees.$tree.nodes.$i.id")} ${part(json, "trees.$tree.nodes.$i.depth")}" for i in 0u64..3]
+        assert drawn == [r#""ark" "ark-1" 0"#, r#""dun" "dun-2" 1"#, r#""dun" "dun-2.1" 2"#].to_vec()
+        assert of_row(json, tree, "dun-2", "edge") == r#""blocks""# && of_row(json, tree, "dun-2", "agent.pane.id") == r#""w:p1""#
+        assert of_row(json, tree, "dun-2.1", "ready") == "true" && of_row(json, tree, "dun-2.1", "badges.0.text") == r#""ask dun""#
+        assert part(json, "trees.${tree_of(json, "dun")}.root") == r#""dun-2""#
+    }
+}
+
+test "a loop is named by the bead it is cut at" {
+    let rows = r#"[{"id":"ark-1","title":"","status":"open","dependencies":[{"depends_on_id":"ark-2","type":"blocks"}]},{"id":"ark-2","title":"","status":"open","dependencies":[{"depends_on_id":"ark-1","type":"blocks"}]}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding(""), [ark(rows)], .All)?
+        assert part(json, "trees.0.cycles") == r#"["ark-1"]"# && part(json, "trees.0.nodes.2").starts_with("nothing")
+    }
+}
+
+test "a nesting thousands deep, each bead of it waiting on the root, is printed whole" {
+    let deep: u64 = 3000
+    let rows: Vec<str> = ["{\"id\":\"ark-0\",\"title\":\"\",\"status\":\"open\"}"]
+    for i in 1..deep { rows.push("{\"id\":\"ark-$i\",\"title\":\"\",\"status\":\"open\",\"parent\":\"ark-${i - 1}\",\"dependencies\":[{\"depends_on_id\":\"ark-${i - 1}\",\"type\":\"parent-child\"},{\"depends_on_id\":\"ark-0\",\"type\":\"blocks\"}]}") }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding(""), [ark("[${std.text.join(rows, ",")}]")], .All)?
+        assert json.contains("\"total\": $deep,") && json.contains("\"depth\": ${deep - 1},") && json.split("\"edge\": ").len() == deep + 1
+    }
+}

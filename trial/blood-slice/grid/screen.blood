@@ -1,0 +1,177 @@
+/// A terminal's cells, and what to send it to turn one screen into the next.
+namespace bdi.grid
+
+/// One cell. A character two columns wide is in the first, and the second holds nothing.
+@derive(Eq)
+priv struct Cell {
+    shown: Shown = .Glyph(" ")
+    pen: Pen = Pen {}
+    link: Option<u64> = .None
+}
+
+@derive(Eq)
+priv enum Shown { Glyph(str), Covered }
+
+/// A size in columns and rows.
+@derive(Copy, Eq, Show)
+pub struct Size { pub columns: u64, pub rows: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct At { pub column: u64, pub row: u64 }
+
+pub struct Screen {
+    pub size: Size
+    priv cells: Vec<Cell>
+    /// Where the links drawn here go. A cell names one by its place.
+    priv links: Vec<str>
+    /// Where the terminal's cursor is shown, where it is.
+    pub cursor: Option<At>
+}
+
+pub fn Screen.blank(size: Size) -> Screen {
+    Screen { size, cells: Vec.filled(size.columns * size.rows, Cell {}), links: [], cursor: .None }
+}
+
+/// The columns `text` takes. A terminal is sent no control character, so one takes none.
+pub fn width(text: str) -> u64 {
+    if !holds_control(text) { return std.text.str_width(text) }
+    let total: u64 = 0
+    for c in text.chars() {
+        if !is_control(c) { total += std.text.char_width(c) }
+    }
+    total
+}
+
+pub fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c < 0xa0) }
+
+pub fn holds_control(text: str) -> bool {
+    for c in text.chars() {
+        if is_control(c) { return true }
+    }
+    false
+}
+
+/// Gives a row's every cell the look of `style`.
+pub fn Screen.paint(mut s: Screen, row: u64, style: Style) {
+    let pen = style.pen()
+    for column in 0..s.size.columns { s.cells[row * s.size.columns + column].pen = pen }
+}
+
+/// Writes `text` from `at` as far as the row goes, and answers the column after it.
+pub fn Screen.write(mut s: Screen, at: At, text: str, style: Style, link: Option<str>) -> u64 {
+    let pen = style.pen()
+    let link: Option<u64> = if link is .Some(to) {
+        s.links.push(to.clone())
+        .Some(s.links.len() - 1)
+    } else {
+        .None
+    }
+    let column = at.column
+    let from: u64 = 0
+    while from < text.len() {
+        let next = std.text.next_grapheme(text, from)
+        let glyph = text[from..next].clone()
+        from = next
+        let wide = width(glyph)
+        if wide == 0 || holds_control(glyph) { continue }
+        if column + wide > s.size.columns { break }
+        let cell = at.row * s.size.columns + column
+        s.cells[cell] = Cell { shown: .Glyph(move glyph), pen, link }
+        for covered in 1..wide { s.cells[cell + covered] = Cell { shown: .Covered, pen, link } }
+        column += wide
+    }
+    column
+}
+
+/// The text of a row, for a test to read.
+pub fn Screen.row(s: Screen, row: u64) -> str {
+    let out = ""
+    for column in 0..s.size.columns {
+        if s.cells[row * s.size.columns + column].shown is .Glyph(glyph) { out.push(glyph) }
+    }
+    out.trim_end()
+}
+
+/// Whether two cells, each of its own screen, look the same.
+priv fn is_alike(one: Screen, other: Screen, cell: u64) -> bool {
+    if one.cells[cell].shown != other.cells[cell].shown || one.cells[cell].pen != other.cells[cell].pen { return false }
+    match (one.cells[cell].link, other.cells[cell].link) {
+        (.None, .None) => true
+        (.Some(a), .Some(b)) => one.links[a] == other.links[b]
+        _ => false
+    }
+}
+
+/// What turns a terminal showing `was` into one showing `s`. Between the two marks of a
+/// synchronised update, so that no reader sees it half done.
+pub fn Screen.after(s: Screen, was: Screen) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let is_resized = s.size != was.size
+    out.push_str("\u{1b}[?2026h\u{1b}[?25l")
+    if is_resized { out.push_str("\u{1b}[0m\u{1b}[2J") }
+    let blank = Screen.blank(if is_resized { s.size } else { Size { columns: 0, rows: 0 } })
+    for row in 0..s.size.rows {
+        if is_resized { s.row_after(blank, row, mut out) } else { s.row_after(was, row, mut out) }
+    }
+    out.push_str("\u{1b}[0m")
+    if s.cursor is .Some(at) {
+        go_to(mut out, at)
+        out.push_str("\u{1b}[?25h")
+    }
+    out.push_str("\u{1b}[?2026l")
+    out
+}
+
+priv fn go_to(mut out: std.bytes.Bytes, at: At) {
+    out.push_str("\u{1b}[")
+    out.push_u64(at.row + 1)
+    out.push_str(";")
+    out.push_u64(at.column + 1)
+    out.push_str("H")
+}
+
+/// Writes a row again from its first cell that has changed to its last.
+priv fn Screen.row_after(s: Screen, was: Screen, row: u64, mut out: std.bytes.Bytes) {
+    let start = row * s.size.columns
+    let (first, end) = (start, start + s.size.columns)
+    while first < end && is_alike(s, was, first) { first += 1 }
+    if first == end { return }
+    while is_alike(s, was, end - 1) { end -= 1 }
+    // A character that has lost half its cells is drawn as neither half.
+    while first > start && (s.cells[first].shown == .Covered || was.cells[first].shown == .Covered) { first -= 1 }
+    while end < start + s.size.columns && (s.cells[end].shown == .Covered || was.cells[end].shown == .Covered) { end += 1 }
+    go_to(mut out, At { column: first - start, row })
+    let pen: Option<Pen> = .None
+    let link: Option<u64> = .None
+    for i in first..end {
+        let cell: view Cell = s.cells[i]
+        let .Glyph(glyph) = cell.shown else { continue }
+        if pen != .Some(cell.pen) {
+            cell.pen.asked_for(mut out)
+            pen = .Some(cell.pen)
+        }
+        if link != cell.link {
+            if link.is_some() { out.push_str(LINK_ENDS) }
+            if cell.link is .Some(to) { link_starts(mut out, s.links[to]) }
+            link = cell.link
+        }
+        out.push_str(glyph)
+    }
+    if link.is_some() { out.push_str(LINK_ENDS) }
+}
+
+const LINK_ENDS: str = "\u{1b}]8;;\u{1b}\\"
+
+/// Two links to one place carry one id, so that a terminal shows them as one.
+priv fn link_starts(mut out: std.bytes.Bytes, to: str) {
+    let id: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(to) { id = hashed(id, b) }
+    out.push_str("\u{1b}]8;id=")
+    out.push_u64(id)
+    out.push_str(";")
+    out.push_str(to)
+    out.push_str("\u{1b}\\")
+}
+
+@overflow(wrap)
+priv fn hashed(so_far: u64, b: u8) -> u64 { (so_far ^ b.to_u64()) * 0x100000001b3 }

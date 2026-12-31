@@ -1,0 +1,4 @@
+# A program with no interpreter line, which only a shell can run. The unit
+# tests in src/collect/run.rs run it from here, for the reason stand-in beside
+# it gives.
+echo a shell ran this

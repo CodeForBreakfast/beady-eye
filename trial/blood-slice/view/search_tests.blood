@@ -1,0 +1,123 @@
+namespace bdi.view
+
+const BOATS: str = """
+ark-1 #Harbour
+ark-1.1 ^ark-1 #Ropes ready
+ark-1.2 ^ark-1 #Sails
+ark-1.2.1 ^ark-1.2 #Mend-ropes
+ark-1.3 ^ark-1 #Keel closed
+ark-1.4 ^ark-1 #Oars closed
+ark-1.5 ^ark-1 #Rope-locker closed
+ark-2 #Ferry <ark-1.2.1
+"""
+
+/// Where a search came to, in brief.
+priv fn came_to(landed: Landed) -> str {
+    match landed {
+        .Nowhere { .. } => "nowhere"
+        .On { bead, nth, of } => "${bead.id} $nth/$of"
+    }
+}
+
+priv fn stepped(mut f: Forest, is_forward: bool) -> str { if f.seek_again(is_forward) is .Some(landed) { came_to(landed) } else { "nothing sought" } }
+
+priv fn sought(mut f: Forest, text: str) -> str {
+    let origin = f.origin()
+    came_to(f.seek(text, origin))
+}
+
+test "a search finds part of an id or a title in any case, from the reader on, and goes round" {
+    let f = forest(BOATS)
+    assert stepped(mut f, true) == "nothing sought"
+    // The bead another waits on is found where it hangs as well.
+    assert sought(mut f, "ROPE") == "ark-1.1 1/4" && on(f) == "ark-1.1"
+    assert stepped(mut f, true) == "ark-1.2.1 2/4" && stepped(mut f, true) == "ark-1.5 3/4" && stepped(mut f, true) == "ark-1.2.1 4/4" && stepped(mut f, true) == "ark-1.1 1/4"
+    assert stepped(mut f, false) == "ark-1.2.1 4/4"
+    assert sought(mut f, "gangplank") == "nowhere" && on(f) == "ark-1.2.1"
+}
+
+test "a whole id goes to its own bead, past those that only hold it" {
+    let f = forest("ark-1 ready\nark-12 ready\nark-2 #ark-1-again ready")
+    f.apply(.Move(.Last))
+    assert sought(mut f, "ARK-1") == "ark-1 1/3"
+    assert sought(mut f, "ark-") == "ark-12 2/3"
+}
+
+test "each letter counts from where the search began, and goes back there once nothing matches" {
+    let f = forest(BOATS)
+    let rests = shape(f)
+    let origin = f.origin()
+    assert came_to(f.seek("mend", origin)) == "ark-1.2.1 1/2" && lines(f).len() > lines(forest(BOATS)).len()
+    assert came_to(f.seek("mendx", origin)) == "nowhere" && shape(f) == rests && on(f) == "ark-1"
+    let _ = f.seek("keel", origin)
+    f.restore(origin)
+    assert shape(f) == rests && on(f) == "ark-1" && f.seek_again(true).is_none()
+}
+
+test "a step shuts what the step before it opened, unless the reader has pressed something since" {
+    let f = forest(BOATS)
+    assert sought(mut f, "mend-ropes") == "ark-1.2.1 1/2" && count(f, "Mend-ropes") >= 1
+    let _ = sought(mut f, "keel")
+    let ark = lines(f)
+    assert on(f) == "ark-1.3" && ark[3].contains("▸ ○ .2")
+    f.ground.folds.keep_what_is_open()
+    let _ = sought(mut f, "ropes")
+    assert count(f, "Keel") == 1
+}
+
+test "a search opens the run its bead is counted in, and the trees nobody is on" {
+    let f = Forest.new(look(staged("$BOATS\nark-3 @p1")), .LiveAgents)
+    assert sought(mut f, "oars") == "ark-1.4 1/1" && on(f) == "ark-1.4"
+    assert f.ground.filter == .LiveAgents && count(f, "The ark-3") == 1
+}
+
+test "a search from a line that is no bead goes on from there" {
+    let f = forest("ark-1 #Rope ready\nark-2 #Rope ready")
+    f.apply(.Move(.First))
+    assert sought(mut f, "rope") == "ark-1 1/2"
+    let g = Forest.new(look(with("ark-1 #Rope ready", "dun", "dun-1 #Rope ready")), .All)
+    go_to(mut g, "ark-1")
+    g.apply(.Move(.Down))
+    assert sought(mut g, "rope") == "dun-1 2/2"
+}
+
+test "from a count that is shut a search goes into what it counts, or back past it" {
+    let f = Forest.new(look(staged("ark-1 @p1 #Rope\nark-2 #Rope\nark-3 #Rope")), .LiveAgents)
+    f.apply(.Move(.Last))
+    assert sought(mut f, "rope") == "ark-2 2/3"
+    let g = Forest.new(look(staged("ark-1 @p1 #Rope\nark-2 #Rope\nark-3 #Rope")), .LiveAgents)
+    let _ = sought(mut g, "rope")
+    g.ground.folds.stepped_open = Set.new()
+    g.lay_out()
+    g.apply(.Move(.Last))
+    assert stepped(mut g, false) == "ark-1 1/3"
+}
+
+test "a focused search finds only what is drawn" {
+    let f = forest(BOATS)
+    go_to(mut f, "ark-1.2")
+    f.apply(.FocusOrNot)
+    assert sought(mut f, "rope") == "ark-1.2.1 1/1" && sought(mut f, "harbour") == "nowhere" && f.is_focused()
+}
+
+test "one id in two projects is two matches, in the order they are drawn" {
+    let f = Forest.new(look(with("x-1 ready", "dun", "x-1 ready")), .All)
+    let origin = f.origin()
+    assert f.seek("x-1", origin) is .On { bead, nth, of } && of == 2 && nth == 1 && bead.project == "ark"
+    assert f.seek_again(true) is .Some(.On { bead, nth, .. }) && nth == 2 && bead.project == "dun"
+}
+
+test "copies are counted without a walk down every way, and the count stops where it can go no higher" {
+    let holds = "a0 ready <b1 <c1"
+    for i in 1u64..70 { holds.push("\nb$i <b${i + 1} <c${i + 1}\nc$i <b${i + 1} <c${i + 1}") }
+    holds.push("\nb70 ready\nc70 ready")
+    let f = forest(holds)
+    let origin = f.origin()
+    assert f.seek("b70", origin) is .On { nth, of, .. } && nth >= 1 && of == MOST_ROWS && on(f) == "b70"
+}
+
+test "what a search came to is told" {
+    let bead = bdi.model.BeadKey { project: "ark", id: "ark-1" }
+    assert found(.On { bead: bead.clone(), nth: 1, of: 1 }) == "ark · ark-1 · the only match" && found(.On { bead, nth: 2, of: 3 }) == "ark · ark-1 · match 2 of 3"
+    assert found(.Nowhere { sought: "tar" }) == "nothing matches \"tar\""
+}

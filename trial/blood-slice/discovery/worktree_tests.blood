@@ -1,0 +1,117 @@
+/// Where a directory in a linked worktree sits in the main one, over what git and its users leave on disk.
+namespace bdi.discovery
+
+/// A directory with what `script`, run in it, puts there. git takes nothing from this machine's config.
+priv fn laid_out(script: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("trees")?
+    errdefer dir.close_quiet()
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-ec", "git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c user.name=ada -c user.email=ada@forge.invalid \"$$@\" > /dev/null 2>&1; }\n$script"]
+    command.cwd = dir.path().clone()
+    let out = std.sys.run_bytes(command, 0)?
+    assert out.status == .Code(0)
+    dir
+}
+
+/// A checkout and a worktree of it, as git writes them.
+const BY_HAND: str = """
+mkdir -p ark/.git/worktrees/wt ark/src seat/wt/src
+echo "gitdir: $$PWD/ark/.git/worktrees/wt" > seat/wt/.git
+echo ../.. > ark/.git/worktrees/wt/commondir
+echo "$$PWD/seat/wt/.git" > ark/.git/worktrees/wt/gitdir
+
+"""
+
+const NAMED_RELATIVELY: str = "echo 'gitdir: ../../ark/.git/worktrees/wt' > seat/wt/.git\n"
+
+/// Where `path` is placed once `script` has run, both told from the directory it ran in, or `-`.
+priv fn placed(script: str, path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = laid_out(script)?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = dir.path().clone()
+    let .Some(found) = in_the_main_working_tree("$root/$path") else { return "-" }
+    bdi.path.beneath(root, found) ?? "outside: $found"
+}
+
+test "a directory in a worktree is placed at the same place in the checkout, and any other is left" {
+    provide { std.sys.Host } {
+        for (path, place) in [("seat/wt/src", "ark/src"), ("seat/wt", "ark"), ("seat/wt/not/made", "ark/not/made"), ("ark/src", "-"), ("seat", "-"), ("nowhere/at/all", "-")] {
+            assert (path.clone(), placed(BY_HAND, path)?) == (path.clone(), place.clone())
+        }
+    }
+}
+
+test "a worktree whose way to its repository is broken is left where it is" {
+    provide { std.sys.Host } {
+        for broken in ["echo 'nothing git wrote' > seat/wt/.git", "rm -r ark/.git/worktrees", "rm ark/.git/worktrees/wt/commondir"] {
+            assert (broken.clone(), placed("$BY_HAND$broken\n", "seat/wt")?) == (broken.clone(), "-")
+        }
+    }
+}
+
+test "a git directory may be named from the root or from where it is named" {
+    provide { std.sys.Host } {
+        assert placed("${BY_HAND}echo \"$$PWD/ark/.git\" > ark/.git/worktrees/wt/commondir\n", "seat/wt")? == "ark"
+        assert placed("$BY_HAND$NAMED_RELATIVELY", "seat/wt/src")? == "ark/src"
+    }
+}
+
+test "a worktree reached through a link is placed where the way back can still be followed" {
+    let link = "ln -s seat/wt link\n"
+    provide { std.sys.Host } {
+        assert placed("$BY_HAND$link", "link/src")? == "ark/src"
+        // Folded as it is written, the way leads out of the link's directory and not the worktree's.
+        assert placed("$BY_HAND$link$NAMED_RELATIVELY", "link")? == "-"
+        assert placed("$BY_HAND$link$NAMED_RELATIVELY", "seat/wt")? == "ark"
+    }
+}
+
+test "a way back that leads into another repository places nothing" {
+    let beside = """
+        mkdir -p other/ark/.git/worktrees/wt other/seat/wt
+        echo ../.. > other/ark/.git/worktrees/wt/commondir
+        echo "$$PWD/other/seat/wt/.git" > other/ark/.git/worktrees/wt/gitdir
+        echo "gitdir: $$PWD/other/ark/.git/worktrees/wt" > other/seat/wt/.git
+        ln -s "$$PWD/seat/wt" other/seat/link
+    """
+    provide { std.sys.Host } {
+        assert placed("$BY_HAND$NAMED_RELATIVELY$beside", "other/seat/link")? == "-"
+        assert placed("$BY_HAND$NAMED_RELATIVELY$beside", "other/seat/wt")? == "other/ark"
+    }
+}
+
+test "a place is spelt as the reader spelt the way there" {
+    let under_a_link = "mkdir real\nmv ark seat real\nln -s real dev\necho ../../../../seat/wt/.git > real/ark/.git/worktrees/wt/gitdir\n"
+    provide { std.sys.Host } { assert placed("$BY_HAND$NAMED_RELATIVELY$under_a_link", "dev/seat/wt/src")? == "dev/ark/src" }
+}
+
+test "a worktree moved without git being told is still placed" {
+    provide { std.sys.Host } { assert placed("${BY_HAND}mkdir elsewhere\nmv seat/wt elsewhere/wt\n", "elsewhere/wt")? == "ark" }
+}
+
+test "a link to nothing called .git is walked past, as git walks past it" {
+    provide { std.sys.Host } { assert placed("${BY_HAND}mkdir -p seat/wt/nested/sub\nln -s \"$$PWD/gone\" seat/wt/nested/.git\n", "seat/wt/nested/sub")? == "ark/nested/sub" }
+}
+
+test "a repository with no main working tree, or with its git directory elsewhere, places nothing" {
+    let commit = "commit --no-gpg-sign --allow-empty -m root"
+    let bare = "git init tree\ngit -C tree $commit\ngit clone --bare tree ark.git\ngit -C ark.git worktree add --detach \"$$PWD/wt\"\n"
+    let apart = "git init --separate-git-dir \"$$PWD/elsewhere.git\" ark\ngit -C ark $commit\ngit -C ark worktree add --detach \"$$PWD/wt\"\n"
+    provide { std.sys.Host } {
+        for script in [bare, apart.clone()] { assert placed("${script}test -f wt/.git\n", "wt")? == "-" }
+        assert placed(apart, "ark")? == "-"
+    }
+}
+
+test "git lists the checkout and the worktree added from it, and each is placed" {
+    let made = "git init ark\ngit -C ark commit --no-gpg-sign --allow-empty -m root\ngit -C ark worktree add --detach \"$$PWD/seat/wt\"\n"
+    provide { std.sys.Host } {
+        assert placed(made, "seat/wt/src")? == "ark/src"
+        let dir = laid_out(made)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        provide { bdi.run.Runner.Live(bdi.run.Env.of([("PATH", std.sys.Env.var("PATH") ?? "/bin")])) } {
+            assert worktrees_of("$d/seat/wt") == ["$d/ark", "$d/seat/wt"].to_vec()
+        }
+    }
+}

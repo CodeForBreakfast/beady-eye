@@ -1,0 +1,41 @@
+namespace bdi.terminal
+
+priv fn typed(text: str) -> Vec<Key> {
+    let t = Typing {}
+    t.take(text)
+    t.keys(true)
+}
+
+test "a character is the text it types, and a control key its letter" {
+    assert typed("j灯") == [Key.Text("j"), Key.Text("灯")].to_vec()
+    assert typed("\u{4}\u{3}\r\t\u{7f}") == [Key.Control('d'), Key.Control('c'), Key.Enter, Key.Tab, Key.Backspace].to_vec()
+}
+
+test "the keys that come as sequences are told apart, however a terminal spells them" {
+    assert typed("\u{1b}[A\u{1b}OB\u{1b}[1;1C") == [Key.Up, Key.Down, Key.Right].to_vec()
+    assert typed("\u{1b}[H\u{1b}[1~\u{1b}OF\u{1b}[4~\u{1b}[3~\u{1b}[5~\u{1b}[6~") == [Key.Home, Key.Home, Key.End, Key.End, Key.Delete, Key.PageUp, Key.PageDown].to_vec()
+    assert typed("\u{1b}[1;5A") == [Key.Other].to_vec()
+}
+
+test "a key in two parts waits for the rest" {
+    let t = Typing {}
+    t.take("\u{1b}")
+    assert t.keys(false).is_empty() && t.is_partial()
+    t.take("[A")
+    assert t.keys(false) == [Key.Up].to_vec() && !t.is_partial()
+    t.take("\u{1b}")
+    assert t.keys(true) == [Key.Escape].to_vec()
+}
+
+test "what is pasted comes as one, with nothing in it taken for a key" {
+    assert typed("\u{1b}[200~q\u{1b}[A\r\u{1b}[201~j") == [Key.Pasted("q\u{1b}[A\r"), Key.Text("j")].to_vec()
+    let t = Typing {}
+    t.take("\u{1b}[200~half")
+    assert t.keys(false).is_empty()
+}
+
+test "a byte that is no character takes nothing else with it" {
+    let t = Typing {}
+    t.take([0xff, 0xff, 0xff, 0xff, 'j'])
+    assert t.keys(true) == [Key.Other, Key.Other, Key.Other, Key.Other, Key.Text("j")].to_vec()
+}

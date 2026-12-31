@@ -1,0 +1,282 @@
+/// Drawing the forest, and the foot under it.
+namespace bdi.view
+
+/// Whether a project is being asked, and how the last answer stands where it is not.
+@derive(Copy, Eq, Show)
+pub enum Asking {
+    No
+    Yes
+    /// For longer than its tracker usually takes.
+    Unanswered
+    /// Nobody asks it again by the clock, and it has been long enough that it may have changed.
+    Lapsed
+}
+
+/// What the foot says and takes.
+pub struct Foot {
+    pub notices: Vec<Notice> = []
+    /// What came of the last key.
+    pub said: Option<str> = .None
+    pub prompt: Option<Query> = .None
+}
+
+const TURNING: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/// How long each of those stands.
+const FRAME: i64 = 80
+
+/// Draws the screen as it stands at `now`.
+pub fn Forest.draw(mut f: Forest, size: bdi.grid.Size, asking: Vec<Asking>, foot: Foot, now: std.time.Timestamp) -> bdi.grid.Screen {
+    let screen = bdi.grid.Screen.blank(size)
+    let has_a_foot = size.rows >= 2
+    let room = if has_a_foot { size.rows - 1 } else { size.rows }
+    f.fit(room)
+    let row = f.laid.row(f.from)
+    for y in 0..room {
+        let .Some(on) = row else { break }
+        let line = f.line(on, asking, now)
+        if on.at == f.selected { line.tone = line.tone.under(palette.SELECTED) }
+        line.draw(mut screen, y)
+        row = f.laid.after(on)
+    }
+    if has_a_foot {
+        f.foot(foot, size.columns).draw(mut screen, room)
+        if foot.prompt is .Some(query) && size.columns > 0 {
+            screen.cursor = .Some(.{ column: std.num.min(SEEKING.len() + query.column(), size.columns - 1), row: room })
+        }
+    }
+    screen
+}
+
+/// The projects whose lines are on the screen.
+priv fn Forest.in_view(f: Forest) -> Vec<bdi.config.ProjectAt> {
+    let projects: Vec<bdi.config.ProjectAt> = []
+    let row = f.laid.row(f.from)
+    for _y in 0..f.room {
+        let .Some(on) = row else { break }
+        if f.laid.what(on) is .Project(project) { projects.push(project) }
+        row = f.laid.after(on)
+    }
+    projects
+}
+
+/// How long what is drawn at `now` stays true.
+pub fn Forest.holds_for(f: Forest, asking: Vec<Asking>, now: std.time.Timestamp) -> Option<std.time.Duration> {
+    let soonest: Option<std.time.Duration> = .None
+    for project in f.in_view() {
+        let waits: Vec<std.time.Duration> = []
+        if asking[project.at] == .Yes { waits.push(std.time.millis(FRAME - now.ns / 1_000_000 % FRAME)) }
+        if f.ground.seen.read_at[project.at] is .Some(at) { waits.push(age(at, now).1) }
+        for wait in waits {
+            if soonest is .Some(least) && least.ns <= wait.ns { continue }
+            soonest = .Some(wait)
+        }
+    }
+    soonest
+}
+
+/// What leads a line: the way down to it, and how it hangs from the line over it.
+priv fn Laid.prefix(l: Laid, row: Row) -> str {
+    let block: view Block = l.blocks[row.block()]
+    let depth = row.steps.len()
+    if depth == 1 {
+        return match block.fold {
+            .Some(.Open) => "▾ "
+            .Some(.Shut) => "▸ "
+            .None => if block.what is .NothingToDo { "" } else { "  " }
+        }
+    }
+    let out = "  "
+    for i in 1..depth - 1 { out.push(if row.steps[i].nth + 1 == row.steps[i].of { "    " } else { "│   " }) }
+    let is_blocking = match block.what {
+        .Bead(on) => if on.under is .Some((_, edge)) { edge == .Blocks } else { false }
+        .Orphaned { .. } => true
+        _ => false
+    }
+    let arm = if is_blocking { "┄" } else { "─" }
+    let last = row.steps[depth - 1]
+    out.push(if last.nth + 1 == last.of { "└" } else { "├" })
+    out.push(arm)
+    out.push(if block.fold == .Some(.Shut) { "▸" } else { arm })
+    out.push(" ")
+    out
+}
+
+/// A line that says one thing.
+priv fn sentence(prefix: str, said: str, style: bdi.grid.Style) -> Line { Line { identity: [plain(prefix), styled(said, style)] } }
+
+priv fn warning(prefix: str, said: str) -> Line { sentence(prefix, "$WARNING $said", palette.ATTENTION) }
+
+/// The width the ids on the screen are filled out to.
+priv fn Forest.id_width(f: Forest) -> u64 {
+    let identity: view Vec<bdi.config.Cell> = f.ground.seen.report.config.row.identity
+    for i in 0..identity.len() {
+        if identity[i] == .Id { return f.laid.widths[i] }
+    }
+    0
+}
+
+/// An id with no bead to draw, and why.
+priv fn Forest.lost(f: Forest, prefix: str, id: str, why: str) -> Line {
+    let wide = id.clone()
+    let taken = bdi.grid.width(id)
+    if f.id_width() > taken { wide.push(spaces(f.id_width() - taken)) }
+    Line { identity: [styled(prefix, palette.STRUCTURE), styled(WARNING, palette.ATTENTION), plain(" $wide")], title: [styled(why, palette.ATTENTION)] }
+}
+
+priv fn pane_line(prefix: str, pane: bdi.agents.Pane, says: Vec<str>, is_refused: bool) -> Line {
+    let title: Vec<Piece> = []
+    if !says.is_empty() {
+        title.push(plain(std.text.join(says, " · ")))
+        title.push(plain(spaces(GAP)))
+    }
+    title.push(plain(pane.cwd))
+    Line {
+        identity: [styled("$prefix$AGENT_MARK ${pane.key.id} ${pane_state(pane.status)}", palette.AGENT)]
+        title
+        state: if is_refused { [styled("a claim on this pane was refused", palette.ATTENTION)] } else { [] }
+    }
+}
+
+pub fn Forest.line(f: Forest, row: Row, asking: Vec<Asking>, now: std.time.Timestamp) -> Line {
+    let r: view bdi.report.Report = f.ground.seen.report
+    let prefix = f.laid.prefix(row)
+    match f.laid.what(row) {
+        .Project(project) => f.project_line(project, prefix, asking[project.at], now)
+        .Group { group, count, with_findings } => match group {
+            .HiddenTrees(_) => sentence(prefix, hidden_trees(count, with_findings), palette.OPEN)
+            .Unclaimed(_) => warning(prefix, unclaimed(count))
+            .NotRead => warning(prefix, projects_not_read(count))
+            .Unconfigured => warning(prefix, unconfigured(count))
+            .Conflicts => warning(prefix, conflicting(count))
+        }
+        .Bead(on) => f.ground.seen.bead_line(on, f.laid.blocks[row.block()].fold == .Some(.Shut), prefix, f.laid.widths)
+        .Missing { tree } => f.lost(prefix, r.snapshot.trees[tree].root, no_such_root())
+        .OutOfSight => {
+            let place = if f.ground.focus is .Some(focus) { focus.place.clone() } else { return plain_line(prefix) }
+            f.lost(prefix, place.key().id, f.ground.why_out_of_sight(place) ?? "gone · its tracker no longer holds this bead")
+        }
+        .Run { count } => Line {
+            identity: [styled(prefix, palette.STRUCTURE), styled(glyph(.Closed), palette.STATUS_CLOSED), plain(" ${elided(count)}")]
+            tone: palette.FINISHED
+        }
+        .Orphaned { bead, nth } => {
+            let one: view bdi.model.Orphaned = r.snapshot.of(bead).orphaned[nth]
+            f.lost(prefix, one.id, unreachable(r.answers, one.why))
+        }
+        .WaitingOnTheAbsent(count) => warning(prefix, waiting_on_the_absent(count))
+        .Looped(count) => warning(prefix, looped(count))
+        .Loose(i) => {
+            let loose: view bdi.model.Loose = r.snapshot.loose[i]
+            let says: Vec<str> = []
+            if loose.pane.display_agent is .Some(agent) { says.push(agent.clone()) }
+            if loose.pane.caption is .Some(caption) { says.push(caption.clone()) }
+            pane_line(prefix, loose.pane, says, loose.claim_refused)
+        }
+        .Unconfigured(i) => pane_line(prefix, r.snapshot.unconfigured[i], [], false)
+        .NotRead(i) => sentence(prefix, "${r.answers.name(r.unread[i].0)}: ${not_read(r.unread[i].1)}", palette.ATTENTION)
+        .Conflict(i) => sentence(prefix, conflict(r.snapshot.conflicts[i]), palette.ATTENTION)
+        .Scoped(project) => Line {
+            identity: [plain(prefix), plain("reading ${r.answers.name(project)}, where bdi was started")]
+            state: [styled("--all-projects reads every project", palette.QUIET)]
+        }
+        .NothingToDo => sentence(prefix, nothing_to_do(), palette.OPEN)
+    }
+}
+
+priv fn plain_line(said: str) -> Line { Line { identity: [plain(said)] } }
+
+/// Whether every root drawn for `project` is one its tracker holds.
+priv fn Forest.is_whole(f: Forest, project: bdi.config.ProjectAt) -> bool {
+    for i in 0..f.ground.seen.report.snapshot.trees.len() {
+        let tree: view bdi.model.Tree = f.ground.seen.report.snapshot.trees[i]
+        if tree.project == project && tree.found.is_none() && f.ground.is_shown(i) { return false }
+    }
+    true
+}
+
+priv fn Forest.project_line(f: Forest, project: bdi.config.ProjectAt, prefix: str, asking: Asking, now: std.time.Timestamp) -> Line {
+    let read_at = f.ground.seen.read_at[project.at]
+    let (mark, style) = match asking {
+        .Yes => (TURNING[(now.ns / 1_000_000 / FRAME % 10).to_u64()].clone(), palette.QUIET)
+        .Unanswered => ("⠿", palette.ATTENTION)
+        .No | .Lapsed => if !f.is_whole(project) { (WARNING.clone(), palette.ATTENTION) } else if asking == .Lapsed { ("?", palette.ATTENTION) } else { ("✓", palette.QUIET) }
+    }
+    let title: Vec<Piece> = []
+    if read_at.is_some() || asking == .Yes || asking == .Unanswered { title.push(styled(mark, style)) }
+    if read_at is .Some(at) { title.push(styled(" ${age(at, now).0}", palette.QUIET)) }
+    let counts = f.counts(project)
+    let state: Vec<Piece> = []
+    if counts.total > 0 { state.push(plain(progress(counts.finished, counts.total))) }
+    if counts.live_agents > 0 { beside(mut state, styled(agents(counts.live_agents), palette.AGENT)) }
+    if counts.anomalies > 0 { beside(mut state, styled("$WARNING ${counts.anomalies}", palette.ATTENTION)) }
+    Line { identity: [plain(prefix), plain(f.ground.seen.report.answers.name(project).to_owned())], title, state, title_is_whole: true }
+}
+
+priv fn beside(mut state: Vec<Piece>, move piece: Piece) {
+    if !state.is_empty() { state.push(plain(spaces(GAP))) }
+    state.push(move piece)
+}
+
+/// What the trees of `project` come to, or the one bead focused on and all beneath it.
+priv fn Forest.counts(f: Forest, project: bdi.config.ProjectAt) -> bdi.model.Counts {
+    let g: view Ground = f.ground
+    let .Some(focus) = g.focus else { return g.seen.counts[project.at] }
+    let nothing = bdi.model.Counts {}
+    let .Some((tree, way)) = g.locate(focus.place) else { return nothing }
+    let .Some(found) = g.seen.report.snapshot.trees[tree].found else { return nothing }
+    if g.seen.report.snapshot.trees[tree].project != project { return nothing }
+    let at = way[way.len() - 1]
+    let beneath = g.seen.beneath(tree, found, at, way.slice(0, way.len() - 1))
+    beneath.add(g.seen.report, found.beads[at])
+    beneath.counts
+}
+
+/// What a search is asked for with.
+const SEEKING: str = "/"
+
+const KEYS: str = "a all   ? keys   / find   q quit"
+const WHOLE_FOREST: str = "F whole forest   "
+
+/// The keys, in the fullest form there is room for.
+priv fn Forest.keys(f: Forest, room: u64) -> str {
+    let full = "$WHOLE_FOREST$KEYS"
+    if f.is_focused() && bdi.grid.width(full) <= room { full } else { KEYS.clone() }
+}
+
+pub fn Forest.foot(f: Forest, foot: Foot, width: u64) -> Line {
+    if foot.prompt is .Some(query) { return plain_line("$SEEKING${query.typed}") }
+    let answer: Vec<Piece> = []
+    if foot.said is .Some(said) { answer.push(plain(said)) } else if f.is_focused() { answer.push(plain("showing focused beads")) }
+    if foot.notices.is_empty() { return Line { identity: [plain(f.keys(width))], state: answer, state_is_whole: true } }
+    let warned = warnings(foot.notices, width)
+    let taken = bdi.grid.width(warned) + GAP
+    Line {
+        identity: [styled(warned, palette.ATTENTION)]
+        title: answer
+        state: [plain(f.keys(if width > taken { width - taken } else { 0 }))]
+        title_is_whole: true
+        state_is_whole: true
+    }
+}
+
+/// Every notice, the last of them said shorter until all fit.
+priv fn warnings(notices: Vec<Notice>, width: u64) -> str {
+    let words: Vec<str> = [notice(one) for one in notices]
+    for i in 0..notices.len() {
+        if bdi.grid.width(marked(words)) <= width { break }
+        let last = notices.len() - 1 - i
+        words[last] = notice_briefly(notices[last])
+    }
+    marked(words)
+}
+
+priv fn marked(words: Vec<str>) -> str { std.text.join(["$WARNING $said" for said in words], "  ") }
+
+/// What a search says it found.
+pub fn found(landed: Landed) -> str {
+    match landed {
+        .Nowhere { sought } => "nothing matches \"$sought\""
+        .On { bead, nth, of } => if of == 1 { "${key(bead)} · the only match" } else { "${key(bead)} · match $nth of $of" }
+    }
+}

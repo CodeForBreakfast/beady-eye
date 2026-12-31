@@ -1,0 +1,41 @@
+namespace bdi.view
+
+/// The text after `edits`, with a bar where the cursor is.
+priv fn edited(edits: Vec<Edit>) -> str {
+    let q = Query {}
+    for edit in edits { let _ = q.edit(edit) }
+    "${q.typed[..q.at]}|${q.typed[q.at..]}"
+}
+
+test "text goes in at the cursor, and what is no text is left out" {
+    assert edited([.Insert("tar"), .Back, .Insert("x")]) == "tax|r"
+    assert edited([.Insert("a\tb\nc")]) == "abc|"
+}
+
+test "the cursor steps a character at a time, however many bytes it takes, and stops at the ends" {
+    assert edited([.Insert("aé甲"), .Back]) == "aé|甲" && edited([.Insert("aé甲"), .Back, .Back]) == "a|é甲"
+    assert edited([.Insert("aé"), .Start, .Back]) == "|aé" && edited([.Insert("aé"), .Start, .Forward, .Forward, .Forward]) == "aé|"
+    assert edited([.Insert("aé"), .Start, .End]) == "aé|"
+}
+
+test "a character is taken from either side" {
+    assert edited([.Insert("aéb"), .Back, .RubOut]) == "a|b" && edited([.Insert("aéb"), .Start, .Forward, .Delete]) == "a|b"
+    assert edited([.RubOut]) == "|" && edited([.Insert("a"), .Delete]) == "a|"
+}
+
+test "a word, or everything on one side, is taken at once" {
+    assert edited([.Insert("tar the  hull"), .RubOutWord]) == "tar the  |" && edited([.Insert("tar the  "), .RubOutWord]) == "tar |"
+    assert edited([.Insert("tar the hull"), .Back, .RubOutWord]) == "tar the |l"
+    assert edited([.Insert("tar"), .Back, .RubOutToStart]) == "|r" && edited([.Insert("tar"), .Back, .DeleteToEnd]) == "ta|"
+}
+
+test "an edit says whether the text is any different" {
+    let q = Query {}
+    assert q.edit(.Insert("a")) && !q.edit(.Back) && !q.edit(.RubOut) && q.edit(.Delete) && !q.edit(.Insert("\n"))
+}
+
+test "the cursor is as many columns on as the characters before it are wide" {
+    let q = Query {}
+    let _ = q.edit(.Insert("a甲"))
+    assert q.column() == 3
+}

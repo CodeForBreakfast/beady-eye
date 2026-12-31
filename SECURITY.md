@@ -57,9 +57,11 @@ a project the config already names belongs here.
 window and a writable `bdi web` run one of a fixed list of `bd` commands
 against the tracker of the project named, or the one the bead was read from,
 with that project's credential. `PASSED_THROUGH` in `src/collect/bd.rs` is
-the list, and each command takes only its own flag. A command line, a key or a
-form that gets it to run anything else, or to start bd in another project's
-tracker, is worth a report. bd's own routes can still send an id the tracker
+the list, and each command takes only its own flags. A metadata write takes
+only a key the config names under `[a2ui] surface_key` or
+`[bd] writable_metadata`. A command line, a key or a form that gets it to run
+anything else, to write any other metadata key, or to start bd in another
+project's tracker, is worth a report. bd's own routes can still send an id the tracker
 does not hold to another tracker, as they would for any bd run there, and a
 writable `bdi web` takes a write only to an id its last read drew, which bd
 then resolves as it resolves any id.

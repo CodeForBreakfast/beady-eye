@@ -1,0 +1,299 @@
+/// What only the built program shows: its command line, the directory it is started in, and what
+/// is on the terminal while a tracker is being read. Its bd and its herdr are scripts.
+namespace bdi
+
+const ONE_BEAD: str = r#"[{"id":"ark-1","title":"Tar the hull","status":"open"}]"#
+
+/// A project at the home itself.
+const HERE: str = "[[projects]]\nname = \"ark\"\npath = \"HOME\"\n"
+
+/// A home with that config, where HOME stands for it, and a `bin` for what a test stands in for.
+priv fn a_home_with(config: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let home = a_home("")?
+    errdefer home.close_quiet()
+    if !config.is_empty() { std.sys.write_text("${home.path()}/.config/beady-eye/config.toml", config.replace("HOME", home.path()))? }
+    std.sys.Fs.make_dir_all("${home.path()}/bin")?
+    for tool in THEIR_TOOLS { std.sys.Fs.symlink(shell("command -v $tool").trim(), "${home.path()}/bin/$tool")? }
+    home
+}
+
+/// What the scripts themselves run. There is no bd, no herdr, no git and no direnv among them.
+const THEIR_TOOLS: [str; 4] = ["cat", "realpath", "sleep", "touch"]
+
+/// Puts a script in place of a program. HOME in it stands for the home.
+priv fn stands_in(home: std.r#test.TempDir, program: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text("${home.path()}/bin/$program", "#!/bin/sh\n${script.replace("HOME", home.path())}")?
+    let _ = shell("chmod +x ${home.path()}/bin/$program")
+}
+
+const BD: str = r#"case "$*" in
+*sql*) echo "Error: 'bd sql' is not yet supported in embedded mode" >&2; exit 1 ;;
+where*) echo '{"path":"HOME/.beads"}' ;;
+*' list '*) FIRST; cat HOME/rows ;;
+*) echo '[]' ;;
+esac
+"#
+
+/// A tracker of the home's own that holds `rows`, and answers for them once it has done `first`.
+priv fn a_tracker(home: std.r#test.TempDir, rows: str, first: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text("${home.path()}/rows", rows)?
+    stands_in(home, "bd", BD.replace("FIRST", first))?
+}
+
+/// Says that the rows have been asked for, and never gives them.
+const HANGS: str = "touch HOME/asked; exec sleep 60"
+
+priv fn is_asked(home: std.r#test.TempDir) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let by = std.sys.Clock.now() + GIVING_UP.ns.to_u64()
+    while std.sys.Clock.now() < by {
+        if std.sys.Fs.exists("${home.path()}/asked") ?? false { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+priv fn path_of(home: std.r#test.TempDir) -> str { "${home.path()}/bin" }
+
+/// How a run on pipes ended, and what it printed on each. `run` is typed in `cwd` under the
+/// home, with PROGRAM for the one tested.
+priv fn on_pipes(home: std.r#test.TempDir, cwd: str, run: str) -> (str, str, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let built = std.sys.Env.var("BDI_BUILT") ?? "./bdi"
+    let script = r#"program=$(realpath "BUILT") && cd HOME/CWD && { RUN; } > HOME/out 2> HOME/err < /dev/null; echo $? > HOME/status"#
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", script.replace("RUN", run).replace("PROGRAM", "\"$$program\"").replace("BUILT", built).replace("CWD", cwd).replace("HOME", home.path())]
+    command.env = .Some(["HOME=${home.path()}", "PATH=${path_of(home)}"])
+    let _ran: Option<std.sys.Output> = try std.sys.Process.run(command)
+    (told(home, "status").trim(), told(home, "out"), told(home, "err"))
+}
+
+priv fn told(home: std.r#test.TempDir, name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("${home.path()}/$name") ?? "" }
+
+test "a bead its tracker holds is drawn, and a machine with no herdr is not warned of it" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        let t = terminal()?
+        let child = t.starts(home.path(), path_of(home))?
+        let said = t.said_until("Tar the hull")
+        child.abort()
+        t.close()
+        assert said.contains("ark-1") && said.contains("Tar the hull") && !said.contains("agents are not shown")
+    }
+}
+
+const HERDR: str = r#"case "$*" in
+*--json*) echo '{"sessions":[{"name":"default","running":true}]}' ;;
+*) echo '{"result":{"agents":[{"pane_id":"p1","cwd":"HOME","agent_status":"working","agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"rope"}}]}}' ;;
+esac
+"#
+
+test "a bead whose pane holds another agent session has both sessions named" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, r#"[{"id":"ark-1","title":"Tar the hull","status":"in_progress","metadata":{"agent_pane":"p1","agent_session":"tar"}}]"#, ":")?
+        stands_in(home, "herdr", HERDR)?
+        let t = terminal()?
+        t.sized(200)
+        let child = t.starts(home.path(), path_of(home))?
+        let said = t.said_until("holds agent session rope, not tar")
+        child.abort()
+        t.close()
+        assert said.contains("holds agent session rope, not tar") && said.contains("its pane holds another agent session")
+    }
+}
+
+test "the first frame wipes the screen, asks the terminal nothing and waits for no tracker" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, HANGS)?
+        let t = terminal()?
+        let child = t.starts(home.path(), path_of(home))?
+        let said = t.said_until("⠋")
+        // The mark turns while the read is out, and a key is answered.
+        let turns = t.shows("⠸") && is_asked(home)
+        let _ = try t.type_in("/moth")
+        let is_answered = t.shows("moth")
+        let _ = shell("kill -TERM ${child.pid()}")
+        let left = t.said_until("\u{1b}[?1049l")
+        let exit = ends_within(move child, 1_000_000_000)
+        t.close()
+        let (entered, wiped, drawn): (u64, u64, u64) = (said.find(ENTERED) ?? 9999, said.find("\u{1b}[2J") ?? 9999, said.find("ark") ?? 0)
+        assert entered < wiped && wiped < drawn && !said.contains("\u{1b}[6n")
+        assert turns && is_answered
+        // It leaves at once, though bd has not answered, and has the terminal bracket no more pastes.
+        assert exit == .Some(.Code { code: 0 }) && left.contains("\u{1b}[?2004l")
+    }
+}
+
+test "a tracker that does not answer at the start is said not to" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with("$HERE[tui]\nunanswered_after_seconds = 1\n")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, HANGS)?
+        let t = terminal()?
+        let child = t.starts(home.path(), path_of(home))?
+        let is_said = t.shows("⠿")
+        child.abort()
+        t.close()
+        assert is_said
+    }
+}
+
+test "the name guessed for a project is said to be a guess before anything is read" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with("")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, HANGS)?
+        let t = terminal()?
+        let child = t.starts(home.path(), path_of(home))?
+        let said = t.said_until("BDI_PROJECT")
+        let is_held = is_asked(home)
+        child.abort()
+        t.close()
+        assert is_held && said.contains("BDI_PROJECT") && !said.contains("Tar")
+    }
+}
+
+test "leaving is not held up by a terminal that takes nothing" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home(ONE_PROJECT)?
+        defer home.close_quiet()
+        let t = terminal()?
+        let child = t.starts(home.path(), TOOLS)?
+        let is_up = t.shows(READ)
+        for i in 0u64..40 {
+            t.sized(if i % 2 == 0 { 300 } else { 120 })
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        let _ = try t.type_in("q")
+        let exit = ends_within(move child, 10_000_000_000)
+        t.close()
+        assert is_up && exit.is_some()
+    }
+}
+
+test "a terminal that goes takes the program with it, and by no fault of its own" {
+    provide { std.sys.Host, Pty } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        let t = terminal()?
+        let command = std.sys.command("/bin/sh")
+        // It leads a session of its own, so the terminal it opens is that session's, and it is
+        // told when that goes.
+        command.args = ["-c", ON_ITS_OWN.replace("BUILT", std.sys.Env.var("BDI_BUILT") ?? "./bdi").replace("HOME", home.path()).replace("TERMINAL", t.far)]
+        command.env = .Some(["HOME=${home.path()}", "PATH=${path_of(home)}"])
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, detached: true, ..std.sys.SpawnOptions.piped() })?
+        let is_up = t.shows("Tar the hull")
+        t.close()
+        let exit = ends_within(move child, 2_000_000_000)
+        assert is_up && exit is .Some(.Code { code }) && code != 101
+    }
+}
+
+const ON_ITS_OWN: str = r#"program=$(realpath "BUILT") && cd HOME && exec "$program" --all < TERMINAL > TERMINAL 2> /dev/null"#
+
+test "with no terminal the tree says to ask for the JSON, and prints nothing" {
+    provide { std.sys.Host } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        let (status, out, err) = on_pipes(home, ".", "PROGRAM")
+        assert status == "2" && out.is_empty() && err.contains("terminal") && err.contains("--json")
+        // A flag there is none of is refused with the ones there are.
+        let (status, out, err) = on_pipes(home, ".", "PROGRAM --jsno")
+        assert status == "2" && out.is_empty() && err.contains("unexpected argument '--jsno' found") && err.contains("--json")
+    }
+}
+
+test "a reader that has gone before the JSON is no failure" {
+    provide { std.sys.Host } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        // The reader is gone by the time the tracker has answered, and so before a byte is written.
+        a_tracker(home, ONE_BEAD, "sleep 1")?
+        let (_, out, err) = on_pipes(home, ".", "{ PROGRAM --json; echo \"ended $$?\" >&2; } | :")
+        assert out.is_empty() && err.trim() == "ended 0"
+    }
+}
+
+const GUESSED: str = "\"projects_named_without_git\": ["
+
+test "with no config the directory bd tracks is the project, by its own name or the one it is given" {
+    provide { std.sys.Host } {
+        let home = a_home_with("")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        std.sys.Fs.make_dir_all("${home.path()}/deck/hold")?
+        let name = bdi.path.name(home.path()) ?? ""
+        // There is no git here, so the tree bd tracks is the project, however deep the reader is.
+        let (status, out, _) = on_pipes(home, "deck/hold", "PROGRAM --json --all")
+        assert status == "0" && out.contains("\"project\": \"$name\"") && out.contains("\"root\": \"ark-1\"") && out.contains("$GUESSED\n    \"$name\"\n  ]")
+        let (_, out, _) = on_pipes(home, ".", "BDI_PROJECT=dun PROGRAM --json --all")
+        assert out.contains("\"project\": \"dun\"") && !out.contains("\"project\": \"$name\"") && out.contains("$GUESSED]")
+        let (_, out, _) = on_pipes(home, ".", "ANOTHER_PROJECT=dun PROGRAM --json --all")
+        assert out.contains("\"project\": \"$name\"") && !out.contains("dun")
+    }
+}
+
+test "a repository with no remote is named after its directory, and that is no guess" {
+    provide { std.sys.Host } {
+        let home = a_home_with("")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        stands_in(home, "git", "case \"$$*\" in\n*show-toplevel*) echo HOME ;;\n*worktree*) echo 'worktree HOME' ;;\n*) echo 'error: No such remote' >&2; exit 2 ;;\nesac\n")?
+        let (status, out, _) = on_pipes(home, ".", "PROGRAM --json --all")
+        assert status == "0" && out.contains("\"project\": \"${bdi.path.name(home.path()) ?? ""}\"") && out.contains("$GUESSED]")
+    }
+}
+
+test "a directory with no tracker and no config is refused, with where the config would be" {
+    provide { std.sys.Host } {
+        let home = a_home_with("")?
+        defer home.close_quiet()
+        stands_in(home, "bd", "echo 'no tracker' >&2; exit 1\n")?
+        let (status, out, err) = on_pipes(home, ".", "PROGRAM --json")
+        assert status == "1" && out.is_empty() && err.contains(home.path()) && err.contains("not inside a beads project") && err.contains(".config/beady-eye/config.toml")
+    }
+}
+
+test "a config that cannot be read is an error, and no reason to read the directory" {
+    provide { std.sys.Host } {
+        let home = a_home_with("")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        // A directory where the file should be is there and will not open, whoever runs this.
+        std.sys.Fs.make_dir_all("${home.path()}/.config/beady-eye/config.toml")?
+        let (status, out, err) = on_pipes(home, ".", "PROGRAM --json")
+        assert status == "1" && out.is_empty() && err.contains("reading the config at ${home.path()}/.config/beady-eye/config.toml")
+    }
+}
+
+test "started in a project the config names, it reads that one alone" {
+    provide { std.sys.Host } {
+        let home = a_home_with("[[projects]]\nname = \"ark\"\npath = \"HOME/ark\"\n[[projects]]\nname = \"dun\"\npath = \"HOME/dun\"\n")?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        for project in ["ark", "dun"] { std.sys.Fs.make_dir_all("${home.path()}/$project")? }
+        let (status, one, _) = on_pipes(home, "ark", "PROGRAM --json --all")
+        assert status == "0" && one.contains("\"project\": \"ark\"") && !one.contains("\"project\": \"dun\"")
+        let (_, both, _) = on_pipes(home, ".", "PROGRAM --json --all")
+        assert both.contains("\"project\": \"ark\"") && both.contains("\"project\": \"dun\"")
+    }
+}
+
+test "a clock told to stand at no time there is is refused" {
+    provide { std.sys.Host } {
+        let home = a_home_with(HERE)?
+        defer home.close_quiet()
+        a_tracker(home, ONE_BEAD, ":")?
+        let (_, out, _) = on_pipes(home, ".", "BDI_CLOCK_STANDS_AT=2026-08-30T12:00:00Z PROGRAM --json")
+        assert out.contains("\"generated_at\": \"2026-08-30T12:00:00Z\"")
+        let (status, out, err) = on_pipes(home, ".", "BDI_CLOCK_STANDS_AT=noon PROGRAM --json")
+        assert status == "1" && out.is_empty() && err.contains("BDI_CLOCK_STANDS_AT holds \"noon\"")
+    }
+}

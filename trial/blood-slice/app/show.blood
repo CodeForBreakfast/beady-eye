@@ -1,0 +1,189 @@
+/// The tree, kept up to date while somebody looks at it.
+namespace bdi.app
+
+/// What reaches the loop from outside it.
+priv enum Event { Came(Collected), Signalled }
+
+/// How long leaving may take where the terminal takes nothing more.
+const LEAVES_WITHIN: std.time.Duration = std.time.seconds(3)
+
+/// Why nothing can tell this run of a change. It opens no socket for that, wherever one could go.
+priv fn hears_of_no_changes() -> str needs { std.sys.Env } {
+    let why = if (std.sys.Env.var("XDG_RUNTIME_DIR") ?? "").is_empty() {
+        "this session has no XDG_RUNTIME_DIR to put the socket in; choose a path with --socket, or with socket under [changes] in the config"
+    } else {
+        "it opens no socket for producers"
+    }
+    "bdi: bdi cannot hear about changes, so every project is polled: $why"
+}
+
+/// Draws the tree of what `look_up` finds to read, until the reader leaves or a signal says to,
+/// and then ends the process: a bd still being waited for is no reason to stay.
+pub fn show(started: bdi.environment.Started, filter: bdi.model.Filter, clock: Wall, look_up: () -> Result<bdi.config.Config, bdi.Refusal>) -> u8
+    needs {
+        bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks,
+        std.os.Libc, std.os.ExitCleanup,
+    }
+    fails { bdi.Refusal }
+{
+    // Held back before any thread starts, so that every thread holds them back too. A signal goes
+    // to one that does not, and looking up the projects starts some.
+    let signals = std.sys.Signals.open([.Hup, .Int, .Term]) catch { std.sys.IoError { kind, .. } => fail refused("asking to be told about signals", kind) }
+    let poller = std.sys.Poll.open() catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = try std.sys.Signals.close(move signals)
+            fail refused("waiting for keys", kind)
+        }
+    }
+    let waker = poller.waker(CAME) catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = try std.sys.Signals.close(move signals)
+            fail refused("waiting for keys", kind)
+        }
+    }
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
+    let is_drawing = std.sync.Atomic.new(false)
+    let config = bdi.config.Config { projects: [] }
+    let left: Result<(), std.sys.IoError> = .Ok(())
+    scope {
+        let listener = fork { hear_a_signal(events, waker, is_drawing) }
+        match look_up() {
+            .Ok(found) => config = move found
+            .Err(refusal) => {
+                std.sys.Stdio.eprintln(refusal.told())
+                std.os.exit(1)
+            }
+        }
+        std.sys.Stdio.eprintln(hears_of_no_changes())
+        is_drawing.store(true, .Release)
+        let collector = fork { collect(asks, events, waker, config, started, clock) }
+        left = try drive(config, filter, clock, asks, events, mut poller)
+        // Whatever is still running is let go with the process.
+        std.os.exit(if left is .Err(gone) { told_of(gone) } else { 0 })
+        std.tasks.Task.cancel(move listener)
+        std.tasks.Task.cancel(move collector)
+    }
+    waker.release()
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move events)
+    let _ = try std.sys.Poll.close(mut poller)
+    let _ = try std.sys.Signals.close(move signals)
+    0
+}
+
+priv fn refused(doing: str, kind: std.sys.IoKind) -> bdi.Refusal { bdi.Refusal.of(kind.message()).under(doing) }
+
+priv fn told_of(gone: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(refused("drawing the tree", gone.kind).told())
+    1
+}
+
+/// Waits for a signal to stop and passes it on. The loop leaves by it, unless it is held up in
+/// writing to a terminal that takes nothing, when the process ends here instead. Before there is
+/// a loop it ends at once, with the status a shell gives a program that a signal ended.
+priv fn hear_a_signal(events: std.sync.Channel<Event>, waker: std.sys.Waker, is_drawing: std.sync.Atomic<bool>) needs { std.sys.Signals, std.sys.Clock, std.os.Libc } {
+    let own = std.sys.Signals.open([.Hup, .Int, .Term]) catch { std.sys.IoError { .. } => return }
+    loop {
+        let heard: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(own, .None)
+        let .Some(.Some(signal)) = heard else { continue }
+        if is_drawing.load(.Acquire) { break }
+        std.os.exit(128 + signal.number().to_u8())
+    }
+    let _ = events.try_send(.Signalled)
+    waker.wake()
+    end_by_the_deadline()
+    let _ = try std.sys.Signals.close(move own)
+}
+
+priv fn end_by_the_deadline() needs { std.sys.Clock, std.os.Libc } {
+    std.sys.Clock.sleep(LEAVES_WITHIN)
+    std.os.exit(1)
+}
+
+/// Answers each thing asked in turn, off the loop, so that no read holds up a key.
+priv fn collect(asks: std.sync.Channel<Ask>, events: std.sync.Channel<Event>, waker: std.sys.Waker, config: bdi.config.Config, started: bdi.environment.Started, clock: Wall)
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let standing = Standing.new(config)
+    let means = Means { started: started.clone(), patience: bdi.tracker.Patience.new(config.deadline), now: clock.now() }
+    while (try asks.recv()) is .Ok(ask) {
+        means.now = clock.now()
+        let _ = events.try_send(.Came(standing.answer(ask, means)))
+        waker.wake()
+    }
+}
+
+/// Takes the terminal over, runs the loop on it, and gives it back however the loop ends.
+priv fn drive(config: bdi.config.Config, filter: bdi.model.Filter, clock: Wall, asks: std.sync.Channel<Ask>, events: std.sync.Channel<Event>, mut poller: std.sys.Poller)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup }
+    fails { std.sys.IoError }
+{
+    let now = clock.now()
+    let view = View {
+        clock
+        forest: bdi.view.Forest.new(Standing.new(config).unseen(now), filter)
+        polling: Polling.new(config, clock, now)
+        settled_at: if clock == .Moves { .Some(later(now, STANDS_FOR)) } else { .None }
+        drawn_at: now
+    }
+    std.sys.Poll.register(mut poller, bdi.terminal.STDIN, TYPED, std.sys.Interest.of(.Readable))?
+    let taken = bdi.terminal.take()?
+    let left = try view.run(config, asks, events, mut poller)
+    scope {
+        let deadline = fork { end_by_the_deadline() }
+        taken.give_back()
+        if left is .Ok(_) { std.os.exit(0) }
+        std.tasks.Task.cancel(move deadline)
+    }
+    left?
+}
+
+/// Goes round until the reader leaves.
+pub fn View.run(mut v: View, config: bdi.config.Config, asks: std.sync.Channel<Ask>, events: std.sync.Channel<Event>, mut poller: std.sys.Poller)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    let typing = bdi.terminal.Typing {}
+    let ready: Vec<std.sys.PollEvent> = []
+    let is_new = true
+    loop {
+        let now = v.clock.now()
+        v.polling.ask_for_what_is_due(now)
+        if v.polling.sends(now) is .Some(wanted) { let _ = asks.try_send(.Read(wanted)) }
+        if v.is_to_look(now) { let _ = asks.try_send(.Look) }
+        let size = bdi.terminal.size() ?? v.screen.size
+        if v.redraws_at() is .Some(at) && at.ns <= now.ns { is_new = true }
+        if is_new || size != v.screen.size { v.draw(size, now)? }
+        is_new = false
+
+        let wait = if typing.is_partial() { KEY_TAKES } else { MEASURES_EVERY }
+        if v.next(now) is .Some(at) && until(at, now).ns < wait.ns { wait = until(at, now) }
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(wait.ns.to_u64()))?
+
+        let is_typed = false
+        for event in ready {
+            if event.token.raw == TYPED.raw { is_typed = true }
+        }
+        if is_typed {
+            let bytes = std.bytes.Bytes.new()
+            if std.sys.Stdio.read_in(mut bytes)? == 0 { std.sys.Poll.deregister(mut poller, bdi.terminal.STDIN)? }
+            typing.take(bytes.view_of())
+        }
+        for key in typing.keys(!is_typed) {
+            match v.press(key) {
+                .Leave => return
+                .Draw => is_new = true
+                .Nothing => {}
+            }
+        }
+        while events.try_recv() is .Ok(event) {
+            match move event {
+                .Signalled => return
+                .Came(found) => {
+                    if v.collected(config, move found, v.clock.now()) { is_new = true }
+                }
+            }
+        }
+    }
+}

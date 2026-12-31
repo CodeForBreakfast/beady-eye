@@ -1,0 +1,410 @@
+/// What one read of the trackers comes to, for a run made once and for a view left open.
+namespace bdi.app
+
+/// ark, with the prefix it states, and dun and inn beside it. The run is for dun alone.
+priv fn reading_dun(states: str) -> bdi.config.Config {
+    let config = bdi.config.Config { projects: [bdi.config.Project { name: name.clone(), tracker: .Checkout { path: "/srv/$name", server: .None } } for name in ["ark", "dun", "inn"]] }
+    if !states.is_empty() { config.projects[0].prefix = .Some(states.clone()) }
+    config.projects[2].prefix = .Some("inn")
+    config.scope = .Directory(DUN)
+    config
+}
+
+/// One run over these sessions and trackers, as `--json` makes it and as a view first draws it,
+/// which have to come to the same.
+priv fn once(config: bdi.config.Config, sessions: Vec<RunSession>, trackers: Vec<bdi.run.Scripted>) -> bdi.report.Report needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let all = herdr_running(sessions)
+    all.append_cloned(trackers)
+    once_over(config, all)
+}
+
+priv fn once_over(config: bdi.config.Config, script: Vec<bdi.run.Scripted>) -> bdi.report.Report needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+    let made = provide { bdi.run.Runner.Script(script.clone(), []) } { look(config, started, .LiveAgents, START) }
+    let view = Standing.new(config)
+    let drawn = ask(mut view, .Read(.Everything), START, script)
+    let is_same = drawn.seen is .Some(seen) && as_json(seen.report) == as_json(made)
+    assert is_same
+    made
+}
+
+priv fn as_json(r: bdi.report.Report) -> str { r.printed().to_str() catch { std.Malformed { .. } => "no text" } }
+
+/// The ids of the tree under `root`, each once.
+priv fn tree_of(r: bdi.report.Report, root: str) -> str {
+    for tree in r.snapshot.trees {
+        if tree.root != root { continue }
+        let .Some(found) = tree.found else { return "$root?" }
+        let ids: Vec<str> = [r.answers.bead(at).id.clone() for at in found.beads]
+        ids.sort()
+        return std.text.join(ids, " ")
+    }
+    "no $root"
+}
+
+priv fn names(config: bdi.config.Config, projects: Vec<bdi.config.ProjectAt>) -> str {
+    let all: Vec<str> = [config.name(project).to_owned() for project in projects]
+    std.text.join(all, " ")
+}
+
+/// The beads somebody is on, each with the pane they are in.
+priv fn staffed(r: bdi.report.Report) -> str {
+    let all: Set<str> = Set.new()
+    for tree in r.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.beads {
+            if r.snapshot.of(at).agent is .Some(agent) { all.insert("${r.config.name(at.project)}:${r.answers.bead(at).id}/${agent.pane.id}") }
+        }
+    }
+    let told = all.items_view().to_vec()
+    told.sort()
+    std.text.join(told, " ")
+}
+
+test "a herdr that will not answer, or is not there, costs the agents and nothing else" {
+    let unlisted = "herdr session list --json"
+    let failures: Vec<(bdi.run.Failure, bdi.agents.Provider)> = [
+        (.Unplaced { command: "", said: "no such session" }, .NotAnswering), (.NotInstalled { command: "", error: "" }, .Absent),
+        (.InstalledUnstartable { command: "", error: "Permission denied" }, .NotAnswering),
+    ]
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (failure, provider) in failures {
+            let script = holding("ark", CLAIMED_IN_P1)
+            script.push(bdi.run.fails_as(unlisted, failure.clone()))
+            let r = once_over(only_ark(), script)
+            assert r.snapshot.provider == provider && tree_of(r, "ark-7") == "ark-7 ark-7.1" && r.snapshot.loose.is_empty()
+            // It is not said of a claim that nobody is there, when nobody could say who is.
+            assert orphans_in(r) == "" && r.snapshot.trees[0].is_shown(.LiveAgents, r.snapshot.provider)
+        }
+        let nobody = once(only_ark(), [harbour("")], holding("ark", CLAIMED_IN_P1))
+        assert nobody.snapshot.provider is .Answering(_) && orphans_in(nobody) == "ark-7.1"
+    }
+}
+
+test "a session that will not answer is named, and the agents of the others are drawn" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let r = once(only_ark(), [harbour(""), quay("p1"), RunSession { name: "wharf", panes: "!" }], holding("ark", CLAIMED_IN_P1))
+        assert r.snapshot.provider is .Answering(sessions) && sessions == [bdi.agents.Session { name: "harbour", is_answering: true }, bdi.agents.Session { name: "quay", is_answering: true }, bdi.agents.Session { name: "wharf", is_answering: false }]
+        assert staffed(r) == "ark:ark-7.1/p1"
+    }
+}
+
+test "herdr is asked for its sessions once and each session once, however many projects are read" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        // Each answer is there to be had once.
+        let script = herdr_running([harbour("p1"), quay("p2 /srv/dun")])
+        script.append_cloned(holding("ark", CLAIMED_IN_P1))
+        script.append_cloned(holding("dun", "dun-1 in_progress @p2"))
+        let s = Standing.new(configured())
+        let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+        let read = provide { bdi.run.Runner.InTurn(std.sync.Mutex.new(script)) } {
+            s.answer(.Read(.Everything), Means { started, patience: bdi.tracker.Patience.new(std.time.seconds(60)), now: START })
+        }
+        assert read.seen is .Some(seen) && staffed(seen.report) == "ark:ark-7.1/p1 dun:dun-1/p2" && seen.report.unread.is_empty()
+    }
+}
+
+/// Lists a tracker only once as many as `of` have been asked for theirs. One that is asked alone
+/// gives up after `tries` milliseconds.
+priv layer Runner.Together(of: u64, tries: u64, move asked: std.sync.Atomic<u64>): bdi.run.Runner needs { std.sys.Clock } {
+    fn run(a: bdi.run.Asked) -> str fails { bdi.run.Failure } {
+        if a.args.contains("list") && a.program == "bd" {
+            let _ = asked.fetch_add(1, .AcqRel)
+            let waited: u64 = 0
+            while asked.load(.Acquire) < of && waited < tries {
+                std.sys.Clock.sleep(std.time.millis(1))
+                waited += 1
+            }
+            if waited == tries { fail .Unplaced { command: "list", said: "asked alone" } }
+        }
+        "[]"
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}
+
+test "projects are read together and not in turn" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+        provide { Runner.Together(2, 5000, std.sync.Atomic.new(0u64)) } {
+            let read = read_each([ARK, DUN], configured(), started, bdi.tracker.Patience.new(std.time.seconds(60)))
+            assert read.len() == 2 && read[0].is_ok() && read[1].is_ok()
+        }
+    }
+}
+
+test "one id in two projects is two beads, and a pane is on the one where it sits" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let trackers = holding("ark", "x-1")
+        trackers.append_cloned(holding("dun", "x-1"))
+        let r = once(configured(), [harbour("p1 :x-1")], trackers)
+        assert staffed(r) == "ark:x-1/p1"
+        let there = once(configured(), [harbour("p1 /srv/dun :x-1")], trackers)
+        assert staffed(there) == "dun:x-1/p1"
+        assert [tree.project for tree in r.snapshot.trees] == [ARK, DUN].to_vec()
+    }
+}
+
+test "a pane of a project left out is told of nowhere, in a linked worktree of it as well" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for directory in ["/tmp/one", "/srv/dun/.git/worktrees/one"] { std.sys.Fs.make_dir_all(directory)? }
+        std.sys.write_text("/srv/dun/.git/worktrees/one/commondir", "../..\n")?
+        std.sys.write_text("/tmp/one/.git", "gitdir: /srv/dun/.git/worktrees/one\n")?
+        let sessions = [harbour("p1 /srv/dun\np2 /tmp/one\np3 /home")].to_vec()
+        // Nothing is staged for dun, which is not asked.
+        let r = once(only_ark(), sessions, holding("ark", OPEN))
+        assert r.unread.is_empty() && r.asked == [ARK].to_vec() && r.snapshot.loose.is_empty()
+        assert [pane.key.id.clone() for pane in r.snapshot.unconfigured] == ["p3"].to_vec()
+        // Read, it has both as its own.
+        let trackers = holding("ark", OPEN)
+        trackers.append_cloned(holding("dun", "dun-1"))
+        let both = once(configured(), sessions, trackers)
+        assert [one.pane.key.id.clone() for one in both.snapshot.loose] == ["p1", "p2"].to_vec() && both.snapshot.loose[1].project == DUN && both.snapshot.loose[1].pane.cwd == "/tmp/one"
+    }
+}
+
+// What is read again.
+
+test "news of one project reads it alone, dates it alone and looks at every pane" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let trackers = holding("ark", OPEN)
+        trackers.append_cloned(holding("dun", "dun-1 @p1"))
+        let v = left_open(configured())
+        let _ = v.asks(.Read(.Everything), 0, [harbour("")], trackers)?
+        // dun is not staged now, so asking it would lose it.
+        let news = v.asks(.Read(.One(ARK)), 30, [harbour("p1 /srv/dun")], holding("ark", OPEN))?
+        let assert .Some(seen) = news.seen
+        assert seen.report.unread.is_empty() && seen.report.snapshot.at == after(30) && staffed(seen.report) == "dun:dun-1/p1"
+        assert news.read.len() == 1 && seen.read_at == [Option.Some(after(30)), .Some(after(0))].to_vec()
+    }
+}
+
+test "a project that refuses while the others stand takes its own trees and dates itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let trackers = holding("ark", OPEN)
+        trackers.append_cloned(holding("dun", "dun-1"))
+        let v = left_open(configured())
+        let _ = v.asks(.Read(.Everything), 0, [harbour("")], trackers)?
+        let refused = v.asks(.Read(.One(ARK)), 30, [harbour("")], [])?
+        let assert .Some(seen) = refused.seen
+        assert seen.report.unread.len() == 1 && seen.report.unread[0].0 == ARK
+        assert roots_of(refused) == "dun-1" && seen.read_at == [Option.Some(after(30)), .Some(after(0))].to_vec()
+        assert refused.read == [(ARK, Option<std.time.Timestamp>.None)].to_vec()
+    }
+}
+
+test "a read says when what it holds stops being so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (holds, until) in [
+            ("ark-7 held:7200", Option<std.time.Timestamp>.Some(after(7200))), ("ark-7 in_progress lease:300", .Some(after(300))),
+            ("ark-7 held:7200\nark-8 in_progress lease:300", .Some(after(300))),
+            // One run out already says nothing, nor does a claim with no lease.
+            ("ark-7 in_progress %ann\nark-8 in_progress lease:-300\nark-9 held:0", .None),
+        ] {
+            let v = left_open(only_ark())
+            assert v.reads(0, [harbour("")], holds)?.read == [(ARK, until)].to_vec()
+        }
+    }
+}
+
+/// The tables of a tracker that answers for them, each hash of which is `stands`.
+priv fn tables(stands: str) -> bdi.run.Scripted {
+    bdi.run.says("bd -C /srv/ark --readonly sql --json ${bdi.tracker.TABLE_HASHES}", "[{\"name\":\"issues\",\"h\":\"$stands\",\"head\":\"c$stands\"}]")
+}
+
+/// The beads changed since the commit of `stands`.
+priv fn changed(stands: str, id: str) -> bdi.run.Scripted {
+    bdi.run.says("bd -C /srv/ark --readonly sql --json ${bdi.tracker.diff_from("c$stands") ?? ""}", if id.is_empty() { "[]" } else { "[{\"id\":\"$id\"}]" })
+}
+
+test "a tracker that has not moved is as fresh as the look that found it so, and still ages" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let holds = "ark-7 in_progress @p1 written:0\nark-8 held:7200"
+        let all = holding("ark", holds)
+        all.append_cloned([tables("a"), changed("a", "")])
+        let v = left_open(only_ark())
+        let _ = v.asks(.Read(.Everything), 0, [harbour("p1")], all)?
+        // Only the tables are there to be asked for.
+        let still = v.asks(.Read(.One(ARK)), 30, [harbour("p1")], [tables("a")])?
+        assert still.asked_at == after(30) && still.read == [(ARK, Option.Some(after(7200)))].to_vec()
+        assert still.seen.is_none() && v.standing.read_at[0] == .Some(after(30))
+        // It stands from then on, and not before.
+        assert v.asks(.Look, 31, [harbour("p1")], [])?.seen.is_none() && v.asks(.Look, 29, [harbour("p1")], [])?.seen.is_some()
+        // A bead held back has come due, so it is asked what has changed though nothing has moved.
+        let ready = holding("ark", "").filter { one => !one.typed.contains("list --all") }
+        ready.append_cloned([tables("a"), changed("a", "")])
+        assert v.asks(.Read(.One(ARK)), 7200, [harbour("p1")], ready)?.read == [(ARK, Option<std.time.Timestamp>.None)].to_vec()
+        let day: i64 = 24 * 60 * 60
+        for days in [31i64, 32] {
+            let aged = v.asks(.Read(.One(ARK)), days * day, [harbour("p1")], [tables("a")])?
+            assert wrong_with(aged, "ark-7") == [.StaleClaim { days }]
+        }
+    }
+}
+
+test "a tracker that stops answering part way is read by what changed once it answers" {
+    let one = "bd -C /srv/ark --readonly list --id ark-8 --all --include-gates --limit 0 --json"
+    let asked: Vec<str> = [
+        "bd -C /srv/ark --readonly sql --json ${bdi.tracker.TABLE_HASHES}", "bd -C /srv/ark --readonly sql --json ${bdi.tracker.diff_from("cb") ?? ""}",
+        "bd -C /srv/ark --readonly sql --json ${bdi.tracker.diff_from("ca") ?? ""}", one.clone(),
+        "bd -C /srv/ark --readonly ready --brief --limit 0 --json", "bd -C /srv/ark --readonly blocked --json",
+    ]
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for stops_at in asked {
+            let first = holding("ark", OPEN)
+            first.append_cloned([tables("a"), changed("a", "")])
+            // No listing of every bead is there to be had once it has been read.
+            let moved = holding("ark", "").filter { said => !said.typed.contains("list --all") }
+            moved.append_cloned([tables("b"), changed("b", ""), changed("a", "ark-8"), bdi.run.says(one, rows_json("ark-8"))])
+            let silent: Vec<bdi.run.Scripted> = [bdi.run.fails_as(stops_at, .Unanswered { command: "", said: "", at_cap: true })]
+            silent.append_cloned(moved)
+            let v = left_open(only_ark())
+            assert roots_of(v.asks(.Read(.Everything), 0, [harbour("")], first)?) == "ark-7"
+            for second in [30i64, 60] {
+                let failed = v.asks(.Read(.One(ARK)), second, [harbour("")], silent)?
+                assert failed.seen is .Some(seen) && seen.report.unread.len() == 1 && seen.report.snapshot.trees.is_empty()
+            }
+            assert roots_of(v.asks(.Read(.One(ARK)), 90, [harbour("")], moved)?) == "ark-7 ark-8"
+        }
+    }
+}
+
+// Beads that wait on another project's.
+
+const BARGE: str = "dun-2 <ark-7"
+
+priv fn ark_and_dun(ark: str, dun: str) -> Vec<bdi.run.Scripted> {
+    let both = holding("ark", ark)
+    both.append_cloned(holding("dun", dun))
+    both
+}
+
+test "a blocker in a project left out is read and drawn, and draws no tree of its own" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let config = reading_dun("ark")
+        let r = once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, BARGE))
+        assert roots_in(r) == "dun-2" && tree_of(r, "dun-2") == "ark-7 ark-7.1 dun-2" && names(config, r.asked) == "ark dun"
+        assert r.snapshot.of(.{ project: DUN, at: 0 }).orphaned.is_empty()
+        // Nobody waiting on it, it is not read.
+        assert names(config, once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, "dun-2")).asked) == "dun"
+    }
+}
+
+test "a blocker is followed through what blocks it and what is under it, into each project in turn" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let config = reading_dun("ark")
+        let trackers = ark_and_dun("ark-1\nark-7 ^ark-1\nark-8 ^ark-7 <inn-1\nark-3", BARGE)
+        trackers.append_cloned(holding("inn", "inn-1\ninn-2 ^inn-1\ninn-5 <inn-1\ninn-9"))
+        let r = once(config, [harbour("")], trackers)
+        assert roots_in(r) == "dun-2" && tree_of(r, "dun-2") == "ark-7 ark-8 dun-2 inn-1 inn-2" && names(config, r.asked) == "ark dun inn"
+        // Two it waits on itself.
+        let each = ark_and_dun("ark-7", "dun-2 <ark-7 <inn-1")
+        each.append_cloned(holding("inn", "inn-1"))
+        assert tree_of(once(config, [harbour("")], each), "dun-2") == "ark-7 dun-2 inn-1"
+    }
+}
+
+test "a pane in a project read for a blocker shows only on a bead that is drawn" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let r = once(reading_dun("ark"), [harbour("p1 :ark-7\np2 :ark-3\np3 /srv/dun")], ark_and_dun("ark-7\nark-3", BARGE))
+        assert staffed(r) == "ark:ark-7/p1" && [one.pane.key.id.clone() for one in r.snapshot.loose] == ["p3"].to_vec()
+        // Nor is it taken to be on a bead of the same id in the project that is read.
+        let r = once(reading_dun("ark"), [harbour("p2 :dun-4")], ark_and_dun("ark-7\ndun-4", "$BARGE\ndun-4"))
+        assert staffed(r) == "" && r.snapshot.conflicts.is_empty() && r.snapshot.loose.is_empty() && roots_in(r) == "dun-2 dun-4"
+    }
+}
+
+test "a blocker no project says it would hold is told, and nobody is asked for it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (states, blocker, why) in [("", "ark-7", bdi.model.Unreachable.NotRead([ARK])), ("ark", "wharf-1", .Unconfigured)] {
+            let config = reading_dun(states)
+            let r = once(config, [harbour("")], ark_and_dun("ark-7", "dun-2 <$blocker"))
+            let orphaned = r.snapshot.of(.{ project: DUN, at: 0 }).orphaned.clone()
+            assert names(config, r.asked) == "dun" && orphaned.len() == 1 && orphaned[0].id == blocker && orphaned[0].why == why
+        }
+    }
+}
+
+test "a project read for a blocker is read from then on, and its beads drawn as it last said them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(reading_dun("ark"))
+        let first = v.asks(.Read(.Everything), 0, [harbour("")], ark_and_dun("ark-7", BARGE))?
+        assert first.read == [(DUN, Option<std.time.Timestamp>.None), (ARK, .None)].to_vec()
+        let renamed = v.asks(.Read(.One(ARK)), 30, [harbour("")], holding("ark", "ark-7 =Relight"))?
+        let assert .Some(seen) = renamed.seen
+        assert seen.report.answers.bead(.{ project: ARK, at: 0 }).title == "Relight" && seen.read_at[0] == .Some(after(30)) && tree_of(seen.report, "dun-2") == "ark-7 dun-2"
+        // Nothing waits on it now, and it is read all the same.
+        let done = v.asks(.Read(.Everything), 60, [harbour("")], ark_and_dun("ark-7", "dun-2"))?
+        assert done.read.len() == 2 && done.seen is .Some(seen) && seen.report.asked == [ARK, DUN].to_vec()
+    }
+}
+
+// Whatever changes, what is drawn is what a run just started would draw.
+
+/// How everything stands at one look: what each project holds, and the panes of one session.
+priv struct Moment { ark: str, dun: str, inn: str, panes: str }
+
+test "a run of changes is drawn as a run just started would draw each" {
+    let config = reading_dun("ark")
+    config.projects[2].prefix = .None
+    config.projects.push(bdi.config.Project { name: "elm", tracker: .Checkout { path: "/srv/elm", server: .None } })
+    config.scope = .Everything
+    let alone = bdi.config.Config { scope: .Directory(DUN), ..reading_dun("ark") }
+    let start = Moment { ark: "ark-7 in_progress @p1\nark-7.1 ^ark-7 in_progress @p9\nark-3", dun: "$BARGE\ndun-4 ^dun-2 in_progress lease:240\ndun-5 <x-1", inn: "inn-1 closed", panes: "p1" }
+    let changes: Vec<(str, Moment)> = [
+        ("the blocker is renamed", Moment { ark: start.ark.replace("ark-7 in_progress", "ark-7 =Relight in_progress"), ..start.clone() }),
+        ("the blocker is closed", Moment { ark: "ark-7 closed @p1\nark-3", ..start.clone() }),
+        ("an agent reaches a bead drawn elsewhere", Moment { panes: "p1\np9", ..start.clone() }),
+        ("every agent goes", Moment { panes: "", ..start.clone() }),
+        ("an agent names another bead", Moment { panes: "p1\np4 /srv/dun :dun-5", ..start.clone() }),
+        ("the claim above lets go", Moment { ark: "ark-7\nark-7.1 ^ark-7 in_progress @p9\nark-3", ..start.clone() }),
+        ("a bead is filed that one waited on", Moment { inn: "inn-1 closed\nx-1", ..start.clone() }),
+        ("two projects hold it", Moment { inn: "inn-1 closed\nx-1", ark: "${start.ark}\nx-1", ..start.clone() }),
+        ("its own project takes the id", Moment { dun: "${start.dun}\nx-1", ..start.clone() }),
+        ("a project has a prefix it had not", Moment { inn: "x-9", ..start.clone() }),
+        ("a project has no beads", Moment { ark: "", ..start.clone() }),
+        ("a new root", Moment { dun: "${start.dun}\ndun-9 <dun-2", ..start.clone() }),
+        ("a parent across the roots", Moment { dun: "dun-2 ^dun-9 <ark-7\ndun-9", ..start.clone() }),
+        ("a loop", Moment { dun: "dun-2 <ark-7 <dun-4\ndun-4 <dun-2", ..start.clone() }),
+        ("the lease runs out", start.clone()),
+        ("a project refuses", Moment { inn: "!", ..start.clone() }),
+        ("the project of a blocker refuses", Moment { ark: "!", ..start.clone() }),
+        ("a project left out is waited on", Moment { dun: "dun-2 <ark-3 <inn-1", ..start.clone() }),
+        ("everything as it was", start.clone()),
+    ]
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for config in [config, alone] {
+            let v = left_open(config)
+            let second: i64 = 0
+            let _ = v.asks(.Read(.Everything), second, [harbour(start.panes)], start.trackers())?
+            for (what, now) in changes {
+                second += 100
+                // Each project is read on its own, as news of it has it read.
+                let last: Option<Collected> = .None
+                for project in config.projects_at() {
+                    if !v.standing.asked.contains(project) { continue }
+                    last = .Some(v.asks(.Read(.One(project)), second, [harbour(now.panes)], now.trackers())?)
+                }
+                // One listing more, for nothing newly wrong to have hidden an agent.
+                let _ = v.asks(.Read(.Everything), second, [harbour(now.panes)], now.trackers())?
+                let kept = as_json(v.standing.unseen(after(second)).report)
+                let fresh = left_open(config)
+                for project in v.standing.asked { if !fresh.standing.asked.contains(project) { fresh.standing.asked.push(project) } }
+                fresh.standing.asked.sort()
+                let _ = fresh.asks(.Read(.Everything), second, [harbour(now.panes)], now.trackers())?
+                assert (what.clone(), kept) == (what.clone(), as_json(fresh.standing.unseen(after(second)).report))
+                assert last.is_some()
+            }
+        }
+    }
+}
+
+priv fn Moment.trackers(m: Moment) -> Vec<bdi.run.Scripted> {
+    let all: Vec<bdi.run.Scripted> = []
+    for (name, holds) in [("ark", m.ark.clone()), ("dun", m.dun.clone()), ("inn", m.inn.clone()), ("elm", "")] {
+        if holds != "!" { all.append_cloned(holding(name, holds)) }
+    }
+    all
+}
+
+priv fn bdi.config.Config.projects_at(c: bdi.config.Config) -> Vec<bdi.config.ProjectAt> { [bdi.config.ProjectAt { at: i } for i in 0..c.projects.len()] }

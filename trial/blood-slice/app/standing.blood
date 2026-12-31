@@ -1,0 +1,295 @@
+/// What has been read so far, and drawing a look at it together.
+namespace bdi.app
+
+/// What a view asks of the collector.
+@derive(Copy, Eq)
+pub enum Ask { Read(Wanted), Look }
+
+pub fn Ask.names(a: Ask, project: bdi.config.ProjectAt) -> bool { if a is .Read(wanted) { wanted.names(project) } else { false } }
+
+/// What the collector has to say.
+pub struct Collected {
+    pub to: Ask
+    /// Everything as it stands now, or nothing where it is as it was.
+    pub seen: Option<bdi.view.Seen>
+    /// When it was asked for, which is what its rows are true of.
+    pub asked_at: std.time.Timestamp
+    /// The projects read for it, and when what each says of itself runs out.
+    pub read: Vec<(bdi.config.ProjectAt, Option<std.time.Timestamp>)>
+    /// When the agents fall due to be listed, or nothing where they were all listed for this.
+    pub agents_due_at: Option<std.time.Timestamp> = .None
+}
+
+/// Something wrong that a pane listed since may put right.
+@derive(Eq, Hash)
+priv enum Flag {
+    OrphanClaim { bead: bdi.model.BeadKey, assignee: Option<str>, pane: Option<str>, agent_session: Option<str>, refused: Option<bdi.model.Conflict> }
+    StalePane { bead: bdi.model.BeadKey, pane: bdi.agents.PaneKey }
+    Conflict(bdi.model.Conflict)
+}
+
+pub struct Standing {
+    config: bdi.config.Config
+    answers: bdi.model.Answers
+    /// By each project's place in the config: why it was not read, and when it was last asked.
+    unread: Vec<Option<bdi.tracker.Unread>>
+    read_at: Vec<Option<std.time.Timestamp>>
+    /// How each tracker stood when it was read, and the beads of one that has refused since.
+    kept: Vec<bdi.tracker.Kept>
+    lost: Vec<Vec<bdi.tracker.Bead>>
+    asked: Vec<bdi.config.ProjectAt>
+    listing: bdi.agents.Listing = bdi.agents.Listing {}
+    /// By each project's place in the config: the ids the panes in it named when it was last read.
+    named: Vec<Option<Set<str>>>
+    flags: Option<Set<Flag>> = .None
+    /// When something drawn stops being so without anybody writing it.
+    turns_at: Option<std.time.Timestamp> = .None
+    /// When what is drawn was last found to be so.
+    stood_at: Option<std.time.Timestamp> = .None
+}
+
+pub fn Standing.new(config: bdi.config.Config) -> Standing {
+    Standing {
+        answers: nothing_read(config)
+        unread: Vec.filled(config.projects.len(), .None)
+        read_at: Vec.filled(config.projects.len(), .None)
+        kept: [bdi.tracker.Kept {} for _project in config.projects]
+        lost: [[] for _project in config.projects]
+        named: Vec.filled(config.projects.len(), .None)
+        asked: config.read()
+        config: config.clone()
+    }
+}
+
+/// The view before anything has been read.
+pub fn Standing.unseen(s: Standing, now: std.time.Timestamp) -> bdi.view.Seen {
+    s.seen(s.answers.trees(s.config, s.listed()), now)
+}
+
+priv fn Standing.here(s: Standing) -> bdi.model.Listed { bdi.model.Listed.of(s.listing.panes(), s.config, s.listing.out_of_reach()) }
+
+/// The panes there are. A session that did not answer has not stopped naming its beads, so what
+/// was named when each project was read is named still.
+priv fn Standing.listed(s: Standing) -> bdi.model.Listed {
+    let listed = s.here()
+    for i in 0..s.named.len() {
+        let project = bdi.config.ProjectAt { at: i }
+        let .Some(before) = s.named[i] else { continue }
+        let now = named_in(listed, project)
+        for id in before.items_view() {
+            if !now.contains(id) { listed.still_named.push((project, id.clone())) }
+        }
+    }
+    listed
+}
+
+priv fn named_in(listed: bdi.model.Listed, project: bdi.config.ProjectAt) -> Set<str> {
+    let named: Set<str> = Set.new()
+    for id in listed.named_in(project) { named.insert(id.clone()) }
+    named
+}
+
+/// Holds what the panes name in each of `projects`, which are being read. Answers whether any of
+/// it is new.
+priv fn Standing.note_what_is_named(mut s: Standing, projects: Vec<bdi.config.ProjectAt>) -> bool {
+    let listed = s.here()
+    let is_any_new = false
+    for project in projects {
+        let named = named_in(listed, project)
+        if s.named[project.at] != .Some(named.clone()) { is_any_new = true }
+        s.named[project.at] = .Some(move named)
+    }
+    is_any_new
+}
+
+/// The projects in which the panes have come to name other beads since each was read. Where a
+/// session did not answer only a bead newly named counts.
+priv fn Standing.named_otherwise(s: Standing) -> Vec<bdi.config.ProjectAt> {
+    let listed = s.here()
+    let is_whole = s.listing.provider is .Answering(sessions) && sessions.all({ session => session.is_answering })
+    s.asked.filter { project =>
+        let now = named_in(listed, project)
+        if s.named[project.at] is .Some(before) { if is_whole { now != before } else { !now.is_subset(before) } } else { false }
+    }
+}
+
+/// Reads the projects in which panes have come to name other beads, and adds them to `read`.
+/// Answers whether there were any.
+priv fn Standing.read_for_panes(mut s: Standing, means: Means, mut read: Vec<bdi.config.ProjectAt>) -> bool needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let named = s.named_otherwise()
+    if named.is_empty() { return false }
+    let _ = s.note_what_is_named(named)
+    let _ = s.take(named, s.read_each(named, means), means.now)
+    for project in named {
+        if !read.contains(project) { read.push(project) }
+    }
+    true
+}
+
+priv fn Standing.seen(s: Standing, move trees: Vec<bdi.model.Tree>, now: std.time.Timestamp) -> bdi.view.Seen {
+    let snapshot = s.answers.snapshot(move trees, s.listing.provider, s.listed(), s.config, now)
+    let unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)> = []
+    for project in s.asked {
+        if s.unread[project.at] is .Some(why) { unread.push((project, why.clone())) }
+    }
+    let report = bdi.report.Report { config: s.config.clone(), answers: s.answers.clone(), unread: move unread, asked: s.asked.clone(), snapshot: move snapshot, filter: .LiveAgents }
+    bdi.view.Seen.of(move report, s.read_at.clone())
+}
+
+/// What one ask runs with.
+pub struct Means { pub started: bdi.environment.Started, pub patience: bdi.tracker.Patience, pub now: std.time.Timestamp }
+
+/// Does what is asked, and says what came of it.
+pub fn Standing.answer(mut s: Standing, ask: Ask, means: Means) -> Collected needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let now = means.now
+    let kept = bdi.agents.Keeping.For(s.config.tui.agent_refresh)
+    let (asking, keeping): (Vec<bdi.config.ProjectAt>, bdi.agents.Keeping) = match ask {
+        .Read(.Everything) => (s.asked.clone(), .Nothing)
+        .Read(.One(project)) => ([project], kept)
+        .Look => ([], kept)
+    }
+    let is_kept = s.listing.is_enough(keeping, now)
+    let agents_due_at = s.listing.due_at(keeping, now)
+    let heard_before = s.listing.heard_at
+    let (listing, answers) = all { s.heard(is_kept, keeping, now), s.read_each(asking, means) }
+    let is_as_it_was = listing.says_as(s.listing) && s.stands_at(now)
+    s.listing = listing
+    if !s.listing.provider.answered() { agents_due_at = .None }
+    let read = asking.clone()
+    if s.note_what_is_named(asking) { is_as_it_was = false }
+    if s.take(asking, move answers, now) { is_as_it_was = false }
+    if s.read_for_panes(means, mut read) { is_as_it_was = false }
+    if is_as_it_was {
+        if ask != .Look { s.stood_at = .Some(now) }
+        return Collected { to: ask, seen: .None, asked_at: now, read: s.speaking(read, now), agents_due_at }
+    }
+
+    let trees = s.with_what_they_wait_on(means, mut read)
+    let seen = s.seen(move trees, now)
+    let flags = flags_of(seen.report)
+    // A claim that came to nothing may be for a pane that opened after its session was listed.
+    let is_newly_flagged = if s.flags is .Some(before) { !flags.is_subset(before) } else { false }
+    if is_newly_flagged && agents_due_at.is_some() {
+        s.listing = s.listing.ask_since(heard_before, .Nothing, now)
+        agents_due_at = .None
+        let _ = s.read_for_panes(means, mut read)
+        seen = s.seen(s.with_what_they_wait_on(means, mut read), now)
+        flags = flags_of(seen.report)
+    }
+    s.flags = .Some(move flags)
+    s.turns_at = turns_at(seen.report, now)
+    s.stood_at = .Some(now)
+    Collected { to: ask, seen: .Some(move seen), asked_at: now, read: s.speaking(read, now), agents_due_at }
+}
+
+/// Whether the clock alone leaves what is drawn as it was. One put back is no later moment, and
+/// what had run out may not have.
+priv fn Standing.stands_at(s: Standing, now: std.time.Timestamp) -> bool {
+    let is_later = if s.stood_at is .Some(at) { at.ns <= now.ns } else { true }
+    is_later && if s.turns_at is .Some(at) { now.ns < at.ns } else { true }
+}
+
+priv fn Standing.heard(s: Standing, is_kept: bool, keeping: bdi.agents.Keeping, now: std.time.Timestamp) -> bdi.agents.Listing needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks } {
+    if is_kept { s.listing.gone_by(now) } else { s.listing.ask(keeping, now) }
+}
+
+/// Each project, and when what it says of itself runs out.
+priv fn Standing.speaking(s: Standing, read: Vec<bdi.config.ProjectAt>, now: std.time.Timestamp) -> Vec<(bdi.config.ProjectAt, Option<std.time.Timestamp>)> {
+    [(project, bdi.tracker.speaks_until(s.answers.nesting(project).beads, now)) for project in read]
+}
+
+/// Reads each of `projects` at once, as far as it has moved.
+priv fn Standing.read_each(s: Standing, projects: Vec<bdi.config.ProjectAt>, means: Means) -> Vec<bdi.tracker.Later> needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    std.tasks.par_map(projects) { project =>
+        let held: view Vec<bdi.tracker.Bead> = if s.answers.is_read(project) { s.answers.nesting(project).beads } else { s.lost[project.at] }
+        bdi.tracker.read_again(s.config.project(project), s.config.join, means.started, means.patience, s.kept[project.at], held, means.now)
+    }
+}
+
+/// Holds what came back. Answers whether any of it is new.
+priv fn Standing.take(mut s: Standing, asked: Vec<bdi.config.ProjectAt>, move answers: Vec<bdi.tracker.Later>, now: std.time.Timestamp) -> bool {
+    let is_any_new = false
+    let next: u64 = 0
+    for later in move answers {
+        let project = asked[next]
+        next += 1
+        s.read_at[project.at] = .Some(now)
+        let bdi.tracker.Later { kept, found } = move later
+        s.kept[project.at] = move kept
+        match move found {
+            .Ok(.Unmoved) => {}
+            .Ok(.Anew(answer)) => {
+                is_any_new = true
+                s.unread[project.at] = .None
+                s.lost[project.at] = []
+                s.answers.take(project, move answer)
+            }
+            .Err(why) => {
+                is_any_new = true
+                s.unread[project.at] = .Some(move why)
+                if s.answers.is_read(project) { s.lost[project.at] = s.answers.lose(project) }
+            }
+        }
+    }
+    is_any_new
+}
+
+/// Every tree there is, once each project a bead in one waits on has been read. Those are added
+/// to `read`.
+priv fn Standing.with_what_they_wait_on(mut s: Standing, means: Means, mut read: Vec<bdi.config.ProjectAt>) -> Vec<bdi.model.Tree>
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    loop {
+        let trees = s.answers.trees(s.config, s.listed())
+        let needed = s.answers.needed(trees, s.config.scope, s.asked)
+        if needed.is_empty() { return trees }
+        s.asked.append_cloned(needed)
+        s.asked.sort()
+        read.append_cloned(needed)
+        let _ = s.take(needed, s.read_each(needed, means), means.now)
+    }
+}
+
+const DAY: i64 = 24 * 60 * 60 * 1_000_000_000
+
+/// The next time after `now` that a claim drawn grows a day staler or its lease runs out.
+priv fn turns_at(r: bdi.report.Report, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    let moments: Vec<std.time.Timestamp> = []
+    for tree in r.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.beads {
+            let bead = r.answers.bead(at)
+            if bead.lease_expires_at is .Some(expires) && expires.ns > now.ns { moments.push(expires) }
+            if bead.status == .InProgress && bead.updated_at is .Some(updated) {
+                let next = updated.ns + ((now.ns - updated.ns) / DAY + 1) * DAY
+                if next > now.ns { moments.push(.{ ns: next }) }
+            }
+        }
+    }
+    soonest(moments)
+}
+
+priv fn flags_of(r: bdi.report.Report) -> Set<Flag> {
+    let flags: Set<Flag> = Set.new()
+    for tree in r.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.beads {
+            let facts = r.snapshot.of(at)
+            for anomaly in facts.anomalies {
+                match anomaly {
+                    .OrphanClaim { refused } => {
+                        let bead = r.answers.bead(at)
+                        flags.insert(.OrphanClaim {
+                            bead: r.answers.key(at), assignee: bead.assignee.clone(), pane: bead.agent_pane.clone(), agent_session: bead.agent_session.clone(),
+                            refused: refused.clone(),
+                        })
+                    }
+                    .StalePane => if facts.agent is .Some(agent) { flags.insert(.StalePane { bead: r.answers.key(at), pane: agent.pane.clone() }) }
+                    .StaleClaim { .. } => {}
+                }
+            }
+        }
+    }
+    for conflict in r.snapshot.conflicts { flags.insert(.Conflict(conflict.clone())) }
+    flags
+}

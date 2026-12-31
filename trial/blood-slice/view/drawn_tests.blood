@@ -1,0 +1,65 @@
+/// The row of one bead a test writes out, and how the parts of it look.
+namespace bdi.view
+
+const DRAWN_BRANCH: str = "  ├── "
+const DRAWN_LINK: str = "https://example.com/ark/pull/12"
+/// What would end a link early and name the reader's window.
+const DRAWN_HOSTILE: str = "\u{1b}]0;owned\u{7}"
+
+/// A bead under `ark-1`, with all that its row says of it.
+pub struct Drawn {
+    bead: bdi.tracker.Bead = bdi.tracker.Bead { id: "ark-1.20", title: "Tar the hull" }
+    facts: bdi.model.Facts = bdi.model.Facts {}
+    beneath: bdi.model.Counts = bdi.model.Counts {}
+    is_shut: bool = false
+    layout: bdi.config.Layout = bdi.config.Layout {}
+    widths: Vec<u64> = [1, 4]
+}
+
+pub fn Drawn.line(d: Drawn) -> Line {
+    let projects = staged("ark-1\nark-1.20 ^ark-1")
+    let config = configured(projects)
+    config.row = d.layout.clone()
+    let s = look_with(projects, [], config)
+    let (bead, over) = (bdi.model.BeadAt { project: .{ at: 0 }, at: 1 }, bdi.model.BeadAt { project: .{ at: 0 }, at: 0 })
+    s.report.answers.of[0].nesting.beads[1] = d.bead.clone()
+    s.report.snapshot.restate(bead, d.facts)
+    s.bead_line(OnABead { bead, under: .Some((over, .ParentChild)), blockers: [], beneath: Beneath { counts: d.beneath } }, d.is_shut, DRAWN_BRANCH, d.widths)
+}
+
+pub fn Drawn.at(d: Drawn, width: u64) -> str { at_width(d.line(), width) }
+
+priv fn drawn_as(status: bdi.tracker.Status) -> Drawn { Drawn { bead: bdi.tracker.Bead { id: "ark-1.20", title: "Tar the hull", status: status.clone() } } }
+
+priv fn drawn_badged(badges: Vec<bdi.tracker.Badged>) -> Drawn {
+    let d = drawn_as(.Blocked)
+    d.bead.badges.drawn = badges.clone()
+    d
+}
+
+/// An agent in pane `p1`, which says it is doing `caption` where it says anything.
+priv fn drawn_agent(caption: str) -> bdi.model.Agent {
+    bdi.model.Agent {
+        pane: .{ session: "default", id: "p1" }, status: .Working, caption: if caption.is_empty() { .None } else { .Some(caption.clone()) }, source: .AgentPane, session: .None
+    }
+}
+
+pub fn Drawn.staffed(move d: Drawn, caption: str) -> Drawn {
+    d.facts.agent = .Some(drawn_agent(caption))
+    d
+}
+
+priv fn drawn_runs(line: Line, width: u64) -> Vec<bdi.grid.Run> {
+    let screen = bdi.grid.Screen.blank(.{ columns: width, rows: 1 })
+    line.draw(mut screen, 0)
+    screen.runs(0)
+}
+
+/// The one run of the line that says `words`.
+priv fn drawn_run(line: Line, width: u64, words: str) -> bdi.grid.Run {
+    let saying = drawn_runs(line, width).filter { run => run.said.contains(words) }
+    assert saying.len() == 1
+    saying[0].clone()
+}
+
+priv fn drawn_pen(line: Line, words: str) -> bdi.grid.Pen { drawn_run(line, 200, words).pen }

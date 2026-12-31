@@ -1,0 +1,50 @@
+[package]
+name = "beady-eye"
+version = "0.57.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Draws the work in your beads trackers as trees, with what each agent is doing beside the bead it works."
+repository = "https://github.com/CodeForBreakfast/beady-eye"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "beady_eye"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bdi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+clap = { version = "4.6.6", features = ["derive"] }
+# Named for the same reason signal-hook is. It is also the pty a test drives
+# bdi through.
+libc = "0.2.189"
+ratatui = "0.30.2"
+# A badge's `match` is a pattern out of a config file, and nothing in `std`
+# will match one. The `-lite` build is the same linear-time engine without the
+# unicode tables or the SIMD searchers, which a config file's patterns do not
+# reach for, and it costs a fraction of the build.
+regex-lite = "0.1.9"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+# Named directly, though crossterm already compiles it for its own resize
+# plumbing: a crate reached only through another crate's tree is not one
+# this code may `use`, and would go the day crossterm changed its mind.
+signal-hook = "0.4.4"
+sha2 = "0.11.0"
+toml = "1.1.5"
+
+[features]
+# What `tests/` reaches that bdi does not. Cargo builds dev-dependencies only
+# for the targets that compile tests, so the package depending on itself here
+# is what turns this on for `cargo test` and leaves `cargo build` narrow. See
+# src/lib.rs.
+testing = []
+
+[dev-dependencies]
+beady-eye = { path = ".", features = ["testing"] }
+pretty_assertions = "1.4.1"

@@ -1,0 +1,179 @@
+namespace bdi.tracker
+
+/// The most `bd` processes `bdi` has running at once, over every tracker. Each opens a connection
+/// of its own, and a shared server caps those.
+pub const MOST_AT_ONCE: u64 = 16
+
+/// How long a dial that failed waits before it is tried again, twice as long each time.
+const FIRST_RETRY: std.time.Duration = std.time.seconds(1)
+
+/// How long after a tracker is opened its failed dials are still tried again.
+const RETRYING_FOR: std.time.Duration = std.time.seconds(15)
+
+/// What every read of a tracker shares: the slots a bd runs in, and how long one is waited for.
+pub struct Patience {
+    priv slots: std.sync.Semaphore
+    priv deadline: std.time.Duration
+}
+
+pub fn Patience.new(deadline: std.time.Duration) -> Patience {
+    Patience { slots: std.sync.Semaphore.new(MOST_AT_ONCE), deadline }
+}
+
+/// Everything one read of a tracker found.
+pub struct Answer {
+    pub beads: Vec<Bead>
+    /// The beads bd calls ready, and for each it calls blocked the beads that block it.
+    pub ready: Set<str>
+    pub blocked_by: Map<str, Vec<str>>
+}
+
+/// Why a tracker gave no answer.
+@derive(Eq, Show)
+pub enum Unread {
+    /// No bd was run for it.
+    Unopened(bdi.environment.Unopened)
+    Refused(bdi.run.Failure)
+}
+
+/// A tracker that can be asked: the directory and the environment bd is run in for it.
+pub struct Opened {
+    priv directory: str
+    priv env: bdi.run.Env
+    /// When it was opened, on the clock that only moves forward.
+    priv at: u64
+}
+
+/// Reads the whole of `project`'s tracker.
+pub fn read(project: bdi.config.Project, join: bdi.config.Join, started: bdi.environment.Started, patience: Patience) -> Answer
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { Unread }
+{
+    let opened = open(project, started)?
+    opened.answer(patience, reading_of(project, join), .None) catch { failure => fail .Refused(failure) }
+}
+
+priv fn reading_of(project: bdi.config.Project, join: bdi.config.Join) -> Reading {
+    Reading { join: join.clone(), badges: project.badges.clone(), repo: project.repo.clone() }
+}
+
+priv fn open(project: bdi.config.Project, started: bdi.environment.Started) -> Opened needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock } fails { Unread } {
+    let env = bdi.environment.of_tracker(project, started) catch { unopened => fail .Unopened(unopened) }
+    Opened { directory: project.tracker.directory().to_owned(), env: move env, at: std.sys.Clock.now() }
+}
+
+/// The beads read before, and which of them to read again.
+pub struct Moved { held: Vec<Bead>, changed: Set<str> }
+
+/// Everything the tracker holds, taking what it can from what was `moved` on from.
+pub fn Opened.answer(o: Opened, patience: Patience, reading: Reading, moved: Option<Moved>) -> Answer
+    needs { bdi.run.Runner, std.sys.Clock, std.tasks.Tasks }
+    fails { bdi.run.Failure }
+{
+    let (beads, work, gates, blocked) = all {
+        try o.beads(patience, reading, moved),
+        try o.readied(patience, []),
+        try o.readied(patience, ["--type", "gate"]),
+        try o.asked(patience, ["blocked", "--json"]),
+    }
+    let found = (move beads)?
+    let ready: Set<str> = Set.new()
+    for id in ids_in(work?, "ready")? { ready.insert(id.clone()) }
+    for id in ids_in(gates?, "ready")? { ready.insert(id.clone()) }
+    let blocked_by: Map<str, Vec<str>> = Map.new()
+    for (id, by) in blockers_in(blocked?)? { blocked_by.insert(id.clone(), by.clone()) }
+    Answer { beads: move found, ready: move ready, blocked_by: move blocked_by }
+}
+
+/// Every bead, wisps among them. bd keeps those where a listing does not look, and nothing says
+/// which of them changed, so they are read whole each time.
+priv fn Opened.beads(o: Opened, patience: Patience, reading: Reading, moved: Option<Moved>) -> Vec<Bead>
+    needs { bdi.run.Runner, std.sys.Clock, std.tasks.Tasks }
+    fails { bdi.run.Failure }
+{
+    let (listed, wisps) = all {
+        try o.listed(patience, reading, if moved is .Some(moved) { .Some(moved.changed.items_view().to_vec()) } else { .None }),
+        try o.asked(patience, ["query", "ephemeral=true", "--all", "--limit", "0", "--json"]),
+    }
+    let found: Vec<Bead> = []
+    if moved is .Some(moved) {
+        for bead in moved.held {
+            if !bead.ephemeral && !moved.changed.contains(bead.id) { found.push(bead.clone()) }
+        }
+    }
+    found.append_move((move listed)?)
+    found.append_move(beads_in(wisps?, "query", reading)?)
+    found
+}
+
+/// The beads `named`, or every one.
+priv fn Opened.listed(o: Opened, patience: Patience, reading: Reading, named: Option<Vec<str>>) -> Vec<Bead> needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let .Some(ids) = named else { return beads_in(o.asked(patience, ["list", "--all", "--include-gates", "--limit", "0", "--json"])?, "list", reading)? }
+    let found: Vec<Bead> = []
+    let from: u64 = 0
+    while from < ids.len() {
+        let to = std.num.min(from + LISTED_AT_ONCE, ids.len())
+        let some = std.text.join(ids.slice(from, to), ",")
+        found.append_move(beads_in(o.asked(patience, ["list", "--id", some, "--all", "--include-gates", "--limit", "0", "--json"])?, "list", reading)?)
+        from = to
+    }
+    found
+}
+
+/// What is ready among the beads `filter` leaves. A bd with no brief listing is asked for the
+/// whole one.
+priv fn Opened.readied(o: Opened, patience: Patience, filter: Vec<str>) -> str needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let words: Vec<str> = ["ready"]
+    words.append_cloned(filter)
+    let brief = words.clone()
+    for word in ["--brief", "--limit", "0", "--json"] { brief.push(word.clone()) }
+    for word in ["--limit", "0", "--json"] { words.push(word.clone()) }
+    o.asked(patience, brief) catch {
+        bdi.run.Failure.UnknownFlag { .. } => o.asked(patience, words)?
+        _ => ?
+    }
+}
+
+/// What bd answers to `subcommand`, which only reads. A dial that failed is tried again for as
+/// long as the deadline and the time since the tracker was opened both allow.
+pub fn Opened.asked(o: Opened, patience: Patience, subcommand: Vec<str>) -> str needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let words: Vec<str> = ["-C", o.directory.clone(), "--readonly"]
+    words.append_cloned(subcommand)
+    let (ran, by) = patience.slots.with_permit(1) {
+        let by = after(std.sys.Clock.now(), patience.deadline)
+        (try o.tried(words, by), by)
+    }
+    let retrying_until = std.num.min(by, after(o.at, RETRYING_FOR))
+    let wait = FIRST_RETRY
+    let answer = move ran
+    while true {
+        let is_a_failed_dial = if answer is .Err(failure) { failure.is_a_failed_dial() } else { false }
+        if !is_a_failed_dial || after(std.sys.Clock.now(), wait) >= retrying_until { break }
+        std.sys.Clock.sleep(wait)
+        wait = std.time.Duration { ns: wait.ns * 2 }
+        let left = left_until(retrying_until)
+        if !patience.slots.acquire_timeout(1, left) { break }
+        if std.sys.Clock.now() < retrying_until { answer = try o.tried(words, by) }
+        patience.slots.release(1)
+    }
+    match move answer {
+        .Ok(out) => out
+        .Err(failure) => fail failure
+    }
+}
+
+priv fn Opened.tried(o: Opened, words: Vec<str>, by: u64) -> str needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let asked = bdi.run.Asked { program: "bd", args: words.clone(), cwd: .Some(o.directory.clone()), env: o.env.clone(), within: .Some(left_until(by)) }
+    bdi.run.Runner.run(asked) catch {
+        // What is no text is found out before anything reads it, so only here is it known what it answers.
+        bdi.run.Failure.Unreadable { cause, .. } => fail .Unreadable { read: words[3].clone(), cause: cause.clone() }
+        _ => ?
+    }
+}
+
+priv fn after(at: u64, wait: std.time.Duration) -> u64 { at + std.num.max(wait.ns, 0).to_u64() }
+
+priv fn left_until(at: u64) -> std.time.Duration needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.time.nanos(if at > now { at - now } else { 0 })
+}

@@ -1,0 +1,75 @@
+/// The text typed at a prompt.
+namespace bdi.view
+
+@derive(Eq)
+pub struct Query { pub typed: str = "", at: u64 = 0 }
+
+pub enum Edit {
+    Insert(str)
+    Back
+    Forward
+    Start
+    End
+    RubOut
+    Delete
+    RubOutWord
+    RubOutToStart
+    DeleteToEnd
+}
+
+/// The columns before the cursor.
+pub fn Query.column(q: Query) -> u64 { bdi.grid.width(q.typed[..q.at]) }
+
+/// Makes the edit, and answers whether the text is any different.
+pub fn Query.edit(mut q: Query, edit: Edit) -> bool {
+    let was = q.typed.clone()
+    match edit {
+        .Insert(text) => {
+            for c in text.chars() {
+                if !bdi.grid.is_control(c) { q.put(c) }
+            }
+        }
+        .Back => q.at = q.before()
+        .Forward => q.at = q.next()
+        .Start => q.at = 0
+        .End => q.at = q.typed.len()
+        .RubOut => q.cut(q.before(), q.at)
+        .Delete => q.cut(q.at, q.next())
+        .RubOutWord => q.cut(q.word(), q.at)
+        .RubOutToStart => q.cut(0, q.at)
+        .DeleteToEnd => q.cut(q.at, q.typed.len())
+    }
+    q.typed != was
+}
+
+priv fn Query.put(mut q: Query, c: std.text.Char) {
+    let glyph = ""
+    glyph.push_char(c)
+    q.typed = "${q.typed[..q.at]}$glyph${q.typed[q.at..]}"
+    q.at += glyph.len()
+}
+
+priv fn Query.cut(mut q: Query, from: u64, to: u64) {
+    q.typed = "${q.typed[..from]}${q.typed[to..]}"
+    q.at = from
+}
+
+/// Where the character before the cursor starts.
+priv fn Query.before(q: Query) -> u64 {
+    let at = q.at
+    while at > 0 {
+        at -= 1
+        if q.typed.is_char_boundary(at) { break }
+    }
+    at
+}
+
+priv fn Query.next(q: Query) -> u64 { if q.at < q.typed.len() { q.at + std.text.decode_char(q.typed, q.at).len } else { q.at } }
+
+/// Where the word the cursor is after starts.
+priv fn Query.word(q: Query) -> u64 {
+    let at = q.at
+    while at > 0 && q.typed.byte(at - 1) == ' ' { at -= 1 }
+    while at > 0 && q.typed.byte(at - 1) != ' ' { at -= 1 }
+    at
+}

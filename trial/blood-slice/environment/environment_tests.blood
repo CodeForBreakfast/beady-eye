@@ -1,0 +1,102 @@
+namespace bdi.environment
+
+priv fn started() -> Started {
+    Started { inherited: bdi.run.Env.of([("PATH", "/bin"), ("SHELL_SAYS", "ark")]), credential: .None, cache: .None }
+}
+
+priv fn checkout(path: view str) -> bdi.config.Project { bdi.config.Project { name: "ark", tracker: .Checkout { path: path.to_owned(), server: .None } } }
+
+priv fn value(env: bdi.run.Env, name: str) -> str { env.get(name) ?? "<unset>" }
+
+priv fn entering() -> Vec<bdi.run.Scripted> {
+    [
+        bdi.run.says("nix develop -c env -0", "hello from the shell\nBEADS_DOLT_PASSWORD=from nix\0PATH=/nix/bin\0LINES=a\nb=c\0"),
+        // Lent the environment, and never the password.
+        bdi.run.Scripted { told: [("PATH", "/nix/bin")], untold: [bdi.run.CREDENTIAL], ..bdi.run.says("sh -c say it", " its own \r\n") },
+    ]
+}
+
+test "a project that says nothing is read as bdi was started, on its credential" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script(entering(), []) } {
+        let env = of_tracker(checkout("/srv/ark"), Started { credential: .Some("ambient"), ..started() })?
+        assert env.values.len() == 1 && value(env, bdi.run.CREDENTIAL) == "ambient"
+    }
+}
+
+test "an environment command's variables are read past whatever it printed first" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script(entering(), []) } {
+        let project = bdi.config.Project { entered: .By { program: "nix", args: ["develop", "-c"] }, ..checkout("/srv/ark") }
+        let env = of_tracker(project, Started { credential: .Some("ambient"), ..started() })?
+        assert value(env, bdi.run.CREDENTIAL) == "from nix" && value(env, "PATH") == "/nix/bin" && value(env, "LINES") == "a\nb=c"
+    }
+}
+
+test "a credential command answers after the environment command, less its line end" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script(entering(), []) } {
+        let project = bdi.config.Project { entered: .By { program: "nix", args: ["develop", "-c"] }, credential_command: .Some("say it"), ..checkout("/srv/ark") }
+        assert value(of_tracker(project, started())?, bdi.run.CREDENTIAL) == " its own "
+    }
+}
+
+test "an environment or a credential that cannot be had opens nothing" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([bdi.run.fails_as("mise exec -- env -0", .NotInstalled { command: "", error: "No such file" })], []) } {
+        let entered = bdi.config.Project { entered: .By { program: "mise", args: ["exec", "--"] }, ..checkout("/srv/ark") }
+        assert (try of_tracker(entered, started())).err() == .Some(.NoEnvironment { error: .Some("No such file") })
+        let credentialled = bdi.config.Project { credential_command: .Some("op read"), ..checkout("/srv/ark") }
+        assert (try of_tracker(credentialled, started())).err() == .Some(.NoCredential)
+    }
+}
+
+test "a tracker on a server is named in full, over whatever entering its directory said" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script(entering(), []) } {
+        let address = bdi.config.Address { host: "db.example.invalid", port: 3306 }
+        let inn = bdi.config.Project { name: "inn", tracker: .Server { address: address.clone(), database: "inn", user: "reader", kept_in: "/cache/trackers/inn" } }
+        let env = of_tracker(inn, started())?
+        assert value(env, "BEADS_DOLT_SERVER_HOST") == "db.example.invalid" && value(env, "BEADS_DOLT_SERVER_PORT") == "3306"
+        assert value(env, "BEADS_DOLT_SERVER_MODE") == "1" && value(env, "BEADS_DOLT_SERVER_DATABASE") == "inn" && value(env, "BEADS_DOLT_SERVER_USER") == "reader"
+        assert std.sys.Fs.read_text("/cache/trackers/inn/.beads/metadata.json")? == ON_A_SERVER
+
+        let ark = bdi.config.Project { name: "ark", tracker: .Checkout { path: "/srv/ark", server: .Some(move address) } }
+        let env = of_tracker(ark, started())?
+        assert value(env, "BEADS_DOLT_SERVER_HOST") == "db.example.invalid" && value(env, "BEADS_DOLT_SERVER_DATABASE") == "<unset>"
+    }
+}
+
+const ALLOWED: str = r#"{"config":{},"state":{"foundRC":{"allowed":0,"path":"/srv/ark/.envrc"},"loadedRC":null}}"#
+const DENIED: str = r#"{"state":{"foundRC":{"allowed":2}}}"#
+
+/// A direnv that would enter the directory at `stage` now, and has `moved` to say about a kept
+/// capture of the first stage, which it is asked under less the PATH that had.
+priv fn stage(stage: str, status: str, moved: str, started: Started) -> str needs { std.sys.Fs } fails { Unopened } {
+    let script: Vec<bdi.run.Scripted> = [
+        bdi.run.says("direnv exec . env -0", "PATH=/ark/bin\0SHELL_SAYS=ark\0STAGE=$stage\0DIRENV_DIFF=secret\0"),
+        bdi.run.says("direnv status --json", status),
+        bdi.run.Scripted { told: [("STAGE", "first")], untold: ["PATH"], ..bdi.run.says("direnv export json", moved) },
+    ]
+    provide { bdi.run.Runner.Script(move script, ["direnv"]) } { value(of_tracker(checkout("/srv/ark"), started)?, "STAGE") }
+}
+
+test "a directory with an envrc is entered by direnv, where there is one" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/srv/ark")?
+        std.sys.write_text("/srv/ark/.envrc", "use flake")?
+        assert stage("first", ALLOWED, "", started())? == "first"
+        provide { bdi.run.Runner.Script([], []) } { assert of_tracker(checkout("/srv/ark"), started())?.values.is_empty() }
+        assert (try stage("first", DENIED, "", started())).err() == .Some(.NoEnvironment { error: .None })
+    }
+}
+
+test "a capture is kept while direnv says nothing has moved, and holds nothing inherited" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/srv/ark")?
+        std.sys.write_text("/srv/ark/.envrc", "use flake")?
+        let caching = Started { cache: .Some("/cache"), ..started() }
+        assert stage("first", ALLOWED, "", caching)? == "first"
+        let file = file_for("/cache", "/srv/ark")
+        let kept = std.sys.Fs.read_text(file)?
+        assert kept.contains("STAGE") && !kept.contains("SHELL_SAYS") && !kept.contains("secret")
+        assert stage("second", ALLOWED, "\n", caching)? == "first"
+        assert stage("second", ALLOWED, "{\"STAGE\":\"second\"}", caching)? == "second"
+        assert stage("second", ALLOWED, "", Started { inherited: bdi.run.Env.of([("PATH", "/usr/bin")]), ..caching })? == "second"
+    }
+}

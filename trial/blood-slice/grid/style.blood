@@ -1,0 +1,71 @@
+namespace bdi.grid
+
+/// How text is to look, where it says. What it leaves unsaid is taken from whatever it is
+/// laid over.
+@derive(Copy, Eq)
+pub struct Style {
+    pub fg: Option<Color> = .None
+    pub bold: Option<bool> = .None
+    pub italic: Option<bool> = .None
+    pub underlined: Option<bool> = .None
+    pub reversed: Option<bool> = .None
+}
+
+/// This style, with whatever `over` says in place of what it says.
+pub fn Style.under(s: Style, over: Style) -> Style {
+    Style {
+        fg: if over.fg.is_some() { over.fg } else { s.fg }
+        bold: if over.bold.is_some() { over.bold } else { s.bold }
+        italic: if over.italic.is_some() { over.italic } else { s.italic }
+        underlined: if over.underlined.is_some() { over.underlined } else { s.underlined }
+        reversed: if over.reversed.is_some() { over.reversed } else { s.reversed }
+    }
+}
+
+/// How a cell looks, with nothing left unsaid.
+@derive(Copy, Eq)
+pub struct Pen {
+    pub fg: Color = .Reset
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underlined: bool = false
+    pub reversed: bool = false
+}
+
+pub fn Style.pen(s: Style) -> Pen {
+    Pen {
+        fg: s.fg ?? .Reset
+        bold: s.bold ?? false
+        italic: s.italic ?? false
+        underlined: s.underlined ?? false
+        reversed: s.reversed ?? false
+    }
+}
+
+/// Asks the terminal for this look, whatever it was drawing with before.
+pub fn Pen.asked_for(p: Pen, mut out: std.bytes.Bytes) {
+    out.push_str("\u{1b}[0")
+    if p.bold { out.push_str(";1") }
+    if p.italic { out.push_str(";3") }
+    if p.underlined { out.push_str(";4") }
+    if p.reversed { out.push_str(";7") }
+    match p.fg {
+        .Reset => {}
+        .Basic(n) => {
+            out.push_str(";")
+            out.push_u64(if n < 8 { 30 + n.to_u64() } else { 82 + n.to_u64() })
+        }
+        .Indexed(n) => {
+            out.push_str(";38;5;")
+            out.push_u64(n.to_u64())
+        }
+        .Rgb { r, g, b } => {
+            out.push_str(";38;2")
+            for part in [r, g, b] {
+                out.push_str(";")
+                out.push_u64(part.to_u64())
+            }
+        }
+    }
+    out.push_str("m")
+}

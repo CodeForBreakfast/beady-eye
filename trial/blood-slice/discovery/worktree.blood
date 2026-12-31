@@ -1,0 +1,61 @@
+namespace bdi.discovery
+
+/// The same place in the main working tree as `path`, where `path` is in a linked worktree. It is
+/// read off what git wrote on disk, with nothing run.
+///
+/// A linked worktree's `.git` is a file naming its admin directory, and that directory's
+/// `commondir` names the main repository's git directory. Wherever a step of that fails there is
+/// no answer, because a pane placed in a stranger's project is worse than one placed in none.
+pub fn in_the_main_working_tree(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(root) = holding_a_git(path) else { return .None }
+    let dot_git = std.path.join(root, ".git")
+    if kind_of(dot_git) == .Some(.Dir) { return .None }
+    let .Some(named) = gitdir_named_in(dot_git) else { return .None }
+    let admin = bdi.path.folded(root, named)
+    let commondir = std.sys.Fs.read_text(std.path.join(admin, "commondir")) catch { _ => return .None }
+    let common = bdi.path.folded(admin, commondir.trim())
+    if bdi.path.name(common) != .Some(".git") { return .None }
+    // A relative name is folded as it is written, which through a link may lead to the admin
+    // directory of another repository. That one names some other worktree as its own.
+    if !named.starts_with("/") && !claims(admin, dot_git) { return .None }
+    let .Some(within) = bdi.path.beneath(root, path) else { return .None }
+    let .Some(main) = bdi.path.over(common) else { return .None }
+    .Some(if within.is_empty() { main } else { std.path.join(main, within) })
+}
+
+/// The nearest directory holding a `.git`, from `path` up.
+priv fn holding_a_git(path: str) -> Option<str> needs { std.sys.Fs } {
+    let at = path.clone()
+    while true {
+        // git looks through a link, so one to nothing is no `.git` to it.
+        if kind_of(std.path.join(at, ".git")).is_some() { return .Some(at) }
+        let .Some(over) = bdi.path.over(at) else { return .None }
+        if over.is_empty() { return .None }
+        at = over
+    }
+    .None
+}
+
+/// What `path` is, or what it links to.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return .None }
+    .Some(stat.kind)
+}
+
+priv fn gitdir_named_in(dot_git: str) -> Option<str> needs { std.sys.Fs } {
+    let said = std.sys.Fs.read_text(dot_git) catch { _ => return .None }
+    for line in said.lines() {
+        if line.starts_with("gitdir:") { return .Some(line["gitdir:".len()..].trim()) }
+    }
+    .None
+}
+
+/// Whether the admin directory names `dot_git` back as the worktree it belongs to.
+priv fn claims(admin: str, dot_git: str) -> bool needs { std.sys.Fs } {
+    try {
+        let claimed = std.sys.Fs.read_text(std.path.join(admin, "gitdir"))?
+        std.sys.Fs.resolve(bdi.path.folded(admin, claimed.trim()))? == std.sys.Fs.resolve(dot_git)?
+    } catch {
+        _ => false
+    }
+}

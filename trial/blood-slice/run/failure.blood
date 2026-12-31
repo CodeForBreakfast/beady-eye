@@ -1,0 +1,290 @@
+namespace bdi.run
+
+/// Why a command gave nothing usable. Each case is one a reader does something different about.
+///
+/// `command` is the arguments the program was given, as a shell would need them typed. The words
+/// a program said are kept only where nothing else says what went wrong, and never with the
+/// tracker's password in them.
+@derive(Eq, Show)
+pub enum Failure {
+    /// The tracker refused the credential it was given.
+    Auth { command: str }
+    /// The tracker did not answer. At its cap, its server turns away a dial straight after too.
+    Unanswered { command: str, said: str, at_cap: bool }
+    /// It failed for a reason nothing here knows.
+    Unplaced { command: str, said: str }
+    /// What it was asked about is not in the tracker's store.
+    Gone { command: str, said: str }
+    /// The tracker cannot run what it was asked, however often it is asked.
+    Unsupported { command: str }
+    /// The program does not know a flag it was given.
+    UnknownFlag { command: str }
+    /// Nothing is installed under that name.
+    NotInstalled { command: str, error: str }
+    /// It could not be started, and whether it is installed was not established.
+    Unstartable { command: str, error: str }
+    /// It is installed and could not be started.
+    InstalledUnstartable { command: str, error: str }
+    /// It answered `read` with something `bdi` cannot read.
+    Unreadable { read: str, cause: str }
+}
+
+/// Whether the command never ran.
+pub fn Failure.never_started(f: Failure) -> Option<str> {
+    match f {
+        .NotInstalled { error, .. } | .Unstartable { error, .. } | .InstalledUnstartable { error, .. } => .Some(error.clone()),
+        _ => .None,
+    }
+}
+
+/// Whether the next dial of the tracker's server may get through where this one did not.
+pub fn Failure.is_a_failed_dial(f: Failure) -> bool {
+    if f is .Unanswered { at_cap, .. } { !at_cap } else { false }
+}
+
+/// What bd's client says when the server refuses the credential. The server says "access denied"
+/// under other codes to a credential it took, so the code alone places it.
+const REFUSAL: str = "error 1045"
+
+/// What a server that is not there, or drops a connection it has taken, comes to in bd's words.
+const NO_ANSWER: [str; 11] = [
+    "unreachable", "dial tcp", "connection refused", "i/o timeout", "invalid connection", "bad connection",
+    "connection reset", "lost connection", "broken pipe", "gone away", "deadline exceeded",
+]
+
+/// What a server at its cap says when it turns a connection away rather than dropping it.
+const AT_CAP: [str; 2] = ["error 1040 (08004): too many connections", "error 1040: too many connections"]
+
+/// What bd says to a statement its embedded store cannot run.
+const CANNOT_RUN: str = "not yet supported"
+
+/// What bd's command-line parser says to a flag or subcommand it does not have.
+const NOT_KNOWN: [str; 3] = ["error: unknown flag", "error: unknown shorthand flag", "error: unknown command"]
+
+/// How a query the store refused opens, and how it ends for one naming what the store has not got.
+const REFUSED_QUERY: str = "query error:"
+const NOT_IN_THE_STORE: [str; 2] = ["not found", "could not be found"]
+
+priv fn holds_any(said: str, phrases: [str]) -> bool {
+    for phrase in phrases {
+        if said.contains(phrase) { return true }
+    }
+    false
+}
+
+/// Whether a line of `said` ends in the server's words for its cap. bd names the database earlier
+/// in the line, so one named in the same words is not taken for them.
+priv fn says_at_cap(said: str) -> bool {
+    for line in said.lines() {
+        for words in AT_CAP {
+            if std.text.trim_end_view(line).ends_with(words) { return true }
+        }
+    }
+    false
+}
+
+/// Whether `said` is a query refused for naming something the store has not got. Only the
+/// server's own error is read, because bd prints warnings beside it.
+priv fn says_not_in_the_store(said: str) -> bool {
+    for line in said.lines() {
+        if (try line.find(REFUSED_QUERY)) is .Ok(at) && holds_any(line[at..], NOT_IN_THE_STORE) { return true }
+    }
+    false
+}
+
+/// The failure of a run of `program` that exited as `exit`, having written `said` to stderr.
+pub fn Failure.of_exit(program: str, args: Vec<str>, password: Option<str>, exit: std.sys.Exit, said: str) -> Failure {
+    let command = command_line(args, password)
+    let lower = std.text.lower(said)
+    if lower.contains(REFUSAL) { return .Auth { command } }
+    let at_cap = says_at_cap(lower)
+    if at_cap || holds_any(lower, NO_ANSWER) { return .Unanswered { command, said: kept(said, password), at_cap } }
+    if lower.contains(CANNOT_RUN) { return .Unsupported { command } }
+    if program == "bd" {
+        if holds_any(lower, NOT_KNOWN) { return .UnknownFlag { command } }
+        if says_not_in_the_store(lower) { return .Gone { command, said: kept(said, password) } }
+    }
+    if !said.trim().is_empty() { return .Unplaced { command, said: kept(said, password) } }
+    let ended = match exit {
+        .Code(code) => "<nothing, and exited $code>",
+        .Signal(_) | .Unknown => "<nothing, and was killed by a signal>",
+    }
+    .Unplaced { command, said: ended }
+}
+
+/// The failure of a run stopped after `seconds`, still running.
+pub fn Failure.of_deadline(program: str, args: Vec<str>, password: Option<str>, within: std.time.Duration) -> Failure {
+    .Unanswered { command: command_line(args, password), said: "$program was stopped after ${short(within)}", at_cap: false }
+}
+
+/// A wait as a person writes it: `42s`, `1.5s` or `300ms`.
+priv fn short(d: std.time.Duration) -> str {
+    let ns = d.ns
+    let (unit, name): (i64, str) = if ns >= 1_000_000_000 { (1_000_000_000, "s") } else { (1_000_000, "ms") }
+    let out = "${ns / unit}"
+    let part = ns % unit
+    if part != 0 {
+        let digits = "${unit + part}"
+        out.push(".${std.text.trim_bytes(digits[1..], { b => b == '0' })}")
+    }
+    out.push(name)
+    out
+}
+
+/// The most characters of what a command said that are kept. A bd error is a line or two, and
+/// past this it is usage text.
+const SAID_AT_MOST: u64 = 1000
+
+const TAKEN_OUT: str = "<redacted>"
+const WITHHELD: str = "<withheld, because it may hold a password>"
+
+/// `said` as a reader is shown it: with no password in it, nothing that moves the terminal, and
+/// no longer than it is worth.
+pub fn kept(said: str, password: Option<str>) -> str { cut_short(printable(without_password(said, password))) }
+
+priv fn cut_short(said: str) -> str {
+    let seen: u64 = 0
+    let at: u64 = 0
+    while at < said.len() {
+        if seen == SAID_AT_MOST { return "${said[..at]}…" }
+        at += std.text.decode_char(said, at).len
+        seen += 1
+    }
+    said.clone()
+}
+
+/// Whether `c` breaks a line, moves a terminal or turns text round.
+priv fn moves_the_text(c: u32) -> bool {
+    c < 32 || (c >= 0x7f && c <= 0x9f) || c == 0x61c || c == 0x200e || c == 0x200f || c == 0x2028 || c == 0x2029
+        || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+}
+
+priv fn escape_in_braces(c: u32) -> str {
+    let out = std.text.Builder.from_str(r"\u{")
+    let digits: u64 = 1
+    while digits < 8 && (c.to_u64() >> (digits * 4)) != 0 { digits += 1 }
+    out.push_hex(c.to_u64(), digits, .Lower)
+    out.push_str("}")
+    out.finish()
+}
+
+priv fn printable(said: str) -> str {
+    let out = ""
+    for c in said.chars() {
+        let scalar: u32 = c
+        if scalar == '\n' || !moves_the_text(scalar) {
+            std.text.push_char(mut out, c)
+        } else if scalar == '\t' {
+            out.push(r"\t")
+        } else if scalar == '\r' {
+            out.push(r"\r")
+        } else {
+            out.push(escape_in_braces(scalar))
+        }
+    }
+    out
+}
+
+/// `args` as a shell needs them typed, on one line, so that the command runs again when pasted
+/// after the program's name.
+priv fn command_line(args: Vec<str>, password: Option<str>) -> str {
+    let spelled: Vec<str> = []
+    for arg in args { spelled.push(shell_word(without_the_handed_password(arg, password))) }
+    std.text.join(spelled, " ")
+}
+
+priv fn shell_word(arg: str) -> str {
+    let plain = !arg.is_empty()
+    let moves = false
+    for c in arg.chars() {
+        let scalar: u32 = c
+        if moves_the_text(scalar) { moves = true }
+        let b = if scalar < 128 { scalar.to_u8() } else { 0 }
+        if !std.text.is_ascii_alnum(b) && !(b != 0 && "_-./=:,@%+".contains(std.text.from_scalar(scalar))) { plain = false }
+    }
+    if plain { return arg.clone() }
+    if !moves { return "'${arg.replace("'", r"'\''")}'" }
+    let out = "$$'"
+    for c in arg.chars() {
+        let scalar: u32 = c
+        let one = std.text.from_scalar(scalar)
+        match one {
+            "\\" => out.push(r"\\")
+            "'" => out.push(r"\'")
+            "\n" => out.push(r"\n")
+            "\t" => out.push(r"\t")
+            "\r" => out.push(r"\r")
+            _ => {
+                if moves_the_text(scalar) {
+                    // Each byte of it, which reads back the same whatever the shell's locale.
+                    let bytes: [u8] = one
+                    for b in bytes { out.push(r"\x"); out.push(std.enc.hex_str([b])) }
+                } else {
+                    out.push(one)
+                }
+            }
+        }
+    }
+    out.push("'")
+    out
+}
+
+priv fn without_the_handed_password(text: str, password: Option<str>) -> str {
+    if password is .Some(password) && !password.is_empty() { text.replace(password, TAKEN_OUT) } else { text.clone() }
+}
+
+/// `said`, trimmed, with no password left in it.
+///
+/// The one the child was handed is taken out wherever it stands. bd can also find one `bdi` never
+/// sees, and nothing can say where such a password ends once it is quoted or escaped. So where
+/// `said` names a password anywhere, or holds an `@` as a connection string does, all of it is
+/// withheld. The `@` in MySQL's `'user'@'host'` names an account and is passed over.
+priv fn without_password(said: str, password: Option<str>) -> str {
+    let without = without_the_handed_password(said, password)
+    let lower = std.text.lower(said)
+    let names_one = lower.contains("passw") || lower.contains("pwd")
+    let may_be_encoded = if password is .Some(password) { may_hold_encoded(without, password) } else { false }
+    if names_one || may_be_encoded || without_accounts(said).contains("@") { return WITHHELD }
+    without.trim()
+}
+
+/// `said` with each `'user'@'host'` standing apart taken out.
+priv fn without_accounts(said: str) -> str {
+    let account = bdi.pattern.Pattern.new(r"(^|\s)'[A-Za-z0-9_.$-]+'@'[A-Za-z0-9_.%:-]+'($|[\s,.;)])") catch {
+        bdi.pattern.NoPattern { .. } => return said.clone()
+    }
+    let out = ""
+    let from: u64 = 0
+    while account.find_from(said, from) is .Some(found) {
+        let (start, end) = found.span()
+        let quoted = said[start..end].clone()
+        let opens = quoted.find("'") ?? 0
+        let closes = std.text.rfind(quoted, "'") ?? 0
+        out.push(said[from..start])
+        out.push(quoted[..opens])
+        out.push(quoted[closes + 1..])
+        from = end
+    }
+    out.push(said[from..])
+    out
+}
+
+/// Whether `said` may hold `password` with some of it encoded, as JSON, SQL or a URL would write
+/// it. Each keeps a run of letters and digits as it stands, so a password with no long run cannot
+/// be told from what is around it.
+priv fn may_hold_encoded(said: str, password: str) -> bool {
+    let bytes: [u8] = password
+    let runs: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=bytes.len() {
+        if i < bytes.len() && std.text.is_ascii_alnum(bytes[i]) { continue }
+        if i == bytes.len() && from == 0 { return false }
+        if i - from >= 4 { runs.push(std.text.from_utf8_lossy(bytes[from..i])) }
+        from = i + 1
+    }
+    if runs.is_empty() { return true }
+    for run in runs {
+        if said.contains(run) { return true }
+    }
+    false
+}

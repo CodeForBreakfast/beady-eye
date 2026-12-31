@@ -37,6 +37,9 @@
 #                            the answers directory names it, that this
 #                            appends every call made to that tracker to. A
 #                            call naming no tracker is in none of them.
+#   BDI_SHIM_BD_ARGUMENTS    file this appends each argument of every call to,
+#                            on a line of its own, so a reader can tell one
+#                            argument holding spaces from several.
 #   BDI_SHIM_BD_JOURNALLED   file this appends every call made with
 #                            BD_EVENTS_JOURNAL set to, after the value it was
 #                            set to, so a reader can say bd was told to keep
@@ -127,6 +130,9 @@ fi
 if [ -n "${BDI_SHIM_BD_CALLED_FOR:-}" ] && [ -n "$tracker" ]; then
   mkdir -p "$BDI_SHIM_BD_CALLED_FOR"
   printf '%s\n' "$asked" >>"$BDI_SHIM_BD_CALLED_FOR/$tracker"
+fi
+if [ -n "${BDI_SHIM_BD_ARGUMENTS:-}" ]; then
+  printf '%s\n' "$@" >>"$BDI_SHIM_BD_ARGUMENTS"
 fi
 if [ -n "${BDI_SHIM_BD_JOURNALLED:-}" ] && [ -n "${BD_EVENTS_JOURNAL+set}" ]; then
   printf '%s %s\n' "$BD_EVENTS_JOURNAL" "$asked" >>"$BDI_SHIM_BD_JOURNALLED"

@@ -1,0 +1,329 @@
+namespace bdi.app
+
+const START: std.time.Timestamp = std.time.Timestamp { ns: 1_000_000 * 1_000_000_000 }
+
+priv fn after(seconds: i64) -> std.time.Timestamp { std.time.Timestamp { ns: START.ns + seconds * 1_000_000_000 } }
+
+const ARK: bdi.config.ProjectAt = bdi.config.ProjectAt { at: 0 }
+const DUN: bdi.config.ProjectAt = bdi.config.ProjectAt { at: 1 }
+
+priv fn configured() -> bdi.config.Config {
+    bdi.config.Config { projects: [bdi.config.Project { name: name.clone(), tracker: .Checkout { path: "/srv/$name", server: .None } } for name in ["ark", "dun"]] }
+}
+
+/// The polling of two projects once the first read of everything is back.
+priv fn read_once(config: bdi.config.Config) -> Polling {
+    let p = Polling.new(config, .Moves, START)
+    let _ = p.sends(after(1))
+    p.is_answered()
+    p.came_back(config, [(ARK, .None), (DUN, .None)], after(1))
+    p
+}
+
+test "the first read is of everything, and waits a moment for others to join it" {
+    let p = Polling.new(configured(), .Moves, START)
+    assert p.sends(START).is_none() && p.next(START) == .Some(.{ ns: START.ns + 200_000_000 })
+    assert p.sends(after(1)) == .Some(.Everything) && p.sends(after(2)).is_none()
+    assert p.asking(after(1)) == [bdi.view.Asking.Yes, bdi.view.Asking.Yes].to_vec()
+}
+
+test "a project is asked again one refresh after its last answer, and says so" {
+    let p = read_once(configured())
+    p.ask_for_what_is_due(after(30))
+    assert p.sends(after(31)).is_none() && p.asking(after(30)) == [bdi.view.Asking.No, bdi.view.Asking.No].to_vec()
+    p.ask_for_what_is_due(after(31))
+    assert p.asking(after(31))[0] == .Yes
+    // Each project is a read of its own, and one is made at a time.
+    assert p.sends(after(32)) == .Some(.One(ARK)) && p.sends(after(32)).is_none()
+    p.is_answered()
+    p.came_back(configured(), [(ARK, .None)], after(33))
+    assert p.sends(after(33)) == .Some(.One(DUN)) && p.asking(after(33)) == [bdi.view.Asking.No, bdi.view.Asking.Yes].to_vec()
+}
+
+test "a project already waiting is not asked for twice" {
+    let p = read_once(configured())
+    p.ask_for_what_is_due(after(31))
+    p.ask_for_what_is_due(after(40))
+    assert p.awaited.len() == 2
+}
+
+test "a project is asked when what it says runs out, where that is sooner" {
+    let p = read_once(configured())
+    p.came_back(configured(), [(ARK, .Some(after(5)))], after(2))
+    assert p.next(after(2)) == .Some(after(5))
+    p.came_back(configured(), [(ARK, .Some(after(500)))], after(2))
+    assert p.next(after(2)) == .Some(after(31))
+}
+
+test "a read that takes longer than is patient is told, and so is one waiting behind it" {
+    let p = read_once(configured())
+    p.ask_for_what_is_due(after(31))
+    let _ = p.sends(after(32))
+    assert p.asking(after(60)) == [bdi.view.Asking.Yes, bdi.view.Asking.Yes].to_vec()
+    assert p.next(after(32)) == .Some(after(61))
+    assert p.asking(after(61)) == [bdi.view.Asking.Unanswered, bdi.view.Asking.Unanswered].to_vec()
+}
+
+test "a project nobody polls lapses a minute after it was read, and is still asked when what it says runs out" {
+    let config = configured()
+    config.projects[0].poll = .Never
+    let p = read_once(config)
+    p.ask_for_what_is_due(after(60))
+    assert p.asking(after(60))[0] == .No && p.asking(after(61))[0] == .Lapsed && p.asking(after(61))[1] != .Lapsed
+    p.came_back(config, [(ARK, .Some(after(100)))], after(70))
+    p.ask_for_what_is_due(after(100))
+    assert p.asking(after(100))[0] == .Yes
+}
+
+test "a project another's bead waits on is polled from when it was first read" {
+    let config = configured()
+    config.scope = .Directory(ARK)
+    let p = Polling.new(config, .Moves, START)
+    let _ = p.sends(after(1))
+    p.is_answered()
+    p.came_back(config, [(ARK, .None)], after(1))
+    p.ask_for_what_is_due(after(31))
+    assert p.awaited.len() == 1
+    p.came_back(config, [(DUN, .None)], after(2))
+    p.ask_for_what_is_due(after(32))
+    assert p.awaited.len() == 2
+}
+
+test "a clock that stands still sends its first read at once and polls nothing" {
+    let still = Wall.StandsAt(START)
+    let p = Polling.new(configured(), still, START)
+    assert p.sends(START) == .Some(.Everything)
+    p.is_answered()
+    p.came_back(configured(), [(ARK, .None), (DUN, .Some(after(9)))], START)
+    p.ask_for_what_is_due(START)
+    assert p.awaited.is_empty()
+}
+
+// What the collector makes of herdr and bd.
+
+const SESSIONS: str = r#"{"sessions":[{"name":"default","running":true,"session_dir":"/h","socket_path":"/h/herdr.sock"}]}"#
+
+priv fn agents(panes: Vec<str>) -> bdi.run.Scripted {
+    let rows: Vec<str> = ["{\"pane_id\":\"$pane\",\"cwd\":\"/srv/ark\",\"agent\":\"claude\",\"agent_status\":\"working\"}" for pane in panes]
+    bdi.run.says("herdr --session default agent list", "{\"result\":{\"agents\":[${std.text.join(rows, ",")}]}}")
+}
+
+priv fn tracker(name: str, rows: str) -> Vec<bdi.run.Scripted> {
+    let bd = "bd -C /srv/$name --readonly"
+    [
+        bdi.run.says("$bd list --all --include-gates --limit 0 --json", rows), bdi.run.says("$bd query ephemeral=true --all --limit 0 --json", "[]"),
+        bdi.run.says("$bd ready --brief --limit 0 --json", "[]"), bdi.run.says("$bd ready --type gate --brief --limit 0 --json", "[]"),
+        bdi.run.says("$bd blocked --json", "[]"),
+    ]
+}
+
+const CLAIMED: str = r#"[{"id":"ark-1","title":"Splice the rope","status":"in_progress","updated_at":"1970-01-12T13:46:40Z","metadata":{"agent_pane":"p2"}}]"#
+
+priv fn script(panes: Vec<str>, trackers: Vec<bdi.run.Scripted>) -> Vec<bdi.run.Scripted> {
+    let all: Vec<bdi.run.Scripted> = [bdi.run.says("herdr session list --json", SESSIONS), agents(panes)]
+    all.append_cloned(trackers)
+    all
+}
+
+priv fn ask(mut s: Standing, what: Ask, now: std.time.Timestamp, script: Vec<bdi.run.Scripted>) -> Collected needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+    provide { bdi.run.Runner.Script(script.clone(), []) } { s.answer(what, Means { started, patience: bdi.tracker.Patience.new(std.time.seconds(60)), now }) }
+}
+
+priv fn only_ark() -> bdi.config.Config {
+    let config = configured()
+    config.scope = .Directory(ARK)
+    config
+}
+
+priv fn herdr_is_running() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/sessions")?
+    std.sys.write_text("/h/herdr.sock", "")?
+}
+
+test "a look that finds everything as it was hands nothing on" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let all = script(["p2"], tracker("ark", CLAIMED))
+        let first = ask(mut s, .Read(.Everything), START, all)
+        assert first.seen.is_some() && first.read == [(ARK, Option<std.time.Timestamp>.None)].to_vec()
+        assert ask(mut s, .Look, after(1), all).seen.is_none() && ask(mut s, .Look, after(20), all).seen.is_none()
+        // The agent has gone.
+        let later = ask(mut s, .Look, after(40), script([], []))
+        assert later.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_none() && later.read.is_empty()
+    }
+}
+
+test "a claim that comes to nothing has the agents asked again before it is told" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let quiet = r#"[{"id":"ark-1","title":"Splice the rope","status":"open"}]"#
+        let _ = ask(mut s, .Read(.Everything), START, script(["p1"], tracker("ark", quiet)))
+        let _ = ask(mut s, .Look, after(1), script(["p1"], []))
+        // The pane opened after its session was listed, and the listing would stand for longer yet.
+        let next = ask(mut s, .Read(.One(ARK)), after(3), script(["p1", "p2"], tracker("ark", CLAIMED)))
+        assert next.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_some()
+    }
+}
+
+test "a claim that changes hands has the agents asked again, whatever pane it names" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let ann = CLAIMED.replace("\"status\"", "\"assignee\":\"ann\",\"status\"")
+        let bea = CLAIMED.replace("\"status\"", "\"assignee\":\"bea\",\"status\"")
+        let _ = ask(mut s, .Read(.Everything), START, script(["p1"], tracker("ark", ann)))
+        let _ = ask(mut s, .Look, after(1), script(["p1"], []))
+        // Nothing has changed, so the listing stands though the pane has come.
+        let same = ask(mut s, .Read(.One(ARK)), after(2), script(["p1", "p2"], tracker("ark", ann)))
+        assert same.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_none()
+        let next = ask(mut s, .Read(.One(ARK)), after(3), script(["p1", "p2"], tracker("ark", bea)))
+        assert next.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 0 }).agent.is_some()
+    }
+}
+
+test "a claim grows a day staler without anybody writing it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let all = script(["p2"], tracker("ark", CLAIMED))
+        let _ = ask(mut s, .Read(.Everything), START, all)
+        let _ = ask(mut s, .Look, after(1), all)
+        let day: i64 = 24 * 60 * 60
+        assert ask(mut s, .Look, after(day - 1), all).seen.is_none() && ask(mut s, .Look, after(day), all).seen.is_some()
+    }
+}
+
+test "a project that refuses keeps no rows, and its rows come back when it answers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let all = script(["p2"], tracker("ark", CLAIMED))
+        let _ = ask(mut s, .Read(.Everything), START, all)
+        let refused = ask(mut s, .Read(.One(ARK)), after(30), script(["p2"], []))
+        assert refused.seen is .Some(seen) && seen.report.unread.len() == 1 && seen.report.snapshot.trees.is_empty() && seen.read_at[0] == .Some(after(30))
+        let back = ask(mut s, .Read(.One(ARK)), after(60), all)
+        assert back.seen is .Some(seen) && seen.report.unread.is_empty() && seen.report.snapshot.trees.len() == 1
+    }
+}
+
+test "a project left out is read once a bead waits on one of its own" {
+    let waiting = r#"[{"id":"ark-1","title":"","status":"open","dependencies":[{"depends_on_id":"external:dun:dun-1","type":"blocks"}]}]"#
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        herdr_is_running()?
+        let s = Standing.new(only_ark())
+        let both = tracker("ark", waiting)
+        both.append_cloned(tracker("dun", r#"[{"id":"dun-1","title":"","status":"open"}]"#))
+        let first = ask(mut s, .Read(.Everything), START, script([], both))
+        assert [project for (project, _) in first.read] == [ARK, DUN].to_vec()
+        assert first.seen is .Some(seen) && seen.report.asked == [ARK, DUN].to_vec()
+    }
+}
+
+// What the keys do.
+
+priv fn view() -> View needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let s = Standing.new(only_ark())
+    let rows = r#"[{"id":"ark-1","title":"Splice the rope","status":"open"},{"id":"ark-2","title":"Splice the chain","status":"open"},{"id":"ark-3","title":"Tar the hull","status":"open"}]"#
+    let found = ask(mut s, .Read(.Everything), START, script(["p1"], tracker("ark", rows)))
+    let v = View { clock: .Moves, forest: bdi.view.Forest.new(s.unseen(START), .All), polling: Polling.new(only_ark(), .Moves, START), settled_at: .Some(after(60)), drawn_at: START }
+    let _ = v.polling.sends(after(1))
+    let _ = v.collected(only_ark(), move found, after(1))
+    v
+}
+
+priv fn typed(mut v: View, text: str) {
+    for c in text.chars() {
+        let glyph = ""
+        glyph.push_char(c)
+        let _ = v.press(.Text(glyph))
+    }
+}
+
+priv fn stands_on(v: View) -> str {
+    let row = v.forest.laid.row(v.forest.selected)
+    if row is .Some(row) && v.forest.laid.what(row) is .Bead(on) { v.forest.ground.seen.report.answers.bead(on.bead).id.clone() } else { "" }
+}
+
+priv fn a_view(check: (mut View) -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } { provide { std.sys.MemFs } {
+    let v = view()
+    check(mut v)
+} }
+
+test "a key goes to the forest, and one bound to nothing draws nothing" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let moved = v.press(.Down)
+            moved == .Draw && stands_on(v) == "ark-2" && v.press(.Text("t")) == .Nothing && v.press(.Text("x")) == .Nothing && v.press(.Text("q")) == .Leave
+        }
+    }
+}
+
+test "at the prompt a letter is text, what is found is said, and enter stays there" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/splice q")
+            let said = v.said.clone()
+            let _ = v.press(.Backspace)
+            let _ = v.press(.Backspace)
+            let is_found = v.said == .Some("ark · ark-2 · match 2 of 2") && stands_on(v) == "ark-2"
+            let _ = v.press(.Control('g'))
+            let is_next = v.said == .Some("ark · ark-1 · match 1 of 2")
+            let _ = v.press(.Enter)
+            said == .Some("nothing matches \"splice q\"") && is_found && is_next && v.search.is_none() && stands_on(v) == "ark-1"
+        }
+    }
+}
+
+test "escape puts the forest back, and control c leaves from anywhere" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/hull")
+            let was = stands_on(v)
+            let leaves = v.press(.Control('c')) == .Leave
+            let _ = v.press(.Escape)
+            was == "ark-3" && leaves && stands_on(v) == "ark-1" && v.said.is_none() && v.search.is_none()
+        }
+    }
+}
+
+test "what is pasted is sought whole, and nowhere but at the prompt" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let ignored = v.press(.Pasted("q")) == .Nothing
+            typed(mut v, "/")
+            let _ = v.press(.Pasted("the\r chain\n"))
+            ignored && stands_on(v) == "ark-2"
+        }
+    }
+}
+
+test "what a key came to is said until the next one" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/splice")
+            let _ = v.press(.Enter)
+            let _ = v.press(.Text("n"))
+            let was = v.said.clone()
+            was == .Some("ark · ark-1 · match 1 of 2") && v.press(.Text("x")) == .Draw && v.said.is_none()
+        }
+    }
+}
+
+test "the notice that changes are not heard of stands for a minute" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v => v.notices(after(59)) == [bdi.view.Notice.NotHearingOfChanges].to_vec() && v.notices(after(60)).is_empty() }
+    }
+}
+
+test "rows as they were are dated by the read that found them so" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let is_drawn = v.collected(only_ark(), Collected { to: .Look, seen: .None, asked_at: after(38), read: [(ARK, .None)] }, after(40))
+            let is_quiet = !v.collected(only_ark(), Collected { to: .Look, seen: .None, asked_at: after(41), read: [] }, after(41))
+            is_drawn && is_quiet && v.forest.ground.seen.read_at[0] == .Some(after(38))
+        }
+    }
+}

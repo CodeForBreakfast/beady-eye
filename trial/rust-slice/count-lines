@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Say how many lines this crate has, its tests counted apart.
+
+A line is a test's where it is in a directory named `tests`, in a module
+declared only for tests, or in an item marked with a `cfg` that names `test` or the `testing`
+feature. The comments and blank lines of each are counted with it. In
+`src/lib.rs` those `cfg`s open the crate to `tests/` and mark no test.
+"""
+
+import re
+from pathlib import Path
+
+CRATE = Path(__file__).resolve().parent
+FOR_TESTS = re.compile(
+    r'( *)#\[cfg\((test|feature = "testing"|any\(test, feature = "testing"\))\)\]'
+)
+MODULE = re.compile(r"(?:pub(?:\([a-z ]+\))? )?mod (\w+);")
+
+
+def split(path):
+    """The lines of `path` that are product and test, and its test modules."""
+    lines = path.read_text().splitlines()
+    tests, modules, at = 0, [], 0
+    while at < len(lines):
+        marked = FOR_TESTS.fullmatch(lines[at])
+        end = at + 1
+        if marked:
+            margin = marked[1]
+            item = end
+            while lines[item].strip().startswith(("#", "//")):
+                item += 1
+            end = item + 1
+            if not lines[item].endswith((";", ",", "{}")):
+                while not re.match(margin + r"\}", lines[end]):
+                    end += 1
+                end += 1
+            tests += end - at
+            named = MODULE.fullmatch(lines[item].strip())
+            if named:
+                modules.append(named[1])
+        at = end
+    return len(lines) - tests, tests, modules
+
+
+def files_of(path, module):
+    """The files the module `module`, declared in `path`, is written in."""
+    beside = path.parent if path.name in ("mod.rs", "lib.rs") else path.with_suffix("")
+    return {beside / f"{module}.rs", *(beside / module).rglob("*.rs")}
+
+
+sources = {path: split(path) for path in (CRATE / "src").rglob("*.rs")}
+opened = sources.pop(CRATE / "src/lib.rs")
+only_tests = {
+    file
+    for path, (_, _, modules) in sources.items()
+    for module in modules
+    for file in files_of(path, module)
+}
+
+product = opened[0] + opened[1]
+tests = sum(len(path.read_text().splitlines()) for path in (CRATE / "tests").rglob("*.rs"))
+for path, (its_product, its_tests, _) in sources.items():
+    if path in only_tests or "tests" in path.relative_to(CRATE).parts:
+        tests += its_product + its_tests
+    else:
+        product += its_product
+        tests += its_tests
+
+print(f"product {product}")
+print(f"tests   {tests}")

@@ -1,0 +1,66 @@
+/// What `bdi` asks of a path as it is written, with nothing on disk looked at.
+namespace bdi.path
+
+/// The parts of `path`, but for a `.` that says nothing. The root is a part of its own.
+priv fn parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if path.starts_with("/") { out.push("/") }
+    for part in path.split("/") {
+        if part.is_empty() || (part == "." && out.len() > 0) { continue }
+        out.push(part.clone())
+    }
+    out
+}
+
+/// How many parts `tree` has, where `path` is `tree` or sits beneath it.
+pub fn depth_holding(tree: str, path: str) -> Option<u64> {
+    let (tree, path) = (parts(tree), parts(path))
+    if tree.len() > path.len() { return .None }
+    for i in 0..tree.len() {
+        if tree[i] != path[i] { return .None }
+    }
+    .Some(tree.len())
+}
+
+/// What is left of `path` beneath `tree`, where `tree` holds it.
+pub fn beneath(tree: str, path: str) -> Option<str> {
+    let .Some(depth) = depth_holding(tree, path) else { return .None }
+    let path = parts(path)
+    let rest: Vec<str> = []
+    for i in depth..path.len() { rest.push(path[i].clone()) }
+    .Some(std.text.join(rest, "/"))
+}
+
+/// The directory `path` is in, where it is in one.
+pub fn over(path: str) -> Option<str> {
+    let path = parts(path)
+    if path.is_empty() || (path.len() == 1 && path[0] == "/") { return .None }
+    let from: u64 = if path[0] == "/" { 1 } else { 0 }
+    let kept: Vec<str> = []
+    for i in from..path.len() - 1 { kept.push(path[i].clone()) }
+    .Some(if from == 1 { "/${std.text.join(kept, "/")}" } else { std.text.join(kept, "/") })
+}
+
+/// What `path` is called where it is, or nothing for a root or a way up.
+pub fn name(path: str) -> Option<str> {
+    let path = parts(path)
+    if path.is_empty() { return .None }
+    let last = path[path.len() - 1].clone()
+    if last == "/" || last == ".." || last == "." { .None } else { .Some(last) }
+}
+
+/// `given` from `base` where it is relative, with each `..` folded as written. A link on the way
+/// is not followed, so what comes back is spelt as a config would spell it.
+pub fn folded(base: str, given: str) -> str {
+    let kept: Vec<str> = []
+    for part in parts(std.path.join(base, given)) {
+        match part {
+            "." => {}
+            "/" => kept.push("")
+            ".." => if !kept.is_empty() && !kept[kept.len() - 1].is_empty() { kept.truncate(kept.len() - 1) }
+            _ => kept.push(part.clone())
+        }
+    }
+    if kept.len() == 1 && kept[0].is_empty() { return "/" }
+    std.text.join(kept, "/")
+}

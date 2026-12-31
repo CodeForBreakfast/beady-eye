@@ -1,0 +1,119 @@
+/// What a tracker holds, as far as `bdi` reads it.
+namespace bdi.tracker
+
+@derive(Eq, Show)
+pub enum Status {
+    InProgress
+    Hooked
+    Blocked
+    Open
+    Deferred
+    Pinned
+    Closed
+    /// One bd has and `bdi` does not know.
+    Other(str)
+}
+
+const STATUSES: [(str, Status); 7] = [
+    ("in_progress", .InProgress), ("hooked", .Hooked), ("blocked", .Blocked), ("open", .Open), ("deferred", .Deferred),
+    ("pinned", .Pinned), ("closed", .Closed),
+]
+
+pub fn Status.named(written: str) -> Status {
+    for (name, status) in STATUSES {
+        if name == written { return status.clone() }
+    }
+    .Other(written.clone())
+}
+
+/// The status as bd writes it.
+pub fn Status.written(s: Status) -> str {
+    if s is .Other(written) { return written.clone() }
+    for (name, status) in STATUSES {
+        if status == s { return name.clone() }
+    }
+    ""
+}
+
+/// Where beads of this status stand among their siblings, the work in hand first.
+pub fn Status.rank(s: Status) -> u64 {
+    for i in 0..STATUSES.len() {
+        if STATUSES[i].1 == s { return i }
+    }
+    STATUSES.len()
+}
+
+pub fn Status.is_finished(s: Status) -> bool { s is .Closed | .Pinned }
+
+/// Which way an edge between two beads nests one under the other.
+@derive(Copy, Eq, Show)
+pub enum Edge {
+    /// The bead hangs under the one it names, its parent.
+    ParentChild
+    /// The bead named blocks this one, and hangs under it.
+    Blocks
+}
+
+pub fn Edge.written(e: Edge) -> str {
+    match e {
+        .ParentChild => "parent-child",
+        .Blocks => "blocks",
+    }
+}
+
+/// One bead naming another.
+@derive(Eq, Show)
+pub struct Dependency {
+    pub on: str
+    /// The project it says holds that bead, where it says.
+    pub project: Option<str>
+    /// How the two nest, or nothing for a kind of edge that says no such thing.
+    pub edge: Option<Edge>
+}
+
+/// A row of a tracker. Its badges are filled in as it is read, so that the text only a badge
+/// reads is not kept.
+@derive(Eq)
+pub struct Bead {
+    pub id: str
+    pub title: str = ""
+    pub status: Status = .Open
+    pub priority: u8 = 0
+    pub issue_type: str = ""
+    pub parent: Option<str> = .None
+    pub dependencies: Vec<Dependency> = []
+    /// The pane it says its agent is in, and the agent session it says is working it.
+    pub assignee: Option<str> = .None
+    pub agent_pane: Option<str> = .None
+    pub agent_session: Option<str> = .None
+    pub updated_at: Option<std.time.Timestamp> = .None
+    pub started_at: Option<std.time.Timestamp> = .None
+    pub closed_at: Option<std.time.Timestamp> = .None
+    pub defer_until: Option<std.time.Timestamp> = .None
+    pub lease_expires_at: Option<std.time.Timestamp> = .None
+    /// It is a wisp, which bd keeps out of its history.
+    pub ephemeral: bool = false
+    pub badges: Badges = Badges {}
+}
+
+pub fn Bead.claim_is_live(b: Bead, now: std.time.Timestamp) -> bool {
+    if b.lease_expires_at is .Some(expires) { now.ns < expires.ns } else { false }
+}
+
+/// The badges drawn on a bead, and what each promised and could not fill in.
+@derive(Eq)
+pub struct Badges { pub drawn: Vec<Badged> = [], pub undrawn: Vec<Undrawn> = [] }
+
+@derive(Eq)
+pub struct Badged {
+    pub key: str
+    pub text: str
+    pub short: Option<str>
+    pub link: Option<str>
+    pub colour: Option<bdi.config.Colour>
+    pub drawn_on: bdi.config.DrawnOn
+}
+
+/// A part of a badge whose template names something neither its value nor its bead has.
+@derive(Eq, Show)
+pub enum Undrawn { Link { key: str }, Short { key: str } }

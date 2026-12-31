@@ -820,8 +820,8 @@ pub struct Delivery {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct A2ui {
-    /// The metadata key holding a bead's A2UI surface, and the one key
-    /// `bdi bd` sets or clears.
+    /// The metadata key holding a bead's A2UI surface, which `bdi bd` may
+    /// set or clear.
     pub surface_key: Option<String>,
 }
 
@@ -962,7 +962,8 @@ impl Gates {
     }
 }
 
-/// How `bdi` runs each `bd` it reads a tracker with.
+/// How `bdi` runs each `bd` it reads a tracker with, and which metadata
+/// `bdi bd` may write with it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bd {
@@ -975,12 +976,16 @@ pub struct Bd {
     /// never read. Under a load of 53 to 79 the slowest calls measured took
     /// about 42s.
     pub deadline_seconds: u64,
+    /// The metadata keys `bdi bd` may set or clear beside the one
+    /// `[a2ui] surface_key` names. `bdi` gives them no meaning.
+    pub writable_metadata: Vec<String>,
 }
 
 impl Default for Bd {
     fn default() -> Self {
         Self {
             deadline_seconds: 60,
+            writable_metadata: Vec::new(),
         }
     }
 }
@@ -1243,6 +1248,16 @@ impl Config {
             scope: Scope::default(),
             named_without_git: false,
         }
+    }
+
+    /// Every metadata key `bdi bd` may set or clear.
+    pub fn writable_metadata(&self) -> Vec<&str> {
+        self.a2ui
+            .surface_key
+            .iter()
+            .chain(&self.bd.writable_metadata)
+            .map(String::as_str)
+            .collect()
     }
 
     /// The badges this project draws: the global list, with a project's own
@@ -1841,6 +1856,7 @@ actor = "carter"
 
 [bd]
 deadline_seconds = 45
+writable_metadata = ["berth", "tide_note"]
 
 [tui]
 refresh_seconds = 5
@@ -1980,6 +1996,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.join.pane_key, "herdr_pane");
         assert_eq!(cfg.join.agent_session_key, "seat_session");
         assert_eq!(cfg.a2ui.surface_key.as_deref(), Some("layout"));
+        assert_eq!(cfg.writable_metadata(), ["layout", "berth", "tide_note"]);
         assert_eq!(
             cfg.changes.socket,
             Some(PathBuf::from("/var/folders/T/beady-eye/changes.sock"))
@@ -2505,6 +2522,7 @@ path = "/home/user/dev/kadath"
         assert_eq!(cfg.join.pane_key, "agent_pane");
         assert_eq!(cfg.join.agent_session_key, "agent_session");
         assert_eq!(cfg.a2ui.surface_key, None);
+        assert_eq!(cfg.writable_metadata(), Vec::<&str>::new());
         assert_eq!(cfg.changes.socket, None);
         assert_eq!(cfg.watcher.socket, None);
         assert_eq!(cfg.changes.covered_for_seconds, 60);
@@ -2546,6 +2564,7 @@ path = "/home/user/dev/kadath"
     fn a_deadline_past_any_the_clock_holds_is_one_it_can() {
         let far_off = Bd {
             deadline_seconds: u64::MAX,
+            ..Bd::default()
         };
 
         assert!(std::time::Instant::now()

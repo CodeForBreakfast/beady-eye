@@ -1,0 +1,149 @@
+/// What a row says, read as a badge reads it.
+namespace bdi.tracker
+
+/// What the row `members` makes draws under each of `keys`, with `-` where it draws nothing.
+priv fn drawn_of(members: str, keys: Vec<str>) -> Vec<str> fails { bdi.run.Failure } {
+    let badges: Vec<bdi.config.Badge> = [badge(key, "{}") for key in keys]
+    let bead = beads_in("[{\"id\":\"a\",\"status\":\"open\",$members}]", "list", Reading { badges, ..reading() })?[0].clone()
+    [text_under(bead, key) for key in keys]
+}
+
+priv fn text_under(bead: Bead, key: str) -> str {
+    for one in bead.badges.drawn {
+        if one.key == key { return one.text.clone() }
+    }
+    "-"
+}
+
+/// Which of `asked`, each a field and what one of its values has to be, the row has.
+priv fn meets(members: str, asked: Vec<(str, str)>) -> Vec<bool> fails { bdi.run.Failure, bdi.pattern.NoPattern } {
+    let out: Vec<bool> = []
+    for (field, pattern) in asked {
+        let badge = bdi.config.Badge { when: [bdi.config.Condition { field: field.clone(), pattern: bdi.config.Whole.new(pattern)? }], ..badge("id", "yes") }
+        let bead = beads_in("[{\"id\":\"a\",\"title\":\"t\",\"status\":\"open\",$members}]", "list", Reading { badges: [move badge], ..reading() })?[0].clone()
+        out.push(!bead.badges.drawn.is_empty())
+    }
+    out
+}
+
+test "every text a row holds is drawn under bd's name for it, and an empty one is none" {
+    let keys: Vec<str> = ["id", "title", "issue_type", "parent", "created_by", "assignee", "description", "notes", "external_ref"]
+    let said = r#""title":"t","issue_type":"task","parent":"p","created_by":"ada","assignee":"grace","description":"what it is","notes":"what was noted","external_ref":"https://jira.invalid/HELIO-412""#
+    assert drawn_of(said, keys)? == ["a", "t", "task", "p", "ada", "grace", "what it is", "what was noted", "https://jira.invalid/HELIO-412"].to_vec()
+    let empty = r#""title":"","issue_type":"","parent":"","created_by":"","assignee":"","description":"","notes":"","external_ref":"""#
+    assert drawn_of(empty, keys)? == ["a", "-", "-", "-", "-", "-", "-", "-", "-"].to_vec()
+    assert drawn_of(r#""title":"t","external_ref":null"#, ["external_ref", "missing"])? == ["-", "-"].to_vec()
+}
+
+test "a number and a truth are drawn as they print, and what is no one value is not drawn" {
+    let row = r#""title":"t","priority":1,"pinned":true,"dependencies":[{"depends_on_id":"b","type":"blocks"}],"metadata":{"attempts":3,"waiting":false,"phase":"soak","cleared":null,"note":"","seats":["ada","grace"],"budget":{"hours":4}}"#
+    assert drawn_of(row, ["priority", "pinned", "metadata.attempts", "metadata.waiting", "metadata.phase"])? == ["1", "true", "3", "false", "soak"].to_vec()
+    assert drawn_of(row, ["dependencies", "metadata", "metadata.cleared", "metadata.note", "metadata.seats", "metadata.budget"])? == ["-", "-", "-", "-", "-", "-"].to_vec()
+}
+
+test "a member of an object is found whichever side of the join a dot is on" {
+    let row = """
+        "title":"t","lease":{"held.by":"ada","hours":4},"spelled":"{\\"ticket\\":\\"HELIO-9\\"}","description":"{\\"ticket\\":\\"HELIO-7\\"}",
+        "a":{"b.c":"shallow","b.d":4},"a.b":{"c":"deep","d":null},"metadata.stage":"soak","metadata.audit":{"owner":"grace"},
+        "metadata":{"phase":"trial","spelled":"{\\"x\\":1}","helio.ticket":"HELIO-9"},"design":"{\\"stage\\":\\"rough\\"}"
+    """
+    for (key, text) in [
+        ("lease.held.by", "ada"), ("lease.hours", "4"), ("spelled.ticket", "HELIO-9"), ("description.ticket", "HELIO-7"), ("a.b.c", "deep"), ("a.b.d", "4"),
+        ("design.stage", "rough"), ("metadata.stage", "soak"), ("metadata.phase", "trial"), ("metadata.audit.owner", "grace"), ("metadata.helio.ticket", "HELIO-9"),
+        ("metadata.spelled", "{\"x\":1}"), ("metadata.audit", "-"), ("spelled", "-"), ("description", "-"), ("lease", "-"), ("lease.absent", "-"),
+    ] { assert (key.clone(), drawn_of(row, [key.clone()])?) == (key.clone(), [text.clone()].to_vec()) }
+}
+
+test "a condition holds where any member of a list fits it, and a list is no one value" {
+    let row = """
+        "labels":["human","rigging"],"dependencies":[{"depends_on_id":"b","type":"blocks"}],"a":{"b.e":["x"]},"a.b":{"e":[]},
+        "metadata.seats":["bea"],"metadata.audit":{"by":["ada","3"]},"metadata":{"crew":["ada",3,null,"",{"x":1}],"none":[]}
+    """
+    assert meets(row, [
+        ("labels", "human"), ("labels", "rigging"), ("metadata.crew", "ada"), ("metadata.crew", "3"), ("title", "t"), ("metadata.seats", "bea"), ("metadata.audit.by", "3"), ("a.b.e", "x"),
+        ("dependencies", ""), ("metadata.none", ""), ("assignee", ""),
+    ])?.all({ one => one })
+    assert !meets(row, [("labels", "hum"), ("labels", ""), ("metadata.crew", ""), ("metadata.crew", ".*x.*"), ("metadata.none", ".+")])?.any({ one => one })
+    assert drawn_of("\"title\":\"t\",$row", ["labels"])? == ["-"].to_vec()
+}
+
+test "metadata is one object however it is written, and what is none costs the tracker nothing" {
+    for (metadata, attempts) in [("{\"attempts\":3}", "3"), ("\"{\\\"attempts\\\":3}\"", "3"), ("\"{}\"", "-"), ("\"the sails\"", "-"), ("7", "-"), ("null", "-"), ("[1]", "-")] {
+        assert (metadata.clone(), drawn_of("\"title\":\"t\",\"metadata\":$metadata", ["metadata.attempts"])?) == (metadata.clone(), [attempts.clone()].to_vec())
+    }
+}
+
+test "every status bd writes is told apart, and one it invents is kept" {
+    for (written, status) in [
+        ("open", Status.Open), ("in_progress", .InProgress), ("blocked", .Blocked), ("closed", .Closed), ("deferred", .Deferred), ("pinned", .Pinned), ("hooked", .Hooked),
+        ("marinating", .Other("marinating")),
+    ] {
+        let bead = one("{\"id\":\"a\",\"title\":\"\",\"status\":\"$written\"}")?
+        assert bead.status == status && bead.status.written() == written
+    }
+    // A pinned bead is as finished as a closed one, and a hooked one is work in hand.
+    assert Status.Pinned.is_finished() && Status.Closed.is_finished() && !Status.Hooked.is_finished() && !Status.Deferred.is_finished()
+}
+
+test "only a row marked ephemeral is a wisp" {
+    for (mark, is_wisp) in [("true", true), ("\"true\"", true), ("\"false\"", false), ("false", false), ("null", false)] {
+        assert one("{\"id\":\"a\",\"title\":\"\",\"status\":\"open\",\"ephemeral\":$mark}")?.ephemeral == is_wisp
+    }
+}
+
+test "a member of the wrong type is told as what it is" {
+    for (member, said) in [
+        ("\"priority\":\"high\"", "invalid type: string \"high\", expected u8"), ("\"priority\":300", "invalid value: integer `300`, expected u8"),
+        ("\"priority\":-1", "invalid value: integer `-1`, expected u8"), ("\"priority\":1.5", "invalid type: floating point `1.5`, expected u8"),
+        ("\"parent\":true", "invalid type: boolean `true`, expected a string"), ("\"assignee\":[]", "invalid type: sequence, expected a string"),
+        ("\"issue_type\":{}", "invalid type: map, expected a string"), ("\"dependencies\":7", "invalid type: integer `7`, expected a sequence"),
+    ] {
+        let failure = (try one("{\"id\":\"a\",\"title\":\"\",\"status\":\"open\",$member}")).err()
+        assert failure is .Some(.Unreadable { cause, .. }) && cause.starts_with("$said at line 1 column ")
+    }
+    for row in [r#"{"id":"a","status":"open"}"#, r#"{"id":"a","title":""}"#, r#"{"title":"","status":"open"}"#] { assert (try one(row)).err().is_some() }
+}
+
+test "a claim's times and who holds it are read, and one unclaimed has neither" {
+    let bead = one(r#"{"id":"a","title":"","status":"in_progress","assignee":"ada","issue_type":"epic","priority":3,"updated_at":"1970-01-01T00:00:01Z","started_at":"1970-01-01T01:00:02+01:00","closed_at":"1970-01-01T00:00:03.5Z","defer_until":"1970-01-01T00:00:04Z","lease_expires_at":"1970-01-01T00:00:05Z"}"#)?
+    assert bead.assignee == .Some("ada") && bead.issue_type == "epic" && bead.priority == 3
+    let nanos: Vec<i64> = [(at ?? .{ ns: 0 }).ns for at in [bead.updated_at, bead.started_at, bead.closed_at, bead.defer_until, bead.lease_expires_at]]
+    assert nanos == [1_000_000_000i64, 2_000_000_000, 3_500_000_000, 4_000_000_000, 5_000_000_000].to_vec()
+    assert bead.claim_is_live(.{ ns: 4_999_999_999 }) && !bead.claim_is_live(.{ ns: 5_000_000_000 })
+    let plain = one(LEAST)?
+    assert plain.assignee.is_none() && plain.started_at.is_none() && !plain.claim_is_live(.{ ns: 0 })
+}
+
+// What bd wrote, captured.
+
+priv fn captured(name: str) -> Vec<Bead> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bdi.run.Failure } {
+    beads_in(std.sys.Fs.read_text("../../tests/fixtures/$name.json")?, "list", reading())?
+}
+
+priv fn edges(beads: Vec<Bead>) -> u64 {
+    let count: u64 = 0
+    for bead in beads { count += bead.dependencies.len() }
+    count
+}
+
+test "rows bd has written are read whole" {
+    provide { std.sys.Host } {
+        let listed = captured("bd_list")?
+        assert listed.len() == 7 && edges(listed) == 11 && listed.any({ bead => bead.status == .InProgress && bead.agent_pane.is_some() })
+        assert listed.any({ bead => bead.dependencies.len() == 3 && bead.dependencies[0].edge == .Some(.ParentChild) && bead.dependencies[1].edge == .Some(.Blocks) && bead.parent == .Some(bead.dependencies[0].on.clone()) })
+        for bead in listed { assert bead.closed_at.is_some() == (bead.status == .Closed) && bead.updated_at.is_some() }
+        // A wisp hangs under a bead by an edge, where it hangs under one at all.
+        let wisps = captured("bd_wisps")?
+        assert wisps.len() == 2 && wisps.all({ wisp => wisp.ephemeral }) && edges(wisps) == 1
+        let run = captured("bd_wisp_molecule")?
+        assert run.len() == 17 && edges(run) == 37 && run.filter({ bead => bead.issue_type == "molecule" }).len() == 1
+        // One tracker, before and after bd moved it to a later schema.
+        let (before, after) = (captured("bd_1.3.4_list_all_before_migrating")?, captured("bd_1.4.0_list_all_migrated")?)
+        assert before.len() == 8 && before == after
+        for version in ["1.1.0", "1.3.0"] {
+            let beads = captured("bd_${version}_a_dependency_on_another_project")?
+            assert beads.len() == 1 && beads[0].dependencies.len() == 1 && beads[0].dependencies[0].edge == .Some(.Blocks) && beads[0].dependencies[0].project.is_none()
+        }
+        assert captured("bd_before_the_metadata_cutover")?.len() == 6
+    }
+}

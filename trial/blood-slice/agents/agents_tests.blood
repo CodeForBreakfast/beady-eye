@@ -1,0 +1,87 @@
+namespace bdi.agents
+
+const LIST: str = r#"{"sessions":[{"name":"default","running":true,"default":true,"session_dir":"/h","socket_path":"/h/herdr.sock"},{"name":"old","running":false},{"name":"harbour","running":true}]}"#
+
+test "only the sessions running are listed" {
+    provide { bdi.run.Runner.Script([bdi.run.says("herdr session list --json", LIST)], []) } {
+        assert sessions()?.running == [Running { name: "default", socket: .Some("/h/herdr.sock") }, Running { name: "harbour", socket: .None }]
+    }
+}
+
+const AGENTS: str = r#"{"id":"x","result":{"agents":[
+ {"pane_id":"w1:p1","cwd":"/srv/ark","agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"s-1"},"display_agent":"ark-1","title":"a title","state_labels":{"working":"splicing"},"agent_status":"working","focused":true},
+ {"pane_id":"w1:p2","cwd":"/srv/dun","agent":null,"agent_session":{"agent":"claude","kind":"path","source":"hook","value":"/x"},"title":"a title","agent_status":"napping"}]}}"#
+
+test "a pane says what runs in it and what it is doing" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([bdi.run.says("herdr --session harbour agent list", AGENTS)], []) } {
+        let panes = panes_in("harbour")?
+        assert panes[0].key == PaneKey { session: "harbour", id: "w1:p1" } && panes[0].display_agent == .Some("ark-1")
+        assert panes[0].status == .Working && panes[0].caption == .Some("splicing") && panes[0].live_agent_session() == .Some("s-1")
+        // Only an id names an agent session, and one with no agent in it is not live.
+        assert panes[1].agent.is_none() && panes[1].agent_session.is_none() && panes[1].caption == .Some("a title")
+        assert panes[1].status == .Other("napping") && panes[1].status.written() == "napping"
+    }
+}
+
+test "an answer that is not one is unreadable, and names what was asked" {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([bdi.run.says("herdr --session harbour agent list", "{}")], []) } {
+        let failure = (try panes_in("harbour")).err()
+        assert failure is .Some(.Unreadable { read, .. }) && read == "agent list"
+    }
+}
+
+test "herdr missing is told apart from herdr not answering" {
+    assert Provider.failing(.NotInstalled { command: "", error: "" }) == .Absent
+    assert Provider.failing(.Unplaced { command: "", said: "" }) == .NotAnswering
+}
+
+const KEPT_AT: str = r#"{"sessions":[{"name":"default","running":true,"session_dir":"/h","socket_path":"/h/herdr.sock"}]}"#
+
+priv fn at(second: i64) -> std.time.Timestamp { std.time.Timestamp { ns: second * 1_000_000_000 } }
+
+priv fn herdr_running() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/sessions")?
+    std.sys.write_text("/h/herdr.sock", "")?
+}
+
+const TEN_SECONDS: Keeping = .For(std.time.seconds(10))
+
+test "what a session listed is kept until it is due, or its server has started again" {
+    let script: Vec<bdi.run.Scripted> = [bdi.run.says("herdr session list --json", KEPT_AT), bdi.run.says("herdr --session default agent list", AGENTS)]
+    provide { std.sys.MemFs, bdi.run.Runner.Script(script, []), std.tasks.PoolTasks } {
+        herdr_running()?
+        let first = Listing {}.ask(.Nothing, at(100))
+        assert first.panes().len() == 2 && first.provider == .Answering([Session { name: "default", is_answering: true }])
+        // Where a place was not looked at before the first listing, the list is asked for once more.
+        assert !first.is_enough(TEN_SECONDS, at(101))
+        let second = first.ask(TEN_SECONDS, at(101))
+        assert second.is_enough(TEN_SECONDS, at(105)) && !second.is_enough(TEN_SECONDS, at(110)) && !second.is_enough(.Nothing, at(102))
+        std.sys.Fs.remove("/h/herdr.sock")?
+        assert !second.is_enough(TEN_SECONDS, at(105))
+    }
+}
+
+test "a session that stops answering hides the panes it last listed" {
+    let session = bdi.run.says("herdr session list --json", KEPT_AT)
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        herdr_running()?
+        let heard = provide { bdi.run.Runner.Script([session.clone(), bdi.run.says("herdr --session default agent list", AGENTS)], []) } { Listing {}.ask(.Nothing, at(100)) }
+        assert heard.out_of_reach() == bdi.model.OutOfReach {}
+        let silent = provide { bdi.run.Runner.Script([session.clone()], []) } { heard.gone_by(at(110)).ask(.Nothing, at(120)) }
+        assert silent.panes().is_empty() && silent.provider == .Answering([Session { name: "default", is_answering: false }])
+        let hidden = silent.out_of_reach()
+        assert hidden.pane_ids.len() == 2 && hidden.agent_sessions.contains("s-1") && hidden.unseen_since == .Some(at(100))
+        // It is asked again at the next look, not when it would next be due.
+        assert !silent.is_enough(TEN_SECONDS, at(121))
+        let gone = provide { bdi.run.Runner.Script([], []) } { heard.ask(.Nothing, at(130)) }
+        assert gone.provider == .NotAnswering && gone.panes().is_empty() && gone.out_of_reach() == bdi.model.OutOfReach {}
+    }
+}
+
+test "a session already running when it is first heard of may hide panes from its start" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, bdi.run.Runner.Script([bdi.run.says("herdr session list --json", KEPT_AT)], []) } {
+        herdr_running()?
+        // Nobody was looking before the first ask, so there is nothing it can be said to hide.
+        assert Listing {}.ask(.Nothing, at(100)).out_of_reach().unseen_since.is_none()
+    }
+}

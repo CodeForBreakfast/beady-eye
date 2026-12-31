@@ -1,0 +1,117 @@
+/// What tells that a tracker has moved, and what is read again of one that has.
+namespace bdi.tracker
+
+const PROBE: str = "bd -C /srv/ark --readonly sql --json $TABLE_HASHES"
+
+/// What the probe answers for `tables`, all at `head`.
+priv fn standing(head: str, tables: Vec<(str, str)>) -> bdi.run.Scripted { bdi.run.says(PROBE, hashes(head, tables.clone())) }
+
+priv fn asks_what_differs(from: str) -> str { asked("sql --json ${diff_from(from) ?? ""}") }
+
+/// A listing of `ark-2` alone, called `title`.
+priv fn renamed(title: str) -> bdi.run.Scripted { listed("ark-2", ["{\"id\":\"ark-2\",\"title\":\"$title\",\"status\":\"open\"}"]) }
+
+priv fn title_of(later: Later, id: str) -> str {
+    for bead in beads_of(later) {
+        if bead.id == id { return bead.title.clone() }
+    }
+    "not held"
+}
+
+test "the probe hashes every table but the leases, and every setting that says how a bead reads" {
+    for part in [
+        "SELECT table_name AS name, dolt_hashof_table(table_name) AS h, dolt_hashof('HEAD') AS head FROM information_schema.tables ", "table_name NOT IN ('leases', 'config')",
+        " UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') FROM config WHERE `key` NOT LIKE 'kv.%'",
+    ] { assert TABLE_HASHES.contains(part) }
+}
+
+test "the diff names a bead for each thing its row shows, and both ends of a dependency" {
+    let from = r" FROM dolt_diff('abc123', 'WORKING', "
+    assert diff_from("abc123") == .Some(std.text.join([
+        "SELECT COALESCE(to_id, from_id) AS id$from'issues')", "SELECT COALESCE(to_issue_id, from_issue_id)$from'labels')", "SELECT COALESCE(to_issue_id, from_issue_id)$from'comments')",
+        "SELECT COALESCE(to_issue_id, from_issue_id)$from'dependencies')", "SELECT COALESCE(to_depends_on_issue_id, from_depends_on_issue_id)$from'dependencies')",
+        "SELECT COALESCE(to_issue_id, from_issue_id)$from'leases')",
+    ], " UNION "))
+    assert diff_from(std.text.repeat("a", 64)).is_some() && diff_from(std.text.repeat("a", 65)).is_none()
+}
+
+test "a move in any one table is seen, however many there are" {
+    let still: Vec<(str, str)> = [("table_$i", "h$i") for i in 0..40]
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = again(answering([standing(HEAD, still), differ(HEAD, [])]), Kept {}, [], 0)
+        assert is_unmoved(again([standing(HEAD, still)], read.kept, beads_of(read), 1))
+        for moved in 0u64..40 {
+            let now = still.clone()
+            now[moved].1 = "moved"
+            assert ids(again(answering([standing(HEAD, now), differ(HEAD, [])]), read.kept, beads_of(read), 1)).len() == 3
+        }
+    }
+}
+
+test "a table that shows in no row, or whose moves the diff names, leaves the tracker read by what changed" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for table in ["issues", "labels", "comments", "dependencies", "wisps", "wisp_labels", "events", "bd_events_seq", "issue_counter", "child_counters", "local_metadata", "issue_versions", "store_epoch"] {
+            let read = again(answering([standing(HEAD, [("config a", "s1"), (table.clone(), "h1")]), differ(HEAD, [])]), Kept {}, [], 0)
+            let moved = standing("ff", [("config a", "s1"), (table.clone(), "h2")])
+            let next = again(but_the_whole([moved, differ("ff", []), differ(HEAD, ["ark-2"]), renamed("new")]), read.kept, beads_of(read), 1)
+            assert (table.clone(), title_of(next, "ark-2")) == (table.clone(), "new")
+        }
+    }
+}
+
+test "a bead that stands apart from its commit now is read again, though nothing was committed of it" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let next = again(but_the_whole([probed("ff", "i2"), differ("ff", ["ark-2"]), differ(HEAD, []), renamed("new")]), read.kept, beads_of(read), 1)
+        assert title_of(next, "ark-2") == "new" && ids(next).len() == 3
+    }
+}
+
+test "a dependency on something the tracker does not hold is no bead that changed" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let named = bdi.run.says(asks_what_differs(HEAD), "[{\"id\":null},{},{\"id\":\"ark-2\"}]")
+        assert title_of(again(but_the_whole([probed("ff", "i2"), differ("ff", []), named, renamed("new")]), read.kept, beads_of(read), 1), "ark-2") == "new"
+    }
+}
+
+test "a tracker that cannot say what differs from its commit is read whole, now and when it next moves" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let cannot = bdi.run.fails_as(asks_what_differs("ff"), .Gone { command: "sql", said: "" })
+        // No listing by id is staged, so only a whole read answers.
+        let next = again(answering([probed("ff", "i2"), cannot, differ(HEAD, [])]), read.kept, beads_of(read), 1)
+        assert ids(next).len() == 3
+        assert ids(again(answering([probed("aa", "i3"), differ("aa", []), differ("ff", [])]), next.kept, beads_of(next), 2)).len() == 3
+        // A read made with no probe answered leaves nothing to compare with.
+        let blind = again(answering([bdi.run.fails_as(PROBE, .Gone { command: "sql", said: "" })]), Kept {}, [], 0)
+        assert ids(again(answering([probed(HEAD, "i1"), differ(HEAD, [])]), blind.kept, beads_of(blind), 1)).len() == 3
+    }
+}
+
+test "a call that fails over a tracker read by what changed ends the read, and it is not read whole" {
+    let sealed: bdi.run.Failure = .Unplaced { command: "", said: "sealed" }
+    let names_one = "list --id ark-2 --all --include-gates --limit 0 --json"
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        for failing in [PROBE, asks_what_differs(HEAD), asks_what_differs("ff"), asked(names_one), WISPS, READY, GATES, BLOCKED] {
+            let rest: Vec<bdi.run.Scripted> = [probed("ff", "i2"), differ("ff", []), differ(HEAD, ["ark-2"]), renamed("new")]
+            let script: Vec<bdi.run.Scripted> = [bdi.run.fails_as(failing, sealed.clone())]
+            script.append_cloned(rest)
+            // The whole listing would answer, and the read would then be whole.
+            assert (failing.clone(), again(answering(script), read.kept, beads_of(read), 1).found.err()) == (failing.clone(), .Some(.Refused(sealed.clone())))
+        }
+    }
+}
+
+test "a first read whose server does not answer a small question is not made, and one it refuses is" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for failing in [PROBE, asks_what_differs(HEAD)] {
+            for (failure, is_read) in [(dial(true), false), (bdi.run.Failure.Unreadable { read: "sql", cause: "a torn line" }, true)] {
+                // A script is searched in order, so the failing question is met before its answer.
+                let script: Vec<bdi.run.Scripted> = [bdi.run.fails_as(failing, failure.clone()), probed(HEAD, "i1")]
+                assert again(answering(script), Kept {}, [], 0).found.is_ok() == is_read
+            }
+        }
+    }
+}

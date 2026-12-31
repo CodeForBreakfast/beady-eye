@@ -1,0 +1,166 @@
+namespace bdi.view
+
+/// One look at the trackers and the agents, with what every line of a tree is drawn from.
+pub struct Seen {
+    pub report: bdi.report.Report
+    /// When each project was last asked, by its place in the config, or nothing where it has not
+    /// come back yet.
+    pub read_at: Vec<Option<std.time.Timestamp>>
+    /// What hangs beneath each bead of each tree. Nothing for a tree with a loop, where that
+    /// depends on the beads above.
+    priv beneath: Vec<Option<Vec<Beneath>>>
+    /// What every tree of each project comes to together, a bead in several of them counted once.
+    pub counts: Vec<bdi.model.Counts>
+}
+
+/// What hangs beneath a bead, itself left out.
+@derive(Copy, Eq)
+pub struct Beneath {
+    pub counts: bdi.model.Counts = bdi.model.Counts {}
+    pub is_any_ready: bool = false
+}
+
+pub fn Beneath.is_any_live(b: Beneath) -> bool { b.counts.live_agents > 0 || b.counts.anomalies > 0 }
+
+pub fn Seen.of(move report: bdi.report.Report, move read_at: Vec<Option<std.time.Timestamp>>) -> Seen {
+    let beneath: Vec<Option<Vec<Beneath>>> = []
+    for tree in report.snapshot.trees {
+        beneath.push(if tree.found is .Some(found) && found.cycles.is_empty() { .Some(each_beneath(report, found)) } else { .None })
+    }
+    let counts = counted_once(report)
+    Seen { report: move report, read_at: move read_at, beneath: move beneath, counts: move counts }
+}
+
+priv fn counted_once(r: bdi.report.Report) -> Vec<bdi.model.Counts> {
+    let all: Vec<Beneath> = [Beneath {} for _project in r.config.projects]
+    let told: Set<(u64, bdi.model.BeadAt)> = Set.new()
+    for tree in r.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for bead in found.beads {
+            if told.insert((tree.project.at, bead)) { all[tree.project.at].add(r, bead) }
+        }
+    }
+    [one.counts for one in all]
+}
+
+/// A bead nobody is on and nothing is wrong with.
+priv fn is_quiet(r: bdi.report.Report, bead: bdi.model.BeadAt) -> bool {
+    let facts = r.snapshot.of(bead)
+    facts.agent.is_none() && facts.anomalies.is_empty()
+}
+
+pub fn Beneath.add(mut b: Beneath, r: bdi.report.Report, bead: bdi.model.BeadAt) {
+    let facts = r.snapshot.of(bead)
+    b.counts.total += 1
+    if r.answers.bead(bead).status.is_finished() { b.counts.finished += 1 }
+    if facts.agent.is_some() { b.counts.live_agents += 1 }
+    if !facts.anomalies.is_empty() { b.counts.anomalies += 1 }
+    if facts.ready { b.is_any_ready = true }
+}
+
+priv fn each_beneath(r: bdi.report.Report, found: bdi.model.Assembled) -> Vec<Beneath> {
+    let all: Vec<Beneath> = []
+    // The bead a walk last reached each one from, so that one list serves every walk.
+    let reached_for: Vec<u64> = Vec.filled(found.beads.len(), found.beads.len())
+    let going: Vec<u64> = []
+    for at in 0..found.beads.len() {
+        let beneath = Beneath {}
+        reached_for[at] = at
+        going.push(at)
+        while (try going.pop()) is .Ok(from) {
+            for link in found.under[from] {
+                if reached_for[link.to] == at { continue }
+                reached_for[link.to] = at
+                beneath.add(r, found.beads[link.to])
+                going.push(link.to)
+            }
+        }
+        all.push(beneath)
+    }
+    all
+}
+
+/// What hangs beneath the bead at `at` of a tree, on the way down through `above`.
+pub fn Seen.beneath(s: Seen, tree: u64, found: bdi.model.Assembled, at: u64, above: Vec<u64>) -> Beneath {
+    if s.beneath[tree] is .Some(each) { return each[at] }
+    let beneath = Beneath {}
+    for under in bdi.model.beneath(found.under, at, above) { beneath.add(s.report, found.beads[under]) }
+    beneath
+}
+
+/// Whether the bead and all beneath it are finished, with nobody on them.
+priv fn Seen.is_over(s: Seen, bead: bdi.model.BeadAt, beneath: Beneath) -> bool {
+    s.report.answers.bead(bead).status.is_finished() && is_quiet(s.report, bead)
+        && beneath.counts.finished == beneath.counts.total && !beneath.is_any_live()
+}
+
+/// The fewest finished beads drawn as a count.
+const MANY: u64 = 3
+
+/// The links drawn under the bead at `at`, and the finished ones told as one line after them.
+pub fn Seen.split(s: Seen, tree: u64, found: bdi.model.Assembled, at: u64, above: Vec<u64>) -> (Vec<bdi.model.Link>, Vec<bdi.model.Link>) {
+    let links = bdi.model.links_from(found.under, at, above)
+    if links.len() < MANY { return (links, []) }
+    let through = above.clone()
+    through.push(at)
+    let drawn: Vec<bdi.model.Link> = []
+    let over: Vec<bdi.model.Link> = []
+    for link in links {
+        if s.is_over(found.beads[link.to], s.beneath(tree, found, link.to, through)) { over.push(link) } else { drawn.push(link) }
+    }
+    if over.len() < MANY { (links, []) } else { (drawn, over) }
+}
+
+/// The one way down to each bead that opens by itself, which is the longest.
+pub struct Chosen {
+    /// The bead each is reached from.
+    from: Vec<Option<u64>>
+    /// Somebody is on a bead beneath it on the ways chosen, or one there could be started.
+    over_work: Vec<bool>
+}
+
+pub fn Chosen.is_way(c: Chosen, from: u64, to: u64) -> bool { c.from[to] == .Some(from) }
+
+pub fn Chosen.is_over_work(c: Chosen, at: u64) -> bool { c.over_work[at] }
+
+pub fn Seen.choose(s: Seen, found: bdi.model.Assembled, root: u64) -> Chosen {
+    let depths: Vec<Option<u64>> = Vec.filled(found.beads.len(), .None)
+    let from: Vec<Option<u64>> = Vec.filled(found.beads.len(), .None)
+    depths[root] = .Some(0)
+    deepen(found, [root], mut depths, mut from)
+    let under: Vec<Vec<u64>> = [[] for _bead in found.beads]
+    for i in 0..from.len() {
+        if from[i] is .Some(over) { under[over].push(i) }
+    }
+    let over_work: Vec<bool> = Vec.filled(found.beads.len(), false)
+    let _ = s.find_work(found, under, root, mut over_work)
+    Chosen { from: move from, over_work: move over_work }
+}
+
+/// Goes down from the last bead of `way`, on through each bead this way is the longest to yet.
+/// Between two ways as long, the bead come from is the one its tree placed first.
+priv fn deepen(found: bdi.model.Assembled, way: Vec<u64>, mut depths: Vec<Option<u64>>, mut from: Vec<Option<u64>>) {
+    let at = way[way.len() - 1]
+    let depth = way.len()
+    for link in bdi.model.links_from(found.under, at, way) {
+        if depths[link.to] is .Some(already) && already >= depth {
+            if already == depth && from[link.to] is .Some(other) && other > at { from[link.to] = .Some(at) }
+            continue
+        }
+        depths[link.to] = .Some(depth)
+        from[link.to] = .Some(at)
+        let further = way.clone()
+        further.push(link.to)
+        deepen(found, further, mut depths, mut from)
+    }
+}
+
+/// Whether the bead at `at`, or one under it, is wanted.
+priv fn Seen.find_work(s: Seen, found: bdi.model.Assembled, under: Vec<Vec<u64>>, at: u64, mut over_work: Vec<bool>) -> bool {
+    let is_any = false
+    for below in under[at] {
+        if s.find_work(found, under, below, mut over_work) { is_any = true }
+    }
+    over_work[at] = is_any
+    is_any || !is_quiet(s.report, found.beads[at]) || s.report.snapshot.of(found.beads[at]).ready
+}

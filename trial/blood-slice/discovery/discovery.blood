@@ -1,0 +1,156 @@
+/// The parts of a config `bdi` finds out rather than being told: the project the directory it was
+/// started in belongs to, and the working trees git lists for each project it reads.
+namespace bdi.discovery
+
+/// What git said to one question.
+priv enum Git {
+    Said(str)
+    /// Nothing, or that it could not say. A reader can see either for themselves.
+    SaidNothing
+    NeverRan
+}
+
+priv fn Git.said(g: Git) -> Option<str> { if g is .Said(said) { .Some(said.clone()) } else { .None } }
+
+priv fn git(cwd: str, args: Vec<str>) -> Git needs { bdi.run.Runner } {
+    let asked = bdi.run.Asked { program: "git", args: args.clone(), cwd: .Some(cwd.clone()) }
+    match (try bdi.run.Runner.run(asked)) {
+        .Err(failure) => if failure.never_started().is_some() { .NeverRan } else { .SaidNothing },
+        .Ok(out) => if out.trim().is_empty() { .SaidNothing } else { .Said(out.trim()) },
+    }
+}
+
+/// Every working tree of the repository `directory` sits in.
+priv fn worktrees_of(directory: str) -> Vec<str> needs { bdi.run.Runner } {
+    let trees: Vec<str> = []
+    let .Some(listed) = git(directory, ["worktree", "list", "--porcelain"]).said() else { return trees }
+    for line in listed.lines() {
+        if line.starts_with("worktree ") { trees.push(line["worktree ".len()..].clone()) }
+    }
+    trees
+}
+
+priv fn repository_of(directory: str) -> Option<str> needs { bdi.run.Runner } {
+    let .Some(listed) = git(directory, ["remote", "-v"]).said() else { return .None }
+    let marks = git(directory, ["config", "--get-regexp", r"^remote\..*\.gh-resolved$"]).said() ?? ""
+    repository_gh_asks_about(listed, marks)
+}
+
+/// Where `path` sits in each of `trees`, given that one of them holds it. A worktree inside a
+/// checkout is held by both, and `path` is really in the deeper.
+priv fn the_same_place_in_each(trees: Vec<str>, path: str) -> Vec<str> {
+    let deepest: Option<(u64, str)> = .None
+    for tree in trees {
+        let .Some(depth) = bdi.path.depth_holding(tree, path) else { continue }
+        let deeper = if deepest is .Some((best, _)) { depth > best } else { true }
+        if deeper { deepest = .Some((depth, bdi.path.beneath(tree, path) ?? "")) }
+    }
+    let .Some((_, within)) = deepest else { return [] }
+    [if within.is_empty() { tree.clone() } else { std.path.join(tree, within) } for tree in trees]
+}
+
+/// Narrows `config` to the project holding `cwd`, where one does.
+///
+/// A linked worktree placed outside a project's tree is under none of the paths the config names.
+/// So where nothing holds the directory, git is asked once for the working trees of whatever
+/// repository it sits in, and its place in each of them is tried.
+pub fn scope_to(mut config: bdi.config.Config, cwd: str) needs { bdi.run.Runner } {
+    let holding = config.holding(cwd)
+    if holding.is_none() {
+        let deepest: u64 = 0
+        for place in the_same_place_in_each(worktrees_of(cwd), cwd) {
+            let .Some(project) = config.holding(place) else { continue }
+            let depth = config.project(project).holds(place) ?? 0
+            if depth >= deepest {
+                holding = .Some(project)
+                deepest = depth
+            }
+        }
+    }
+    if holding is .Some(project) { config.scope = .Directory(project) }
+}
+
+/// What git knows of one project's checkout.
+priv struct Checkout { worktrees: Vec<str>, repo: Option<str> }
+
+/// Fills in, for each project `config` reads through a checkout, where else it is worked and the
+/// repository its gates wait in where it names none. git is asked about every project at once.
+pub fn find_working_trees(mut config: bdi.config.Config) needs { bdi.run.Runner, std.tasks.Tasks } {
+    let reading: Vec<bdi.config.ProjectAt> = []
+    for project in config.read() {
+        if config.project(project).tracker is .Checkout { .. } { reading.push(project) }
+    }
+    let found = std.tasks.par_map(reading) { project =>
+        let p = config.project(project)
+        let path = p.tracker.directory().to_owned()
+        let (worktrees, repo) = all {
+            the_same_place_in_each(worktrees_of(path), path),
+            if p.repo.is_some() { p.repo.clone() } else { repository_of(path) },
+        }
+        Checkout { worktrees, repo }
+    }
+    for i in 0..reading.len() {
+        config.projects[reading[i].at].worktrees = found[i].worktrees.clone()
+        config.projects[reading[i].at].repo = found[i].repo.clone()
+    }
+}
+
+/// The one project a run with no config reads: the repository `cwd` sits in, on the credential
+/// `bdi` was started with. `named` is what the environment calls it, where it says.
+///
+/// bd and git are asked where their own things are rather than walked for, so a redirect or a
+/// worktree resolves as it does for any other command run there.
+pub fn from_directory(cwd: str, named: Option<str>) -> bdi.config.Config needs { bdi.run.Runner, std.sys.Fs } fails { bdi.Refusal } {
+    let asked = bdi.run.Asked { program: "bd", args: ["where", "--json"], cwd: .Some(cwd.clone()) }
+    let tracker = bdi.run.Runner.run(asked) catch {
+        failure => {
+            match failure {
+                .NotInstalled { error, .. } => fail bdi.Refusal.of("bd is not installed: $error")
+                .Unstartable { error, .. } | .InstalledUnstartable { error, .. } => fail bdi.Refusal.of("bd could not be started: $error")
+                _ => fail bdi.Refusal.of("${cwd.clone()} is not inside a beads project")
+            }
+        }
+    }
+    let toplevel = git(cwd, ["rev-parse", "--show-toplevel"])
+    let repository = toplevel.said()
+    let worktrees: Vec<str> = if repository.is_some() { worktrees_of(cwd) } else { [] }
+    let repo: Option<str> = if repository.is_some() { repository_of(cwd) } else { .None }
+    let root = repository ?? the_tracked_tree_around(tracker, cwd) ?? cwd.clone()
+    let is_named = if named is .Some(name) { !name.is_empty() } else { false }
+    let name = if is_named {
+        named.clone() ?? ""
+    } else if git(cwd, ["remote", "get-url", "origin"]).said() is .Some(url) {
+        repository_name(url)
+    } else {
+        bdi.path.name(root) ?? root.clone()
+    }
+    bdi.config.Config {
+        projects: [bdi.config.Project { name, tracker: .Checkout { path: move root, server: .None }, worktrees: move worktrees, repo: move repo }]
+        named_without_git: toplevel is .NeverRan && !is_named
+    }
+}
+
+/// The tree the workspace bd found sits at the top of, where `cwd` is somewhere inside it.
+///
+/// `cwd` is not itself the project: a reader may stand anywhere in it. But bd reaches a tracker
+/// from anywhere too, so the workspace has to be one made inside a tree, which its name says, and
+/// the tree has to be over the reader.
+priv fn the_tracked_tree_around(said: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(workspace) = (try std.json.Cursor.new(said).str_or("path", "")) else { return .None }
+    if bdi.path.name(workspace) != .Some(".beads") { return .None }
+    let .Some(spelt) = bdi.path.over(workspace) else { return .None }
+    let tree = std.sys.Fs.resolve(spelt) catch { std.sys.IoError { .. } => spelt.clone() }
+    if bdi.path.depth_holding(tree, cwd).is_some() { .Some(tree) } else { .None }
+}
+
+/// The last part of a remote's address, without its `.git`.
+priv fn repository_name(url: str) -> str {
+    let named = url.clone()
+    while named.ends_with("/") { named = named[..named.len() - 1].clone() }
+    for separator in ["/", ":"] {
+        let at: Option<u64> = try std.text.rfind(named, separator)
+        if at is .Some(at) { named = named[at + 1..].clone() }
+    }
+    while named.ends_with(".git") { named = named[..named.len() - 4].clone() }
+    named
+}

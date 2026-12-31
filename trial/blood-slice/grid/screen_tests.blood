@@ -1,0 +1,57 @@
+namespace bdi.grid
+
+const SMALL: Size = Size { columns: 6, rows: 2 }
+
+priv fn sent(s: Screen, was: Screen) -> str { s.after(was).to_str() catch { std.Malformed { .. } => "" } }
+
+test "a row is written as far as it goes, and a wide character that does not fit is left out" {
+    let s = Screen.blank(SMALL)
+    assert s.write(At { column: 1, row: 0 }, "ab灯灯c", Style {}, .None) == 5
+    assert s.row(0) == " ab灯"
+    assert s.row(1) == ""
+}
+
+test "a control character is never written" {
+    let s = Screen.blank(SMALL)
+    let _ = s.write(At { column: 0, row: 0 }, "a\u{1b}[b", Style {}, .None)
+    assert s.row(0) == "a[b"
+    assert width("a\u{1b}b") == 2
+}
+
+test "only the part of a row that changed is sent" {
+    let was = Screen.blank(SMALL)
+    let _ = was.write(At { column: 0, row: 0 }, "abcdef", Style {}, .None)
+    let s = Screen.blank(SMALL)
+    let _ = s.write(At { column: 0, row: 0 }, "abXYef", Style {}, .None)
+    assert sent(s, was) == "\u{1b}[?2026h\u{1b}[?25l\u{1b}[1;3H\u{1b}[0mXY\u{1b}[0m\u{1b}[?2026l"
+    assert !sent(s, s).contains("H")
+}
+
+test "a wide character half drawn over goes whole" {
+    let was = Screen.blank(SMALL)
+    let _ = was.write(At { column: 0, row: 0 }, "a灯b", Style {}, .None)
+    let s = Screen.blank(SMALL)
+    let _ = s.write(At { column: 0, row: 0 }, "a xb", Style {}, .None)
+    assert sent(s, was).contains("\u{1b}[1;2H\u{1b}[0m x\u{1b}[0m")
+}
+
+test "a link is opened and closed around its own cells" {
+    let s = Screen.blank(SMALL)
+    let after = s.write(At { column: 0, row: 0 }, "ab", Style {}, .Some("https://example.com"))
+    let _ = s.write(At { column: after, row: 0 }, "c", Style {}, .None)
+    let out = sent(s, Screen.blank(SMALL))
+    assert out.contains(";https://example.com\u{1b}\\ab\u{1b}]8;;\u{1b}\\c")
+}
+
+test "a new size draws every row again" {
+    let s = Screen.blank(Size { columns: 3, rows: 1 })
+    let _ = s.write(At { column: 0, row: 0 }, "abc", Style {}, .None)
+    assert sent(s, Screen.blank(SMALL)).contains("\u{1b}[2J\u{1b}[1;1H\u{1b}[0mabc")
+}
+
+test "a style says only what it says" {
+    let bold = Style { bold: .Some(true) }
+    let red = Style { fg: .Some(.Basic(1)) }
+    assert bold.under(red) == Style { fg: .Some(.Basic(1)), bold: .Some(true) }
+    assert bold.under(Style { bold: .Some(false) }).pen() == Pen {}
+}

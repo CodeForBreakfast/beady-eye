@@ -1,0 +1,384 @@
+/// What the loop does between keys: when it looks, when it draws, and what a search leaves said.
+namespace bdi.app
+
+priv fn at_ms(ms: i64) -> std.time.Timestamp { std.time.Timestamp { ns: START.ns + ms * 1_000_000 } }
+
+/// A view of ark, read at `START` and drawn then on a screen of that many rows.
+priv fn on_a_screen(rows: u64, check: (mut View) -> bool) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    a_view { mut v =>
+        let _ = drawn(mut v, 80, rows, START)
+        check(mut v)
+    }
+}
+
+/// Draws the view as the loop would, and answers its rows.
+priv fn drawn(mut v: View, columns: u64, rows: u64, now: std.time.Timestamp) -> Vec<str> {
+    let foot = bdi.view.Foot { notices: v.notices(now), said: v.said.clone(), prompt: if v.search is .Some(search) { .Some(search.query.clone()) } else { .None } }
+    let screen = v.forest.draw(.{ columns, rows }, v.polling.asking(now), foot, now)
+    v.drawn_at = now
+    [screen.row(y) for y in 0..rows]
+}
+
+priv fn foot(mut v: View) -> str {
+    let rows = drawn(mut v, 160, 12, after(70))
+    rows[11].clone()
+}
+
+/// A look that came back at `now`, having been asked for at `asked`.
+priv fn look_came(mut v: View, asked: std.time.Timestamp, due: Option<std.time.Timestamp>, now: std.time.Timestamp) {
+    let _ = v.collected(only_ark(), Collected { to: .Look, seen: .None, asked_at: asked, agents_due_at: due, read: [] }, now)
+}
+
+priv fn a_read_came(mut v: View, asked: std.time.Timestamp, due: Option<std.time.Timestamp>) {
+    let _ = v.collected(only_ark(), Collected { to: .Read(.One(ARK)), seen: .None, asked_at: asked, agents_due_at: due, read: [] }, asked)
+}
+
+test "the agents are looked at when their listing is due, and at least every second" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            a_read_came(mut v, START, .None)
+            let within_a_second = v.looks_at(START) == .Some(at_ms(1000))
+            a_read_came(mut v, START, .Some(after(10)))
+            let no_later = v.looks_at(START) == .Some(at_ms(1000))
+            a_read_came(mut v, START, .Some(at_ms(300)))
+            within_a_second && no_later && v.looks_at(START) == .Some(at_ms(300))
+        }
+    }
+}
+
+test "nothing is looked at before the first read is back" {
+    let v = View { clock: .Moves, forest: bdi.view.Forest.new(Standing.new(only_ark()).unseen(START), .All), polling: Polling.new(only_ark(), .Moves, START), settled_at: .None, drawn_at: START }
+    assert v.looks_at(START).is_none() && !v.is_to_look(after(100))
+}
+
+test "one look is asked for at a time, though a read comes back meanwhile" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            a_read_came(mut v, START, .None)
+            let early = v.is_to_look(at_ms(999))
+            let asks = v.is_to_look(at_ms(1000))
+            a_read_came(mut v, at_ms(1100), .Some(at_ms(1200)))
+            let again = v.is_to_look(after(5))
+            look_came(mut v, at_ms(1000), .None, at_ms(1300))
+            !early && asks && !again && v.is_to_look(after(6))
+        }
+    }
+}
+
+test "a look is timed from when it was asked for, and a slow one is not followed by another at once" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            look_came(mut v, START, .Some(after(2)), at_ms(300))
+            let quick = v.looks_at(at_ms(300)) == .Some(at_ms(1000))
+            look_came(mut v, START, .Some(after(2)), after(5))
+            quick && v.looks_at(after(5)) == .Some(after(6))
+        }
+    }
+}
+
+test "a clock put back has the agents looked at" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            a_read_came(mut v, START, .Some(after(10)))
+            v.is_to_look(after(-3600))
+        }
+    }
+}
+
+test "the loop sleeps until the soonest thing it is waiting for" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert on_a_screen(20) { mut v =>
+            a_read_came(mut v, START, .Some(at_ms(400)))
+            let looks = v.next(START) == .Some(at_ms(400))
+            a_read_came(mut v, START, .None)
+            // The age on ark's line turns over at the next second, as a look falls due.
+            let _ = drawn(mut v, 80, 20, at_ms(1250))
+            looks && v.redraws_at() == .Some(at_ms(2000))
+        }
+    }
+}
+
+test "a mark that says nothing vouches for a project is drawn when it lapses" {
+    let config = only_ark()
+    config.projects[0].poll = .Never
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = Standing.new(config)
+        let found = ask(mut s, .Read(.Everything), START, script([], tracker("ark", "[{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"open\"}]")))
+        let v = View { clock: .Moves, forest: bdi.view.Forest.new(s.unseen(START), .All), polling: Polling.new(config, .Moves, START), settled_at: .None, drawn_at: START }
+        let _ = v.polling.sends(after(1))
+        // Asked for at the start and back five seconds later, which is when it was vouched for.
+        let _ = v.collected(config, move found, after(5))
+        let at_a_minute = drawn(mut v, 80, 10, after(61))
+        assert at_a_minute[0].contains("✓ 1m ago") && v.redraws_at() == .Some(after(65))
+        assert drawn(mut v, 80, 10, after(65))[0].contains("? 1m ago") && v.redraws_at() == .Some(after(120))
+    }
+}
+
+test "a read asked for turns the mark on its project's line, and one behind another waits its turn" {
+    let both = configured()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = Standing.new(both)
+        let trackers = tracker("ark", "[{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"open\"}]")
+        trackers.append_cloned(tracker("dun", "[{\"id\":\"dun-1\",\"title\":\"\",\"status\":\"open\"}]"))
+        let v = View { clock: .Moves, forest: bdi.view.Forest.new(s.unseen(START), .All), polling: Polling.new(both, .Moves, START), settled_at: .None, drawn_at: START }
+        let found = ask(mut s, .Read(.Everything), START, script([], trackers))
+        let first = drawn(mut v, 80, 10, START)
+        assert first[0] == "▾ ark  ⠋" && first[1] == "▾ dun  ⠋"
+        let _ = v.polling.sends(after(1))
+        assert v.collected(both, move found, after(1))
+        let read = drawn(mut v, 80, 10, after(1))
+        assert read[0].contains("✓ 1s ago") && read[2].contains("✓ 1s ago")
+        v.polling.ask_for_what_is_due(after(31))
+        assert v.redraws_at() is .Some(at) && at.ns <= after(31).ns
+        let asked = drawn(mut v, 80, 10, after(31))
+        assert !asked[0].contains("✓") && asked[0].contains("30s ago") == false && asked[0].contains("31s ago") && !asked[2].contains("✓")
+        // The mark turns every frame while a read is awaited, and says once it has been too long.
+        assert v.redraws_at() is .Some(turns) && turns.ns - after(31).ns <= 80_000_000
+        assert drawn(mut v, 80, 10, after(61))[0].contains("⠿ 1m ago")
+        assert v.redraws_at() == .Some(after(120))
+        assert v.polling.sends(after(61)) == .Some(.One(ARK)) && v.polling.sends(after(61)).is_none()
+        assert v.collected(both, Collected { to: .Read(.One(ARK)), seen: .None, asked_at: after(61), agents_due_at: .None, read: [(ARK, .None)] }, after(61))
+        let back = drawn(mut v, 80, 10, after(61))
+        assert back[0].contains("✓ 0s ago") && back[2].contains("⠿ 1m ago")
+    }
+}
+
+test "a project a look had read is asked for when that runs out, unless a read of its own is on its way" {
+    let both = configured()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for is_on_its_way in [true, false] {
+            let v = View { clock: .Moves, forest: bdi.view.Forest.new(Standing.new(both).unseen(START), .All), polling: read_once(both), settled_at: .None, drawn_at: START }
+            if is_on_its_way {
+                v.polling.awaited.push(Awaited { wanted: .One(DUN), asked_at: after(2) })
+                assert v.polling.sends(after(3)) == .Some(.One(DUN))
+            }
+            let _ = v.collected(both, Collected { to: .Look, seen: .None, asked_at: after(3), read: [(DUN, .Some(after(5)))] }, after(4))
+            v.polling.ask_for_what_is_due(after(6))
+            // Either way it is waited for once.
+            assert v.polling.awaited.len() == 1 && v.polling.awaited[0].wanted == .One(DUN)
+        }
+    }
+}
+
+test "a line that is not on the screen makes nothing due" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert on_a_screen(3) { mut v =>
+            v.settled_at = .None
+            let is_due = v.redraws_at().is_some()
+            let _ = v.press(.End)
+            let scrolled = drawn(mut v, 80, 3, START)
+            let is_gone = !scrolled[0].contains("▾ ark") && v.redraws_at().is_none()
+            let _ = v.press(.Home)
+            let back = drawn(mut v, 80, 3, after(8))
+            is_due && is_gone && back[0].contains("✓ 8s ago") && v.redraws_at() == .Some(after(9))
+        }
+    }
+}
+
+test "a line with no room for its age is dated as it stands once there is room" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let cramped = drawn(mut v, 16, 10, START)
+            !cramped[0].contains("ago") && drawn(mut v, 80, 10, after(4))[0].contains("4s ago")
+        }
+    }
+}
+
+test "the notice settled at the start has the screen drawn again when it goes" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert on_a_screen(3) { mut v =>
+            let _ = v.press(.End)
+            let said = drawn(mut v, 80, 3, START)
+            let is_due = v.redraws_at() == .Some(after(60))
+            let gone = drawn(mut v, 80, 3, after(60))
+            said[2].contains("every project is polled") && is_due && !gone[2].contains("polled") && v.redraws_at().is_none()
+        }
+    }
+}
+
+test "a screen drawn again as it was sends the terminal nothing to draw" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let size = bdi.grid.Size { columns: 80, rows: 10 }
+            let was = v.forest.draw(size, v.polling.asking(START), bdi.view.Foot {}, START)
+            let again = v.forest.draw(size, v.polling.asking(START), bdi.view.Foot {}, START)
+            let sent = std.text.from_utf8_lossy(again.after(was).view_of())
+            !sent.contains("ark") && !sent.contains("H")
+        }
+    }
+}
+
+test "what a read moved is drawn, and a project it found empty loses its line" {
+    let both = configured()
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = Standing.new(both)
+        let rows = "[{\"id\":\"ark-1\",\"title\":\"Tar the hull\",\"status\":\"open\"}]"
+        let trackers = tracker("ark", rows)
+        trackers.append_cloned(tracker("dun", "[]"))
+        let v = View { clock: .Moves, forest: bdi.view.Forest.new(s.unseen(START), .All), polling: Polling.new(both, .Moves, START), settled_at: .None, drawn_at: START }
+        assert drawn(mut v, 80, 10, START)[1].contains("dun")
+        let _ = v.collected(both, ask(mut s, .Read(.Everything), START, script([], trackers)), START)
+        let first = drawn(mut v, 80, 10, START)
+        assert first[1].contains("Tar the hull") && !std.text.join(first, "\n").contains("dun")
+        let moved = ask(mut s, .Read(.One(ARK)), after(5), script([], tracker("ark", rows.replace("Tar", "Scrape"))))
+        assert v.collected(both, move moved, after(5)) && drawn(mut v, 80, 10, after(5))[1].contains("Scrape the hull")
+    }
+}
+
+// Searching.
+
+test "a search counts from where the reader stood when the prompt went up" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let _ = v.press(.Down)
+            typed(mut v, "/ark-")
+            let next = stands_on(v) == "ark-3"
+            typed(mut v, "2")
+            next && stands_on(v) == "ark-2"
+        }
+    }
+}
+
+test "the prompt says what is typed, and says nothing else until it is left" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/")
+            let empty = foot(mut v) == "/"
+            typed(mut v, "splice")
+            let _ = v.press(.Control('g'))
+            let is_up = foot(mut v) == "/splice"
+            let _ = v.press(.Enter)
+            empty && is_up && foot(mut v).ends_with("ark · ark-1 · match 1 of 2")
+        }
+    }
+}
+
+test "control t goes back a match from the prompt, and neither step does anything with nothing typed" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/")
+            let idle = v.press(.Control('g')) == .Nothing && v.press(.Control('t')) == .Nothing
+            typed(mut v, "ark-")
+            let _ = v.press(.Control('g'))
+            let on = stands_on(v)
+            let _ = v.press(.Control('t'))
+            idle && on == "ark-3" && stands_on(v) == "ark-2"
+        }
+    }
+}
+
+test "rubbing the prompt out puts the forest and the reader back" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let _ = v.press(.Home)
+            let _ = v.press(.Text(" "))
+            let shut = drawn(mut v, 80, 10, START)
+            typed(mut v, "/t")
+            let opened = drawn(mut v, 80, 10, START)
+            let _ = v.press(.Backspace)
+            let back = drawn(mut v, 80, 10, START)
+            !shut[1].contains("ark-1") && opened[1].contains("ark-1") && back.slice(0, 9) == shut.slice(0, 9) && v.said.is_none() && v.search.is_some()
+        }
+    }
+}
+
+test "an edit is searched for, and moving the cursor is not" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/rk-3x")
+            let nowhere = stands_on(v) == "ark-1"
+            let _ = v.press(.Left)
+            let still = stands_on(v) == "ark-1"
+            let _ = v.press(.Delete)
+            nowhere && still && stands_on(v) == "ark-3"
+        }
+        assert a_view { mut v =>
+            typed(mut v, "/ark-")
+            let _ = v.press(.Control('g'))
+            let on = stands_on(v)
+            v.press(.Home) == .Draw && on == "ark-3" && stands_on(v) == on
+        }
+    }
+}
+
+test "an edit that changes nothing draws nothing" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/hull")
+            v.press(.End) == .Nothing && v.press(.Control('k')) == .Nothing && v.press(.Delete) == .Nothing && v.press(.Left) == .Draw
+        }
+    }
+}
+
+test "a search that finds nothing, or was for nothing, leaves the reader where they were" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let _ = v.press(.Down)
+            typed(mut v, "/gangplank")
+            let _ = v.press(.Enter)
+            let is_said = foot(mut v).ends_with("nothing matches \"gangplank\"") && stands_on(v) == "ark-2"
+            typed(mut v, "/")
+            let _ = v.press(.Enter)
+            is_said && v.said.is_none() && stands_on(v) == "ark-2" && !foot(mut v).contains("match")
+        }
+        // Nothing has been sought, so there is no next one.
+        assert a_view { mut v => v.press(.Text("n")) == .Nothing && v.press(.Text("N")) == .Nothing && stands_on(v) == "ark-1" && v.said.is_none() }
+        assert a_view { mut v =>
+            let _ = v.press(.Down)
+            typed(mut v, "/hull")
+            let _ = v.press(.Escape)
+            stands_on(v) == "ark-2" && v.search.is_none() && !foot(mut v).contains("match")
+        }
+    }
+}
+
+test "what a search came to stays said when a read lands" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            typed(mut v, "/hull")
+            let _ = v.press(.Enter)
+            a_read_came(mut v, after(2), .None)
+            foot(mut v).ends_with("ark · ark-3 · the only match")
+        }
+    }
+}
+
+test "a paste away from the prompt keeps the prompt's own line break out and presses nothing" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let _ = v.press(.Pasted("jjq"))
+            let still = stands_on(v) == "ark-1"
+            typed(mut v, "/")
+            let _ = v.press(.Pasted("ark-3\n"))
+            still && at_the_prompt(v) == "ark-3|" && stands_on(v) == "ark-3"
+        }
+    }
+}
+
+test "a press that is no step of a search keeps open what the last step opened" {
+    let rows = r#"[{"id":"ark-1","title":"","status":"open"},{"id":"ark-1.1","title":"","status":"open","parent":"ark-1","dependencies":[{"depends_on_id":"ark-1","type":"parent-child"}]},{"id":"ark-2","title":"","status":"open"}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, std.sys.MemFs } {
+        for (key, is_kept) in [(bdi.terminal.Key.Text("z"), true), (.Text("k"), true), (.Text("?"), true), (.Text("n"), false), (.Text("/"), false)] {
+            let s = Standing.new(only_ark())
+            let v = View { clock: .Moves, forest: bdi.view.Forest.new(s.unseen(START), .All), polling: Polling.new(only_ark(), .Moves, START), settled_at: .None, drawn_at: START }
+            let _ = v.collected(only_ark(), ask(mut s, .Read(.Everything), START, script([], tracker("ark", rows))), START)
+            typed(mut v, "/ark-1.1")
+            let _ = v.press(.Enter)
+            let _ = v.press(key)
+            if v.search.is_none() { typed(mut v, "/") }
+            typed(mut v, "ark-2")
+            assert stands_on(v) == "ark-2" && std.text.join(drawn(mut v, 80, 10, START), "\n").contains("○ .1") == is_kept
+        }
+    }
+}
+
+test "a bead focused on is said at the foot until the forest is whole again" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert a_view { mut v =>
+            let _ = v.press(.Text("F"))
+            let focused = foot(mut v)
+            let _ = v.press(.Text("F"))
+            focused.contains("F whole forest") && focused.ends_with("showing focused beads") && !foot(mut v).contains("focus")
+        }
+    }
+}

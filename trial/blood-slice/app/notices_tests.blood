@@ -1,0 +1,32 @@
+/// What the foot is given to warn of.
+namespace bdi.app
+
+/// The notices of a view over agents that answered as `provider` says.
+priv fn noticed(provider: bdi.agents.Provider, is_guessed: bool, now: std.time.Timestamp) -> Vec<bdi.view.Notice> needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { std.sys.MemFs } {
+        let v = view()
+        v.forest.ground.seen.report.snapshot.provider = provider.clone()
+        v.forest.ground.seen.report.config.named_without_git = is_guessed
+        v.notices(now)
+    }
+}
+
+priv fn session(name: str, is_answering: bool) -> bdi.agents.Session { bdi.agents.Session { name: name.clone(), is_answering } }
+
+test "what empties the most of the screen is told first, and what was settled at the start last" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        assert noticed(.NotAnswering, true, after(1)) == [bdi.view.Notice.AgentsUnknown, .NamedWithoutGit, .NotHearingOfChanges].to_vec()
+        let some = bdi.agents.Provider.Answering([session("default", true), session("quay", false), session("loft", false)])
+        assert noticed(some, true, after(1)) == [bdi.view.Notice.SessionUnanswered("quay"), .SessionUnanswered("loft"), .NamedWithoutGit, .NotHearingOfChanges].to_vec()
+        // The rest stand for as long as they are so.
+        assert noticed(.NotAnswering, true, after(60)) == [bdi.view.Notice.AgentsUnknown, .NamedWithoutGit].to_vec()
+    }
+}
+
+test "agents that answered, or that nobody installed, are nothing to warn of" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for provider in [bdi.agents.Provider.Absent, .Answering([session("default", true)]), .Answering([])] {
+            assert noticed(provider, false, after(1)) == [bdi.view.Notice.NotHearingOfChanges].to_vec() && noticed(provider, false, after(60)).is_empty()
+        }
+    }
+}

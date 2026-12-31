@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -651,8 +651,9 @@ struct Watcher {
     /// The projects whose hold is up, which this run reads for itself until
     /// a watcher answers for them again.
     given_up: BTreeSet<String>,
-    /// The projects a wait ran out on, which no wait is spent on again
-    /// until a watcher answers for them.
+    /// The projects a wait ran out on, or a silent watcher was given up on
+    /// before answering for. No wait is spent on one again until a watcher
+    /// answers for it.
     slow_to_answer: BTreeSet<String>,
     /// The hold the watcher's going began, which nothing times yet.
     untimed: Option<u64>,
@@ -912,6 +913,18 @@ impl Watcher {
             unanswered.extend(self.given_up.iter().cloned());
         }
         unanswered
+    }
+
+    /// The watcher has said nothing for its patience, so it is given up on.
+    /// Every project it has left unanswered has had its wait, whether or not
+    /// a caller's own ran out first.
+    fn fell_silent(&mut self) {
+        let unanswered = self
+            .asked
+            .iter()
+            .filter(|project| !self.current.contains_key(*project));
+        self.slow_to_answer.extend(unanswered.cloned());
+        self.hang_up();
     }
 
     /// What a wait that ran out on a project says of it. A run that stays
@@ -1227,7 +1240,10 @@ fn watch(
         // reader.
         let (taken, telling) = {
             let mut said = shared.said();
-            let taken = heard.and_then(|line| said.take(line));
+            if matches!(&heard, Err(ended) if ended.kind() == ErrorKind::TimedOut) {
+                said.fell_silent();
+            }
+            let taken = heard.ok().and_then(|line| said.take(line));
             let telling = taken.as_ref().and_then(|moved| {
                 let staying = staying?;
                 Some((staying, staying.tells.of(&said, moved.as_ref()?)?))
@@ -1281,19 +1297,19 @@ fn connected_to(at: &Path, patience: Duration) -> Option<(UnixStream, BufReader<
     // watcher takes it or the run exits.
     thread::spawn(move || connected.send(UnixStream::connect(at)));
     let to = connection.recv_timeout(patience).ok()?.ok()?;
-    bounded(to.set_write_timeout(Some(patience)))?;
+    bounded(to.set_write_timeout(Some(patience))).ok()?;
     let from = BufReader::new(to.try_clone().ok()?);
     Some((to, from))
 }
 
-/// Nothing where a timeout could not be set on a connection. macOS refuses
+/// Fails where a timeout could not be set on a connection. macOS refuses
 /// every option on a connection closed both ways, as one is once the
 /// watcher has gone, and such a connection never waits: a read takes what
 /// the watcher sent before it went, and a write fails at once.
-fn bounded(set: std::io::Result<()>) -> Option<()> {
+fn bounded(set: io::Result<()>) -> io::Result<()> {
     match set {
-        Err(refused) if refused.kind() != ErrorKind::InvalidInput => None,
-        _ => Some(()),
+        Err(refused) if refused.kind() != ErrorKind::InvalidInput => Err(refused),
+        _ => Ok(()),
     }
 }
 
@@ -1303,7 +1319,7 @@ fn bounded(set: std::io::Result<()>) -> Option<()> {
 /// the way are passed over, and count against the patience.
 fn answered(from: &mut BufReader<UnixStream>, patience: Duration) -> bool {
     let giving_up = Instant::now() + patience;
-    while let Some(line) = finished_before(from, giving_up) {
+    while let Ok(line) = finished_before(from, giving_up) {
         if !line.starts_with(b"{") {
             return true;
         }
@@ -1312,10 +1328,10 @@ fn answered(from: &mut BufReader<UnixStream>, patience: Duration) -> bool {
 }
 
 /// The next line the watcher finishes sending on `from` before
-/// `giving_up`. Nothing where it finished none, closed the connection, or
-/// sent something that is not a line about a watch.
-fn next(from: &mut BufReader<UnixStream>, giving_up: Instant) -> Option<Line> {
-    line_of(&finished_before(from, giving_up)?)
+/// `giving_up`. Fails as [`finished_before`] does, and where it sent
+/// something that is not a line about a watch.
+fn next(from: &mut BufReader<UnixStream>, giving_up: Instant) -> io::Result<Line> {
+    line_of(&finished_before(from, giving_up)?).ok_or_else(|| ErrorKind::InvalidData.into())
 }
 
 /// What one line the watcher sent says. Nothing where it is not a line
@@ -1347,29 +1363,35 @@ fn line_of(text: &[u8]) -> Option<Line> {
 }
 
 /// The next line the watcher finishes sending on `from` before
-/// `giving_up`, without its newline. Nothing where it finished none or
-/// closed the connection.
-fn finished_before(from: &mut BufReader<UnixStream>, giving_up: Instant) -> Option<Vec<u8>> {
+/// `giving_up`, without its newline. Fails with [`ErrorKind::TimedOut`]
+/// where it finished none by then, and with another kind where the
+/// connection closed or could not be read.
+fn finished_before(from: &mut BufReader<UnixStream>, giving_up: Instant) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     loop {
         let left = giving_up
             .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())?;
+            .filter(|left| !left.is_zero())
+            .ok_or(ErrorKind::TimedOut)?;
         bounded(from.get_ref().set_read_timeout(Some(left)))?;
         // Linux never restarts a socket read with a timeout after a signal.
         let arrived = match from.fill_buf() {
             Ok(arrived) => arrived,
             Err(failed) if failed.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => return None,
+            // How a socket read's own timeout running out is reported.
+            Err(failed) if failed.kind() == ErrorKind::WouldBlock => {
+                return Err(ErrorKind::TimedOut.into())
+            }
+            Err(failed) => return Err(failed),
         };
         if arrived.is_empty() {
-            return None;
+            return Err(ErrorKind::UnexpectedEof.into());
         }
         match arrived.iter().position(|&byte| byte == b'\n') {
             Some(end) => {
                 line.extend_from_slice(&arrived[..end]);
                 from.consume(end + 1);
-                return Some(line);
+                return Ok(line);
             }
             None => {
                 let taken = arrived.len();
@@ -3556,9 +3578,12 @@ path = "/srv/work/dunwich"
         (at, connections)
     }
 
+    /// A patience no test waits out, so that a wait lasting it never ends.
+    const ENDLESS_PATIENCE: Duration = Duration::from_secs(60 * 60);
+
     /// What a run that stays, as `bdi gates` does, hears from the watcher
-    /// at `at`, with [`SHORT_PATIENCE`].
-    fn staying_at(at: &Path) -> Arc<Shared> {
+    /// at `at`, hanging up once it has said nothing for `patience`.
+    fn staying_at(at: &Path, patience: Duration) -> Arc<Shared> {
         let (telling, _told) = mpsc::channel::<Heard>();
         let staying = Staying {
             report: Box::new(telling),
@@ -3572,9 +3597,36 @@ path = "/srv/work/dunwich"
             Some(at),
             ["dunwich"],
             Finished::Whole,
-            SHORT_PATIENCE,
+            patience,
             Some(staying),
         )
+    }
+
+    /// Have each wait on `shared` last `patience`, whatever the patience the
+    /// watcher is heard with, so that a test says which of the two runs out.
+    fn wait_for(shared: &Shared, patience: Duration) {
+        shared.said().patience = patience;
+    }
+
+    /// Whether `shared` leaves dunwich unanswered without waiting, where a
+    /// wait would be endless.
+    fn is_not_waited_on(shared: &Arc<Shared>) -> bool {
+        wait_for(shared, ENDLESS_PATIENCE);
+        let (answering, answer) = mpsc::channel();
+        let asked = Arc::clone(shared);
+        thread::spawn(move || {
+            answering.send(
+                asked
+                    .answer_within("dunwich", ENDLESS_PATIENCE)
+                    .told()
+                    .is_none(),
+            )
+        });
+        answer.recv_timeout(A_MOMENT) == Ok(true)
+    }
+
+    fn silent_until_hung_up_on(mut connection: UnixStream) {
+        let _ = connection.read_to_end(&mut Vec::new());
     }
 
     /// A run that stays connects again once it has hung up, and `bdi gates`
@@ -3582,10 +3634,10 @@ path = "/srv/work/dunwich"
     #[test]
     fn a_project_a_wait_ran_out_on_is_not_waited_on_again() {
         let (at, connections) = a_watcher_answering_after_the_first("watched-slow", |_, silent| {
-            thread::sleep(A_MOMENT);
-            drop(silent);
+            silent_until_hung_up_on(silent);
         });
-        let shared = staying_at(&at);
+        let shared = staying_at(&at, ENDLESS_PATIENCE);
+        wait_for(&shared, SHORT_PATIENCE);
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
         assert!(shared
             .answer_within("dunwich", SHORT_PATIENCE)
@@ -3597,36 +3649,90 @@ path = "/srv/work/dunwich"
             "connected again"
         );
 
-        let asked = Instant::now();
+        assert!(is_not_waited_on(&shared), "waited again");
+        shared.stop();
+    }
+
+    #[test]
+    fn a_project_a_watcher_was_hung_up_on_before_answering_for_is_not_waited_on_again() {
+        let (at, connections) =
+            a_watcher_answering_after_the_first("watched-slow-hung-up-on", |_, mut alive| {
+                while writeln!(alive, r#"{{"line":"alive"}}"#).is_ok() {
+                    thread::sleep(SHORT_PATIENCE / 100);
+                }
+            });
+        let shared = staying_at(&at, SHORT_PATIENCE);
+        wait_for(&shared, ENDLESS_PATIENCE);
+        assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
         assert!(shared
-            .answer_within("dunwich", SHORT_PATIENCE)
+            .answer_within("dunwich", ENDLESS_PATIENCE)
             .told()
             .is_none());
+        assert_eq!(
+            connections.recv_timeout(A_MOMENT),
+            Ok(()),
+            "connected again"
+        );
 
-        let waited = asked.elapsed();
-        assert!(waited < SHORT_PATIENCE / 2, "waited {waited:?}");
+        assert!(is_not_waited_on(&shared), "waited again");
         shared.stop();
+    }
+
+    /// A watcher that has gone quiet is not one still reading, from the
+    /// moment it is given up on.
+    #[test]
+    fn a_one_shot_reads_for_itself_as_soon_as_a_watcher_once_heard_is_given_up_on() {
+        let (run, mut watcher) = UnixStream::pair().expect("a pair of sockets");
+        let from = BufReader::new(run.try_clone().expect("a second handle"));
+        let shared = listening(None, ["dunwich"], Finished::Whole, ENDLESS_PATIENCE, None);
+        assert!(shared.said().connected(run));
+        writeln!(watcher, r#"{{"line":"alive"}}"#).expect("the run reads");
+
+        watch(from, &shared, SHORT_PATIENCE, None);
+
+        assert!(matches!(
+            shared.answer_within("dunwich", Duration::ZERO),
+            Reply::Unanswered
+        ));
     }
 
     #[test]
     fn a_project_a_wait_shorter_than_the_patience_ran_out_on_is_not_waited_on_again() {
         let (at, connections) =
             a_watcher_answering_after_the_first("watched-slow-short", |_, _| {});
-        let shared = staying_at(&at);
+        let shared = staying_at(&at, ENDLESS_PATIENCE);
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
         assert!(shared
-            .answer_within("dunwich", SHORT_PATIENCE / 2)
+            .answer_within("dunwich", SHORT_PATIENCE)
             .told()
             .is_none());
 
-        let asked = Instant::now();
-        assert!(shared
-            .answer_within("dunwich", SHORT_PATIENCE / 2)
-            .told()
-            .is_none());
+        assert!(is_not_waited_on(&shared), "waited again");
+        shared.stop();
+    }
 
-        let waited = asked.elapsed();
-        assert!(waited < SHORT_PATIENCE / 4, "waited {waited:?}");
+    /// A watcher started again has not been slow, so the run waits for it.
+    #[test]
+    fn a_project_whose_watcher_went_before_answering_is_waited_on_again() {
+        let at = a_socket("watched-went-unanswered");
+        let watcher = UnixListener::bind(&at).expect("the socket is ours");
+        let (connected, connections) = mpsc::channel();
+        thread::spawn(move || {
+            let (went, _) = watcher.accept().expect("the run connects");
+            drop(went);
+            let (mut back, _) = watcher.accept().expect("the run connects again");
+            BufReader::new(&back)
+                .read_line(&mut String::new())
+                .expect("the run watches again");
+            connected.send(()).expect("the test is waiting");
+            thread::sleep(SHORT_PATIENCE / 5);
+            writeln!(back, "{}", fresh("dunwich", json!("ok"))).expect("sent");
+            silent_until_hung_up_on(back);
+        });
+        let shared = staying_at(&at, ENDLESS_PATIENCE);
+        assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
+
+        assert!(shared.answer_within("dunwich", A_MOMENT).told().is_some());
         shared.stop();
     }
 
@@ -3642,7 +3748,8 @@ path = "/srv/work/dunwich"
                     thread::sleep(A_MOMENT);
                 }
             });
-        let shared = staying_at(&at);
+        let shared = staying_at(&at, ENDLESS_PATIENCE);
+        wait_for(&shared, SHORT_PATIENCE);
         assert_eq!(connections.recv_timeout(A_MOMENT), Ok(()));
         assert!(shared
             .answer_within("dunwich", SHORT_PATIENCE)
@@ -3659,8 +3766,9 @@ path = "/srv/work/dunwich"
             "connected again"
         );
 
+        wait_for(&shared, ENDLESS_PATIENCE);
         assert!(shared
-            .answer_within("dunwich", SHORT_PATIENCE)
+            .answer_within("dunwich", ENDLESS_PATIENCE)
             .told()
             .is_some());
         shared.stop();
@@ -3739,7 +3847,7 @@ path = "/srv/work/dunwich"
 
         let line = reading.join().expect("the read ends");
         assert!(handled.load(Ordering::Relaxed), "a signal arrived");
-        assert!(matches!(line, Some(Line::Freshness { .. })));
+        assert!(matches!(line, Ok(Line::Freshness { .. })));
     }
 
     #[test]

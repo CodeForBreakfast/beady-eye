@@ -1,0 +1,9 @@
+Package {
+    name: "bdi"
+    version: "0.1.0"
+    entry: "bdi.main"
+    toolchain: "0.0.28"
+    caps: [.Fs, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
+    deps: []
+    ffi: Ffi { symbols: ["unlockpt", "ptsname_r"] }
+}

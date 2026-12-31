@@ -1,0 +1,480 @@
+namespace bdi.tracker
+
+/// How each row of a project's tracker is read.
+pub struct Reading {
+    pub join: bdi.config.Join
+    pub badges: Vec<bdi.config.Badge>
+    /// The repository a gate naming none waits in.
+    pub repo: Option<str>
+}
+
+/// Why a row could not be read: which member of it, and what was wrong with that.
+priv struct Misread { key: str, said: str }
+
+/// One value of a row, or the several an array holds.
+priv enum Held { One(str), Several(Vec<str>) }
+
+/// What `node` holds that a badge can read: text with something in it, a number, a truth or a
+/// list of them.
+priv fn held(node: std.json.DocNode) -> Option<Held> {
+    if text_of(node) is .Some(text) { return .Some(.One(text)) }
+    if !node.is_array() { return .None }
+    let texts: Vec<str> = []
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if text_of(elem) is .Some(text) { texts.push(text) }
+    }
+    .Some(.Several(texts))
+}
+
+priv fn text_of(node: std.json.DocNode) -> Option<str> {
+    match node.kind() {
+        .Str => {
+            let text = node.as_str() ?? ""
+            if text.is_empty() { .None } else { .Some(text) }
+        }
+        .Number | .Bool => .Some(compact(node)),
+        _ => .None,
+    }
+}
+
+/// `node` written with no space in it and each object's members in the order of their names.
+priv fn compact(node: std.json.DocNode) -> str {
+    let out = std.bytes.Bytes.new()
+    push_compact(mut out, node)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_compact(mut out: std.bytes.Bytes, node: std.json.DocNode) {
+    match node.kind() {
+        .Array => {
+            out.push_str("[")
+            let elems = node.elems()
+            let is_first = true
+            while elems.next(node) is .Some(elem) {
+                if !is_first { out.push_str(",") }
+                is_first = false
+                push_compact(mut out, elem)
+            }
+            out.push_str("]")
+        }
+        .Object => {
+            let names: Vec<str> = []
+            let fields = node.fields()
+            while fields.next(node) is .Some(field) {
+                let name = field.key_str()
+                if !names.contains(name) { names.push(move name) }
+            }
+            names.sort()
+            out.push_str("{")
+            for i in 0..names.len() {
+                if i > 0 { out.push_str(",") }
+                std.json.push_str(mut out, names[i])
+                out.push_str(":")
+                if node.get(names[i]) is .Some(value) { push_compact(mut out, value) }
+            }
+            out.push_str("}")
+        }
+        .Str => std.json.push_str(mut out, node.as_str() ?? "")
+        _ => out.push_bytes(node.raw_bytes())
+    }
+}
+
+/// The object `text` spells, where it spells one.
+priv fn object_spelled(text: str) -> Option<std.json.Doc> {
+    if !std.text.trim_start_view(text).starts_with("{") { return .None }
+    let doc = std.json.Doc.new()
+    std.json.Doc.parse_into(mut doc, text) catch { std.json.Bad { .. } => return .None }
+    .Some(move doc)
+}
+
+/// The member `name` of `node`, which is an object or, as some versions of bd write one, a string
+/// spelling an object.
+priv fn member_held(node: std.json.DocNode, name: str) -> Option<Held> {
+    if node.is_object() { return if node.get(name) is .Some(value) { held(value) } else { .None } }
+    let .Some(text) = node.as_str() else { return .None }
+    let .Some(doc) = object_spelled(text) else { return .None }
+    if doc.root().get(name) is .Some(value) { held(value) } else { .None }
+}
+
+priv fn is_an_object_either_way(node: std.json.DocNode) -> bool {
+    if node.is_object() { return true }
+    if node.as_str() is .Some(text) { object_spelled(text).is_some() } else { false }
+}
+
+/// A bead and the row it was read from, for the badges to look a key up in both.
+priv struct Row {
+    bead: Bead
+    node: std.json.DocNode
+    metadata: Option<std.json.DocNode>
+    /// The repository the bead waits in though its metadata does not say so.
+    repo: Option<str>
+}
+
+const METADATA: str = "metadata."
+
+/// What the row holds under `key`, looked up as one name and then as a member of each object a
+/// dot in it could be naming, the last dot first.
+priv fn Row.held_under(r: Row, key: str) -> Vec<Held> {
+    let found: Vec<Held> = []
+    if r.node.get(key) is .Some(node) && !is_an_object_either_way(node) {
+        if held(node) is .Some(value) { found.push(move value) }
+    }
+    let end = key.len()
+    while end > 0 {
+        let .Ok(dot) = (try std.text.rfind(key[..end], ".")) else { break }
+        let field = key[..dot].clone()
+        if field != "metadata" && r.node.get(field) is .Some(node) {
+            if member_held(node, key[dot + 1..]) is .Some(value) { found.push(move value) }
+        }
+        end = dot
+    }
+    found
+}
+
+priv fn Row.in_metadata(r: Row, key: str) -> Option<Held> {
+    if !key.starts_with(METADATA) { return .None }
+    let .Some(metadata) = r.metadata else { return .None }
+    if metadata.get(key[METADATA.len()..]) is .Some(node) { held(node) } else { .None }
+}
+
+/// The one value the bead has under `key`, or nothing where it has none, or an object.
+priv fn Row.value(r: Row, key: str) -> Option<str> {
+    let text: Option<str> = match key {
+        "id" => .Some(r.bead.id.clone()),
+        "title" => .Some(r.bead.title.clone()),
+        "issue_type" => .Some(r.bead.issue_type.clone()),
+        "parent" => r.bead.parent.clone(),
+        "created_by" | "assignee" | "description" | "notes" => {
+            if r.node.get(key) is .Some(node) { node.as_str() } else { .None }
+        }
+        _ => {
+            for value in r.held_under(key) {
+                if value is .One(text) { return .Some(text.clone()) }
+            }
+            if key == "metadata.repo" && r.repo.is_some() { return r.repo.clone() }
+            return if r.in_metadata(key) is .Some(.One(text)) { .Some(text.clone()) } else { .None }
+        }
+    }
+    let .Some(text) = text else { return .None }
+    if text.is_empty() || object_spelled(text).is_some() { .None } else { .Some(text) }
+}
+
+/// Every value the bead has under `key`, where one that is a list has several.
+priv fn Row.values(r: Row, key: str) -> Vec<str> {
+    if r.value(key) is .Some(value) { return [value] }
+    for value in r.held_under(key) {
+        if value is .Several(texts) && !texts.is_empty() { return texts.clone() }
+    }
+    if r.in_metadata(key) is .Some(.Several(texts)) { return texts.clone() }
+    []
+}
+
+/// Whether a value under the condition's field fits its pattern. A field the bead has not got
+/// reads as empty.
+priv fn Row.meets(r: Row, condition: bdi.config.Condition) -> bool {
+    let values = r.values(condition.field)
+    if values.is_empty() { return condition.pattern.takes("").is_some() }
+    for value in values {
+        if condition.pattern.takes(value).is_some() { return true }
+    }
+    false
+}
+
+priv fn Row.lets(r: Row, badge: bdi.config.Badge) -> bool {
+    for condition in badge.when {
+        if !r.meets(condition) { return false }
+    }
+    for condition in badge.unless {
+        if r.meets(condition) { return false }
+    }
+    true
+}
+
+/// A template filled in, and whether every name in it stood for something.
+priv struct Filled { text: str, whole: bool }
+
+/// `template` with each `{}` standing for `value`, and each `{name}` for what the badge's pattern
+/// took under that name or else for the bead's value under it. A name that is neither is left as
+/// it was written. What is placed is never read again.
+priv fn Row.fill(r: Row, template: str, value: str, taken: Option<bdi.pattern.Found>) -> Filled {
+    let out = ""
+    let whole = true
+    let from: u64 = 0
+    while (try template.find_from("}", from)) is .Ok(close) {
+        let open: Option<u64> = try std.text.rfind(template[from..close], "{")
+        let .Some(open) = open else {
+            out.push(template[from..close + 1])
+            from = close + 1
+            continue
+        }
+        let name = template[from + open + 1..close].clone()
+        let captured: Option<str> = if taken is .Some(found) { found.named(value, name) } else { .None }
+        let placed: Option<str> = if name.is_empty() { .Some(value.clone()) } else if captured.is_some() { captured } else { r.value(name) }
+        out.push(template[from..from + open])
+        match placed {
+            .Some(text) => out.push(text)
+            .None => {
+                whole = false
+                out.push(template[from + open..close + 1])
+            }
+        }
+        from = close + 1
+    }
+    out.push(template[from..])
+    Filled { text: out, whole }
+}
+
+/// The badges the row draws. Those on one key are tried in the order they are configured, and the
+/// first that reads the value is the only one of them drawn.
+priv fn Row.badges(r: Row, badges: Vec<bdi.config.Badge>) -> Badges {
+    let found = Badges {}
+    let read: Vec<str> = []
+    for badge in badges {
+        if read.contains(badge.key) { continue }
+        let .Some(value) = r.value(badge.key) else { continue }
+        if !r.lets(badge) { continue }
+        let taken: Option<bdi.pattern.Found> = if badge.matching is .Some(pattern) { pattern.takes(value) } else { .None }
+        if badge.matching.is_some() && taken.is_none() { continue }
+        read.push(badge.key.clone())
+        let link = r.whole_of(badge.link, value, taken)
+        if badge.link.is_some() && link.is_none() { found.undrawn.push(.Link { key: badge.key.clone() }) }
+        let short = r.whole_of(badge.short, value, taken)
+        if badge.short.is_some() && short.is_none() { found.undrawn.push(.Short { key: badge.key.clone() }) }
+        found.drawn.push(Badged {
+            key: badge.key.clone(), text: r.fill(badge.render, value, taken).text, short, link, colour: badge.colour
+            drawn_on: badge.drawn_on
+        })
+    }
+    found
+}
+
+/// `template` filled in, or nothing where a name in it stood for nothing.
+priv fn Row.whole_of(r: Row, template: Option<str>, value: str, taken: Option<bdi.pattern.Found>) -> Option<str> {
+    let .Some(template) = template else { return .None }
+    let filled = r.fill(template, value, taken)
+    if filled.whole { .Some(filled.text) } else { .None }
+}
+
+// The members of a row, each as the type it has to be. One written as null reads as one left out.
+
+priv fn member(row: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { row } {
+    let .Some(node) = row.get(key) else { return .None }
+    if node.is_null() { .None } else { .Some(node) }
+}
+
+priv fn is_whole(number: std.json.DocNode) -> bool {
+    let written = compact(number)
+    !written.contains(".") && !std.text.lower(written).contains("e")
+}
+
+priv fn misread(key: str, node: std.json.DocNode, expected: str) -> Misread {
+    let found = match node.kind() {
+        .Null => "null",
+        .Bool => "boolean `${compact(node)}`",
+        .Number => "${if is_whole(node) { "integer" } else { "floating point" }} `${compact(node)}`",
+        .Str => "string ${compact(node)}",
+        .Array => "sequence",
+        .Object => "map",
+    }
+    Misread { key: key.clone(), said: "invalid type: $found, expected $expected" }
+}
+
+priv fn text(row: std.json.DocNode, key: str) -> Option<str> fails { Misread } {
+    let .Some(node) = member(row, key) else { return .None }
+    let .Some(text) = node.as_str() else { fail misread(key, node, "a string") }
+    .Some(text)
+}
+
+priv fn time(row: std.json.DocNode, key: str) -> Option<std.time.Timestamp> fails { Misread } {
+    let .Some(written) = text(row, key)? else { return .None }
+    let at = std.time.parse_rfc3339(written) catch {
+        std.Malformed { .. } => fail Misread { key: key.clone(), said: "${std.text.fmt_quoted(written)} is no date and time" }
+    }
+    .Some(at)
+}
+
+priv fn list(row: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { row } fails { Misread } {
+    let .Some(node) = member(row, key) else { return .None }
+    if !node.is_array() { fail misread(key, node, "a sequence") }
+    .Some(node)
+}
+
+priv fn needed(row: std.json.DocNode, key: str) -> str fails { Misread } {
+    let .Some(node) = row.get(key) else { fail Misread { key: "", said: "missing field `$key`" } }
+    let .Some(text) = node.as_str() else { fail misread(key, node, "a string") }
+    text
+}
+
+/// The bead a dependency names, and the project it says holds it, written `<project>:<id>` or
+/// `external:<project>:<id>`.
+priv fn named_bead(target: str) -> (Option<str>, str) {
+    let written = if target.starts_with("external:") { target["external:".len()..].clone() } else { target.clone() }
+    let colon: Option<u64> = try written.find(":")
+    if colon is .Some(at) { (.Some(written[..at].clone()), written[at + 1..].clone()) } else { (.None, target.clone()) }
+}
+
+priv fn dependencies(row: std.json.DocNode) -> Vec<Dependency> fails { Misread } {
+    let out: Vec<Dependency> = []
+    let .Some(node) = list(row, "dependencies")? else { return out }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if !elem.is_object() { fail misread("dependencies", elem, "struct RowDependency") }
+        let (project, on) = named_bead(needed(elem, "depends_on_id")?)
+        let edge: Option<Edge> = match needed(elem, "type")? {
+            "parent-child" => .Some(.ParentChild),
+            "blocks" => .Some(.Blocks),
+            _ => .None,
+        }
+        out.push(Dependency { on, project, edge })
+    }
+    out
+}
+
+/// The member of a claim's metadata that names its agent, whatever kind of value it is.
+priv fn naming(metadata: Option<std.json.DocNode>, key: str) -> Option<str> {
+    let .Some(metadata) = metadata else { return .None }
+    let .Some(node) = metadata.get(key) else { return .None }
+    if node.as_str() is .Some(text) { .Some(text) } else { .Some(compact(node)) }
+}
+
+const HIGHEST_PRIORITY_NUMBER: u64 = 255
+
+priv fn bead_of(row: std.json.DocNode, reading: Reading) -> Bead fails { Misread } {
+    if !row.is_object() { fail misread("", row, "a map") }
+    let id = needed(row, "id")?
+    if row.get("title").is_none() { fail Misread { key: "", said: "missing field `title`" } }
+    if row.get("status").is_none() { fail Misread { key: "", said: "missing field `status`" } }
+    let priority: u64 = if member(row, "priority") is .Some(node) {
+        let n = node.as_u64() ?? std.u64.MAX
+        if n > HIGHEST_PRIORITY_NUMBER {
+            if node.kind() is .Number && is_whole(node) { fail Misread { key: "priority", said: "invalid value: integer `${compact(node)}`, expected u8" } }
+            fail misread("priority", node, "u8")
+        }
+        n
+    } else {
+        0
+    }
+    let parent = text(row, "parent")?
+    let written = row.get("metadata")
+    let spelled: str = if written is .Some(node) { node.as_str() ?? "" } else { "" }
+    let found = object_spelled(spelled)
+    let is_spelled = found.is_some()
+    let doc = found.unwrap_or(std.json.Doc.new())
+    let metadata: Option<std.json.DocNode> = if is_spelled {
+        .Some(doc.root())
+    } else if written is .Some(node) && node.is_object() {
+        .Some(node)
+    } else {
+        .None
+    }
+    let ephemeral = if row.get("ephemeral") is .Some(node) { (node.as_bool() ?? false) || node.as_str() == .Some("true") } else { false }
+    let r = Row {
+        bead: Bead {
+            id
+            title: text(row, "title")? ?? ""
+            status: Status.named(text(row, "status")? ?? "")
+            priority: priority.to_u8()
+            issue_type: text(row, "issue_type")? ?? ""
+            parent: if parent == .Some("") { .None } else { parent }
+            dependencies: dependencies(row)?
+            assignee: text(row, "assignee")?
+            agent_pane: naming(metadata, reading.join.pane_key)
+            agent_session: naming(metadata, reading.join.agent_session_key)
+            updated_at: time(row, "updated_at")?
+            started_at: time(row, "started_at")?
+            closed_at: time(row, "closed_at")?
+            defer_until: time(row, "defer_until")?
+            lease_expires_at: time(row, "lease_expires_at")?
+            ephemeral
+        }
+        node: row
+        metadata
+        repo: .None
+    }
+    if reading.repo.is_some() && (r.value("await_type") ?? "").starts_with("gh:") && (naming(metadata, "repo") ?? "").is_empty() {
+        r.repo = reading.repo.clone()
+    }
+    let badges = r.badges(reading.badges)
+    let bead = r.bead.clone()
+    bead.badges = move badges
+    bead
+}
+
+/// Reads each row of what bd printed for `read`: a list of them, or null for none.
+priv fn rows<T>(printed: str, read: str, of: std.json.DocNode -> Result<T, Misread> from { of }) -> Vec<T> fails { bdi.run.Failure } {
+    let doc = std.json.Doc.parse(printed) catch { bad => fail unreadable(read, bad, printed) }
+    let out: Vec<T> = []
+    let root = doc.root()
+    if root.is_null() { return out }
+    if !root.is_array() { fail .Unreadable { read: read.clone(), cause: "${misread("", root, "a sequence").said} at line 1 column 0" } }
+    let elems = root.elems()
+    let at: u64 = 0
+    while elems.next(root) is .Some(row) {
+        match move of(row) {
+            .Ok(value) => out.push(move value)
+            .Err(misread) => fail .Unreadable { read: read.clone(), cause: "${misread.said}${place(printed, at, misread.key)}" }
+        }
+        at += 1
+    }
+    out
+}
+
+/// Where the member `key` of row `at` ends, as an error in it is told.
+priv fn place(printed: str, at: u64, key: str) -> str {
+    try {
+        let row = std.json.Cursor.new(printed).index(at)?
+        let value = if key.is_empty() { row } else { row.field(key)? }
+        let end = value.offset() + value.raw()?.len()
+        let line: u64 = 1
+        let column: u64 = 0
+        let bytes: [u8] = printed
+        for b in bytes[..end] {
+            column += 1
+            if b == '\n' {
+                line += 1
+                column = 0
+            }
+        }
+        " at line $line column $column"
+    } catch {
+        std.json.Bad { .. } => ""
+    }
+}
+
+/// The failure of an answer that is not JSON at all.
+pub fn unreadable(read: str, bad: std.json.Bad, printed: str) -> bdi.run.Failure {
+    let place = bad.location(printed)
+    let is_cut_off = bad.found == .End
+    let said = if is_cut_off { "EOF while parsing a value" } else { "expected value" }
+    let column = if is_cut_off { place.column - 1 } else { place.column }
+    .Unreadable { read: read.clone(), cause: "$said at line ${place.line} column $column" }
+}
+
+pub fn beads_in(printed: str, read: str, reading: Reading) -> Vec<Bead> fails { bdi.run.Failure } {
+    rows(printed, read, { row => try bead_of(row, reading) })?
+}
+
+/// The ids of the rows printed.
+priv fn ids_in(printed: str, read: str) -> Vec<str> fails { bdi.run.Failure } {
+    rows(printed, read, { row => try needed(row, "id") })?
+}
+
+/// What each row printed says its bead waits on.
+priv fn blockers_in(printed: str) -> Vec<(str, Vec<str>)> fails { bdi.run.Failure } {
+    rows(printed, "blocked", { row => try blocked_row(row) })?
+}
+
+priv fn blocked_row(row: std.json.DocNode) -> (str, Vec<str>) fails { Misread } {
+    (needed(row, "id")?, texts_listed(row, "blocked_by"))
+}
+
+priv fn texts_listed(row: std.json.DocNode, key: str) -> Vec<str> {
+    let texts: Vec<str> = []
+    let .Some(node) = row.get(key) else { return texts }
+    let elems = node.elems()
+    while elems.next(node) is .Some(elem) {
+        if elem.as_str() is .Some(text) { texts.push(text) }
+    }
+    texts
+}

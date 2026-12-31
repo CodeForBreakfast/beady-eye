@@ -1,0 +1,166 @@
+/// What is made of a command that failed, by the words it left.
+namespace bdi.run
+
+const NO_SERVER: str = "Error: failed to open database: Dolt server unreachable at nosuchhost.invalid:3306: dial tcp: lookup nosuchhost.invalid: no such host"
+
+/// The server took the credential, and will not give this user that database.
+const NO_SUCH_GRANT: str = "Error: failed to open database: failed to check if database \"arkham\" exists on server db.example.invalid:3306: Error 1044 (42000): Access denied for user 'arkham'@'%' to database 'arkham'"
+
+priv fn opening(database: str, refusal: str) -> str { "Error: failed to open database: failed to check if database \"$database\" exists on server db.example.invalid:3306: $refusal" }
+
+priv fn unanswered(stderr: str, at_cap: bool) -> Failure { .Unanswered { command: COMMAND, said: stderr.clone(), at_cap } }
+
+test "a server that turned a connection away did not answer, and only one at its cap says so" {
+    for (refusal, at_cap) in [
+        ("Error 1040 (08004): Too many connections", true),
+        ("Error 1040: Too many connections", true),
+        ("Error 2003 (HY000): Dolt server unreachable through the pooling proxy: dial tcp 192.0.2.7:3306: i/o timeout", false),
+    ] { assert said("bd", opening("arkham", refusal)) == unanswered(opening("arkham", refusal), at_cap) }
+    // A database can be called what a full server says.
+    let named = opening("Error 1040 (08004): Too many connections", "dial tcp 192.0.2.7:3306: i/o timeout")
+    assert said("bd", named) == unanswered(named, false)
+    assert said("bd", "Error: failed to open database: dial tcp 192.0.2.7:3306: i/o timeout\n").is_a_failed_dial()
+}
+
+test "only a credential refused is told as one" {
+    assert said("bd", opening("arkham", "Error 1045 (28000): Access denied for user 'arkham'")) == .Auth { command: COMMAND }
+    for denied in [
+        NO_SUCH_GRANT,
+        "Error 1142 (42000): SELECT command denied to user 'arkham'@'%' for table 'issues'",
+        "Error 1143 (42000): SELECT command denied to user 'arkham'@'%' for column 'id' in table 'issues'",
+        "Error 1227 (42000): Access denied; you need (at least one of) the SUPER privilege(s) for this operation",
+    ] { assert said("bd", denied) == .Unplaced { command: COMMAND, said: denied.clone() } }
+    // A try that met no server is what a later refusal follows from.
+    assert said("bd", "$NO_SERVER\n$NO_SUCH_GRANT") == unanswered("$NO_SERVER\n$NO_SUCH_GRANT", false)
+}
+
+test "only bd refusing its own command line is a bd too old" {
+    for refusal in ["Error: unknown shorthand flag: 'C' in -C\nUsage:\n  bd list [flags]\n", "Error: unknown flag: --readonly", "Error: unknown command \"sql\" for \"bd\""] {
+        assert said("bd", refusal) == .UnknownFlag { command: COMMAND }
+        for other in ["sh", "direnv"] { assert said(other, refusal) is .Unplaced { .. } }
+    }
+    assert said("bd", "Error: failed to open database: no such directory \"/srv/unknown command/tracker\"") is .Unplaced { .. }
+}
+
+test "only a query naming what the store has not got is told as gone" {
+    for lacking in [
+        "Error: query error: Error 1146 (HY000): table not found: leases",
+        "Error: query error: Error 1105 (HY000): column \"to_id\" could not be found in any table in scope",
+        "Error: query error: Error 1105 (HY000): function: 'dolt_hashof_table' not found",
+    ] { assert said("bd", lacking) == .Gone { command: COMMAND, said: lacking.clone() } }
+    for other in ["Error: issue not found", "Error: query error: killed", "Warning: a hook was not found\nError: query error: killed"] {
+        assert said("bd", other) == .Unplaced { command: COMMAND, said: other.clone() }
+    }
+}
+
+/// What bd is answered to have failed with where it says `words` as `how` does: as an object on
+/// stdout, as one beside a warning on stderr, or on stderr.
+priv fn queried(dir: str, how: u64, words: str) -> Failure needs { std.sys.Fs, Runner } fails { std.sys.IoError } {
+    let object = "printf '%s' '{\"error\": \"$words\", \"schema_version\": 1}'"
+    let script = [object.clone(), "$object; echo 'Warning: a hook was not found' >&2", "echo 'Error: $words' >&2"].to_vec()[how].clone()
+    std.sys.write_text("$dir/bd", "#!/bin/sh\n$script\nexit 1\n")?
+    failure(Asked { program: "bd", args: ["sql"], env: Env.of([("PATH", dir.clone())]) })
+}
+
+test "a query that failed is placed by its words, whichever stream they are on" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("query")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        std.sys.write_text("$d/bd", "")?
+        provide { Runner.Live(inherited()) } {
+            let _ = Runner.run(Asked { program: "chmod", args: ["755", "$d/bd"] })?
+            for how in 0u64..3 {
+                assert queried(d, how, "query error: Error 1105 (HY000): target commit not found")? is .Gone { said, .. } && said.ends_with("target commit not found")
+                assert queried(d, how, "query error: killed")? is .Unplaced { said, .. } && said.ends_with("query error: killed")
+                for dropped in [
+                    "invalid connection", "driver: bad connection", "read tcp 192.0.2.7:3306: connection reset by peer", "write tcp 192.0.2.7:3306: broken pipe",
+                    "Lost connection to MySQL server during query", "MySQL server has gone away", "context deadline exceeded",
+                ] {
+                    let failed = queried(d, how, "query error: $dropped")?
+                    assert failed.is_a_failed_dial() && failed is .Unanswered { said, .. } && said.ends_with(dropped)
+                }
+            }
+        }
+    }
+}
+
+test "a command that failed is told with its words, or with how it ended where it left none" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            let words = "  Error: the ledger is sealed  "
+            assert failure(sh("echo '$words' >&2; exit 3")) == .Unplaced { command: r"-c 'echo '\''  Error: the ledger is sealed  '\'' >&2; exit 3'", said: "Error: the ledger is sealed" }
+            assert failure(sh("exit 3")) == .Unplaced { command: "-c 'exit 3'", said: "<nothing, and exited 3>" }
+            assert failure(sh("kill -9 $$$$")) is .Unplaced { said, .. } && said == "<nothing, and was killed by a signal>"
+            assert failure(Asked { args: ["-c", "printf 'é%.0s' $$(seq 5000) >&2; exit 1"], ..sh("") }) is .Unplaced { said, .. } && said == "${std.text.repeat("é", 1000)}…"
+        }
+    }
+}
+
+test "the password handed over is taken out of all that is told, and any other withholds the words" {
+    let handed: Option<str> = .Some("hunter'2 ")
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            let told = Env.of([(CREDENTIAL, "hunter'2 ")])
+            let failed = failure(Asked { program: "sh", args: ["-c", "echo \"Error: ping failed as $$1\" >&2; exit 1", "sh", "hunter'2 "], env: told })
+            assert failed is .Unplaced { command, said } && said == "Error: ping failed as <redacted>" && command.ends_with(" sh '<redacted>'")
+        }
+    }
+    for unseen in [
+        "dsn arkham:tr0ub4dor@tcp(db.example.invalid:3306)/arkham",
+        "url mysql://arkham:s3s4me@db.example.invalid/arkham",
+        "url mysql://arkham:open sesame@db.example.invalid/arkham",
+        "dsn arkham:correct\nhorse@tcp(db.example.invalid:3306)/arkham",
+        "password=batterystaple",
+        "pwd = \"w0rd\" and passwd: 'swordfish fortune'",
+        "{\"Password\":\n  \"esc\\\"aped value\"}",
+    ] { assert kept("Error: the ledger is sealed\n$unseen\n", handed) == WITHHELD }
+    // A tracker that did not answer is told under the same rule.
+    let dial = "Error: dial tcp 192.0.2.7:3306: i/o timeout as hunter2\n"
+    assert Failure.of_exit("bd", ["list"], .Some("hunter2"), .Code(1), dial) == .Unanswered { command: "list", said: "Error: dial tcp 192.0.2.7:3306: i/o timeout as <redacted>", at_cap: false }
+    assert said("bd", "Error: dial tcp arkham:s3s4me@tcp(db.example.invalid:3306): i/o timeout\n") == unanswered(WITHHELD, false)
+    // One handed over can be a word that marks another.
+    assert kept("Error: bad pwd=s3cret\n", .Some("pwd")) == WITHHELD
+}
+
+test "a password that may be there written another way withholds the words" {
+    for (password, words) in [
+        ("tab\there", "Error: bad value \"tab\\there\""),
+        ("quo\"te4", "Error: bad value \"quo\\\"te4\""),
+        ("ledger's4fe", "Error: near 'ledger''s4fe'"),
+        ("ledger's4fe", "Error: bad query ledger%27s4fe"),
+        ("ledger's4fe", "Error: bad value ledger&#39;s4fe"),
+        ("a!b?c", "Error: the ledger is sealed"),
+    ] { assert (words.clone(), kept(words, .Some(password.clone()))) == (words.clone(), WITHHELD) }
+    let sealed = r"Error: the ledger is sealed in C:\ledger"
+    assert kept(sealed, .Some("hunter2")) == sealed
+    assert kept("Error: ping failed as ledger's4fe\n", .Some("ledger's4fe")) == "Error: ping failed as <redacted>"
+}
+
+test "an account named as MySQL names it holds no password, and what only looks like one may" {
+    let denied = "Error 1142 (42000): SELECT command denied to user 'arkham'@'192.0.2.7' for table 'issues'"
+    assert kept("$denied\n", .None) == denied
+    for unseen in [
+        "over arkham:s3s4me@tcp(db.example.invalid:3306)",
+        "over mysql://arkham:'s3s4me'@'db.example.invalid'",
+        "over 'arkham s3s4me'@'db.example.invalid'",
+        "over 'open\nsesame'@'db.example.invalid'",
+        "over 'arkham'@'s3s4me@db.example.invalid'",
+        "over 'arkham_pwd_s3s4me'@'db.example.invalid'",
+        "over secret='s3s4me'@'db.example.invalid'",
+        "over 'arkham'@'db.example.invalid'/s3s4me",
+    ] { assert (unseen.clone(), kept("$denied $unseen\n", .None)) == (unseen.clone(), WITHHELD) }
+}
+
+test "a command line is one line, and gives a shell back the arguments it was made of" {
+    let args: Vec<str> = ["-c", "exit 1", "the\nledger", "it's\tan\u{1b}[2J", "\u{202e}gnp.exe", r"\x41"]
+    let line = command_line(args, .None)
+    assert line == r"-c 'exit 1' $'the\nledger' $'it\'s\tan\x1b[2J' $'\xe2\x80\xaegnp.exe' '\x41'"
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } { assert Runner.run(Asked { program: "bash", args: ["-c", "printf '%s\\0' $line"] })? == "${std.text.join(args, "\0")}\0" }
+    }
+}
+
+test "a character that would move a terminal or turn text round is told as its escape" {
+    assert kept("Error: \u{1b}[31mseal\red\n\tat the \u{202e}ledger\u{2028}kept", .None) == "Error: \\u{1b}[31mseal\\red\n\\tat the \\u{202e}ledger\\u{2028}kept"
+}

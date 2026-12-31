@@ -1,0 +1,558 @@
+/// A view left open, with the trackers and the sessions it looks at written out by a test.
+namespace bdi.app
+
+/// A session herdr runs, when its server started, and its panes. One whose panes are `!` does
+/// not answer for them.
+pub struct RunSession { name: str, started: i64 = 0, panes: str }
+
+priv fn harbour(panes: str) -> RunSession { RunSession { name: "harbour", panes: panes.clone() } }
+
+priv fn quay(panes: str) -> RunSession { RunSession { name: "quay", panes: panes.clone() } }
+
+/// herdr's answer for the panes of a session, one a line, its id first, then what is said of it:
+/// `/x` where it is, `:x` the bead it names, `~x` the agent session in it, `"x` what it says it is
+/// doing, and otherwise its status. It is at work in ark where it does not say.
+priv fn panes_json(panes: str) -> str {
+    let rows: Vec<str> = []
+    for line in panes.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.is_empty() { continue }
+        let (cwd, status, more): (str, str, str) = ("/srv/ark", "working", "")
+        for word in words.slice(1, words.len()) {
+            let rest = word[1..].clone()
+            if word.starts_with("/") {
+                cwd = word.clone()
+            } else if word.starts_with(":") {
+                more.push(",\"display_agent\":\"$rest\"")
+            } else if word.starts_with("~") {
+                more.push(",\"agent_session\":{\"agent\":\"claude\",\"kind\":\"id\",\"source\":\"hook\",\"value\":\"$rest\"}")
+            } else if word.starts_with("\"") {
+                more.push(",\"title\":\"$rest\"")
+            } else {
+                status = word.clone()
+            }
+        }
+        rows.push("{\"pane_id\":\"${words[0]}\",\"cwd\":\"$cwd\",\"agent\":\"claude\",\"agent_status\":\"$status\"$more}")
+    }
+    "{\"result\":{\"agents\":[${std.text.join(rows, ",")}]}}"
+}
+
+/// What herdr answers while it runs `sessions`.
+priv fn herdr_running(sessions: Vec<RunSession>) -> Vec<bdi.run.Scripted> {
+    let rows: Vec<str> = ["{\"name\":\"${s.name}\",\"running\":true,\"session_dir\":\"/h/${s.name}\",\"socket_path\":\"/h/${s.name}/herdr.sock\"}" for s in sessions]
+    let said: Vec<bdi.run.Scripted> = [bdi.run.says("herdr session list --json", "{\"sessions\":[${std.text.join(rows, ",")}]}")]
+    for s in sessions {
+        if s.panes != "!" { said.push(bdi.run.says("herdr --session ${s.name} agent list", panes_json(s.panes))) }
+    }
+    said
+}
+
+priv fn written(second: i64) -> str { bdi.report.instant(after(second)) }
+
+/// bd's rows for `holds`, a bead a line, its id first, then what it is: `^x` under x, `<x` blocked
+/// by x, `@x` claimed from pane x, `~x` claimed by agent session x, `%x` by the assignee x, `=x`
+/// called x, and `lease:n`, `written:n` and `held:n` for when its lease runs out, it was last
+/// written and it stops being deferred, in seconds from the start.
+priv fn rows_json(holds: str) -> str {
+    let rows: Vec<str> = []
+    for line in holds.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.is_empty() { continue }
+        let (status, title, more): (str, str, str) = ("open", "The ${words[0]}", "")
+        let waits_on: Vec<str> = []
+        let metadata: Vec<str> = []
+        for word in words.slice(1, words.len()) {
+            let rest = word[1..].clone()
+            let colon: Option<u64> = try word.find(":")
+            if word.starts_with("^") {
+                more.push(",\"parent\":\"$rest\"")
+                waits_on.push("{\"depends_on_id\":\"$rest\",\"type\":\"parent-child\"}")
+            } else if word.starts_with("<") {
+                waits_on.push("{\"depends_on_id\":\"$rest\",\"type\":\"blocks\"}")
+            } else if word.starts_with("@") {
+                metadata.push("\"agent_pane\":\"$rest\"")
+            } else if word.starts_with("~") {
+                metadata.push("\"agent_session\":\"$rest\"")
+            } else if word.starts_with("%") {
+                more.push(",\"assignee\":\"$rest\"")
+            } else if word.starts_with("=") {
+                title = rest
+            } else if colon is .Some(at) {
+                let second = std.num.parse_i64(word[at + 1..].clone()) ?? 0
+                let member = match word[..at] {
+                    "lease" => "lease_expires_at",
+                    "held" => "defer_until",
+                    _ => "updated_at",
+                }
+                more.push(",\"$member\":\"${written(second)}\"")
+            } else {
+                status = word.clone()
+            }
+        }
+        rows.push("{\"id\":\"${words[0]}\",\"title\":\"$title\",\"status\":\"$status\"$more,\"dependencies\":[${std.text.join(waits_on, ",")}],\"metadata\":{${std.text.join(metadata, ",")}}}")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+/// A project's tracker, which can say of no table whether it has moved.
+priv fn holding(name: str, holds: str) -> Vec<bdi.run.Scripted> { tracker(name, rows_json(holds)) }
+
+/// A view of `config` left open.
+pub struct LeftOpen { config: bdi.config.Config, standing: Standing }
+
+priv fn left_open(config: bdi.config.Config) -> LeftOpen { LeftOpen { config: config.clone(), standing: Standing.new(config) } }
+
+/// Has the sockets of `sessions` stand as their servers left them. The place sessions start and
+/// stop in is written to where they are not the ones that ran before.
+priv fn sockets(sessions: Vec<RunSession>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let was = if std.sys.Fs.exists("/ran")? { std.sys.Fs.read_text("/ran") ?? "" } else { "nobody looked" }
+    let run: Vec<str> = [s.name.clone() for s in sessions]
+    let names = std.text.join(run, " ")
+    std.sys.Fs.make_dir_all("/h")?
+    for s in sessions { socket_of(s)? }
+    if was != names {
+        std.sys.Fs.set_times("/h", .Omit, .Now)?
+        std.sys.write_text("/ran", names)?
+    }
+}
+
+priv fn socket_of(s: RunSession) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h/${s.name}")?
+    std.sys.write_text("/h/${s.name}/herdr.sock", "")?
+    std.sys.Fs.set_times("/h/${s.name}/herdr.sock", .Omit, .At { value: after(s.started) })?
+}
+
+/// Asks the view for `what`, `second` seconds from the start.
+pub fn LeftOpen.asks(mut v: LeftOpen, what: Ask, second: i64, sessions: Vec<RunSession>, trackers: Vec<bdi.run.Scripted>) -> Collected
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    sockets(sessions)?
+    v.asks_unseen(what, second, sessions, trackers)
+}
+
+/// The same where nothing on disk says that any session has started or stopped.
+pub fn LeftOpen.asks_unseen(mut v: LeftOpen, what: Ask, second: i64, sessions: Vec<RunSession>, trackers: Vec<bdi.run.Scripted>) -> Collected
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let all = herdr_running(sessions)
+    all.append_cloned(trackers)
+    ask(mut v.standing, what, after(second), all)
+}
+
+/// Reads ark for news of it.
+pub fn LeftOpen.reads(mut v: LeftOpen, second: i64, sessions: Vec<RunSession>, holds: str) -> Collected needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    v.asks(.Read(.One(ARK)), second, sessions, holding("ark", holds))?
+}
+
+/// The seconds from `from` to `to` at which a look each second draws anything again.
+pub fn LeftOpen.drawn_at(mut v: LeftOpen, from: i64, to: i64, sessions: Vec<RunSession>) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let drawn: Vec<str> = []
+    for second in from..to + 1 {
+        if v.asks(.Look, second, sessions, [])?.seen.is_some() { drawn.push("$second") }
+    }
+    std.text.join(drawn, " ")
+}
+
+/// What is said to be wrong with the bead called `id`, which is in a tree.
+priv fn wrong_with(c: Collected, id: str) -> Vec<bdi.model.Anomaly> {
+    let .Some(seen) = c.seen else { return [] }
+    for tree in seen.report.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.beads {
+            if seen.report.answers.bead(at).id == id { return seen.report.snapshot.of(at).anomalies.clone() }
+        }
+    }
+    []
+}
+
+/// The beads drawn as claims with nobody on them.
+priv fn orphans(c: Collected) -> str { if c.seen is .Some(seen) { orphans_in(seen.report) } else { "not drawn" } }
+
+priv fn orphans_in(r: bdi.report.Report) -> str {
+    let ids: Set<str> = Set.new()
+    for tree in r.snapshot.trees {
+        let .Some(found) = tree.found else { continue }
+        for at in found.beads {
+            for one in r.snapshot.of(at).anomalies {
+                if one is .OrphanClaim { .. } { ids.insert(r.answers.bead(at).id.clone()) }
+            }
+        }
+    }
+    let all = ids.items_view().to_vec()
+    all.sort()
+    std.text.join(all, " ")
+}
+
+/// The roots drawn, by their ids.
+priv fn roots_of(c: Collected) -> str { if c.seen is .Some(seen) { roots_in(seen.report) } else { "not drawn" } }
+
+priv fn roots_in(r: bdi.report.Report) -> str {
+    let ids: Vec<str> = [tree.root.clone() for tree in r.snapshot.trees]
+    ids.sort()
+    std.text.join(ids, " ")
+}
+
+/// The panes on no bead, by session and id.
+priv fn loose(c: Collected) -> str {
+    let .Some(seen) = c.seen else { return "not drawn" }
+    let panes: Vec<str> = ["${one.pane.key.session}/${one.pane.key.id}" for one in seen.report.snapshot.loose]
+    std.text.join(panes, " ")
+}
+
+const OPEN: str = "ark-7\nark-7.1 ^ark-7"
+const CLAIMED_IN_P1: str = "ark-7\nark-7.1 ^ark-7 in_progress @p1"
+
+test "a view lists the agents when they are due and draws what has changed, counted from the last time" {
+    for (every, expected) in [(10i64, "10 20"), (20, " 20"), (60, " "), (0, "1 13")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+            let config = only_ark()
+            config.tui.agent_refresh = std.time.seconds(every)
+            let v = left_open(config)
+            let _ = v.asks(.Read(.Everything), 0, [harbour("p1")], holding("ark", CLAIMED_IN_P1))?
+            let first = v.drawn_at(1, 12, [harbour("p1 idle")])?
+            assert "$first ${v.drawn_at(13, 29, [harbour("p1 blocked")])?}" == expected
+        }
+    }
+}
+
+test "a reader asking for everything has the agents listed at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], CLAIMED_IN_P1)?
+        let _ = v.reads(1, [harbour("")], CLAIMED_IN_P1)?
+        // Its flag is up already, so nothing but the asking lists them.
+        assert orphans(v.reads(2, [harbour("p1")], CLAIMED_IN_P1)?) == "ark-7.1"
+        assert orphans(v.asks(.Read(.Everything), 3, [harbour("p1")], holding("ark", CLAIMED_IN_P1))?) == ""
+    }
+}
+
+test "a clock put back has the agents listed, and draws again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1")], CLAIMED_IN_P1)?
+        let _ = v.reads(1, [harbour("p1")], CLAIMED_IN_P1)?
+        assert v.asks(.Look, 2, [harbour("p1 idle")], [])?.seen.is_none()
+        let listed = v.asks(.Look, -60, [harbour("p1 idle")], [])?
+        assert listed.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 1 }).agent is .Some(agent) && agent.status == .Idle
+        // Even where the agents are as they were, what had run out may not have.
+        let leased = "ark-7 in_progress lease:240"
+        let v = left_open(only_ark())
+        let ran_out = v.reads(300, [harbour("")], leased)?
+        let put_back = v.asks(.Look, 0, [harbour("")], [])?
+        assert orphans(ran_out) == "ark-7" && orphans(put_back) == ""
+    }
+}
+
+test "what a drawing newly says is wrong is looked at again once, and not while it goes on being so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], OPEN)?
+        let _ = v.reads(1, [harbour("")], OPEN)?
+        assert orphans(v.reads(3, [harbour("")], CLAIMED_IN_P1)?) == "ark-7.1"
+        // The pane has come, and nobody looks for it until the agents are due.
+        assert orphans(v.reads(4, [harbour("p1")], "$CLAIMED_IN_P1 =Renamed")?) == "ark-7.1"
+        assert orphans(v.reads(13, [harbour("p1")], CLAIMED_IN_P1)?) == ""
+    }
+}
+
+test "a closed bead is said to have left its pane open only over panes listed since" {
+    let closed = "ark-7\nark-7.1 ^ark-7 closed @p1"
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (panes, is_open) in [("", false), ("p1", true)] {
+            let v = left_open(only_ark())
+            let _ = v.reads(0, [harbour("p1")], CLAIMED_IN_P1)?
+            let _ = v.reads(1, [harbour("p1")], CLAIMED_IN_P1)?
+            let said = wrong_with(v.reads(3, [harbour(panes)], closed)?, "ark-7.1")
+            assert said.contains(.StalePane) == is_open && said.len() == (if is_open { 1 } else { 0 })
+        }
+        // Naming another pane, it is said of another, which may have closed too.
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1\np2")], closed)?
+        assert wrong_with(v.reads(1, [harbour("p1\np2")], closed)?, "ark-7.1") == [.StalePane]
+        assert wrong_with(v.reads(3, [harbour("p1")], closed.replace("@p1", "@p2"))?, "ark-7.1").is_empty()
+    }
+}
+
+test "a claim by an agent that took over a pane is held by it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let by = "ark-7\nark-7.1 ^ark-7 in_progress @p1 ~"
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1 ~first")], "${by}first")?
+        let _ = v.reads(1, [harbour("p1 ~first")], "${by}first")?
+        let taken = v.reads(3, [harbour("p1 ~second")], "${by}second")?
+        assert orphans(taken) == ""
+        assert taken.seen is .Some(seen) && seen.report.snapshot.conflicts.is_empty()
+        let other = v.reads(4, [harbour("p1 ~second")], "${by}third")?
+        assert other.seen is .Some(seen) && seen.report.snapshot.conflicts.len() == 1 && seen.report.snapshot.conflicts[0] is .PaneHoldsAnotherAgentSession { .. }
+    }
+}
+
+test "a claim that comes to nothing without being written is looked for again as well" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        // Its lease runs out.
+        let leased = "$CLAIMED_IN_P1 lease:5"
+        for (panes, expected) in [("p1", ""), ("", "ark-7.1")] {
+            let v = left_open(only_ark())
+            let _ = v.reads(0, [harbour("")], leased)?
+            let _ = v.reads(1, [harbour("")], leased)?
+            assert v.asks(.Look, 4, [harbour(panes)], [])?.seen.is_none()
+            assert orphans(v.asks(.Look, 6, [harbour(panes)], [])?) == expected
+        }
+        // The agent over it lets go.
+        let under = "ark-7 @p1\nark-7.1 ^ark-7 in_progress @p2"
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1")], under)?
+        let _ = v.reads(1, [harbour("p1")], under)?
+        assert orphans(v.reads(3, [harbour("p2")], under.replace(" @p1", ""))?) == ""
+    }
+}
+
+test "what is newly wrong over one session's old listing is looked at again though another was listed for it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], OPEN)?
+        let _ = v.reads(1, [harbour("")], OPEN)?
+        // The pane opened in harbour, whose listing stands, and quay started.
+        assert orphans(v.reads(3, [harbour("p1"), quay("")], CLAIMED_IN_P1)?) == ""
+    }
+}
+
+// Beads drawn only because a pane names them.
+
+const DONE: str = "ark-3 closed\nark-4 closed"
+
+test "a bead a pane comes to name is drawn at the next listing, and its project read for it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], DONE)?
+        assert roots_of(v.reads(9, [harbour("p1 :ark-3")], DONE)?) == ""
+        let listed = v.asks(.Look, 10, [harbour("p1 :ark-3")], holding("ark", DONE))?
+        assert roots_of(listed) == "ark-3" && listed.read.len() == 1
+        assert v.asks(.Look, 20, [harbour("p1 :ark-3")], [])?.read.is_empty()
+        // Naming another, it draws that one.
+        assert roots_of(v.asks(.Look, 30, [harbour("p1 :ark-4")], holding("ark", DONE))?) == "ark-4"
+        assert roots_of(v.asks(.Look, 40, [harbour("p1")], holding("ark", DONE))?) == ""
+    }
+}
+
+test "a bead named in a session found only for what is newly wrong is drawn with it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let holds = "$CLAIMED_IN_P1\nark-3 closed"
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1")], holds)?
+        let _ = v.reads(1, [harbour("p1")], holds)?
+        let found = v.asks_unseen(.Read(.One(ARK)), 3, [quay("p2 :ark-3")], holding("ark", holds.replace("@p1", "@p9")))
+        assert orphans(found) == "ark-7.1" && roots_of(found) == "ark-3 ark-7"
+    }
+}
+
+test "a session that falls silent takes no tree with it until its project is read" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let both: Vec<RunSession> = [harbour("p1 :ark-4"), quay("p2 :ark-3")]
+        let silent: Vec<RunSession> = [harbour("p1 :ark-4"), quay("!")]
+        let v = left_open(only_ark())
+        let _ = v.asks(.Read(.Everything), 0, both, holding("ark", DONE))?
+        // Nothing is staged for ark, so reading it would lose every tree.
+        assert roots_of(v.asks(.Look, 10, silent, [])?) == "ark-3 ark-4"
+        // Nor does herdr as a whole.
+        assert roots_of(ask(mut v.standing, .Look, after(11), [])) == "ark-3 ark-4"
+        assert roots_of(v.asks(.Read(.One(ARK)), 21, silent, holding("ark", DONE))?) == "ark-4"
+        assert roots_of(v.asks(.Look, 31, both, holding("ark", DONE))?) == "ark-3 ark-4"
+    }
+}
+
+test "a session that stops takes the trees its panes brought" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1 :ark-3")], DONE)?
+        assert roots_of(v.reads(1, [quay("p1 :ark-3")], DONE)?) == "ark-3"
+        assert roots_of(v.asks(.Look, 2, [], holding("ark", DONE))?) == ""
+    }
+}
+
+// Sessions that start, stop and fall silent.
+
+test "a session that starts, stops, starts afresh or answers again is drawn at the next look" {
+    let one: Vec<RunSession> = [harbour("p1")]
+    let two: Vec<RunSession> = [harbour("p1"), quay("p2")]
+    let changes: Vec<(Vec<RunSession>, Vec<RunSession>)> = [
+        (one.clone(), two.clone()), (two, one.clone()), ([quay("!")], [quay("p2")]), ([quay("p2")], [RunSession { started: 1, ..quay("p3") }]),
+    ]
+    for (before, now) in changes {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+            let v = left_open(only_ark())
+            let _ = v.reads(0, before, OPEN)?
+            assert v.drawn_at(1, 3, now)? == "1"
+        }
+    }
+    // herdr itself answering again.
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = ask(mut v.standing, .Read(.One(ARK)), START, holding("ark", OPEN))
+        assert v.drawn_at(1, 3, one)? == "1"
+    }
+}
+
+test "a session that is killed, or starts with nothing to show for it, is found when the agents are due" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p2")], OPEN)?
+        assert v.drawn_at(1, 12, [quay("!")])? == "10"
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], OPEN)?
+        let _ = v.asks(.Look, 1, [harbour("")], [])?
+        for second in 2i64..11 { assert v.asks_unseen(.Look, second, [harbour(""), quay("p2")], []).seen.is_some() == (second == 10) }
+    }
+}
+
+test "a session whose socket herdr does not name is listed every time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let listed = bdi.run.says("herdr session list --json", "{\"sessions\":[{\"name\":\"quay\",\"running\":true}]}")
+        let v = left_open(only_ark())
+        for (second, status, is_drawn) in [(0i64, "working", true), (1, "idle", true), (2, "idle", false), (3, "blocked", true)] {
+            let script: Vec<bdi.run.Scripted> = [listed.clone(), bdi.run.says("herdr --session quay agent list", panes_json("p1 $status"))]
+            script.append_cloned(holding("ark", OPEN))
+            let what: Ask = if second == 0 { .Read(.Everything) } else { .Look }
+            assert ask(mut v.standing, what, after(second), script).seen.is_some() == is_drawn
+        }
+    }
+}
+
+test "a session that did not answer is asked again at the next look, and is not drawn as it was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1")], CLAIMED_IN_P1)?
+        for (what, second) in [(Ask.Read(.Everything), 1i64), (.Read(.One(ARK)), 2)] {
+            let silent = v.asks(what, second, [quay("!")], holding("ark", CLAIMED_IN_P1))?
+            assert silent.seen is .Some(seen) && seen.report.snapshot.provider == .Answering([bdi.agents.Session { name: "quay", is_answering: false }])
+            assert loose(silent) == "" && orphans(silent) == ""
+        }
+        assert v.asks(.Look, 3, [quay("p1 idle")], [])?.seen.is_some()
+        let _ = v.asks(.Look, 4, [quay("p1 idle")], [])?
+        assert v.asks(.Look, 5, [quay("p1 blocked")], [])?.seen.is_none()
+    }
+}
+
+test "sessions first listed apart are next listed together" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("p1")], OPEN)?
+        assert loose(v.reads(5, [harbour("p1"), quay("p2")], OPEN)?) == "harbour/p1 quay/p2"
+        assert v.drawn_at(6, 19, [harbour("p1 idle"), quay("p2 idle")])? == "10"
+    }
+}
+
+test "a claim from a session that started unseen is found for what is newly wrong" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [harbour("")], OPEN)?
+        let _ = v.reads(1, [harbour("")], OPEN)?
+        assert orphans(v.asks_unseen(.Read(.One(ARK)), 3, [harbour(""), quay("p1")], holding("ark", CLAIMED_IN_P1))) == ""
+    }
+}
+
+priv fn claimed_at(second: i64) -> str { "ark-7\nark-7.1 ^ark-7 in_progress @p2 written:$second" }
+
+test "a claim written since a silent session's last listing may be in a pane nobody saw" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1")], OPEN)?
+        let _ = v.reads(3, [quay("p1\np2")], OPEN)?
+        for second in [5i64, 6, 40] { assert orphans(v.reads(second, [quay("!")], claimed_at(4))?) == "" }
+        assert orphans(v.asks(.Read(.Everything), 41, [quay("p1")], holding("ark", claimed_at(4)))?) == "ark-7.1"
+        // It is passed over just as well by a look for which another session was listed.
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1")], OPEN)?
+        let _ = v.reads(3, [quay("p1\np2"), harbour("")], OPEN)?
+        assert orphans(v.reads(5, [quay("!"), harbour("")], claimed_at(2))?) == ""
+        // One from before that listing would have been in it.
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1")], OPEN)?
+        let _ = v.reads(3, [quay("p1")], OPEN)?
+        assert orphans(v.reads(5, [quay("!")], claimed_at(-60))?) == "ark-7.1"
+    }
+}
+
+test "a session listed every time hides no pane but those it last held" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let config = only_ark()
+        config.tui.agent_refresh = std.time.seconds(0)
+        let v = left_open(config)
+        let _ = v.reads(0, [quay("p1")], OPEN)?
+        let _ = v.reads(3, [quay("p1")], OPEN)?
+        assert orphans(v.reads(5, [quay("!")], claimed_at(4))?) == "ark-7.1"
+    }
+}
+
+test "a silent session may hide a pane from its start only where it ran before the last look" {
+    for is_unseen in [false, true] {
+        for (started, expected) in [(2i64, ""), (4, "ark-7.1")] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+                let v = left_open(only_ark())
+                for second in [0i64, 1, 3] { let _ = v.reads(second, [harbour("")], OPEN)? }
+                let silent: Vec<RunSession> = [harbour(""), RunSession { started, ..quay("!") }]
+                if is_unseen {
+                    // Only the listing made for what is newly wrong finds it.
+                    socket_of(silent[1])?
+                    assert orphans(v.asks_unseen(.Read(.One(ARK)), 5, silent, holding("ark", claimed_at(4)))) == expected
+                } else {
+                    assert orphans(v.reads(5, silent, claimed_at(4))?) == expected
+                }
+            }
+        }
+    }
+}
+
+test "a claim is kept from being an orphan by what a silent session last held, and by nothing once it stops" {
+    let seated = "ark-7\nark-7.1 ^ark-7 in_progress @p1 written:-60\nark-7.2 ^ark-7 in_progress @p2 written:-60\nark-7.3 ^ark-7 in_progress @p3 written:-60\nark-7.4 ^ark-7 in_progress ~mast written:-60\nark-7.5 ^ark-7 in_progress ~keel written:-60"
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let all = holding("ark", seated)
+        let v = left_open(only_ark())
+        assert orphans(v.asks(.Read(.Everything), 0, [harbour("p1\np3\np5 ~keel"), quay("p2\np4 ~mast")], all)?) == ""
+        assert orphans(v.asks(.Read(.Everything), 1, [harbour("p1"), quay("!")], all)?) == "ark-7.3 ark-7.5"
+        let _ = v.asks(.Read(.Everything), 2, [harbour("p1")], all)?
+        // The one that starts under its name is not the one that went.
+        let again: Vec<RunSession> = [harbour("p1"), RunSession { started: 2, ..quay("!") }]
+        assert orphans(v.asks(.Read(.Everything), 3, again, all)?) == "ark-7.2 ark-7.3 ark-7.4 ark-7.5"
+        // Nor has a run that never heard it anything to go by.
+        let fresh = left_open(only_ark())
+        assert orphans(fresh.asks(.Read(.Everything), 4, again, all)?) == "ark-7.2 ark-7.3 ark-7.4 ark-7.5"
+    }
+}
+
+test "a drawing over a kept listing says when the agents are next due, and one they were listed for says nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let v = left_open(only_ark())
+        let first = v.reads(0, [harbour("p1")], CLAIMED_IN_P1)?
+        assert first.agents_due_at.is_none() && v.reads(4, [harbour("p1")], CLAIMED_IN_P1)?.agents_due_at == .Some(after(10))
+        // A look that finds nothing new says so too, however the session came to be listed.
+        let as_before = v.asks(.Look, 5, [harbour("p1")], [])?
+        assert as_before.seen.is_none() && as_before.agents_due_at == .Some(after(10))
+        assert v.asks(.Look, 6, [harbour("p1"), quay("p2")], [])?.agents_due_at == .Some(after(10))
+        assert v.asks(.Look, 10, [harbour("p1"), quay("p2")], [])?.agents_due_at.is_none()
+        // So does one for which something newly wrong had them listed, or for which herdr did not answer.
+        assert v.reads(13, [harbour("p1"), quay("p2")], "$CLAIMED_IN_P1\nark-8 in_progress @p9")?.agents_due_at.is_none()
+        std.sys.Fs.set_times("/h", .Omit, .Now)?
+        assert ask(mut v.standing, .Look, after(14), []).agents_due_at.is_none()
+        let config = only_ark()
+        config.tui.agent_refresh = std.time.seconds(0)
+        let every_time = left_open(config)
+        for second in [0i64, 1] { assert every_time.reads(second, [harbour("p1")], CLAIMED_IN_P1)?.agents_due_at.is_none() }
+    }
+}
+
+test "a pane is placed afresh each time it is listed, by the files git keeps where it sits" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for directory in ["/tmp/one", "/srv/ark/.git/worktrees/one"] { std.sys.Fs.make_dir_all(directory)? }
+        std.sys.write_text("/srv/ark/.git/worktrees/one/commondir", "../..\n")?
+        std.sys.write_text("/tmp/one/.git", "gitdir: /srv/ark/.git/worktrees/one\n")?
+        let v = left_open(only_ark())
+        assert loose(v.reads(0, [harbour("p1 /tmp/one")], OPEN)?) == "harbour/p1"
+        std.sys.write_text("/tmp/one/.git", "gitdir: /srv/moved/away\n")?
+        assert v.drawn_at(1, 9, [harbour("p1 /tmp/one")])? == ""
+        let moved = v.asks(.Look, 10, [harbour("p1 /tmp/one")], [])?
+        assert loose(moved) == ""
+        assert moved.seen is .Some(seen) && seen.report.snapshot.unconfigured.len() == 1
+    }
+}

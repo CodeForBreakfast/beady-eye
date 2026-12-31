@@ -1,0 +1,281 @@
+namespace bdi.model
+
+/// What says a bead and a pane belong together.
+@derive(Copy, Eq, Show)
+pub enum Source {
+    /// The bead names the agent session running in the pane.
+    AgentSession
+    /// The bead names the pane.
+    AgentPane
+    /// The pane names the bead.
+    DisplayAgent
+}
+
+pub fn Source.written(s: Source) -> str {
+    match s {
+        .AgentSession => "agent_session",
+        .AgentPane => "agent_pane",
+        .DisplayAgent => "display_agent",
+    }
+}
+
+/// The agent working a bead.
+@derive(Eq, Show)
+pub struct Agent {
+    pub pane: bdi.agents.PaneKey
+    pub status: bdi.agents.Status
+    pub caption: Option<str>
+    pub source: Source
+    pub session: Option<str>
+}
+
+priv fn Agent.of(pane: bdi.agents.Pane, source: Source) -> Agent {
+    Agent { pane: pane.key.clone(), status: pane.status.clone(), caption: pane.caption.clone(), source, session: pane.live_agent_session() }
+}
+
+/// Beads and panes that say different things of each other. Nobody is given an agent by one.
+@derive(Eq, Ord, Hash, Show)
+pub enum Conflict {
+    BeadAndPaneDisagree { bead: BeadKey, named_by_bead: bdi.agents.PaneKey, named_by_pane: bdi.agents.PaneKey }
+    SeveralPanesNameOneBead { bead: BeadKey, panes: Vec<bdi.agents.PaneKey> }
+    SeveralBeadsNameOnePane { pane: bdi.agents.PaneKey, caption: Option<str>, beads: Vec<BeadKey> }
+    PaneInAnotherProject { bead: BeadKey, pane: bdi.agents.PaneKey, pane_project: Option<str> }
+    PaneIdInSeveralSessions { bead: BeadKey, pane_id: str, sessions: Vec<str> }
+    SeveralBeadsNameOneAgentSession { agent_session: str, pane: bdi.agents.PaneKey, caption: Option<str>, beads: Vec<BeadKey> }
+    AgentSessionInSeveralPanes { bead: BeadKey, agent_session: str, panes: Vec<bdi.agents.PaneKey> }
+    PaneHoldsAnotherAgentSession { bead: BeadKey, pane: bdi.agents.PaneKey, agent_session: str, pane_agent_session: str }
+}
+
+/// The panes whose claim on a bead it refused.
+pub fn Conflict.refused_panes(c: Conflict) -> Vec<bdi.agents.PaneKey> {
+    match c {
+        .BeadAndPaneDisagree { named_by_pane, .. } => [named_by_pane.clone()],
+        .SeveralPanesNameOneBead { panes, .. } | .AgentSessionInSeveralPanes { panes, .. } => panes.clone(),
+        .SeveralBeadsNameOnePane { pane, .. } | .SeveralBeadsNameOneAgentSession { pane, .. } => [pane.clone()],
+        .PaneInAnotherProject { pane, .. } | .PaneHoldsAnotherAgentSession { pane, .. } => [pane.clone()],
+        .PaneIdInSeveralSessions { pane_id, sessions, .. } => [bdi.agents.PaneKey { session: s.clone(), id: pane_id.clone() } for s in sessions],
+    }
+}
+
+/// What the sessions that did not answer may be hiding.
+@derive(Eq)
+pub struct OutOfReach {
+    pub pane_ids: Set<str> = Set.new()
+    pub agent_sessions: Set<str> = Set.new()
+    /// When the earliest of them last answered. A bead written since may name an agent nobody
+    /// has seen.
+    pub unseen_since: Option<std.time.Timestamp> = .None
+}
+
+const SECOND: i64 = 1_000_000_000
+
+priv fn OutOfReach.may_hide_the_agent_of(o: OutOfReach, bead: bdi.tracker.Bead) -> bool {
+    let .Some(since) = o.unseen_since else { return false }
+    // A tracker keeps the time to the second.
+    if bead.updated_at is .Some(written) { written.ns >= since.ns - since.ns % SECOND } else { true }
+}
+
+/// The panes there are, and where each is.
+pub struct Listed {
+    pub panes: Vec<bdi.agents.Pane>
+    /// The project each is in, whether or not this run reads it.
+    pub places: Vec<Option<bdi.config.ProjectAt>>
+    pub out_of_reach: OutOfReach
+    /// The ids named in a project by panes that are not here to be asked.
+    pub still_named: Vec<(bdi.config.ProjectAt, str)> = []
+}
+
+pub fn Listed.of(panes: Vec<bdi.agents.Pane>, config: bdi.config.Config, out_of_reach: OutOfReach) -> Listed {
+    let places: Vec<Option<bdi.config.ProjectAt>> = [project_of(pane, config) for pane in panes]
+    Listed { panes: panes.clone(), places: move places, out_of_reach: out_of_reach.clone() }
+}
+
+priv fn project_of(pane: bdi.agents.Pane, config: bdi.config.Config) -> Option<bdi.config.ProjectAt> {
+    let there = config.holding(pane.cwd)
+    if there.is_some() { return there }
+    if pane.cwd_in_the_main_working_tree is .Some(cwd) { config.holding(cwd) } else { .None }
+}
+
+/// The ids the panes in `project` name.
+pub fn Listed.named_in(l: Listed, project: bdi.config.ProjectAt) -> Vec<str> {
+    let named: Vec<str> = []
+    for i in 0..l.panes.len() {
+        if l.places[i] == .Some(project) && l.panes[i].display_agent is .Some(id) { named.push(id.clone()) }
+    }
+    for (there, id) in l.still_named {
+        if there == project { named.push(id.clone()) }
+    }
+    named
+}
+
+/// Which agent works which bead, and where that could not be said.
+pub struct Joined {
+    pub agents: Map<BeadAt, Agent>
+    pub refused: Map<BeadAt, Conflict>
+    /// The beads whose agent may be in a session that did not answer.
+    pub out_of_reach: Set<BeadAt>
+    pub conflicts: Vec<Conflict>
+}
+
+/// What a bead's own words come to.
+priv enum Claim {
+    /// The pane, by its place in the list, and how it was named.
+    Pane(u64, Source)
+    /// Nobody is there, or nobody was named.
+    Nobody
+    OutOfReach
+    Refused(Conflict)
+}
+
+/// Joins the panes to the beads `drawn`, which are those in some tree. `scope` is what the run
+/// was asked for.
+pub fn join(answers: Answers, drawn: Vec<BeadAt>, listed: Listed, keys: bdi.config.Join, scope: bdi.config.Scope) -> Joined {
+    let joined = Joined { agents: Map.new(), refused: Map.new(), out_of_reach: Set.new(), conflicts: [] }
+    // The pane each bead's own words come to, and the beads that come to each pane.
+    let claimed: Map<BeadAt, u64> = Map.new()
+    let claims: Vec<Vec<(BeadAt, Source)>> = [[] for _i in 0..listed.panes.len()]
+    for bead in drawn {
+        match claim_of(answers, bead, listed) {
+            .Nobody => {}
+            .OutOfReach => { joined.out_of_reach.insert(bead) }
+            .Refused(conflict) => joined.refuse(bead, conflict)
+            .Pane(at, source) => {
+                claimed.insert(bead, at)
+                claims[at].push((bead, source))
+            }
+        }
+    }
+    for at in 0..claims.len() {
+        if claims[at].len() == 1 {
+            let (bead, source) = claims[at][0]
+            joined.agents.insert(bead, Agent.of(listed.panes[at], source))
+        }
+        if claims[at].len() > 1 {
+            let shared = contested(answers, listed.panes[at], claims[at])
+            for (bead, _) in claims[at] { joined.refuse(bead, shared) }
+        }
+    }
+    infer(mut joined, answers, drawn, listed, claimed, scope)
+    joined.conflicts.sort()
+    joined.conflicts.dedup()
+    joined
+}
+
+priv fn Joined.refuse(mut j: Joined, bead: BeadAt, conflict: Conflict) {
+    j.conflicts.push(conflict.clone())
+    j.refused.insert(bead, conflict.clone())
+}
+
+/// The panes, by their places, that `is_it` picks.
+priv fn Listed.those(l: Listed, is_it: bdi.agents.Pane -> bool from { is_it }) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..l.panes.len() {
+        if is_it(l.panes[i]) { found.push(i) }
+    }
+    found
+}
+
+priv fn Listed.keys(l: Listed, places: Vec<u64>) -> Vec<bdi.agents.PaneKey> { [l.panes[at].key.clone() for at in places] }
+
+/// What the bead at `bead` says of who works it. Its agent session is the exact name and is
+/// tried first; the pane it names is only where that agent was put.
+priv fn claim_of(answers: Answers, bead: BeadAt, listed: Listed) -> Claim {
+    let row = answers.bead(bead)
+    if row.agent_session.is_none() && row.agent_pane.is_none() { return .Nobody }
+    let key = answers.key(bead)
+    let is_hidden = listed.out_of_reach.may_hide_the_agent_of(row)
+    if row.agent_session is .Some(session) {
+        let holding = listed.those({ pane => pane.live_agent_session() == .Some(session.clone()) })
+        if holding.len() == 1 { return placed(key, bead, holding[0], .AgentSession, listed, answers, is_hidden) }
+        if holding.len() > 1 { return .Refused(.AgentSessionInSeveralPanes { bead: key, agent_session: session.clone(), panes: listed.keys(holding) }) }
+        if listed.out_of_reach.agent_sessions.contains(session) { return .OutOfReach }
+    }
+    let .Some(named) = row.agent_pane.clone() else { return if is_hidden { .OutOfReach } else { .Nobody } }
+    // Two sessions mint the same ids, so a live pane of the id need not be the one meant.
+    if listed.out_of_reach.pane_ids.contains(named) { return .OutOfReach }
+    let live = listed.those({ pane => pane.key.id == named })
+    if live.is_empty() { return if is_hidden { .OutOfReach } else { .Nobody } }
+    if live.len() > 1 {
+        return .Refused(.PaneIdInSeveralSessions { bead: key, pane_id: named, sessions: [listed.panes[at].key.session.clone() for at in live] })
+    }
+    let pane = live[0]
+    let .Some(session) = row.agent_session.clone() else { return placed(key, bead, pane, .AgentPane, listed, answers, is_hidden) }
+    // A pane herdr reports no session for is taken at the bead's word. One it does has another.
+    if listed.panes[pane].agent_session.is_none() { return placed(key, bead, pane, .AgentPane, listed, answers, is_hidden) }
+    if is_hidden { return .OutOfReach }
+    let .Some(in_pane) = listed.panes[pane].live_agent_session() else { return .Nobody }
+    match placed(key, bead, pane, .AgentPane, listed, answers, is_hidden) {
+        .Pane(_, _) => .Refused(.PaneHoldsAnotherAgentSession {
+            bead: answers.key(bead), pane: listed.panes[pane].key.clone(), agent_session: session, pane_agent_session: in_pane
+        }),
+        otherwise => otherwise.clone(),
+    }
+}
+
+/// The claim on the pane at `pane`, where it is in the bead's own project.
+priv fn placed(key: BeadKey, bead: BeadAt, pane: u64, source: Source, listed: Listed, answers: Answers, is_hidden: bool) -> Claim {
+    if listed.places[pane] == .Some(bead.project) { return .Pane(pane, source) }
+    if is_hidden && source == .AgentPane { return .OutOfReach }
+    .Refused(in_another_project(key.clone(), listed, pane, answers))
+}
+
+priv fn in_another_project(move bead: BeadKey, listed: Listed, pane: u64, answers: Answers) -> Conflict {
+    let pane_project: Option<str> = if listed.places[pane] is .Some(project) { .Some(answers.name(project).to_owned()) } else { .None }
+    .PaneInAnotherProject { bead, pane: listed.panes[pane].key.clone(), pane_project }
+}
+
+/// The disagreement of several beads that all name one pane's agent.
+priv fn contested(answers: Answers, pane: bdi.agents.Pane, by: Vec<(BeadAt, Source)>) -> Conflict {
+    let beads: Vec<BeadKey> = [answers.key(claim.0) for claim in by]
+    beads.sort()
+    let is_by_session = by.all({ claim => claim.1 == .AgentSession })
+    if is_by_session && pane.live_agent_session() is .Some(agent_session) {
+        return .SeveralBeadsNameOneAgentSession { agent_session, pane: pane.key.clone(), caption: pane.caption.clone(), beads: move beads }
+    }
+    .SeveralBeadsNameOnePane { pane: pane.key.clone(), caption: pane.caption.clone(), beads: move beads }
+}
+
+/// Joins each pane that names a bead itself to it, where the bead's own words left it free.
+priv fn infer(mut joined: Joined, answers: Answers, drawn: Vec<BeadAt>, listed: Listed, claimed: Map<BeadAt, u64>, scope: bdi.config.Scope) {
+    let is_drawn: Set<BeadAt> = Set.new()
+    for bead in drawn { is_drawn.insert(bead) }
+    let named_by: Map<BeadAt, Vec<u64>> = Map.new()
+    for at in 0..listed.panes.len() {
+        let .Some(id) = listed.panes[at].display_agent.clone() else { continue }
+        let .Some(project) = listed.places[at] else { continue }
+        // Most of what a pane calls its agent is no bead's id.
+        let holding = answers.holding(id).filter { bead => is_drawn.contains(bead) }
+        let own = holding.filter { bead => bead.project == project }
+        if !own.is_empty() {
+            let naming = named_by.lookup(own[0]) ?? []
+            naming.push(at)
+            named_by.insert(own[0], move naming)
+        } else if scope.reads(project) {
+            for bead in holding { joined.conflicts.push(in_another_project(answers.key(bead), listed, at, answers)) }
+        }
+    }
+    let beads = named_by.keys_view().to_vec()
+    for bead in beads {
+        let naming = named_by.lookup(bead) ?? []
+        if naming.len() > 1 {
+            let panes = listed.keys(naming)
+            panes.sort()
+            joined.conflicts.push(.SeveralPanesNameOneBead { bead: answers.key(bead), panes: move panes })
+            continue
+        }
+        let pane = listed.panes[naming[0]].clone()
+        if claimed.lookup(bead) is .Some(other) && other != naming[0] {
+            joined.conflicts.push(.BeadAndPaneDisagree {
+                bead: answers.key(bead), named_by_bead: listed.panes[other].key.clone(), named_by_pane: pane.key.clone()
+            })
+        }
+        // A bead that names its agent's session is not won by a pane with another agent in it,
+        // nor by one of several with its own.
+        if answers.bead(bead).agent_session is .Some(session) {
+            let live = pane.live_agent_session()
+            let holding = listed.those({ held => held.live_agent_session() == .Some(session.clone()) })
+            if holding.len() > 1 || (pane.agent_session.is_some() && live != .Some(session.clone())) { continue }
+        }
+        if !joined.agents.contains(bead) { joined.agents.insert(bead, Agent.of(pane, .DisplayAgent)) }
+    }
+}

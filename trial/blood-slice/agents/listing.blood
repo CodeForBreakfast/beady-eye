@@ -1,0 +1,199 @@
+/// What herdr last said, kept so that a view can look every second without a process for each.
+namespace bdi.agents
+
+pub struct Listing {
+    pub provider: Provider = .Answering([])
+    held: Vec<Held> = []
+    /// When the sessions were last asked for whatever was held.
+    asked_at: Option<std.time.Timestamp> = .None
+    /// When a view last went by the sessions herdr listed, whether they were asked for then or kept.
+    pub heard_at: Option<std.time.Timestamp> = .None
+    /// When each place a session starts or stops in was last written to.
+    stood: Map<str, Option<std.time.Timestamp>> = Map.new()
+    /// The list of sessions may stand while none of those places is written to.
+    may_stand: bool = false
+}
+
+/// A session, and the panes it last listed.
+priv struct Held {
+    name: str
+    socket: Option<str>
+    panes: Vec<Pane> = []
+    /// When it listed them, where it answered the last time it was asked.
+    heard_at: Option<std.time.Timestamp> = .None
+    /// When its server started, as far as its socket says.
+    started_at: Option<std.time.Timestamp> = .None
+    /// Since when panes may have come that nobody has seen: when it was last listed, once a view
+    /// has gone by that listing rather than ask it again.
+    unseen_since: Option<std.time.Timestamp> = .None
+    /// It has been asked for its panes before.
+    is_known: bool = false
+}
+
+/// How far what is held will do for an answer.
+@derive(Copy, Eq)
+pub enum Keeping {
+    Nothing
+    /// What was heard within this long.
+    For(std.time.Duration)
+}
+
+pub fn Listing.panes(l: Listing) -> Vec<Pane> {
+    let panes: Vec<Pane> = []
+    if !l.provider.answered() { return panes }
+    for held in l.held {
+        if held.heard_at.is_some() { panes.append_cloned(held.panes) }
+    }
+    panes
+}
+
+/// What the sessions that did not answer may be hiding.
+pub fn Listing.out_of_reach(l: Listing) -> bdi.model.OutOfReach {
+    let hidden = bdi.model.OutOfReach {}
+    if !l.provider.answered() { return hidden }
+    for held in l.held {
+        if held.heard_at.is_some() { continue }
+        for pane in held.panes {
+            hidden.pane_ids.insert(pane.key.id.clone())
+            if pane.live_agent_session() is .Some(session) { hidden.agent_sessions.insert(session) }
+        }
+        let .Some(since) = held.unseen_since else { continue }
+        let is_earliest = if hidden.unseen_since is .Some(earliest) { since.ns < earliest.ns } else { true }
+        if is_earliest { hidden.unseen_since = .Some(since) }
+    }
+    hidden
+}
+
+/// Whether two listings come to the same, whenever each was heard.
+pub fn Listing.says_as(l: Listing, other: Listing) -> bool {
+    l.provider == other.provider && l.panes() == other.panes() && l.out_of_reach() == other.out_of_reach()
+}
+
+priv fn written_at(place: str) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(place)
+    if stat is .Some(stat) { .Some(stat.modified) } else { .None }
+}
+
+priv fn Held.server_started_at(h: Held) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
+    if h.socket is .Some(socket) { written_at(socket) } else { .None }
+}
+
+/// When what is held falls due to be asked for again, or nothing where `keeping` has it asked for
+/// now.
+pub fn Listing.due_at(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    if !l.is_recent(keeping, now) { return .None }
+    if l.asked_at is .Some(at) && keeping is .For(kept_for) { .Some(.{ ns: at.ns + kept_for.ns }) } else { .None }
+}
+
+/// Whether the sessions were asked recently enough for `keeping`. A clock put back says nothing
+/// of how long ago that was.
+priv fn Listing.is_recent(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> bool {
+    let .For(kept_for) = keeping else { return false }
+    if l.asked_at is .Some(at) { at.ns <= now.ns && now.ns - at.ns < kept_for.ns } else { false }
+}
+
+/// Whether no session has started or stopped since they were listed.
+priv fn Listing.stands(l: Listing) -> bool needs { std.sys.Fs } {
+    if !l.may_stand { return false }
+    for place in l.stood.keys_view() {
+        if l.stood.lookup(place) != .Some(written_at(place)) { return false }
+    }
+    true
+}
+
+/// Whether what the session listed still stands.
+priv fn Held.stands(h: Held) -> bool needs { std.sys.Fs } {
+    h.heard_at.is_some() && h.started_at.is_some() && h.server_started_at() == h.started_at
+}
+
+/// Whether `ask` would answer from what is held alone.
+pub fn Listing.is_enough(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> bool needs { std.sys.Fs } {
+    if !l.is_recent(keeping, now) || !l.provider.answered() || !l.stands() { return false }
+    for held in l.held {
+        if !held.stands() { return false }
+    }
+    true
+}
+
+/// The listing as it stands once a view has gone by it at `now` and asked for nothing.
+pub fn Listing.gone_by(l: Listing, now: std.time.Timestamp) -> Listing {
+    let next = l.clone()
+    next.heard_at = .Some(now)
+    for i in 0..next.held.len() { next.held[i].unseen_since = next.held[i].heard_at }
+    next
+}
+
+/// Asks herdr for whatever is not held.
+pub fn Listing.ask(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> Listing needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks } {
+    l.ask_since(l.heard_at, keeping, now)
+}
+
+/// The same where the last look before this one was at `heard_before`.
+pub fn Listing.ask_since(l: Listing, heard_before: Option<std.time.Timestamp>, keeping: Keeping, now: std.time.Timestamp) -> Listing
+    needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks }
+{
+    let next = l.clone()
+    let is_recent = l.is_recent(keeping, now)
+    if !is_recent { next.asked_at = .Some(now) }
+    if !(is_recent && l.provider.answered() && l.stands()) {
+        next.list_the_sessions() catch {
+            failure => {
+                next.provider = Provider.failing(failure)
+                next.may_stand = false
+                for i in 0..next.held.len() { next.held[i].heard_at = .None }
+                return next
+            }
+        }
+    }
+    next.heard_at = .Some(now)
+    next.held = std.tasks.par_map(next.held) { held => held.asked(is_recent, heard_before, now) }
+    next.provider = .Answering([Session { name: held.name.clone(), is_answering: held.heard_at.is_some() } for held in next.held])
+    // A server that is killed leaves its socket as it was, so only its silence says it has gone.
+    if !next.held.all({ held => held.heard_at.is_some() }) { next.may_stand = false }
+    next
+}
+
+priv fn Listing.list_the_sessions(mut l: Listing) needs { bdi.run.Runner, std.sys.Fs } fails { bdi.run.Failure } {
+    // Looked at before the list is asked for, so that a session starting just after is not taken
+    // for one on it. A place heard of for the first time was not, and so has the next ask list
+    // them again.
+    let before: Map<str, Option<std.time.Timestamp>> = Map.new()
+    for place in l.stood.keys_view() { before.insert(place.clone(), written_at(place)) }
+    let listed = sessions()?
+    l.stood = Map.new()
+    for place in listed.places { l.stood.insert(place.clone(), before.lookup(place) ?? .Some(NEVER)) }
+    l.may_stand = !listed.places.is_empty()
+    let held: Vec<Held> = []
+    for running in listed.running {
+        let kept: Option<Held> = .None
+        for one in l.held {
+            if one.name == running.name { kept = .Some(Held { socket: running.socket.clone(), ..one.clone() }) }
+        }
+        held.push(kept ?? Held { name: running.name.clone(), socket: running.socket.clone() })
+    }
+    l.held = move held
+}
+
+const NEVER: std.time.Timestamp = std.time.Timestamp { ns: std.i64.MIN }
+
+priv fn Held.asked(h: Held, may_be_kept: bool, heard_before: Option<std.time.Timestamp>, now: std.time.Timestamp) -> Held
+    needs { bdi.run.Runner, std.sys.Fs }
+{
+    if may_be_kept && h.stands() { return Held { unseen_since: h.heard_at, ..h.clone() } }
+    let started_at = h.server_started_at()
+    let next = Held { is_known: true, ..h.clone() }
+    next.panes = panes_in(h.name) catch {
+        _ => {
+            next.heard_at = .None
+            // One never heard of had panes before anybody asked, where it was already running.
+            if !h.is_known && started_at is .Some(started) && heard_before is .Some(heard) && started.ns < heard.ns {
+                next.unseen_since = .Some(started)
+            }
+            return next
+        }
+    }
+    next.heard_at = .Some(now)
+    next.started_at = started_at
+    next.unseen_since = .None
+    next
+}
