@@ -1,0 +1,118 @@
+namespace bdi.discovery
+
+/// The GitHub repository gh takes a command run in a checkout to be about, as `OWNER/REPO`. bd
+/// asks gh about a gate naming no repository from there, so it is the one such a gate waits in.
+///
+/// gh asks about the remote `gh repo set-default` marked, and otherwise about the first of
+/// `upstream`, `github`, `origin` and then the rest. `bdi` cannot tell which other hosts gh is
+/// signed in to, so a remote on any but github.com names no repository here.
+priv fn repository_gh_asks_about(remotes_listed: str, marks: str) -> Option<str> {
+    let remotes = remotes_in(remotes_listed)
+    remotes.sort_by { a, b => gh_rank(b.name).cmp(gh_rank(a.name)) }
+    let asked: Option<(str, str)> = .None
+    for remote in remotes {
+        let .Some(mark) = mark_on(marks, remote.name) else { continue }
+        if mark == "base" { asked = .Some((remote.host.clone(), remote.repo.clone())) }
+        if mark != "base" && !mark.is_empty() {
+            let .Some(named) = named_by_set_default(mark) else { return .None }
+            asked = .Some((remote.host.clone(), named))
+        }
+        if asked.is_some() { break }
+    }
+    if asked.is_none() && !remotes.is_empty() { asked = .Some((remotes[0].host.clone(), remotes[0].repo.clone())) }
+    let .Some((host, repo)) = asked else { return .None }
+    if host == "github.com" || host.ends_with(".github.com") { .Some(repo) } else { .None }
+}
+
+/// A remote git lists that names a host and a repository there.
+priv struct Remote { name: str, host: str, repo: str }
+
+/// The remotes in what `git remote -v` prints, each by its fetch address or, failing that, its
+/// push one.
+priv fn remotes_in(listed: str) -> Vec<Remote> {
+    let names: Vec<str> = []
+    let addresses: Vec<(Option<(str, str)>, Option<(str, str)>)> = []
+    for line in listed.lines() {
+        let .Ok(tab) = (try line.find("\t")) else { continue }
+        let .Ok(space) = (try std.text.rfind(line, " ")) else { continue }
+        if space < tab { continue }
+        let name = line[..tab].clone()
+        let repository = repository_at(line[tab + 1..space])
+        let at = names.find_index({ known => known == name }) ?? names.len()
+        if at == names.len() {
+            names.push(move name)
+            addresses.push((.None, .None))
+        }
+        match line[space + 1..].clone() {
+            "(fetch)" => addresses[at].0 = move repository
+            "(push)" => addresses[at].1 = move repository
+            _ => {}
+        }
+    }
+    let remotes: Vec<Remote> = []
+    for i in 0..names.len() {
+        let (fetch, push) = addresses[i].clone()
+        let .Some((host, repo)) = (if fetch.is_some() { fetch } else { push }) else { continue }
+        remotes.push(Remote { name: names[i].clone(), host, repo })
+    }
+    remotes
+}
+
+priv fn gh_rank(name: str) -> u8 {
+    match std.text.ascii_lower_str(name) {
+        "upstream" => 3,
+        "github" => 2,
+        "origin" => 1,
+        _ => 0,
+    }
+}
+
+/// What the last `gh-resolved` git lists for `remote` holds, which is the checkout's own.
+priv fn mark_on(marks: str, remote: str) -> Option<str> {
+    let mark: Option<str> = .None
+    let key = "remote.$remote.gh-resolved"
+    for line in marks.lines() {
+        if line == key { mark = .Some("") }
+        if line.starts_with("$key ") { mark = .Some(line[key.len()..].trim()) }
+    }
+    mark
+}
+
+/// The repository a mark names other than as `base`, whatever host it names ahead of it.
+priv fn named_by_set_default(mark: str) -> Option<str> {
+    let parts = mark.split("/")
+    if parts.len() != 2 && parts.len() != 3 { return .None }
+    let (owner, name) = (parts[parts.len() - 2].clone(), parts[parts.len() - 1].clone())
+    if owner.is_empty() || name.is_empty() { .None } else { .Some("$owner/$name") }
+}
+
+/// The host an address is on and the `OWNER/REPO` it names there, in any spelling git accepts.
+priv fn repository_at(url: view str) -> Option<(str, str)> {
+    let rest: str = url.to_owned()
+    let scheme: Option<u64> = try rest.find("://")
+    let split: Option<u64> = if scheme is .Some(at) {
+        rest = rest[at + 3..].clone()
+        try rest.find("/")
+    } else {
+        try rest.find(":")
+    }
+    let .Some(split) = split else { return .None }
+    let authority = rest[..split].clone()
+    if scheme.is_none() && authority.contains("/") { return .None }
+    let at_sign: Option<u64> = try std.text.rfind(authority, "@")
+    let host = if at_sign is .Some(at) { authority[at + 1..].clone() } else { authority }
+    let port: Option<u64> = try host.find(":")
+    if port is .Some(at) { host = host[..at].clone() }
+    if host.is_empty() { return .None }
+    let path = rest[split + 1..].clone()
+    for ending in ["?", "#"] {
+        let end: Option<u64> = try path.find(ending)
+        if end is .Some(at) { path = path[..at].clone() }
+    }
+    let parts = std.text.trim_bytes(path, { b => b == '/' }).split("/")
+    if parts.len() != 2 { return .None }
+    let name = parts[1].clone()
+    if name.ends_with(".git") { name = name[..name.len() - 4].clone() }
+    if parts[0].is_empty() || name.is_empty() { return .None }
+    .Some((std.text.ascii_lower_str(host), "${parts[0]}/$name"))
+}

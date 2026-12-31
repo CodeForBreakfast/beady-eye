@@ -1,0 +1,139 @@
+namespace bdi.run
+
+priv fn inherited() -> Env needs { std.sys.Env } {
+    let env = Env.of([("PATH", std.sys.Env.var("PATH") ?? "/bin"), ("SHELL_SAYS", "ark"), (TRACKER, "/srv/another"), (CREDENTIAL, "another's")])
+    env
+}
+
+priv fn sh(script: str) -> Asked { Asked { program: "sh", args: ["-c", script.clone()] } }
+
+priv fn failure(asked: Asked) -> Failure needs { Runner } {
+    match (try Runner.run(asked)) {
+        .Ok(out) => .Unplaced { command: "it ran", said: move out },
+        .Err(failure) => failure.clone(),
+    }
+}
+
+test "a command answers with what it printed, in the environment it is told" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(sh("printf 'one\\ntwo\\n'"))? == "one\ntwo\n"
+            let told = Asked { env: Env.of([("SAID", "a b")]), cwd: .Some("/"), ..sh(r"echo $SAID $SHELL_SAYS $(pwd)") }
+            assert Runner.run(told)? == "a b ark /\n"
+        }
+    }
+}
+
+test "no child is told another tracker or its credential, and one is told its own" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            let both = sh(r"echo [$BEADS_DIR] [$BEADS_DOLT_PASSWORD]")
+            assert Runner.run(both)? == "[] []\n"
+            assert Runner.run(Asked { env: Env.of([(CREDENTIAL, "its own")]), ..both })? == "[] [its own]\n"
+        }
+    }
+}
+
+test "a command still running at its deadline is stopped, and did not answer" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            let slow = Asked { within: .Some(std.time.millis(50)), ..sh("sleep 5") }
+            assert failure(slow) == .Unanswered { command: "-c 'sleep 5'", said: "sh was stopped after 50ms", at_cap: false }
+        }
+    }
+}
+
+test "a program that is not there, will not run, or is a link to nothing are told apart" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(dir.join("unrunnable")?, "#!/bin/sh\n")?
+        std.sys.Fs.symlink("/no/such/program", dir.join("dangling")?)?
+        provide { Runner.Live(inherited()) } {
+            let absent = Asked { program: "no-such-program", args: ["--json"], env: Env.of([("PATH", dir.path())]) }
+            assert failure(absent) == .NotInstalled { command: "--json", error: "No such file or directory (os error 2)" }
+            assert failure(Asked { program: "unrunnable", ..absent.clone() }) == .InstalledUnstartable { command: "--json", error: "Permission denied (os error 13)" }
+            assert failure(Asked { program: "dangling", ..absent }) == .InstalledUnstartable { command: "--json", error: "No such file or directory (os error 2)" }
+            let nowhere = Asked { cwd: .Some(dir.join("gone")?), ..sh("true") }
+            assert failure(nowhere) == .Unstartable { command: "-c true", error: "No such file or directory (os error 2)" }
+        }
+    }
+}
+
+test "a script with no first line is handed to a shell, and a program past one that will not run is found" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (first, second) = (dir.join("first")?, dir.join("second")?)
+        std.sys.Fs.make_dir_all(first)?
+        std.sys.Fs.make_dir_all(second)?
+        std.sys.write_text("$first/say", "echo not this\n")?
+        std.sys.write_text("$second/say", "echo \"$$1\"\n")?
+        provide { Runner.Live(inherited()) } {
+            let _ = Runner.run(Asked { program: "chmod", args: ["755", "$second/say"] })?
+            let say = Asked { program: "say", args: ["this"], env: Env.of([("PATH", "$first:$second:${std.sys.Env.var("PATH") ?? ""}")]) }
+            assert Runner.run(say)? == "this\n"
+        }
+    }
+}
+
+test "what a program prints that is not text cannot be read" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert failure(sh(r"printf '\377'")) is .Unreadable { .. }
+        }
+    }
+}
+
+const COMMAND: str = "list --json"
+
+priv fn said(program: str, stderr: str) -> Failure { Failure.of_exit(program, ["list", "--json"], .None, .Code(1), stderr) }
+
+test "what bd says on stderr places its failure" {
+    assert said("bd", "Error 1045 (28000): Access denied for user 'x'") == .Auth { command: COMMAND }
+    let dial = "Error: dial tcp 192.0.2.7:3306: i/o timeout"
+    assert said("bd", dial) == .Unanswered { command: COMMAND, said: dial.clone(), at_cap: false }
+    assert said("bd", dial).is_a_failed_dial()
+    let cap = "Error 1040 (08004): Too many connections"
+    assert said("bd", cap) == .Unanswered { command: COMMAND, said: cap.clone(), at_cap: true }
+    assert !said("bd", cap).is_a_failed_dial()
+    assert said("bd", "Error: 'bd sql' is not yet supported in embedded mode") == .Unsupported { command: COMMAND }
+    assert said("bd", "Error: unknown flag: --brief\nUsage:") == .UnknownFlag { command: COMMAND }
+    let gone = "Error: query error: Error 1105 (HY000): target commit not found"
+    assert said("bd", gone) == .Gone { command: COMMAND, said: gone.clone() }
+    assert said("direnv", "Error: unknown flag: --json") is .Unplaced { .. }
+    assert said("bd", "") == .Unplaced { command: COMMAND, said: "<nothing, and exited 1>" }
+    assert said("bd", " the ledger is sealed\n") == .Unplaced { command: COMMAND, said: "the ledger is sealed" }
+}
+
+test "a query bd refuses with an object on stdout is read there" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("run")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(dir.join("bd")?, "#!/bin/sh\necho '{\"error\": \"query error: table not found: leases\"}'\nexit 1\n")?
+        provide { Runner.Live(inherited()) } {
+            let _ = Runner.run(Asked { program: "chmod", args: ["755", dir.join("bd")?] })?
+            assert failure(Asked { program: "bd", env: Env.of([("PATH", dir.path())]) }) is .Gone { .. }
+        }
+    }
+}
+
+test "a password is never kept" {
+    let password: Option<str> = .Some("s3cret-Word")
+    assert kept("could not use s3cret-Word here", password) == "could not use <redacted> here"
+    assert kept("tried s3cret%2DWord", password) == WITHHELD
+    assert kept("the password is x", .None) == WITHHELD
+    assert kept("root:x@tcp(db)", .None) == WITHHELD
+    assert kept("denied to 'reader'@'db.example.invalid'.", .None) == "denied to 'reader'@'db.example.invalid'."
+    let failure = Failure.of_exit("bd", ["s3cret-Word"], password, .Code(1), "no")
+    assert failure == .Unplaced { command: "'<redacted>'", said: "no" }
+}
+
+test "what a command said moves no terminal and is cut where it runs on" {
+    assert kept("a\u{1b}[2J\tb\nc", .None) == "a\\u{1b}[2J\\tb\nc"
+    assert kept(std.text.repeat("é", 1200), .None) == "${std.text.repeat("é", 1000)}…"
+}
+
+test "a command line is written as a shell needs it typed" {
+    assert command_line(["-C", "/srv/a b", "it's", "", "k=v", "a\nb"], .None) == r"-C '/srv/a b' 'it'\''s' '' k=v $'a\nb'"
+}

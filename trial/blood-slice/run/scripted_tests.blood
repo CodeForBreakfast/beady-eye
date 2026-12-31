@@ -1,0 +1,47 @@
+namespace bdi.run
+
+/// One command a test answers for, and what it has to be told and not told to be answered.
+pub struct Scripted {
+    pub typed: str
+    pub told: Vec<(str, str)> = []
+    pub untold: Vec<str> = []
+    pub answer: Result<str, Failure>
+}
+
+pub fn says(typed: str, out: str) -> Scripted { Scripted { typed: typed.clone(), answer: .Ok(out.clone()) } }
+
+pub fn fails_as(typed: str, move failure: Failure) -> Scripted { Scripted { typed: typed.clone(), answer: .Err(move failure) } }
+
+/// Answers each command from the first line of a script that is for it, with nothing run. `found`
+/// is every program a child would find.
+pub layer Runner.Script(move lines: Vec<Scripted>, move found: Vec<str>): Runner {
+    fn run(asked: Asked) -> str fails { Failure } {
+        for line in lines {
+            if !line.is_for(asked) { continue }
+            match line.answer {
+                .Ok(out) => return out.clone()
+                .Err(failure) => fail failure.clone()
+            }
+        }
+        fail .Unplaced { command: asked.typed(), said: "nobody staged an answer" }
+    }
+
+    fn finds(program: str, _cwd: str) -> bool { found.contains(program) }
+}
+
+pub fn Scripted.is_for(s: Scripted, asked: Asked) -> bool {
+    if s.typed != asked.typed() { return false }
+    for (name, value) in s.told {
+        if asked.env.get(name) != .Some(value.clone()) { return false }
+    }
+    for name in s.untold {
+        if asked.env.get(name).is_some() { return false }
+    }
+    true
+}
+
+/// `asked` as a person would type it, with the directory it is run in ahead of it where that is
+/// what tells one from another.
+pub fn Asked.typed(a: Asked) -> str {
+    if a.args.is_empty() { a.program.clone() } else { "${a.program} ${std.text.join(a.args, " ")}" }
+}
