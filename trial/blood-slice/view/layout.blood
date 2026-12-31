@@ -1,0 +1,421 @@
+/// Which lines there are, and which stand under which.
+namespace bdi.view
+
+/// What one line is about.
+pub enum What {
+    Project(bdi.config.ProjectAt)
+    Group { group: Group, count: u64, with_findings: u64 }
+    Bead(OnABead)
+    /// A root the config names and its tracker does not hold.
+    Missing { tree: u64 }
+    /// The bead focused on, while its tracker cannot be read.
+    OutOfSight
+    /// The finished beads under a bead, told as a count of them and all beneath them.
+    Run { count: u64 }
+    /// A bead the one at `bead` waits on that cannot be drawn.
+    Orphaned { bead: bdi.model.BeadAt, nth: u64 }
+    WaitingOnTheAbsent(u64)
+    Looped(u64)
+    /// These name what they are about by where the look lists it.
+    Loose(u64)
+    Unconfigured(u64)
+    NotRead(u64)
+    Conflict(u64)
+    /// Only this project is read, because `bdi` was started in it.
+    Scoped(bdi.config.ProjectAt)
+    NothingToDo
+}
+
+pub struct OnABead {
+    pub bead: bdi.model.BeadAt
+    /// The bead it is drawn under, and the edge that puts it there.
+    pub under: Option<(bdi.model.BeadAt, bdi.tracker.Edge)>
+    pub beneath: Beneath
+    /// The beads that block it and lend it a badge, while they are folded away.
+    pub blockers: Vec<bdi.model.BeadAt>
+}
+
+/// A line and all under it. A bead reached twice is one of these, stood in two places, wherever
+/// everything under it is drawn alike.
+pub struct Block {
+    pub what: What
+    pub fold: Option<Fold>
+    /// The lines drawn under it.
+    pub under: Vec<u64>
+    /// It and every line beneath it.
+    pub rows: u64
+    /// The widest each cell of an identity gets among them.
+    priv widths: Vec<u64>
+}
+
+/// Every line there is, in the order they are drawn.
+pub struct Laid {
+    pub blocks: Vec<Block>
+    pub tops: Vec<u64>
+    pub rows: u64
+    pub widths: Vec<u64>
+}
+
+/// More rows than anybody will go down, at which counting them stops.
+const MOST_ROWS: u64 = 1 << 60
+
+/// The bead a forest is drawn from in place of its roots.
+pub struct Focus { pub place: Place, pub chosen: Option<Chosen> }
+
+/// Everything the lines are laid out from.
+pub struct Ground {
+    pub seen: Seen
+    pub filter: bdi.model.Filter
+    pub folds: Folds
+    pub focus: Option<Focus>
+    /// The copies that open by themselves in each tree, as chosen from its root.
+    pub chosen: Vec<Option<Chosen>>
+}
+
+pub fn Ground.is_shown(g: Ground, tree: u64) -> bool { g.seen.report.snapshot.trees[tree].is_shown(g.filter, g.seen.report.snapshot.provider) }
+
+/// The places anything is said of, as a tree of the ids that lead to them. Everything beneath a
+/// bead in none of them is drawn as it rests.
+priv struct Named { under: Vec<Map<str, u64>> = [], trees: Map<bdi.model.BeadKey, u64> = Map.new() }
+
+priv fn Named.add(mut n: Named, place: Place) {
+    let at = n.trees.lookup(place.tree) ?? n.under.len()
+    if at == n.under.len() {
+        n.under.push(Map.new())
+        n.trees.insert(place.tree.clone(), at)
+    }
+    for step in place.steps {
+        let next = n.under[at].lookup(step.id) ?? n.under.len()
+        if next == n.under.len() {
+            n.under.push(Map.new())
+            n.under[at].insert(step.id.clone(), next)
+        }
+        at = next
+    }
+}
+
+/// A place something is said of at or beneath it.
+priv struct Noted { place: Place, at: u64 }
+
+/// Where a line is being laid.
+priv struct Here {
+    tree: u64
+    /// The beads on the way down to it, its own the last.
+    way: Vec<u64>
+    noted: Option<Noted>
+    over: Option<Over>
+    /// It is on the way down that opens by itself.
+    is_chosen: bool
+}
+
+/// What makes two copies of a bead one block.
+@derive(Copy, Eq, Hash)
+priv struct Copied { tree: u64, from: u64, nth: u64, is_chosen: bool, fold: Option<bool>, is_from_the_focus: bool }
+
+/// The lines as they are being laid.
+priv struct Laying {
+    blocks: Vec<Block> = []
+    kept: Map<Copied, u64> = Map.new()
+    named: Named = Named {}
+    /// Lays what is under a shut fold as well.
+    is_to_the_bottom: bool = false
+    /// The walk began at the focus, whose own choice of copies holds.
+    is_from_the_focus: bool = false
+}
+
+/// Lays the lines out as they are drawn or, `to_the_bottom`, with every fold gone under.
+pub fn Ground.lay(g: Ground, to_the_bottom: bool) -> Laid {
+    let l = Laying { is_to_the_bottom: to_the_bottom }
+    for handle in g.folds.said.keys_view() {
+        if handle is .Bead(place) | .Run(place) { l.named.add(place) }
+    }
+    for handle in g.folds.stepped_open.items_view() {
+        if handle is .Bead(place) | .Run(place) { l.named.add(place) }
+    }
+    let tops: Vec<u64> = []
+    for project in g.seen.report.asked {
+        if g.draws_project(project) { tops.push(l.project(g, project)) }
+    }
+    for group in [Group.NotRead, Group.Unconfigured, Group.Conflicts] {
+        if l.group(g, group, .None) is .Some(block) { tops.push(block) }
+    }
+    if tops.is_empty() { tops.push(l.alone(.NothingToDo)) }
+    if g.seen.report.config.scope is .Directory(project) { tops.push(l.alone(.Scoped(project))) }
+    let (rows, widths) = l.summed(g, tops)
+    Laid { blocks: move l.blocks, tops: move tops, rows, widths: move widths }
+}
+
+pub fn Ground.draws_project(g: Ground, project: bdi.config.ProjectAt) -> bool {
+    let s: view bdi.model.Snapshot = g.seen.report.snapshot
+    if g.seen.read_at[project.at].is_none() { return true }
+    for loose in s.loose {
+        if loose.project == project { return true }
+    }
+    if g.focus is .Some(focus) { return g.seen.report.answers.named(focus.place.tree.project) == .Some(project) }
+    for tree in s.trees {
+        if tree.project == project { return true }
+    }
+    false
+}
+
+/// The rows of `blocks` together, and the widest each cell of an identity gets in them.
+priv fn Laying.summed(l: Laying, g: Ground, blocks: Vec<u64>) -> (u64, Vec<u64>) {
+    let rows: u64 = 0
+    let widths: Vec<u64> = Vec.filled(g.seen.report.config.row.identity.len(), 0)
+    for block in blocks {
+        rows = std.num.min(rows + l.blocks[block].rows, MOST_ROWS)
+        widen(mut widths, l.blocks[block].widths)
+    }
+    (rows, widths)
+}
+
+priv fn widen(mut widths: Vec<u64>, by: Vec<u64>) {
+    for i in 0..by.len() { widths[i] = std.num.max(widths[i], by[i]) }
+}
+
+priv fn Laying.block(mut l: Laying, g: Ground, move what: What, fold: Option<Fold>, move under: Vec<u64>) -> u64 {
+    let (rows, widths) = l.summed(g, under)
+    if what is .Bead(on) { widen(mut widths, g.seen.identity_widths(on)) }
+    l.blocks.push(Block { what: move what, fold, under: move under, rows: std.num.min(rows + 1, MOST_ROWS), widths: move widths })
+    l.blocks.len() - 1
+}
+
+/// A line with nothing under it.
+priv fn Laying.alone(mut l: Laying, move what: What) -> u64 {
+    l.blocks.push(Block { what: move what, fold: .None, under: [], rows: 1, widths: [] })
+    l.blocks.len() - 1
+}
+
+priv fn Laying.goes_under(l: Laying, fold: Fold) -> bool { fold == .Open || l.is_to_the_bottom }
+
+priv fn Laying.project(mut l: Laying, g: Ground, project: bdi.config.ProjectAt) -> u64 {
+    let handle = Handle.Project(project)
+    let fold = g.folds.of(handle, .None) ?? .Open
+    let over = g.folds.beneath(handle, .None)
+    let under: Vec<u64> = []
+    if l.goes_under(fold) {
+        if g.focus is .Some(focus) {
+            if g.seen.report.answers.named(focus.place.tree.project) == .Some(project) { under.push(l.focused(g, focus, over)) }
+        } else {
+            for tree in 0..g.seen.report.snapshot.trees.len() {
+                if g.seen.report.snapshot.trees[tree].project == project && g.is_shown(tree) { under.push(l.tree(g, tree, over, true)) }
+            }
+        }
+        for group in [Group.HiddenTrees(project), Group.Unclaimed(project)] {
+            if l.group(g, group, over) is .Some(block) { under.push(block) }
+        }
+    }
+    l.block(g, .Project(project), .Some(fold), move under)
+}
+
+/// What a group holds, by where the look lists it.
+pub fn Ground.held_by(g: Ground, group: Group) -> Vec<u64> {
+    let r: view bdi.report.Report = g.seen.report
+    match group {
+        .HiddenTrees(project) => {
+            if g.focus.is_some() { return [] }
+            [i for i in 0..r.snapshot.trees.len() if r.snapshot.trees[i].project == project && !g.is_shown(i)]
+        }
+        .Unclaimed(project) => [i for i in 0..r.snapshot.loose.len() if r.snapshot.loose[i].project == project]
+        .NotRead => [i for i in 0..r.unread.len()]
+        .Unconfigured => [i for i in 0..r.snapshot.unconfigured.len()]
+        .Conflicts => [i for i in 0..r.snapshot.conflicts.len()]
+    }
+}
+
+priv fn Laying.group(mut l: Laying, g: Ground, group: Group, over: Option<Over>) -> Option<u64> {
+    let held = g.held_by(group)
+    if held.is_empty() { return .None }
+    let handle = Handle.Group(group)
+    let rests: Fold = if group is .HiddenTrees(_) { .Shut } else { .Open }
+    let fold = g.folds.of(handle, over) ?? rests
+    let over = g.folds.beneath(handle, over)
+    let under: Vec<u64> = []
+    if l.goes_under(fold) {
+        for i in held {
+            under.push(match group {
+                .HiddenTrees(_) => l.tree(g, i, over, false)
+                .Unclaimed(_) => l.alone(.Loose(i))
+                .NotRead => l.alone(.NotRead(i))
+                .Unconfigured => l.alone(.Unconfigured(i))
+                .Conflicts => l.alone(.Conflict(i))
+            })
+        }
+    }
+    let with_findings: u64 = 0
+    if group is .HiddenTrees(_) {
+        for i in held {
+            if g.seen.report.snapshot.trees[i].found is .Some(found) && !(found.with_orphaned.is_empty() && found.cycles.is_empty()) { with_findings += 1 }
+        }
+    }
+    .Some(l.block(g, .Group { group, count: held.len(), with_findings }, .Some(fold), move under))
+}
+
+/// A tree from its root, which opens over work where `may_open`.
+priv fn Laying.tree(mut l: Laying, g: Ground, tree: u64, over: Option<Over>, may_open: bool) -> u64 {
+    let .Some(found) = g.seen.report.snapshot.trees[tree].found else { return l.alone(.Missing { tree }) }
+    let place = Place { tree: g.seen.report.answers.key(found.beads[0]) }
+    let at = l.named.trees.lookup(place.tree)
+    l.root(g, found, Here {
+        tree
+        way: [0]
+        noted: if at is .Some(at) { .Some(Noted { place, at }) } else { .None }
+        over
+        is_chosen: true
+    }, may_open)
+}
+
+/// The bead focused on, drawn where a root would be.
+priv fn Laying.focused(mut l: Laying, g: Ground, focus: Focus, over: Option<Over>) -> u64 {
+    let (.Some((tree, way)), true) = (g.locate(focus.place), focus.chosen.is_some()) else { return l.alone(.OutOfSight) }
+    let .Some(found) = g.seen.report.snapshot.trees[tree].found else { return l.alone(.OutOfSight) }
+    let over = over
+    for steps in 0..focus.place.steps.len() { over = g.folds.beneath(.Bead(focus.place.upto(steps)), over) }
+    let noted = l.noted(focus.place)
+    l.is_from_the_focus = true
+    let block = l.root(g, found, Here { tree, way, noted, over, is_chosen: true }, true)
+    l.is_from_the_focus = false
+    block
+}
+
+priv fn Laying.noted(l: Laying, place: Place) -> Option<Noted> {
+    let .Some(at) = l.named.trees.lookup(place.tree) else { return .None }
+    for step in place.steps {
+        let .Some(next) = l.named.under[at].lookup(step.id) else { return .None }
+        at = next
+    }
+    .Some(Noted { place: place.clone(), at })
+}
+
+priv fn Laying.root(mut l: Laying, g: Ground, found: bdi.model.Assembled, here: Here, may_open: bool) -> u64 {
+    let at = here.way[here.way.len() - 1]
+    let above = here.way.slice(0, here.way.len() - 1)
+    let beneath = g.seen.beneath(here.tree, found, at, above)
+    let notes: Vec<u64> = []
+    if !found.with_orphaned.is_empty() { notes.push(l.alone(.WaitingOnTheAbsent(found.with_orphaned.len()))) }
+    if !found.cycles.is_empty() { notes.push(l.alone(.Looped(found.cycles.len()))) }
+    let rests: Fold = if may_open && (beneath.is_any_live() || beneath.is_any_ready) { .Open } else { .Shut }
+    l.bead(g, found, here, .None, beneath, rests, move notes)
+}
+
+/// The bead at the end of `here`, under whatever `over` it is told of, with `first` ahead of all
+/// that hangs from it.
+priv fn Laying.bead(
+    mut l: Laying, g: Ground, found: bdi.model.Assembled, here: Here, under: Option<(bdi.model.BeadAt, bdi.tracker.Edge)>, beneath: Beneath,
+    rests: Fold, move first: Vec<u64>,
+) -> u64 {
+    let at = here.way[here.way.len() - 1]
+    let above = here.way.slice(0, here.way.len() - 1)
+    let bead = found.beads[at]
+    let (links, over) = g.seen.split(here.tree, found, at, above)
+    let orphaned = g.seen.report.snapshot.of(bead).orphaned.len()
+    let fold: Option<Fold> = .None
+    let beneath_it = here.over
+    if !links.is_empty() || !over.is_empty() || orphaned > 0 {
+        let said = Over.fold(here.over)
+        if here.noted is .Some(noted) {
+            let handle = Handle.Bead(noted.place.clone())
+            said = g.folds.of(handle, here.over)
+            beneath_it = g.folds.beneath(handle, here.over)
+        }
+        fold = .Some(said ?? rests)
+    }
+    let lines = move first
+    if fold is .Some(fold) && l.goes_under(fold) {
+        let within = Here { over: beneath_it, ..here.clone() }
+        for link in links { lines.push(l.link(g, found, within, link)) }
+        for nth in 0..orphaned { lines.push(l.alone(.Orphaned { bead, nth })) }
+        if !over.is_empty() { lines.push(l.run(g, found, within, over)) }
+    }
+    let blockers: Vec<bdi.model.BeadAt> = []
+    if fold == .Some(.Shut) {
+        for link in bdi.model.links_from(found.under, at, above) {
+            if link.edge == .Blocks && g.seen.lends_a_badge(found.beads[link.to]) { blockers.push(found.beads[link.to]) }
+        }
+    }
+    l.block(g, .Bead(OnABead { bead, under, beneath, blockers }), fold, move lines)
+}
+
+/// The finished beads `links` leads to under the bead at the end of `here`, as one line.
+priv fn Laying.run(mut l: Laying, g: Ground, found: bdi.model.Assembled, here: Here, links: Vec<bdi.model.Link>) -> u64 {
+    let (fold, within) = (Over.fold(here.over), here.clone())
+    if here.noted is .Some(noted) {
+        let handle = Handle.Run(noted.place.clone())
+        fold = g.folds.of(handle, here.over)
+        within.over = g.folds.beneath(handle, here.over)
+    }
+    let fold = fold ?? .Shut
+    let lines: Vec<u64> = []
+    if l.goes_under(fold) {
+        for link in links { lines.push(l.link(g, found, within, link)) }
+    }
+    let told: Set<u64> = Set.new()
+    for link in links {
+        told.insert(link.to)
+        for under in bdi.model.beneath(found.under, link.to, here.way) { told.insert(under) }
+    }
+    l.block(g, .Run { count: told.len() }, .Some(fold), move lines)
+}
+
+/// The bead `link` leads to from the one at the end of `here`.
+priv fn Laying.link(mut l: Laying, g: Ground, found: bdi.model.Assembled, here: Here, link: bdi.model.Link) -> u64 {
+    let from = here.way[here.way.len() - 1]
+    let chosen: view Option<Chosen> = if l.is_from_the_focus && g.focus is .Some(focus) { focus.chosen } else { g.chosen[here.tree] }
+    let noted: Option<Noted> = .None
+    if here.noted is .Some(over) {
+        let step = g.seen.report.answers.key(found.beads[link.to])
+        if l.named.under[over.at].lookup(step.id) is .Some(at) { noted = .Some(Noted { place: over.place.step(step), at }) }
+    }
+    let is_chosen = false
+    let rests: Fold = .Shut
+    if chosen is .Some(chosen) && here.is_chosen && chosen.is_way(from, link.to) {
+        is_chosen = true
+        if chosen.is_over_work(link.to) { rests = .Open }
+    }
+    // Only what nothing is said of, in a tree that never comes back on itself, is the same
+    // wherever it stands.
+    let copied: Option<Copied> = .None
+    if noted.is_none() && found.cycles.is_empty() {
+        let nth: u64 = 0
+        while found.under[from][nth] != link { nth += 1 }
+        let said = Over.fold(here.over)
+        let fold: Option<bool> = if said is .Some(fold) { .Some(fold == .Open) } else { .None }
+        let copy = Copied { tree: here.tree, from, nth, is_chosen, fold, is_from_the_focus: l.is_from_the_focus }
+        if l.kept.lookup(copy) is .Some(block) { return block }
+        copied = .Some(copy)
+    }
+    let beneath = g.seen.beneath(here.tree, found, link.to, here.way)
+    let way = here.way.clone()
+    way.push(link.to)
+    let below = Here { tree: here.tree, way, noted, over: here.over, is_chosen }
+    let block = l.bead(g, found, below, .Some((found.beads[from], link.edge)), beneath, rests, [])
+    if copied is .Some(copy) { l.kept.insert(copy, block) }
+    block
+}
+
+/// The tree a place is in, and the way down to it by where that tree holds each bead, where the
+/// tree still goes that way.
+pub fn Ground.locate(g: Ground, place: Place) -> Option<(u64, Vec<u64>)> {
+    let .Some(tree) = g.tree_of(place) else { return .None }
+    let .Some(found) = g.seen.report.snapshot.trees[tree].found else { return .None }
+    let way: Vec<u64> = [0]
+    for step in place.steps {
+        let next: Option<u64> = .None
+        for link in bdi.model.links_from(found.under, way[way.len() - 1], way.slice(0, way.len() - 1)) {
+            if next.is_none() && g.seen.report.answers.bead(found.beads[link.to]).id == step.id { next = .Some(link.to) }
+        }
+        let .Some(to) = next else { return .None }
+        way.push(to)
+    }
+    .Some((tree, way))
+}
+
+/// The tree whose root a place starts from.
+pub fn Ground.tree_of(g: Ground, place: Place) -> Option<u64> {
+    let .Some(project) = g.seen.report.answers.named(place.tree.project) else { return .None }
+    let trees: view Vec<bdi.model.Tree> = g.seen.report.snapshot.trees
+    for i in 0..trees.len() {
+        if trees[i].project == project && trees[i].root == place.tree.id { return .Some(i) }
+    }
+    .None
+}

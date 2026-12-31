@@ -66,10 +66,11 @@ pub fn links_from(under: Vec<Vec<Link>>, at: u64, above: Vec<u64>) -> Vec<Link> 
     under[at].filter { link => link.to != at && !above.contains(link.to) }
 }
 
-/// Every bead beneath `at`, itself left out.
-priv fn beneath(under: Vec<Vec<Link>>, at: u64) -> Vec<u64> {
+/// Every bead beneath `at` on a way down through `above`, itself left out.
+pub fn beneath(under: Vec<Vec<Link>>, at: u64, above: Vec<u64>) -> Vec<u64> {
     let is_reached: Vec<bool> = Vec.filled(under.len(), false)
     is_reached[at] = true
+    for over in above { is_reached[over] = true }
     let found: Vec<u64> = []
     let going: Vec<u64> = [at]
     while (try going.pop()) is .Ok(from) {

@@ -1,0 +1,364 @@
+/// The forest as a reader moves about it.
+namespace bdi.view
+
+pub struct Forest {
+    pub ground: Ground
+    pub laid: Laid
+    /// The line the reader is on, and where it is drawn now.
+    cursor: Option<Handle>
+    pub selected: u64
+    /// The first line on the screen, and how many the screen has room for.
+    pub from: u64
+    room: u64
+    /// What was last searched for.
+    sought: Option<str>
+    /// The lines with every fold gone under, laid when a search first needs them.
+    whole: Option<Laid>
+}
+
+pub enum Motion { Up, Down, HalfUp, HalfDown, First, Last }
+
+/// What a key asks of the forest.
+pub enum Action {
+    Move(Motion)
+    /// Shuts the line the reader is on, or goes to the one over it where it is shut.
+    ShutOrGoUp
+    OpenOrGoDown
+    Fold
+    /// One thing said of the line and of every fold beneath it.
+    FoldBeneath(Over)
+    /// One thing said of every fold.
+    FoldAll(Over)
+    ShowOrHideQuietTrees
+    FocusOrNot
+}
+
+pub fn Forest.new(move seen: Seen, filter: bdi.model.Filter) -> Forest {
+    let ground = Ground { seen: move seen, filter, folds: Folds {}, focus: .None, chosen: [] }
+    ground.choose()
+    let laid = ground.lay(false)
+    let f = Forest { ground: move ground, laid: move laid, cursor: .None, selected: 0, from: 0, room: 0, sought: .None, whole: .None }
+    f.lay_out()
+    let row = f.laid.first()
+    while row.is_some() {
+        let .Some(on) = row else { break }
+        if f.laid.what(on) is .Bead(_) | .Missing { .. } {
+            f.selected = on.at
+            f.cursor = f.ground.handle(f.laid, on)
+            break
+        }
+        row = f.laid.after(on)
+    }
+    f
+}
+
+/// Chooses again which copy of each bead opens by itself.
+priv fn Ground.choose(mut g: Ground) {
+    let chosen: Vec<Option<Chosen>> = []
+    for tree in g.seen.report.snapshot.trees {
+        chosen.push(if tree.found is .Some(found) { .Some(g.seen.choose(found, 0)) } else { .None })
+    }
+    g.chosen = move chosen
+    g.choose_from_the_focus()
+}
+
+priv fn Ground.choose_from_the_focus(mut g: Ground) {
+    let place = if g.focus is .Some(focus) { focus.place.clone() } else { return }
+    g.focus = .Some(g.focused(place))
+}
+
+/// A focus on `place`, with the copies that open under it where its tree still holds it.
+priv fn Ground.focused(g: Ground, place: Place) -> Focus {
+    let chosen: Option<Chosen> = .None
+    if g.locate(place) is .Some((tree, way)) && g.seen.report.snapshot.trees[tree].found is .Some(found) {
+        chosen = .Some(g.seen.choose(found, way[way.len() - 1]))
+    }
+    Focus { place: place.clone(), chosen: move chosen }
+}
+
+pub fn Forest.is_focused(f: Forest) -> bool { f.ground.focus.is_some() }
+
+pub fn Forest.apply(mut f: Forest, action: Action) {
+    f.ground.folds.keep_what_is_open()
+    let on = f.laid.row(f.selected)
+    let handle: Option<Handle> = if on is .Some(row) { f.ground.handle(f.laid, row) } else { .None }
+    let fold: Option<Fold> = if on is .Some(row) { f.laid.blocks[row.block()].fold } else { .None }
+    match action {
+        .Move(motion) => f.move_to(motion)
+        .ShutOrGoUp => {
+            if fold == .Some(.Open) { f.set(handle, .Shut) } else if on is .Some(row) { f.stand_on(f.laid.over(row)) }
+        }
+        .OpenOrGoDown => {
+            if fold == .Some(.Shut) { f.set(handle, .Open) } else if on is .Some(row) { f.stand_on(f.first_under(row)) }
+        }
+        .Fold => {
+            if fold is .Some(fold) { f.set(handle, if fold == .Open { .Shut } else { .Open }) }
+        }
+        .FoldBeneath(over) => {
+            if handle is .Some(handle) { f.fold_beneath([handle], over) }
+        }
+        .FoldAll(.AsTheyRest) => {
+            f.ground.folds = Folds {}
+            f.lay_out()
+        }
+        .FoldAll(over) => {
+            let tops: Vec<Handle> = []
+            for project in f.ground.seen.report.asked { tops.push(.Project(project)) }
+            for group in [Group.NotRead, Group.Unconfigured, Group.Conflicts] { tops.push(.Group(group)) }
+            f.fold_beneath(tops, over)
+        }
+        .ShowOrHideQuietTrees => {
+            f.ground.filter = if f.ground.filter == .All { .LiveAgents } else { .All }
+            f.whole = .None
+            f.lay_out()
+        }
+        .FocusOrNot => f.focus_or_not()
+    }
+    f.reveal()
+}
+
+priv fn Forest.set(mut f: Forest, handle: Option<Handle>, way: Way) {
+    if handle is .Some(handle) { f.ground.folds.set(handle, way) }
+    f.lay_out()
+}
+
+/// Scrolls as little as shows the line the reader is on.
+pub fn Forest.reveal(mut f: Forest) {
+    if f.selected < f.from {
+        f.from = f.selected
+    } else if f.room > 0 && f.selected >= f.from + f.room {
+        f.from = f.selected + 1 - f.room
+    }
+}
+
+/// Tells the forest how many lines the screen has room for.
+pub fn Forest.fit(mut f: Forest, room: u64) {
+    f.room = room
+    f.from = std.num.min(f.from, f.furthest())
+}
+
+pub fn Forest.furthest(f: Forest) -> u64 { if f.laid.rows > f.room { f.laid.rows - f.room } else { 0 } }
+
+priv fn Forest.stand_on(mut f: Forest, row: Option<Row>) {
+    let .Some(row) = row else { return }
+    let handle = f.ground.handle(f.laid, row)
+    if handle.is_none() { return }
+    f.selected = row.at
+    f.cursor = handle
+}
+
+priv fn Forest.move_to(mut f: Forest, motion: Motion) {
+    let last = f.laid.rows - 1
+    let half = std.num.max(f.room / 2, 1)
+    let to: Option<Row> = match motion {
+        .Up => if f.selected > 0 { f.up_from(f.selected - 1) } else { .None }
+        .Down => f.down_from(f.selected + 1)
+        .First => f.down_from(0)
+        .Last => f.up_from(last)
+        .HalfUp => {
+            let at = if f.selected > half { f.selected - half } else { 0 }
+            f.nearest(f.up_from(at), at)
+        }
+        .HalfDown => {
+            let at = std.num.min(f.selected + half, last)
+            let below = f.down_from(at)
+            if below.is_some() { below } else { f.up_from(at) }
+        }
+    }
+    f.stand_on(to)
+}
+
+priv fn Forest.nearest(f: Forest, row: Option<Row>, at: u64) -> Option<Row> { if row.is_some() { row } else { f.down_from(at) } }
+
+/// The first line from `at` on that a reader can stand on.
+priv fn Forest.down_from(f: Forest, at: u64) -> Option<Row> {
+    let row = f.laid.row(at)
+    while row is .Some(on) {
+        if f.ground.handle(f.laid, on).is_some() { return row }
+        row = f.laid.after(on)
+    }
+    .None
+}
+
+/// The last line up to `at` that a reader can stand on.
+priv fn Forest.up_from(f: Forest, at: u64) -> Option<Row> {
+    let up = std.num.min(at + 1, f.laid.rows)
+    while up > 0 {
+        up -= 1
+        let row = f.laid.row(up)
+        if row is .Some(on) && f.ground.handle(f.laid, on).is_some() { return row }
+    }
+    .None
+}
+
+/// The first line directly under `row` that a reader can stand on.
+priv fn Forest.first_under(f: Forest, row: Row) -> Option<Row> {
+    let depth = row.steps.len()
+    let next = f.laid.after(row)
+    while next is .Some(under) {
+        if under.steps.len() <= depth { return .None }
+        if under.steps.len() == depth + 1 && f.ground.handle(f.laid, under).is_some() { return next }
+        next = f.laid.after(under)
+    }
+    .None
+}
+
+/// Lays the lines out again. Where the one the reader was on is no longer drawn, they are put
+/// on the nearest that is.
+pub fn Forest.lay_out(mut f: Forest) {
+    let is_there = if f.cursor is .Some(handle) { f.ground.is_there(handle) } else { false }
+    if !is_there { f.cursor = f.first_handle() }
+    f.laid = f.ground.lay(false)
+    if f.drawn_at(f.cursor).is_none() {
+        let over = f.over_a_hidden_tree()
+        if over.is_none() {
+            let near = f.up_from(f.selected)
+            let near = if near.is_some() { near } else { f.down_from(f.selected) }
+            over = if near is .Some(row) { f.ground.handle(f.laid, row) } else { .None }
+        }
+        f.cursor = over
+    }
+    f.selected = f.drawn_at(f.cursor) ?? 0
+}
+
+priv fn Forest.drawn_at(f: Forest, handle: Option<Handle>) -> Option<u64> {
+    if handle is .Some(handle) && f.ground.find(f.laid, handle) is .Some(row) { .Some(row.at) } else { .None }
+}
+
+/// The nearest line drawn over the reader's, where its tree has gone into the group of those
+/// with nobody on them.
+priv fn Forest.over_a_hidden_tree(f: Forest) -> Option<Handle> {
+    let .Some(cursor) = f.cursor else { return .None }
+    let is_in_a_hidden_tree = if cursor is .Bead(place) | .Run(place) { f.ground.is_hidden(place) } else { false }
+    if !is_in_a_hidden_tree { return .None }
+    for handle in f.ground.ancestry(cursor) {
+        if handle != cursor && f.drawn_at(.Some(handle.clone())).is_some() { return .Some(handle.clone()) }
+    }
+    .None
+}
+
+/// The line a reader starts on where there is none to go back to.
+priv fn Forest.first_handle(f: Forest) -> Option<Handle> {
+    let r: view bdi.report.Report = f.ground.seen.report
+    for i in 0..r.snapshot.trees.len() {
+        if f.ground.is_shown(i) { return .Some(.Bead(f.ground.root(i))) }
+    }
+    for group in f.ground.groups() {
+        if !f.ground.held_by(group).is_empty() { return .Some(.Group(group)) }
+    }
+    .None
+}
+
+/// Says `over` of every fold beneath each of `scopes`.
+priv fn Forest.fold_beneath(mut f: Forest, scopes: Vec<Handle>, over: Over) {
+    let whole = f.ground.lay(true)
+    for scope in scopes {
+        let .Some(row) = f.ground.find(whole, scope) else { continue }
+        if whole.blocks[row.block()].fold.is_none() && over != .AsTheyRest { continue }
+        if !f.ground.is_passing(scope) {
+            let beneath = f.ground.folds.said.keys().filter { handle => f.ground.is_beneath(handle, scope) }
+            f.ground.folds.set_over(scope, over, beneath)
+            continue
+        }
+        // A line that comes and goes by itself would take what is said over it along, so each
+        // line under it is told for itself.
+        let told: Vec<(Handle, Way)> = []
+        let next: Option<Row> = .Some(row.clone())
+        while next is .Some(on) {
+            if on.at > row.at && on.steps.len() <= row.steps.len() { break }
+            let fold = whole.blocks[on.block()].fold
+            if f.ground.handle(whole, on) is .Some(handle) {
+                match over {
+                    .AsTheyRest => told.push((handle, .AsItRests))
+                    .All(.Shut) => if fold.is_some() { told.push((handle, .Shut)) }
+                    .All(.Open) => if fold == .Some(.Shut) { told.push((handle, .Open)) }
+                }
+            }
+            next = whole.after(on)
+        }
+        for (handle, way) in told { f.ground.folds.set(handle, way) }
+    }
+    f.lay_out()
+}
+
+/// Draws the bead the reader is on as the only root, or puts every root back.
+priv fn Forest.focus_or_not(mut f: Forest) {
+    f.whole = .None
+    if f.ground.focus is .Some(focus) {
+        let place = focus.place.clone()
+        f.ground.focus = .None
+        let on = Handle.Bead(place.clone())
+        f.lay_out()
+        if f.drawn_at(.Some(on.clone())).is_none() { f.open_over(place) }
+        f.cursor = .Some(on)
+        f.lay_out()
+        return
+    }
+    let place = if f.cursor is .Some(.Bead(place)) { place.clone() } else { return }
+    if f.ground.locate(place).is_some() {
+        f.ground.focus = .Some(f.ground.focused(place))
+        f.lay_out()
+    }
+}
+
+priv fn Forest.open_over(mut f: Forest, place: Place) {
+    for handle in f.ground.folds_over(place) { f.ground.folds.set(handle, .Open) }
+}
+
+/// Takes a later look in place of the one drawn. The reader's folds and their place stay as they
+/// were, but for a fold that has come to hide somebody at work, which opens.
+pub fn Forest.refresh(mut f: Forest, move seen: Seen) {
+    let ancestry = if f.cursor is .Some(cursor) { f.ground.ancestry(cursor) } else { [] }
+    let was_under: Vec<(Handle, Set<bdi.model.BeadKey>)> = [(handle.clone(), f.ground.live_under(handle)) for handle in f.ground.folds.shut()]
+    f.ground.seen = move seen
+    f.whole = .None
+    f.ground.keep_the_focus()
+    f.ground.choose()
+    f.spend_folds(was_under)
+    f.cursor = .None
+    for handle in ancestry {
+        if f.cursor.is_none() && f.ground.is_there(handle) { f.cursor = .Some(handle.clone()) }
+    }
+    f.lay_out()
+}
+
+/// Follows the focus to where its bead is drawn now. It is let go only once its tracker has
+/// answered without the bead.
+priv fn Ground.keep_the_focus(mut g: Ground) {
+    let place = if g.focus is .Some(focus) { focus.place.clone() } else { return }
+    if g.locate(place).is_some() { return }
+    if g.place_of(place.key()) is .Some(moved) {
+        g.focus = .Some(Focus { place: moved, chosen: .None })
+    } else if g.why_out_of_sight(place).is_none() {
+        g.focus = .None
+    }
+}
+
+/// What the tracker of a bead focused on said in place of its rows.
+pub fn Ground.why_out_of_sight(g: Ground, place: Place) -> Option<str> {
+    for named in [place.key().project, place.tree.project.clone()] {
+        for (project, why) in g.seen.report.unread {
+            if g.seen.report.answers.name(project) == named { return .Some(not_read(why)) }
+        }
+    }
+    .None
+}
+
+/// Gives up each fold that has come to hide somebody who was not beneath it before.
+priv fn Forest.spend_folds(mut f: Forest, was_under: Vec<(Handle, Set<bdi.model.BeadKey>)>) {
+    let whole: Option<Laid> = .None
+    // The folds outside the focus hide people too.
+    let focus = std.mem.take(mut f.ground.focus)
+    for (handle, was) in was_under {
+        let arrived: Set<bdi.model.BeadKey> = Set.new()
+        for bead in f.ground.live_under(handle).items_view() {
+            if !was.contains(bead) { arrived.insert(bead.clone()) }
+        }
+        if arrived.is_empty() { continue }
+        if whole.is_none() { whole = .Some(f.ground.lay(true)) }
+        let path: Set<Handle> = Set.new()
+        if whole is .Some(laid) && f.ground.find(laid, handle) is .Some(row) { f.ground.way_down_to(laid, row, arrived, mut path) }
+        f.ground.folds.spend(handle, path.items_view().to_vec())
+    }
+    f.ground.focus = move focus
+}

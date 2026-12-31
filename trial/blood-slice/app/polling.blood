@@ -1,0 +1,152 @@
+/// When each project is asked again, and which are being asked now.
+namespace bdi.app
+
+/// What one read asks for.
+@derive(Copy, Eq, Show)
+pub enum Wanted { Everything, One(bdi.config.ProjectAt) }
+
+priv fn Wanted.names(w: Wanted, project: bdi.config.ProjectAt) -> bool {
+    match w {
+        .Everything => true
+        .One(named) => named == project
+    }
+}
+
+/// A read asked for and not yet back.
+@derive(Copy, Eq)
+priv struct Awaited { wanted: Wanted, asked_at: std.time.Timestamp }
+
+/// When a project that has been read is asked again.
+@derive(Copy, Eq)
+priv struct Due {
+    /// How long after one read it asks for the next, or nothing where the config turns that off.
+    every: Option<std.time.Duration>
+    at: Option<std.time.Timestamp> = .None
+    read_at: Option<std.time.Timestamp> = .None
+}
+
+pub struct Polling {
+    clock: Wall
+    /// By each project's place in the config, once it is one this run reads.
+    dues: Vec<Option<Due>>
+    /// The first is the one being read, once it has been sent.
+    awaited: Vec<Awaited> = []
+    is_sent: bool = false
+    /// How long a read may take before its tracker is said not to be answering.
+    patience: std.time.Duration
+}
+
+/// How long an ask waits for another to go with it.
+const WINDOW: std.time.Duration = std.time.millis(200)
+
+/// How long a project nobody polls is taken to be as it was read.
+const VOUCHED_FOR: std.time.Duration = std.time.seconds(60)
+
+priv fn later(at: std.time.Timestamp, by: std.time.Duration) -> std.time.Timestamp { std.time.Timestamp { ns: at.ns + by.ns } }
+
+/// The time from `now` until `at`, which is nothing once it has come.
+pub fn until(at: std.time.Timestamp, now: std.time.Timestamp) -> std.time.Duration { std.time.Duration { ns: std.num.max(at.ns - now.ns, 0i64) } }
+
+/// The polling of a run that starts by asking for everything.
+pub fn Polling.new(config: bdi.config.Config, clock: Wall, now: std.time.Timestamp) -> Polling {
+    let p = Polling { clock, dues: Vec.filled(config.projects.len(), .None), patience: config.tui.unanswered_after }
+    for project in config.read() { p.take_on(config, project) }
+    p.awaited.push(Awaited { wanted: .Everything, asked_at: now })
+    p
+}
+
+/// Has a project read from now on.
+priv fn Polling.take_on(mut p: Polling, config: bdi.config.Config, project: bdi.config.ProjectAt) {
+    if p.dues[project.at].is_none() { p.dues[project.at] = .Some(Due { every: if config.project(project).poll == .Always { .Some(config.tui.refresh) } else { .None } }) }
+}
+
+/// Takes note of what `read` found: each project it read, and the next moment at which something
+/// its beads say of themselves runs out.
+pub fn Polling.came_back(mut p: Polling, config: bdi.config.Config, read: Vec<(bdi.config.ProjectAt, Option<std.time.Timestamp>)>, now: std.time.Timestamp) {
+    for (project, speaks_until) in read {
+        p.take_on(config, project)
+        let .Some(due) = p.dues[project.at] else { continue }
+        due.read_at = .Some(now)
+        due.at = speaks_until
+        if due.every is .Some(every) && p.clock == .Moves {
+            let next = later(now, every)
+            if due.at is .Some(sooner) && sooner.ns <= next.ns { next = sooner }
+            due.at = .Some(next)
+        }
+        p.dues[project.at] = .Some(due)
+    }
+}
+
+/// Takes the read that was sent off the front.
+pub fn Polling.is_answered(mut p: Polling) {
+    if !p.is_sent { return }
+    p.is_sent = false
+    let _ = try p.awaited.remove(0)
+}
+
+/// Asks for each project that has come due and is not already waiting.
+pub fn Polling.ask_for_what_is_due(mut p: Polling, now: std.time.Timestamp) {
+    for i in 0..p.dues.len() {
+        let .Some(due) = p.dues[i] else { continue }
+        let is_due = if due.at is .Some(at) { at.ns <= now.ns } else { false }
+        if !is_due { continue }
+        due.at = .None
+        p.dues[i] = .Some(due)
+        let project = bdi.config.ProjectAt { at: i }
+        let waiting = p.awaited.slice(if p.is_sent { 1 } else { 0 }, p.awaited.len())
+        if waiting.all({ one => !one.wanted.names(project) }) { p.awaited.push(Awaited { wanted: .One(project), asked_at: now }) }
+    }
+}
+
+priv fn Polling.sends_at(p: Polling) -> Option<std.time.Timestamp> {
+    if p.is_sent || p.awaited.is_empty() { return .None }
+    .Some(if p.clock == .Moves { later(p.awaited[0].asked_at, WINDOW) } else { p.awaited[0].asked_at })
+}
+
+/// The next read, once it has waited long enough to be sent. It is then the one being read.
+pub fn Polling.sends(mut p: Polling, now: std.time.Timestamp) -> Option<Wanted> {
+    let .Some(at) = p.sends_at() else { return .None }
+    if now.ns < at.ns { return .None }
+    p.is_sent = true
+    .Some(p.awaited[0].wanted)
+}
+
+/// How each project stands, by its place in the config.
+pub fn Polling.asking(p: Polling, now: std.time.Timestamp) -> Vec<bdi.view.Asking> {
+    [p.asking_of(.{ at: i }, now) for i in 0..p.dues.len()]
+}
+
+priv fn Polling.asking_of(p: Polling, project: bdi.config.ProjectAt, now: std.time.Timestamp) -> bdi.view.Asking {
+    // The reads wait in the order they were asked for, so the first is the longest waited for.
+    for one in p.awaited {
+        if one.wanted.names(project) { return if now.ns - one.asked_at.ns >= p.patience.ns { .Unanswered } else { .Yes } }
+    }
+    if p.lapses_at(project) is .Some(at) && at.ns <= now.ns { .Lapsed } else { .No }
+}
+
+priv fn Polling.lapses_at(p: Polling, project: bdi.config.ProjectAt) -> Option<std.time.Timestamp> {
+    if p.dues[project.at] is .Some(due) && due.every.is_none() && due.read_at is .Some(at) { .Some(later(at, VOUCHED_FOR)) } else { .None }
+}
+
+/// The next moment at which any of this has something to do or to say.
+pub fn Polling.next(p: Polling, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    let moments: Vec<std.time.Timestamp> = []
+    if p.sends_at() is .Some(at) { moments.push(at) }
+    for one in p.awaited {
+        if later(one.asked_at, p.patience).ns > now.ns { moments.push(later(one.asked_at, p.patience)) }
+    }
+    for i in 0..p.dues.len() {
+        if p.dues[i] is .Some(due) && due.at is .Some(at) { moments.push(at) }
+        if p.lapses_at(.{ at: i }) is .Some(at) && at.ns > now.ns { moments.push(at) }
+    }
+    soonest(moments)
+}
+
+pub fn soonest(moments: Vec<std.time.Timestamp>) -> Option<std.time.Timestamp> {
+    let first: Option<std.time.Timestamp> = .None
+    for at in moments {
+        let is_sooner = if first is .Some(sooner) { at.ns < sooner.ns } else { true }
+        if is_sooner { first = .Some(at) }
+    }
+    first
+}

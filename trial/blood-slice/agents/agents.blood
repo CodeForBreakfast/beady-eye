@@ -64,7 +64,7 @@ pub struct Running { pub name: str, pub socket: Option<str> }
 priv struct SessionList { sessions: Vec<SessionRow> }
 
 @derive(std.Json)
-priv struct SessionRow { name: str, running: bool, socket_path: Option<str> = .None }
+priv struct SessionRow { name: str, running: bool, session_dir: Option<str> = .None, socket_path: Option<str> = .None }
 
 @derive(std.Json)
 priv struct AgentAnswer { result: AgentList }
@@ -87,15 +87,35 @@ priv struct AgentRow {
 @derive(std.Json)
 priv struct SessionOfAgent { agent: str, kind: str, source: str, value: str }
 
-/// The sessions running now.
-pub fn sessions() -> Vec<Running> needs { bdi.run.Runner } fails { bdi.run.Failure } {
+/// The sessions running now, and every place that is written to when one starts or stops. There
+/// are none where herdr leaves one unsaid.
+pub struct Sessions { pub running: Vec<Running>, pub places: Vec<str> }
+
+pub fn sessions() -> Sessions needs { bdi.run.Runner } fails { bdi.run.Failure } {
     let printed = bdi.run.Runner.run(bdi.run.Asked { program: "herdr", args: ["session", "list", "--json"] })?
     let list = std.json.decode<SessionList>(printed) catch { bad => fail bdi.tracker.unreadable("session list", bad, printed) }
     let running: Vec<Running> = []
+    let places: Set<str> = Set.new()
+    let is_every_place_said = true
     for row in list.sessions {
         if row.running { running.push(Running { name: row.name.clone(), socket: row.socket_path.clone() }) }
+        if !row.add_places(mut places) { is_every_place_said = false }
     }
-    running
+    Sessions { running: move running, places: if is_every_place_said { places.items_view().to_vec() } else { [] } }
+}
+
+/// Adds the session's directory and its socket, what each is in, and where the default session
+/// keeps the named ones. Answers whether herdr said where they are.
+priv fn SessionRow.add_places(r: SessionRow, mut to: Set<str>) -> bool {
+    let .Some(directory) = r.session_dir else { return false }
+    let .Some(socket) = r.socket_path else { return false }
+    to.insert(std.path.join(directory, "sessions"))
+    for place in [directory.clone(), socket.clone()] {
+        let over: Option<str> = try std.path.parent(place)
+        if over is .Some(over) { to.insert(over) }
+        to.insert(place.clone())
+    }
+    true
 }
 
 /// The panes of `session`, each placed in its main working tree where it is in a linked one.

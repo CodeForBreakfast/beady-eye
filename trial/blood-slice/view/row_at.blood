@@ -1,0 +1,403 @@
+/// Finding a line, and what a line is about.
+namespace bdi.view
+
+/// One line as it is drawn, by the way down to it from the top of the screen.
+@derive(Eq)
+pub struct Row {
+    /// How many lines are drawn before it.
+    pub at: u64
+    pub steps: Vec<Step>
+}
+
+/// One block on the way down to a line, and which of its siblings it is.
+@derive(Copy, Eq)
+pub struct Step { pub block: u64, pub nth: u64, pub of: u64 }
+
+pub fn Row.block(r: Row) -> u64 { r.steps[r.steps.len() - 1].block }
+
+pub fn Laid.what(l: Laid, row: Row) -> view What { l.blocks[row.block()].what }
+
+pub fn Laid.first(l: Laid) -> Option<Row> { l.row(0) }
+
+pub fn Laid.row(l: Laid, at: u64) -> Option<Row> {
+    if at >= l.rows { return .None }
+    let left = at
+    let steps: Vec<Step> = []
+    let among: view Vec<u64> = l.tops
+    loop {
+        let nth: u64 = 0
+        while left >= l.blocks[among[nth]].rows {
+            left -= l.blocks[among[nth]].rows
+            nth += 1
+        }
+        steps.push(Step { block: among[nth], nth, of: among.len() })
+        if left == 0 { return .Some(Row { at, steps }) }
+        left -= 1
+        among = l.blocks[among[nth]].under
+    }
+}
+
+/// The blocks a step is one of.
+pub fn Laid.among(l: Laid, row: Row, step: u64) -> view Vec<u64> { if step == 0 { l.tops } else { l.blocks[row.steps[step - 1].block].under } }
+
+/// The line drawn after `row`.
+pub fn Laid.after(l: Laid, row: Row) -> Option<Row> {
+    let next = Row { at: row.at + 1, steps: row.steps.clone() }
+    let under: view Vec<u64> = l.blocks[row.block()].under
+    if !under.is_empty() {
+        next.steps.push(Step { block: under[0], nth: 0, of: under.len() })
+        return .Some(next)
+    }
+    while !next.steps.is_empty() {
+        let last = next.steps.len() - 1
+        let step = next.steps[last]
+        if step.nth + 1 < step.of {
+            next.steps[last] = Step { block: l.among(next, last)[step.nth + 1], nth: step.nth + 1, of: step.of }
+            return .Some(next)
+        }
+        let _ = try next.steps.pop()
+    }
+    .None
+}
+
+/// The line `row` is drawn under.
+pub fn Laid.over(l: Laid, row: Row) -> Option<Row> {
+    let depth = row.steps.len()
+    if depth < 2 { return .None }
+    let siblings = l.among(row, depth - 1)
+    let at = row.at - 1
+    for i in 0..row.steps[depth - 1].nth { at -= l.blocks[siblings[i]].rows }
+    .Some(Row { at, steps: row.steps.slice(0, depth - 1) })
+}
+
+/// The root a tree is drawn from.
+pub fn Ground.root(g: Ground, tree: u64) -> Place {
+    let it: view bdi.model.Tree = g.seen.report.snapshot.trees[tree]
+    Place { tree: bdi.model.BeadKey { project: g.seen.report.answers.name(it.project).to_owned(), id: it.root.clone() } }
+}
+
+/// The way down to the bead `row` is, or is under.
+pub fn Ground.place(g: Ground, l: Laid, row: Row) -> Option<Place> {
+    let place: Option<Place> = .None
+    for step in row.steps {
+        match l.blocks[step.block].what {
+            .Bead(on) => {
+                let key = g.seen.report.answers.key(on.bead)
+                place = .Some(if place is .Some(over) { over.step(key) } else if g.focus is .Some(focus) { focus.place.clone() } else { Place { tree: key } })
+            }
+            .Missing { tree } => place = .Some(g.root(tree))
+            .OutOfSight => if g.focus is .Some(focus) { place = .Some(focus.place.clone()) }
+            _ => {}
+        }
+    }
+    place
+}
+
+/// What the line is about, where it is one a reader can stand on.
+pub fn Ground.handle(g: Ground, l: Laid, row: Row) -> Option<Handle> {
+    let s: view bdi.model.Snapshot = g.seen.report.snapshot
+    match l.what(row) {
+        .Project(project) => .Some(.Project(project))
+        .Group { group, .. } => .Some(.Group(group))
+        .Loose(i) => .Some(.Pane(s.loose[i].pane.key.clone()))
+        .Unconfigured(i) => .Some(.Pane(s.unconfigured[i].key.clone()))
+        .NotRead(i) => .Some(.NotRead(g.seen.report.unread[i].0))
+        .Conflict(i) => .Some(.Conflict(s.conflicts[i].clone()))
+        .Bead(_) | .Missing { .. } | .OutOfSight => if g.place(l, row) is .Some(place) { .Some(.Bead(place)) } else { .None }
+        .Run { .. } => if g.place(l, row) is .Some(place) { .Some(.Run(place)) } else { .None }
+        .Orphaned { .. } | .WaitingOnTheAbsent(_) | .Looped(_) | .Scoped(_) | .NothingToDo => .None
+    }
+}
+
+/// The line `handle` names, where it is drawn.
+pub fn Ground.find(g: Ground, l: Laid, handle: Handle) -> Option<Row> {
+    let row = Row { at: 0, steps: [] }
+    if g.find_among(l, l.tops, handle, .None, mut row) { .Some(row) } else { .None }
+}
+
+/// Looks for `handle` among `blocks`, which hang under the bead `gone` steps along its way.
+priv fn Ground.find_among(g: Ground, l: Laid, blocks: Vec<u64>, handle: Handle, gone: Option<u64>, mut row: Row) -> bool {
+    for nth in 0..blocks.len() {
+        let block: view Block = l.blocks[blocks[nth]]
+        row.steps.push(Step { block: blocks[nth], nth, of: blocks.len() })
+        let at = row.at
+        let further = g.goes_on(block.what, handle, gone)
+        if further is .IsIt { return true }
+        if further is .MayHold(gone) {
+            row.at = at + 1
+            if g.find_among(l, block.under, handle, gone, mut row) { return true }
+        }
+        let _ = try row.steps.pop()
+        row.at = at + block.rows
+    }
+    false
+}
+
+priv enum Further { IsIt, MayHold(Option<u64>), IsElsewhere }
+
+priv fn Ground.goes_on(g: Ground, what: What, handle: Handle, gone: Option<u64>) -> Further {
+    let r: view bdi.report.Report = g.seen.report
+    match what {
+        .Project(project) => match handle {
+            .Project(sought) => if sought == project { .IsIt } else { .IsElsewhere }
+            .Bead(place) | .Run(place) => if place.tree.project == r.answers.name(project) { .MayHold(.None) } else { .IsElsewhere }
+            .Group(group) => if group.project() == .Some(project) { .MayHold(.None) } else { .IsElsewhere }
+            _ => .MayHold(.None)
+        }
+        .Group { group, .. } => if handle is .Group(sought) {
+            if sought == group { .IsIt } else { .IsElsewhere }
+        } else {
+            .MayHold(.None)
+        }
+        .Bead(on) => {
+            let steps: u64 = 0
+            if gone is .Some(gone) {
+                let (.Bead(place) | .Run(place)) = handle else { return .IsElsewhere }
+                if gone == place.steps.len() || !r.answers.is_called(on.bead, place.steps[gone]) { return .IsElsewhere }
+                steps = gone + 1
+            } else {
+                let (.Bead(place) | .Run(place)) = handle else { return .IsElsewhere }
+                let root = if g.focus is .Some(focus) { focus.place.clone() } else { Place { tree: r.answers.key(on.bead) } }
+                if !place.is_at_or_beneath(root) { return .IsElsewhere }
+                steps = root.steps.len()
+            }
+            if handle is .Bead(place) && place.steps.len() == steps { .IsIt } else { .MayHold(.Some(steps)) }
+        }
+        .Run { .. } => {
+            if handle is .Run(place) && gone == .Some(place.steps.len()) { return .IsIt }
+            .MayHold(gone)
+        }
+        .Missing { tree } => if handle == .Bead(g.root(tree)) { .IsIt } else { .IsElsewhere }
+        .OutOfSight => if handle is .Bead(place) && g.focus is .Some(focus) && focus.place == place { .IsIt } else { .IsElsewhere }
+        .Loose(i) => if handle is .Pane(key) && r.snapshot.loose[i].pane.key == key { .IsIt } else { .IsElsewhere }
+        .Unconfigured(i) => if handle is .Pane(key) && r.snapshot.unconfigured[i].key == key { .IsIt } else { .IsElsewhere }
+        .NotRead(i) => if handle is .NotRead(project) && r.unread[i].0 == project { .IsIt } else { .IsElsewhere }
+        .Conflict(i) => if handle is .Conflict(conflict) && r.snapshot.conflicts[i] == conflict { .IsIt } else { .IsElsewhere }
+        .Orphaned { .. } | .WaitingOnTheAbsent(_) | .Looped(_) | .Scoped(_) | .NothingToDo => .IsElsewhere
+    }
+}
+
+/// Every group there may be, in the order they are drawn.
+pub fn Ground.groups(g: Ground) -> Vec<Group> {
+    let all: Vec<Group> = []
+    for project in g.seen.report.asked {
+        all.push(.HiddenTrees(project))
+        all.push(.Unclaimed(project))
+    }
+    for group in [Group.NotRead, Group.Unconfigured, Group.Conflicts] { all.push(group) }
+    all
+}
+
+/// The group a line about a pane, a tracker or a conflict is in.
+priv fn Ground.group_of(g: Ground, handle: Handle) -> Option<Group> {
+    let r: view bdi.report.Report = g.seen.report
+    match handle {
+        .Pane(key) => {
+            for loose in r.snapshot.loose {
+                if loose.pane.key == key { return .Some(.Unclaimed(loose.project)) }
+            }
+            for pane in r.snapshot.unconfigured {
+                if pane.key == key { return .Some(.Unconfigured) }
+            }
+            .None
+        }
+        .NotRead(project) => {
+            for (unread, _) in r.unread {
+                if unread == project { return .Some(.NotRead) }
+            }
+            .None
+        }
+        .Conflict(conflict) => if r.snapshot.conflicts.contains(conflict) { .Some(.Conflicts) } else { .None }
+        .Project(_) | .Group(_) | .Bead(_) | .Run(_) => .None
+    }
+}
+
+/// Whether there is a line for `handle`, though a fold may hide it.
+pub fn Ground.is_there(g: Ground, handle: Handle) -> bool {
+    match handle {
+        .Bead(place) | .Run(place) => {
+            if g.focus is .Some(focus) && focus.place == place { return true }
+            if g.is_held_back(place) { return false }
+            if place.steps.is_empty() { g.tree_of(place).is_some() } else { g.locate(place).is_some() }
+        }
+        .Group(group) => !g.held_by(group).is_empty()
+        .Project(project) => g.seen.report.asked.contains(project) && g.draws_project(project)
+        .Pane(_) | .NotRead(_) | .Conflict(_) => g.group_of(handle).is_some()
+    }
+}
+
+/// A place the focus leaves out.
+priv fn Ground.is_held_back(g: Ground, place: Place) -> bool { if g.focus is .Some(focus) { !place.is_at_or_beneath(focus.place) } else { false } }
+
+pub fn Ground.is_hidden(g: Ground, place: Place) -> bool { if g.tree_of(place) is .Some(tree) { !g.is_shown(tree) } else { false } }
+
+/// `handle`, and each line it stands under, the nearest first.
+pub fn Ground.ancestry(g: Ground, handle: Handle) -> Vec<Handle> {
+    let chain = [handle.clone()].to_vec()
+    let place: Option<Place> = .None
+    match handle {
+        .Bead(on) => place = .Some(on.clone())
+        .Run(under) => {
+            chain.push(.Bead(under.clone()))
+            place = .Some(under.clone())
+        }
+        .Group(group) => if group.project() is .Some(project) { chain.push(.Project(project)) }
+        .Project(_) => {}
+        .Pane(_) | .NotRead(_) | .Conflict(_) => {
+            if g.group_of(handle) is .Some(group) {
+                chain.push(.Group(group))
+                if group.project() is .Some(project) { chain.push(.Project(project)) }
+            }
+        }
+    }
+    let .Some(place) = place else { return chain }
+    for above in place.above() { chain.push(.Bead(above.clone())) }
+    let .Some(project) = g.seen.report.answers.named(place.tree.project) else { return chain }
+    if !g.is_held_back(place) && g.is_hidden(place) { chain.push(.Group(.HiddenTrees(project))) }
+    chain.push(.Project(project))
+    chain
+}
+
+/// Every line whose fold can hide `place`.
+pub fn Ground.folds_over(g: Ground, place: Place) -> Vec<Handle> {
+    let over: Vec<Handle> = []
+    if g.locate(place) is .Some((tree, way)) && g.seen.report.snapshot.trees[tree].found is .Some(found) {
+        for i in 0..place.steps.len() {
+            let (_, told) = g.seen.split(tree, found, way[i], way.slice(0, i))
+            for link in told {
+                if link.to == way[i + 1] { over.push(.Run(place.upto(i))) }
+            }
+        }
+    }
+    let ancestry = g.ancestry(.Bead(place.clone()))
+    for i in 1..ancestry.len() { over.push(ancestry[i].clone()) }
+    over
+}
+
+/// Whether what is under the line comes and goes without the reader, as the finished beads told
+/// together do, so that nothing can be said of all beneath it for good.
+pub fn Ground.is_passing(g: Ground, handle: Handle) -> bool {
+    match handle {
+        .Run(_) | .Group(.HiddenTrees(_)) => true
+        .Bead(place) => g.is_held_back(place)
+        _ => false
+    }
+}
+
+/// Whether `handle` names a line drawn beneath `scope`.
+pub fn Ground.is_beneath(g: Ground, handle: Handle, scope: Handle) -> bool {
+    match scope {
+        .Bead(over) => match handle {
+            .Bead(place) => place != over && place.is_at_or_beneath(over)
+            .Run(place) => place.is_at_or_beneath(over)
+            _ => false
+        }
+        .Project(project) => match handle {
+            .Bead(place) | .Run(place) => place.tree.project == g.seen.report.answers.name(project) && !g.is_held_back(place)
+            .Group(group) => group.project() == .Some(project) && !g.held_by(group).is_empty()
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// The beads beneath `handle` that somebody is on or that have something wrong.
+pub fn Ground.live_under(g: Ground, handle: Handle) -> Set<bdi.model.BeadKey> {
+    let r: view bdi.report.Report = g.seen.report
+    let live: Set<bdi.model.BeadKey> = Set.new()
+    match handle {
+        .Bead(place) => {
+            let .Some((tree, way)) = g.locate(place) else { return live }
+            let .Some(found) = r.snapshot.trees[tree].found else { return live }
+            for under in bdi.model.beneath(found.under, way[way.len() - 1], way) {
+                if !is_quiet(r, found.beads[under]) { live.insert(r.answers.key(found.beads[under])) }
+            }
+        }
+        .Project(project) | .Group(.HiddenTrees(project)) => {
+            for tree in r.snapshot.trees {
+                let .Some(found) = tree.found else { continue }
+                if tree.project != project { continue }
+                for bead in found.beads {
+                    if !is_quiet(r, bead) { live.insert(r.answers.key(bead)) }
+                }
+            }
+        }
+        _ => {}
+    }
+    live
+}
+
+/// Where a bead is first drawn: under the focus, or in a tree of its own project, one that is
+/// shown before one that is not.
+pub fn Ground.place_of(g: Ground, key: bdi.model.BeadKey) -> Option<Place> {
+    let r: view bdi.report.Report = g.seen.report
+    let .Some(bead) = r.answers.find(key) else { return .None }
+    if g.focus is .Some(focus) && g.locate(focus.place) is .Some((tree, way)) && g.way_to(tree, bead, focus.place, way) is .Some(place) { return .Some(place) }
+    for (is_own, only_shown) in [(true, true), (true, false), (false, true), (false, false)] {
+        for i in 0..r.snapshot.trees.len() {
+            if (r.snapshot.trees[i].project == bead.project) != is_own || (only_shown && !g.is_shown(i)) { continue }
+            let .Some(found) = r.snapshot.trees[i].found else { continue }
+            if !found.beads.contains(bead) { continue }
+            if g.way_to(i, bead, g.root(i), [0]) is .Some(place) { return .Some(place) }
+        }
+    }
+    .None
+}
+
+/// The first way down to `bead` from `place`, which is `way` through its tree.
+priv fn Ground.way_to(g: Ground, tree: u64, bead: bdi.model.BeadAt, place: Place, way: Vec<u64>) -> Option<Place> {
+    let .Some(found) = g.seen.report.snapshot.trees[tree].found else { return .None }
+    let is_tried: Vec<bool> = Vec.filled(found.beads.len(), false)
+    let steps = way.clone()
+    if !g.goes_down_to(tree, found, bead, mut steps, mut is_tried) { return .None }
+    let to = place.clone()
+    for i in way.len()..steps.len() { to.steps.push(g.seen.report.answers.key(found.beads[steps[i]])) }
+    .Some(to)
+}
+
+priv fn Ground.goes_down_to(g: Ground, tree: u64, found: bdi.model.Assembled, bead: bdi.model.BeadAt, mut way: Vec<u64>, mut is_tried: Vec<bool>) -> bool {
+    let at = way[way.len() - 1]
+    if found.beads[at] == bead { return true }
+    is_tried[at] = true
+    let (links, over) = g.seen.split(tree, found, at, way.slice(0, way.len() - 1))
+    links.append_move(move over)
+    for link in links {
+        if is_tried[link.to] { continue }
+        way.push(link.to)
+        if g.goes_down_to(tree, found, bead, mut way, mut is_tried) { return true }
+        let _ = try way.pop()
+    }
+    false
+}
+
+/// The shut lines on the ways down from `row` to any of the beads `arrived`.
+pub fn Ground.way_down_to(g: Ground, l: Laid, row: Row, arrived: Set<bdi.model.BeadKey>, mut path: Set<Handle>) {
+    let is_arrived: Vec<bool> = []
+    let reaches: Vec<bool> = []
+    // A block is laid after everything under it.
+    for block in l.blocks {
+        let is_one = if block.what is .Bead(on) { arrived.contains(g.seen.report.answers.key(on.bead)) } else { false }
+        is_arrived.push(is_one)
+        for under in block.under {
+            if reaches[under] { is_one = true }
+        }
+        reaches.push(is_one)
+    }
+    g.walk_down_to(l, row, is_arrived, reaches, [], mut path)
+}
+
+priv fn Ground.walk_down_to(g: Ground, l: Laid, row: Row, is_arrived: Vec<bool>, reaches: Vec<bool>, shut: Vec<Handle>, mut path: Set<Handle>) {
+    let under: view Vec<u64> = l.blocks[row.block()].under
+    let below = Row { at: 0, steps: row.steps.clone() }
+    for nth in 0..under.len() {
+        if !reaches[under[nth]] { continue }
+        below.steps.push(Step { block: under[nth], nth, of: under.len() })
+        if is_arrived[under[nth]] {
+            for handle in shut { path.insert(handle.clone()) }
+        }
+        let shut_below = shut.clone()
+        if l.blocks[under[nth]].fold == .Some(.Shut) && g.handle(l, below) is .Some(handle) { shut_below.push(handle) }
+        g.walk_down_to(l, below, is_arrived, reaches, shut_below, mut path)
+        let _ = try below.steps.pop()
+    }
+}

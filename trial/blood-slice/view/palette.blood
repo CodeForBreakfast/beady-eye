@@ -1,0 +1,62 @@
+/// The colours `bdi` draws in.
+namespace bdi.view.palette
+
+const PLAIN: bdi.grid.Style = bdi.grid.Style {}
+
+pub const STATUS_IN_PROGRESS: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 255, g: 180, b: 84 }) }
+pub const STATUS_BLOCKED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 242, g: 109, b: 120 }) }
+pub const STATUS_CLOSED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 128, g: 144, b: 160 }) }
+pub const STATUS_DEFERRED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 108, g: 118, b: 128 }) }
+pub const STATUS_PINNED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 210, g: 166, b: 255 }) }
+pub const STATUS_HOOKED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Rgb { r: 89, g: 194, b: 255 }) }
+
+pub const AGENT: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Basic(2)) }
+pub const ATTENTION: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Basic(3)) }
+pub const QUIET: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Basic(8)) }
+/// The lines that hold a tree together, which take no weight from the row they lead.
+pub const STRUCTURE: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Reset), bold: .Some(false) }
+
+/// How live a row is, laid under everything on it.
+pub const STAFFED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Reset), bold: .Some(true) }
+pub const OPEN: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Reset) }
+pub const FINISHED: bdi.grid.Style = bdi.grid.Style { fg: .Some(.Basic(8)) }
+
+pub const SELECTED: bdi.grid.Style = bdi.grid.Style { reversed: .Some(true) }
+pub const LINK: bdi.grid.Style = bdi.grid.Style { underlined: .Some(true) }
+
+pub fn of_status(status: bdi.tracker.Status) -> bdi.grid.Style {
+    match status {
+        .InProgress => STATUS_IN_PROGRESS
+        .Blocked => STATUS_BLOCKED
+        .Closed => STATUS_CLOSED
+        .Deferred => STATUS_DEFERRED
+        .Pinned => STATUS_PINNED
+        .Hooked => STATUS_HOOKED
+        .Open => PLAIN
+        .Other(_) => ATTENTION
+    }
+}
+
+/// What each slot a config may name comes to.
+pub fn of_slot(slot: bdi.config.Slot) -> bdi.grid.Style {
+    match slot {
+        .StatusOpen => PLAIN
+        .StatusInProgress => STATUS_IN_PROGRESS
+        .StatusBlocked => STATUS_BLOCKED
+        .StatusClosed => STATUS_CLOSED
+        .StatusDeferred => STATUS_DEFERRED
+        .Identity => STATUS_HOOKED
+        .Agent => AGENT
+        .Attention => ATTENTION
+        .TierStaffed => STAFFED
+        .TierOpen | .Page | .Plain => OPEN
+        .TierFinished => FINISHED
+        .Structure => STRUCTURE
+        .Quiet => QUIET
+        .Code => bdi.grid.Style { fg: .Some(.Basic(6)) }
+        .Selected => SELECTED
+        .Title | .Section | .Heading | .Strong => bdi.grid.Style { bold: .Some(true) }
+        .Emphasis => bdi.grid.Style { italic: .Some(true) }
+        .Link => LINK
+    }
+}

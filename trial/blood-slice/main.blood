@@ -53,7 +53,7 @@ priv fn config_here(started: bdi.environment.Started) -> bdi.config.Config
     config
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.os.Libc, std.os.ExitCleanup } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let asked = asked(std.os.args()) catch {
             refusal => {
@@ -74,13 +74,17 @@ pub fn main() -> u8 {
 }
 
 priv fn run(asked: Asked, started: bdi.environment.Started) -> u8
-    needs { bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    needs {
+        bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks,
+        std.os.Libc, std.os.ExitCleanup,
+    }
     fails { bdi.Refusal }
 {
     let wall = bdi.app.Wall.here()?
     let config = config_here(started)?
     let filter: bdi.model.Filter = if asked.all { .All } else { .LiveAgents }
     if !asked.json {
+        if bdi.terminal.is_there() { return bdi.app.show(config, started, filter, wall)? }
         std.sys.Stdio.eprintln("bdi's view needs a terminal; re-run with --json")
         return NOT_ASKED_RIGHT
     }

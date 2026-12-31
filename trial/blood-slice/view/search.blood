@@ -1,0 +1,167 @@
+/// Finding beads by a part of their id or title.
+namespace bdi.view
+
+/// What a search came to.
+@derive(Eq, Show)
+pub enum Landed {
+    Nowhere { sought: str }
+    On { bead: bdi.model.BeadKey, nth: u64, of: u64 }
+}
+
+/// Where a search began, to go back to.
+pub struct Origin {
+    cursor: Option<Handle>
+    from: u64
+    stepped_open: Set<Handle>
+    sought: Option<str>
+    standing: Option<Standing>
+}
+
+/// The bead a search goes on from. The reader may be on a line before it instead.
+priv struct Standing { place: Place, is_on_it: bool }
+
+/// How many of the lines at and beneath each block are of a bead sought.
+priv struct Matches { is_one: Vec<bool>, within: Vec<u64>, of: u64 }
+
+priv fn Forest.matches(f: Forest, whole: Laid, is_sought: (bdi.tracker.Bead) -> bool) -> Matches {
+    let m = Matches { is_one: [], within: [], of: 0 }
+    // A block is laid after everything under it.
+    for block in whole.blocks {
+        let is_one = if block.what is .Bead(on) { is_sought(f.ground.seen.report.answers.bead(on.bead)) } else { false }
+        let count: u64 = if is_one { 1 } else { 0 }
+        for under in block.under { count = std.num.min(count + m.within[under], MOST_ROWS) }
+        m.is_one.push(is_one)
+        m.within.push(count)
+    }
+    for top in whole.tops { m.of = std.num.min(m.of + m.within[top], MOST_ROWS) }
+    m
+}
+
+/// How many matches are drawn before `place`, and whether it is one itself.
+priv fn Matches.before(m: Matches, g: Ground, whole: Laid, place: Place) -> Option<(u64, bool)> {
+    let .Some(row) = g.find(whole, .Bead(place.clone())) else { return .None }
+    let count: u64 = 0
+    for i in 0..row.steps.len() {
+        let among = whole.among(row, i)
+        for nth in 0..row.steps[i].nth { count += m.within[among[nth]] }
+        if i + 1 < row.steps.len() && m.is_one[row.steps[i].block] { count += 1 }
+    }
+    .Some((count, m.is_one[row.block()]))
+}
+
+/// The place of the match with `nth` before it.
+priv fn Matches.place(m: Matches, g: Ground, whole: Laid, nth: u64) -> Option<Place> {
+    let row = Row { at: 0, steps: [] }
+    let left = nth
+    let among: view Vec<u64> = whole.tops
+    loop {
+        let at: u64 = 0
+        while at < among.len() && left >= m.within[among[at]] {
+            left -= m.within[among[at]]
+            at += 1
+        }
+        if at == among.len() { return .None }
+        row.steps.push(Step { block: among[at], nth: at, of: among.len() })
+        if m.is_one[among[at]] {
+            if left == 0 { return g.place(whole, row) }
+            left -= 1
+        }
+        among = whole.blocks[among[at]].under
+    }
+}
+
+/// The match after or before where the reader stands, going round at either end.
+priv fn next_of(standing: Option<(u64, bool)>, is_on_it: bool, of: u64, is_forward: bool) -> u64 {
+    let .Some((before, is_one)) = standing else { return if is_forward { 0 } else { of - 1 } }
+    if is_forward {
+        let next = if is_one && is_on_it { before + 1 } else { before }
+        if next < of { next } else { 0 }
+    } else if before > 0 {
+        before - 1
+    } else {
+        of - 1
+    }
+}
+
+pub fn Forest.origin(f: Forest) -> Origin {
+    Origin { cursor: f.cursor.clone(), from: f.from, stepped_open: f.ground.folds.stepped_open.clone(), sought: f.sought.clone(), standing: f.standing() }
+}
+
+/// Puts the forest back as it was when `origin` was taken.
+pub fn Forest.restore(mut f: Forest, origin: Origin) {
+    f.ground.folds.stepped_open = origin.stepped_open.clone()
+    f.cursor = origin.cursor.clone()
+    f.sought = origin.sought.clone()
+    f.lay_out()
+    f.from = std.num.min(origin.from, f.furthest())
+}
+
+priv fn Forest.standing(f: Forest) -> Option<Standing> {
+    let .Some(row) = f.laid.row(f.selected) else { return .None }
+    if f.laid.what(row) is .Bead(_) {
+        return if f.ground.place(f.laid, row) is .Some(place) { .Some(Standing { place, is_on_it: true }) } else { .None }
+    }
+    if f.laid.what(row) is .Group { group, .. } && f.laid.blocks[row.block()].fold == .Some(.Shut) {
+        for tree in f.ground.held_by(group) {
+            if !(group is .HiddenTrees(_)) || f.ground.seen.report.snapshot.trees[tree].found.is_none() { continue }
+            if f.ground.place_of(f.ground.root(tree).tree) is .Some(place) { return .Some(Standing { place, is_on_it: false }) }
+        }
+    }
+    let next = f.laid.after(row)
+    while next is .Some(below) {
+        if f.laid.what(below) is .Bead(_) && f.ground.place(f.laid, below) is .Some(place) { return .Some(Standing { place, is_on_it: false }) }
+        next = f.laid.after(below)
+    }
+    .None
+}
+
+/// Goes to the first bead from `origin` on that holds `text` in its id or its title, or to the
+/// one whose id it is.
+pub fn Forest.seek(mut f: Forest, text: str, origin: Origin) -> Landed {
+    let landed = f.look_for(text, origin.standing, true, true)
+    if landed is .Nowhere { .. } { f.restore(origin) }
+    f.sought = .Some(text.clone())
+    landed
+}
+
+/// Goes to the next bead of the last search, or the one before. Nothing where nothing was
+/// searched for.
+pub fn Forest.seek_again(mut f: Forest, is_forward: bool) -> Option<Landed> {
+    let text = if f.sought is .Some(text) { text.clone() } else { return .None }
+    .Some(f.look_for(text, f.standing(), is_forward, false))
+}
+
+priv fn Forest.look_for(mut f: Forest, text: str, standing: Option<Standing>, is_forward: bool, may_be_named: bool) -> Landed {
+    let whole = std.mem.take(mut f.whole) ?? f.ground.lay(true)
+    let sought = std.text.lower(text)
+    let matches = f.matches(whole) { bead => std.text.lower(bead.id).contains(sought) || std.text.lower(bead.title).contains(sought) }
+    let nth: Option<u64> = .None
+    if may_be_named {
+        let named = f.matches(whole) { bead => std.text.lower(bead.id) == sought }
+        if named.of > 0 && named.place(f.ground, whole, 0) is .Some(place) && matches.before(f.ground, whole, place) is .Some((before, _)) { nth = .Some(before) }
+    }
+    if nth.is_none() && matches.of > 0 {
+        let from: Option<(u64, bool)> = .None
+        let is_on_it = false
+        if standing is .Some(standing) {
+            from = matches.before(f.ground, whole, standing.place)
+            is_on_it = standing.is_on_it
+        }
+        nth = .Some(next_of(from, is_on_it, matches.of, is_forward))
+    }
+    let place: Option<Place> = if nth is .Some(nth) { matches.place(f.ground, whole, nth) } else { .None }
+    f.whole = .Some(move whole)
+    if place is .Some(place) && nth is .Some(nth) && f.step_to(place) { .On { bead: place.key(), nth: nth + 1, of: matches.of } } else { .Nowhere { sought: text.clone() } }
+}
+
+/// Stands the reader on `place`, opening whatever hides it for as long as they stay.
+priv fn Forest.step_to(mut f: Forest, place: Place) -> bool {
+    let handle = Handle.Bead(place.clone())
+    if !f.ground.is_there(handle) { return false }
+    f.ground.folds.stepped_open = Set.new()
+    for over in f.ground.folds_over(place) { f.ground.folds.stepped_open.insert(over.clone()) }
+    f.cursor = .Some(handle.clone())
+    f.lay_out()
+    f.reveal()
+    f.cursor == .Some(handle)
+}

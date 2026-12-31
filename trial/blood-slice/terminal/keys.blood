@@ -1,0 +1,145 @@
+/// What a terminal sends when somebody types.
+namespace bdi.terminal
+
+@derive(Eq, Show)
+pub enum Key {
+    /// A character, as the text it types.
+    Text(str)
+    Control(u8)
+    Enter
+    Escape
+    Tab
+    Backspace
+    Delete
+    Up
+    Down
+    Left
+    Right
+    Home
+    End
+    PageUp
+    PageDown
+    Pasted(str)
+    /// One nothing here has a use for.
+    Other
+}
+
+const ESC: u8 = 0x1b
+const PASTE_STARTS: str = "\u{1b}[200~"
+const PASTE_ENDS: str = "\u{1b}[201~"
+
+/// The bytes that have come and are not yet a whole key.
+pub struct Typing { held: Vec<u8> = [] }
+
+pub fn Typing.take(mut t: Typing, bytes: [u8]) {
+    for b in bytes { t.held.push(b) }
+}
+
+/// Whether what is held may be the start of a longer key.
+pub fn Typing.is_partial(t: Typing) -> bool { !t.held.is_empty() }
+
+/// The keys that have come whole. A lone escape waits, because one opens every longer key, until
+/// `is_over` says that no more is coming.
+pub fn Typing.keys(mut t: Typing, is_over: bool) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    let at: u64 = 0
+    while at < t.held.len() {
+        let (key, taken) = key_in(t.held.view_of()[at..])
+        if taken == 0 {
+            if !is_over { break }
+            key = if t.held[at] == ESC { .Escape } else { .Other }
+            taken = 1
+        }
+        keys.push(key)
+        at += taken
+    }
+    t.held = t.held.slice(at, t.held.len())
+    keys
+}
+
+/// The first key in `bytes` and how many of them it is, or none where it is not whole.
+priv fn key_in(bytes: [u8]) -> (Key, u64) {
+    let first = bytes[0]
+    if first == ESC { return escaped(bytes) }
+    match first {
+        '\r' => return (.Enter, 1)
+        '\t' => return (.Tab, 1)
+        0x7f => return (.Backspace, 1)
+        _ => {}
+    }
+    if first < 0x20 { return (.Control(if first == 0 { ' ' } else if first <= 26 { first + 0x60 } else { first + 0x40 }), 1) }
+    let long: u64 = if first < 0x80 { 1 } else if first >= 0xf0 { 4 } else if first >= 0xe0 { 3 } else { 2 }
+    if bytes.len() < long { return (.Other, 0) }
+    let text = std.text.from_utf8_slice(bytes[..long]) catch { std.Malformed { .. } => return (.Other, 1) }
+    (.Text(text), long)
+}
+
+priv fn starts(bytes: [u8], with: str) -> bool { bytes.len() >= with.len() && bytes[..with.len()].eq(with) }
+
+priv fn escaped(bytes: [u8]) -> (Key, u64) {
+    if bytes.len() == 1 { return (.Other, 0) }
+    if starts(bytes, PASTE_STARTS) { return pasted(bytes) }
+    if bytes[1] == 'O' {
+        if bytes.len() == 2 { return (.Other, 0) }
+        return (named(bytes[2]), 3)
+    }
+    if bytes[1] != '[' {
+        // Alt and a key come as an escape and that key, which means here what the key alone does.
+        let (key, taken) = key_in(bytes[1..])
+        return if taken == 0 { (.Other, 0) } else { (key, taken + 1) }
+    }
+    let end: u64 = 2
+    while end < bytes.len() && !(bytes[end] >= 0x40 && bytes[end] <= 0x7e) { end += 1 }
+    if end == bytes.len() { return (.Other, 0) }
+    let said: Vec<u64> = numbers(bytes[2..end])
+    let is_with_control = said.len() > 1 && said[1] > 0 && ((said[1] - 1) & 4) != 0
+    if is_with_control { return (.Other, end + 1) }
+    let key: Key = if bytes[end] == '~' {
+        match said[0] {
+            1 | 7 => .Home
+            4 | 8 => .End
+            3 => .Delete
+            5 => .PageUp
+            6 => .PageDown
+            _ => .Other
+        }
+    } else {
+        named(bytes[end])
+    }
+    (key, end + 1)
+}
+
+/// The numbers of a sequence, with none of them left out.
+priv fn numbers(bytes: [u8]) -> Vec<u64> {
+    let all: Vec<u64> = [0]
+    for b in bytes {
+        if b == ';' { all.push(0) }
+        let last = all.len() - 1
+        if std.text.is_ascii_digit(b) && all[last] < 100_000 { all[last] = all[last] * 10 + (b - '0').to_u64() }
+    }
+    all
+}
+
+priv fn named(letter: u8) -> Key {
+    match letter {
+        'A' => .Up
+        'B' => .Down
+        'C' => .Right
+        'D' => .Left
+        'H' => .Home
+        'F' => .End
+        _ => .Other
+    }
+}
+
+/// Text pasted, which is held until the terminal says it has ended.
+priv fn pasted(bytes: [u8]) -> (Key, u64) {
+    let from = PASTE_STARTS.len()
+    for at in from..bytes.len() {
+        if bytes[at] == ESC && starts(bytes[at..], PASTE_ENDS) {
+            let text = std.text.from_utf8_slice(bytes[from..at]) catch { std.Malformed { .. } => return (.Other, at + PASTE_ENDS.len()) }
+            return (.Pasted(text), at + PASTE_ENDS.len())
+        }
+    }
+    (.Other, 0)
+}

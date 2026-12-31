@@ -1,0 +1,197 @@
+/// The loop behind the tree: it hears keys, the collector and the clock, and draws.
+namespace bdi.app
+
+/// Everything on the screen, and what decides it.
+pub struct View {
+    clock: Wall
+    forest: bdi.view.Forest
+    polling: Polling
+    search: Option<Search> = .None
+    said: Option<str> = .None
+    /// The notice of what could not be set up at the start, and when it has stood long enough.
+    settled_at: Option<std.time.Timestamp>
+    screen: bdi.grid.Screen = bdi.grid.Screen.blank(.{ columns: 0, rows: 0 })
+    drawn_at: std.time.Timestamp
+}
+
+/// A search being typed, and where it was begun.
+pub struct Search { query: bdi.view.Query, origin: bdi.view.Origin }
+
+/// What there is to do once a key has been answered.
+@derive(Copy, Eq)
+pub enum Then { Nothing, Draw, Leave }
+
+const STANDS_FOR: std.time.Duration = std.time.seconds(60)
+const LOOKS_EVERY: std.time.Duration = std.time.seconds(1)
+
+/// How often the terminal is asked its size. The standard library watches for no signal that
+/// says it has changed.
+const MEASURES_EVERY: std.time.Duration = std.time.millis(100)
+
+/// How long the rest of a key may be on its way.
+const KEY_TAKES: std.time.Duration = std.time.millis(20)
+
+const TYPED: std.sys.Token = std.sys.Token { raw: 0 }
+const CAME: std.sys.Token = std.sys.Token { raw: 1 }
+
+pub fn View.notices(v: View, now: std.time.Timestamp) -> Vec<bdi.view.Notice> {
+    let r: view bdi.report.Report = v.forest.ground.seen.report
+    let all: Vec<bdi.view.Notice> = []
+    match r.snapshot.provider {
+        .NotAnswering => all.push(.AgentsUnknown)
+        .Answering(sessions) => {
+            for session in sessions {
+                if !session.is_answering { all.push(.SessionUnanswered(session.name.clone())) }
+            }
+        }
+        .Absent => {}
+    }
+    if r.config.named_without_git { all.push(.NamedWithoutGit) }
+    let has_stood = if v.settled_at is .Some(at) { at.ns <= now.ns } else { false }
+    if !has_stood { all.push(.NotHearingOfChanges) }
+    all
+}
+
+/// Draws what stands at `now` over what is on the terminal.
+pub fn View.draw(mut v: View, size: bdi.grid.Size, now: std.time.Timestamp) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let foot = bdi.view.Foot {
+        notices: v.notices(now)
+        said: v.said.clone()
+        prompt: if v.search is .Some(search) { .Some(search.query.clone()) } else { .None }
+    }
+    let next = v.forest.draw(size, v.polling.asking(now), foot, now)
+    let sent = next.after(v.screen)
+    v.screen = move next
+    v.drawn_at = now
+    std.sys.Stdio.write_out(sent.view_of())?
+}
+
+/// The next moment at which there is something to do though nothing is typed and nothing comes.
+/// None ever comes while the clock stands still.
+pub fn View.next(v: View, looks_at: Option<std.time.Timestamp>) -> Option<std.time.Timestamp> {
+    let now = v.drawn_at
+    let moments: Vec<std.time.Timestamp> = []
+    if v.polling.next(now) is .Some(at) { moments.push(at) }
+    if v.redraws_at() is .Some(at) { moments.push(at) }
+    if looks_at is .Some(at) { moments.push(at) }
+    soonest(moments)
+}
+
+/// When what is drawn stops being true by itself.
+pub fn View.redraws_at(v: View) -> Option<std.time.Timestamp> {
+    let moments: Vec<std.time.Timestamp> = []
+    if v.forest.holds_for(v.polling.asking(v.drawn_at), v.drawn_at) is .Some(stands) { moments.push(.{ ns: v.drawn_at.ns + stands.ns }) }
+    if v.settled_at is .Some(at) && at.ns > v.drawn_at.ns { moments.push(at) }
+    soonest(moments)
+}
+
+pub fn View.press(mut v: View, key: bdi.terminal.Key) -> Then {
+    if key == .Control('c') { return .Leave }
+    if v.search.is_some() { return v.type_at_the_prompt(key) }
+    let had_said = v.said.is_some()
+    v.said = .None
+    match key {
+        .Text("q") => return .Leave
+        .Text("/") => {
+            v.search = .Some(Search { query: bdi.view.Query {}, origin: v.forest.origin() })
+            return .Draw
+        }
+        .Text("n") | .Control('g') => return v.step(true, had_said)
+        .Text("N") | .Control('t') => return v.step(false, had_said)
+        _ => v.forest.ground.folds.keep_what_is_open()
+    }
+    if asked_by(key) is .Some(action) {
+        v.forest.apply(action)
+        return .Draw
+    }
+    if had_said { .Draw } else { .Nothing }
+}
+
+/// Goes to the next match of the last search, or the one before.
+pub fn View.step(mut v: View, is_forward: bool, had_said: bool) -> Then {
+    let .Some(landed) = v.forest.seek_again(is_forward) else { return if had_said { .Draw } else { .Nothing } }
+    v.said = .Some(bdi.view.found(landed))
+    .Draw
+}
+
+/// What a key does to the forest.
+priv fn asked_by(key: bdi.terminal.Key) -> Option<bdi.view.Action> {
+    match key {
+        .Down | .Text("j") => .Some(.Move(.Down))
+        .Up | .Text("k") => .Some(.Move(.Up))
+        .Home | .Text("g") => .Some(.Move(.First))
+        .End | .Text("G") => .Some(.Move(.Last))
+        .PageDown | .Control('d') => .Some(.Move(.HalfDown))
+        .PageUp | .Control('u') => .Some(.Move(.HalfUp))
+        .Left | .Text("h") => .Some(.ShutOrGoUp)
+        .Right | .Text("l") => .Some(.OpenOrGoDown)
+        .Text(" ") => .Some(.Fold)
+        .Text("e") => .Some(.FoldBeneath(.All(.Open)))
+        .Text("c") => .Some(.FoldBeneath(.All(.Shut)))
+        .Text("d") => .Some(.FoldBeneath(.AsTheyRest))
+        .Text("E") => .Some(.FoldAll(.All(.Open)))
+        .Text("C") => .Some(.FoldAll(.All(.Shut)))
+        .Text("D") => .Some(.FoldAll(.AsTheyRest))
+        .Text("a") => .Some(.ShowOrHideQuietTrees)
+        .Text("F") => .Some(.FocusOrNot)
+        _ => .None
+    }
+}
+
+pub fn View.type_at_the_prompt(mut v: View, key: bdi.terminal.Key) -> Then {
+    let edit: bdi.view.Edit = match key {
+        .Enter => {
+            v.search = .None
+            return .Draw
+        }
+        .Escape => {
+            if v.search is .Some(search) { v.forest.restore(search.origin) }
+            v.search = .None
+            v.said = .None
+            return .Draw
+        }
+        .Control('g') | .Control('t') => {
+            let is_empty = if v.search is .Some(search) { search.query.typed.is_empty() } else { true }
+            return if is_empty { .Nothing } else { v.step(key == .Control('g'), false) }
+        }
+        .Text(text) | .Pasted(text) => .Insert(text.clone())
+        .Left => .Back
+        .Right => .Forward
+        .Home | .Control('a') => .Start
+        .End | .Control('e') => .End
+        .Backspace => .RubOut
+        .Delete => .Delete
+        .Control('w') => .RubOutWord
+        .Control('u') => .RubOutToStart
+        .Control('k') => .DeleteToEnd
+        _ => return .Nothing
+    }
+    v.edit(edit)
+    .Draw
+}
+
+/// Edits what is sought, and goes to what it finds now.
+pub fn View.edit(mut v: View, edit: bdi.view.Edit) {
+    let search = std.mem.take(mut v.search)
+    if search is .Some(typing) {
+        let query = typing.query.clone()
+        if query.edit(edit) {
+            if query.typed.is_empty() {
+                v.forest.restore(typing.origin)
+                v.said = .None
+            } else {
+                v.said = .Some(bdi.view.found(v.forest.seek(query.typed, typing.origin)))
+            }
+        }
+        v.search = .Some(Search { query, origin: typing.origin.clone() })
+    }
+}
+
+/// Takes in what the collector found. Answers whether there is anything new to draw.
+pub fn View.collected(mut v: View, config: bdi.config.Config, move found: Collected, now: std.time.Timestamp) -> bool {
+    if found.to is .Read(_) { v.polling.is_answered() }
+    v.polling.came_back(config, found.read, now)
+    let .Some(seen) = move found.seen else { return false }
+    v.forest.refresh(move seen)
+    true
+}

@@ -20,6 +20,12 @@ pub fn Answers.take(mut a: Answers, project: bdi.config.ProjectAt, move answer: 
     a.of[project.at].is_read = true
 }
 
+/// Lets go of what `project` answered before, because now it does not.
+pub fn Answers.lose(mut a: Answers, project: bdi.config.ProjectAt) {
+    a.of[project.at].nesting = Nesting.empty()
+    a.of[project.at].is_read = false
+}
+
 pub fn Answers.nesting(a: Answers, project: bdi.config.ProjectAt) -> view Nesting { a.of[project.at].nesting }
 
 pub fn Answers.is_read(a: Answers, project: bdi.config.ProjectAt) -> bool { a.of[project.at].is_read }
@@ -29,6 +35,8 @@ pub fn Answers.name(a: Answers, project: bdi.config.ProjectAt) -> view str { a.o
 pub fn Answers.bead(a: Answers, b: BeadAt) -> view bdi.tracker.Bead { a.of[b.project.at].nesting.beads[b.at] }
 
 pub fn Answers.key(a: Answers, b: BeadAt) -> BeadKey { BeadKey { project: a.name(b.project).to_owned(), id: a.bead(b).id.clone() } }
+
+pub fn Answers.is_called(a: Answers, b: BeadAt, key: BeadKey) -> bool { a.bead(b).id == key.id && a.name(b.project) == key.project }
 
 pub fn Answers.find(a: Answers, key: BeadKey) -> Option<BeadAt> {
     let .Some(project) = a.named(key.project) else { return .None }

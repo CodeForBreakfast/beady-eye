@@ -1,0 +1,143 @@
+namespace bdi.view
+
+/// Some text that looks one way throughout.
+@derive(Eq)
+pub struct Piece {
+    pub text: str
+    pub style: bdi.grid.Style = bdi.grid.Style {}
+    /// Where it goes when it is opened.
+    pub link: Option<str> = .None
+    /// What it says where there is no room for all of it.
+    pub short: Option<str> = .None
+}
+
+pub fn plain(text: str) -> Piece { Piece { text: text.clone() } }
+
+pub fn styled(text: str, style: bdi.grid.Style) -> Piece { Piece { text: text.clone(), style } }
+
+/// The columns between one part of a line and the next.
+pub const GAP: u64 = 2
+const CUT: str = "…"
+
+/// A line before anybody has said how wide it is: what it is about, what it says, and, against
+/// the far edge, how that stands.
+pub struct Line {
+    pub identity: Vec<Piece>
+    pub title: Vec<Piece> = []
+    pub state: Vec<Piece> = []
+    /// The state said shorter, for a title that needs the room.
+    pub state_briefly: Option<Vec<Piece>> = .None
+    /// The title is drawn whole or left out.
+    pub title_is_whole: bool = false
+    pub state_is_whole: bool = false
+    /// What everything on the line is laid over.
+    pub tone: bdi.grid.Style = bdi.grid.Style {}
+}
+
+pub fn columns(pieces: Vec<Piece>) -> u64 {
+    let total: u64 = 0
+    for piece in pieces { total += bdi.grid.width(piece.text) }
+    total
+}
+
+priv fn less(from: u64, by: u64) -> u64 { if from > by { from - by } else { 0 } }
+
+/// The space a part takes with the gap beside it, where there is any of it.
+priv fn with_gap(pieces: Vec<Piece>) -> u64 { if pieces.is_empty() { 0 } else { columns(pieces) + GAP } }
+
+/// Draws the line across the whole of a row.
+pub fn Line.draw(l: Line, mut on: bdi.grid.Screen, row: u64) {
+    let width = on.size.columns
+    on.paint(row, l.tone)
+    let identity = shortened(l.identity, width)
+    if columns(identity) >= width {
+        let _ = put(mut on, cut(identity, width), l.tone, .{ column: 0, row })
+        return
+    }
+    let room = width - columns(identity)
+    let (title, state) = l.sharing(room)
+    let end = put(mut on, identity, l.tone, .{ column: 0, row })
+    if !title.is_empty() { end = put(mut on, title, l.tone, .{ column: end + GAP, row }) }
+    if !state.is_empty() { let _ = put(mut on, state, l.tone, .{ column: std.num.max(end, less(width, columns(state))), row }) }
+}
+
+/// The title and the state as they fit beside each other in `room`. Without a short form the
+/// state is given its room first, and with one the title is.
+priv fn Line.sharing(l: Line, room: u64) -> (Vec<Piece>, Vec<Piece>) {
+    let .Some(briefly) = l.state_briefly else {
+        let limit = less(room, GAP)
+        let state = fitted(shortened(l.state, limit), limit, l.state_is_whole)
+        let limit = less(room, with_gap(state) + GAP)
+        return (fitted(shortened(l.title, limit), limit, l.title_is_whole), state)
+    }
+    // A pane named tersely enough makes the short form the longer one.
+    let least = std.num.min(columns(shortened(l.state, 0)), columns(shortened(briefly, 0)))
+    let limit = less(room, least + 2 * GAP)
+    let title = fitted(shortened(l.title, limit), limit, l.title_is_whole)
+    let limit = less(room, with_gap(title) + GAP)
+    let state = shortened(l.state, limit)
+    if columns(state) > limit { state = fitted(shortened(briefly, limit), limit, l.state_is_whole) }
+    (title, state)
+}
+
+priv fn put(mut on: bdi.grid.Screen, pieces: Vec<Piece>, tone: bdi.grid.Style, at: bdi.grid.At) -> u64 {
+    let column = at.column
+    for piece in pieces { column = on.write(.{ column, row: at.row }, piece.text, tone.under(piece.style), piece.link) }
+    column
+}
+
+/// Says the pieces that have a short form by it, one at a time and the longest saving first,
+/// until they come within `limit`.
+priv fn shortened(pieces: Vec<Piece>, limit: u64) -> Vec<Piece> {
+    let said = pieces.clone()
+    let total = columns(said)
+    if total <= limit { return said }
+    let savings: Vec<(u64, u64)> = []
+    for i in 0..pieces.len() {
+        if pieces[i].short is .Some(short) { savings.push((less(bdi.grid.width(pieces[i].text), bdi.grid.width(short)), i)) }
+    }
+    savings.sort_by { one, other => if one.0 != other.0 { other.0.cmp(one.0) } else { other.1.cmp(one.1) } }
+    for (_, i) in savings {
+        if columns(said) <= limit { break }
+        said[i].text = pieces[i].short.clone() ?? ""
+    }
+    said
+}
+
+priv fn fitted(pieces: Vec<Piece>, limit: u64, is_whole: bool) -> Vec<Piece> {
+    if is_whole && columns(pieces) > limit { [] } else { cut(pieces, limit) }
+}
+
+/// The pieces as far as `limit`, ending in a mark where they go further.
+priv fn cut(pieces: Vec<Piece>, limit: u64) -> Vec<Piece> {
+    if columns(pieces) <= limit { return pieces.clone() }
+    if limit == 0 { return [] }
+    let room = limit - bdi.grid.width(CUT)
+    let kept: Vec<Piece> = []
+    for piece in pieces {
+        let wide = bdi.grid.width(piece.text)
+        if wide <= room {
+            room -= wide
+            kept.push(piece.clone())
+            continue
+        }
+        let head = head_of(piece.text, room)
+        if !head.is_empty() { kept.push(Piece { text: head, style: piece.style, link: piece.link.clone() }) }
+        break
+    }
+    kept.push(plain(CUT))
+    kept
+}
+
+priv fn head_of(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    let left = limit
+    while end < text.len() {
+        let next = std.text.decode_char(text, end)
+        let wide = std.text.char_width(next.c)
+        if wide > left { break }
+        left -= wide
+        end += next.len
+    }
+    text[..end].clone()
+}

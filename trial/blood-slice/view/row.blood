@@ -1,0 +1,207 @@
+/// What the line of a bead says.
+namespace bdi.view
+
+/// The cells of one part of a row, as they are set beside each other.
+priv struct Cells { apart: u64, pieces: Vec<Piece> = [], count: u64 = 0 }
+
+priv fn Cells.add(mut c: Cells, move piece: Piece) {
+    if c.count > 0 { c.pieces.push(plain(spaces(c.apart))) }
+    c.pieces.push(move piece)
+    c.count += 1
+}
+
+pub fn spaces(count: u64) -> str {
+    let out = ""
+    for _i in 0..count { out.push(" ") }
+    out
+}
+
+/// A badge that is drawn on what a bead blocks.
+priv fn is_lent(badge: bdi.tracker.Badged) -> bool { badge.drawn_on == .Blocked }
+
+/// Whether the bead lends what it blocks a badge.
+pub fn Seen.lends_a_badge(s: Seen, bead: bdi.model.BeadAt) -> bool {
+    let blocker = s.report.answers.bead(bead)
+    if blocker.status == .Closed { return false }
+    for badge in blocker.badges.drawn {
+        if is_lent(badge) { return true }
+    }
+    false
+}
+
+/// The bead's own badges, and those the beads folded away under it lend it.
+priv fn Seen.badges(s: Seen, on: OnABead) -> Vec<bdi.tracker.Badged> {
+    let all = s.report.answers.bead(on.bead).badges.drawn.clone()
+    for blocker in on.blockers {
+        for badge in s.report.answers.bead(blocker).badges.drawn {
+            if is_lent(badge) { all.push(badge.clone()) }
+        }
+    }
+    all
+}
+
+/// Whether a terminal can be told that `text` goes to `link`.
+priv fn is_openable(text: str, link: str) -> bool { !bdi.grid.holds_control(text) && !bdi.grid.holds_control(link) }
+
+/// Whether the short form of a badge can stand for it, which it cannot where only one of the
+/// two can carry its link.
+priv fn is_usable(short: str, badge: bdi.tracker.Badged) -> bool {
+    if badge.link is .Some(link) { is_openable(short, link) == is_openable(badge.text, link) } else { true }
+}
+
+priv fn drawn(badge: bdi.tracker.Badged, status: bdi.tracker.Status) -> Piece {
+    let style = if badge.colour is .Some(colour) { coloured(colour, status) } else { bdi.grid.Style {} }
+    let link: Option<str> = .None
+    if badge.link is .Some(to) && is_openable(badge.text, to) {
+        style = style.under(palette.LINK)
+        link = .Some(to.clone())
+    }
+    let short: Option<str> = .None
+    if badge.short is .Some(said) && is_usable(said, badge) { short = .Some(said.clone()) }
+    Piece { text: badge.text.clone(), style, link, short }
+}
+
+priv fn coloured(colour: bdi.config.Colour, status: bdi.tracker.Status) -> bdi.grid.Style {
+    match colour {
+        .Status => palette.of_status(status)
+        .Slot(slot) => palette.of_slot(slot)
+        .Absolute(color) => bdi.grid.Style { fg: .Some(color) }
+    }
+}
+
+/// The id as it is drawn under `parent`: without the parent's own, where it opens with that.
+priv fn abbreviated(id: str, parent: str) -> str {
+    if id.starts_with(parent) && id[parent.len()..].starts_with(".") { id[parent.len()..].clone() } else { id.clone() }
+}
+
+priv fn Seen.id_drawn(s: Seen, on: OnABead) -> str {
+    let id = s.report.answers.bead(on.bead).id.clone()
+    if on.under is .Some((over, _)) && over.project == on.bead.project { abbreviated(id, s.report.answers.bead(over).id) } else { id }
+}
+
+/// How the agent on a bead is told of.
+@derive(Copy, Eq)
+priv enum Telling {
+    /// In full, with a short form for when there is no room.
+    WithAShortForm
+    InFull
+    Briefly
+}
+
+priv fn Seen.cell(s: Seen, mut to: Cells, on: OnABead, cell: bdi.config.Cell, telling: Telling) {
+    let bead = s.report.answers.bead(on.bead)
+    let facts = s.report.snapshot.of(on.bead)
+    let row: view bdi.config.Layout = s.report.config.row
+    match cell {
+        .Glyph => to.add(styled(glyph(bead.status), palette.of_status(bead.status)))
+        .Id => to.add(styled(s.id_drawn(on), coloured(if bead.status == .Open { row.open_id } else { .Status }, bead.status)))
+        .Title => to.add(plain(bead.title))
+        .Badges => {
+            for badge in s.badges(on) {
+                if !row.names(badge.key) { to.add(drawn(badge, bead.status)) }
+            }
+        }
+        .Badge(key) => {
+            for badge in s.badges(on) {
+                if badge.key == key { to.add(drawn(badge, bead.status)) }
+            }
+        }
+        .Progress => {
+            let counts = on.beneath.counts
+            let own: u64 = if bead.status.is_finished() { 1 } else { 0 }
+            if counts.total > 0 { to.add(plain(progress(counts.finished + own, counts.total + 1))) }
+        }
+        .Agent => {
+            if facts.agent is .Some(agent) {
+                let piece = styled(if telling == .Briefly { working_briefly(agent) } else { working(agent) }, palette.AGENT)
+                if telling == .WithAShortForm { piece.short = .Some(working_briefly(agent)) }
+                to.add(move piece)
+            }
+        }
+        .Anomalies => {
+            if !facts.anomalies.is_empty() { to.add(styled(anomalies(facts.anomalies), palette.ATTENTION)) }
+        }
+    }
+}
+
+pub fn progress(finished: u64, total: u64) -> str { "$finished/$total" }
+
+/// The columns each cell of the bead's identity takes.
+pub fn Seen.identity_widths(s: Seen, on: OnABead) -> Vec<u64> {
+    let widths: Vec<u64> = []
+    for cell in s.report.config.row.identity {
+        let alone = Cells { apart: 1 }
+        s.cell(mut alone, on, cell, .WithAShortForm)
+        widths.push(columns(alone.pieces))
+    }
+    widths
+}
+
+/// The bead's identity, each cell filled out to the widest any row on the screen gives it.
+priv fn Seen.identity(s: Seen, on: OnABead, prefix: str, widths: Vec<u64>) -> Vec<Piece> {
+    let cells = Cells { apart: 1, pieces: [styled(prefix, palette.STRUCTURE)] }
+    let row: view bdi.config.Layout = s.report.config.row
+    for i in 0..row.identity.len() {
+        let alone = Cells { apart: 1 }
+        s.cell(mut alone, on, row.identity[i], .WithAShortForm)
+        let taken = columns(alone.pieces)
+        if alone.count == 0 {
+            if widths[i] > 0 { cells.add(plain(spaces(widths[i]))) }
+            continue
+        }
+        if cells.count > 0 { cells.pieces.push(plain(" ")) }
+        cells.pieces.append_move(move alone.pieces)
+        cells.count += 1
+        if widths[i] > taken { cells.pieces.push(plain(spaces(widths[i] - taken))) }
+    }
+    move cells.pieces
+}
+
+/// What the bead has wrong with it that no badge and no anomaly says.
+priv fn Seen.notes(s: Seen, on: OnABead, is_shut: bool) -> Vec<str> {
+    let bead = s.report.answers.bead(on.bead)
+    let notes: Vec<str> = []
+    let unfinished = on.beneath.counts.total - on.beneath.counts.finished
+    if is_shut && bead.status == .Closed && unfinished > 0 { notes.push(unfinished_beneath(unfinished)) }
+    if bead.status is .Other(written) { notes.push(unknown_status(written)) }
+    for part in bead.badges.undrawn { notes.push(undrawn(part)) }
+    let badges = s.badges(on)
+    for badge in badges {
+        if badge.link is .Some(link) && !is_openable(badge.text, link) { notes.push("no link for ${badge.key}: it holds a control character") }
+    }
+    for badge in badges {
+        if badge.short is .Some(short) && !is_usable(short, badge) { notes.push("no short form for ${badge.key}: it holds a control character") }
+    }
+    notes
+}
+
+priv fn Seen.state(s: Seen, on: OnABead, is_shut: bool, telling: Telling) -> Vec<Piece> {
+    let cells = Cells { apart: GAP }
+    for cell in s.report.config.row.state { s.cell(mut cells, on, cell, telling) }
+    let counts = on.beneath.counts
+    if is_shut && counts.live_agents > 0 { cells.add(styled("$AGENT_MARK ${agents(counts.live_agents)} beneath", palette.AGENT)) }
+    if is_shut && counts.anomalies > 0 { cells.add(styled("$WARNING ${to_check(counts.anomalies)}", palette.ATTENTION)) }
+    for note in s.notes(on, is_shut) { cells.add(styled(note, palette.ATTENTION)) }
+    move cells.pieces
+}
+
+pub fn Seen.bead_line(s: Seen, on: OnABead, is_shut: bool, prefix: str, widths: Vec<u64>) -> Line {
+    let bead = s.report.answers.bead(on.bead)
+    let facts = s.report.snapshot.of(on.bead)
+    let title = Cells { apart: GAP }
+    for cell in s.report.config.row.title { s.cell(mut title, on, cell, .WithAShortForm) }
+    let tells_of_an_agent = facts.agent.is_some() && s.report.config.row.state.contains(bdi.config.Cell.Agent)
+    Line {
+        identity: s.identity(on, prefix, widths)
+        title: move title.pieces
+        state: s.state(on, is_shut, .InFull)
+        state_briefly: if tells_of_an_agent { .Some(s.state(on, is_shut, .Briefly)) } else { .None }
+        tone: if facts.agent.is_some() {
+            palette.STAFFED
+        } else if bead.status.is_finished() && facts.anomalies.is_empty() {
+            palette.FINISHED
+        } else {
+            palette.OPEN
+        }
+    }
+}

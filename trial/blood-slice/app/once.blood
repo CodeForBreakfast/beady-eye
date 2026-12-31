@@ -24,21 +24,6 @@ pub fn Wall.now(w: Wall) -> std.time.Timestamp needs { std.sys.Clock } {
     }
 }
 
-/// What herdr has to say now, one session at a time.
-pub struct Heard { pub provider: bdi.agents.Provider, pub panes: Vec<bdi.agents.Pane> }
-
-pub fn hear() -> Heard needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks } {
-    let running = bdi.agents.sessions() catch { failure => return Heard { provider: bdi.agents.Provider.failing(failure), panes: [] } }
-    let answers = std.tasks.par_map(running) { session => try bdi.agents.panes_in(session.name) }
-    let sessions: Vec<bdi.agents.Session> = []
-    let panes: Vec<bdi.agents.Pane> = []
-    for i in 0..running.len() {
-        sessions.push(bdi.agents.Session { name: running[i].name.clone(), is_answering: answers[i].is_ok() })
-        if answers[i] is .Ok(listed) { panes.append_cloned(listed) }
-    }
-    Heard { provider: .Answering(sessions), panes }
-}
-
 /// The projects configured, with nothing read of any.
 pub fn nothing_read(config: bdi.config.Config) -> bdi.model.Answers {
     bdi.model.Answers { of: [bdi.model.Standing { name: p.name.clone(), prefix: p.prefix.clone() } for p in config.projects] }
@@ -61,8 +46,8 @@ pub fn look(config: bdi.config.Config, started: bdi.environment.Started, filter:
     let unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)> = []
     let asked = config.read()
     let asking = asked.clone()
-    let (heard, answered) = all { hear(), read_each(asked, config, started, patience) }
-    let listed = bdi.model.Listed.of(heard.panes, config, bdi.model.OutOfReach {})
+    let (heard, answered) = all { bdi.agents.Listing {}.ask(.Nothing, now), read_each(asked, config, started, patience) }
+    let listed = bdi.model.Listed.of(heard.panes(), config, bdi.model.OutOfReach {})
     loop {
         for i in 0..asking.len() {
             match answered[i] {

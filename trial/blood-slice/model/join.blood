@@ -34,7 +34,7 @@ priv fn Agent.of(pane: bdi.agents.Pane, source: Source) -> Agent {
 }
 
 /// Beads and panes that say different things of each other. Nobody is given an agent by one.
-@derive(Eq, Ord, Show)
+@derive(Eq, Ord, Hash, Show)
 pub enum Conflict {
     BeadAndPaneDisagree { bead: BeadKey, named_by_bead: bdi.agents.PaneKey, named_by_pane: bdi.agents.PaneKey }
     SeveralPanesNameOneBead { bead: BeadKey, panes: Vec<bdi.agents.PaneKey> }

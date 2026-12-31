@@ -166,7 +166,7 @@ pub fn Answers.under_a_seat(a: Answers, trees: Vec<Tree>, joined: Joined, now: s
             let seat = found.beads[at]
             let is_a_seat = joined.agents.contains(seat) || joined.out_of_reach.contains(seat) || a.bead(seat).claim_is_live(now)
             if !is_a_seat || !is_done.insert(seat) { continue }
-            for under in beneath(found.under, at) { covered.insert(found.beads[under]) }
+            for under in beneath(found.under, at, []) { covered.insert(found.beads[under]) }
         }
     }
     covered

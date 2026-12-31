@@ -1,0 +1,235 @@
+/// Every word `bdi` draws.
+namespace bdi.view
+
+pub const AGENT_MARK: str = "◍"
+pub const WARNING: str = "⚠"
+
+/// `one` or `many`, as `count` asks for.
+priv fn counted(count: u64, one: str, many: str) -> str { if count == 1 { "$count $one" } else { "$count $many" } }
+
+pub fn glyph(status: bdi.tracker.Status) -> str {
+    match status {
+        .Open => "○"
+        .InProgress => "◐"
+        .Blocked => "●"
+        .Closed => "✓"
+        .Deferred => "❄"
+        .Hooked => "◇"
+        .Pinned => "⊙"
+        .Other(_) => "?"
+    }
+}
+
+/// Why a tracker was not read: what went wrong, the bd command it went wrong in, and what that
+/// command said, where it said anything.
+pub fn not_read(why: bdi.tracker.Unread) -> str {
+    match why {
+        .Unopened(.NoCredential) => "this project's credential command failed · nothing was read"
+        .Unopened(.NoEnvironment { error }) => told("could not set up this project's environment · nothing was read", "", error.clone() ?? "")
+        .Refused(failure) => match failure {
+            .Auth { command } => told("the tracker rejected the credential", command, "")
+            .Unanswered { command, said, .. } => told("the tracker did not answer", command, said)
+            .Unplaced { command, said } | .Gone { command, said } => told("bd failed for a reason bdi cannot place", command, said)
+            .Unsupported { command } => told("the tracker did not answer", command, "")
+            .UnknownFlag { command } => told("bd rejected a flag bdi uses · bdi needs bd 1.1.0 or newer", command, "")
+            .NotInstalled { command, .. } => told("bd is not installed", command, "")
+            .Unstartable { command, error } => told("bd could not be started", command, error)
+            .InstalledUnstartable { command, error } => told("bd is installed but could not be started", command, error)
+            .Unreadable { read, cause } => told("bdi could not understand bd's answer", read, cause)
+        }
+    }
+}
+
+priv fn told(what: str, command: str, said: str) -> str {
+    let parts: Vec<str> = [what.clone()]
+    if !command.is_empty() { parts.push("bd $command") }
+    let lines: Vec<str> = []
+    for line in said.lines() {
+        if !line.trim().is_empty() { lines.push(line.trim()) }
+    }
+    if !lines.is_empty() { parts.push(std.text.join(lines, " ")) }
+    std.text.join(parts, " · ")
+}
+
+pub fn no_such_root() -> str { "no such bead in this tracker · check the config or command line" }
+
+pub fn pane_state(status: bdi.agents.Status) -> str {
+    match status {
+        .Idle => "idle"
+        .Working => "working"
+        .Done => "done"
+        .Blocked => "waiting at a prompt"
+        .Other(written) => "“$written”"
+    }
+}
+
+/// An agent and what it is doing, by what its pane says of it.
+pub fn working(agent: bdi.model.Agent) -> str { doing(agent, agent.caption.clone() ?? agent.pane.id) }
+
+/// The same, by the pane alone.
+pub fn working_briefly(agent: bdi.model.Agent) -> str { doing(agent, agent.pane.id) }
+
+priv fn doing(agent: bdi.model.Agent, what: str) -> str {
+    let said = "$AGENT_MARK $what · ${pane_state(agent.status)}"
+    if agent.source == .DisplayAgent { said.push(" · inferred, not confirmed") }
+    said
+}
+
+pub fn anomalies(fired: Vec<bdi.model.Anomaly>) -> str {
+    "$WARNING ${std.text.join([anomaly(one) for one in fired], " · ")}"
+}
+
+priv fn anomaly(one: bdi.model.Anomaly) -> str {
+    match one {
+        .OrphanClaim { refused } => {
+            let why = if refused is .Some(conflict) { refusal(conflict) } else { "no live pane" }
+            "claimed · $why"
+        }
+        .StalePane => "closed · its pane is still open"
+        .StaleClaim { days } => if days == 1 { "claimed · untouched for 1 day" } else { "claimed · untouched for $days days" }
+    }
+}
+
+const NO_PROJECT: str = "no configured project"
+
+/// Why a claim was given no agent.
+priv fn refusal(by: bdi.model.Conflict) -> str {
+    match by {
+        .PaneInAnotherProject { pane_project, .. } => "its pane is in ${pane_project.clone() ?? NO_PROJECT}"
+        .SeveralBeadsNameOnePane { beads, .. } => "${beads.len()} beads claim its pane"
+        .PaneIdInSeveralSessions { sessions, .. } => "its pane id is in ${sessions.len()} sessions"
+        .SeveralBeadsNameOneAgentSession { beads, .. } => "${beads.len()} beads claim its agent session"
+        .AgentSessionInSeveralPanes { panes, .. } => "its agent session is in ${panes.len()} panes"
+        .PaneHoldsAnotherAgentSession { .. } => "its pane holds another agent session"
+        // Neither of these refuses a claim, because neither says which pane it was for.
+        .BeadAndPaneDisagree { .. } | .SeveralPanesNameOneBead { .. } => "no live pane"
+    }
+}
+
+pub fn key(of: bdi.model.BeadKey) -> str { "${of.project} · ${of.id}" }
+
+priv fn pane(of: bdi.agents.PaneKey) -> str { "${of.id} in ${of.session}" }
+
+priv fn keys(of: Vec<bdi.model.BeadKey>) -> str { std.text.join([key(one) for one in of], ", ") }
+
+priv fn panes(of: Vec<bdi.agents.PaneKey>) -> str { std.text.join([pane(one) for one in of], ", ") }
+
+priv fn saying(caption: Option<str>) -> str { if caption is .Some(said) { " “$said”" } else { "" } }
+
+pub fn conflict(one: bdi.model.Conflict) -> str {
+    match one {
+        .BeadAndPaneDisagree { bead, named_by_bead, named_by_pane } =>
+            "${key(bead)}: the bead names pane ${pane(named_by_bead)}, but pane ${pane(named_by_pane)} claims it"
+        .SeveralPanesNameOneBead { bead, panes: claiming } =>
+            "${key(bead)}: claimed by ${claiming.len()} panes: ${panes(claiming)} · none is shown on it"
+        .SeveralBeadsNameOnePane { pane: claimed, caption, beads } =>
+            "pane ${pane(claimed)}${saying(caption)} is claimed by ${beads.len()} beads: ${keys(beads)} · none is shown on it"
+        .PaneInAnotherProject { bead, pane: named, pane_project } =>
+            "${key(bead)}: its pane ${pane(named)} is in ${pane_project.clone() ?? NO_PROJECT}, not this project"
+        .PaneIdInSeveralSessions { bead, pane_id, sessions } =>
+            "${key(bead)}: pane $pane_id is in ${sessions.len()} sessions: ${std.text.join(sessions, ", ")} · cannot tell which is meant"
+        .SeveralBeadsNameOneAgentSession { pane: held, caption, beads, .. } =>
+            "the agent session in pane ${pane(held)}${saying(caption)} is claimed by ${beads.len()} beads: ${keys(beads)} · none is shown on it"
+        .AgentSessionInSeveralPanes { bead, panes: running, .. } =>
+            "${key(bead)}: its agent session is in ${running.len()} panes: ${panes(running)} · cannot tell which is meant"
+        .PaneHoldsAnotherAgentSession { bead, pane: named, agent_session, pane_agent_session } =>
+            "${key(bead)}: its pane ${pane(named)} holds agent session $pane_agent_session, not $agent_session"
+    }
+}
+
+/// Why a bead another waits on is drawn as no more than its id.
+pub fn unreachable(a: bdi.model.Answers, why: bdi.model.Unreachable) -> str {
+    match why {
+        .NotHeld(projects) => "no such bead in ${names(a, projects)}"
+        .HeldBySeveral(projects) => "${projects.len()} projects have a bead with this id: ${names(a, projects)} · cannot tell which is meant"
+        .NotRead(projects) => "not found · projects not read: ${names(a, projects)}"
+        .HeldByUnread(project) => "in ${a.name(project)}, which was not read"
+        .Unconfigured => "not in any configured project"
+    }
+}
+
+priv fn names(a: bdi.model.Answers, projects: Vec<bdi.config.ProjectAt>) -> str {
+    std.text.join([a.name(project).to_owned() for project in projects], ", ")
+}
+
+pub fn elided(count: u64) -> str { "$count more finished ${if count == 1 { "bead" } else { "beads" }} with no agent" }
+
+pub fn unfinished_beneath(count: u64) -> str { "${counted(count, "unfinished bead", "unfinished beads")} beneath this" }
+
+pub fn agents(count: u64) -> str { counted(count, "agent", "agents") }
+
+pub fn to_check(count: u64) -> str { "${counted(count, "bead", "beads")} to check" }
+
+pub fn unknown_status(written: str) -> str { "a status bdi does not recognise: “$written”" }
+
+pub fn undrawn(part: bdi.tracker.Undrawn) -> str {
+    match part {
+        .Link { key } => "no link for $key: its value does not fit the link template"
+        .Short { key } => "no short form for $key: its value does not fit the template"
+    }
+}
+
+pub fn projects_not_read(count: u64) -> str { "${counted(count, "project", "projects")} could not be read" }
+
+pub fn conflicting(count: u64) -> str { counted(count, "conflicting claim", "conflicting claims") }
+
+pub fn hidden_trees(count: u64, with_findings: u64) -> str {
+    let said = "${counted(count, "tree", "trees")} with no live agent"
+    if with_findings > 0 { said.push(" · $with_findings with findings") }
+    said
+}
+
+pub fn unclaimed(count: u64) -> str { counted(count, "unclaimed pane", "unclaimed panes") }
+
+pub fn unconfigured(count: u64) -> str { "${counted(count, "pane", "panes")} working outside every configured project" }
+
+pub fn waiting_on_the_absent(count: u64) -> str {
+    if count == 1 { "1 bead depends on a bead not in this tree" } else { "$count beads depend on beads not in this tree" }
+}
+
+pub fn looped(count: u64) -> str { "${counted(count, "bead", "beads")} in a dependency loop" }
+
+pub fn nothing_to_do() -> str { "no unfinished work · every tracker was read" }
+
+/// What the foot has to warn of.
+@derive(Eq)
+pub enum Notice {
+    AgentsUnknown
+    SessionUnanswered(str)
+    NotHearingOfChanges
+    NamedWithoutGit
+}
+
+pub fn notice(one: Notice) -> str {
+    match one {
+        .AgentsUnknown => "no herdr session · agents are not shown"
+        .SessionUnanswered(session) => "herdr session $session did not answer · its agents are not shown"
+        .NotHearingOfChanges => "bdi cannot hear about changes · every project is polled instead"
+        .NamedWithoutGit => "git could not be run · project name guessed from its directory · set BDI_PROJECT"
+    }
+}
+
+pub fn notice_briefly(one: Notice) -> str {
+    match one {
+        .AgentsUnknown => "agents unknown"
+        .SessionUnanswered(session) => "$session not answering"
+        .NotHearingOfChanges => "polling for changes"
+        .NamedWithoutGit => "name guessed · set BDI_PROJECT"
+    }
+}
+
+const SECOND: i64 = 1_000
+const MINUTE: i64 = 60 * SECOND
+const HOUR: i64 = 60 * MINUTE
+const DAY: i64 = 24 * HOUR
+
+const UNITS: [(i64, i64, str); 4] = [(MINUTE, SECOND, "s"), (HOUR, MINUTE, "m"), (DAY, HOUR, "h"), (std.i64.MAX, DAY, "d")]
+
+/// How long ago `at` was, and how long until that is said another way.
+pub fn age(at: std.time.Timestamp, now: std.time.Timestamp) -> (str, std.time.Duration) {
+    let elapsed = std.num.max(0i64, (now.ns - at.ns) / 1_000_000)
+    for (below, unit, letter) in UNITS {
+        if elapsed < below { return ("${elapsed / unit}$letter ago", std.time.millis(unit - elapsed % unit)) }
+    }
+    ("", std.time.seconds(1))
+}

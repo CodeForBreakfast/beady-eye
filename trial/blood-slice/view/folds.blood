@@ -1,0 +1,132 @@
+namespace bdi.view
+
+/// One way down to a bead: its tree's root, and each bead stepped to from there. It names the
+/// same line after another read, wherever the bead has moved to in its tracker.
+@derive(Eq, Hash, Show)
+pub struct Place { pub tree: bdi.model.BeadKey, pub steps: Vec<bdi.model.BeadKey> = [] }
+
+pub fn Place.key(p: Place) -> bdi.model.BeadKey { if p.steps.is_empty() { p.tree.clone() } else { p.steps[p.steps.len() - 1].clone() } }
+
+pub fn Place.step(p: Place, to: bdi.model.BeadKey) -> Place {
+    let stepped = p.clone()
+    stepped.steps.push(to.clone())
+    stepped
+}
+
+/// The place `steps` down this way.
+pub fn Place.upto(p: Place, steps: u64) -> Place { Place { tree: p.tree.clone(), steps: p.steps.slice(0, steps) } }
+
+/// Each place above it, the nearest first.
+pub fn Place.above(p: Place) -> Vec<Place> { [p.upto(p.steps.len() - 1 - i) for i in 0..p.steps.len()] }
+
+pub fn Place.is_at_or_beneath(p: Place, over: Place) -> bool {
+    if p.tree != over.tree || p.steps.len() < over.steps.len() { return false }
+    for i in 0..over.steps.len() {
+        if p.steps[i] != over.steps[i] { return false }
+    }
+    true
+}
+
+/// Lines told together under one of their own.
+@derive(Copy, Eq, Hash, Show)
+pub enum Group {
+    /// A project's trees that the filter leaves out.
+    HiddenTrees(bdi.config.ProjectAt)
+    /// The panes in a project that are on no bead.
+    Unclaimed(bdi.config.ProjectAt)
+    NotRead
+    Unconfigured
+    Conflicts
+}
+
+pub fn Group.project(g: Group) -> Option<bdi.config.ProjectAt> { if g is .HiddenTrees(project) | .Unclaimed(project) { .Some(project) } else { .None } }
+
+/// A line a reader can stand on, by what it is about.
+@derive(Eq, Hash, Show)
+pub enum Handle {
+    Project(bdi.config.ProjectAt)
+    Group(Group)
+    Bead(Place)
+    /// The finished beads told as one line under a bead.
+    Run(Place)
+    Pane(bdi.agents.PaneKey)
+    NotRead(bdi.config.ProjectAt)
+    Conflict(bdi.model.Conflict)
+}
+
+/// What a reader has said of one line's own fold.
+@derive(Copy, Eq)
+pub enum Way { Open, Shut, AsItRests }
+
+/// What a reader has said of every fold beneath a line.
+@derive(Copy, Eq)
+pub enum Over { All(Fold), AsTheyRest }
+
+@derive(Copy, Eq)
+pub enum Fold { Open, Shut }
+
+/// The fold every line under `over` is given, where it gives one.
+pub fn Over.fold(over: Option<Over>) -> Option<Fold> { if over is .Some(.All(fold)) { .Some(fold) } else { .None } }
+
+@derive(Copy, Eq)
+pub struct Said { pub line: Option<Way> = .None, pub beneath: Option<Over> = .None }
+
+/// Whether it shuts a line it is over.
+priv fn Said.is_shut(s: Said) -> bool { s.line == .Some(.Shut) || s.beneath == .Some(.All(.Shut)) }
+
+/// Every fold a reader has moved from where it rests.
+pub struct Folds {
+    pub said: Map<Handle, Said> = Map.new()
+    /// The lines a search has opened to show what it found, for only as long as it stands there.
+    pub stepped_open: Set<Handle> = Set.new()
+}
+
+/// The fold a reader gives `handle`, which stands under `over`.
+pub fn Folds.of(f: Folds, handle: Handle, over: Option<Over>) -> Option<Fold> {
+    if f.stepped_open.contains(handle) { return .Some(.Open) }
+    let said = f.said.lookup(handle) ?? Said {}
+    match said.line {
+        .Some(.Open) => .Some(.Open)
+        .Some(.Shut) => .Some(.Shut)
+        .Some(.AsItRests) => .None
+        .None => Over.fold(if said.beneath.is_some() { said.beneath } else { over })
+    }
+}
+
+/// What is said of every fold beneath `handle`, which stands under `over`.
+pub fn Folds.beneath(f: Folds, handle: Handle, over: Option<Over>) -> Option<Over> {
+    if f.said.lookup(handle) is .Some(said) && said.beneath.is_some() { said.beneath } else { over }
+}
+
+pub fn Folds.set(mut f: Folds, handle: Handle, way: Way) {
+    f.said.insert(handle.clone(), Said { line: .Some(way), beneath: (f.said.lookup(handle) ?? Said {}).beneath })
+}
+
+/// Says one thing of `handle` and all beneath it, in place of whatever was said of `beneath`.
+pub fn Folds.set_over(mut f: Folds, handle: Handle, over: Over, beneath: Vec<Handle>) {
+    for under in beneath { let _ = f.said.remove(under) }
+    f.said.insert(handle.clone(), Said { beneath: .Some(over) })
+}
+
+/// The lines a reader has shut.
+pub fn Folds.shut(f: Folds) -> Vec<Handle> { f.said.keys().filter { handle => (f.said.lookup(handle) ?? Said {}).is_shut() } }
+
+/// Gives up a fold that has come to hide somebody at work, and the ones on `path`, the way down
+/// to them, where it shut those too.
+pub fn Folds.spend(mut f: Folds, handle: Handle, path: Vec<Handle>) {
+    let is_over_all = (f.said.lookup(handle) ?? Said {}).beneath == .Some(.All(.Shut))
+    f.rest(handle)
+    if is_over_all {
+        for under in path { f.rest(under) }
+    }
+}
+
+priv fn Folds.rest(mut f: Folds, handle: Handle) {
+    if (f.said.lookup(handle) ?? Said {}).line != .Some(.Open) { f.set(handle, .AsItRests) }
+}
+
+/// Makes the reader's own what the last step of a search opened.
+pub fn Folds.keep_what_is_open(mut f: Folds) {
+    let opened = std.mem.take(mut f.stepped_open)
+    for handle in opened.items_view() { f.set(handle, .Open) }
+}
