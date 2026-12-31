@@ -697,27 +697,47 @@ fn a_stand_in_run_by_name_is_the_datasets_and_not_the_machines_own() {
     cleared(&directory);
 }
 
-/// A dataset whose stand-ins a `PATH` cannot name. An executable started on it
-/// would reach the machine's own tracker.
-#[test]
-fn a_dataset_whose_stand_ins_cannot_be_found_runs_nothing() {
-    let directory = a_path_of_our_own("in:two");
-    std::fs::create_dir(&directory).expect("the directory is ours to make");
-    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+/// An executable started on a dataset whose stand-ins no `PATH` finds would
+/// reach the machine's own tracker.
+fn assert_nothing_is_run_on(directory: &Path) {
     let Output {
         status,
         stdout,
         stderr,
     } = Command::new("sh")
         .arg(directory.join("run"))
-        .args(["cat", "/dev/null"])
+        .args(["echo", "started"])
         .output()
         .expect("the run starts");
-    cleared(&directory);
-    assert!(!status.success());
+    assert_eq!(status.code(), Some(126));
     assert_eq!(stdout, b"");
     let said = String::from_utf8_lossy(&stderr);
     assert!(said.contains("bin/bd"), "run said {said:?}");
+}
+
+#[test]
+fn a_dataset_whose_stand_ins_cannot_be_found_runs_nothing() {
+    let directory = a_path_of_our_own("in:two");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+    assert_nothing_is_run_on(&directory);
+    cleared(&directory);
+}
+
+/// Some shells answer `command -v` with a file they cannot run, BusyBox's
+/// among them.
+#[test]
+fn a_dataset_whose_stand_ins_cannot_be_run_runs_nothing() {
+    let directory = a_path_of_our_own("not-to-be-run");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+    std::fs::set_permissions(
+        directory.join("bin/bd"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .expect("the stand-in is ours to change");
+    assert_nothing_is_run_on(&directory);
+    cleared(&directory);
 }
 
 /// `env` reads such a path as a variable to set, and then runs something else.

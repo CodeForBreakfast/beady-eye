@@ -61,7 +61,8 @@ shift
 # machine's own.
 PATH=$dataset/bin:$PATH
 for stand_in in bd herdr direnv gh; do
-  if [ "$(command -v "$stand_in")" != "$dataset/bin/$stand_in" ]; then
+  if [ "$(command -v "$stand_in")" != "$dataset/bin/$stand_in" ] ||
+    ! [ -x "$dataset/bin/$stand_in" ]; then
     echo "$0: $dataset/bin/$stand_in cannot be found and run from a PATH, so nothing is run" >&2
     exit 126
   fi
