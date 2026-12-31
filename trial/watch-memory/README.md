@@ -14,7 +14,9 @@ Memory is the watcher process's resident memory plus what it had in swap. Each f
 | 0.56.1-rc.1 | 1 h 15 min | 371 MiB | 353 to 416 MiB | 364 MiB | 374 MiB |
 | 0.57.0 | 7 h 40 min | 441 MiB | 421 to 459 MiB | 433 MiB | 434 MiB |
 
-- **0.56.0 is the version to set beside the slices.** It had been running for 45 hours when the reading began. It grew by 3 MiB between the first and last hour of its stretch, which is well inside its range.
+- **0.57.0 is the nearest version to the slices.** They copy commit `6eb70d5d`, which comes after 0.57.0.
+- **0.56.0 is close to the commit the whole-product baseline measured.** It had been running for 45 hours when the reading began. It grew by 3 MiB between the first and last hour of its stretch, which is well inside its range.
+- **The gap between 0.56.0 and 0.57.0 does not show that the newer version uses more.** The stretches ran at different times under different load.
 - **The longest stretch shows no steady growth.** It is of 0.57.0, read from the moment that version started.
 - **In the two shorter stretches the first and last hours overlap,** so they say little about growth.
 - **Nothing here says what 24 hours would show.**
