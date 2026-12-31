@@ -32,13 +32,14 @@ const TOLD: usize = 8;
 pub enum Step {
     /// One key, as a terminal sends it.
     Key(&'static str),
-    /// `F`, which puts back the forest a bead was focused in.
+    /// `F`, these keys while the selected bead is drawn as the only root, and
+    /// `F` again to put the forest back.
     ///
-    /// On a terminal too short for all of it, how far down it comes back
-    /// depends on whether `bdi` had finished building the focused tree when
-    /// it was left, which nothing on the screen says. So this is for a
+    /// On a terminal too short for all of it, how far down the forest comes
+    /// back depends on whether `bdi` had finished building the focused tree
+    /// when it was left, which nothing on the screen says. So this is for a
     /// terminal that all of it fits on.
-    ForestPutBack,
+    Focused(&'static [&'static str]),
     /// Each character of this, as a key of its own.
     Typed(&'static str),
     /// Rows and columns.
@@ -158,12 +159,7 @@ impl SideBySide {
         for step in steps {
             match *step {
                 Step::Key(key) => self.press(key, ANSWERING, |before, now| before != now),
-                // The foot says at once that nothing is focused, and the bead
-                // that was is selected. The forest follows, so its words are
-                // waited for.
-                Step::ForestPutBack => self.press("F", ANSWERING, |before, now| {
-                    words_above_the_foot(before) != words_above_the_foot(now)
-                }),
+                Step::Focused(keys) => self.focus(keys),
                 Step::Typed(keys) => {
                     for key in keys.chars() {
                         self.press(&key.to_string(), ANSWERING, |before, now| before != now);
@@ -174,10 +170,20 @@ impl SideBySide {
         }
     }
 
+    /// The forest comes back in parts, the tree the bead is in before the rest,
+    /// so the whole of what was there is waited for.
+    fn focus(&mut self, keys: &[&str]) {
+        let forest = words_above_the_foot(&self.bdi.shows);
+        for key in ["F"].iter().chain(keys) {
+            self.press(key, ANSWERING, |before, now| before != now);
+        }
+        self.press("F", ANSWERING, |_, now| words_above_the_foot(now) == forest);
+    }
+
     /// Type `key` at both, and wait until `bdi` has answered it and the other
     /// shows the same. `answers` says, of `bdi`'s screens before and after,
     /// whether the second holds the whole answer.
-    fn press(&mut self, key: &str, patience: Duration, answers: fn(&Seen, &Seen) -> bool) {
+    fn press(&mut self, key: &str, patience: Duration, answers: impl Fn(&Seen, &Seen) -> bool) {
         self.done.push(key.escape_debug().to_string());
         let before = self.bdi.shows.clone();
         let since = self.bdi.driven.send_now(key.as_bytes());

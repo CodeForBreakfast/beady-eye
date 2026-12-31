@@ -76,6 +76,7 @@ impl Found {
 pub struct Printing {
     named: &'static str,
     ran: Child,
+    started: Instant,
     stdout: PathBuf,
     stderr: PathBuf,
 }
@@ -106,13 +107,14 @@ impl Printing {
         Self {
             named,
             ran,
+            started: Instant::now(),
             stdout,
             stderr,
         }
     }
 
     pub fn finished_in(mut self, patience: Duration) -> Output {
-        let giving_up = Instant::now() + patience;
+        let giving_up = self.started + patience;
         let status = loop {
             if let Some(status) = self.ran.try_wait().expect("it is ours to wait for") {
                 break status;

@@ -25,7 +25,7 @@ use compared::tree::{SideBySide, Step};
 use compared::{json, Dataset};
 use invented::Size;
 use terminal::screen::Screen;
-use Step::{ForestPutBack, Key, Resized, Typed};
+use Step::{Focused, Key, Resized, Typed};
 
 const COMPARED: &str = "BDI_COMPARED";
 
@@ -151,15 +151,12 @@ const SEARCHING: &[Step] = &[
 ];
 
 /// This and the next stay on the terminal that the whole forest fits on, for
-/// the reason [`ForestPutBack`] gives.
+/// the reason [`Focused`] gives.
 const FOCUSING: &[Step] = &[
     Key("/"),
     Typed("Reopen THE old"),
     Key(ENTER),
-    Key("F"),
-    Key("j"),
-    Key("j"),
-    ForestPutBack,
+    Focused(&["j", "j"]),
 ];
 
 /// On a bead some way down a tree, which is then drawn as the root of its own.
@@ -167,8 +164,7 @@ const FOCUSING_DEEPER: &[Step] = &[
     Key("/"),
     Typed("claimed twice"),
     Key(ENTER),
-    Key("F"),
-    ForestPutBack,
+    Focused(&[]),
     Key("j"),
 ];
 
@@ -591,7 +587,8 @@ mod a_screen {
     #[test]
     fn of_another_size_is_told_apart_where_the_words_are_the_same() {
         let [mut one, mut other] = [Screen::new(3, 10), Screen::new(2, 12)];
-        [&mut one, &mut other].map(|screen| screen.take(b"a"));
+        one.take(b"a");
+        other.take(b"a");
         assert_eq!(
             differences(&one.seen(), &other.seen()),
             [
