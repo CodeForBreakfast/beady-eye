@@ -1,0 +1,240 @@
+/// What bd is asked for a tracker, how it is asked, and how long it is waited for.
+namespace bdi.tracker
+
+priv fn read_noting(notes: std.sync.Mutex<Vec<bdi.run.Asked>>, project: bdi.config.Project, started: bdi.environment.Started, script: Vec<bdi.run.Scripted>) -> Result<Answer, Unread> needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { std.sys.MemFs, bdi.run.Runner.Noted(notes, script.clone()) } {
+        try read(project, bdi.config.Join {}, started, Patience.new(std.time.seconds(7)))
+    }
+}
+
+/// Every command run to read a tracker that answers with `script`.
+priv fn commands_reading(project: bdi.config.Project, credential: Option<str>, script: Vec<bdi.run.Scripted>) -> Vec<bdi.run.Asked> needs { std.sys.Clock, std.tasks.Tasks } {
+    let notes: std.sync.Mutex<Vec<bdi.run.Asked>> = std.sync.Mutex.new([])
+    let _ = read_noting(notes, project, bdi.environment.Started { credential: credential.clone(), ..started() }, script)
+    std.sync.Mutex.into_inner(move notes)
+}
+
+test "every question is put in the project's directory, on its credential alone, and waited for as long" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for asked in commands_reading(ark(), .Some("ambient"), answering([])) {
+            assert asked.program == "bd" && asked.cwd == .Some("/srv/ark") && asked.env.listed() == "BEADS_DOLT_PASSWORD=ambient" && asked.within == .Some(std.time.seconds(7))
+            // It names its tracker outright, and may not write to it.
+            assert asked.args.slice(0, 3) == ["-C", "/srv/ark", "--readonly"].to_vec()
+        }
+        assert commands_reading(ark(), .None, answering([])).len() == 5
+        assert commands_reading(ark(), .None, answering([])).all({ asked => asked.env.values.is_empty() })
+    }
+}
+
+test "each project's tracker is read on the credential it asked for and no other's" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for (name, secret) in [("ark", "ark-secret"), ("dun", "dun-secret")] {
+            let project = bdi.config.Project { name: name.clone(), tracker: .Checkout { path: "/srv/$name", server: .None }, credential_command: .Some("say $name") }
+            let calls = commands_reading(project, .Some("ambient"), [bdi.run.says("sh -c say ark", "ark-secret\n"), bdi.run.says("sh -c say dun", "dun-secret\n")])
+            assert calls.len() > 1 && calls[0].program == "sh" && calls[0].env.values.is_empty()
+            for asked in calls.slice(1, calls.len()) { assert asked.program == "bd" && asked.env.listed() == "BEADS_DOLT_PASSWORD=$secret" }
+        }
+    }
+}
+
+priv fn read_of_project(project: bdi.config.Project) -> Answer needs { std.sys.Clock, std.tasks.Tasks } fails { Unread } {
+    provide { std.sys.MemFs, bdi.run.Runner.Script([], []) } { read(project, bdi.config.Join {}, started(), Patience.new(std.time.seconds(60)))? }
+}
+
+test "a project that cannot be opened has bd asked nothing" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let entered = bdi.config.Project { entered: .By { program: "nix", args: ["develop", "-c"] }, ..ark() }
+        let calls = commands_reading(entered, .None, [])
+        assert calls.len() == 1 && calls[0].program == "nix"
+        assert (try read_of_project(entered)).err() == .Some(.Unopened(.NoEnvironment { error: .None }))
+    }
+}
+
+/// How a read comes out where bd answers `asked` with `out`, and everything else as ever.
+priv fn read_where(asked: str, out: str) -> Result<Answer, Unread> needs { std.sys.Clock, std.tasks.Tasks } {
+    let script: Vec<bdi.run.Scripted> = [bdi.run.says(asked, out)]
+    script.append_cloned(answering([]))
+    try read_of(script)
+}
+
+test "a gate is ready where bd lists it among gates, and a bead bd does not list is not" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let answer = read_where(GATES, "[{\"id\":\"ark-g\",\"title\":\"Gate: gh:pr\",\"status\":\"open\",\"issue_type\":\"gate\"}]")?
+        assert answer.ready.contains("ark-g") && answer.ready.contains("ark-1") && !answer.ready.contains("ark-2")
+    }
+}
+
+test "what blocks a bead is every id bd lists that can be read, whatever else is in the list" {
+    let out = r#"[{"id":"a","blocked_by_count":2,"blocked_by":["b","c"]},{"id":"d","blocked_by":null},{"id":"e","blocked_by":"b"},{"id":"f","blocked_by":{"id":"b"}},{"id":"g","blocked_by":["b",7,null,"c"]},{"id":"h"}]"#
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let by = read_where(BLOCKED, out)?.blocked_by.clone()
+        assert by.lookup("a") == .Some(["b", "c"]) && by.lookup("g") == .Some(["b", "c"]) && by.lookup("b").is_none()
+        for id in ["d", "e", "f", "h"] { assert by.lookup(id) == .Some([]) }
+    }
+}
+
+test "an answer that cannot be read is told by the read that brought it" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let row = r#"[{"id":"ark-1","title":42,"status":"open"}]"#
+        for (asked, read) in [(LIST, "list"), (WISPS, "query")] {
+            assert read_where(asked, row).err() == .Some(.Refused(.Unreadable { read: read.clone(), cause: "invalid type: integer `42`, expected a string at line 1 column 25" }))
+        }
+        for (asked, name) in [(BLOCKED, "blocked"), (READY, "ready"), (GATES, "ready")] {
+            assert read_where(asked, "not json at all").err() is .Some(.Refused(.Unreadable { read, .. })) && read == name
+            // bytes that are no text are refused before anything knows which read they answer.
+            let no_text = bdi.run.fails_as(asked, .Unreadable { read: "", cause: "invalid utf-8 sequence from index 3" })
+            assert (try read_of(answering([no_text]))).err() is .Some(.Refused(.Unreadable { read, .. })) && read == name
+        }
+    }
+}
+
+test "however bd fails, on any question, the read fails with that and not with nothing ready" {
+    let failures: Vec<bdi.run.Failure> = [
+        .Auth { command: "x" }, .Unplaced { command: "x", said: "sealed" }, .Gone { command: "x", said: "gone" }, .Unsupported { command: "x" },
+        .NotInstalled { command: "x", error: "none" }, .Unstartable { command: "x", error: "none" }, .InstalledUnstartable { command: "x", error: "none" },
+    ]
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for failure in failures {
+            for asked in [LIST, WISPS, READY, GATES, BLOCKED] {
+                assert (try read_of(answering([bdi.run.fails_as(asked, failure.clone())]))).err() == .Some(.Refused(failure.clone()))
+            }
+        }
+    }
+}
+
+/// Runs a command only once `together` of them have been asked for, and refuses it where they
+/// never are.
+layer bdi.run.Runner.Meeting(move here: std.sync.Mutex<u64>, together: u64): bdi.run.Runner needs { std.sys.Clock } {
+    fn run(asked: bdi.run.Asked) -> str fails { bdi.run.Failure } {
+        here.with { mut n => n += 1 }
+        for _i in 0..500 {
+            let are_all_here = here.with { mut n => n >= together }
+            if are_all_here { return if asked.args.contains("list") { "[${row("ark-1")}]" } else { "[]" } }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        fail .Unplaced { command: asked.typed(), said: "asked for alone" }
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}
+
+test "every question of a read is asked at once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { bdi.run.Runner.Meeting(std.sync.Mutex.new(0), 5) } {
+            assert read(ark(), bdi.config.Join {}, started(), Patience.new(std.time.seconds(60)))?.beads.len() == 1
+        }
+    }
+}
+
+// Waiting for a slot, and trying again.
+
+/// Has a dial fail for each command whose first word is `failing`, and takes `takes` over any
+/// other. What is asked and when it ends is noted.
+layer bdi.run.Runner.Slow(notes: std.sync.Mutex<Vec<str>>, takes: std.time.Duration): bdi.run.Runner needs { std.sys.Clock } {
+    fn run(asked: bdi.run.Asked) -> str fails { bdi.run.Failure } {
+        let what = asked.args[3].clone()
+        notes.with { mut all => all.push("asked $what") }
+        if what == "failing" { fail dial(false) }
+        std.sys.Clock.sleep(takes)
+        notes.with { mut all => all.push("ended $what") }
+        "[]"
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}
+
+/// A tracker opened `ago`.
+priv fn opened(ago: std.time.Duration) -> Opened needs { std.sys.Clock } { Opened { directory: "/srv/ark", env: bdi.run.Env {}, at: std.sys.Clock.now() - ago.ns.to_u64() } }
+
+/// What is asked and ended, in order, where a dial that fails and then `others` calls that take
+/// `takes` share one slot, and whether the one that failed was told as that.
+priv fn sharing_a_slot(notes: std.sync.Mutex<Vec<str>>, deadline: std.time.Duration, ago: std.time.Duration, takes: std.time.Duration) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { bdi.run.Runner.Slow(notes, takes) } {
+        let patience = Patience { slots: std.sync.Semaphore.new(1), deadline }
+        let tracker = opened(ago)
+        let (failed, _) = all {
+            {
+                let began = std.sys.Clock.now()
+                let failed: Result<str, bdi.run.Failure> = try tracker.asked(patience, ["failing"])
+                failed.err() == .Some(dial(false)) && std.sys.Clock.now() - began < 2_500_000_000
+            },
+            {
+                std.sys.Clock.sleep(std.time.millis(200))
+                let other: Result<str, bdi.run.Failure> = try tracker.asked(patience, ["other"])
+                other.is_ok()
+            },
+        }
+        failed
+    }
+}
+
+priv fn noted_sharing(deadline: std.time.Duration, ago: std.time.Duration, takes: std.time.Duration) -> Vec<str> needs { std.sys.Clock, std.tasks.Tasks } {
+    let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let is_told_soon = sharing_a_slot(notes, deadline, ago, takes)
+    let all = std.sync.Mutex.into_inner(move notes)
+    if is_told_soon { all } else { ["it was told late, or as something else"] }
+}
+
+test "a dial that failed waits without its slot, and is tried again when there is one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Opened thirteen seconds ago, it has time to be tried once more and no oftener.
+        assert noted_sharing(std.time.seconds(60), std.time.seconds(13), std.time.millis(50)) == ["asked failing", "asked other", "ended other", "asked failing"].to_vec()
+    }
+}
+
+test "a dial waiting for a slot to try again gives up when its deadline or its retries run out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let once = ["asked failing", "asked other", "ended other"].to_vec()
+        assert noted_sharing(std.time.millis(1500), std.time.seconds(0), std.time.seconds(3)) == once
+        assert noted_sharing(std.time.seconds(60), std.time.millis(13500), std.time.seconds(3)) == once
+    }
+}
+
+priv fn six_over_two_slots(notes: std.sync.Mutex<Vec<str>>) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { bdi.run.Runner.Slow(notes, std.time.millis(50)) } {
+        let (patience, tracker) = (Patience { slots: std.sync.Semaphore.new(2), deadline: std.time.seconds(60) }, opened(std.time.seconds(0)))
+        let answered = std.tasks.par_map([i for i in 0u64..6]) { _i => (try tracker.asked(patience, ["other"])).is_ok() }
+        answered.all({ one => one })
+    }
+}
+
+test "no more commands run at once than there are slots" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let notes: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        assert six_over_two_slots(notes)
+        let (running, most, ended): (u64, u64, u64) = (0, 0, 0)
+        let all = std.sync.Mutex.into_inner(move notes)
+        for note in all {
+            if note == "asked other" { running += 1 } else { running -= 1; ended += 1 }
+            most = std.num.max(most, running)
+        }
+        assert most == 2 && ended == 6
+    }
+}
+
+/// How long a read of a server that refuses every dial takes, on a clock only waiting moves.
+priv fn refused_for() -> u64 needs { std.sys.Clock, std.tasks.Tasks } {
+    let began = std.sys.Clock.now()
+    let failing: Vec<bdi.run.Scripted> = []
+    for asked in [LIST, WISPS, READY, GATES, BLOCKED] {
+        for _i in 0..9 { failing.push(bdi.run.fails_as(asked, dial(false))) }
+    }
+    assert (try read_of(answering(failing))).err() == .Some(.Refused(dial(false)))
+    std.sys.Clock.now() - began
+}
+
+test "a server that refuses every dial is given up on once one read's retries are spent" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let nanos = refused_for()
+        assert nanos > 0 && nanos <= RETRYING_FOR.ns.to_u64()
+    }
+}
+
+test "a dial that will not be answered another way is not made again" {
+    // One answer is staged after each, which a second try would take.
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        for refusal in [bdi.run.Failure.Auth { command: "list" }, .Unplaced { command: "list", said: "sealed" }, dial(true)] {
+            assert (try read_of(answering([bdi.run.fails_as(LIST, refusal.clone())]))).err() == .Some(.Refused(refusal.clone()))
+        }
+    }
+}

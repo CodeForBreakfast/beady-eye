@@ -1,0 +1,19 @@
+namespace bdi.run
+
+/// Answers each command from the first line of a script that is for it, and notes every one
+/// asked, in the order they came.
+pub layer Runner.Noted(asked_so_far: std.sync.Mutex<Vec<Asked>>, move lines: Vec<Scripted>): Runner {
+    fn run(asked: Asked) -> str fails { Failure } {
+        asked_so_far.with { mut all => all.push(asked.clone()) }
+        for line in lines {
+            if !line.is_for(asked) { continue }
+            match line.answer {
+                .Ok(out) => return out.clone()
+                .Err(failure) => fail failure.clone()
+            }
+        }
+        fail .Unplaced { command: asked.typed(), said: "nobody staged an answer" }
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}

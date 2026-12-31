@@ -263,10 +263,16 @@ priv fn member(row: std.json.DocNode, key: str) -> Option<std.json.DocNode> from
     if node.is_null() { .None } else { .Some(node) }
 }
 
+priv fn is_whole(number: std.json.DocNode) -> bool {
+    let written = compact(number)
+    !written.contains(".") && !std.text.lower(written).contains("e")
+}
+
 priv fn misread(key: str, node: std.json.DocNode, expected: str) -> Misread {
     let found = match node.kind() {
         .Null => "null",
-        .Bool | .Number => "`${compact(node)}`",
+        .Bool => "boolean `${compact(node)}`",
+        .Number => "${if is_whole(node) { "integer" } else { "floating point" }} `${compact(node)}`",
         .Str => "string ${compact(node)}",
         .Array => "sequence",
         .Object => "map",
@@ -341,7 +347,10 @@ priv fn bead_of(row: std.json.DocNode, reading: Reading) -> Bead fails { Misread
     if row.get("status").is_none() { fail Misread { key: "", said: "missing field `status`" } }
     let priority: u64 = if member(row, "priority") is .Some(node) {
         let n = node.as_u64() ?? std.u64.MAX
-        if n > HIGHEST_PRIORITY_NUMBER { fail misread("priority", node, "u8") }
+        if n > HIGHEST_PRIORITY_NUMBER {
+            if node.kind() is .Number && is_whole(node) { fail Misread { key: "priority", said: "invalid value: integer `${compact(node)}`, expected u8" } }
+            fail misread("priority", node, "u8")
+        }
         n
     } else {
         0
