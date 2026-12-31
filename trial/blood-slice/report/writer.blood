@@ -1,0 +1,68 @@
+namespace bdi.report
+
+/// JSON as it is written out, two spaces to a level.
+pub struct Writer {
+    pub out: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv depth: u64 = 0
+    /// Nothing has been written yet at this level.
+    priv is_first: bool = true
+    /// A key has been written, and its value goes on the same line.
+    priv is_keyed: bool = false
+}
+
+pub fn Writer.key(mut w: Writer, name: str) {
+    w.begin()
+    std.json.push_str(mut w.out, name)
+    w.out.push_str(": ")
+    w.is_keyed = true
+}
+
+/// Starts the line of the next value, which the caller writes, unless it follows its key.
+pub fn Writer.begin(mut w: Writer) {
+    if w.is_keyed {
+        w.is_keyed = false
+        return
+    }
+    if !w.is_first { w.out.push_str(",") }
+    w.is_first = false
+    if w.depth > 0 { w.line() }
+}
+
+pub fn Writer.line(mut w: Writer) {
+    w.out.push_str("\n")
+    for _i in 0..w.depth { w.out.push_str("  ") }
+}
+
+/// Opens a level with `[` or `{`.
+pub fn Writer.open(mut w: Writer, with: str) {
+    w.begin()
+    w.out.push_str(with)
+    w.depth += 1
+    w.is_first = true
+}
+
+pub fn Writer.close(mut w: Writer, with: str) {
+    w.depth -= 1
+    if !w.is_first { w.line() }
+    w.is_first = false
+    w.out.push_str(with)
+}
+
+pub fn Writer.text(mut w: Writer, value: str) {
+    w.begin()
+    std.json.push_str(mut w.out, value)
+}
+
+/// Writes a number, a truth or null as it is spelt.
+pub fn Writer.bare(mut w: Writer, value: str) {
+    w.begin()
+    w.out.push_str(value)
+}
+
+pub fn Writer.maybe(mut w: Writer, value: Option<str>) { if value is .Some(value) { w.text(value) } else { w.bare("null") } }
+
+pub fn Writer.texts(mut w: Writer, values: [str]) {
+    w.open("[")
+    for value in values { w.text(value) }
+    w.close("]")
+}

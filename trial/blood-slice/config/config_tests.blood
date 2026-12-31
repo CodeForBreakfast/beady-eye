@@ -1,0 +1,128 @@
+namespace bdi.config
+
+priv fn config(source: str) -> Config fails { bdi.Refusal } { Config.from_toml(source, .Some("/home/you/.cache/trackers"))? }
+
+/// What `bdi` says to a config it refuses.
+priv fn refusal(source: str) -> str {
+    match (try config(source)) {
+        .Ok(_) => "nothing",
+        .Err(refusal) => refusal.said.clone(),
+    }
+}
+
+const ARK: str = "[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n"
+
+test "a project named alone takes every default" {
+    let c = config(ARK)?
+    assert c.projects.len() == 1 && c.projects[0].name == "ark"
+    assert c.projects[0].tracker == .Checkout { path: "/srv/ark", server: .None }
+    assert c.projects[0].entered == .AsItsDirectorySays
+    assert c.projects[0].poll == .Always
+    assert c.stale_claim_days == 30 && c.join.pane_key == "agent_pane" && c.join.agent_session_key == "agent_session"
+    assert c.deadline == std.time.seconds(60) && c.tui.refresh == std.time.seconds(30)
+}
+
+test "each setting is read" {
+    let c = config("$ARK poll = false\nprefix = \"ark\"\nenvironment_command = \"nix  develop\\t-c\"\ncredential_command = \"say it\"\nrepo = \"ark/ark\"\n[anomalies]\nstale_claim_days = 3\n[join]\npane_key = \"pane\"\nagent_session_key = \"session\"\n[bd]\ndeadline_seconds = 5\n[tui]\nrefresh_seconds = 1\nunanswered_after_seconds = 0\nagent_refresh_seconds = 2\n[roots.explicit]\nark = [\"ark-1\", \"ark-2\"]\n")?
+    let p = c.projects[0]
+    assert p.poll == .Never && p.prefix == .Some("ark") && p.credential_command == .Some("say it") && p.repo == .Some("ark/ark")
+    assert p.entered == .By { program: "nix", args: ["develop", "-c"] }
+    assert p.explicit_roots == ["ark-1", "ark-2"]
+    assert c.stale_claim_days == 3 && c.join.pane_key == "pane" && c.join.agent_session_key == "session"
+    assert c.deadline == std.time.seconds(5) && c.tui.refresh == std.time.seconds(1)
+    assert c.tui.unanswered_after == std.time.seconds(0) && c.tui.agent_refresh == std.time.seconds(2)
+}
+
+test "an environment command written as a list keeps the spaces in a word" {
+    let c = config("$ARK environment_command = [\"nix\", \"develop\", \".#dev shell\"]\n")?
+    assert c.projects[0].entered == .By { program: "nix", args: ["develop", ".#dev shell"] }
+}
+
+test "a tracker on a server is read in a directory of its own" {
+    let dolt = "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n"
+    let c = config("[[projects]]\nname = \"inn\"\ndatabase = \"inn\"\n$ARK on_dolt_server = true\n$dolt")?
+    let address = Address { host: "db.example.invalid", port: 3306 }
+    assert c.projects[0].tracker == .Server { address: address.clone(), database: "inn", user: "reader", kept_in: "/home/you/.cache/trackers/inn" }
+    assert c.projects[1].tracker == .Checkout { path: "/srv/ark", server: .Some(move address) }
+}
+
+test "where a tracker is has to be said once and in full" {
+    assert refusal("[[projects]]\nname = \"ark\"\n") == "ark names neither a path nor a database; name one of them"
+    assert refusal("$ARK database = \"ark\"\n") == "ark names both a path and a database; name one of them"
+    assert refusal("$ARK user = \"me\"\n").starts_with("ark names a user beside its path")
+    assert refusal("[[projects]]\nname = \"ark\"\ndatabase = \"ark\"\n") == "ark names a database, but [dolt] names no host to find it on"
+    assert refusal("$ARK on_dolt_server = true\n[dolt]\nhost = \"h\"\n") == "ark says on_dolt_server, but [dolt] names no port to find it on"
+    assert refusal("[[projects]]\nname = \"ark\"\ndatabase = \"a/b\"\n") == "ark's database \"a/b\" is not a database name"
+}
+
+test "a key bdi does not read is refused, with where it is" {
+    assert refusal("$ARK colour = 1\n").starts_with("unknown field `colour`, expected one of `name`, `path`, ")
+    assert refusal("$ARK[tui]\nrefresh_second = 1\n") == "unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `agent_refresh_seconds`\nin `tui`\n"
+}
+
+test "a setting for a part left out is refused as unknown" {
+    for named in ["views", "tail", "a2ui", "web", "gates", "watcher", "changes", "delivery", "hc", "theme"] {
+        assert refusal("$ARK[$named]\n").starts_with("unknown field `$named`, expected one of ")
+    }
+    for setting in ["serve = \"127.0.0.1:1\"", "events_journal = true"] { assert refusal("$ARK$setting\n").starts_with("unknown field ") }
+    assert refusal("$ARK[bd]\nwritable_metadata = []\n").starts_with("unknown field `writable_metadata`")
+    assert refusal("$ARK[tui]\nwheel_notch_lines = 1\n").starts_with("unknown field `wheel_notch_lines`")
+    assert refusal("$ARK[tui]\ntail_refresh_millis = 1\n").starts_with("unknown field `tail_refresh_millis`")
+    assert refusal("$ARK[[anomalies.unwatched]]\n").starts_with("unknown field `unwatched`")
+}
+
+test "a config that says nothing sensible is refused with why" {
+    assert refusal("") == "config names no projects; bdi has nothing to read"
+    assert refusal("$ARK$ARK") == "each project needs a name of its own, and these are used more than once: ark"
+    assert refusal("$ARK[bd]\ndeadline_seconds = 0\n").starts_with("[bd] deadline_seconds is 0")
+    assert refusal("$ARK environment_command = \" \"\n").starts_with("ark's environment_command is empty")
+    assert refusal("$ARK environment_command = [\"\"]\n").starts_with("ark's environment_command is empty")
+    assert refusal("$ARK repo = \"ark\"\n") == "ark's repo \"ark\" is not a repository; write it as OWNER/REPO or HOST/OWNER/REPO"
+    assert refusal("$ARK[roots.explicit]\ndun = [\"dun-1\"]\n") == "[roots.explicit] lists dun-1 under dun, but there is no project called dun; the configured projects are ark"
+    assert refusal("$ARK[roots]\nmetadata_keys = []\n").starts_with("[roots] metadata_keys is no longer used")
+    assert refusal("$ARK[tui]\nrefresh_seconds = \"1\"\n") == "invalid type: string \"1\", expected u64\nin `tui.refresh_seconds`\n"
+    assert refusal("$ARK[tui]\nrefresh_seconds = -1\n").starts_with("invalid value: integer `-1`, expected u64")
+    assert refusal("[[projects]]\npath = \"/srv/ark\"\n") == "missing field `name`\nin `projects`\n"
+}
+
+const BADGE: str = "[[badges]]\nkey = \"metadata.pr\"\nrender = \"shared {}\"\n"
+
+test "a project's own badges stand ahead of the shared ones on their key" {
+    let own = "[[projects.badges]]\nkey = \"metadata.only\"\nrender = \"only\"\n[[projects.badges]]\nkey = \"metadata.pr\"\nrender = \"own {}\"\ncolour = \"status\"\ndrawn_on = \"blocked\"\n"
+    let c = config("$ARK$own[[projects]]\nname = \"dun\"\npath = \"/srv/dun\"\n[[badges]]\nkey = \"type\"\nrender = \"t\"\n$BADGE")?
+    assert [b.render.clone() for b in c.projects[0].badges] == ["t", "own {}", "shared {}", "only"]
+    assert [b.render.clone() for b in c.projects[1].badges] == ["t", "shared {}"]
+    assert c.projects[0].badges[1].colour == .Some(.Status) && c.projects[0].badges[1].drawn_on == .Blocked
+    assert c.projects[0].badges[0].colour == .None && c.projects[0].badges[0].drawn_on == .Own
+}
+
+test "a badge that cannot be drawn as written is refused" {
+    assert refusal("$ARK${BADGE}colour = \"puce\"\n") == "\"puce\" is neither a slot of bdi's palette nor a colour\nin `badges.colour`\n"
+    assert refusal("$ARK${BADGE}match = \"(\"\n") == "\"(\" is no pattern: unclosed group\nin `badges.match`\n"
+    assert refusal("$ARK${BADGE}drawn_on = \"all\"\n").starts_with("unknown variant `all`")
+}
+
+test "a row draws each cell once, and only what is defined" {
+    let c = config("$ARK${BADGE}[row]\nidentity = [\"id\"]\nstate = [\"badge.metadata.pr\"]\nopen_id = \"208\"\n")?
+    assert c.row.identity == [.Id] && c.row.state == [.Badge("metadata.pr")] && c.row.title == [.Title, .Badges]
+    assert c.row.open_id == .Absolute(.Indexed(208))
+    assert c.row.names("metadata.pr") && !c.row.names("type")
+    assert refusal("$ARK[row]\nidentity = [\"title\"]\n") == "[row] names title twice; name it in only one list"
+    assert refusal("$ARK[row]\nstate = [\"badge.x\"]\n") == "[row] names badge.x, but no [[badges]] or [[projects.badges]] entry defines it"
+    assert refusal("$ARK[row]\nstate = [\"badge.\"]\n").starts_with("\"badge.\" is no cell of a row; bdi draws glyph, id,")
+}
+
+test "the project whose tree is deepest holds a directory" {
+    let c = config("$ARK[[projects]]\nname = \"dun\"\npath = \"/srv/ark/dun\"\n")?
+    assert c.holding("/srv/ark/dun/src") == .Some(ProjectAt { at: 1 })
+    assert c.holding("/srv/ark/src") == .Some(ProjectAt { at: 0 })
+    assert c.holding("/srv") == .None
+    c.projects[0].worktrees = ["/srv/elsewhere"]
+    assert c.holding("/srv/elsewhere/src") == .Some(ProjectAt { at: 0 })
+}
+
+test "a refusal is written with what caused it" {
+    assert bdi.Refusal.of("no").told() == "Error: no"
+    assert bdi.Refusal.of("no git").under("no project").told() == "Error: no project\n\nCaused by:\n    no git"
+    assert bdi.Refusal.of("c").under("b").under("a").told() == "Error: a\n\nCaused by:\n    0: b\n    1: c"
+}

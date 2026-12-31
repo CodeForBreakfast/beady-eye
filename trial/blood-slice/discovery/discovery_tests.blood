@@ -1,0 +1,125 @@
+namespace bdi.discovery
+
+priv fn checkout(name: str, path: str) -> bdi.config.Project { bdi.config.Project { name: name.clone(), tracker: .Checkout { path: path.clone(), server: .None } } }
+
+const TREES: str = "worktree /srv/ark\nHEAD abc\nbranch refs/heads/main\n\nworktree /srv/trees/one\nHEAD def\ndetached\n"
+
+test "a project is worked at its place in each working tree git lists" {
+    let script: Vec<bdi.run.Scripted> = [
+        bdi.run.says("git worktree list --porcelain", TREES),
+        bdi.run.says("git remote -v", "origin\tgit@github.com:ark/ark.git (fetch)\norigin\tgit@github.com:ark/ark.git (push)\n"),
+    ]
+    provide { bdi.run.Runner.Script(move script, []), std.tasks.PoolTasks } {
+        let config = bdi.config.Config { projects: [checkout("ark", "/srv/ark/tools"), checkout("dun", "/srv/dun")] }
+        config.projects[1].repo = .Some("dun/dun")
+        find_working_trees(mut config)
+        assert config.projects[0].worktrees == ["/srv/ark/tools", "/srv/trees/one/tools"] && config.projects[0].repo == .Some("ark/ark")
+        assert config.projects[1].worktrees.is_empty() && config.projects[1].repo == .Some("dun/dun")
+    }
+}
+
+test "a run is scoped to the project holding its directory, through git where only a worktree does" {
+    let config = bdi.config.Config { projects: [checkout("ark", "/srv/ark"), checkout("dun", "/srv/dun")] }
+    provide { bdi.run.Runner.Script([bdi.run.says("git worktree list --porcelain", TREES)], []) } {
+        let c = config.clone()
+        scope_to(mut c, "/srv/dun/src")
+        assert c.scope == .Directory(.{ at: 1 })
+        let c = config.clone()
+        scope_to(mut c, "/srv/trees/one/src")
+        assert c.scope == .Directory(.{ at: 0 })
+        let c = config.clone()
+        scope_to(mut c, "/home/you")
+        assert c.scope == .Everything
+    }
+}
+
+test "with no config, the project is the repository its directory is in, named after its remote" {
+    let script: Vec<bdi.run.Scripted> = [
+        bdi.run.says("bd where --json", r#"{"path":"/srv/ark/.beads"}"#), bdi.run.says("git rev-parse --show-toplevel", "/srv/ark\n"),
+        bdi.run.says("git worktree list --porcelain", TREES), bdi.run.says("git remote get-url origin", "https://forge.invalid/ark/arkham.git/\n"),
+    ]
+    provide { bdi.run.Runner.Script(move script, []), std.sys.MemFs } {
+        let c = from_directory("/srv/ark/src", .None)?
+        assert c.projects[0].name == "arkham" && c.projects[0].tracker == .Checkout { path: "/srv/ark", server: .None }
+        assert c.projects[0].worktrees == ["/srv/ark", "/srv/trees/one"] && !c.named_without_git
+        assert from_directory("/srv/ark/src", .Some("mine"))?.projects[0].name == "mine"
+    }
+}
+
+test "where git cannot be run, the project is the tree its tracker is in, and its name is a guess" {
+    let gone: bdi.run.Failure = .NotInstalled { command: "", error: "No such file" }
+    let script: Vec<bdi.run.Scripted> = [
+        bdi.run.says("bd where --json", r#"{"path":"/srv/ark/.beads"}"#), bdi.run.fails_as("git rev-parse --show-toplevel", gone.clone()),
+        bdi.run.fails_as("git remote get-url origin", gone.clone()),
+    ]
+    provide { bdi.run.Runner.Script(move script, []), std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/srv/ark/src")?
+        let c = from_directory("/srv/ark/src", .None)?
+        assert c.projects[0].name == "ark" && c.named_without_git
+        assert !from_directory("/srv/ark/src", .Some("mine"))?.named_without_git
+        // A tracker off to one side holds nothing the reader is working in.
+        assert from_directory("/srv/dun", .None)?.projects[0].name == "dun"
+    }
+}
+
+test "a directory with no tracker, or a machine with no bd, is refused" {
+    provide { bdi.run.Runner.Script([], []), std.sys.MemFs } {
+        assert (try from_directory("/srv/dun", .None)).err() == .Some(bdi.Refusal.of("/srv/dun is not inside a beads project"))
+    }
+    provide { bdi.run.Runner.Script([bdi.run.fails_as("bd where --json", .NotInstalled { command: "", error: "No such file" })], []), std.sys.MemFs } {
+        assert (try from_directory("/srv/dun", .None)).err() == .Some(bdi.Refusal.of("bd is not installed: No such file"))
+    }
+}
+
+test "a repository is read out of any spelling of its address" {
+    for address in ["git@github.com:ark/ham.git", "https://github.com/ark/ham", "ssh://git@GitHub.com:22/ark/ham.git?x#y", "https://github.com/ark/ham/"] {
+        assert repository_at(address) == .Some(("github.com", "ark/ham"))
+    }
+    for address in ["/srv/git/ham.git", "../ham", "https://github.com/ark", "host/x:ark/ham"] { assert repository_at(address).is_none() }
+}
+
+priv fn remote(name: str, address: str) -> str { "$name\t$address (fetch)\n$name\t$address (push)\n" }
+
+test "gh asks about the remote it was told to, and otherwise the one it ranks first" {
+    let origin = remote("origin", "git@github.com:me/ham.git")
+    let both = "$origin${remote("upstream", "git@github.com:ark/ham.git")}"
+    assert repository_gh_asks_about(origin, "") == .Some("me/ham")
+    assert repository_gh_asks_about(both, "") == .Some("ark/ham")
+    assert repository_gh_asks_about(both, "remote.origin.gh-resolved base") == .Some("me/ham")
+    assert repository_gh_asks_about(both, "remote.origin.gh-resolved base\nremote.origin.gh-resolved dun/ham") == .Some("dun/ham")
+    assert repository_gh_asks_about(remote("origin", "git@forge.invalid:me/ham.git"), "") == .None
+    assert repository_gh_asks_about("", "") == .None
+}
+
+priv fn linked(gitdir: str, commondir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for directory in ["/srv/trees/one/src", "/srv/ark/.git/worktrees/one"] { std.sys.Fs.make_dir_all(directory)? }
+    std.sys.write_text("/srv/trees/one/.git", "gitdir: $gitdir\n")?
+    std.sys.write_text("/srv/ark/.git/worktrees/one/commondir", "$commondir\n")?
+}
+
+test "a directory in a linked worktree has a place in the main one" {
+    provide { std.sys.MemFs } {
+        linked("/srv/ark/.git/worktrees/one", "../..")?
+        assert in_the_main_working_tree("/srv/trees/one/src") == .Some("/srv/ark/src")
+        assert in_the_main_working_tree("/srv/trees/one") == .Some("/srv/ark")
+        assert in_the_main_working_tree("/srv/ark") == .None && in_the_main_working_tree("/srv") == .None
+    }
+}
+
+test "a relative way to the admin directory counts only where that names the worktree back" {
+    provide { std.sys.MemFs } {
+        linked("../../ark/.git/worktrees/one", "../..")?
+        assert in_the_main_working_tree("/srv/trees/one") == .None
+        std.sys.write_text("/srv/ark/.git/worktrees/one/gitdir", "/srv/trees/one/.git\n")?
+        assert in_the_main_working_tree("/srv/trees/one") == .Some("/srv/ark")
+        std.sys.write_text("/srv/ark/.git/worktrees/one/gitdir", "/srv/trees/two/.git\n")?
+        assert in_the_main_working_tree("/srv/trees/one") == .None
+    }
+}
+
+test "a repository whose git directory is not inside its tree has no main one to name" {
+    provide { std.sys.MemFs } {
+        linked("/srv/ark/.git/worktrees/one", "/srv/ark.git")?
+        assert in_the_main_working_tree("/srv/trees/one") == .None
+    }
+}

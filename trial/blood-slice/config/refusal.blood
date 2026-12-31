@@ -1,0 +1,28 @@
+namespace bdi
+
+/// Why `bdi` stops before it has drawn anything: what it says first, and each cause beneath it.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub said: str
+    pub causes: Vec<str> = []
+}
+
+pub fn Refusal.of(said: str) -> Refusal { Refusal { said: said.clone() } }
+
+/// `r` as what caused `said`.
+pub fn Refusal.under(move r: Refusal, said: str) -> Refusal {
+    let causes: Vec<str> = [r.said.clone()]
+    causes.append_move(std.mem.take(mut r.causes))
+    Refusal { said: said.clone(), causes: move causes }
+}
+
+/// The whole of it, as it is written to stderr.
+pub fn Refusal.told(r: Refusal) -> str {
+    let out = "Error: ${r.said}"
+    if r.causes.is_empty() { return out }
+    out.push("\n\nCaused by:")
+    for i in 0..r.causes.len() {
+        if r.causes.len() == 1 { out.push("\n    ${r.causes[i]}") } else { out.push("\n    $i: ${r.causes[i]}") }
+    }
+    out
+}

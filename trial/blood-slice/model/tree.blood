@@ -1,0 +1,225 @@
+namespace bdi.model
+
+/// A bead under another in a tree, by its place in that tree.
+@derive(Copy, Eq, Show)
+pub struct Link {
+    pub to: u64
+    pub edge: bdi.tracker.Edge
+    /// This is the first way down to it, in the order a tree is drawn.
+    pub first: bool
+}
+
+/// Everything under one bead. A bead reached twice is held once, and linked to twice.
+pub struct Assembled {
+    /// The root first, and each other bead in the order it is first come to.
+    pub beads: Vec<BeadAt>
+    pub under: Vec<Vec<Link>>
+    /// The beads waiting on one no tracker holds.
+    pub with_orphaned: Vec<u64>
+    /// The beads a loop comes back to, where it is cut.
+    pub cycles: Vec<u64>
+}
+
+/// Draws everything under `root`.
+pub fn Answers.assemble(a: Answers, root: BeadAt) -> Assembled {
+    let beads: Vec<BeadAt> = [root]
+    let under: Vec<Vec<Link>> = [[]]
+    let placed: Map<BeadAt, u64> = Map.new()
+    placed.insert(root, 0)
+    let is_over: Vec<bool> = [true]
+    let is_looped = false
+    // The way down to the bead being walked, and how far through the beads under each it is.
+    let going: Vec<(u64, Vec<Hung>, u64)> = [(0, a.under(root), 0)]
+    while !going.is_empty() {
+        let depth = going.len() - 1
+        let (at, next) = (going[depth].0, going[depth].2)
+        if next == going[depth].1.len() {
+            is_over[at] = false
+            let _ = (try going.pop()).ok()
+            continue
+        }
+        going[depth].2 = next + 1
+        let hung = going[depth].1[next]
+        if placed.lookup(hung.bead) is .Some(to) {
+            if is_over[to] { is_looped = true }
+            under[at].push(Link { to, edge: hung.edge, first: false })
+            continue
+        }
+        let to = beads.len()
+        placed.insert(hung.bead, to)
+        beads.push(hung.bead)
+        under.push([])
+        is_over.push(true)
+        under[at].push(Link { to, edge: hung.edge, first: true })
+        going.push((to, a.under(hung.bead), 0))
+    }
+    let with_orphaned: Vec<u64> = []
+    for i in 0..beads.len() {
+        if a.waits_on_the_absent(beads[i]) { with_orphaned.push(i) }
+    }
+    let cycles = if is_looped { cuts(under) } else { [] }
+    Assembled { beads: move beads, under: move under, with_orphaned: move with_orphaned, cycles: move cycles }
+}
+
+/// The links drawn under `at` on a way down through `above`: every one that does not come back.
+pub fn links_from(under: Vec<Vec<Link>>, at: u64, above: Vec<u64>) -> Vec<Link> {
+    under[at].filter { link => link.to != at && !above.contains(link.to) }
+}
+
+/// Every bead beneath `at`, itself left out.
+priv fn beneath(under: Vec<Vec<Link>>, at: u64) -> Vec<u64> {
+    let is_reached: Vec<bool> = Vec.filled(under.len(), false)
+    is_reached[at] = true
+    let found: Vec<u64> = []
+    let going: Vec<u64> = [at]
+    while (try going.pop()) is .Ok(from) {
+        for link in under[from] {
+            if is_reached[link.to] { continue }
+            is_reached[link.to] = true
+            found.push(link.to)
+            going.push(link.to)
+        }
+    }
+    found
+}
+
+/// A row of a tree with every way down drawn out.
+@derive(Copy, Eq, Show)
+pub struct Placed { pub bead: u64, pub depth: u64, pub edge: Option<bdi.tracker.Edge> }
+
+/// Hands on each row of the whole tree in turn, a bead once for every way down to it.
+pub fn Assembled.each_row(t: Assembled, row: (Placed) -> () fails E) fails E {
+    row(Placed { bead: 0, depth: 0, edge: .None })?
+    let above: Vec<u64> = [0]
+    let going: Vec<(Vec<Link>, u64)> = [(links_from(t.under, 0, []), 0)]
+    while !going.is_empty() {
+        let last = going.len() - 1
+        let next = going[last].1
+        if next == going[last].0.len() {
+            let _ = (try going.pop()).ok()
+            let _ = (try above.pop()).ok()
+            continue
+        }
+        going[last].1 = next + 1
+        let link = going[last].0[next]
+        row(Placed { bead: link.to, depth: going.len(), edge: .Some(link.edge) })?
+        going.push((links_from(t.under, link.to, above), 0))
+        above.push(link.to)
+    }
+}
+
+/// The beads at which drawing every way down stops because it has come back to one above it.
+///
+/// Walking every way down would take for ever in a tree that shares much. What is cut beneath a
+/// bead depends only on which beads above it can be come back to, and those are the ones in a
+/// loop with it, so each bead is answered once for each such set.
+priv fn cuts(under: Vec<Vec<Link>>) -> Vec<u64> {
+    let loop_of = loops(under)
+    let ways_in: Vec<u64> = Vec.filled(under.len(), 0)
+    for links in under {
+        for link in links { ways_in[link.to] += 1 }
+    }
+    let answered: Map<Way, Vec<u64>> = Map.new()
+    let is_above: Vec<bool> = Vec.filled(under.len(), false)
+    let going: Vec<Visit> = [Visit { way: Way { at: 0, above: [] } }]
+    is_above[0] = true
+    while true {
+        let last = going.len() - 1
+        let at = going[last].way.at
+        let next = going[last].walked
+        if next < under[at].len() {
+            going[last].walked = next + 1
+            let to = under[at][next].to
+            if is_above[to] {
+                add(mut going[last].cut, [to])
+                continue
+            }
+            let way = Way { at: to, above: [] }
+            if ways_in[to] > 1 {
+                for visit in going {
+                    if loop_of[visit.way.at] == loop_of[to] { way.above.push(visit.way.at) }
+                }
+                if answered.lookup(way) is .Some(cut) {
+                    add(mut going[last].cut, cut)
+                    continue
+                }
+            }
+            is_above[to] = true
+            going.push(Visit { way: move way })
+            continue
+        }
+        let visit = going.pop() catch { std.NotFound { .. } => break }
+        is_above[at] = false
+        if going.is_empty() {
+            let cut = visit.cut.clone()
+            cut.sort()
+            return cut
+        }
+        add(mut going[last - 1].cut, visit.cut)
+        if ways_in[at] > 1 { answered.insert(visit.way.clone(), visit.cut.clone()) }
+    }
+    []
+}
+
+/// A bead, and the beads above it on one way down that are in a loop with it.
+@derive(Eq, Hash)
+priv struct Way { at: u64, above: Vec<u64> }
+
+priv struct Visit { way: Way, walked: u64 = 0, cut: Vec<u64> = [] }
+
+priv fn add(mut to: Vec<u64>, more: [u64]) {
+    for one in more {
+        if !to.contains(one) { to.push(one) }
+    }
+}
+
+/// Which loop each bead is in, by a number two beads share where each is beneath the other.
+priv fn loops(under: Vec<Vec<Link>>) -> Vec<u64> {
+    let n = under.len()
+    let met: Vec<Option<u64>> = Vec.filled(n, .None)
+    let lowest: Vec<u64> = Vec.filled(n, 0)
+    let is_open: Vec<bool> = Vec.filled(n, false)
+    let loop_of: Vec<u64> = Vec.filled(n, 0)
+    let open: Vec<u64> = []
+    let (count, found): (u64, u64) = (0, 0)
+    for start in 0..n {
+        if met[start].is_some() { continue }
+        let going: Vec<(u64, u64)> = [(start, 0)]
+        while !going.is_empty() {
+            let last = going.len() - 1
+            let (at, next) = going[last]
+            if next == 0 && met[at].is_none() {
+                met[at] = .Some(count)
+                lowest[at] = count
+                count += 1
+                open.push(at)
+                is_open[at] = true
+            }
+            if next < under[at].len() {
+                going[last] = (at, next + 1)
+                let to = under[at][next].to
+                match met[to] {
+                    .None => going.push((to, 0))
+                    .Some(when) => {
+                        if is_open[to] { lowest[at] = std.num.min(lowest[at], when) }
+                    }
+                }
+                continue
+            }
+            let _ = (try going.pop()).ok()
+            if last > 0 {
+                let over = going[last - 1].0
+                lowest[over] = std.num.min(lowest[over], lowest[at])
+            }
+            if met[at] == .Some(lowest[at]) {
+                while (try open.pop()) is .Ok(member) {
+                    is_open[member] = false
+                    loop_of[member] = found
+                    if member == at { break }
+                }
+                found += 1
+            }
+        }
+    }
+    loop_of
+}

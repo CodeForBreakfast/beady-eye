@@ -1,0 +1,211 @@
+namespace bdi.model
+
+/// Every project configured, and what each that answered holds.
+pub struct Answers { pub of: Vec<Standing> }
+
+/// One project's place in the config, and its beads where its tracker answered.
+pub struct Standing {
+    pub name: str
+    /// The prefix the config says its ids carry.
+    pub prefix: Option<str>
+    /// Its tracker answered. One that did not holds nothing.
+    pub is_read: bool = false
+    pub nesting: Nesting = Nesting.empty()
+}
+
+/// Holds what `project` answered in place of what it answered before.
+pub fn Answers.take(mut a: Answers, project: bdi.config.ProjectAt, move answer: bdi.tracker.Answer) {
+    let name = a.of[project.at].name.clone()
+    a.of[project.at].nesting = Nesting.of(project, name, move answer)
+    a.of[project.at].is_read = true
+}
+
+pub fn Answers.nesting(a: Answers, project: bdi.config.ProjectAt) -> view Nesting { a.of[project.at].nesting }
+
+pub fn Answers.is_read(a: Answers, project: bdi.config.ProjectAt) -> bool { a.of[project.at].is_read }
+
+pub fn Answers.name(a: Answers, project: bdi.config.ProjectAt) -> view str { a.of[project.at].name }
+
+pub fn Answers.bead(a: Answers, b: BeadAt) -> view bdi.tracker.Bead { a.of[b.project.at].nesting.beads[b.at] }
+
+pub fn Answers.key(a: Answers, b: BeadAt) -> BeadKey { BeadKey { project: a.name(b.project).to_owned(), id: a.bead(b).id.clone() } }
+
+pub fn Answers.find(a: Answers, key: BeadKey) -> Option<BeadAt> {
+    let .Some(project) = a.named(key.project) else { return .None }
+    a.in_project(project, key.id)
+}
+
+pub fn Answers.in_project(a: Answers, project: bdi.config.ProjectAt, id: str) -> Option<BeadAt> {
+    if a.nesting(project).place_of(id) is .Some(at) { .Some(BeadAt { project, at }) } else { .None }
+}
+
+pub fn Answers.named(a: Answers, name: str) -> Option<bdi.config.ProjectAt> {
+    for i in 0..a.of.len() {
+        if a.of[i].name == name { return .Some(.{ at: i }) }
+    }
+    .None
+}
+
+/// Every bead called `id`, whichever tracker holds it.
+pub fn Answers.holding(a: Answers, id: str) -> Vec<BeadAt> {
+    let held: Vec<BeadAt> = []
+    for i in 0..a.of.len() {
+        if a.in_project(.{ at: i }, id) is .Some(bead) { held.push(bead) }
+    }
+    held
+}
+
+/// The bead of another project that `dependency`, of a bead of `project`, waits on. Where it says
+/// no project, that is the only bead of the name.
+pub fn Answers.blocker_elsewhere(a: Answers, project: bdi.config.ProjectAt, dependency: bdi.tracker.Dependency) -> Option<BeadAt> {
+    if dependency.edge != .Some(.Blocks) { return .None }
+    let held: Option<BeadAt> = if dependency.project is .Some(name) {
+        a.find(BeadKey { project: name.clone(), id: dependency.on.clone() })
+    } else {
+        let holding = a.holding(dependency.on)
+        if holding.len() == 1 { .Some(holding[0]) } else { .None }
+    }
+    if held is .Some(bead) && bead.project != project { held } else { .None }
+}
+
+/// Whether the project's own tracker holds what `dependency` names.
+pub fn Answers.is_its_own(a: Answers, project: bdi.config.ProjectAt, dependency: bdi.tracker.Dependency) -> bool {
+    let is_meant = if dependency.project is .Some(name) { a.name(project) == name } else { true }
+    is_meant && a.in_project(project, dependency.on).is_some()
+}
+
+/// The beads of other projects that block the one at `b`, in the order they are drawn.
+pub fn Answers.blockers_elsewhere(a: Answers, b: BeadAt) -> Vec<BeadAt> {
+    let found: Vec<BeadAt> = []
+    if !a.names_the_absent(b) { return found }
+    for dependency in a.bead(b).dependencies {
+        if a.is_its_own(b.project, dependency) { continue }
+        if a.blocker_elsewhere(b.project, dependency) is .Some(blocker) && !found.contains(blocker) { found.push(blocker) }
+    }
+    found.sort_by { one, other => as_drawn(a.bead(one), a.bead(other)) }
+    found
+}
+
+pub fn Answers.names_the_absent(a: Answers, b: BeadAt) -> bool {
+    a.nesting(b.project).names_the_absent[b.at]
+}
+
+/// Whether the bead names one that no tracker says it holds.
+pub fn Answers.waits_on_the_absent(a: Answers, b: BeadAt) -> bool {
+    if !a.names_the_absent(b) { return false }
+    for dependency in a.bead(b).dependencies {
+        if !a.is_its_own(b.project, dependency) && a.blocker_elsewhere(b.project, dependency).is_none() { return true }
+    }
+    false
+}
+
+/// The beads drawn under the one at `b`, whichever tracker holds them.
+pub fn Answers.under(a: Answers, b: BeadAt) -> Vec<Hung> {
+    let under = a.nesting(b.project).under[b.at].clone()
+    let elsewhere = a.blockers_elsewhere(b)
+    if elsewhere.is_empty() { return under }
+    for blocker in elsewhere { under.push(Hung { bead: blocker, edge: .Blocks }) }
+    under.sort_by { one, other => as_drawn(a.bead(one.bead), a.bead(other.bead)) }
+    under
+}
+
+/// A bead one waits on that cannot be drawn under it, and why.
+@derive(Eq, Show)
+pub struct Orphaned { pub id: str, pub why: Unreachable, priv may_block: bool }
+
+@derive(Eq, Show)
+pub enum Unreachable {
+    /// These projects would hold it, and do not.
+    NotHeld(Vec<bdi.config.ProjectAt>)
+    /// Each of these holds a bead of that name.
+    HeldBySeveral(Vec<bdi.config.ProjectAt>)
+    /// One of these may hold it, and none was read.
+    NotRead(Vec<bdi.config.ProjectAt>)
+    /// This project holds it, and was not read.
+    HeldByUnread(bdi.config.ProjectAt)
+    /// No project configured would hold it.
+    Unconfigured
+}
+
+pub fn Unreachable.is_unread(u: Unreachable) -> bool { u is .NotRead(_) | .HeldByUnread(_) }
+
+/// What the bead at `b` waits on that cannot be drawn under it, by id.
+pub fn Answers.orphaned(a: Answers, b: BeadAt) -> Vec<Orphaned> {
+    if !a.names_the_absent(b) { return [] }
+    let absent: Vec<(str, Option<str>)> = []
+    for dependency in a.bead(b).dependencies {
+        if dependency.edge != .Some(.Blocks) || a.is_its_own(b.project, dependency) || a.blocker_elsewhere(b.project, dependency).is_some() {
+            continue
+        }
+        let named = (dependency.on.clone(), dependency.project.clone())
+        if !absent.contains(named) { absent.push(move named) }
+    }
+    absent.sort_by { one, other =>
+        let by_id = by_number(one.0, other.0)
+        if by_id != .Equal { by_id } else { (one.1.clone() ?? "").cmp(other.1.clone() ?? "") }
+    }
+    let orphaned: Vec<Orphaned> = []
+    for (id, project) in absent {
+        let why = a.unreachable(id, project)
+        let may_block = match why {
+            .NotRead(_) | .HeldByUnread(_) => true,
+            .HeldBySeveral(_) => !a.holding(id).all({ held => a.bead(held).status.is_finished() }),
+            .NotHeld(_) | .Unconfigured => false,
+        }
+        orphaned.push(Orphaned { id: id.clone(), why, may_block })
+    }
+    orphaned
+}
+
+pub fn Answers.unreachable(a: Answers, id: str, named: Option<str>) -> Unreachable {
+    if named is .Some(name) {
+        let .Some(project) = a.named(name) else { return .Unconfigured }
+        return if a.is_read(project) { .NotHeld([project]) } else { .HeldByUnread(project) }
+    }
+    let holding = a.holding(id)
+    if holding.len() > 1 { return .HeldBySeveral([held.project for held in holding]) }
+    let carrying: Vec<bdi.config.ProjectAt> = []
+    let stating: Vec<bdi.config.ProjectAt> = []
+    let silent: Vec<bdi.config.ProjectAt> = []
+    for i in 0..a.of.len() {
+        let project = bdi.config.ProjectAt { at: i }
+        if a.is_read(project) {
+            if a.nesting(project).prefixes.contains(prefix_of(id)) { carrying.push(project) }
+            continue
+        }
+        match a.of[i].prefix {
+            .Some(prefix) => {
+                if states_the_prefix_of(prefix, id) { stating.push(project) }
+            }
+            .None => silent.push(project)
+        }
+    }
+    if !carrying.is_empty() { return .NotHeld(carrying) }
+    if stating.len() == 1 { return .HeldByUnread(stating[0]) }
+    let may_hold = if stating.is_empty() { silent } else { stating }
+    if may_hold.is_empty() { .Unconfigured } else { .NotRead(may_hold) }
+}
+
+/// Whether the bead at `b` is ready, and what blocks it. bd answers for its own tracker alone,
+/// so what is held elsewhere is added to that, and a bead nobody has read is told apart.
+pub fn Answers.readiness(a: Answers, b: BeadAt, orphaned: Vec<Orphaned>) -> (bool, Vec<str>) {
+    let bead = a.bead(b)
+    let ready = a.nesting(b.project).ready.contains(bead.id)
+    let blocked_by = a.nesting(b.project).blocked_by.lookup(bead.id) ?? []
+    if !bead.status.is_finished() {
+        let unseen: Vec<str> = []
+        for blocker in a.blockers_elsewhere(b) {
+            if !a.bead(blocker).status.is_finished() { unseen.push(a.bead(blocker).id.clone()) }
+        }
+        for one in orphaned {
+            if one.may_block { unseen.push(one.id.clone()) }
+        }
+        unseen = unseen.filter { id => !blocked_by.contains(id) }
+        ready = ready && unseen.is_empty()
+        blocked_by.append_move(move unseen)
+    }
+    let known = blocked_by.filter { id =>
+        orphaned.all({ one => one.id != id || !one.why.is_unread() })
+    }
+    (ready, known)
+}

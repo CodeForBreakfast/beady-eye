@@ -1,0 +1,612 @@
+/// Regular expressions as a config writes them: the syntax of Rust's `regex-lite`, whose
+/// classes `\d`, `\s` and `\w` are ASCII. Matching prefers the leftmost way through, as Perl does.
+namespace bdi.pattern
+
+/// Why a pattern does not compile.
+@derive(Eq, Show)
+pub struct NoPattern { pub why: str }
+
+/// An inclusive range of characters.
+@derive(Copy, Eq)
+priv struct Span { lo: u32, hi: u32 }
+
+@derive(Copy, Eq)
+priv enum Edge { TextStart, TextEnd, LineStart, LineEnd, Word, NotWord }
+
+/// What a pattern is made of, before it is laid out as steps.
+priv enum Node {
+    Empty
+    Class { spans: Vec<Span>, negated: bool }
+    At(Edge)
+    Group { inside: Box<Node>, slot: Option<u64> }
+    Sequence(Vec<Node>)
+    Either(Vec<Node>)
+    Repeat { what: Box<Node>, least: u64, most: Option<u64>, greedy: bool }
+}
+
+/// One step of the laid-out pattern. A split tries `first` before `second`.
+priv enum Step {
+    Class { spans: Vec<Span>, negated: bool }
+    At(Edge)
+    Save(u64)
+    Split { first: u64, second: u64 }
+    Jump(u64)
+    Match
+}
+
+/// A compiled pattern.
+pub struct Pattern {
+    priv steps: Vec<Step>
+    /// The name of each capture, and the slot its start is kept in.
+    priv names: Vec<(str, u64)>
+    priv slots: u64
+}
+
+/// Where a match and each of its captures sit in the text matched.
+pub struct Found {
+    priv bounds: Vec<Option<u64>>
+    priv names: Vec<(str, u64)>
+}
+
+@derive(Copy)
+priv struct Flags { fold: bool = false, dot_all: bool = false, lines: bool = false, lazy: bool = false, spaced: bool = false }
+
+priv struct Reader {
+    chars: Vec<u32>
+    at: u64 = 0
+    flags: Flags = Flags {}
+    names: Vec<(str, u64)> = []
+    groups: u64 = 0
+    depth: u64 = 0
+}
+
+/// The most a counted repeat may ask for, and the most steps a pattern may lay out to, so that
+/// a config cannot ask for more memory than a pattern is worth.
+const MOST_REPEATS: u64 = 1000
+const MOST_STEPS: u64 = 100_000
+const DEEPEST: u64 = 100
+
+priv fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.len())
+    for c in s.chars() {
+        let scalar: u32 = c
+        out.push(scalar)
+    }
+    out
+}
+
+/// `source` compiled, matching anywhere in a text.
+pub fn Pattern.new(source: str) -> Pattern fails { NoPattern } {
+    let r = Reader { chars: chars_of(source) }
+    let node = either(mut r)?
+    if r.at < r.chars.len() { fail NoPattern { why: "unopened group" } }
+    let p = Pattern { steps: [], names: std.mem.take(mut r.names), slots: (r.groups + 1) * 2 }
+    p.steps.push(.Save(0))
+    lay(mut p.steps, node)?
+    p.steps.push(.Save(1))
+    p.steps.push(.Match)
+    p
+}
+
+priv fn peek(r: Reader) -> Option<u32> { r.chars.get_cloned(r.at) }
+
+priv fn took(mut r: Reader, c: u32) -> bool {
+    if peek(r) == .Some(c) {
+        r.at += 1
+        true
+    } else {
+        false
+    }
+}
+
+priv fn next(mut r: Reader, wanting: str) -> u32 fails { NoPattern } {
+    let .Some(c) = peek(r) else { fail NoPattern { why: wanting.clone() } }
+    r.at += 1
+    c
+}
+
+/// Alternatives up to the end of the pattern or of the group they are in. Flags set inside a
+/// group hold to its end.
+priv fn either(mut r: Reader) -> Node fails { NoPattern } {
+    r.depth += 1
+    if r.depth > DEEPEST { fail NoPattern { why: "pattern nests too deeply" } }
+    let ways: Vec<Node> = []
+    let parts: Vec<Node> = []
+    while peek(r) is .Some(c) {
+        if c == ')' { break }
+        r.at += 1
+        if c == '|' {
+            ways.push(.Sequence(std.mem.take(mut parts)))
+            continue
+        }
+        if r.flags.spaced {
+            if c == ' ' || (c >= 9 && c <= 13) { continue }
+            if c == '#' {
+                while peek(r) is .Some(skipped) {
+                    r.at += 1
+                    if skipped == '\n' { break }
+                }
+                continue
+            }
+        }
+        if c == '*' || c == '+' || c == '?' || c == '{' {
+            let .Ok(what) = (try parts.pop()) else { fail NoPattern { why: "repetition operator missing expression" } }
+            parts.push(repeated(mut r, move what, c)?)
+            continue
+        }
+        parts.push(atom(mut r, c)?)
+    }
+    r.depth -= 1
+    if ways.is_empty() { return .Sequence(move parts) }
+    ways.push(.Sequence(move parts))
+    .Either(move ways)
+}
+
+priv fn repeated(mut r: Reader, move what: Node, operator: u32) -> Node fails { NoPattern } {
+    let (least, most): (u64, Option<u64>) = if operator == '*' {
+        (0, .None)
+    } else if operator == '+' {
+        (1, .None)
+    } else if operator == '?' {
+        (0, .Some(1))
+    } else {
+        counted(mut r)?
+    }
+    let lazy = took(mut r, '?')
+    .Repeat { what: Box.new(move what), least, most, greedy: lazy == r.flags.lazy }
+}
+
+/// The bounds of `{n}`, `{n,}` or `{n,m}`, its brace already read.
+priv fn counted(mut r: Reader) -> (u64, Option<u64>) fails { NoPattern } {
+    let least = count(mut r)?
+    let most: Option<u64> = if took(mut r, ',') {
+        if peek(r) == .Some('}') { .None } else { .Some(count(mut r)?) }
+    } else {
+        .Some(least)
+    }
+    if !took(mut r, '}') { fail NoPattern { why: "unclosed counted repetition" } }
+    if most is .Some(most) && most < least { fail NoPattern { why: "invalid repetition count range, the start must be <= the end" } }
+    (least, most)
+}
+
+priv fn count(mut r: Reader) -> u64 fails { NoPattern } {
+    let n: u64 = 0
+    let any = false
+    while peek(r) is .Some(c) {
+        if c < '0' || c > '9' { break }
+        any = true
+        n = n * 10 + (c - '0').to_u64()
+        if n > MOST_REPEATS { fail NoPattern { why: "repetition count is too large" } }
+        r.at += 1
+    }
+    if !any { fail NoPattern { why: "repetition quantifier expects a valid decimal" } }
+    n
+}
+
+const DIGITS: [Span; 1] = [Span { lo: '0', hi: '9' }]
+const SPACES: [Span; 2] = [Span { lo: 9, hi: 13 }, Span { lo: ' ', hi: ' ' }]
+const WORDS: [Span; 4] = [Span { lo: '0', hi: '9' }, Span { lo: 'A', hi: 'Z' }, Span { lo: '_', hi: '_' }, Span { lo: 'a', hi: 'z' }]
+
+/// The spans of a Perl class, and whether the letter asks for everything outside them.
+priv fn perl(letter: u32) -> Option<(Vec<Span>, bool)> {
+    if letter == 'd' { return .Some((DIGITS[..].to_vec(), false)) }
+    if letter == 'D' { return .Some((DIGITS[..].to_vec(), true)) }
+    if letter == 's' { return .Some((SPACES[..].to_vec(), false)) }
+    if letter == 'S' { return .Some((SPACES[..].to_vec(), true)) }
+    if letter == 'w' { return .Some((WORDS[..].to_vec(), false)) }
+    if letter == 'W' { return .Some((WORDS[..].to_vec(), true)) }
+    .None
+}
+
+priv fn literal(c: u32, flags: Flags) -> Node {
+    let spans: Vec<Span> = [Span { lo: c, hi: c }]
+    if flags.fold { fold(mut spans) }
+    .Class { spans: move spans, negated: false }
+}
+
+/// Adds the other case of each ASCII letter `spans` hold, which is all `regex-lite` folds.
+priv fn fold(mut spans: Vec<Span>) {
+    let more: Vec<Span> = []
+    for s in spans {
+        if overlap(s, 'A', 'Z') is .Some(upper) { more.push(Span { lo: upper.lo + 32, hi: upper.hi + 32 }) }
+        if overlap(s, 'a', 'z') is .Some(lower) { more.push(Span { lo: lower.lo - 32, hi: lower.hi - 32 }) }
+    }
+    spans.append_move(move more)
+}
+
+priv fn overlap(s: Span, lo: u32, hi: u32) -> Option<Span> {
+    let from = std.num.max(s.lo, lo)
+    let to = std.num.min(s.hi, hi)
+    if from <= to { .Some(Span { lo: from, hi: to }) } else { .None }
+}
+
+priv fn atom(mut r: Reader, c: u32) -> Node fails { NoPattern } {
+    if c == '(' { return group(mut r)? }
+    if c == '[' { return class(mut r)? }
+    if c == '.' {
+        let line_break: Vec<Span> = if r.flags.dot_all { [] } else { [Span { lo: '\n', hi: '\n' }] }
+        return .Class { spans: move line_break, negated: true }
+    }
+    if c == '^' { return .At(if r.flags.lines { .LineStart } else { .TextStart }) }
+    if c == '$' { return .At(if r.flags.lines { .LineEnd } else { .TextEnd }) }
+    if c != '\\' { return literal(c, r.flags) }
+    let escaped = next(mut r, "incomplete escape sequence")?
+    if perl(escaped) is .Some((spans, negated)) { return .Class { spans: spans.clone(), negated } }
+    if escaped == 'b' { return .At(.Word) }
+    if escaped == 'B' { return .At(.NotWord) }
+    if escaped == 'A' { return .At(.TextStart) }
+    if escaped == 'z' { return .At(.TextEnd) }
+    literal(escape(mut r, escaped)?, r.flags)
+}
+
+/// The one character an escape names, its backslash and `letter` already read.
+priv fn escape(mut r: Reader, letter: u32) -> u32 fails { NoPattern } {
+    if letter == 'n' { return '\n' }
+    if letter == 't' { return '\t' }
+    if letter == 'r' { return '\r' }
+    if letter == 'a' { return 7 }
+    if letter == 'f' { return 12 }
+    if letter == 'v' { return 11 }
+    if letter == 'x' || letter == 'u' || letter == 'U' {
+        let digits: u64 = if letter == 'x' { 2 } else if letter == 'u' { 4 } else { 8 }
+        return hexadecimal(mut r, digits)?
+    }
+    let is_word = (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')
+    if is_word || letter >= 128 || letter == '<' || letter == '>' { fail NoPattern { why: "unrecognized escape sequence" } }
+    letter
+}
+
+priv fn hexadecimal(mut r: Reader, digits: u64) -> u32 fails { NoPattern } {
+    let braced = took(mut r, '{')
+    let value: u32 = 0
+    let read: u64 = 0
+    while braced || read < digits {
+        let c = next(mut r, "incomplete hexadecimal escape sequence")?
+        if braced && c == '}' { break }
+        let digit: u32 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            fail NoPattern { why: "invalid hexadecimal digit" }
+        }
+        read += 1
+        if read > 8 { fail NoPattern { why: "invalid hexadecimal digit" } }
+        value = (value << 4) | digit
+    }
+    let .Some(_) = std.text.Char.check(value) else { fail NoPattern { why: "invalid Unicode scalar value" } }
+    if read == 0 { fail NoPattern { why: "empty hexadecimal escape" } }
+    value
+}
+
+/// What follows an opening parenthesis: a capture, a group of its own flags, or flags for the
+/// rest of the group it is in.
+priv fn group(mut r: Reader) -> Node fails { NoPattern } {
+    let before = r.flags
+    let slot: Option<u64> = if took(mut r, '?') {
+        let named = if took(mut r, 'P') {
+            if !took(mut r, '<') { fail NoPattern { why: "expected '<' after 'P'" } }
+            true
+        } else {
+            took(mut r, '<')
+        }
+        if named {
+            let name = capture_name(mut r)?
+            r.groups += 1
+            for (taken, _) in r.names {
+                if taken == name { fail NoPattern { why: "duplicate capture group name" } }
+            }
+            r.names.push((move name, r.groups * 2))
+            .Some(r.groups * 2)
+        } else {
+            if flags(mut r)? { return .Empty }
+            .None
+        }
+    } else {
+        r.groups += 1
+        .Some(r.groups * 2)
+    }
+    let inside = either(mut r)?
+    if !took(mut r, ')') { fail NoPattern { why: "unclosed group" } }
+    r.flags = before
+    .Group { inside: Box.new(move inside), slot }
+}
+
+priv fn capture_name(mut r: Reader) -> str fails { NoPattern } {
+    let name = ""
+    while true {
+        let c = next(mut r, "unclosed capture group name")?
+        if c == '>' { break }
+        let letter = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let later = (c >= '0' && c <= '9') || c == '.' || c == '[' || c == ']'
+        if !letter && (name.is_empty() || !later) { fail NoPattern { why: "invalid capture group name" } }
+        std.text.push_scalar(mut name, c)
+    }
+    if name.is_empty() { fail NoPattern { why: "empty capture group name" } }
+    name
+}
+
+/// Reads flags up to `:`, or up to `)`, for which it answers true.
+priv fn flags(mut r: Reader) -> bool fails { NoPattern } {
+    let on = true
+    while true {
+        let c = next(mut r, "unclosed group flags")?
+        if c == ':' { return false }
+        if c == ')' { return true }
+        if c == '-' {
+            on = false
+        } else if c == 'i' {
+            r.flags.fold = on
+        } else if c == 's' {
+            r.flags.dot_all = on
+        } else if c == 'm' {
+            r.flags.lines = on
+        } else if c == 'U' {
+            r.flags.lazy = on
+        } else if c == 'x' {
+            r.flags.spaced = on
+        } else if c != 'u' {
+            // `u` is taken and changes nothing, as `regex-lite` has it.
+            fail NoPattern { why: "unrecognized inline flag" }
+        }
+    }
+    false
+}
+
+priv fn posix(name: str) -> Option<Vec<Span>> {
+    match name {
+        "alnum" => .Some([Span { lo: '0', hi: '9' }, Span { lo: 'A', hi: 'Z' }, Span { lo: 'a', hi: 'z' }]),
+        "alpha" => .Some([Span { lo: 'A', hi: 'Z' }, Span { lo: 'a', hi: 'z' }]),
+        "ascii" => .Some([Span { lo: 0, hi: 127 }]),
+        "blank" => .Some([Span { lo: '\t', hi: '\t' }, Span { lo: ' ', hi: ' ' }]),
+        "cntrl" => .Some([Span { lo: 0, hi: 31 }, Span { lo: 127, hi: 127 }]),
+        "digit" => .Some(DIGITS[..].to_vec()),
+        "graph" => .Some([Span { lo: '!', hi: '~' }]),
+        "lower" => .Some([Span { lo: 'a', hi: 'z' }]),
+        "print" => .Some([Span { lo: ' ', hi: '~' }]),
+        "punct" => .Some([Span { lo: '!', hi: '/' }, Span { lo: ':', hi: '@' }, Span { lo: '[', hi: '`' }, Span { lo: '{', hi: '~' }]),
+        "space" => .Some(SPACES[..].to_vec()),
+        "upper" => .Some([Span { lo: 'A', hi: 'Z' }]),
+        "word" => .Some(WORDS[..].to_vec()),
+        "xdigit" => .Some([Span { lo: '0', hi: '9' }, Span { lo: 'A', hi: 'F' }, Span { lo: 'a', hi: 'f' }]),
+        _ => .None,
+    }
+}
+
+/// A bracketed class, its opening bracket already read.
+priv fn class(mut r: Reader) -> Node fails { NoPattern } {
+    let negated = took(mut r, '^')
+    let spans: Vec<Span> = []
+    let first = true
+    while true {
+        let c = next(mut r, "unclosed character class")?
+        if c == ']' && !first { break }
+        first = false
+        if c == '[' {
+            if took(mut r, ':') {
+                spans.append_move(posix_class(mut r)?)
+                continue
+            }
+            fail NoPattern { why: "nested character classes are not supported" }
+        }
+        if c == '\\' {
+            if peek(r) is .Some(letter) && perl(letter) is .Some((inside, outside)) {
+                r.at += 1
+                if outside { spans.append_move(complement(inside)) } else { spans.append_move(inside.clone()) }
+                continue
+            }
+        }
+        let lo = member(mut r, c)?
+        let ranged = peek(r) == .Some('-') && r.chars.get_cloned(r.at + 1) != .Some(']') && r.at + 1 < r.chars.len()
+        if !ranged {
+            spans.push(Span { lo, hi: lo })
+            continue
+        }
+        r.at += 1
+        let end = next(mut r, "unclosed character class")?
+        let hi = member(mut r, end)?
+        if hi < lo { fail NoPattern { why: "invalid range in character class" } }
+        spans.push(Span { lo, hi })
+    }
+    if r.flags.fold { fold(mut spans) }
+    .Class { spans: move spans, negated }
+}
+
+priv fn member(mut r: Reader, c: u32) -> u32 fails { NoPattern } {
+    if c != '\\' { return c }
+    let letter = next(mut r, "incomplete escape sequence")?
+    escape(mut r, letter)?
+}
+
+/// A POSIX class such as `[:alpha:]`, up to its closing bracket.
+priv fn posix_class(mut r: Reader) -> Vec<Span> fails { NoPattern } {
+    let outside = took(mut r, '^')
+    let name = ""
+    while true {
+        let c = next(mut r, "unclosed character class")?
+        if c == ':' { break }
+        std.text.push_scalar(mut name, c)
+    }
+    if !took(mut r, ']') { fail NoPattern { why: "unclosed character class" } }
+    let .Some(spans) = posix(name) else { fail NoPattern { why: "unrecognized POSIX character class" } }
+    if outside { complement(spans) } else { spans }
+}
+
+/// Every character outside `spans`, which are in order and apart.
+priv fn complement(spans: Vec<Span>) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let from: u32 = 0
+    for s in spans {
+        if s.lo > from { out.push(Span { lo: from, hi: s.lo - 1 }) }
+        from = s.hi + 1
+    }
+    out.push(Span { lo: from, hi: 0x10ffff })
+    out
+}
+
+/// Lays `node` out onto the end of `steps`.
+priv fn lay(mut steps: Vec<Step>, node: Node) fails { NoPattern } {
+    if steps.len() > MOST_STEPS { fail NoPattern { why: "compiled pattern is too large" } }
+    match node {
+        .Empty => {}
+        .Class { spans, negated } => steps.push(.Class { spans: spans.clone(), negated })
+        .At(edge) => steps.push(.At(edge))
+        .Group { inside, slot } => {
+            if slot is .Some(slot) { steps.push(.Save(slot)) }
+            lay(mut steps, inside.view())?
+            if slot is .Some(slot) { steps.push(.Save(slot + 1)) }
+        }
+        .Sequence(parts) => {
+            for part in parts { lay(mut steps, part)? }
+        }
+        .Either(ways) => {
+            let ends: Vec<u64> = []
+            for i in 0..ways.len() {
+                if i + 1 == ways.len() {
+                    lay(mut steps, ways[i])?
+                    break
+                }
+                let split = steps.len()
+                steps.push(.Match)
+                lay(mut steps, ways[i])?
+                ends.push(steps.len())
+                steps.push(.Match)
+                steps[split] = .Split { first: split + 1, second: steps.len() }
+            }
+            for end in ends { steps[end] = .Jump(steps.len()) }
+        }
+        .Repeat { what, least, most, greedy } => {
+            for _ in 0..least { lay(mut steps, what.view())? }
+            match most {
+                .None => {
+                    let split = steps.len()
+                    steps.push(.Match)
+                    lay(mut steps, what.view())?
+                    steps.push(.Jump(split))
+                    steps[split] = choice(split + 1, steps.len(), greedy)
+                }
+                .Some(most) => {
+                    let splits: Vec<u64> = []
+                    for _ in least..most {
+                        splits.push(steps.len())
+                        steps.push(.Match)
+                        lay(mut steps, what.view())?
+                    }
+                    for split in splits { steps[split] = choice(split + 1, steps.len(), greedy) }
+                }
+            }
+        }
+    }
+}
+
+priv fn choice(inside: u64, past: u64, greedy: bool) -> Step {
+    if greedy { .Split { first: inside, second: past } } else { .Split { first: past, second: inside } }
+}
+
+priv fn holds(spans: Vec<Span>, negated: bool, c: u32) -> bool {
+    for s in spans {
+        if c >= s.lo && c <= s.hi { return !negated }
+    }
+    negated
+}
+
+priv fn is_word_at(text: [u8], at: u64) -> bool {
+    at < text.len() && (std.text.is_ascii_alnum(text[at]) || text[at] == '_')
+}
+
+priv fn stands(edge: Edge, text: [u8], at: u64) -> bool {
+    let between_words = is_word_at(text, at) != (at > 0 && is_word_at(text, at - 1))
+    match edge {
+        .TextStart => at == 0,
+        .TextEnd => at == text.len(),
+        .LineStart => at == 0 || text[at - 1] == '\n',
+        .LineEnd => at == text.len() || text[at] == '\n',
+        .Word => between_words,
+        .NotWord => !between_words,
+    }
+}
+
+/// What is still to try: a way on through the steps, or a slot to put back once every way
+/// through what set it has failed.
+priv enum Trying {
+    Go { step: u64, at: u64 }
+    PutBack { slot: u64, was: Option<u64> }
+}
+
+/// The match that starts at `from`, if one does. `seen` holds each step already tried at each
+/// place, which bounds the work by their product.
+priv fn matched_at(p: Pattern, text: str, from: u64, mut seen: Vec<bool>) -> Option<Vec<Option<u64>>> {
+    let bytes: [u8] = text
+    let slots: Vec<Option<u64>> = Vec.filled(p.slots, .None)
+    let going: Vec<Trying> = [.Go { step: 0, at: from }]
+    while (try going.pop()).ok() is .Some(trying) {
+        let (step, at): (u64, u64) = match trying {
+            .PutBack { slot, was } => {
+                slots[slot] = was
+                continue
+            }
+            .Go { step, at } => (step, at)
+        }
+        while true {
+            let mark = at * p.steps.len() + step
+            if seen[mark] { break }
+            seen[mark] = true
+            match p.steps[step] {
+                .Match => return .Some(move slots)
+                .Jump(to) => step = to
+                .Split { first, second } => {
+                    going.push(.Go { step: second, at })
+                    step = first
+                }
+                .Save(slot) => {
+                    going.push(.PutBack { slot, was: slots[slot] })
+                    slots[slot] = .Some(at)
+                    step += 1
+                }
+                .At(edge) => {
+                    if !stands(edge, bytes, at) { break }
+                    step += 1
+                }
+                .Class { spans, negated } => {
+                    if at >= bytes.len() { break }
+                    let decoded = std.text.decode_char(text, at)
+                    if !holds(spans, negated, decoded.c) { break }
+                    at += decoded.len
+                    step += 1
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The leftmost match in `text` at or after `from`.
+pub fn Pattern.find_from(p: Pattern, text: str, from: u64) -> Option<Found> {
+    let seen: Vec<bool> = Vec.filled((text.len() + 1) * p.steps.len(), false)
+    for start in from..=text.len() {
+        if !text.is_char_boundary(start) { continue }
+        if matched_at(p, text, start, mut seen) is .Some(bounds) {
+            return .Some(Found { bounds: bounds.clone(), names: p.names.clone() })
+        }
+    }
+    .None
+}
+
+pub fn Pattern.find(p: Pattern, text: str) -> Option<Found> { p.find_from(text, 0) }
+
+pub fn Pattern.is_match(p: Pattern, text: str) -> bool { p.find(text).is_some() }
+
+/// Where the whole match starts and ends.
+pub fn Found.span(f: Found) -> (u64, u64) { (f.bounds[0] ?? 0, f.bounds[1] ?? 0) }
+
+/// What the capture called `name` took of `text`, the text that was matched.
+pub fn Found.named(f: Found, text: str, name: str) -> Option<str> {
+    for (called, slot) in f.names {
+        if called == name {
+            if f.bounds[slot] is .Some(from) && f.bounds[slot + 1] is .Some(to) { return .Some(text[from..to].clone()) }
+        }
+    }
+    .None
+}

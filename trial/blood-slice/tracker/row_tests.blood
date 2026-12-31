@@ -1,0 +1,93 @@
+namespace bdi.tracker
+
+priv fn reading() -> Reading { Reading { join: bdi.config.Join {}, badges: [], repo: .None } }
+
+priv fn one(row: str) -> Bead fails { bdi.run.Failure } { beads_in("[$row]", "list", reading())?[0].clone() }
+
+const LEAST: str = r#"{"id":"ark-1","title":"Relight the pier","status":"open"}"#
+
+test "a row that says the least bd ever does is a bead" {
+    let bead = one(LEAST)?
+    assert bead.id == "ark-1" && bead.title == "Relight the pier" && bead.status == .Open && bead.priority == 0
+    assert bead.parent.is_none() && bead.dependencies.is_empty() && bead.agent_pane.is_none()
+}
+
+test "a member written as null reads as one left out" {
+    let bead = one(r#"{"id":"ark-1","title":null,"status":null,"priority":null,"parent":null,"dependencies":null,"metadata":null,"closed_at":null}"#)?
+    assert bead.title == "" && bead.status == .Other("") && bead.priority == 0 && bead.dependencies.is_empty()
+    assert beads_in("null", "list", reading())?.is_empty()
+}
+
+test "a parent written as an empty string is no parent" { assert one(r#"{"id":"a","title":"","status":"open","parent":""}"#)?.parent.is_none() }
+
+test "a dependency says what it names, where that is and how the two nest" {
+    let bead = one(r#"{"id":"a","title":"","status":"hooked","dependencies":[{"depends_on_id":"b","type":"blocks"},{"depends_on_id":"dun:c","type":"parent-child"},{"depends_on_id":"external:dun:d","type":"relates"}]}"#)?
+    assert bead.dependencies == [
+        Dependency { on: "b", project: .None, edge: .Some(.Blocks) }, Dependency { on: "c", project: .Some("dun"), edge: .Some(.ParentChild) },
+        Dependency { on: "d", project: .Some("dun"), edge: .None },
+    ]
+}
+
+test "metadata names the agent whether it is an object or a string spelling one" {
+    for metadata in [r#"{"agent_pane":"w1:p2","agent_session":7}"#, r#""{\"agent_pane\":\"w1:p2\",\"agent_session\":7}""#] {
+        let bead = one("{\"id\":\"a\",\"title\":\"\",\"status\":\"open\",\"metadata\":$metadata}")?
+        assert bead.agent_pane == .Some("w1:p2") && bead.agent_session == .Some("7")
+    }
+    assert one(r#"{"id":"a","title":"","status":"open","metadata":"not one"}"#)?.agent_pane.is_none()
+}
+
+test "an answer that cannot be read says which and where" {
+    let failure = (try beads_in("[$LEAST,\n{\"id\":null}]", "list", reading())).err()
+    assert failure == .Some(.Unreadable { read: "list", cause: "invalid type: null, expected a string at line 2 column 10" })
+    assert (try beads_in("", "query", reading())).err() == .Some(.Unreadable { read: "query", cause: "EOF while parsing a value at line 1 column 0" })
+    assert (try beads_in("oh no", "list", reading())).err() == .Some(.Unreadable { read: "list", cause: "expected value at line 1 column 1" })
+    assert (try beads_in(r#"[{"id":"a","title":""}]"#, "list", reading())).err() is .Some(.Unreadable { .. })
+}
+
+priv fn badge(key: str, render: str) -> bdi.config.Badge { bdi.config.Badge { key: key.clone(), render: render.clone() } }
+
+priv fn whole(source: str) -> Option<bdi.config.Whole> { (try bdi.config.Whole.new(source)).ok() }
+
+const ROW: str = r#"{"id":"ark-1","title":"t","status":"open","issue_type":"gate","await_type":"gh:pr","await_id":"41","description":"{\"a\":1}","labels":["human","dock"],"gate":{"kind":"tide"},"packed":"{\"b\":true}","metadata":{"pr":"ark/ham#7","n":3,"list":["x"],"none":""}}"#
+
+/// The text of each badge drawn on [`ROW`].
+priv fn drawn(badges: Vec<bdi.config.Badge>, repo: Option<str>) -> Vec<str> fails { bdi.run.Failure } {
+    let beads = beads_in("[$ROW]", "list", Reading { join: bdi.config.Join {}, badges: badges.clone(), repo: repo.clone() })?
+    [b.text.clone() for b in beads[0].badges.drawn]
+}
+
+test "a badge reads a field, a member of one and the metadata" {
+    let keys: Vec<bdi.config.Badge> = [badge(key, "{}") for key in ["issue_type", "await_id", "gate.kind", "packed.b", "metadata.n", "metadata.pr"]]
+    assert drawn(keys, .None)? == ["gate", "41", "tide", "true", "3", "ark/ham#7"]
+    let nothing: Vec<bdi.config.Badge> = [badge(key, "{}") for key in ["description", "labels", "gate", "metadata.none", "metadata.list", "missing"]]
+    assert drawn(nothing, .None)?.is_empty()
+}
+
+test "a template places the value, what its pattern took and other values of the bead" {
+    let pr = bdi.config.Badge {
+        matching: whole(r"(?<owner>[^/]+)/(?<repo>[^#]+)#(?<number>\d+)"), short: .Some("#{number} {missing}"), link: .Some("https://x/{owner}/{repo}/{number}")
+        ..badge("metadata.pr", "{repo} {{number}} {await_id} {missing} } {}")
+    }
+    let bead = beads_in("[$ROW]", "list", Reading { badges: [move pr], ..reading() })?[0].clone()
+    assert bead.badges.drawn[0].text == "ham {7} 41 {missing} } ark/ham#7"
+    assert bead.badges.drawn[0].link == .Some("https://x/ark/ham/7") && bead.badges.drawn[0].short.is_none()
+    assert bead.badges.undrawn == [.Short { key: "metadata.pr" }]
+}
+
+test "of the badges on one key the first that reads the value is drawn" {
+    let first = bdi.config.Badge { matching: whole("ark"), ..badge("metadata.pr", "first") }
+    assert drawn([first, badge("metadata.pr", "second"), badge("metadata.pr", "third")], .None)? == ["second"]
+}
+
+test "a badge is drawn where its conditions hold, and a missing field reads as empty" {
+    let human = bdi.config.Condition { field: "labels", pattern: bdi.config.Whole.new("human")? }
+    let missing = bdi.config.Condition { field: "missing", pattern: bdi.config.Whole.new("")? }
+    assert drawn([bdi.config.Badge { when: [human.clone(), missing.clone()], ..badge("id", "yes") }], .None)? == ["yes"]
+    assert drawn([bdi.config.Badge { unless: [human], ..badge("id", "no") }], .None)?.is_empty()
+    assert drawn([bdi.config.Badge { unless: [missing], ..badge("id", "no") }], .None)?.is_empty()
+}
+
+test "a gate on GitHub that names no repository waits in its project's" {
+    assert drawn([badge("metadata.repo", "{}")], .Some("ark/ark"))? == ["ark/ark"]
+    assert drawn([badge("metadata.repo", "{}")], .None)?.is_empty()
+}

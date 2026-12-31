@@ -1,0 +1,93 @@
+/// `bdi`, drawing a beads tracker as trees with the agent on each bead.
+namespace bdi
+
+/// What the command line asks for.
+priv struct Asked { json: bool = false, all: bool = false }
+
+const USAGE: str = "Usage: bdi [--json] [--all]"
+
+priv const FAILED: u8 = 1
+/// The command line cannot be read, or the tree has no terminal to be drawn on.
+priv const NOT_ASKED_RIGHT: u8 = 2
+
+priv fn asked(args: Vec<str>) -> Asked fails { bdi.Refusal } {
+    let asked = Asked {}
+    for arg in args {
+        match arg {
+            "--json" => asked.json = true
+            "--all" => asked.all = true
+            _ => fail bdi.Refusal.of("unexpected argument '$arg' found\n\n$USAGE")
+        }
+    }
+    asked
+}
+
+const CONFIG: str = ".config/beady-eye/config.toml"
+
+/// The config this run reads: the one under the reader's home, or what the directory `bdi` was
+/// started in says where there is none.
+priv fn config_here(started: bdi.environment.Started) -> bdi.config.Config
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Env, std.tasks.Tasks }
+    fails { bdi.Refusal }
+{
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = if home.is_empty() { "~/$CONFIG" } else { std.path.join(home, CONFIG) }
+    let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { kind, .. } => fail bdi.Refusal.of(kind.message()).under("finding the current directory") }
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { fail bdi.Refusal.of(kind.message()).under("reading the config at $path") }
+            .None
+        }
+        std.Malformed { .. } => fail bdi.Refusal.of("stream did not contain valid UTF-8").under("reading the config at $path")
+    }
+    let .Some(text) = text else {
+        return bdi.discovery.from_directory(cwd, std.sys.Env.var("BDI_PROJECT")) catch {
+            refusal => fail refusal.under("there is no config at $path, so bdi read the current directory")
+        }
+    }
+    let config = bdi.config.Config.from_toml(text, started.trackers())?
+    bdi.discovery.scope_to(mut config, cwd)
+    bdi.discovery.find_working_trees(mut config)
+    config
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let asked = asked(std.os.args()) catch {
+            refusal => {
+                std.sys.Stdio.eprintln("error: ${refusal.said}")
+                return NOT_ASKED_RIGHT
+            }
+        }
+        let started = bdi.environment.Started.here()
+        provide { bdi.run.Runner.Live(started.inherited.clone()) } {
+            run(asked, started) catch {
+                refusal => {
+                    std.sys.Stdio.eprintln(refusal.told())
+                    FAILED
+                }
+            }
+        }
+    }
+}
+
+priv fn run(asked: Asked, started: bdi.environment.Started) -> u8
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
+    fails { bdi.Refusal }
+{
+    let wall = bdi.app.Wall.here()?
+    let config = config_here(started)?
+    let filter: bdi.model.Filter = if asked.all { .All } else { .LiveAgents }
+    if !asked.json {
+        std.sys.Stdio.eprintln("bdi's view needs a terminal; re-run with --json")
+        return NOT_ASKED_RIGHT
+    }
+    let report = bdi.app.look(config, started, filter, wall.now())
+    std.sys.Stdio.write_out(report.printed().view_of()) catch {
+        // A reader that went before the end, as one that wants only the first lines does.
+        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) { fail bdi.Refusal.of(kind.message()) }
+    }
+    0
+}
