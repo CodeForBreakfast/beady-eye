@@ -39,6 +39,17 @@ Each is done with everything read, and again with a tracker, one session of
 herdr, and the whole of herdr refusing to answer. The JSON is compared with each
 read of a tracker refused in its turn as well.
 
+The JSON and the tree are compared once more on a copy of the small size that
+adds what no size of the dataset holds:
+
+- a claim whose pane has gone and whose lease is still live
+- a bead that is pinned and one that is hooked
+- a blocker written `<project>:<id>`, and one written `external:<project>:<id>`
+- a parent written as an empty string
+- metadata written as a string that spells an object
+- two badges on one key, where only the first is drawn
+- a project in a directory of another's, with an agent working there
+
 ## What the executable has to do
 
 - **Run as `bdi` does** with no arguments, with `--json` and with
@@ -91,6 +102,10 @@ read of a tracker refused in its turn as well.
   unanswered.
 - **A key that does nothing.** Every key typed changes `bdi`'s screen, because
   that is how the suite knows `bdi` has answered it.
-- **What the dataset does not hold.** An answer that would differ only for a
-  tracker, a config or a terminal unlike the ones here is not seen to differ.
-- **Speed and memory.**
+- **What the dataset and that copy do not hold.** An answer that would differ
+  only for a tracker, a config or a terminal unlike the ones here is not seen to
+  differ. Among what they lack are a status `bd` does not have, a field written
+  as null, metadata that is not text, a bead held by two trackers, agents from
+  the herdr app, and every setting but `[[projects]]` and `[[badges]]`.
+- **What `bdi` reads and neither prints nor draws here,** such as the date a
+  bead is deferred until.

@@ -13,7 +13,7 @@ const AN_HOUR_ON: &str = "2026-06-01T13:00:00Z";
 const A_BADGE_LOWER_IN_A_CHAIN: &str = r#"
 [[badges]]
 key = "metadata.stage"
-match = "."
+match = ".+"
 render = "at some stage"
 "#;
 
@@ -23,7 +23,7 @@ impl Dataset {
             bead["lease_expires_at"] = json!(AN_HOUR_ON);
         });
         self.rewrites_the_bead("Wait on a bead nobody has", |bead| {
-            now_waits_on(bead, "kad-gone", "sarnath:sar-q7k2");
+            now_waits_on(bead, "kad-gone", "annex:kad-gone");
         });
         self.rewrites_the_bead("Wait on a bead in a tracker nobody reads", |bead| {
             now_waits_on(bead, "sar-x1y2", "external:sarnath:sar-x1y2");

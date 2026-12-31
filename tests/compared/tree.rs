@@ -228,8 +228,8 @@ impl SideBySide {
         );
     }
 
-    /// Type `key`, which is one that quits, and hold what each leaves behind it against the other: how
-    /// it exits, and the terminal as a shell would find it.
+    /// Type `key`, which quits, and hold what each leaves behind it against
+    /// the other: how it exits, and the terminal as a shell would find it.
     pub fn quit(mut self, key: &str) {
         self.done.push(key.escape_debug().to_string());
         for drawing in [&mut self.bdi, &mut self.other] {
