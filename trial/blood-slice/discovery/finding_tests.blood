@@ -1,0 +1,201 @@
+/// What git and bd are asked for a project, where they are asked, and what is made of the answers.
+namespace bdi.discovery
+
+const LISTING: str = "git worktree list --porcelain"
+
+/// A checkout and two worktrees, each somewhere else entirely.
+const THREE: str = "worktree /srv/ark\nHEAD abc\nbranch refs/heads/main\n\nworktree /tmp/a/wt\nHEAD def\ndetached\n\nworktree /tmp/b/wt\nHEAD def\ndetached\n"
+
+const NO_REPOSITORY: bdi.run.Failure = .Unplaced { command: "", said: "not a git repository" }
+
+priv fn no_git() -> bdi.run.Failure { .NotInstalled { command: "", error: "No such file or directory (os error 2)" } }
+
+priv fn fails_at(cwd: str, typed: str, failure: bdi.run.Failure) -> bdi.run.Expected { bdi.run.Expected { answer: .Err(failure.clone()), ..bdi.run.expects(cwd, typed, "") } }
+
+/// The scope of a run started in `cwd`, where only `calls` are made.
+priv fn scope_from(project: bdi.config.Project, cwd: str, calls: Vec<bdi.run.Expected>) -> bdi.config.Scope {
+    let config = bdi.config.Config { projects: [checkout("dun", "/srv/dun"), project.clone()] }
+    provide { bdi.run.Runner.Strict(std.sync.Mutex.new(calls.clone()), []) } { scope_to(mut config, cwd) }
+    config.scope
+}
+
+test "git is asked once, from where bdi was started, and only where no project holds that" {
+    let found: bdi.config.Scope = .Directory(.{ at: 1 })
+    let cwd = "/tmp/a/wt/crates/dish/src"
+    let listed = [bdi.run.expects(cwd, LISTING, THREE)].to_vec()
+    assert scope_from(checkout("dish", "/srv/ark/crates/dish"), "/srv/ark/crates/dish/src", []) == found
+    assert scope_from(checkout("dish", "/srv/ark/crates/dish"), cwd, listed) == found
+    // Configured in one worktree, it is worked in another.
+    assert scope_from(checkout("dish", "/tmp/b/wt/crates/dish"), cwd, listed) == found
+    assert scope_from(checkout("dish", "/srv/ark/crates/bowl"), cwd, listed) == .Everything
+    assert scope_from(checkout("ark", "/srv/ark"), "/home/you/notes", [fails_at("/home/you/notes", LISTING, NO_REPOSITORY)]) == .Everything
+}
+
+/// `projects` with what git knows of them, where only `calls` are made.
+priv fn known_of(projects: Vec<bdi.config.Project>, calls: Vec<bdi.run.Expected>) -> bdi.config.Config needs { std.tasks.Tasks } {
+    let config = bdi.config.Config { projects: projects.clone() }
+    provide { bdi.run.Runner.Strict(std.sync.Mutex.new(calls.clone()), []) } { find_working_trees(mut config) }
+    config
+}
+
+test "each project is asked about from its own path, and one with a repository or no checkout is asked no more than it needs" {
+    let marks = r"git config --get-regexp ^remote\..*\.gh-resolved$"
+    let ark = "/srv/ark"
+    let mine = bdi.config.Project { repo: .Some("dun/dun"), ..checkout("dun", "/srv/dun") }
+    let served = bdi.config.Project { name: "inn", tracker: .Server { address: bdi.config.Address { host: "db.example.invalid", port: 3306 }, database: "inn", user: "inn", kept_in: "/cache/inn" } }
+    let calls: Vec<bdi.run.Expected> = [
+        bdi.run.expects(ark, LISTING, THREE), bdi.run.expects(ark, "git remote -v", remote("origin", "git@github.com:ark/ark.git")), fails_at(ark, marks, NO_REPOSITORY),
+        bdi.run.expects("/srv/dun", LISTING, "worktree /srv/dun\nHEAD abc\n"),
+    ]
+    provide { std.tasks.PoolTasks } {
+        let config = known_of([checkout("ark", ark), mine, served.clone()], calls)
+        assert config.projects[0].worktrees == ["/srv/ark", "/tmp/a/wt", "/tmp/b/wt"] && config.projects[0].repo == .Some("ark/ark")
+        assert config.projects[0].holds("/tmp/a/wt/src").is_some()
+        assert config.projects[1].worktrees == ["/srv/dun"] && config.projects[1].repo == .Some("dun/dun")
+        assert config.projects[2].worktrees.is_empty()
+        // A project the run does not read is not asked about at all.
+        let scoped = bdi.config.Config { projects: [checkout("ark", ark), served.clone()], scope: .Directory(.{ at: 1 }) }
+        provide { bdi.run.Runner.Strict(std.sync.Mutex.new([]), []) } { find_working_trees(mut scoped) }
+        assert scoped.projects[0].worktrees.is_empty()
+    }
+}
+
+priv fn listing_only(path: str, answer: Result<str, bdi.run.Failure>) -> Vec<bdi.run.Expected> {
+    [bdi.run.Expected { answer: answer.clone(), ..bdi.run.expects(path, LISTING, "") }, fails_at(path, "git remote -v", NO_REPOSITORY)]
+}
+
+test "a project takes no more of a repository than its own directory, and always holds that" {
+    provide { std.tasks.PoolTasks } {
+        let dish = known_of([checkout("dish", "/srv/ark/crates/dish")], listing_only("/srv/ark/crates/dish", .Ok(THREE))).projects[0].clone()
+        assert dish.worktrees == ["/srv/ark/crates/dish", "/tmp/a/wt/crates/dish", "/tmp/b/wt/crates/dish"] && dish.holds("/srv/ark/docs").is_none()
+        for (path, answer) in [("/srv/loose", Result<str, bdi.run.Failure>.Err(NO_REPOSITORY)), ("/srv/links/ark", .Ok(THREE))] {
+            let one = known_of([checkout("one", path)], listing_only(path, answer)).projects[0].clone()
+            assert one.worktrees.is_empty() && one.holds("$path/src").is_some() && one.repo.is_none()
+        }
+    }
+}
+
+// The project a run with no config finds.
+
+priv struct Around { tracker: str = "/srv/ark/.beads", toplevel: Result<str, bdi.run.Failure> = .Ok("/srv/ark\n"), origin: Result<str, bdi.run.Failure> = .Ok("git@github.com:me/ground.git\n") }
+
+/// The config found from `cwd`, where every command is run there.
+priv fn found_from(cwd: str, named: Option<str>, around: Around) -> bdi.config.Config needs { std.sys.Fs } fails { bdi.Refusal } {
+    let calls: Vec<bdi.run.Expected> = [
+        bdi.run.expects(cwd, "bd where --json", "{\n  \"database_path\": \"${around.tracker}/dolt\",\n  \"path\": \"${around.tracker}\",\n  \"schema_version\": 1\n}"),
+        bdi.run.Expected { answer: around.toplevel.clone(), ..bdi.run.expects(cwd, "git rev-parse --show-toplevel", "") },
+        bdi.run.Expected { answer: around.origin.clone(), ..bdi.run.expects(cwd, "git remote get-url origin", "") },
+        bdi.run.expects(cwd, LISTING, THREE), bdi.run.expects(cwd, "git remote -v", remote("origin", "git@github.com:me/ground.git")),
+        fails_at(cwd, r"git config --get-regexp ^remote\..*\.gh-resolved$", NO_REPOSITORY),
+    ]
+    provide { bdi.run.Runner.Strict(std.sync.Mutex.new(move calls), []) } { from_directory(cwd, named)? }
+}
+
+/// What `config`'s one project is called and where it is.
+priv fn who(config: bdi.config.Config) -> (str, str) { (config.projects[0].name.clone(), config.projects[0].tracker.directory().to_owned()) }
+
+priv fn without(failure: bdi.run.Failure) -> Around { Around { toplevel: .Err(failure.clone()), origin: .Err(failure.clone()) } }
+
+test "a repository is one project, wherever in it bdi was started, with every other default" {
+    provide { std.sys.MemFs } {
+        let c = found_from("/srv/ark/src", .None, Around {})?
+        let p = c.projects[0].clone()
+        assert who(c) == ("ground", "/srv/ark") && c.projects.len() == 1 && p.worktrees == ["/srv/ark", "/tmp/a/wt", "/tmp/b/wt"] && p.repo == .Some("me/ground")
+        assert p.entered == .AsItsDirectorySays && p.credential_command.is_none() && p.prefix.is_none() && p.poll == .Always && p.badges.is_empty() && p.explicit_roots.is_empty()
+        assert c.scope == .Everything && c.stale_claim_days == 30 && c.join.pane_key == "agent_pane" && c.tui.refresh == std.time.seconds(30)
+        // git's word on where a repository starts stands over where its tracker is.
+        assert who(found_from("/srv/ark/src", .None, Around { tracker: "/srv/ark/crates/dish/.beads" })?) == ("ground", "/srv/ark")
+    }
+}
+
+test "a project is called what the environment calls it, unless that is nothing" {
+    provide { std.sys.MemFs } {
+        assert who(found_from("/srv/ark", .Some("mine"), Around {})?).0 == "mine" && who(found_from("/srv/ark", .Some(""), Around {})?).0 == "ground"
+        let guess = found_from("/srv/ark/src", .Some(""), without(no_git()))?
+        assert who(guess).0 == "ark" && guess.named_without_git
+    }
+}
+
+test "every spelling of a remote names the same project, and a repository with none is named after its directory" {
+    provide { std.sys.MemFs } {
+        for url in ["git@github.com:me/ground.git", "https://github.com/me/ground.git", "https://github.com/me/ground", "ssh://git@host/~me/ground.git/", "/srv/git/ground.git", "ark:ground"] {
+            assert (url.clone(), who(found_from("/srv/ark", .None, Around { origin: .Ok("$url\n") })?).0) == (url.clone(), "ground")
+        }
+        let c = found_from("/srv/ark/src", .None, Around { origin: .Err(NO_REPOSITORY) })?
+        assert who(c) == ("ark", "/srv/ark") && !c.named_without_git
+    }
+}
+
+test "with no git, a project is the tree its tracker is at the top of, where that is over the reader" {
+    provide { std.sys.MemFs } {
+        for cwd in ["/srv/ark", "/srv/ark/src", "/srv/ark/crates/dish"] {
+            let c = found_from(cwd, .None, without(no_git()))?
+            assert who(c) == ("ark", "/srv/ark") && c.named_without_git && c.projects[0].holds("/srv/ark/docs").is_some()
+        }
+        assert who(found_from("/home/you/work/ark", .None, Around { tracker: "/home/you/.beads", ..without(no_git()) })?) == ("you", "/home/you")
+        for tracker in ["/srv/shared-beads", "/srv/elsewhere/.beads"] {
+            assert who(found_from("/srv/project", .None, Around { tracker: tracker.clone(), ..without(no_git()) })?) == ("project", "/srv/project")
+        }
+    }
+}
+
+test "a directory in no repository, whose tracker is elsewhere, is a project of its own and no guess" {
+    provide { std.sys.MemFs } {
+        let c = found_from("/srv/loose", .None, Around { tracker: "/srv/beads/.beads", ..without(NO_REPOSITORY) })?
+        assert who(c) == ("loose", "/srv/loose") && !c.named_without_git && c.projects[0].worktrees.is_empty() && c.projects[0].repo.is_none()
+    }
+}
+
+test "a tracker bd names through a link roots a project at the tree the reader is in" {
+    provide { std.sys.Host } {
+        let dir = laid_out("mkdir -p ark/crates/dish\nln -s ark spelt\n")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        assert who(found_from("$d/ark/crates/dish", .None, Around { tracker: "$d/spelt/.beads", ..without(no_git()) })?) == ("ark", "$d/ark")
+    }
+}
+
+// The repository gh asks about.
+
+test "a remote names a repository on GitHub however it is spelt, and no other place does" {
+    for url in [
+        "git@github.com:me/ground.git", "https://github.com/me/ground", "https://github.com/me/ground.git/", "ssh://git@github.com:22/me/ground.git", "git://GitHub.com/me/ground.git",
+        "https://www.github.com/me/ground.git", "https://github.com/me/ground?redirect=x/y", "https://github.com/me/ground#x/y", "git@github.com:me/ground.git?redirect=x/y",
+    ] { assert (url.clone(), repository_gh_asks_about(remote("origin", url), "")) == (url.clone(), .Some("me/ground")) }
+    for url in [
+        "/srv/git/ground.git", "file:///srv/git/ground.git", "git@forge.invalid:me/ground.git", "git@github-work:me/ground.git", "https://github.com/me", "https://github.com/me/.git",
+        "https://github.com/me/ground/tree/main", "https://notgithub.com/me/ground",
+    ] { assert (url.clone(), repository_gh_asks_about(remote("origin", url), "")) == (url.clone(), .None) }
+}
+
+priv fn on_github(name: str) -> str { remote(name, "git@github.com:me/$name.git") }
+
+test "the remotes are ranked as gh ranks them, and the first off GitHub leaves no repository" {
+    let listed = ""
+    for name in ["fork", "origin", "github", "upstream"] {
+        listed = "$listed${on_github(name)}"
+        assert repository_gh_asks_about(listed, "") == .Some("me/$name")
+    }
+    for host in ["forge.invalid", "github-work"] {
+        let both = "${on_github("origin")}${remote("upstream", "git@$host:ark/ground.git")}"
+        assert repository_gh_asks_about(both, "").is_none() && repository_gh_asks_about(both, "remote.upstream.gh-resolved base\n").is_none()
+        assert repository_gh_asks_about(both, "remote.origin.gh-resolved base\n") == .Some("me/origin")
+    }
+}
+
+test "a remote is where it fetches from, or where it pushes to if that names no repository" {
+    let push = "origin\tgit@github.com:me/pad.git (push)\n"
+    assert repository_gh_asks_about("origin\tgit@github.com:me/ground.git (fetch)\n$push", "") == .Some("me/ground")
+    assert repository_gh_asks_about("origin\t/srv/mirror/ground.git (fetch)\n$push", "") == .Some("me/pad")
+}
+
+test "the last mark gh left on a remote is what it asks about" {
+    let listed = "${on_github("origin")}${on_github("upstream")}"
+    for (marks, repo) in [
+        ("remote.origin.gh-resolved base\n", "me/origin"), ("remote.upstream.gh-resolved x/ground\n", "x/ground"), ("remote.upstream.gh-resolved forge.invalid/x/ground\n", "x/ground"),
+        ("remote.upstream.gh-resolved x/ground.git\n", "x/ground.git"), ("remote.upstream.gh-resolved x/ground\nremote.upstream.gh-resolved base\n", "me/upstream"),
+        ("remote.upstream.gh-resolved x/ground\nremote.upstream.gh-resolved \n", "me/upstream"), ("remote.origin.gh-resolved x/ground\nremote.origin.gh-resolved base\n", "me/origin"),
+        ("remote.upstream.gh-resolved \nremote.elsewhere.gh-resolved base\n", "me/upstream"),
+    ] { assert (marks.clone(), repository_gh_asks_about(listed, marks)) == (marks.clone(), .Some(repo.clone())) }
+    for mark in ["x/", "/ground", "ground", "a/b/c/d"] { assert repository_gh_asks_about(listed, "remote.upstream.gh-resolved $mark\n").is_none() }
+}

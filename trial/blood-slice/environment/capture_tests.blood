@@ -257,3 +257,12 @@ test "a direnv the project supplies is found from its own directory" {
         }
     }
 }
+
+test "an envrc that links to nothing is none" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("enter")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.symlink("gone", dir.join(".envrc")?)?
+        assert read_with(checkout(dir.path()), launched(), []) == ""
+    }
+}

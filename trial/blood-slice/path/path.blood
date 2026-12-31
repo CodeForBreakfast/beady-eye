@@ -54,12 +54,11 @@ pub fn name(path: str) -> Option<str> {
 pub fn folded(base: str, given: str) -> str {
     let kept: Vec<str> = []
     for part in parts(std.path.join(base, given)) {
-        if part == ".." && kept.len() > 1 {
-            kept.truncate(kept.len() - 1)
-        } else if part != "/" && part != ".." {
-            kept.push(part.clone())
-        } else if part == "/" {
-            kept.push("")
+        match part {
+            "." => {}
+            "/" => kept.push("")
+            ".." => if !kept.is_empty() && !kept[kept.len() - 1].is_empty() { kept.truncate(kept.len() - 1) }
+            _ => kept.push(part.clone())
         }
     }
     if kept.len() == 1 && kept[0].is_empty() { return "/" }
