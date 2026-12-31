@@ -98,29 +98,38 @@ priv fn error_on_stdout(stdout: [u8]) -> Option<str> {
 
 /// Starts the program found first on the child's own `PATH`, as the child would search it: past
 /// any it may not run, and handing one with no `#!` line to a shell.
-priv fn start(asked: Asked, env: Env) -> std.sys.BytesOutput needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+priv fn start(asked: Asked, env: Env) -> Ended needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if holds_a_nul(asked, env) { fail std.sys.io(.Invalid, asked.program) }
     let entries: Vec<str> = []
     env.values.for_each { name, value => entries.push("$name=$value") }
     let denied = false
     for tried in paths_tried(asked.program, env) {
         let found = as_child_reads(tried, asked.cwd)
-        if !is_file(found) { continue }
+        let is_file = is_file(found) catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .Denied { denied = true }
+                if !(kind is .Denied | .NotFound | .NotDir) { fail std.sys.io(kind, path) }
+                false
+            }
+        }
+        if !is_file { continue }
         let command = std.sys.Command {
             args: asked.args.clone()
             cwd: asked.cwd.clone() ?? ""
             env: .Some(entries.clone())
             timeout_ns: if asked.within is .Some(within) { std.num.max(within.ns, 1).to_u64() } else { 0 }
-            ..std.sys.command(found)
+            // As the child finds it, because a script is told the path it was started by.
+            ..std.sys.command(if tried.contains("/") { tried.clone() } else { "./$tried" })
         }
-        let ran = try std.sys.run_bytes(command, std.u64.MAX)
+        let ran = try to_its_end(command)
         match move ran {
             .Ok(out) => return out
             .Err(e) => {
                 if e.kind is .Other(8) {
-                    let words: Vec<str> = [found.clone()]
+                    let words: Vec<str> = [command.program.clone()]
                     words.append_cloned(asked.args)
                     let script = std.sys.Command { program: "/bin/sh", args: move words, ..command }
-                    return std.sys.run_bytes(script, std.u64.MAX)?
+                    return to_its_end(script)?
                 }
                 if e.kind is .Denied { denied = true }
                 if !(e.kind is .Denied | .NotFound | .NotDir) { fail e }
@@ -144,9 +153,40 @@ priv fn as_child_reads(tried: str, cwd: Option<str>) -> str {
     if cwd is .Some(cwd) { std.path.join(cwd, tried) } else { tried.clone() }
 }
 
-priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
-    stat.kind is .File
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File
+}
+
+/// Whether anything the child is told holds the byte that ends each of its strings.
+priv fn holds_a_nul(asked: Asked, env: Env) -> bool {
+    let is_held = false
+    for arg in asked.args { if arg.contains("\0") { is_held = true } }
+    env.values.for_each { name, value => if name.contains("\0") || value.contains("\0") { is_held = true } }
+    is_held
+}
+
+/// How a command ended, and all it printed.
+priv struct Ended { status: std.sys.Exit, stdout: Vec<u8>, stderr: Vec<u8> }
+
+/// Runs `command` until its output closes and it has exited, or its time is up.
+///
+/// `std.sys.run_bytes` is not used because it ends with the child, dropping what a helper still
+/// holding the output has yet to print, and gives a child with a deadline a process group of its
+/// own, which an interrupt typed at `bdi` does not reach.
+priv fn to_its_end(command: std.sys.Command) -> Ended needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, own_group: false, ..std.sys.SpawnOptions.piped() })?
+    let (stdout, stderr) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let read: Result<(), std.sys.IoError> = try {
+        while child.read_stdout_some(mut stdout)? > 0 {}
+        while child.read_stderr_some(mut stderr)? > 0 {}
+    }
+    match move read {
+        .Ok(_) => Ended { status: child.wait()?, stdout: std.bytes.Bytes.into_vec(move stdout), stderr: std.bytes.Bytes.into_vec(move stderr) }
+        .Err(e) => {
+            child.abort()
+            fail e
+        }
+    }
 }
 
 @derive(Copy, Eq)
@@ -175,8 +215,9 @@ priv fn not_started(asked: Asked, env: Env, password: Option<str>, kind: std.sys
     let command = command_line(asked.args, password)
     let error = kept("${kind.message()} (os error ${number_of(kind)})", password)
     let entered = if asked.cwd is .Some(cwd) { !cwd.is_empty() && held_at(std.path.join(cwd, "./.")) == .Something } else { true }
-    let out_of_descriptors = kind is .Other(23) | .Other(24)
-    if !entered || out_of_descriptors { return .Unstartable { command, error } }
+    // Neither a call that could not be made nor a machine out of descriptors got as far as looking.
+    let never_looked = kind is .Invalid | .Other(23) | .Other(24)
+    if !entered || never_looked { return .Unstartable { command, error } }
     let found: Held = .Nothing
     for tried in paths_tried(asked.program, env) {
         match held_at(as_child_reads(tried, asked.cwd)) {

@@ -127,7 +127,8 @@ const DIRENV_ENTERS: [str; 2] = ["exec", "."]
 
 /// Whether the directory says it is entered by direnv, and the machine has a direnv to do it.
 priv fn entered_by_direnv(directory: str) -> bool needs { bdi.run.Runner, std.sys.Fs } {
-    (std.sys.Fs.exists(std.path.join(directory, ".envrc")) ?? false) && bdi.run.Runner.finds("direnv", directory)
+    let envrc = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(directory, ".envrc")))
+    envrc.is_ok() && bdi.run.Runner.finds("direnv", directory)
 }
 
 /// What running `program` with `args` in `directory` makes of the environment.

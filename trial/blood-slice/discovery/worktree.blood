@@ -9,7 +9,7 @@ namespace bdi.discovery
 pub fn in_the_main_working_tree(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(root) = holding_a_git(path) else { return .None }
     let dot_git = std.path.join(root, ".git")
-    if is_directory(dot_git) { return .None }
+    if kind_of(dot_git) == .Some(.Dir) { return .None }
     let .Some(named) = gitdir_named_in(dot_git) else { return .None }
     let admin = bdi.path.folded(root, named)
     let commondir = std.sys.Fs.read_text(std.path.join(admin, "commondir")) catch { _ => return .None }
@@ -27,7 +27,8 @@ pub fn in_the_main_working_tree(path: str) -> Option<str> needs { std.sys.Fs } {
 priv fn holding_a_git(path: str) -> Option<str> needs { std.sys.Fs } {
     let at = path.clone()
     while true {
-        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return .Some(at) }
+        // git looks through a link, so one to nothing is no `.git` to it.
+        if kind_of(std.path.join(at, ".git")).is_some() { return .Some(at) }
         let .Some(over) = bdi.path.over(at) else { return .None }
         if over.is_empty() { return .None }
         at = over
@@ -35,9 +36,10 @@ priv fn holding_a_git(path: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
-    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return false }
-    stat.kind is .Dir
+/// What `path` is, or what it links to.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return .None }
+    .Some(stat.kind)
 }
 
 priv fn gitdir_named_in(dot_git: str) -> Option<str> needs { std.sys.Fs } {

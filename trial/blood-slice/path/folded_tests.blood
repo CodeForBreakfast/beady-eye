@@ -1,0 +1,8 @@
+namespace bdi.path
+
+test "a relative way is folded from where it is given, and one from the root owes that nothing" {
+    for (base, given, folded_to) in [
+        ("/srv/work/main/.git/worktrees/wt", "../..", "/srv/work/main/.git"), ("/srv/work/seat/wt", "./../../main/.git", "/srv/work/main/.git"),
+        ("/srv/work/seat", "/elsewhere/.git", "/elsewhere/.git"), ("./seat/wt", "../../main/.git", "main/.git"), ("seat/wt", "../../main/.git", "main/.git"),
+    ] { assert (base.clone(), folded(base, given)) == (base.clone(), folded_to.clone()) }
+}

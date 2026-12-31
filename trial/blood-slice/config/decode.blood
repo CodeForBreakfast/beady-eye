@@ -277,6 +277,8 @@ priv fn project(mut r: Reading, t: bdi.toml.TableAt, dolt: Dolt, kept_in: Option
         "name", "path", "database", "user", "on_dolt_server", "environment_command", "credential_command", "prefix", "poll",
         "badges", "repo",
     ])?
+    // First, because a key written after them is one of theirs, and the project only lacks it.
+    let badges = badges(mut r, t)?
     let name = needed(r, t, "name")?
     let tracker = tracker_of(r, t, name, dolt, kept_in)?
     let repo = text(r, t, "repo")?
@@ -291,7 +293,7 @@ priv fn project(mut r: Reading, t: bdi.toml.TableAt, dolt: Dolt, kept_in: Option
         prefix: text(r, t, "prefix")?
         poll: if flag(r, t, "poll")? ?? true { .Always } else { .Never }
         repo: move repo
-        badges: badges(mut r, t)?
+        badges: move badges
     }
     r.within.clear()
     p

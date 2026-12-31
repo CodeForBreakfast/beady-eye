@@ -1,0 +1,42 @@
+namespace bdi.run
+
+/// One call a test expects: where it is made, with every variable it is told.
+pub struct Expected {
+    pub cwd: Option<str> = .None
+    pub typed: str
+    pub env: Env = Env {}
+    pub answer: Result<str, Failure>
+}
+
+pub fn expects(cwd: str, typed: str, out: str) -> Expected { Expected { cwd: .Some(cwd.clone()), typed: typed.clone(), answer: .Ok(out.clone()) } }
+
+/// Answers each call expected once, and stops the test at one that is not: another command, the
+/// same one again, or one made elsewhere or told something else.
+pub layer Runner.Strict(move calls: std.sync.Mutex<Vec<Expected>>, move found: Vec<str>): Runner {
+    fn run(asked: Asked) -> str fails { Failure } {
+        let left: Vec<str> = calls.with { mut left => [call.typed.clone() for call in left if call.is_made_by(asked)] }
+        if left.is_empty() { assert "${asked.typed()} in ${asked.cwd.clone() ?? "no directory"} told ${asked.env.listed()}" == "expected" }
+        let answer: Result<str, Failure> = calls.with { mut left =>
+            let at = left.find_index({ call => call.is_made_by(asked) }) ?? 0
+            let answer = left[at].answer.clone()
+            let _ = (try left.remove(at)).ok()
+            answer
+        }
+        match move answer {
+            .Ok(out) => out
+            .Err(failure) => fail failure
+        }
+    }
+
+    fn finds(program: str, _cwd: str) -> bool { found.contains(program) }
+}
+
+priv fn Expected.is_made_by(e: Expected, asked: Asked) -> bool { e.typed == asked.typed() && e.cwd == asked.cwd && e.env.listed() == asked.env.listed() }
+
+/// Every variable, in the order of their names.
+pub fn Env.listed(e: Env) -> str {
+    let all: Vec<str> = []
+    e.values.for_each { name, value => all.push("$name=$value") }
+    all.sort()
+    std.text.join(all, " ")
+}

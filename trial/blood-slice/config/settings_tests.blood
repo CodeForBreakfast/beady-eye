@@ -1,0 +1,133 @@
+/// Every section of a config, and what is said of one that makes no sense.
+namespace bdi.config
+
+const DOLT: str = "[dolt]\nhost = \"db.example.invalid\"\nport = 3306\nuser = \"reader\"\n"
+const INN: str = "[[projects]]\nname = \"inn\"\ndatabase = \"inn\"\n"
+const DUN: str = "[[projects]]\nname = \"dun\"\npath = \"/srv/dun\"\n"
+
+test "a setting left out of a section it is not in keeps its default" {
+    let c = config("$ARK[tui]\nrefresh_seconds = 5\n[row]\ntitle = []\n[join]\npane_key = \"seat\"\n[roots]\n[anomalies]\n[bd]\n")?
+    assert c.tui.refresh == std.time.seconds(5) && c.tui.unanswered_after == std.time.seconds(30) && c.tui.agent_refresh == std.time.seconds(10)
+    assert c.row.title.is_empty() && c.row.identity == [.Glyph, .Id] && c.row.state == [.Progress, .Agent, .Anomalies] && c.row.open_id == .Status
+    assert c.join.pane_key == "seat" && c.join.agent_session_key == "agent_session" && c.stale_claim_days == 30 && c.deadline == DEFAULT_DEADLINE
+}
+
+test "a wait past a century is a century" {
+    let century = std.time.seconds(SECONDS_IN_A_CENTURY)
+    let c = config("$ARK[bd]\ndeadline_seconds = 9223372036854775807\n[tui]\nrefresh_seconds = 9223372036854775807\nunanswered_after_seconds = 9223372036854775807\nagent_refresh_seconds = 9223372036854775807\n")?
+    assert c.deadline == century && c.tui.refresh == century && c.tui.unanswered_after == century && c.tui.agent_refresh == century
+    assert config("$ARK[bd]\ndeadline_seconds = 1\n")?.deadline == std.time.seconds(1)
+}
+
+test "a key no table has is refused by name, wherever it is" {
+    for (source, key) in [
+        ("project = []\n$ARK", "project"), ("$ARK[roots]\nimplicit = {}\n", "implicit"), ("$ARK[anomalies]\nstale_claim_day = 3\n", "stale_claim_day"),
+        ("$ARK[join]\npane_keys = \"seat\"\n", "pane_keys"), ("$ARK[row]\nfooter = [\"agent\"]\n", "footer"), ("$ARK[dolt]\nhosts = \"h\"\n", "hosts"),
+        ("$ARK environment = \"direnv\"\n", "environment"), ("$ARK worktrees = [\"/srv/anywhere\"]\n", "worktrees"), ("$ARK[bd]\ndeadline = 3\n", "deadline"),
+        ("$ARK${BADGE}color = \"red\"\n", "color"),
+    ] { assert (key.clone(), refusal(source).starts_with("unknown field `$key`, expected ")) == (key.clone(), true) }
+}
+
+test "a project's key written after its badges is refused by the badge it landed in" {
+    let misplaced = "[[projects]]\nname = \"ark\"\n\n[[projects.badges]]\nkey = \"metadata.pr\"\nrender = \"{}\"\n\npath = \"/srv/ark\"\n"
+    assert refusal(misplaced) == "unknown field `path`, expected one of `key`, `match`, `when`, `unless`, `render`, `short`, `link`, `colour`, `drawn_on`\nin `projects.badges`\n"
+}
+
+test "a project on a server is read as its own user, or the server's where it names none" {
+    let c = config("$DOLT${INN}user = \"innkeeper\"\n[[projects]]\nname = \"far\"\ndatabase = \"dun\"\n$ARK")?
+    assert c.projects[0].tracker is .Server { user, .. } && user == "innkeeper"
+    assert c.projects[1].tracker is .Server { user, database, kept_in, .. } && user == "reader" && database == "dun" && kept_in == "/home/you/.cache/trackers/dun"
+    // One said to be nowhere in particular takes nothing from the server.
+    assert c.projects[2].tracker == .Checkout { path: "/srv/ark", server: .None }
+    // Nothing is worked in the directory bdi keeps for one.
+    assert c.projects[0].holds("/home/you/.cache/trackers/inn").is_none() && c.holding("/home/you/.cache/trackers/inn/src").is_none()
+}
+
+test "a project on a server needs somewhere to be read from, and one with a checkout does not" {
+    let nowhere = (try Config.from_toml("$DOLT$INN", .None)).err()
+    assert nowhere is .Some(refusal) && refusal.said == "inn is read from a directory under $$HOME, and this session has no $$HOME"
+    assert Config.from_toml("$DOLT$ARK", .None)?.projects.len() == 1
+}
+
+test "a tracker on a server that cannot be found, or is placed twice, is refused" {
+    let host = "[dolt]\nhost = \"db.example.invalid\"\n"
+    assert refusal("$host$INN") == "inn names a database, but [dolt] names no port to find it on"
+    assert refusal("${host}port = 3306\n$INN") == "inn names a database, but neither it nor [dolt] names a user to read it as"
+    assert refusal("$ARK on_dolt_server = true\n") == "ark says on_dolt_server, but [dolt] names no host to find it on"
+    assert refusal("$DOLT${INN}on_dolt_server = true\n") == "inn names a database, which is on the [dolt] server already; remove on_dolt_server"
+    assert refusal("[dolt]\nport = 70000\n$ARK") == "invalid value: integer `70000`, expected u16\nin `dolt.port`\n"
+    for database in ["..", "a/b", r"a\\b", ""] {
+        assert refusal("$DOLT[[projects]]\nname = \"inn\"\ndatabase = \"$database\"\n").ends_with(" is not a database name")
+    }
+}
+
+test "a project says whether it is polled" {
+    for (said, poll) in [("", Poll.Always), ("poll = true\n", .Always), ("poll = false\n", .Never)] { assert config("$ARK$said")?.projects[0].poll == poll }
+}
+
+test "a line and a list of its words name the same command, and one naming no program is refused" {
+    let direnv: Entered = .By { program: "direnv", args: ["exec", "."] }
+    for written in ["\"direnv exec .\"", "[\"direnv\", \"exec\", \".\"]"] { assert config("$ARK environment_command = $written\n")?.projects[0].entered == direnv }
+    for empty in ["\"\"", "\" \"", "[]", "[\"\"]", "[\"\", \"exec\"]"] {
+        assert refusal("$ARK environment_command = $empty\n") == "ark's environment_command is empty; name a program, or remove the setting"
+    }
+}
+
+test "roots are named under a project the config has, and a config of roots alone has none" {
+    assert refusal("$ARK$DUN[roots.explicit]\ninn = [\"inn-1\", \"inn-2\"]\n") == "[roots.explicit] lists inn-1, inn-2 under inn, but there is no project called inn; the configured projects are ark, dun"
+    assert refusal("[roots]\n") == "config names no projects; bdi has nothing to read"
+}
+
+test "a run for one directory reads the project holding it, and forgets nothing of the others" {
+    let c = config("$ARK$DUN[roots.explicit]\ndun = [\"dun-7\"]\n")?
+    assert c.read() == [ProjectAt { at: 0 }, ProjectAt { at: 1 }].to_vec()
+    let scoped = Config { scope: .Directory(ProjectAt { at: 0 }), ..c }
+    assert scoped.read() == [ProjectAt { at: 0 }].to_vec()
+    assert scoped.projects.len() == 2 && scoped.projects[1].explicit_roots == ["dun-7"]
+}
+
+test "every project's badges may be named by a row, though only one configures them" {
+    let c = config("$ARK$DUN[[projects.badges]]\nkey = \"metadata.jira\"\nrender = \"{}\"\n[row]\ntitle = [\"title\", \"badge.metadata.jira\", \"badges\"]\n")?
+    assert c.row.title == [.Title, .Badge("metadata.jira"), .Badges]
+    assert refusal("$ARK${BADGE}[row]\nidentity = [\"glyph\", \"id\", \"badge.metadata.jira\"]\n").starts_with("[row] names badge.metadata.jira, but no ")
+    assert refusal("$ARK[row]\nstate = [\"progress\", \"priority\"]\n").starts_with("\"priority\" is no cell of a row; ")
+    assert refusal("$ARK[row]\nidentity = [\"glyph\", \"id\"]\nstate = [\"id\", \"agent\"]\n") == "[row] names id twice; name it in only one list"
+}
+
+test "every one of a project's badges on a key stands ahead of the first shared one" {
+    let own = "[[projects.badges]]\nkey = \"metadata.pr\"\nrender = \"own a\"\n[[projects.badges]]\nkey = \"metadata.pr\"\nrender = \"own b\"\n"
+    let c = config("$ARK$own$BADGE[[badges]]\nkey = \"type\"\nrender = \"t\"\n[[badges]]\nkey = \"metadata.pr\"\nrender = \"later {}\"\n")?
+    assert [b.render.clone() for b in c.projects[0].badges] == ["own a", "own b", "shared {}", "t", "later {}"]
+}
+
+priv fn badge_with(line: str) -> Badge fails { bdi.Refusal } { config("$ARK$BADGE$line\n")?.projects[0].badges[0].clone() }
+
+test "a badge keeps the forms, the conditions and the rows it is written with" {
+    let badge = badge_with("match = \"[0-9]+\"\nshort = \"#{}\"\nlink = \"https://forge.invalid/{}\"\nwhen = { labels = \"human\", status = \"open\" }\nunless = { assignee = \".+\" }")?
+    assert badge.short == .Some("#{}") && badge.link == .Some("https://forge.invalid/{}") && badge.matching is .Some(number) && number.takes("12").is_some() && number.takes("12a").is_none()
+    assert [c.field.clone() for c in badge.when] == ["labels", "status"] && [c.field.clone() for c in badge.unless] == ["assignee"]
+    let plain = badge_with("")?
+    assert plain.short.is_none() && plain.link.is_none() && plain.matching.is_none() && plain.when.is_empty() && plain.unless.is_empty()
+    for (written, drawn_on) in [("", DrawnOn.Own), ("drawn_on = \"own\"", .Own), ("drawn_on = \"blocked\"", .Blocked)] { assert badge_with(written)?.drawn_on == drawn_on }
+    assert refusal("$ARK${BADGE}drawn_on = \"blockers\"\n") == "unknown variant `blockers`, expected `own` or `blocked`\nin `badges.drawn_on`\n"
+    assert refusal("$ARK${BADGE}when = { labels = \"(\" }\n").ends_with("\nin `badges.when.labels`\n")
+}
+
+test "a badge is coloured by any slot of the palette, or by any colour a terminal has" {
+    for (name, slot) in SLOTS {
+        assert badge_with("colour = \"$name\"")?.colour == .Some(.Slot(slot)) && Colour.Slot(slot).written() == name
+    }
+    for (written, color) in [("#c71585", bdi.grid.Color.Rgb { r: 199, g: 21, b: 133 }), ("red", .Basic(1)), ("light-blue", .Basic(12)), ("12", .Indexed(12))] {
+        assert badge_with("colour = \"$written\"")?.colour == .Some(.Absolute(color))
+        assert Colour.named(Colour.Absolute(color).written()) == .Some(.Absolute(color))
+    }
+    assert Colour.named(Colour.Status.written()) == .Some(.Status)
+}
+
+test "a repository is an owner and a name, with its host or without" {
+    for repo in ["ark/ham", "forge.invalid/ark/ham"] {
+        assert config("$DOLT${INN}repo = \"$repo\"\n")?.projects[0].repo == .Some(repo.clone())
+        assert config("$ARK repo = \"$repo\"\n")?.projects[0].repo == .Some(repo.clone())
+    }
+    for repo in ["ark", "", "a/b/c/d", "ark/", "/ham"] { assert refusal("$ARK repo = \"$repo\"\n").starts_with("ark's repo \"$repo\" is not a repository; ") }
+}

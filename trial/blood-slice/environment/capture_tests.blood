@@ -1,0 +1,268 @@
+/// What is run to make a project's environment, what each command is told, and what is kept of it.
+namespace bdi.environment
+
+const ENTER: str = "direnv exec . env -0"
+const STATUS: str = "direnv status --json"
+const MOVED: str = "direnv export json"
+const AT: str = "/srv/ark"
+
+const PRODUCED: str = "BEADS_DIR=/srv/ark/.beads\0BEADS_DOLT_PASSWORD=its own\0DIRENV_WATCHES=these files\0PATH=/nix/bin:/usr/bin\0"
+
+/// What entering the directory is listed as.
+const PRODUCES: str = "BEADS_DIR=/srv/ark/.beads BEADS_DOLT_PASSWORD=its own DIRENV_WATCHES=these files PATH=/nix/bin:/usr/bin"
+
+priv fn by_direnv() -> bdi.config.Project { bdi.config.Project { entered: .By { program: "direnv", args: ["exec", "."] }, ..checkout(AT) } }
+
+priv fn launched() -> Started { Started { inherited: bdi.run.Env.of([("HOME", "/home/you"), ("PATH", "/usr/bin")]), credential: .None, cache: .Some("/cache") } }
+
+priv fn at(typed: str, out: str) -> bdi.run.Expected { bdi.run.expects(AT, typed, out) }
+
+priv fn at_fails(typed: str, failure: bdi.run.Failure) -> bdi.run.Expected { bdi.run.Expected { answer: .Err(failure.clone()), ..at(typed, "") } }
+
+/// direnv asked whether a kept capture still stands, told what it watched and neither the PATH it
+/// was found on nor whose tracker this is.
+priv fn asked_what_moved(out: str) -> bdi.run.Expected { bdi.run.Expected { env: bdi.run.Env.of([("DIRENV_WATCHES", "these files")]), ..at(MOVED, out) } }
+
+/// What the tracker is read with where only `calls` are made, or why it could not be opened.
+priv fn read_with(project: bdi.config.Project, started: Started, calls: Vec<bdi.run.Expected>) -> str needs { std.sys.Fs } {
+    provide { bdi.run.Runner.Strict(std.sync.Mutex.new(calls.clone()), ["direnv"]) } {
+        match (try of_tracker(project, started)) {
+            .Ok(env) => env.listed(),
+            .Err(.NoCredential) => "no credential",
+            .Err(.NoEnvironment { error }) => "no environment: ${error.clone() ?? "for no reason the system gave"}",
+        }
+    }
+}
+
+test "direnv is told nothing of whose tracker it is asked about, and what it produces is what bd is told" {
+    provide { std.sys.MemFs } {
+        assert read_with(by_direnv(), Started { credential: .Some("ambient"), cache: .None, ..launched() }, [at(ENTER, PRODUCED), at(STATUS, ALLOWED)]) == PRODUCES
+        // The credential bdi was started with stands where the directory names none.
+        assert read_with(by_direnv(), Started { credential: .Some("ambient"), cache: .None, ..launched() }, [at(ENTER, "PATH=/nix/bin\0"), at(STATUS, ALLOWED)]) == "BEADS_DOLT_PASSWORD=ambient PATH=/nix/bin"
+        assert read_with(by_direnv(), Started { cache: .None, ..launched() }, [at(ENTER, ""), at(STATUS, ALLOWED)]) == ""
+    }
+}
+
+test "a credential command is told what the directory produced, less the tracker and its password" {
+    provide { std.sys.MemFs } {
+        let says = bdi.run.Expected { env: bdi.run.Env.of([("PATH", "/nix/bin:/usr/bin"), ("DIRENV_WATCHES", "these files")]), ..at("sh -c say it", "said\n") }
+        let project = bdi.config.Project { credential_command: .Some("say it"), ..by_direnv() }
+        assert read_with(project, Started { cache: .None, ..launched() }, [at(ENTER, PRODUCED), at(STATUS, ALLOWED), says]) == PRODUCES.replace("its own", "said")
+        // With nothing entered it is told nothing, and what it says stands over the credential here.
+        let plain = bdi.config.Project { credential_command: .Some("say it"), ..checkout(AT) }
+        assert read_with(plain, Started { credential: .Some("ambient"), ..launched() }, [at("sh -c say it", "said\n")]) == "BEADS_DOLT_PASSWORD=said"
+    }
+}
+
+const EVERY_FAILURE: [(bdi.run.Failure, str); 10] = [
+    (.Auth { command: "" }, "for no reason the system gave"), (.Unanswered { command: "", said: "x", at_cap: false }, "for no reason the system gave"),
+    (.Unplaced { command: "", said: "loaded as tekeli-li" }, "for no reason the system gave"), (.Gone { command: "", said: "x" }, "for no reason the system gave"),
+    (.Unsupported { command: "" }, "for no reason the system gave"), (.UnknownFlag { command: "" }, "for no reason the system gave"),
+    (.Unreadable { read: "", cause: "x" }, "for no reason the system gave"), (.NotInstalled { command: "", error: "none here" }, "none here"),
+    (.Unstartable { command: "", error: "too many open files" }, "too many open files"), (.InstalledUnstartable { command: "", error: "denied" }, "denied"),
+]
+
+test "however a capture fails the project has no environment, and only the system's own reason is told" {
+    provide { std.sys.MemFs } {
+        let started = Started { cache: .None, ..launched() }
+        for (failure, told) in EVERY_FAILURE {
+            // The credential command is not run for a read that will not be made.
+            let project = bdi.config.Project { credential_command: .Some("say it"), ..by_direnv() }
+            assert read_with(project, started, [at_fails(ENTER, failure)]) == "no environment: $told"
+            assert read_with(project, started, [at(ENTER, PRODUCED), at_fails(STATUS, failure)]) == "no environment: $told"
+            assert read_with(bdi.config.Project { credential_command: .Some("say it"), ..checkout(AT) }, started, [at_fails("sh -c say it", failure)]) == "no credential"
+        }
+    }
+}
+
+test "a directory direnv will not say it loads is not read as bdi was started" {
+    provide { std.sys.MemFs } {
+        for said in [DENIED, r#"{"state":{"foundRC":{"allowed":1}}}"#, r#"{"config":{},"state":{"foundRC":null,"loadedRC":null}}"#, "direnv: something new", ""] {
+            assert read_with(by_direnv(), Started { cache: .None, ..launched() }, [at(ENTER, "PATH=/usr/bin\0"), at(STATUS, said)]).starts_with("no environment")
+        }
+    }
+}
+
+test "a capture direnv says still stands is used as it was kept" {
+    provide { std.sys.MemFs } {
+        assert read_with(by_direnv(), launched(), [at(ENTER, PRODUCED), at(STATUS, ALLOWED)]) == PRODUCES
+        let kept = read_with(by_direnv(), launched(), [asked_what_moved(""), at(STATUS, ALLOWED)])
+        assert kept == PRODUCES
+        // One kept by a run started in another environment is not asked about at all.
+        let elsewhere = Started { inherited: bdi.run.Env.of([("HOME", "/home/you"), ("PATH", "/opt/bin")]), ..launched() }
+        assert read_with(by_direnv(), elsewhere, [at(ENTER, PRODUCED), at(STATUS, ALLOWED)]) == PRODUCES
+    }
+}
+
+test "a directory that has changed is entered again, and what that produces is kept in its place" {
+    provide { std.sys.MemFs } {
+        let _ = read_with(by_direnv(), launched(), [at(ENTER, PRODUCED), at(STATUS, ALLOWED)])
+        // It sets neither the tracker nor its password any longer.
+        let after = "DIRENV_WATCHES=these files\0PATH=/nix/bin:/usr/bin\0"
+        assert read_with(by_direnv(), launched(), [asked_what_moved("{\"DIRENV_WATCHES\":\"others\"}"), at(ENTER, after), at(STATUS, ALLOWED)]) == "DIRENV_WATCHES=these files PATH=/nix/bin:/usr/bin"
+        assert !read_with(by_direnv(), launched(), [asked_what_moved(""), at(STATUS, ALLOWED)]).contains("BEADS")
+    }
+}
+
+test "a capture that cannot be trusted is made again" {
+    let first: Vec<bdi.run.Expected> = [at(ENTER, PRODUCED), at(STATUS, ALLOWED)]
+    for asked in [
+        asked_what_moved("direnv: something new"),
+        bdi.run.Expected { answer: .Err(.InstalledUnstartable { command: "", error: "denied" }), ..asked_what_moved("") },
+    ] {
+        provide { std.sys.MemFs } {
+            let _ = read_with(by_direnv(), launched(), first)
+            assert read_with(by_direnv(), launched(), [asked.clone(), at(ENTER, PRODUCED), at(STATUS, ALLOWED)]) == PRODUCES
+            std.sys.write_text(file_for("/cache", AT), "{ not what was written")?
+            assert read_with(by_direnv(), launched(), first) == PRODUCES
+        }
+    }
+}
+
+test "a kept capture is no way past a directory denied since" {
+    for calls in [
+        [asked_what_moved(""), at(STATUS, DENIED)].to_vec(),
+        [asked_what_moved("{\"PATH\":null}"), at(ENTER, "PATH=/usr/bin\0"), at(STATUS, DENIED)].to_vec(),
+    ] {
+        provide { std.sys.MemFs } {
+            let _ = read_with(by_direnv(), launched(), [at(ENTER, PRODUCED), at(STATUS, ALLOWED)])
+            assert read_with(by_direnv(), launched(), calls).starts_with("no environment")
+        }
+    }
+}
+
+test "a command other than direnv entering the directory is run every time, whatever the directory holds" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(AT)?
+        std.sys.write_text("$AT/.envrc", "use flake")?
+        let _ = read_with(by_direnv(), launched(), [at(ENTER, PRODUCED), at(STATUS, ALLOWED)])
+        for (program, args, typed) in [("nix", ["develop", "-c"].to_vec(), "nix develop -c env -0"), ("direnv", ["exec", "./tracker"].to_vec(), "direnv exec ./tracker env -0")] {
+            let project = bdi.config.Project { entered: .By { program: program.clone(), args: args.clone() }, ..checkout(AT) }
+            for _run in 0..2 { assert read_with(project, launched(), [at(typed, PRODUCED)]) == PRODUCES }
+        }
+    }
+}
+
+test "what a credential command says is asked for each time and never kept" {
+    provide { std.sys.MemFs } {
+        let project = bdi.config.Project { credential_command: .Some("say it"), ..by_direnv() }
+        let told = bdi.run.Env.of([("PATH", "/nix/bin:/usr/bin"), ("DIRENV_WATCHES", "these files")])
+        let first: Vec<bdi.run.Expected> = [at(ENTER, PRODUCED), at(STATUS, ALLOWED), bdi.run.Expected { env: told.clone(), ..at("sh -c say it", "hunter2\n") }]
+        assert read_with(project, launched(), first).contains("PASSWORD=hunter2")
+        let kept = std.sys.Fs.read_text(file_for("/cache", AT))?
+        assert kept.contains("these files") && !kept.contains("hunter2")
+        assert read_with(project, launched(), [asked_what_moved(""), at(STATUS, ALLOWED), bdi.run.Expected { env: told, ..at("sh -c say it", "hunter3\n") }]).contains("PASSWORD=hunter3")
+    }
+}
+
+priv fn on_a_server(kept_in: str) -> bdi.config.Project {
+    bdi.config.Project { name: "ark", tracker: .Server { address: bdi.config.Address { host: "db.example.invalid", port: 3306 }, database: "ark", user: "reader", kept_in: kept_in.clone() } }
+}
+
+const SERVER: str = "BEADS_DOLT_SERVER_DATABASE=ark BEADS_DOLT_SERVER_HOST=db.example.invalid BEADS_DOLT_SERVER_MODE=1 BEADS_DOLT_SERVER_PORT=3306 BEADS_DOLT_SERVER_USER=reader"
+
+test "where the config says a tracker is stands over what entering its directory says" {
+    provide { std.sys.MemFs } {
+        assert read_with(on_a_server("/cache/trackers/ark"), Started { credential: .Some("ambient"), ..launched() }, []) == "BEADS_DOLT_PASSWORD=ambient $SERVER"
+        let entered = bdi.config.Project { entered: .By { program: "mise", args: ["exec", "--"] }, ..on_a_server("/cache/trackers/ark") }
+        let elsewhere = "BEADS_DOLT_SERVER_DATABASE=dun\0BEADS_DOLT_SERVER_PORT=3307\0BEADS_DOLT_SERVER_USER=dun\0PATH=/mise/bin\0"
+        assert read_with(entered, launched(), [bdi.run.expects("/cache/trackers/ark", "mise exec -- env -0", elsewhere)]) == "$SERVER PATH=/mise/bin"
+        // A checkout keeps the database and the user it names for itself.
+        let near = bdi.config.Project { tracker: .Checkout { path: AT, server: .Some(bdi.config.Address { host: "127.0.0.1", port: 3310 }) }, ..by_direnv() }
+        let far = "BEADS_DOLT_SERVER_HOST=db.example.invalid\0BEADS_DOLT_SERVER_PORT=3306\0BEADS_DOLT_SERVER_DATABASE=ark\0"
+        assert read_with(near, Started { cache: .None, ..launched() }, [at(ENTER, far), at(STATUS, ALLOWED)]) == "BEADS_DOLT_SERVER_DATABASE=ark BEADS_DOLT_SERVER_HOST=127.0.0.1 BEADS_DOLT_SERVER_MODE=1 BEADS_DOLT_SERVER_PORT=3310"
+    }
+}
+
+test "a tracker on a server with nowhere to be read from is not read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("kept")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(dir.join("file")?, "")?
+        let project = bdi.config.Project { credential_command: .Some("say it"), ..on_a_server(dir.join("file/ark")?) }
+        assert read_with(project, launched(), []).starts_with("no environment")
+    }
+}
+
+test "what is kept is written whole, for its owner alone, however many write it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("kept")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for round in 0..20 {
+            let kept_in = dir.join("trackers/$round")?
+            let metadata = "$kept_in/.beads/metadata.json"
+            let seen = std.tasks.par_map([i for i in 0u64..8]) { _i =>
+                let written = try keep_for_a_server(kept_in)
+                written.is_ok() && (std.sys.Fs.read_text(metadata) ?? "") == ON_A_SERVER
+            }
+            assert seen.all({ one => one })
+        }
+        let cache = dir.join("cache")?
+        assert read_with(by_direnv(), Started { cache: .Some(cache.clone()), ..launched() }, [at(ENTER, PRODUCED), at(STATUS, ALLOWED)]) == PRODUCES
+        let file = file_for(cache, AT)
+        for (path, mode) in [(cache.clone(), 0x1c0u16), ("$cache/environments", 0x1c0), (file, 0x180)] { assert std.sys.Fs.stat(path)?.mode & 0x1ff == mode }
+    }
+}
+
+// The same, with commands that run.
+
+/// A project whose environment command is a script holding `body`, run by `mode`.
+priv fn entered_by_a_script(dir: str, body: str, mode: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let script = "$dir/enter-$mode"
+    if !body.is_empty() { std.sys.write_text(script, "#!/bin/sh\n$body\n")? }
+    let path = std.sys.Env.var("PATH") ?? "/bin"
+    provide { bdi.run.Runner.Live(bdi.run.Env.of([("PATH", path)])) } {
+        if !body.is_empty() { let _ = try bdi.run.Runner.run(bdi.run.Asked { program: "chmod", args: [mode.clone(), script.clone()] }) }
+        let project = bdi.config.Project { entered: .By { program: script.clone(), args: [] }, ..checkout(dir) }
+        match (try of_tracker(project, Started { cache: .None, ..launched() })) {
+            .Ok(env) => env.listed()
+            .Err(.NoEnvironment { error }) => error.clone() ?? "no reason"
+            .Err(.NoCredential) => "no credential"
+        }
+    }
+}
+
+test "an environment command that would not start says why, and one that failed says nothing of what it wrote" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("enter")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        assert entered_by_a_script(dir.path(), "exit 0", "644")? == "Permission denied (os error 13)"
+        assert entered_by_a_script(dir.path(), "", "755")? == "No such file or directory (os error 2)"
+        assert entered_by_a_script(dir.path(), "echo 'loaded as tekeli-li' >&2; exit 1", "755")? == "no reason"
+        assert entered_by_a_script(dir.path(), "echo hello; exec env -i K=v env -0", "755")? == "K=v"
+    }
+}
+
+test "every variable env writes is read back" {
+    provide { std.sys.Host } {
+        let odd = bdi.run.Env.of([("PATH", std.sys.Env.var("PATH") ?? "/bin"), ("LINES", "a\nb=c"), ("EMPTY", "")])
+        provide { bdi.run.Runner.Live(odd.clone()) } {
+            let read = variables(bdi.run.Runner.run(bdi.run.Asked { program: "env", args: ["-0"] })?)
+            assert value(read, "LINES") == "a\nb=c" && value(read, "EMPTY") == "" && value(read, "PATH") == value(odd, "PATH")
+        }
+    }
+}
+
+test "a direnv the project supplies is found from its own directory" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("enter")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        std.sys.write_text("$d/.envrc", "")?
+        std.sys.write_text("$d/direnv", "#!/bin/sh\nif [ \"$$1\" = exec ]; then printf 'FROM=here\\0'; else echo '$ALLOWED'; fi\n")?
+        let path = std.sys.Env.var("PATH") ?? "/bin"
+        provide { bdi.run.Runner.Live(bdi.run.Env.of([("PATH", ":$path")])) } {
+            let _ = bdi.run.Runner.run(bdi.run.Asked { program: "chmod", args: ["755", "$d/direnv"] })?
+            assert value(of_tracker(checkout(d), Started { cache: .None, ..launched() })?, "FROM") == "here"
+        }
+    }
+}
+
+test "an envrc that links to nothing is none" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("enter")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.symlink("gone", dir.join(".envrc")?)?
+        assert read_with(checkout(dir.path()), launched(), []) == ""
+    }
+}

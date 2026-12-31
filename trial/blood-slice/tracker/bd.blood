@@ -163,9 +163,12 @@ pub fn Opened.asked(o: Opened, patience: Patience, subcommand: Vec<str>) -> str 
 }
 
 priv fn Opened.tried(o: Opened, words: Vec<str>, by: u64) -> str needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
-    bdi.run.Runner.run(bdi.run.Asked {
-        program: "bd", args: words.clone(), cwd: .Some(o.directory.clone()), env: o.env.clone(), within: .Some(left_until(by))
-    })?
+    let asked = bdi.run.Asked { program: "bd", args: words.clone(), cwd: .Some(o.directory.clone()), env: o.env.clone(), within: .Some(left_until(by)) }
+    bdi.run.Runner.run(asked) catch {
+        // What is no text is found out before anything reads it, so only here is it known what it answers.
+        bdi.run.Failure.Unreadable { cause, .. } => fail .Unreadable { read: words[3].clone(), cause: cause.clone() }
+        _ => ?
+    }
 }
 
 priv fn after(at: u64, wait: std.time.Duration) -> u64 { at + std.num.max(wait.ns, 0).to_u64() }
