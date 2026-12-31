@@ -69,9 +69,11 @@ age by the browser's clock. Compare what the server sends, not what a browser
 shows.
 
 Hold it for a run that only reads. `bdi` tells whether a read is newer than a
-write, or than a bead being opened, by the clock that is held. Under it, beads
-can be shown as current before a write to them is read back, and an open bead
-never offers to release the claim of an agent that is gone.
+write, than a bead being opened or than a watch on one, by the clock that is
+held. Under it, beads can be shown as current before a write to them is read
+back, and an open bead never offers to release the claim of an agent that is
+gone. `bdi watch` calls a bead gone where its last read lacks it, without
+waiting for another.
 
 Left unset, it changes nothing. A value that is not an instant stops `bdi`
 before it reads anything.

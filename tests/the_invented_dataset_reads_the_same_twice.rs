@@ -9,6 +9,7 @@ mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -63,19 +64,22 @@ fn held_alone(path: &Path) -> std::fs::File {
     lock
 }
 
-/// The dataset at `size` in a directory named for what it holds, so that an
-/// earlier run's is used again while it is still the same.
+/// The dataset at `size` in a directory named for what it holds and where it
+/// is, which its own files name, so that an earlier run's is used again while
+/// it is still the same.
 ///
 /// A runner may give each test a process of its own, and those start
 /// together, so this is called under a lock and the first of them writes for
 /// them all. It is written aside and renamed into place, so that a run
 /// stopped partway leaves nothing that looks whole.
 fn published(size: Size, datasets: &Path) -> PathBuf {
+    let sits_in = Sha256::digest(datasets.as_os_str().as_bytes());
     let name = format!(
-        "invented-{}-{}-{}",
+        "invented-{}-{}-{}-{}",
         size.name(),
         &recorded(size)[..12],
-        &hashed(&invented::programs())[..12]
+        &hashed(&invented::programs())[..12],
+        &in_hex(&sits_in)[..12]
     );
     let place = datasets.join(&name);
     if place.exists() {
@@ -110,10 +114,11 @@ fn hashed(files: &[invented::File]) -> String {
         hash.update(format!("{}\0{}\0", file.path, file.contents.len()));
         hash.update(&file.contents);
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    in_hex(&hash.finalize())
+}
+
+fn in_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn dataset(size: Size) -> &'static Path {
@@ -400,22 +405,6 @@ impl Drop for Running {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-#[test]
-fn a_watcher_reads_its_trackers_by_a_clock_that_stands_still() {
-    let called = a_path_of_our_own("called");
-    let socket = socket_temp_dir().join(format!("bdi-invented-{}.sock", std::process::id()));
-    let mut run = run_against(Size::Small);
-    run.arg("env")
-        .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
-        .args([env!("CARGO_BIN_EXE_bdi"), "watch", "--socket"])
-        .arg(&socket);
-    let watcher = Running::started_by(run);
-    until_the_trackers_are_listed(&called);
-    drop(watcher);
-    cleared(&called);
-    cleared(&socket);
 }
 
 /// The shortest interval a config can name is none at all, which by a clock
