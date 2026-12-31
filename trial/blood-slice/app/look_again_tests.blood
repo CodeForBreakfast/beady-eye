@@ -233,7 +233,8 @@ test "a clock put back has the agents listed, and draws again" {
         let _ = v.reads(0, [harbour("p1")], CLAIMED_IN_P1)?
         let _ = v.reads(1, [harbour("p1")], CLAIMED_IN_P1)?
         assert v.asks(.Look, 2, [harbour("p1 idle")], [])?.seen.is_none()
-        assert v.asks(.Look, -60, [harbour("p1 idle")], [])?.seen.is_some()
+        let listed = v.asks(.Look, -60, [harbour("p1 idle")], [])?
+        assert listed.seen is .Some(seen) && seen.report.snapshot.of(.{ project: ARK, at: 1 }).agent is .Some(agent) && agent.status == .Idle
         // Even where the agents are as they were, what had run out may not have.
         let leased = "ark-7 in_progress lease:240"
         let v = left_open(only_ark())
@@ -460,6 +461,11 @@ test "a claim written since a silent session's last listing may be in a pane nob
         let _ = v.reads(3, [quay("p1\np2")], OPEN)?
         for second in [5i64, 6, 40] { assert orphans(v.reads(second, [quay("!")], claimed_at(4))?) == "" }
         assert orphans(v.asks(.Read(.Everything), 41, [quay("p1")], holding("ark", claimed_at(4)))?) == "ark-7.1"
+        // It is passed over just as well by a look for which another session was listed.
+        let v = left_open(only_ark())
+        let _ = v.reads(0, [quay("p1")], OPEN)?
+        let _ = v.reads(3, [quay("p1\np2"), harbour("")], OPEN)?
+        assert orphans(v.reads(5, [quay("!"), harbour("")], claimed_at(2))?) == ""
         // One from before that listing would have been in it.
         let v = left_open(only_ark())
         let _ = v.reads(0, [quay("p1")], OPEN)?

@@ -228,6 +228,8 @@ test "a tracker that has not moved is as fresh as the look that found it so, and
         let still = v.asks(.Read(.One(ARK)), 30, [harbour("p1")], [tables("a")])?
         assert still.asked_at == after(30) && still.read == [(ARK, Option.Some(after(7200)))].to_vec()
         assert still.seen.is_none() && v.standing.read_at[0] == .Some(after(30))
+        // It stands from then on, and not before.
+        assert v.asks(.Look, 31, [harbour("p1")], [])?.seen.is_none() && v.asks(.Look, 29, [harbour("p1")], [])?.seen.is_some()
         // A bead held back has come due, so it is asked what has changed though nothing has moved.
         let ready = holding("ark", "").filter { one => !one.typed.contains("list --all") }
         ready.append_cloned([tables("a"), changed("a", "")])
