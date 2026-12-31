@@ -231,12 +231,14 @@ fn draws_the_same(other: &Path, size: Size, dataset: &Dataset, steps: &[Step], q
     let mut both = SideBySide::read(dataset, bdi(), other, rows, time_to_read(size));
     both.walk(steps);
     both.quit(quits);
+    dataset.assert_every_call_was_answered();
 }
 
 fn prints_the_same(other: &Path, dataset: &Dataset) {
     for arguments in [&["--json"][..], &["--json", "--all"]] {
         json::assert_the_same(dataset, bdi(), other, arguments);
     }
+    dataset.assert_every_call_was_answered();
 }
 
 fn answers_the_same(other: &Path, size: Size, dataset: &Dataset) {
@@ -447,6 +449,17 @@ mod a_difference {
     }
 
     #[test]
+    fn in_what_bd_is_asked_is_told_though_the_json_is_the_same() {
+        let dataset = Dataset::written(Size::Small);
+        let other = a_bdi_that(
+            &dataset,
+            r#"bd -C "$HOME/kadath" close kad-1 2>/dev/null; exec "$bdi" "$@""#,
+        );
+        let told = told_by(|| prints_the_same(&other, &dataset));
+        assert!(told.contains("close kad-1"), "{told}");
+    }
+
+    #[test]
     fn in_how_it_exits_is_told_though_the_json_is_the_same() {
         let dataset = Dataset::written(Size::Small);
         let other = a_bdi_that(&dataset, r#""$bdi" "$@"; echo woe >&2; exit 3"#);
@@ -567,6 +580,7 @@ mod a_screen {
             ("\x1b[2ma", "\x1b[1ma"),
             ("\x1b[3ma", "a"),
             ("\x1b[9ma", "a"),
+            ("\x1b[5ma", "\x1b[6ma"),
             ("\x1b[4;58;5;1ma", "\x1b[4ma"),
             ("\x1b]8;;https://forge.invalid/1\x1b\\a", "a"),
             // Where the cursor is, and whether it is there.

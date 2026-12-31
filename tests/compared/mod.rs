@@ -98,6 +98,15 @@ impl Dataset {
         std::fs::remove_dir_all(herdr).expect("herdr is there to lose");
     }
 
+    /// Fail where `bd` was asked for something this has no answer to. A refusal
+    /// need not show in anything an executable goes on to print or draw.
+    #[track_caller]
+    pub fn assert_every_call_was_answered(&self) {
+        let unanswered = std::fs::read_to_string(self.directory.join("bd-unanswered"));
+        let unanswered = unanswered.unwrap_or_default();
+        assert_eq!(unanswered, "", "bd was asked what bdi does not ask it");
+    }
+
     /// Put `change` through the file at `path`, which holds JSON.
     fn rewrites(&self, path: &str, change: impl FnOnce(&mut Value)) {
         let path = self.directory.join(path);

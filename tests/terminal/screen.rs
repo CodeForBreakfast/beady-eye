@@ -10,6 +10,7 @@
 //! than passed over, because what it did to the screen is then unknown too.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use ratatui::style::{Color, Modifier};
 use ratatui::text::Span;
@@ -23,7 +24,7 @@ pub struct Look {
     pub underline: Color,
     pub attributes: Modifier,
     /// Where a link on the cell goes.
-    pub link: Option<String>,
+    pub link: Option<Arc<str>>,
 }
 
 const PLAIN: Look = Look {
@@ -454,14 +455,15 @@ impl Screen {
                 2 => self.look.attributes |= Modifier::DIM,
                 3 => self.look.attributes |= Modifier::ITALIC,
                 4 => self.look.attributes |= Modifier::UNDERLINED,
-                5 | 6 => self.look.attributes |= Modifier::SLOW_BLINK,
+                5 => self.look.attributes |= Modifier::SLOW_BLINK,
+                6 => self.look.attributes |= Modifier::RAPID_BLINK,
                 7 => self.look.attributes |= Modifier::REVERSED,
                 8 => self.look.attributes |= Modifier::HIDDEN,
                 9 => self.look.attributes |= Modifier::CROSSED_OUT,
                 22 => self.look.attributes -= Modifier::BOLD | Modifier::DIM,
                 23 => self.look.attributes -= Modifier::ITALIC,
                 24 => self.look.attributes -= Modifier::UNDERLINED,
-                25 => self.look.attributes -= Modifier::SLOW_BLINK,
+                25 => self.look.attributes -= Modifier::SLOW_BLINK | Modifier::RAPID_BLINK,
                 27 => self.look.attributes -= Modifier::REVERSED,
                 28 => self.look.attributes -= Modifier::HIDDEN,
                 29 => self.look.attributes -= Modifier::CROSSED_OUT,
@@ -496,7 +498,7 @@ impl Screen {
         match command {
             "8" => {
                 let to = rest.split_once(';').map_or("", |(_, to)| to);
-                self.look.link = (!to.is_empty()).then(|| to.to_string());
+                self.look.link = (!to.is_empty()).then(|| to.into());
                 true
             }
             "0" | "1" | "2" | "52" => true,

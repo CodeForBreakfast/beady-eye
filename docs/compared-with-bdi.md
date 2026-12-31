@@ -57,7 +57,7 @@ adds what no size of the dataset holds:
   [The invented dataset](invented-dataset.md#holding-the-clock-still) says what
   to do about the clock.
 - **Ask `bd` and `herdr` what `bdi` asks them.** The dataset refuses any other
-  call. Where a tracker cannot be read, the command that failed is in the JSON
+  call, and the suite fails an executable that asked `bd` one. Where a tracker cannot be read, the command that failed is in the JSON
   and on the screen, so it has to be spelt the same.
 - **Draw on the alternate screen,** opened with `CSI ? 1049 h`, and draw again
   when the terminal changes size.
