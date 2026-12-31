@@ -124,7 +124,7 @@ waiting() {
     a_write_from_the_bead_window_says_where_it_stands \
     loop_answers_during_a_collection \
     scoping \
-    signal_restores_the_terminal; do
+    signal_restores_the_terminal bdi_watch bdi_web; do
     timed waiting.csv "$name" cargo test --locked --test "$name" -- --test-threads=1
   done
 }

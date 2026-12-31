@@ -1,0 +1,4 @@
+Intel(R) Core(TM) Ultra 9 285H
+rustc 1.100.1 (20ddd0171 2026-11-25) (built from a source tarball)
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+bd version 1.3.4 (dev)
