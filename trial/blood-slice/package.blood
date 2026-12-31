@@ -5,5 +5,5 @@ Package {
     toolchain: "0.0.28"
     caps: [.Fs, .Process, .Env, .Stdio, .Tty, .Clock, .Scheduler]
     deps: []
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["unlockpt", "ptsname_r"] }
 }

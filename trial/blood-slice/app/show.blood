@@ -17,18 +17,18 @@ priv fn hears_of_no_changes() -> str needs { std.sys.Env } {
     "bdi: bdi cannot hear about changes, so every project is polled: $why"
 }
 
-/// Draws the tree until the reader leaves or a signal says to, and then ends the process: a bd
-/// still being waited for is no reason to stay.
-pub fn show(config: bdi.config.Config, started: bdi.environment.Started, filter: bdi.model.Filter, clock: Wall) -> u8
+/// Draws the tree of what `look_up` finds to read, until the reader leaves or a signal says to,
+/// and then ends the process: a bd still being waited for is no reason to stay.
+pub fn show(started: bdi.environment.Started, filter: bdi.model.Filter, clock: Wall, look_up: () -> Result<bdi.config.Config, bdi.Refusal>) -> u8
     needs {
         bdi.run.Runner, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Tty, std.sys.Poll, std.sys.Signals, std.tasks.Tasks,
         std.os.Libc, std.os.ExitCleanup,
     }
     fails { bdi.Refusal }
 {
-    // Held back before any thread starts, so that every thread holds them back too.
+    // Held back before any thread starts, so that every thread holds them back too. A signal goes
+    // to one that does not, and looking up the projects starts some.
     let signals = std.sys.Signals.open([.Hup, .Int, .Term]) catch { std.sys.IoError { kind, .. } => fail refused("asking to be told about signals", kind) }
-    std.sys.Stdio.eprintln(hears_of_no_changes())
     let poller = std.sys.Poll.open() catch {
         std.sys.IoError { kind, .. } => {
             let _ = try std.sys.Signals.close(move signals)
@@ -43,9 +43,20 @@ pub fn show(config: bdi.config.Config, started: bdi.environment.Started, filter:
     }
     let asks: std.sync.Channel<Ask> = std.sync.Channel.new(0)
     let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
+    let is_drawing = std.sync.Atomic.new(false)
+    let config = bdi.config.Config { projects: [] }
     let left: Result<(), std.sys.IoError> = .Ok(())
     scope {
-        let listener = fork { hear_a_signal(events, waker) }
+        let listener = fork { hear_a_signal(events, waker, is_drawing) }
+        match look_up() {
+            .Ok(found) => config = move found
+            .Err(refusal) => {
+                std.sys.Stdio.eprintln(refusal.told())
+                std.os.exit(1)
+            }
+        }
+        std.sys.Stdio.eprintln(hears_of_no_changes())
+        is_drawing.store(true, .Release)
         let collector = fork { collect(asks, events, waker, config, started, clock) }
         left = try drive(config, filter, clock, asks, events, mut poller)
         // Whatever is still running is let go with the process.
@@ -69,12 +80,15 @@ priv fn told_of(gone: std.sys.IoError) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Waits for a signal to stop and passes it on. The loop leaves by it, unless it is held up in
-/// writing to a terminal that takes nothing, when the process ends here instead.
-priv fn hear_a_signal(events: std.sync.Channel<Event>, waker: std.sys.Waker) needs { std.sys.Signals, std.sys.Clock, std.os.Libc } {
+/// writing to a terminal that takes nothing, when the process ends here instead. Before there is
+/// a loop it ends at once, with the status a shell gives a program that a signal ended.
+priv fn hear_a_signal(events: std.sync.Channel<Event>, waker: std.sys.Waker, is_drawing: std.sync.Atomic<bool>) needs { std.sys.Signals, std.sys.Clock, std.os.Libc } {
     let own = std.sys.Signals.open([.Hup, .Int, .Term]) catch { std.sys.IoError { .. } => return }
     loop {
         let heard: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(own, .None)
-        if heard is .Some(.Some(_)) { break }
+        let .Some(.Some(signal)) = heard else { continue }
+        if is_drawing.load(.Acquire) { break }
+        std.os.exit(128 + signal.number().to_u8())
     }
     let _ = events.try_send(.Signalled)
     waker.wake()

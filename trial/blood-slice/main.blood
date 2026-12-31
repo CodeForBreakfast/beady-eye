@@ -27,10 +27,10 @@ const CONFIG: str = ".config/beady-eye/config.toml"
 /// The config this run reads: the one under the reader's home, or what the directory `bdi` was
 /// started in says where there is none.
 priv fn config_here(started: bdi.environment.Started) -> bdi.config.Config
-    needs { bdi.run.Runner, std.sys.Fs, std.sys.Env, std.tasks.Tasks }
+    needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks }
     fails { bdi.Refusal }
 {
-    let home = std.sys.Env.var("HOME") ?? ""
+    let home = started.inherited.get("HOME") ?? ""
     let path = if home.is_empty() { "~/$CONFIG" } else { std.path.join(home, CONFIG) }
     let cwd = std.sys.Fs.resolve(".") catch { std.sys.IoError { kind, .. } => fail bdi.Refusal.of(kind.message()).under("finding the current directory") }
     let text: Option<str> = try {
@@ -43,7 +43,7 @@ priv fn config_here(started: bdi.environment.Started) -> bdi.config.Config
         std.Malformed { .. } => fail bdi.Refusal.of("stream did not contain valid UTF-8").under("reading the config at $path")
     }
     let .Some(text) = text else {
-        return bdi.discovery.from_directory(cwd, std.sys.Env.var("BDI_PROJECT")) catch {
+        return bdi.discovery.from_directory(cwd, started.inherited.get("BDI_PROJECT")) catch {
             refusal => fail refusal.under("there is no config at $path, so bdi read the current directory")
         }
     }
@@ -81,10 +81,10 @@ priv fn run(asked: Asked, started: bdi.environment.Started) -> u8
     fails { bdi.Refusal }
 {
     let wall = bdi.app.Wall.here()?
-    let config = config_here(started)?
     let filter: bdi.model.Filter = if asked.all { .All } else { .LiveAgents }
+    if !asked.json && bdi.terminal.is_there() { return bdi.app.show(started, filter, wall) { try config_here(started) }? }
+    let config = config_here(started)?
     if !asked.json {
-        if bdi.terminal.is_there() { return bdi.app.show(config, started, filter, wall)? }
         std.sys.Stdio.eprintln("bdi's view needs a terminal; re-run with --json")
         return NOT_ASKED_RIGHT
     }
