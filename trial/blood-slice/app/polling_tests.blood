@@ -1,0 +1,122 @@
+/// When each project is asked for, and which are waiting.
+namespace bdi.app
+
+priv fn elapsed(p: Polling, now: std.time.Timestamp) -> Option<i64> { if p.next(now) is .Some(at) { .Some((at.ns - START.ns) / 1_000_000_000) } else { .None } }
+
+/// Has `project` be read again at `second`, with what it holds standing until `until`.
+priv fn back(mut p: Polling, project: bdi.config.ProjectAt, second: i64, until: Option<i64>) {
+    let stands: Option<std.time.Timestamp> = if until is .Some(at) { .Some(after(at)) } else { .None }
+    p.came_back(configured(), [(project, stands)], after(second))
+}
+
+/// The projects asked for at `second` and not before.
+priv fn asked_at(mut p: Polling, second: i64) -> Vec<Wanted> {
+    let before = p.awaited.len()
+    p.ask_for_what_is_due(after(second))
+    [one.wanted for one in p.awaited.slice(before, p.awaited.len())]
+}
+
+test "nothing is asked for again while the first read is on its way" {
+    let p = Polling.new(configured(), .Moves, START)
+    let _ = p.sends(after(1))
+    assert asked_at(mut p, 1_000_000).is_empty()
+}
+
+test "what a read holds may have run out before it is back, and is asked for once" {
+    let p = read_once(configured())
+    back(mut p, ARK, 2, .Some(1))
+    assert asked_at(mut p, 2) == [Wanted.One(ARK)].to_vec()
+    p.awaited = []
+    // Until it is answered it is not asked for again, however long that is.
+    assert asked_at(mut p, 29).is_empty() && asked_at(mut p, 1_000_000) == [Wanted.One(DUN)].to_vec()
+    back(mut p, ARK, 1_000_001, .None)
+    assert asked_at(mut p, 1_000_030).is_empty() && asked_at(mut p, 1_000_031) == [Wanted.One(ARK)].to_vec()
+}
+
+test "each project is asked for from its own last read, whichever others are read between" {
+    let p = read_once(configured())
+    back(mut p, DUN, 12, .None)
+    assert elapsed(p, after(12)) == .Some(31) && asked_at(mut p, 31) == [Wanted.One(ARK)].to_vec() && asked_at(mut p, 41).is_empty() && asked_at(mut p, 42) == [Wanted.One(DUN)].to_vec()
+}
+
+test "a project read for something else puts its own asking off" {
+    let p = read_once(configured())
+    for second in [21i64, 41, 61] {
+        back(mut p, ARK, second, .None)
+        back(mut p, DUN, second, .None)
+        assert asked_at(mut p, second + 20).is_empty()
+    }
+    assert asked_at(mut p, 91).len() == 2
+}
+
+test "a project nobody polls asks for nothing but what runs out, and leaves its neighbour's asking alone" {
+    let config = configured()
+    config.projects[0].poll = .Never
+    let p = read_once(config)
+    assert asked_at(mut p, 1_000_000) == [Wanted.One(DUN)].to_vec()
+    p.came_back(config, [(ARK, .Some(after(1_000_010)))], after(1_000_001))
+    assert asked_at(mut p, 1_000_009).is_empty() && asked_at(mut p, 1_000_010) == [Wanted.One(ARK)].to_vec() && asked_at(mut p, 2_000_000).is_empty()
+}
+
+test "only a project nobody polls lapses, and only once it has been read" {
+    let config = configured()
+    config.projects[0].poll = .Never
+    let unread = Polling.new(config, .Moves, START)
+    unread.awaited = []
+    assert unread.asking(after(1_000_000)) == [bdi.view.Asking.No, bdi.view.Asking.No].to_vec() && unread.next(START).is_none()
+    let p = read_once(config)
+    // The other is polled at 31, before this one lapses at 61.
+    p.dues[1] = .None
+    assert elapsed(p, after(1)) == .Some(61) && elapsed(p, after(61)).is_none()
+    assert read_once(configured()).asking(after(1_000_000)) == [bdi.view.Asking.No, bdi.view.Asking.No].to_vec()
+}
+
+test "the longest wait the config can name is still a time the clock can hold" {
+    let most = "9223372036854775807"
+    let config = bdi.config.Config.from_toml("[[projects]]\nname = \"ark\"\npath = \"/srv/ark\"\n[tui]\nrefresh_seconds = $most\nunanswered_after_seconds = $most\nagent_refresh_seconds = $most\n", .None)?
+    let now = std.time.Timestamp { ns: 1_800_000_000 * 1_000_000_000 }
+    let p = Polling.new(config, .Moves, now)
+    assert p.sends(.{ ns: now.ns + 1_000_000_000 }) == .Some(.Everything)
+    p.is_answered()
+    p.came_back(config, [(ARK, .None)], now)
+    assert p.next(now) is .Some(at) && at.ns > now.ns
+    p.came_back(config, [(ARK, .Some(.{ ns: now.ns + 10 }))], now)
+    assert p.next(now) == .Some(.{ ns: now.ns + 10 }) && p.asking(now) == [bdi.view.Asking.No].to_vec()
+}
+
+test "a read that waits its turn keeps the wait it has, and one asked for while it is read has its own" {
+    let p = read_once(configured())
+    p.awaited = [Awaited { wanted: .One(ARK), asked_at: after(0) }]
+    p.is_sent = true
+    back(mut p, DUN, -25, .None)
+    assert asked_at(mut p, 5) == [Wanted.One(DUN)].to_vec()
+    // Come due again while it waits, it is not asked for again.
+    back(mut p, DUN, 5, .None)
+    assert asked_at(mut p, 35) == [Wanted.One(ARK)].to_vec()
+    assert [one.wanted for one in p.awaited] == [Wanted.One(ARK), .One(DUN), .One(ARK)].to_vec()
+    p.is_answered()
+    assert p.awaited[0].asked_at == after(5) && p.awaited[1].asked_at == after(35)
+    // The one that reaches the front has waited long enough to go, and is still said to be late.
+    assert p.asking(after(35)) == [bdi.view.Asking.Yes, bdi.view.Asking.Unanswered].to_vec()
+    assert p.sends(after(35)) == .Some(.One(DUN))
+    p.is_answered()
+    assert p.sends(after(36)) == .Some(.One(ARK))
+}
+
+test "a read goes out before the shortest patience has run out" {
+    let config = configured()
+    config.tui.unanswered_after = std.time.seconds(1)
+    let p = Polling.new(config, .Moves, START)
+    let assert .Some(goes) = p.next(START)
+    assert p.sends(goes) == .Some(.Everything) && p.asking(goes) == [bdi.view.Asking.Yes, bdi.view.Asking.Yes].to_vec()
+}
+
+test "an answer to nothing asked leaves what is waiting alone" {
+    let p = Polling.new(configured(), .Moves, START)
+    p.is_answered()
+    assert p.awaited.len() == 1
+    let _ = p.sends(after(1))
+    p.is_answered()
+    p.is_answered()
+    assert p.awaited.is_empty() && p.sends(after(2)).is_none()
+}
