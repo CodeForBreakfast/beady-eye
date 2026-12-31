@@ -6,8 +6,8 @@ pub struct Listing {
     held: Vec<Held> = []
     /// When the sessions were last asked for whatever was held.
     asked_at: Option<std.time.Timestamp> = .None
-    /// When herdr last listed its sessions.
-    heard_at: Option<std.time.Timestamp> = .None
+    /// When a view last went by the sessions herdr listed, whether they were asked for then or kept.
+    pub heard_at: Option<std.time.Timestamp> = .None
     /// When each place a session starts or stops in was last written to.
     stood: Map<str, Option<std.time.Timestamp>> = Map.new()
     /// The list of sessions may stand while none of those places is written to.
@@ -23,8 +23,11 @@ priv struct Held {
     heard_at: Option<std.time.Timestamp> = .None
     /// When its server started, as far as its socket says.
     started_at: Option<std.time.Timestamp> = .None
-    /// Since when panes may have come that nobody has seen, once it stops answering.
+    /// Since when panes may have come that nobody has seen: when it was last listed, once a view
+    /// has gone by that listing rather than ask it again.
     unseen_since: Option<std.time.Timestamp> = .None
+    /// It has been asked for its panes before.
+    is_known: bool = false
 }
 
 /// How far what is held will do for an answer.
@@ -75,6 +78,13 @@ priv fn Held.server_started_at(h: Held) -> Option<std.time.Timestamp> needs { st
     if h.socket is .Some(socket) { written_at(socket) } else { .None }
 }
 
+/// When what is held falls due to be asked for again, or nothing where `keeping` has it asked for
+/// now.
+pub fn Listing.due_at(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    if !l.is_recent(keeping, now) { return .None }
+    if l.asked_at is .Some(at) && keeping is .For(kept_for) { .Some(.{ ns: at.ns + kept_for.ns }) } else { .None }
+}
+
 /// Whether the sessions were asked recently enough for `keeping`. A clock put back says nothing
 /// of how long ago that was.
 priv fn Listing.is_recent(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> bool {
@@ -105,8 +115,23 @@ pub fn Listing.is_enough(l: Listing, keeping: Keeping, now: std.time.Timestamp) 
     true
 }
 
+/// The listing as it stands once a view has gone by it at `now` and asked for nothing.
+pub fn Listing.gone_by(l: Listing, now: std.time.Timestamp) -> Listing {
+    let next = l.clone()
+    next.heard_at = .Some(now)
+    for i in 0..next.held.len() { next.held[i].unseen_since = next.held[i].heard_at }
+    next
+}
+
 /// Asks herdr for whatever is not held.
 pub fn Listing.ask(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> Listing needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks } {
+    l.ask_since(l.heard_at, keeping, now)
+}
+
+/// The same where the last look before this one was at `heard_before`.
+pub fn Listing.ask_since(l: Listing, heard_before: Option<std.time.Timestamp>, keeping: Keeping, now: std.time.Timestamp) -> Listing
+    needs { bdi.run.Runner, std.sys.Fs, std.tasks.Tasks }
+{
     let next = l.clone()
     let is_recent = l.is_recent(keeping, now)
     if !is_recent { next.asked_at = .Some(now) }
@@ -115,24 +140,17 @@ pub fn Listing.ask(l: Listing, keeping: Keeping, now: std.time.Timestamp) -> Lis
             failure => {
                 next.provider = Provider.failing(failure)
                 next.may_stand = false
-                for i in 0..next.held.len() { next.held[i].forget() }
+                for i in 0..next.held.len() { next.held[i].heard_at = .None }
                 return next
             }
         }
     }
     next.heard_at = .Some(now)
-    let heard_before = l.heard_at
     next.held = std.tasks.par_map(next.held) { held => held.asked(is_recent, heard_before, now) }
     next.provider = .Answering([Session { name: held.name.clone(), is_answering: held.heard_at.is_some() } for held in next.held])
     // A server that is killed leaves its socket as it was, so only its silence says it has gone.
     if !next.held.all({ held => held.heard_at.is_some() }) { next.may_stand = false }
     next
-}
-
-/// Notes that the session's panes may have changed since it was heard.
-priv fn Held.forget(mut h: Held) {
-    if h.heard_at.is_some() { h.unseen_since = h.heard_at }
-    h.heard_at = .None
 }
 
 priv fn Listing.list_the_sessions(mut l: Listing) needs { bdi.run.Runner, std.sys.Fs } fails { bdi.run.Failure } {
@@ -161,14 +179,14 @@ const NEVER: std.time.Timestamp = std.time.Timestamp { ns: std.i64.MIN }
 priv fn Held.asked(h: Held, may_be_kept: bool, heard_before: Option<std.time.Timestamp>, now: std.time.Timestamp) -> Held
     needs { bdi.run.Runner, std.sys.Fs }
 {
-    if may_be_kept && h.stands() { return h.clone() }
+    if may_be_kept && h.stands() { return Held { unseen_since: h.heard_at, ..h.clone() } }
     let started_at = h.server_started_at()
-    let next = h.clone()
+    let next = Held { is_known: true, ..h.clone() }
     next.panes = panes_in(h.name) catch {
         _ => {
-            next.forget()
+            next.heard_at = .None
             // One never heard of had panes before anybody asked, where it was already running.
-            if h.panes.is_empty() && next.unseen_since.is_none() && started_at is .Some(started) && heard_before is .Some(heard) && started.ns < heard.ns {
+            if !h.is_known && started_at is .Some(started) && heard_before is .Some(heard) && started.ns < heard.ns {
                 next.unseen_since = .Some(started)
             }
             return next

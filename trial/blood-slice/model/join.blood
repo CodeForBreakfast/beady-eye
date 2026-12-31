@@ -81,6 +81,8 @@ pub struct Listed {
     /// The project each is in, whether or not this run reads it.
     pub places: Vec<Option<bdi.config.ProjectAt>>
     pub out_of_reach: OutOfReach
+    /// The ids named in a project by panes that are not here to be asked.
+    pub still_named: Vec<(bdi.config.ProjectAt, str)> = []
 }
 
 pub fn Listed.of(panes: Vec<bdi.agents.Pane>, config: bdi.config.Config, out_of_reach: OutOfReach) -> Listed {
@@ -99,6 +101,9 @@ pub fn Listed.named_in(l: Listed, project: bdi.config.ProjectAt) -> Vec<str> {
     let named: Vec<str> = []
     for i in 0..l.panes.len() {
         if l.places[i] == .Some(project) && l.panes[i].display_agent is .Some(id) { named.push(id.clone()) }
+    }
+    for (there, id) in l.still_named {
+        if there == project { named.push(id.clone()) }
     }
     named
 }

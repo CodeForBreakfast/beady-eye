@@ -206,7 +206,7 @@ pub fn Opened.differing(o: Opened, patience: Patience, commit: str) -> Option<Se
 /// Dolt's diff takes no parameter bound to it, so a commit goes into the statement only where it
 /// is a hash. A dependency moves the rows at both its ends, as each counts it. Nothing commits
 /// `leases`, so every live claim is in its diff.
-priv fn diff_from(commit: str) -> Option<str> {
+pub fn diff_from(commit: str) -> Option<str> {
     if commit.is_empty() || commit.len() > 64 { return .None }
     for b in std.bytes.of_str(commit) {
         if !std.text.is_ascii_alnum(b) { return .None }

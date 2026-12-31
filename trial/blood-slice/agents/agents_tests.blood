@@ -67,7 +67,7 @@ test "a session that stops answering hides the panes it last listed" {
         herdr_running()?
         let heard = provide { bdi.run.Runner.Script([session.clone(), bdi.run.says("herdr --session default agent list", AGENTS)], []) } { Listing {}.ask(.Nothing, at(100)) }
         assert heard.out_of_reach() == bdi.model.OutOfReach {}
-        let silent = provide { bdi.run.Runner.Script([session.clone()], []) } { heard.ask(.Nothing, at(120)) }
+        let silent = provide { bdi.run.Runner.Script([session.clone()], []) } { heard.gone_by(at(110)).ask(.Nothing, at(120)) }
         assert silent.panes().is_empty() && silent.provider == .Answering([Session { name: "default", is_answering: false }])
         let hidden = silent.out_of_reach()
         assert hidden.pane_ids.len() == 2 && hidden.agent_sessions.contains("s-1") && hidden.unseen_since == .Some(at(100))

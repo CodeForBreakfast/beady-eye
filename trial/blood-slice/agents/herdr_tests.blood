@@ -1,0 +1,145 @@
+/// What herdr's answers say, and when its list of sessions is asked for again.
+namespace bdi.agents
+
+/// The panes of `rows`, as a session called quay lists them.
+priv fn panes_of(rows: str) -> Vec<Pane> needs { std.sys.Fs } fails { bdi.run.Failure } {
+    provide { bdi.run.Runner.Script([bdi.run.says("herdr --session quay agent list", "{\"id\":\"cli:agent:list\",\"result\":{\"type\":\"agent_list\",\"agents\":[$rows]}}")], []) } { panes_in("quay")? }
+}
+
+test "a pane that has said nothing of itself is a pane" {
+    provide { std.sys.MemFs } {
+        let panes = panes_of(r#"{"pane_id":"p1","cwd":"/srv/ark","agent_status":"idle"}"#)?
+        assert panes == [Pane { key: PaneKey { session: "quay", id: "p1" }, cwd: "/srv/ark", status: .Idle }]
+        assert panes[0].live_agent_session().is_none()
+    }
+}
+
+test "a pane is captioned by the label for the state it is in, and by its title where there is none" {
+    let labels = r#""title":"a title","state_labels":{"idle":"resting","working":"splicing"}"#
+    provide { std.sys.MemFs } {
+        for (status, caption) in [("idle", "resting"), ("working", "splicing"), ("blocked", "a title")] {
+            assert panes_of("{\"pane_id\":\"p1\",\"cwd\":\"/\",\"agent_status\":\"$status\",$labels}")?[0].caption == .Some(caption.clone())
+        }
+    }
+}
+
+test "each state herdr reports is read and written as herdr spells it" {
+    provide { std.sys.MemFs } {
+        for (written, status) in [("idle", Status.Idle), ("working", .Working), ("blocked", .Blocked), ("done", .Done), ("hibernating", .Other("hibernating"))] {
+            let pane = panes_of("{\"pane_id\":\"p1\",\"cwd\":\"/\",\"agent_status\":\"$written\"}")?[0].clone()
+            assert pane.status == status && pane.status.written() == written
+        }
+    }
+}
+
+test "an agent session outlives its agent and is then nobody's" {
+    provide { std.sys.MemFs } {
+        let session = r#""agent_session":{"agent":"claude","kind":"id","source":"hook","value":"s-1"}"#
+        let left = panes_of("{\"pane_id\":\"p1\",\"cwd\":\"/\",\"agent_status\":\"idle\",$session}")?[0].clone()
+        assert left.agent_session == .Some("s-1") && left.live_agent_session().is_none()
+    }
+}
+
+/// Answers for any session with no panes, and refuses a command run anywhere or with anything of
+/// its own.
+priv layer Runner.Bare(): bdi.run.Runner {
+    fn run(asked: bdi.run.Asked) -> str fails { bdi.run.Failure } {
+        if asked.cwd.is_some() || !asked.env.values.is_empty() { fail .Unplaced { command: "", said: "it is told something" } }
+        if asked.args.contains("--session") { "{\"result\":{\"agents\":[]}}" } else { "{\"sessions\":[]}" }
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}
+
+test "herdr is asked in no project's directory and with nobody's credential" {
+    provide { std.sys.MemFs, Runner.Bare() } { assert sessions()?.running.is_empty() && panes_in("quay")?.is_empty() }
+}
+
+test "a list of sessions that is not one says which question it was the answer to" {
+    provide { bdi.run.Runner.Script([bdi.run.says("herdr session list --json", "not json at all")], []) } {
+        assert (try sessions()).err() is .Some(.Unreadable { read, .. }) && read == "session list"
+    }
+}
+
+// The list of sessions stands while no place one starts or stops in is written to.
+
+priv fn kept_in(name: str, directory: str) -> str { "{\"name\":\"$name\",\"running\":true,\"session_dir\":\"$directory\",\"socket_path\":\"$directory/herdr.sock\"}" }
+
+priv fn socket(directory: str, started: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(directory)?
+    std.sys.write_text("$directory/herdr.sock", "")?
+    std.sys.Fs.set_times("$directory/herdr.sock", .Omit, .At { value: at(started) })?
+}
+
+/// Asks again at `second`, when herdr would list `sessions` and each of them would answer.
+priv fn heard(l: Listing, second: i64, sessions: str) -> Listing needs { std.sys.Fs, std.tasks.Tasks } {
+    let none = "{\"result\":{\"agents\":[]}}"
+    let script: Vec<bdi.run.Scripted> = [bdi.run.says("herdr session list --json", "{\"sessions\":[$sessions]}")]
+    for name in ["default", "quay", "harbour"] { script.push(bdi.run.says("herdr --session $name agent list", none)) }
+    provide { bdi.run.Runner.Script(move script, []) } { l.ask(TEN_SECONDS, at(second)) }
+}
+
+priv fn named(l: Listing) -> str {
+    let names: Vec<str> = [held.name.clone() for held in l.held]
+    std.text.join(names, " ")
+}
+
+test "the first list says where to look, and the second is kept until a session starts or stops" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let quay = kept_in("quay", "/h/sessions/quay")
+        socket("/h/sessions/quay", 1)?
+        let first = heard(Listing {}, 100, quay)
+        // The list is asked for once more, and what the session listed is not.
+        assert !first.is_enough(TEN_SECONDS, at(101))
+        let second = heard(first, 101, quay)
+        assert second.is_enough(TEN_SECONDS, at(102)) && named(heard(second, 102, "")) == "quay"
+        std.sys.Fs.remove("/h/sessions/quay/herdr.sock")?
+        let stopped = heard(second, 103, "")
+        assert named(stopped) == ""
+    }
+}
+
+test "the first session to be given a name is found beside the default one" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        socket("/h", 1)?
+        std.sys.Fs.make_dir_all("/h/sessions")?
+        let default = kept_in("default", "/h")
+        let settled = heard(heard(Listing {}, 100, default), 101, default)
+        let both = "$default,${kept_in("quay", "/h/sessions/quay")}"
+        assert named(heard(settled, 102, both)) == "default"
+        std.sys.Fs.set_times("/h/sessions", .Omit, .At { value: at(103) })?
+        assert named(heard(settled, 103, both)) == "default quay"
+    }
+}
+
+test "herdr with no session running is asked every time" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        socket("/h", 1)?
+        let none = heard(heard(Listing {}, 100, ""), 101, "")
+        assert none.provider == .Answering([]) && !none.is_enough(TEN_SECONDS, at(102)) && named(heard(none, 102, kept_in("default", "/h"))) == "default"
+    }
+}
+
+test "a session herdr says too little of has every one listed again, and leaves the others as they were" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        socket("/h", 1)?
+        let both = "${kept_in("default", "/h")},{\"name\":\"quay\",\"running\":true}"
+        let l = heard(heard(Listing {}, 100, both), 101, both)
+        assert !l.is_enough(TEN_SECONDS, at(102)) && [held.started_at.is_some() for held in l.held] == [true, false].to_vec()
+        // The one that stands is not asked for its panes: were it, it would be dated now.
+        assert [held.heard_at for held in l.held] == [Option.Some(at(100)), .Some(at(101))].to_vec()
+    }
+}
+
+test "a session whose server has started again is asked afresh, and one that was killed has the list asked for" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        socket("/h", 1)?
+        let default = kept_in("default", "/h")
+        let l = heard(heard(Listing {}, 100, default), 101, default)
+        socket("/h", 102)?
+        assert !l.is_enough(TEN_SECONDS, at(103)) && heard(l, 103, default).held[0].heard_at == .Some(at(103))
+        // Killed, it leaves its socket as it was.
+        let silent = provide { bdi.run.Runner.Script([bdi.run.says("herdr session list --json", "{\"sessions\":[$default]}")], []) } { l.ask(.Nothing, at(104)) }
+        assert named(silent) == "default" && !silent.is_enough(TEN_SECONDS, at(105)) && named(heard(silent, 105, "")) == ""
+    }
+}
