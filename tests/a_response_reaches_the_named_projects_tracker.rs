@@ -78,6 +78,7 @@ fn bdi_given(
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env("XDG_RUNTIME_DIR", home)
         .envs(tracker.environment())
         .envs(exported.iter().copied())

@@ -76,6 +76,7 @@ fn started(
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR")
         .envs(runtime_dir.map(|dir| ("XDG_RUNTIME_DIR", dir)))
         .envs(tracker.environment())

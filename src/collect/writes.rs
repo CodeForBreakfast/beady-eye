@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 
 use chrono::{DateTime, Utc};
 
+use crate::clock;
 use crate::collect::bd::{self, Write};
 use crate::collect::run::{self, Env, RealRunner, RunFailure};
 use crate::config::Project;
@@ -74,7 +75,7 @@ impl Writer {
             {
                 let (refused, at) = match make(&project, &write.asked(&bead.id, &given)) {
                     Ok(at) => (None, at),
-                    Err(why) => (Some(format!("{why:#}")), Utc::now()),
+                    Err(why) => (Some(format!("{why:#}")), clock::now()),
                 };
                 let wrote = Wrote {
                     bead,
@@ -129,7 +130,7 @@ fn written(
         &[],
         None,
         watcher,
-        |argv, env| made("bd", argv, Some(&project.path), env).map(|()| Utc::now()),
+        |argv, env| made("bd", argv, Some(&project.path), env).map(|()| clock::now()),
         |_| true,
     )
 }

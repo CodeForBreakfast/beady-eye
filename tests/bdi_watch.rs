@@ -69,6 +69,7 @@ fn bdi_watch(home: &Path, tracker: &ShimmedTracker) -> Command {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env("XDG_RUNTIME_DIR", home)
         .envs(tracker.environment())
         .stdout(Stdio::null())
@@ -636,6 +637,7 @@ fn a_bd_that_could_not_be_started_says_its_command_and_the_systems_error() {
         .env("HOME", &home)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env("BEADS_DOLT_PASSWORD", PASSWORD)
         .envs(tracker.environment())
         .env("PATH", &path)
@@ -1186,6 +1188,7 @@ fn a_one_shot(home: &Path, tracker: &ShimmedTracker, args: &[&str]) -> Command {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .envs(tracker.environment());
     command
 }
@@ -1363,6 +1366,7 @@ fn a_web_beside(home: &Path, tracker: &ShimmedTracker) -> (Web, String) {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env("XDG_RUNTIME_DIR", home)
         .envs(tracker.environment())
         .stdout(Stdio::piped())
@@ -1496,6 +1500,7 @@ fn bdi_bd(home: &Path, tracker: &ShimmedTracker, write: &str) -> Output {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .envs(tracker.environment())
         .output()
         .expect("bdi runs")

@@ -44,6 +44,7 @@ fn bdi(cwd: &Path, environment: &[(String, String)]) -> Output {
         .env("HOME", cwd)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .envs(environment.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .expect("bdi runs")
