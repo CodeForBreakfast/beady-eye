@@ -247,6 +247,11 @@ fn a_key_the_config_allows_is_set_and_cleared_on_every_bead_named() {
         assert_eq!(said(&out.stdout), "✓\n", "{write:?}");
     }
     assert_eq!(tracker.calls(), spelled);
+    let arguments = tracker.arguments();
+    assert!(
+        arguments.iter().any(|argument| argument == sentence),
+        "the sentence reaches bd as one argument: {arguments:?}"
+    );
 }
 
 #[test]
