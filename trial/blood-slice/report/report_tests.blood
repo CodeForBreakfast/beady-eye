@@ -446,3 +446,13 @@ test "a loop is named by the bead it is cut at" {
         assert part(json, "trees.0.cycles") == r#"["ark-1"]"# && part(json, "trees.0.nodes.2").starts_with("nothing")
     }
 }
+
+test "a nesting thousands deep, each bead of it waiting on the root, is printed whole" {
+    let deep: u64 = 3000
+    let rows: Vec<str> = ["{\"id\":\"ark-0\",\"title\":\"\",\"status\":\"open\"}"]
+    for i in 1..deep { rows.push("{\"id\":\"ark-$i\",\"title\":\"\",\"status\":\"open\",\"parent\":\"ark-${i - 1}\",\"dependencies\":[{\"depends_on_id\":\"ark-${i - 1}\",\"type\":\"parent-child\"},{\"depends_on_id\":\"ark-0\",\"type\":\"blocks\"}]}") }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let json = printed(ARK, holding(""), [ark("[${std.text.join(rows, ",")}]")], .All)?
+        assert json.contains("\"total\": $deep,") && json.contains("\"depth\": ${deep - 1},") && json.split("\"edge\": ").len() == deep + 1
+    }
+}

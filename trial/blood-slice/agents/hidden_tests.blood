@@ -15,17 +15,17 @@ test "a silent session hides its panes and the agents still in them, and the lon
         herdr_running()?
         std.sys.Fs.make_dir_all("/q/sessions")?
         std.sys.write_text("/q/herdr.sock", "")?
-        // A look goes by each listing before the next is asked for, and what comes after it is unseen.
+        // A look goes by each listing before the next is asked for, and what comes after is unseen.
         let both = provide { bdi.run.Runner.Script([sessions.clone(), home.clone(), quay.clone()], []) } { Listing {}.ask(.Nothing, at(100)).gone_by(at(110)) }
         let one = provide { bdi.run.Runner.Script([sessions.clone(), quay], []) } { both.ask(.Nothing, at(130)) }
         let hidden = one.out_of_reach()
         assert hidden.pane_ids.contains("w1:p1") && hidden.pane_ids.contains("w1:p2") && hidden.pane_ids.len() == 2
         assert hidden.agent_sessions.contains("here") && hidden.agent_sessions.len() == 1 && hidden.unseen_since == .Some(at(100))
         // The other last answered later, whichever is listed first.
-        let neither = provide { bdi.run.Runner.Script([sessions.clone()], []) } { one.gone_by(at(140)).ask(.Nothing, at(145)) }
+        let neither = provide { bdi.run.Runner.Script([sessions.clone()], []) } { one.ask(TEN_SECONDS, at(135)).ask(.Nothing, at(145)) }
         assert neither.out_of_reach().unseen_since == .Some(at(100))
         let other = provide { bdi.run.Runner.Script([sessions.clone(), home], []) } { both.ask(.Nothing, at(130)) }
-        let turned = provide { bdi.run.Runner.Script([sessions], []) } { other.gone_by(at(140)).ask(.Nothing, at(145)) }
+        let turned = provide { bdi.run.Runner.Script([sessions], []) } { other.ask(TEN_SECONDS, at(135)).ask(.Nothing, at(145)) }
         assert other.out_of_reach().unseen_since == .Some(at(100)) && turned.out_of_reach().unseen_since == .Some(at(100))
     }
 }
