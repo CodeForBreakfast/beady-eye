@@ -545,6 +545,7 @@ mod a_screen {
             ("abc\x1b[2D\x1b[K\x1b[1;4H", "a  "),
             ("a\x1b[31;1m ", "a "),
             ("\x1b[7;41m ", "\x1b[7;42m "),
+            ("\x1b[7;31m ", "\x1b[41m "),
             ("\x1b[58;5;1ma", "a"),
             // A row filled to its end, and the one after it.
             ("0123456789a", "0123456789\r\na"),
@@ -562,6 +563,7 @@ mod a_screen {
             ("\x1b[31ma", "\x1b[91ma"),
             ("\x1b[41m ", " "),
             ("\x1b[7m ", " "),
+            ("\x1b[7;31m ", "\x1b[7;32m "),
             ("\x1b[4m ", " "),
             ("\x1b[1ma", "a"),
             ("\x1b[2ma", "\x1b[1ma"),

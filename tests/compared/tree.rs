@@ -73,6 +73,21 @@ impl Drawing {
     /// Bring what is shown up to what has been written.
     fn look(&mut self) {
         let heard = self.driven.heard_since(&mut self.heard);
+        self.takes(&heard);
+    }
+
+    /// Change the terminal's size, with what was written for the old size
+    /// shown at that one.
+    fn resize(&mut self, rows: u16, columns: u16) -> Mark {
+        let resized = self.driven.resize(rows, columns);
+        let heard = self.driven.heard_until(&mut self.heard, resized);
+        self.takes(&heard);
+        self.screen.resize(rows, columns);
+        self.shows = self.screen.seen();
+        resized
+    }
+
+    fn takes(&mut self, heard: &[u8]) {
         assert!(
             !self.driven.has_said_too_much(),
             "{} never stops drawing",
@@ -81,7 +96,7 @@ impl Drawing {
         if heard.is_empty() {
             return;
         }
-        self.screen.take(&heard);
+        self.screen.take(heard);
         let unknown = self.screen.not_understood();
         assert!(
             unknown.is_empty(),
@@ -115,10 +130,11 @@ impl SideBySide {
         };
         let foot = usize::from(rows) - 1;
         let start = both.bdi.driven.start();
-        both.wait(reading, "bdi has read every project", |bdi, _| {
-            bdi.driven.has_answered(start)
-                && !bdi.shows.row(foot).is_empty()
-                && !bdi.shows.text().contains(BEING_READ)
+        let has_read = |drawing: &Drawing| {
+            !drawing.shows.row(foot).is_empty() && !drawing.shows.text().contains(BEING_READ)
+        };
+        both.wait(reading, "both have read every project", |bdi, other| {
+            bdi.driven.has_answered(start) && has_read(bdi) && has_read(other)
         });
         // The band is under the tree, so until it is gone only the top of the
         // screen is the same with a band and without.
@@ -172,12 +188,8 @@ impl SideBySide {
     fn resize(&mut self, rows: u16, columns: u16) {
         self.done.push(format!("resized to {rows}x{columns}"));
         let before = self.bdi.shows.clone();
-        let [since, _] = [&mut self.bdi, &mut self.other].map(|drawing| {
-            drawing.look();
-            drawing.screen.resize(rows, columns);
-            drawing.shows = drawing.screen.seen();
-            drawing.driven.resize(rows, columns)
-        });
+        let since = self.bdi.resize(rows, columns);
+        self.other.resize(rows, columns);
         self.wait_for_the_answer(since, ANSWERING, |now| before != *now);
     }
 

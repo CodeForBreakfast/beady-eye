@@ -61,6 +61,8 @@ adds what no size of the dataset holds:
   and on the screen, so it has to be spelt the same.
 - **Draw on the alternate screen,** opened with `CSI ? 1049 h`, and draw again
   when the terminal changes size.
+- **Mark a project `⠋` until it is read,** as `bdi` does while its clock is
+  held. The suite types nothing until no mark is left on either screen.
 - **Take these keys:**
 
   | | |

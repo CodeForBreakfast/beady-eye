@@ -547,12 +547,22 @@ impl Driven {
     /// What `bdi` has written after `since`, with `since` moved on past it, so
     /// that a test keeping up with a long run copies each byte once.
     pub fn heard_since(&self, since: &mut Mark) -> Vec<u8> {
+        self.heard_between(since, None)
+    }
+
+    /// The same, and nothing written after `until`.
+    pub fn heard_until(&self, since: &mut Mark, until: Mark) -> Vec<u8> {
+        self.heard_between(since, Some(until.at))
+    }
+
+    fn heard_between(&self, since: &mut Mark, until: Option<usize>) -> Vec<u8> {
         let said = self.said.lock().expect("the drain is running");
-        let heard = said[since.at..]
+        let until = until.unwrap_or(said.len());
+        let heard = said[since.at..until]
             .iter()
             .flat_map(|said| said.bytes.iter().copied())
             .collect();
-        since.at = said.len();
+        since.at = until;
         heard
     }
 

@@ -67,9 +67,14 @@ impl Cell {
             look.text = Color::Reset;
             look.attributes = Modifier::empty();
         }
-        // Reversed, it is filled with the colour its text would have had.
+        // Reversed, it is filled with the colour its text would have had, as
+        // a background of that colour fills it.
         if seen.text == " " && shows == Modifier::REVERSED {
-            look.background = Color::Reset;
+            look.background = look.text;
+            if look.text != Color::Reset && look.attributes == Modifier::REVERSED {
+                look.attributes = Modifier::empty();
+            }
+            look.text = Color::Reset;
         }
         if !look.attributes.contains(Modifier::UNDERLINED) {
             look.underline = Color::Reset;
