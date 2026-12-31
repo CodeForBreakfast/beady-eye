@@ -13,12 +13,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Output};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use beady_eye::collect::changes::testing::socket_temp_dir;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, DurationRound, Utc};
 use invented::{Size, CLOCK};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -49,9 +49,9 @@ static WRITTEN: LazyLock<HashMap<Size, PathBuf>> = LazyLock::new(|| {
 /// earlier figure and recorded output one of a different dataset.
 fn recorded(size: Size) -> &'static str {
     match size {
-        Size::Small => "1649176bc6fb79b6436b550bf609875cdcdd2c97d7501b2737f4b635a4f77ce0",
-        Size::Typical => "15da65996044388e59594a1cf08d9ebb77a6deec624a7caa24acc1904dce4767",
-        Size::Large => "d7d0c09a1c0fef1a319de06023a9684738a9b7c10946acf7749a212ea94175a9",
+        Size::Small => "beee34444ee3f2b3b1dfa53625fab2e3431f9fcb0c83858b765c04f8bab14fab",
+        Size::Typical => "8a3010292b82775c29e6ebeeebf196e0377731d76d92f48137585aa927b6db27",
+        Size::Large => "1abf7688d453ab6d2c9303ad0acc8fbe57d308570c8f16ed961cfad5d2efe6bb",
     }
 }
 
@@ -169,7 +169,7 @@ fn assert_two_runs_write_the_same(size: Size, asked: &str) {
 }
 
 /// The mark of a project whose read is on its way. It turns by the clock, so
-/// one that stands still leaves it at this.
+/// one that stands still on the hour leaves it at this.
 const BEING_READ: &str = "⠋";
 
 /// The whole screen, once no project on it is being read and `bdi` has drawn
@@ -362,6 +362,52 @@ fn nothing_happens_to_a_bead_before_it_is_created() {
 }
 
 #[test]
+fn nothing_happens_to_a_bead_after_it_was_last_updated() {
+    for size in Size::ALL {
+        for (project, beads) in listings(size) {
+            for bead in beads {
+                let id = bead["id"].as_str().expect("a bead has an id");
+                let comments = answer(size, &project, &format!("comments {id} --json"));
+                let happened = ["started_at", "closed_at"]
+                    .map(|key| bead[key].clone())
+                    .into_iter()
+                    .chain(
+                        comments
+                            .into_iter()
+                            .flatten()
+                            .map(|comment| comment["created_at"].clone()),
+                    );
+                for at in happened {
+                    assert!(
+                        at.as_str() <= bead["updated_at"].as_str(),
+                        "something happened at {at} to {bead}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ready_beads_are_listed_by_priority_and_then_oldest_first() {
+    for size in Size::ALL {
+        for project in names_in(&dataset(size).join("bd")) {
+            for asked in ["ready", "ready --type gate"] {
+                let ready = answer(size, &project, &format!("{asked} --brief --limit 0 --json"))
+                    .expect("what is ready is listed");
+                let order = |bead: &Value| {
+                    (
+                        bead["priority"].as_u64(),
+                        bead["created_at"].as_str().map(str::to_string),
+                    )
+                };
+                assert!(ready.is_sorted_by_key(order), "{asked} in {project}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_dependency_is_made_once_both_of_its_beads_are() {
     for size in Size::ALL {
         let beads: Vec<Value> = listings(size)
@@ -427,13 +473,13 @@ fn nothing_is_polled_by_a_clock_that_stands_still_however_short_the_interval() {
     run.arg(directory.join("run"))
         .arg("env")
         .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
-        .args([env!("CARGO_BIN_EXE_bdi"), "web", "--listen", "127.0.0.1:0"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let web = Running::started_by(run);
-    until_the_trackers_are_listed(&called);
+        .arg(env!("CARGO_BIN_EXE_bdi"));
+    let mut tree = Driven::started_by(run, ROWS, COLS);
+    drawn_once_all_is_read(&mut tree);
     std::thread::sleep(Duration::from_millis(1500));
-    drop(web);
+    let resized = tree.resize(ROWS, COLS);
+    tree.answer_to(resized, PATIENCE);
+    drop(tree);
     let calls = std::fs::read_to_string(&called).expect("the calls are kept");
     cleared(&directory);
     assert_eq!(
@@ -443,8 +489,8 @@ fn nothing_is_polled_by_a_clock_that_stands_still_however_short_the_interval() {
     );
 }
 
-/// A project that never polls is vouched for only by the watcher, whose clock
-/// here stands a day before the tree's.
+/// A project that never polls is vouched for only by the watcher, which runs
+/// by the machine's clock. The tree's here stands a day and a half ahead of it.
 #[test]
 fn what_lapsed_before_the_clock_was_stopped_is_drawn_as_lapsed() {
     let directory = a_path_of_our_own("lapsed");
@@ -462,29 +508,31 @@ fn what_lapsed_before_the_clock_was_stopped_is_drawn_as_lapsed() {
     );
     std::fs::write(&config, watched).expect("the config is ours to write");
 
-    let clock: DateTime<Utc> = CLOCK.parse().expect("it is an instant");
-    let standing_at = |at: DateTime<Utc>, arguments: &[&str]| {
+    let bdi_by = |clock: &[&str], arguments: &[&str]| {
         let mut run = Command::new("sh");
         run.arg(directory.join("run"))
             .arg("env")
-            .arg(format!("BDI_CLOCK_STANDS_AT={}", at.to_rfc3339()))
+            .args(clock)
             .arg(env!("CARGO_BIN_EXE_bdi"))
             .args(arguments);
         run
     };
-    let yesterday = clock - chrono::TimeDelta::days(1);
-    let watcher = Running::started_by(standing_at(yesterday, &["watch"]));
+    let watcher = Running::started_by(bdi_by(&["-u", "BDI_CLOCK_STANDS_AT"], &["watch"]));
+    let ahead = (Utc::now() + chrono::TimeDelta::hours(36))
+        .duration_trunc(chrono::TimeDelta::hours(1))
+        .expect("the hour is an instant");
+    let held = format!("BDI_CLOCK_STANDS_AT={}", ahead.to_rfc3339());
     // A snapshot the watcher made carries the watcher's time.
     let giving_up = Instant::now() + PATIENCE;
     let made_at = || {
-        let written = written_by(standing_at(clock, &["--json"]));
+        let written = written_by(bdi_by(&[&held], &["--json"]));
         generated_at(&serde_json::from_slice(&written).expect("bdi writes JSON"))
     };
-    while made_at() != yesterday {
+    while made_at() == ahead {
         assert!(Instant::now() < giving_up, "the watcher never answered");
     }
 
-    let mut tree = Driven::started_by(standing_at(clock, &[]), ROWS, COLS);
+    let mut tree = Driven::started_by(bdi_by(&[&held], &[]), ROWS, COLS);
     let drawn = terminal::rows_drawn(&drawn_once_all_is_read(&mut tree)).join("\n");
     drop(tree);
     drop(watcher);
@@ -504,9 +552,9 @@ mod asleep {
 
     const WATCHED_FOR: Duration = Duration::from_secs(3);
 
-    /// A run whose clock stands just short of the next deferral or lease to
+    /// A tree whose clock stands just short of the next deferral or lease to
     /// run out.
-    fn just_short_of_an_expiry(arguments: &[&str], called: &Path) -> Command {
+    fn just_short_of_an_expiry() -> Command {
         let next = listings(Size::Small)
             .into_iter()
             .flat_map(|(_, beads)| beads)
@@ -524,9 +572,7 @@ mod asleep {
         let mut run = run_against(Size::Small);
         run.arg("env")
             .arg(format!("BDI_CLOCK_STANDS_AT={}", just_short.to_rfc3339()))
-            .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
-            .arg(env!("CARGO_BIN_EXE_bdi"))
-            .args(arguments);
+            .arg(env!("CARGO_BIN_EXE_bdi"));
         run
     }
 
@@ -563,47 +609,9 @@ mod asleep {
 
     #[test]
     fn a_tree_does_not_wait_for_an_expiry_its_clock_never_reaches() {
-        let called = a_path_of_our_own("tree-called");
-        let run = just_short_of_an_expiry(&[], &called);
-        let mut bdi = Driven::started_by(run, ROWS, COLS);
+        let mut bdi = Driven::started_by(just_short_of_an_expiry(), ROWS, COLS);
         bdi.read_until("✓".as_bytes(), PATIENCE);
         assert_it_sleeps(bdi.pid() as u32);
-        drop(bdi);
-        cleared(&called);
-    }
-
-    #[test]
-    fn a_web_server_does_not_wait_for_an_expiry_its_clock_never_reaches() {
-        let called = a_path_of_our_own("web-called");
-        let mut run = just_short_of_an_expiry(&["web", "--listen", "127.0.0.1:0"], &called);
-        run.stdout(Stdio::null()).stderr(Stdio::null());
-        let web = Running::started_by(run);
-        until_the_trackers_are_listed(&called);
-        assert_it_sleeps(web.0.id());
-        drop(web);
-        cleared(&called);
-    }
-
-    #[test]
-    fn a_watcher_does_not_wait_for_an_expiry_its_clock_never_reaches() {
-        let called = a_path_of_our_own("watch-called");
-        let socket = socket_temp_dir().join(format!("bdi-asleep-{}.sock", std::process::id()));
-        let path = socket.to_str().expect("the path is text");
-        let run = just_short_of_an_expiry(&["watch", "--socket", path], &called);
-        let watcher = Running::started_by(run);
-        until_the_trackers_are_listed(&called);
-        assert_it_sleeps(watcher.0.id());
-        drop(watcher);
-        cleared(&called);
-        cleared(&socket);
-    }
-}
-
-fn until_the_trackers_are_listed(called: &Path) {
-    let giving_up = Instant::now() + PATIENCE;
-    while !std::fs::read_to_string(called).is_ok_and(|calls| calls.contains("list --all")) {
-        assert!(Instant::now() < giving_up, "no tracker was read");
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -756,6 +764,28 @@ fn a_clock_told_to_stand_at_no_instant_stops_the_run() {
         let said = String::from_utf8_lossy(&stderr);
         assert!(
             said.contains("BDI_CLOCK_STANDS_AT") && said.contains(told),
+            "bdi said {said:?}"
+        );
+    }
+}
+
+/// None of these reads the config it is given, so one that was not refused
+/// would stop on that rather than run on.
+#[test]
+fn a_command_that_goes_on_running_refuses_a_clock_that_stands_still() {
+    for command in ["watch", "web", "gates"] {
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = bdi_against(Size::Small, &[command, "--config", "/nowhere"])
+            .output()
+            .expect("the run starts");
+        assert!(!status.success(), "bdi {command} ran");
+        assert_eq!(stdout, b"");
+        let said = String::from_utf8_lossy(&stderr);
+        assert!(
+            said.contains("BDI_CLOCK_STANDS_AT") && said.contains(&format!("bdi {command}")),
             "bdi said {said:?}"
         );
     }

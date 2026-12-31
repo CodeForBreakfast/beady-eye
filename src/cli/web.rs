@@ -20,7 +20,6 @@ use crate::app::{
     armed_unread, Arming, Awaited, Collection, Outstanding, Parses, Refreshing, Reload, Reloaded,
     CHECKED_EVERY,
 };
-use crate::clock;
 use crate::collect::agents::{Agents, Unasked};
 use crate::collect::bd::{self, Write};
 use crate::collect::changes::{self, Heard, Report, Reported, Socket};
@@ -157,7 +156,7 @@ impl Latest {
     fn after(&self, seen: Option<DrawnFrom>, until: Instant) -> Option<(Held, DrawnFrom)> {
         let mut held = self.held();
         loop {
-            let now = clock::now();
+            let now = Utc::now();
             let from = held.drawn_from(now);
             if Some(from) != seen {
                 return Some((held.clone(), from));
@@ -176,8 +175,7 @@ impl Latest {
                         .to_std()
                         .ok()
                 });
-            let wait = clock::sleeps_for(unanswered_in)
-                .map_or(left, |unanswered_in| left.min(unanswered_in));
+            let wait = unanswered_in.map_or(left, |unanswered_in| left.min(unanswered_in));
             held = self
                 .changed
                 .wait_timeout(held, wait)
@@ -327,7 +325,7 @@ pub(super) fn web(
             CHECKED_EVERY,
             cfg.clone(),
             each_addressable(parses_as_launched(cwd, reading(view), view.beads.clone())),
-            clock::now(),
+            Utc::now(),
         )
     });
     let listener = match listen {
@@ -553,7 +551,7 @@ fn keep_reading(
     let mut collection = Collection::default();
     let mut broken = false;
     loop {
-        let now = clock::now();
+        let now = Utc::now();
         if let Some(reload) = &mut reload {
             taken_up(latest, &mut refreshing, reload, arms, &mut broken, now);
         }
@@ -637,7 +635,7 @@ fn read_what_is_due(
         &snapshot.speaks_until,
         &snapshot.vouched_elsewhere,
         &snapshot.failed_projects,
-        clock::now(),
+        Utc::now(),
     );
     latest.change(|held| {
         held.snapshot = Some(snapshot);
@@ -1021,10 +1019,9 @@ fn drawn(
         },
         ..asked.clone()
     };
-    let at = clock::now();
     let drawn = html::Drawn {
-        at,
-        offset: at.with_timezone(&Local).offset().fix(),
+        at: Utc::now(),
+        offset: Local::now().offset().fix(),
         collecting: Vec::from_iter(held.collecting.clone()),
         lapsed: held.lapsed.clone(),
         writes,

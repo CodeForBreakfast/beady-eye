@@ -224,24 +224,6 @@ impl Settling {
         std::fs::read_to_string(&self.said).unwrap_or_default()
     }
 
-    /// How many times the thread that settles gates has given up the
-    /// processor to wait. The kernel keeps the count of a process that has
-    /// exited, so this refuses to read one.
-    #[cfg(target_os = "linux")]
-    fn times_it_has_slept(&self) -> u64 {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
-            .expect("bdi gates has not been waited for");
-        assert!(
-            !status.contains("State:\tZ"),
-            "bdi gates has exited: {status}"
-        );
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
-            .and_then(|count| count.trim().parse().ok())
-            .expect("the kernel counts them")
-    }
-
     /// The address it said it takes deliveries on.
     fn address(&self) -> SocketAddr {
         const TAKING: &str = "GitHub's deliveries to ";
@@ -629,20 +611,6 @@ fn a_look_github_refuses_for_a_rate_limit_waits_until_the_limit_resets_and_says_
     );
 }
 
-/// GitHub's reset is by GitHub's clock, which a held one says nothing about.
-#[test]
-fn a_rate_limit_is_waited_out_by_the_machines_clock_while_another_is_held() {
-    let (home, tracker, github) = rate_limited("rate-limited-held-clock");
-    let mut command = gates(&home, &tracker, &github);
-    command.env("BDI_CLOCK_STANDS_AT", "2101-01-01T00:00:00Z");
-
-    let settling = Settling::spawned(&home, command);
-
-    settling.says(WAITING_UNTIL_2100);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(github.calls(), [queried(), "api rate_limit".to_string()]);
-}
-
 #[test]
 fn a_delivery_while_a_rate_limit_is_waited_out_asks_github_nothing() {
     let (home, tracker, github) = rate_limited("rate-limited-delivery");
@@ -834,31 +802,6 @@ fn a_covered_tracker_s_timer_gate_closes_at_its_deadline_with_no_read_of_bd_mean
             closing
         ]
     );
-}
-
-/// A clock held a millisecond before ark-06g's deadline is always a
-/// millisecond short of it, so a wait for that long would never be the last.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_timer_is_not_waited_for_by_a_clock_that_stands_still() {
-    let home = a_home_looking_every("timer-held-clock", &["arkham"], 3600);
-    let tracker = ShimmedTracker::beside(&home);
-    tracker.answers_for("arkham", LISTING_GATES, TIMER);
-    let github = ShimmedGitHub::beside(&home);
-    let mut command = gates(&home, &tracker, &github);
-    command.env("BDI_CLOCK_STANDS_AT", "2026-10-12T09:32:27.999Z");
-    let settling = Settling::spawned(&home, command);
-    until(
-        || tracker.calls().iter().any(|call| call == LISTING_GATES),
-        "the first look's read of arkham",
-    );
-    std::thread::sleep(Duration::from_millis(500));
-
-    let before = settling.times_it_has_slept();
-    std::thread::sleep(Duration::from_secs(1));
-    let woken = settling.times_it_has_slept() - before;
-
-    assert!(woken < 50, "bdi gates woke {woken} times in a second");
 }
 
 /// ark-689, a bead gate in arkham awaiting dun-ski in dunwich.

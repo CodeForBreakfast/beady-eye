@@ -42,3 +42,13 @@ pub fn stop_where_the_environment_says() -> anyhow::Result<()> {
     STANDING_AT.get_or_init(|| at.to_utc());
     Ok(())
 }
+
+/// Refuse to run `command`, which goes on running and so needs a clock that
+/// moves, where the environment has stopped it.
+pub fn refuse_to_stand_still_for(command: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !stands_still(),
+        "bdi {command} needs a clock that moves, so it does not start while {STANDS_AT} is set"
+    );
+    Ok(())
+}

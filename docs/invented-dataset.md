@@ -18,9 +18,8 @@ $ sh /tmp/typical/run target/release/bdi
 
 The second run draws the tree, and needs a terminal.
 
-The dataset answers what `bdi --json`, `bdi --beads`, the tree, `bdi web` and
-`bdi watch` ask of a tracker. It refuses the calls that only `bdi read` and
-`bdi gates` make, and every write.
+The dataset answers what `bdi --json`, `bdi --beads` and the tree ask of a
+tracker, and refuses every write.
 
 `run` starts the executable outside every project, so it reads them all. It
 gives it a `HOME` whose config names the projects, a `bd` and a `herdr` that
@@ -51,29 +50,22 @@ An executable run against the dataset has to do three things with it:
 - **Never wait for the held clock to move.** `bdi` holds a read back for a
   fifth of a second so that a burst of requests makes one read. Under a held
   clock it sends each read at once, so the time a collection takes in the tree
-  leaves that wait out. The tree, `bdi web` and `bdi watch` do not poll a
-  project again, look for a change to the config or wait for a deferral or a
-  claim's lease to run out. The tree does not look at the agents again or turn
-  the mark of a read on its way. It reads a pane for the tail once, when a bead
-  on it is selected, so a tail given more rows afterwards does not fill them.
-  `bdi gates` does not wait for a timer's deadline. A read is said to have gone
-  unanswered only where `[tui] unanswered_after_seconds` is 0, which allows it
-  no time at all.
-- **Leave every other clock running.** Timeouts and the round `bdi gates` makes
-  of its gates are measured by a clock that only counts forward, and that one
-  is not held. Input is answered as it comes.
+  leaves that wait out. The tree does not poll a project again, look at the
+  agents again, look for a change to the config, turn the mark of a read on its
+  way, or wait for a deferral or a claim's lease to run out. It reads a pane
+  for the tail once, when a bead on it is selected, so a tail given more rows
+  afterwards does not fill them. A read is said to have gone unanswered only
+  where `[tui] unanswered_after_seconds` is 0, which allows it no time at all.
+- **Leave every other clock running.** Timeouts are measured by a clock that
+  only counts forward, and that one is not held. Input is answered as it comes.
 
-A browser has a clock of its own, which is not held either. The page `bdi web`
-sends is written at the held instant, and the page's script then rewrites each
-age by the browser's clock. Compare what the server sends, not what a browser
-shows.
+`bdi watch`, `bdi web` and `bdi gates` go on running and need a clock that
+moves, so they refuse to start while the variable is set.
 
 Hold it for a run that only reads. `bdi` tells whether a read is newer than a
-write, than a bead being opened or than a watch on one, by the clock that is
-held. Under it, beads can be shown as current before a write to them is read
-back, and an open bead never offers to release the claim of an agent that is
-gone. `bdi watch` calls a bead gone where its last read lacks it, without
-waiting for another.
+write, or than a bead being opened, by the clock that is held. Under it, beads
+can be shown as current before a write to them is read back, and an open bead
+never offers to release the claim of an agent that is gone.
 
 Left unset, it changes nothing. A value that is not an instant stops `bdi`
 before it reads anything.

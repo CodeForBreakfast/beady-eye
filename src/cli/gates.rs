@@ -20,7 +20,6 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 
 use crate::app::gates::{Found, Kept, Read};
-use crate::clock;
 use crate::collect::bd;
 use crate::collect::changes;
 use crate::collect::environment::EnvironmentCache;
@@ -174,20 +173,18 @@ pub(super) fn settle(
                 &cfg.gates,
                 &told,
                 now,
-                clock::now(),
+                Utc::now(),
                 cfg.changes.covered_for(),
             );
             next_look = Instant::now() + cfg.gates.poll();
             settling
-        } else if deadline.is_some_and(|deadline| deadline <= clock::now()) {
-            kept.timers_run_out(&trackers, &cfg.gates, clock::now())
+        } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
+            kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
         } else if std::mem::take(&mut a_change_is_owed_a_turn) && change_waiting.taken() {
             hear(&mut kept, &heard, Instant::now());
             kept.changed(&trackers, &cfg.gates)
         } else {
-            let wake = deadline
-                .and_then(instant_of)
-                .map_or(next_look, |deadline| deadline.min(next_look));
+            let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
             let waiting = if change_waiting.waiting() {
                 Duration::ZERO
             } else {
@@ -463,22 +460,14 @@ impl SaidUnseen {
 }
 
 /// When GitHub may be asked again after a rate limit that `resets` then, or
-/// that GitHub did not say the end of. GitHub's reset is by its own clock, so
-/// it is measured from the machine's and never from one held still.
+/// that GitHub did not say the end of.
 fn waited_out(resets: Option<DateTime<Utc>>) -> Instant {
-    resets.map_or(Instant::now() + UNSAID_WAIT, |at| {
-        Instant::now() + until(at, Utc::now())
-    })
+    resets.map_or(Instant::now() + UNSAID_WAIT, instant_of)
 }
 
-/// The instant the clock reads `at`, or now where that has passed, and
-/// nothing by a clock that stands still, which never comes to read it.
-fn instant_of(at: DateTime<Utc>) -> Option<Instant> {
-    (!clock::stands_still()).then(|| Instant::now() + until(at, clock::now()))
-}
-
-fn until(at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
-    (at - now).to_std().unwrap_or(Duration::ZERO)
+/// The instant the clock reads `at`, or now where that has passed.
+fn instant_of(at: DateTime<Utc>) -> Instant {
+    Instant::now() + (at - Utc::now()).to_std().unwrap_or(Duration::ZERO)
 }
 
 /// The secret, from `file` where one is named and from what

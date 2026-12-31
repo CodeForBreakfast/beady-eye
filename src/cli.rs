@@ -338,6 +338,19 @@ enum Passing {
     },
 }
 
+impl Passing {
+    /// What it is called on the command line, where it goes on running and so
+    /// needs a clock that moves.
+    fn goes_on_running(&self) -> Option<&'static str> {
+        match self {
+            Self::Watch { .. } => Some("watch"),
+            Self::Web { .. } => Some("web"),
+            Self::Gates { .. } => Some("gates"),
+            Self::Bd { .. } | Self::Read { .. } => None,
+        }
+    }
+}
+
 /// What `bdi read` reads.
 #[derive(Subcommand)]
 enum ReadCommand {
@@ -505,6 +518,9 @@ struct Settled {
 pub fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     clock::stop_where_the_environment_says()?;
+    if let Some(command) = cli.passing.as_ref().and_then(Passing::goes_on_running) {
+        clock::refuse_to_stand_still_for(command)?;
+    }
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match &cli.passing {

@@ -666,10 +666,17 @@ impl Tracker {
                 })
             })
             .collect();
-        let (gates, work): (Vec<Bead>, Vec<Bead>) = beads
+        let mut ready: Vec<Bead> = beads
             .iter()
             .filter(|bead| bead.status == Status::Open && !held_back.contains_key(bead.id.as_str()))
             .map(Bead::without_its_text)
+            .collect();
+        // bd offers the oldest first within a priority.
+        ready.sort_by(|a, b| {
+            (a.priority, &a.created_at, &a.id).cmp(&(b.priority, &b.created_at, &b.id))
+        });
+        let (gates, work): (Vec<Bead>, Vec<Bead>) = ready
+            .into_iter()
             .partition(|bead| bead.issue_type == "gate");
 
         let unfinished: Vec<&Bead> = beads.iter().filter(|bead| !bead.is_finished()).collect();

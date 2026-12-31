@@ -39,11 +39,11 @@ use crate::clock;
 /// `debug_assert!(window < patience)` in `waiting` would cover it too and is
 /// not available: the tests that are about the window construct one longer
 /// than the patience on purpose.
-const WINDOW: TimeDelta = TimeDelta::milliseconds(200);
+pub(super) const WINDOW: TimeDelta = TimeDelta::milliseconds(200);
 
 /// How long a run holds each read: `WINDOW`, or nothing by a clock that
 /// stands still, since a window measured by that one never runs out.
-pub(super) fn window_for_a_run() -> TimeDelta {
+fn window_for_a_run() -> TimeDelta {
     if clock::stands_still() {
         TimeDelta::zero()
     } else {

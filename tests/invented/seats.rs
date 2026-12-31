@@ -48,7 +48,7 @@ pub fn seated(trackers: &mut [Tracker], agents: usize, directory: &str) -> Vec<(
         bead.assignee = Some("Mira Vance");
         let since = since.max(bead.created_at.clone());
         bead.started_at = Some(since.clone());
-        bead.updated_at = since;
+        bead.updated_at = since.max(bead.updated_at.clone());
         bead.metadata.insert("agent_pane", pane.clone());
         bead.metadata.insert("agent_session", agent_session.clone());
         let title = format!("on {id}");

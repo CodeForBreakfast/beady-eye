@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::clock;
 use crate::collect::changes::Heard;
 use crate::collect::tracker::Trackers;
 use crate::config::Config;
@@ -45,7 +44,7 @@ impl Refreshing {
     /// Reads of every project `reading` names, told of changes on `heard`,
     /// and asking at once for everything.
     pub fn new(heard: Receiver<Heard>, mut outstanding: Outstanding, reading: Reading) -> Self {
-        outstanding.ask(Wanted::Everything, clock::now());
+        outstanding.ask(Wanted::Everything, Utc::now());
         Self {
             heard,
             waited_for: None,
@@ -138,7 +137,7 @@ impl Refreshing {
         .into_iter()
         .flatten()
         .min();
-        let heard = match clock::sleeps_for(wakes_in) {
+        let heard = match wakes_in {
             Some(wait) => match self.heard.recv_timeout(wait) {
                 Ok(heard) => heard,
                 Err(RecvTimeoutError::Timeout) => return true,
@@ -348,12 +347,7 @@ impl ReadingTrackers {
     /// told of changes on `heard`, holding each read for the window a run
     /// holds one, and asking at once for everything.
     pub fn for_a_run(watching: Watching, heard: Receiver<Heard>, reading: Reading) -> Self {
-        Self::new(
-            watching,
-            heard,
-            super::outstanding::window_for_a_run(),
-            reading,
-        )
+        Self::new(watching, heard, super::outstanding::WINDOW, reading)
     }
 
     /// As [`Self::for_a_run`], holding each read for `window`.
@@ -387,7 +381,7 @@ impl ReadingTrackers {
             deaf: false,
             lapsed: Vec::new(),
         };
-        source.ask(&Wanted::Everything, clock::now());
+        source.ask(&Wanted::Everything, Utc::now());
         source
     }
 
@@ -419,7 +413,7 @@ impl ReadingTrackers {
         if !self.deaf {
             self.ask_what_polls_are_due();
         }
-        let now = clock::now();
+        let now = Utc::now();
         let due = self.asks.due(now);
         if due.is_empty() {
             return;
@@ -431,10 +425,10 @@ impl ReadingTrackers {
     /// Ask for a read of each project whose poll has come round, unless its
     /// read is out, since that read's return arms its next poll.
     fn ask_what_polls_are_due(&mut self) {
-        for wanted in self.reading.due(clock::now()) {
+        for wanted in self.reading.due(Utc::now()) {
             for project in self.watching.named(&wanted) {
                 if !self.asks.is_out(&project) {
-                    self.asks.ask(project, clock::now());
+                    self.asks.ask(project, Utc::now());
                 }
             }
         }
@@ -443,7 +437,7 @@ impl ReadingTrackers {
     /// Ask for a read of each project a producer reports a change in, and
     /// tell the watcher each project a producer has said it covers.
     fn heard(&mut self, heard: Heard, told: &mut dyn FnMut(Answer)) {
-        let now = clock::now();
+        let now = Utc::now();
         match heard {
             Heard::Changed(project) | Heard::Written(project) => {
                 self.ask(&Wanted::Project(project), now);
@@ -468,7 +462,7 @@ impl ReadingTrackers {
             .map(|answered| answered.project().to_string())
             .collect();
         let watched = self.watching.took_back(returned, told);
-        let now = clock::now();
+        let now = Utc::now();
         for project in projects {
             self.asks.returned(&project);
             self.reading.came_back(
@@ -494,7 +488,7 @@ impl ReadingTrackers {
             .into_iter()
             .flatten()
             .min();
-        match clock::sleeps_for(wakes_in) {
+        match wakes_in {
             Some(wait) => self.woken.recv_timeout(wait).ok(),
             None => self.woken.recv().ok(),
         }
@@ -527,7 +521,7 @@ impl ChangeSource for ReadingTrackers {
         let mut woke = None;
         loop {
             self.take_in(woke.take(), told);
-            let now = clock::now();
+            let now = Utc::now();
             self.say_what_has_lapsed(now, told);
             self.start_what_is_due();
             if self.deaf && self.asks.settled() {
