@@ -84,6 +84,10 @@ const FOLDING: &[Step] = &[
     Key("h"),
     Key("e"),
     Key("c"),
+    // The next tree is left open, and this one's folds alone are restored.
+    Key("j"),
+    Key("e"),
+    Key("k"),
     Key("d"),
     Key("E"),
     Key("G"),
@@ -312,9 +316,8 @@ macro_rules! tests_of {
     };
 }
 
-/// Without herdr every tree is drawn, and without one answer of bd's little
-/// else is different, so the smallest size says all there is to say.
-macro_rules! tests_of_what_cannot_be_read {
+/// The tests that say all there is to say at the smallest size.
+macro_rules! tests_at_the_smallest_size {
     ($other:expr $(, #[$carried:meta])?) => {
         #[test]
         $(#[$carried])?
@@ -322,6 +325,15 @@ macro_rules! tests_of_what_cannot_be_read {
             let dataset = Dataset::written(Size::Small);
             dataset.has_no_herdr();
             answers_the_same(&$other, Size::Small, &dataset);
+        }
+
+        #[test]
+        $(#[$carried])?
+        fn it_answers_the_same_of_what_is_rarer() {
+            let dataset = Dataset::written(Size::Small);
+            dataset.holds_what_is_rarer();
+            prints_the_same(&$other, &dataset);
+            draws_the_same(&$other, Size::Small, &dataset, FOLDING, "q");
         }
 
         #[test]
@@ -341,13 +353,13 @@ mod bdi_itself {
     use super::*;
 
     tests_of!(bdi(), Size::Small);
-    tests_of_what_cannot_be_read!(bdi());
+    tests_at_the_smallest_size!(bdi());
 }
 
 mod the_executable_named {
     use super::*;
 
-    tests_of_what_cannot_be_read!(
+    tests_at_the_smallest_size!(
         the_executable_named(),
         #[ignore = "BDI_COMPARED names what to compare"]
     );

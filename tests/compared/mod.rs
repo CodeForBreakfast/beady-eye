@@ -7,12 +7,15 @@
 //! unchecked.
 
 pub mod json;
+pub mod rarer;
 pub mod tree;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde_json::Value;
 
 use super::invented::{self, Size};
 
@@ -93,6 +96,15 @@ impl Dataset {
     pub fn has_no_herdr(&self) {
         let herdr = self.directory.join("herdr");
         std::fs::remove_dir_all(herdr).expect("herdr is there to lose");
+    }
+
+    /// Put `change` through the file at `path`, which holds JSON.
+    fn rewrites(&self, path: &str, change: impl FnOnce(&mut Value)) {
+        let path = self.directory.join(path);
+        let held = std::fs::read(&path).expect("the dataset has the file");
+        let mut held = serde_json::from_slice(&held).expect("the file holds JSON");
+        change(&mut held);
+        std::fs::write(&path, held.to_string()).expect("the file is ours to write");
     }
 
     /// `executable` run on this dataset.
