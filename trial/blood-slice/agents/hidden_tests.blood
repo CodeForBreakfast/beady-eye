@@ -1,0 +1,30 @@
+namespace bdi.agents
+
+const TWO_SESSIONS: str = r#"{"sessions":[{"name":"default","running":true,"session_dir":"/h","socket_path":"/h/herdr.sock"},{"name":"quay","running":true,"session_dir":"/q","socket_path":"/q/herdr.sock"}]}"#
+
+/// The one with an agent in it, and the other left by the agent whose session it still says.
+const ONE_LEFT: str = r#"{"result":{"agents":[
+ {"pane_id":"w1:p1","cwd":"/srv/ark","agent":"claude","agent_session":{"agent":"claude","kind":"id","source":"hook","value":"here"},"agent_status":"working"},
+ {"pane_id":"w1:p2","cwd":"/srv/ark","agent":null,"agent_session":{"agent":"claude","kind":"id","source":"hook","value":"left"},"agent_status":"idle"}]}}"#
+
+test "a silent session hides its panes and the agents still in them, and the longest silent says since when" {
+    let sessions = bdi.run.says("herdr session list --json", TWO_SESSIONS)
+    let home = bdi.run.says("herdr --session default agent list", ONE_LEFT)
+    let quay = bdi.run.says("herdr --session quay agent list", r#"{"result":{"agents":[]}}"#)
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        herdr_running()?
+        std.sys.Fs.make_dir_all("/q/sessions")?
+        std.sys.write_text("/q/herdr.sock", "")?
+        let both = provide { bdi.run.Runner.Script([sessions.clone(), home.clone(), quay.clone()], []) } { Listing {}.ask(.Nothing, at(100)) }
+        let one = provide { bdi.run.Runner.Script([sessions.clone(), quay], []) } { both.ask(.Nothing, at(130)) }
+        let hidden = one.out_of_reach()
+        assert hidden.pane_ids.contains("w1:p1") && hidden.pane_ids.contains("w1:p2") && hidden.pane_ids.len() == 2
+        assert hidden.agent_sessions.contains("here") && hidden.agent_sessions.len() == 1 && hidden.unseen_since == .Some(at(100))
+        // The other last answered later, whichever is listed first.
+        let neither = provide { bdi.run.Runner.Script([sessions.clone()], []) } { one.ask(.Nothing, at(145)) }
+        assert neither.out_of_reach().unseen_since == .Some(at(100))
+        let other = provide { bdi.run.Runner.Script([sessions.clone(), home], []) } { both.ask(.Nothing, at(130)) }
+        let turned = provide { bdi.run.Runner.Script([sessions], []) } { other.ask(.Nothing, at(145)) }
+        assert other.out_of_reach().unseen_since == .Some(at(100)) && turned.out_of_reach().unseen_since == .Some(at(100))
+    }
+}
