@@ -5845,6 +5845,7 @@ fn a_web_taking_writes_with_no_actor_configured_refuses_to_start() {
         .env("HOME", &home)
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR")
         .envs(tracker.environment())
         .stdout(Stdio::piped())

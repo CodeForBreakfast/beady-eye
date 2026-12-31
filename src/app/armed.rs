@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use super::cover::Cover;
-use super::due::due_after;
+use super::due::{due_after, instant_after};
 use crate::app::Wanted;
 use crate::config::{Config, Poll, Scope};
 
@@ -299,7 +299,7 @@ impl Armed {
         if self.every().is_some() {
             return None;
         }
-        due_after(self.vouched_at?, self.covered_for?)
+        instant_after(self.vouched_at?, self.covered_for?)
     }
 }
 

@@ -11,6 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::{Asked, Awaited, Wanted};
+use crate::clock;
 
 /// How long a read is held after it is asked for before it is sent, so that
 /// a burst about one project costs one read rather than one each.
@@ -39,6 +40,16 @@ use super::{Asked, Awaited, Wanted};
 /// not available: the tests that are about the window construct one longer
 /// than the patience on purpose.
 pub(super) const WINDOW: TimeDelta = TimeDelta::milliseconds(200);
+
+/// How long a run holds each read: `WINDOW`, or nothing by a clock that
+/// stands still, since a window measured by that one never runs out.
+fn window_for_a_run() -> TimeDelta {
+    if clock::stands_still() {
+        TimeDelta::zero()
+    } else {
+        WINDOW
+    }
+}
 
 /// What has been asked for and not yet collected.
 ///
@@ -95,13 +106,13 @@ pub struct Outstanding {
 
 impl Outstanding {
     /// Nothing outstanding, at the two waits a run drives with: the patience
-    /// its config names, and `WINDOW`.
+    /// its config names, and `window_for_a_run`.
     ///
     /// The only place production pairs them, so that a guard calling this
     /// holds the relationship between them against the pair a run is built
     /// with rather than against `WINDOW`.
     pub fn for_a_run(patience: TimeDelta) -> Self {
-        Self::waiting(patience, WINDOW)
+        Self::waiting(patience, window_for_a_run())
     }
 
     /// Wait this long on a read from here on, as the config the reader has

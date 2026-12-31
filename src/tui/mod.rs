@@ -8,11 +8,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use anyhow::Context;
-use chrono::Utc;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::app::{armed_unread, Arming, Asked, CameBack, Outstanding, Reading, Reload, Wanted};
+use crate::clock;
 use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes::{Heard, Reported};
@@ -138,7 +138,7 @@ pub fn run(
         agents.name(),
         cfg.scope.clone(),
         filter,
-        Utc::now(),
+        clock::now(),
     );
     // Kept as well as handed over, because the names the channel accepts are
     // the config's and the config is read again as the run goes on. The loop
@@ -169,7 +169,7 @@ pub fn run(
     // which is why nothing is armed here: a project armed at startup would
     // ask for a second read of what is already being collected.
     let mut outstanding = Outstanding::for_a_run(cfg.tui.unanswered_after());
-    let started = Utc::now();
+    let started = clock::now();
     outstanding.ask(Wanted::Everything, started);
 
     let mut screen = Screen::showing(
