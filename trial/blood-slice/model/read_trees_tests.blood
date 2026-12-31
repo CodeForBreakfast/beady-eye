@@ -2,7 +2,7 @@
 namespace bdi.model
 
 /// The rows of a tree, then the beads it loops back to and those that name one nobody holds.
-priv fn told(a: Answers, tree: Tree) -> str {
+priv fn drawn_as(a: Answers, tree: Tree) -> str {
     let out = rows(a, tree)
     let .Some(found) = tree.found else { return out }
     for at in found.cycles { out.push(" loops at ${a.bead(found.beads[at]).id}") }
@@ -12,7 +12,7 @@ priv fn told(a: Answers, tree: Tree) -> str {
 
 priv fn trees_with(config: bdi.config.Config, held: Vec<Vec<bdi.tracker.Bead>>, panes: Vec<bdi.agents.Pane>) -> Vec<str> {
     let a = answers(config, held)
-    let all: Vec<str> = [told(a, tree) for tree in a.trees(config, Listed.of(panes, config, OutOfReach {}))]
+    let all: Vec<str> = [drawn_as(a, tree) for tree in a.trees(config, Listed.of(panes, config, OutOfReach {}))]
     all.sort()
     all
 }

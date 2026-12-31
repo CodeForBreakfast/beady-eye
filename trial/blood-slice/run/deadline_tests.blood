@@ -91,3 +91,12 @@ test "all a command and its helpers print is kept, however long or late" {
         }
     }
 }
+
+test "a command that floods stderr before it writes to stdout is read to the end" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(within("yes ark | head -n 200000 >&2; echo done", ROOM))? == "done\n"
+            assert Runner.run(sh("yes ark | head -n 200000 >&2; echo done"))? == "done\n"
+        }
+    }
+}
