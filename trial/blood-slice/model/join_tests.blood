@@ -258,8 +258,8 @@ test "a pane in a project left out names nothing here, and a bead here that name
 
 test "the metadata a bead names its agent by is what the config says" {
     let ark = config(["ark"])
-    ark.join = bdi.config.Join { pane_key: "berth", agent_session_key: "crew" }
-    let row = "[{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"in_progress\",\"metadata\":{\"berth\":\"w1\",\"agent_pane\":\"w2\",\"crew\":\"mine\",\"agent_session\":\"other\"}}]"
+    ark.join = bdi.config.Join { pane_key: "mooring", agent_session_key: "crew" }
+    let row = "[{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"in_progress\",\"metadata\":{\"mooring\":\"w1\",\"agent_pane\":\"w2\",\"crew\":\"mine\",\"agent_session\":\"other\"}}]"
     let beads = bdi.tracker.beads_in(row, "list", bdi.tracker.Reading { join: ark.join.clone(), badges: [], repo: .None })?
     let read = answers(ark, [beads])
     assert worked(look(ark, read, [holding("w2", "other"), holding("w3", "mine")], OutOfReach {})) == "w3 by agent_session"
