@@ -1,0 +1,8 @@
+[1mReading the harbour log[0m
+
+[38;2;136;136;136m  12 entries since the last tide, 3 of them about the lantern.[0m
+
+[32m+[0m the beacon is lit from the ledger rather than from the chart
+[31m-[0m the beacon is lit from the chart
+
+[38;5;6m  watching the ferry channel[0m [38;5;3m⏺[0m 船着き場 is quiet

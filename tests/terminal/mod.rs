@@ -30,6 +30,8 @@
 //! * the screen put back together from what reached the wire, as the row a
 //!   word is on or as every row's text — [`row_of`], [`rows_of`],
 //!   [`rows_drawn`];
+//! * the whole of what a terminal shows, colours and attributes with the text,
+//!   whatever bytes drew it — [`screen::Screen`];
 //! * a run's open descriptors counted, and the run brought to its open-files
 //!   limit from outside it — [`descriptors`].
 //!
@@ -45,6 +47,7 @@
 #[cfg(target_os = "linux")]
 pub mod descriptors;
 pub mod driver;
+pub mod screen;
 pub mod shims;
 pub mod web;
 
@@ -291,18 +294,26 @@ pub fn bdi_on(
     arguments: &[&str],
     environment: &[(String, String)],
 ) -> Child {
+    let mut bdi = Command::new(env!("CARGO_BIN_EXE_bdi"));
+    bdi.args(arguments)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("TERM", "xterm-256color")
+        .env("PATH", a_path_with_no_herdr_on_it())
+        .env_remove("BEADS_DIR")
+        .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
+        .env_remove("XDG_RUNTIME_DIR")
+        .envs(environment.iter().map(|(named, value)| (named, value)));
+    drawing_on(theirs, bdi)
+}
+
+/// `command` drawing on the far end of a pty, which is its controlling
+/// terminal, and gone when this process is.
+pub fn drawing_on(theirs: &std::fs::File, mut command: Command) -> Child {
     let spawned_by = std::process::id();
     unsafe {
-        Command::new(env!("CARGO_BIN_EXE_bdi"))
-            .args(arguments)
-            .current_dir(home)
-            .env("HOME", home)
-            .env("TERM", "xterm-256color")
-            .env("PATH", a_path_with_no_herdr_on_it())
-            .env_remove("BEADS_DIR")
-            .env_remove("BDI_PROJECT")
-            .env_remove("XDG_RUNTIME_DIR")
-            .envs(environment.iter().map(|(named, value)| (named, value)))
+        command
             .stdin(theirs.try_clone().expect("the pty is ours to hand over"))
             .stdout(theirs.try_clone().expect("the pty is ours to hand over"))
             .stderr(theirs.try_clone().expect("the pty is ours to hand over"))
@@ -326,6 +337,7 @@ pub fn bdi_on_pipes(home: &Path) -> Command {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR");
     bdi
 }

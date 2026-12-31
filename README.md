@@ -112,7 +112,7 @@ $ nix run github:CodeForBreakfast/beady-eye
 From your own flake, pin a release tag and take the package or the overlay:
 
 ```nix
-inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.56.0";
+inputs.beady-eye.url = "github:CodeForBreakfast/beady-eye/v0.57.0";
 
 beady-eye.packages.${system}.default                # the package
 nixpkgs.overlays = [ beady-eye.overlays.default ];  # pkgs.beady-eye
@@ -524,7 +524,8 @@ the project's `events_journal = true`.
 ## Writing back
 
 beady-eye writes to a tracker in two ways.
-`bdi bd` writes what a person decided, such as a comment, a close or a deferral.
+`bdi bd` writes what a person decided, such as a comment, a close or a deferral,
+and small facts a script records under metadata keys your config allows.
 `bdi gates` writes what GitHub, the clock and other beads say about a wait.
 Each works in a tracker the config names, with that project's own `bd`.
 
@@ -546,10 +547,14 @@ else, `bdi bd <project>` passes the `bd` command on:
 | release the claim of an agent that is gone | `unclaim <bead> --if-assignee <holder>` | `u` |
 | set the priority | `update <bead> --priority <p>` | `p` |
 | set or clear a bead's A2UI surface | `update <bead> --set-metadata <key>=<surface>` or `update <bead> --unset-metadata <key>` | none |
+| set or clear another metadata key your config allows | `update <bead> --set-metadata <key>=<value>` or `update <bead> --unset-metadata <key>` | none |
 
 No other `bd` command is passed, and no flag but the one each write takes.
-The surface's `<key>` is the one `[a2ui] surface_key` names in the config,
-and no other metadata key is passed.
+The surface's `<key>` is the one `[a2ui] surface_key` names in the config, and
+[`[bd] writable_metadata`](docs/configuration.md#bd) lists the others. No
+other metadata key is passed. A scheduled job can make these writes with nobody
+present: `bdi bd` exits as `bd` does, so a write that did not land exits
+non-zero and says why.
 A flag's value that starts with a dash is joined to it, as
 `--reason='-1, a duplicate'`, and a comment or response that starts with one
 goes after `--`. `u` is offered only on a bead the eye flags as a claim with

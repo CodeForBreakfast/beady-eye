@@ -38,6 +38,7 @@ pub struct ShimmedTracker {
     answers: PathBuf,
     called: PathBuf,
     called_for: PathBuf,
+    arguments: PathBuf,
     journalled: PathBuf,
     acted: PathBuf,
     server: PathBuf,
@@ -60,6 +61,7 @@ impl ShimmedTracker {
             answers: beside.join("bd-answers"),
             called: beside.join("bd-called"),
             called_for: beside.join("bd-called-for"),
+            arguments: beside.join("bd-arguments"),
             journalled: beside.join("bd-journalled"),
             acted: beside.join("bd-acted"),
             server: beside.join("bd-server"),
@@ -86,6 +88,10 @@ impl ShimmedTracker {
         environment.push((
             "BDI_SHIM_BD_CALLED_FOR".to_string(),
             self.called_for.display().to_string(),
+        ));
+        environment.push((
+            "BDI_SHIM_BD_ARGUMENTS".to_string(),
+            self.arguments.display().to_string(),
         ));
         environment.push((
             "BDI_SHIM_BD_JOURNALLED".to_string(),
@@ -275,6 +281,16 @@ impl ShimmedTracker {
     /// `tracker`, for a test that has to tell two projects' reads apart.
     pub fn calls_for(&self, tracker: &str) -> Vec<String> {
         std::fs::read_to_string(self.called_for.join(tracker))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Each argument of every call `bd` was asked, in order, for a test that
+    /// has to tell one argument holding spaces from several.
+    pub fn arguments(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.arguments)
             .unwrap_or_default()
             .lines()
             .map(str::to_string)

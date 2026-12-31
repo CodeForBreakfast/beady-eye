@@ -738,10 +738,11 @@ mod tests {
     }
 
     /// What an `hc connect` does once it has given the answers staged for it.
-    #[derive(Clone, Copy)]
     enum Then {
         Ends,
         SaysNothing,
+        /// Says nothing, and ends once the sender is dropped.
+        SaysNothingUntil(Receiver<()>),
     }
 
     /// The herdr app's core, over connections that each answer what a test
@@ -793,9 +794,11 @@ mod tests {
         }
 
         fn leave_answering(&self, program: &str, args: &[&str]) -> Result<LeftRunning, RunFailure> {
-            let opened = format!("{program} {}", args.join(" "));
-            let _ = self.saw.send(opened);
-            let Some((answers, then)) = self.connections.lock().unwrap().pop_front() else {
+            // Taken before the report, so a test that asks again on seeing it
+            // cannot be given this one.
+            let staged = self.connections.lock().unwrap().pop_front();
+            let _ = self.saw.send(format!("{program} {}", args.join(" ")));
+            let Some((answers, then)) = staged else {
                 return Err(RunFailure::unstartable(program, "no connection is staged"));
             };
             let (ours, theirs) = UnixStream::pair().expect("a pair of sockets");
@@ -813,6 +816,9 @@ mod tests {
                 match then {
                     Then::Ends => {}
                     Then::SaysNothing => asks.for_each(drop),
+                    Then::SaysNothingUntil(ended) => {
+                        let _ = ended.recv();
+                    }
                 }
             });
             let prints = BufReader::new(ours.try_clone().unwrap());
@@ -869,6 +875,40 @@ mod tests {
         held(&hc.reads).patience = Duration::from_millis(50);
         held(&hc.lists).patience = Duration::from_millis(50);
         hc
+    }
+
+    /// Far longer than a busy machine takes to do anything a fake core asks.
+    const AMPLE: Duration = Duration::from_secs(60);
+
+    /// What `waits` and `meanwhile` are answered, where `meanwhile` is asked
+    /// over `connection` while `waits` is still waiting on a connection that
+    /// does not answer it.
+    fn asked_while_the_other_waits<W: Send, M>(
+        connection: (Vec<String>, Then),
+        waits: impl FnOnce(&Hc<'_>) -> W + Send,
+        meanwhile: impl FnOnce(&Hc<'_>) -> M,
+    ) -> (W, M) {
+        let commands = FakeRunner::default()
+            .with(CONNECT, &listing(&["from-the-command"]))
+            .with("hc read t1", "from the command\n");
+        let (end, ended) = mpsc::channel();
+        let unanswering = (Vec::new(), Then::SaysNothingUntil(ended));
+        let (core, seen) = Core::new(commands, [unanswering, connection]);
+        let hc = Hc::new(&core, None);
+        held(&hc.reads).patience = AMPLE;
+        held(&hc.lists).patience = AMPLE;
+
+        thread::scope(|asking| {
+            let waiting = asking.spawn(|| waits(&hc));
+            assert_eq!(seen.recv_timeout(AMPLE).as_deref(), Ok(CONNECT));
+            let answered = meanwhile(&hc);
+            assert!(
+                !seen.try_iter().any(|saw| saw == "stopped"),
+                "the one waiting had to give up first"
+            );
+            drop(end);
+            (waiting.join().unwrap(), answered)
+        })
     }
 
     #[test]
@@ -1077,45 +1117,22 @@ mod tests {
     }
 
     /// Whichever of a list and a read is waiting on the core, the other is
-    /// asked and answered meanwhile. The one waiting gives up on its
-    /// connection in the end, and is answered by a command.
+    /// asked and answered meanwhile. The one waiting is answered by a command
+    /// once its connection ends.
     #[test]
     fn neither_a_list_nor_a_read_waits_on_the_other() {
-        let commands = || {
-            FakeRunner::default()
-                .with(CONNECT, &listing(&["t1"]))
-                .with("hc read t1", "a screen\n")
-        };
-        let slow = || (Vec::new(), Then::SaysNothing);
+        let read = |hc: &Hc<'_>| hc.read(&in_hc("t1"), 1).unwrap();
+        let list = |hc: &Hc<'_>| listed(hc);
+
         let shows = (vec![showing("a screen\n")], Then::SaysNothing);
+        let (listed_by, read_by) = asked_while_the_other_waits(shows, list, read);
+        assert_eq!(listed_by, ["from-the-command"]);
+        assert_eq!(read_by, ["a screen"]);
+
         let lists = (vec![listing(&["t1"])], Then::SaysNothing);
-
-        let (core, seen) = Core::new(commands(), [slow(), shows]);
-        let hc = Hc::new(&core, None);
-        held(&hc.lists).patience = A_READ_WAITS;
-        thread::scope(|asking| {
-            let list = asking.spawn(|| hc.list(SESSION));
-            assert_eq!(
-                seen.recv_timeout(A_LIST_WAITS).as_deref(),
-                Ok(CONNECT),
-                "the list is asked"
-            );
-            assert_eq!(hc.read(&in_hc("t1"), 1).unwrap(), ["a screen"]);
-            assert!(!list.is_finished());
-        });
-
-        let (core, seen) = Core::new(commands(), [slow(), lists]);
-        let hc = Hc::new(&core, None);
-        thread::scope(|asking| {
-            let read = asking.spawn(|| hc.read(&in_hc("t1"), 1));
-            assert_eq!(
-                seen.recv_timeout(A_LIST_WAITS).as_deref(),
-                Ok(CONNECT),
-                "the read is asked"
-            );
-            assert_eq!(listed(&hc), ["t1"]);
-            assert!(!read.is_finished());
-        });
+        let (read_by, listed_by) = asked_while_the_other_waits(lists, read, list);
+        assert_eq!(read_by, ["from the command"]);
+        assert_eq!(listed_by, ["t1"]);
     }
 
     /// The band letting go of its connection leaves the lists theirs, which
