@@ -123,6 +123,7 @@ impl SideBySide {
         // executable with no band has nothing to do for it.
         both.press("t", reading);
         let whole = &both.bdi.shows;
+        assert!(whole.is_alternate, "bdi draws on the ordinary screen");
         assert!(
             whole.row(foot - 1).is_empty() && !whole.text().contains(BEING_READ),
             "{rows} rows are too few for the whole tree"
@@ -161,6 +162,7 @@ impl SideBySide {
         let [since, _] = [&mut self.bdi, &mut self.other].map(|drawing| {
             drawing.look();
             drawing.screen.resize(rows, columns);
+            drawing.shows = drawing.screen.seen();
             drawing.driven.resize(rows, columns)
         });
         self.wait_for_the_answer(&before, since, ANSWERING);
@@ -239,7 +241,13 @@ impl SideBySide {
         let [bdi, other] = [&mut self.bdi, &mut self.other].map(|drawing| loop {
             if let Some(exited) = drawing.driven.exited() {
                 drawing.look();
-                break (exited, drawing.screen.is_alternate(), &drawing.shows);
+                let unfinished = drawing.screen.unfinished().escape_ascii();
+                assert!(
+                    unfinished.clone().next().is_none(),
+                    "{} left {unfinished} unfinished",
+                    drawing.named
+                );
+                break (exited, &drawing.shows);
             }
             assert!(
                 Instant::now() < giving_up,
@@ -249,12 +257,11 @@ impl SideBySide {
             std::thread::sleep(A_GLANCE);
         });
         assert_eq!(bdi.0, other.0, "they exited differently");
-        assert!(!bdi.1, "bdi left its own screen up");
-        assert!(!other.1, "it left its own screen up");
+        assert!(!bdi.1.is_alternate, "bdi left its own screen up");
         assert!(
-            bdi.2 == other.2,
+            bdi.1 == other.1,
             "they left the terminal differently\n{}",
-            differences(bdi.2, other.2).join("\n")
+            differences(bdi.1, other.1).join("\n")
         );
     }
 }
@@ -267,6 +274,14 @@ fn words_above_the_foot(seen: &Seen) -> Vec<String> {
 /// where the words are the same.
 pub fn differences(bdi: &Seen, other: &Seen) -> Vec<String> {
     let mut found = Vec::new();
+    if bdi.is_alternate != other.is_alternate {
+        let screen = |seen: &Seen| ["ordinary", "alternate"][usize::from(seen.is_alternate)];
+        found.push(format!(
+            "bdi is on the {} screen, it on the {}",
+            screen(bdi),
+            screen(other)
+        ));
+    }
     if bdi.cursor != other.cursor {
         found.push(format!(
             "the cursor: bdi: {:?}, it: {:?}",

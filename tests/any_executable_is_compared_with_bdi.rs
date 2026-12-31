@@ -17,6 +17,7 @@ mod invented;
 mod terminal;
 
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -399,14 +400,23 @@ mod the_executable_named {
 mod a_difference {
     use super::*;
 
-    /// A script beside `dataset` that is `bdi` but for what `does` changes.
+    /// A script beside `dataset` that does this, with `bdi`'s path in `$bdi`.
     fn a_bdi_that(dataset: &Dataset, does: &str) -> PathBuf {
         let script = dataset.path().join("other");
         let _alone = compared::alone();
-        std::fs::write(&script, format!("#!/bin/sh\n{does}\n")).expect("the script is ours");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nbdi={}\n{does}\n", quoted(bdi())),
+        )
+        .expect("the script is ours");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("the script is ours");
         script
+    }
+
+    fn quoted(path: &Path) -> String {
+        let path = path.to_str().expect("the path is text");
+        format!("'{}'", path.replace('\'', r"'\''"))
     }
 
     fn told_by(comparison: impl FnOnce() + std::panic::UnwindSafe) -> String {
@@ -417,11 +427,10 @@ mod a_difference {
     #[test]
     fn in_one_value_of_the_json_is_told_by_where_it_is() {
         let dataset = Dataset::written(Size::Small);
-        let renames = format!(
-            r#"exec {} "$@" | sed 's/"title": "Reopen the old crossing"/"title": "Close it"/'"#,
-            bdi().display()
+        let other = a_bdi_that(
+            &dataset,
+            r#""$bdi" "$@" | sed 's/"title": "Reopen the old crossing"/"title": "Close it"/'"#,
         );
-        let other = a_bdi_that(&dataset, &renames);
         let told = told_by(|| prints_the_same(&other, &dataset));
         assert!(
             told.contains(r#".trees[0].title: bdi: "Reopen the old crossing", it: "Close it""#),
@@ -432,19 +441,32 @@ mod a_difference {
     #[test]
     fn in_nothing_but_how_the_json_is_laid_out_is_none() {
         let dataset = Dataset::written(Size::Small);
-        let closes_up = format!("exec {} \"$@\" | sed 's/^ *//'", bdi().display());
-        let other = a_bdi_that(&dataset, &closes_up);
+        let other = a_bdi_that(&dataset, r#""$bdi" "$@" | sed 's/^ *//'"#);
         prints_the_same(&other, &dataset);
     }
 
     #[test]
     fn in_how_it_exits_is_told_though_the_json_is_the_same() {
         let dataset = Dataset::written(Size::Small);
-        let fails = format!("{} \"$@\"; echo woe >&2; exit 3", bdi().display());
-        let other = a_bdi_that(&dataset, &fails);
+        let other = a_bdi_that(&dataset, r#""$bdi" "$@"; echo woe >&2; exit 3"#);
         let told = told_by(|| prints_the_same(&other, &dataset));
         assert!(told.contains("exit status: 3"), "{told}");
         assert!(told.contains("woe"), "{told}");
+    }
+
+    #[test]
+    fn in_never_finishing_is_told_whatever_else_it_started() {
+        let waits = std::process::Command::new("sh")
+            .args(["-c", "sleep 60 & wait"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("the shell starts");
+        let told = told_by(move || {
+            json::printed_in_time("it", waits, Duration::from_millis(100));
+        });
+        assert!(told.contains("it had not finished in 100ms"), "{told}");
     }
 
     #[test]
@@ -565,9 +587,33 @@ mod a_screen {
     #[test]
     fn puts_back_what_was_beneath_the_alternate_one() {
         let screen = after("before\x1b[?1049h\x1b[Hdrawn\x1b[?1049l");
-        assert!(!screen.is_alternate());
+        assert!(!screen.seen().is_alternate);
         assert_eq!(screen.seen(), after("before").seen());
-        assert!(after("\x1b[?1049h").is_alternate());
+        assert!(after("\x1b[?1049h").seen().is_alternate);
+    }
+
+    #[test]
+    fn keeps_the_cursor_saved_on_it_apart_from_the_one_beneath() {
+        assert_alike(
+            "ab\x1b[?1049h\x1b[3;4H\x1b7\x1b[?1049l",
+            "ab\x1b[?1049h\x1b[?1049l",
+        );
+    }
+
+    #[test]
+    fn keeps_the_look_in_force_with_a_saved_cursor() {
+        assert_alike("\x1b[31m\x1b7\x1b[0mab\x1b8c", "\x1b[31mc\x1b[0mb\x1b[1;2H");
+    }
+
+    #[test]
+    fn drawn_on_the_ordinary_screen_is_not_one_drawn_on_the_alternate() {
+        assert_apart("a", "\x1b[?1049ha");
+    }
+
+    #[test]
+    fn says_what_it_is_still_waiting_for_the_end_of() {
+        assert_eq!(after("a\x1b]0;tit").unfinished(), b"\x1b]0;tit");
+        assert_eq!(after("a\x1b]0;title\x07").unfinished(), b"");
     }
 
     #[test]

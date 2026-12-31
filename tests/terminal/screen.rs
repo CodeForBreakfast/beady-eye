@@ -73,10 +73,11 @@ impl Cell {
     }
 }
 
-/// What a reader sees: the cells, and the cursor's row and column where it is
-/// shown.
+/// What a reader sees: the cells, the cursor's row and column where it is
+/// shown, and which of the terminal's two screens they are on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
+    pub is_alternate: bool,
     pub rows: Vec<Vec<Cell>>,
     pub cursor: Option<(usize, usize)>,
 }
@@ -97,19 +98,37 @@ pub struct Screen {
     rows: usize,
     columns: usize,
     cells: Vec<Vec<Cell>>,
-    /// The ordinary screen, while the alternate one is up.
-    beneath: Option<Vec<Vec<Cell>>>,
+    beneath: Option<Beneath>,
     at: (usize, usize),
     /// Set once the last column is written: the next character goes on the
     /// next row, and until then the cursor stays where it is.
     wraps_next: bool,
-    saved: (usize, usize),
+    saved: Saved,
     look: Look,
     cursor_shown: bool,
     /// The start of a sequence or character whose end has not arrived.
     unfinished: Vec<u8>,
     not_understood: BTreeSet<String>,
 }
+
+/// The ordinary screen, while the alternate one is up. Each has a saved cursor
+/// of its own, and going to the alternate one saves the ordinary one's.
+struct Beneath {
+    cells: Vec<Vec<Cell>>,
+    saved: Saved,
+}
+
+/// What saving the cursor keeps.
+#[derive(Clone)]
+struct Saved {
+    at: (usize, usize),
+    look: Look,
+}
+
+const AT_THE_START: Saved = Saved {
+    at: (0, 0),
+    look: PLAIN,
+};
 
 const ESC: u8 = 0x1b;
 
@@ -130,7 +149,7 @@ impl Screen {
             beneath: None,
             at: (0, 0),
             wraps_next: false,
-            saved: (0, 0),
+            saved: AT_THE_START,
             look: PLAIN,
             cursor_shown: true,
             unfinished: Vec::new(),
@@ -140,6 +159,7 @@ impl Screen {
 
     pub fn seen(&self) -> Seen {
         Seen {
+            is_alternate: self.beneath.is_some(),
             rows: self
                 .cells
                 .iter()
@@ -149,9 +169,10 @@ impl Screen {
         }
     }
 
-    /// Whether the alternate screen is up.
-    pub fn is_alternate(&self) -> bool {
-        self.beneath.is_some()
+    /// The start of a sequence whose end was never written, which goes on
+    /// taking whatever the terminal is sent next.
+    pub fn unfinished(&self) -> &[u8] {
+        &self.unfinished
     }
 
     /// Every sequence written that this does not know, as Rust would spell it.
@@ -162,7 +183,8 @@ impl Screen {
     /// Change size as a terminal does, keeping what still fits.
     pub fn resize(&mut self, rows: u16, columns: u16) {
         (self.rows, self.columns) = (rows.into(), columns.into());
-        for cells in std::iter::once(&mut self.cells).chain(self.beneath.as_mut()) {
+        let beneath = self.beneath.as_mut().map(|beneath| &mut beneath.cells);
+        for cells in std::iter::once(&mut self.cells).chain(beneath) {
             cells.resize(self.rows, Vec::new());
             for row in cells {
                 row.resize(self.columns, Cell::erased(&PLAIN));
@@ -190,11 +212,11 @@ impl Screen {
             // A question about what pictures the terminal draws.
             [ESC, b'_', inside @ ..] => inside.starts_with(b"G") && super::contains(inside, b"a=q"),
             [ESC, b'7'] => {
-                self.saved = self.at;
+                self.saved = self.cursor();
                 true
             }
             [ESC, b'8'] => {
-                self.move_to(self.saved.0, self.saved.1);
+                self.put_back(self.saved.clone());
                 true
             }
             [ESC, ..] => false,
@@ -267,6 +289,18 @@ impl Screen {
         }
     }
 
+    fn cursor(&self) -> Saved {
+        Saved {
+            at: self.at,
+            look: self.look.clone(),
+        }
+    }
+
+    fn put_back(&mut self, saved: Saved) {
+        self.look = saved.look;
+        self.move_to(saved.at.0, saved.at.1);
+    }
+
     fn move_to(&mut self, row: usize, column: usize) {
         self.at = (row.min(self.rows - 1), column.min(self.columns - 1));
         self.wraps_next = false;
@@ -318,8 +352,8 @@ impl Screen {
             b'D' => self.move_to(row, column.saturating_sub(many)),
             b'G' => self.move_to(row, place(0)),
             b'd' => self.move_to(place(0), column),
-            b's' if inside.is_empty() => self.saved = self.at,
-            b'u' if inside.is_empty() => self.move_to(self.saved.0, self.saved.1),
+            b's' if inside.is_empty() => self.saved = self.cursor(),
+            b'u' if inside.is_empty() => self.put_back(self.saved.clone()),
             b'X' => self.erase(row, column, column + many),
             b'K' => match number(0).unwrap_or(0) {
                 0 => self.erase(row, column, self.columns),
@@ -358,14 +392,18 @@ impl Screen {
         match (mode, on) {
             ("25", _) => self.cursor_shown = on,
             ("1049", true) if self.beneath.is_none() => {
-                self.saved = self.at;
                 let fresh = blank(self.rows, self.columns);
-                self.beneath = Some(std::mem::replace(&mut self.cells, fresh));
+                self.beneath = Some(Beneath {
+                    cells: std::mem::replace(&mut self.cells, fresh),
+                    saved: self.cursor(),
+                });
+                self.saved = AT_THE_START;
             }
             ("1049", false) => {
                 if let Some(beneath) = self.beneath.take() {
-                    self.cells = beneath;
-                    self.move_to(self.saved.0, self.saved.1);
+                    self.cells = beneath.cells;
+                    self.saved = beneath.saved;
+                    self.put_back(self.saved.clone());
                 }
             }
             ("1049", true) => {}

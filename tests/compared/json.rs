@@ -1,13 +1,19 @@
 //! What two executables print and exit with, held against each other.
 
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::{Child, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::{alone, Dataset};
+
+/// Long enough for a debug build to read the large size on a busy machine.
+const PRINTING: Duration = Duration::from_secs(120);
 
 /// How many differences are told before the rest are only counted.
 const TOLD: usize = 12;
@@ -30,11 +36,20 @@ pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .expect("the run starts")
     });
-    let bdi = bdi.wait_with_output().expect("bdi is ours to wait for");
-    let other = other.wait_with_output().expect("it is ours to wait for");
+    // Both are read at once, so that neither waits on a full pipe.
+    let [bdi, other] = std::thread::scope(|scope| {
+        [("bdi", bdi), ("it", other)]
+            .map(|(named, ran)| scope.spawn(move || printed_in_time(named, ran, PRINTING)))
+            .map(|printed| {
+                printed
+                    .join()
+                    .unwrap_or_else(|why| std::panic::resume_unwind(why))
+            })
+    });
     let found = differences(&bdi, &other);
     let told = found[..found.len().min(TOLD)].join("\n  ");
     assert!(
@@ -42,6 +57,40 @@ pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &
         "what {arguments:?} writes differs in {} places:\n  {told}",
         found.len()
     );
+}
+
+/// All that `ran` prints, or a failure once it has taken too long. It has to
+/// lead a process group, because whatever it started can hold its pipes open
+/// after it has gone.
+pub fn printed_in_time(named: &str, mut ran: Child, patience: Duration) -> Output {
+    let mut stdout = ran.stdout.take().expect("stdout is piped");
+    let mut stderr = ran.stderr.take().expect("stderr is piped");
+    let giving_up = Instant::now() + patience;
+    std::thread::scope(|scope| {
+        let read = |from: &mut dyn Read| {
+            let mut read = Vec::new();
+            from.read_to_end(&mut read).expect("a pipe is ours to read");
+            read
+        };
+        let stdout = scope.spawn(move || read(&mut stdout));
+        let stderr = scope.spawn(move || read(&mut stderr));
+        let status = loop {
+            if let Some(status) = ran.try_wait().expect("it is ours to wait for") {
+                break status;
+            }
+            if Instant::now() >= giving_up {
+                unsafe { libc::kill(-(ran.id() as libc::pid_t), libc::SIGKILL) };
+                ran.wait().expect("it is ours to wait for");
+                panic!("{named} had not finished in {patience:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        Output {
+            status,
+            stdout: stdout.join().expect("stdout is read"),
+            stderr: stderr.join().expect("stderr is read"),
+        }
+    })
 }
 
 fn differences(bdi: &Output, other: &Output) -> Vec<String> {
