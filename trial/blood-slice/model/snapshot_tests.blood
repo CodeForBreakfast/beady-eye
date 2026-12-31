@@ -1,0 +1,215 @@
+namespace bdi.model
+
+/// The bead last written to this many days ago.
+priv fn aged(days: i64, move b: bdi.tracker.Bead) -> bdi.tracker.Bead { bdi.tracker.Bead { updated_at: .Some(.{ ns: NOW.ns - days * DAY }), ..b } }
+
+/// The bead with a lease that runs out this long after now.
+priv fn leased(nanos: i64, move b: bdi.tracker.Bead) -> bdi.tracker.Bead { bdi.tracker.Bead { lease_expires_at: .Some(.{ ns: NOW.ns + nanos }), ..b } }
+
+priv fn of_status(status: bdi.tracker.Status, move b: bdi.tracker.Bead) -> bdi.tracker.Bead { bdi.tracker.Bead { status: status.clone(), ..b } }
+
+/// A bead of ark in progress, under `parent` and blocked by `blockers`, from pane w1 or from none.
+priv fn step(id: str, parent: str, blockers: Vec<str>, is_seat: bool) -> bdi.tracker.Bead { claimed(bead(id, parent, blockers), if is_seat { "w1" } else { "" }) }
+
+/// The pane [`step`] names a seat's agent by.
+priv fn seated() -> bdi.agents.Pane { pane("w1", "/srv/ark", "") }
+
+/// The ids of ark's beads with something against them.
+priv fn flagged(s: Snapshot, beads: Vec<bdi.tracker.Bead>) -> Vec<str> {
+    let ids: Vec<str> = [b.id.clone() for b in beads]
+    ids.sort()
+    let flagged: Vec<str> = []
+    for i in 0..ids.len() {
+        if !s.of(.{ project: .{ at: 0 }, at: i }).anomalies.is_empty() { flagged.push(ids[i].clone()) }
+    }
+    flagged
+}
+
+priv fn orphans(beads: Vec<bdi.tracker.Bead>) -> Vec<str> { flagged(in_ark(beads, [seated()]), beads) }
+
+test "a pane outlives a closed bead whatever it is doing, and no pinned one" {
+    let row = claimed(bead("ark-1", "", []), "w1")
+    let config = config(["ark"])
+    config.projects[0].explicit_roots = ["ark-1"]
+    for (status, pane_status, is_told) in [(bdi.tracker.Status.Closed, bdi.agents.Status.Working, true), (.Closed, .Done, true), (.Pinned, .Working, false)] {
+        let resting = bdi.agents.Pane { status: pane_status.clone(), ..seated() }
+        // However long ago it was closed, it is no claim, and has no age to tell.
+        let s = look(config, answers(config, [[of_status(status, aged(60, row.clone()))]]), [resting], OutOfReach {})
+        assert first(s).agent.is_some() && first(s).anomalies.contains(.StalePane) == is_told && first(s).anomalies.len() <= 1
+    }
+    assert first(look(config, answers(config, [[closed(row.clone())]]), [], OutOfReach {})).anomalies.is_empty()
+}
+
+test "only a claim is an orphan or goes stale, and one can be both" {
+    let old = aged(60, bead("ark-1", "", []))
+    for status in [bdi.tracker.Status.Open, .Blocked, .Hooked, .Deferred] {
+        for named in ["", "w1"] {
+            let resting = bdi.tracker.Bead { status: status.clone(), ..claimed(old.clone(), named) }
+            assert first(in_ark([resting], [seated()])).anomalies.is_empty()
+        }
+    }
+    let dead = in_ark([claimed(old.clone(), "")], [])
+    assert first(dead).anomalies == [.OrphanClaim { refused: .None }, .StaleClaim { days: 60 }]
+    // It is one bead to look at, whatever number of things are wrong with it.
+    assert dead.trees[0].counts.anomalies == 1
+    assert first(in_ark([aged(1, claimed(old, "w1"))], [seated()])).anomalies.is_empty()
+    // One bd gives no time for has no age.
+    assert first(in_ark([claimed(bead("ark-1", "", []), "w1")], [seated()])).anomalies.is_empty()
+}
+
+test "a lease says somebody is on a bead until the instant it runs out" {
+    let row = claimed(bead("ark-1", "", []), "")
+    assert first(in_ark([leased(1, row.clone())], [])).anomalies.is_empty()
+    assert first(in_ark([leased(0, row)], [])).anomalies == [.OrphanClaim { refused: .None }]
+}
+
+test "how long a claim may stand is the config's to say" {
+    let ark = config(["ark"])
+    let a = answers(ark, [[aged(60, claimed(bead("ark-1", "", []), "w1"))]])
+    for (days, is_stale) in [(90i64, false), (61, false), (60, true), (7, true)] {
+        ark.stale_claim_days = days
+        assert !first(look(ark, a, [seated()], OutOfReach {})).anomalies.is_empty() == is_stale
+    }
+}
+
+test "an old claim is told as old, though nobody can say whether anybody is on it" {
+    let old: Vec<Anomaly> = [.StaleClaim { days: 60 }]
+    let ark = config(["ark"])
+    let hidden = OutOfReach {}
+    hidden.pane_ids.insert("w9")
+    let row = aged(60, claimed(bead("ark-1", "", []), "w9"))
+    assert first(look(ark, answers(ark, [[row.clone()]]), [], hidden)).anomalies == old
+    let under = in_ark([step("ark-0", "", [], true), aged(60, step("ark-1", "ark-0", [], false))], [seated()])
+    assert under.of(.{ project: .{ at: 0 }, at: 1 }).anomalies == old
+    // With no herdr to ask, bd's own answer is all there is.
+    let listed = Listed.of([], ark, OutOfReach {})
+    let a = answers(ark, [[row, claimed(bead("ark-2", "", []), "w9")]])
+    for provider in [bdi.agents.Provider.Absent, .NotAnswering] {
+        let s = a.snapshot(a.trees(ark, listed), provider, listed, ark, NOW)
+        assert first(s).anomalies == old && s.of(.{ project: .{ at: 0 }, at: 1 }).anomalies.is_empty()
+        assert s.loose.is_empty() && s.unconfigured.is_empty()
+    }
+}
+
+test "somebody on a bead answers for all beneath it, however it hangs there, and for nothing over it" {
+    assert orphans([step("a", "", [], true), step("a.1", "a", [], false), step("a.1.1", "a.1", [], false)]).is_empty()
+    assert orphans([step("a", "", ["b"], true), step("b", "", [], false)]).is_empty()
+    assert orphans([step("a", "", [], false), step("a.1", "a", [], false)]) == ["a", "a.1"]
+    assert orphans([step("a", "", [], false), step("a.1", "a", [], true)]) == ["a"]
+    // One of the beads over it will do.
+    assert orphans([step("a", "", [], false), step("a.1", "a", ["a.3"], true), step("a.2", "a", ["a.3"], false), step("a.3", "", [], false)]) == ["a", "a.2"]
+}
+
+test "a claim is answered for in every tree that draws it, once it is in one" {
+    let beads: Vec<bdi.tracker.Bead> = [step("a", "", ["c"], true), step("b", "", ["c"], false), step("c", "", [], false)]
+    let s = in_ark(beads, [seated()])
+    assert s.trees.len() == 2 && flagged(s, beads) == ["b"]
+    assert [tree.counts.anomalies for tree in s.trees] == [0u64, 1].to_vec()
+}
+
+test "somebody who may be on a bead, or holds its lease from elsewhere, answers for what is beneath it" {
+    let hidden = OutOfReach {}
+    hidden.pane_ids.insert("w1")
+    let ark = config(["ark"])
+    let beads: Vec<bdi.tracker.Bead> = [step("a", "", [], true), step("a.1", "a", [], false)]
+    assert flagged(look(ark, answers(ark, [beads.clone()]), [], hidden), beads).is_empty()
+    assert flagged(in_ark(beads, []), beads) == ["a", "a.1"]
+    assert orphans([leased(1, step("a", "", [], false)), step("a.1", "a", [], false)]).is_empty()
+}
+
+test "a tree counts its beads and not the rows they are drawn on, and one of each project where two share an id" {
+    let s = in_ark([bead("ark-1", "", []), bead("ark-2", "ark-1", ["ark-9"]), bead("ark-3", "ark-1", ["ark-9"]), closed(bead("ark-9", "ark-1", []))], [])
+    let a = answers(config(["ark"]), [[bead("ark-1", "", []), bead("ark-2", "ark-1", ["ark-9"]), bead("ark-3", "ark-1", ["ark-9"]), closed(bead("ark-9", "ark-1", []))]])
+    assert s.trees[0].counts == Counts { total: 4, finished: 1 } && rows(a, s.trees[0]) == "ark-1 .ark-2 ..ark-9 .ark-3 ..ark-9 .ark-9"
+    let both = config(["ark", "dun"])
+    both.scope = .Directory(.{ at: 0 })
+    let held: Vec<Vec<bdi.tracker.Bead>> = [[bead("ark-1", "", ["dun-7"]), bead("x-1", "ark-1", [])], [bead("dun-7", "", []), bead("x-1", "dun-7", [])]]
+    let t = look(both, answers(both, held), [], OutOfReach {})
+    assert t.trees.len() == 1 && t.trees[0].counts.total == 4
+}
+
+test "a finished bead waits on nothing, whoever holds what blocked it" {
+    let both = config(["ark", "dun"])
+    let a = answers(both, [[closed(bead("ark-1", "", ["dun-7"])), bead("ark-2", "", ["dun-7"])], [claimed(bead("dun-7", "", []), "")]])
+    assert a.readiness(.{ project: .{ at: 0 }, at: 0 }, []) == (false, []) && a.readiness(.{ project: .{ at: 0 }, at: 1 }, []) == (false, ["dun-7"])
+}
+
+test "a pane on no bead keeps all herdr said of it, and is placed by its main working tree" {
+    let both = config(["ark", "dun"])
+    let linked = bdi.agents.Pane { cwd_in_the_main_working_tree: .Some("/srv/dun/src"), caption: .Some("sounding"), ..pane("w2", "/tmp/one/src", "deckhand") }
+    let s = look(both, answers(both, [[bead("ark-1", "", [])]]), [linked.clone()], OutOfReach {})
+    assert s.loose.len() == 1 && s.loose[0] == Loose { pane: linked.clone(), project: .{ at: 1 }, claim_refused: false } && s.unconfigured.is_empty()
+    // In a project left out it is somebody else's to look at, and not in no project.
+    both.scope = .Directory(.{ at: 0 })
+    let left = look(both, answers(both, [[bead("ark-1", "", [])]]), [linked, pane("w3", "/srv/dun", "")], OutOfReach {})
+    assert left.loose.is_empty() && left.unconfigured.is_empty()
+}
+
+// The order trees come in, and which are shown.
+
+/// A root of ark over `open` unfinished beads and `done` finished ones.
+priv fn effort(id: str, open: u64, done: u64) -> Vec<bdi.tracker.Bead> {
+    let beads: Vec<bdi.tracker.Bead> = [bead(id, "", [])]
+    for i in 0..open { beads.push(bead("$id.$i", id, [])) }
+    for i in 0..done { beads.push(closed(bead("$id.${open + i}", id, []))) }
+    beads
+}
+
+priv fn roots_of(s: Snapshot, filter: Filter) -> Vec<str> { [tree.root.clone() for tree in s.trees if tree.is_shown(filter, s.provider)] }
+
+test "each project's trees stay together, the most unfinished first and like ones by id" {
+    let both = config(["ark", "dun"])
+    let ark = effort("ark-1", 1, 8)
+    for id in ["ark-c", "ark-a", "ark-b"] { ark.push(bead(id, "", [])) }
+    ark.append_move(effort("ark-2", 4, 0))
+    let dun = effort("dun-2", 40, 0)
+    dun.push(claimed(bead("dun-1", "", []), "w1"))
+    let s = look(both, answers(both, [ark, dun]), [pane("w1", "/srv/dun", "")], OutOfReach {})
+    // A long finished effort is rows, and not work.
+    assert roots_of(s, .All) == ["ark-2", "ark-1", "ark-a", "ark-b", "ark-c", "dun-1", "dun-2"]
+}
+
+test "a root not found comes ahead of everything, and is shown whatever the filter" {
+    let ark = config(["ark"])
+    ark.projects[0].explicit_roots = ["ark-9"]
+    let s = look(ark, answers(ark, [[claimed(bead("ark-1", "", []), "w1"), bead("ark-2", "", [])]]), [seated()], OutOfReach {})
+    assert roots_of(s, .All) == ["ark-9", "ark-1", "ark-2"] && roots_of(s, .LiveAgents) == ["ark-9", "ark-1"]
+}
+
+test "beads filed in bulk come after the efforts that hold work, and all of them are there" {
+    let beads: Vec<bdi.tracker.Bead> = []
+    for i in 1u64..=6 { beads.push(of_status(if i % 2 == 0 { .Open } else { .Blocked }, bead("ark-b$i", "", []))) }
+    beads.append_move(effort("ark-c3", 4, 0))
+    beads.append_move([claimed(bead("ark-d1", "", []), "w1"), bead("ark-d1.1", "ark-d1", []), closed(bead("ark-d1.2", "ark-d1", []))])
+    let s = in_ark(beads, [seated()])
+    assert roots_of(s, .All) == ["ark-d1", "ark-c3", "ark-b1", "ark-b2", "ark-b3", "ark-b4", "ark-b5", "ark-b6"]
+    // Showing every tree moves none of those already shown.
+    assert roots_of(s, .LiveAgents) == ["ark-d1"]
+}
+
+test "a tree whose only sign of work is a claim nobody is on is shown, and with no herdr so is every one" {
+    let s = in_ark([bead("ark-1", "", []), claimed(bead("ark-1.1", "ark-1", []), ""), bead("ark-2", "", [])], [])
+    assert roots_of(s, .LiveAgents) == ["ark-1"]
+    for provider in [bdi.agents.Provider.Absent, .NotAnswering] {
+        for tree in s.trees { assert tree.is_shown(.LiveAgents, provider) }
+    }
+}
+
+test "a gate bd lists as ready when asked for gates is ready on its row" {
+    let bd = "bd -C /srv/ark --readonly"
+    let gates = "[{\"id\":\"ark-g1\",\"title\":\"\",\"status\":\"open\",\"issue_type\":\"gate\"},{\"id\":\"ark-g2\",\"title\":\"\",\"status\":\"open\",\"issue_type\":\"gate\"},{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"open\",\"dependencies\":[{\"depends_on_id\":\"ark-g1\",\"type\":\"blocks\"},{\"depends_on_id\":\"ark-g2\",\"type\":\"blocks\"}]}]"
+    let script: Vec<bdi.run.Scripted> = [
+        bdi.run.says("$bd list --all --include-gates --limit 0 --json", gates), bdi.run.says("$bd query ephemeral=true --all --limit 0 --json", "[]"),
+        bdi.run.says("$bd ready --brief --limit 0 --json", "[]"), bdi.run.says("$bd ready --type gate --brief --limit 0 --json", "[{\"id\":\"ark-g1\"}]"),
+        bdi.run.says("$bd blocked --json", "[]"),
+    ]
+    let ark = config(["ark"])
+    let started = bdi.environment.Started { inherited: bdi.run.Env {}, credential: .None, cache: .None }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, std.sys.MemFs, bdi.run.Runner.Script(move script, []) } {
+        let a = Answers { of: [Standing { name: "ark", prefix: .None }] }
+        a.take(.{ at: 0 }, bdi.tracker.read(ark.projects[0], ark.join, started, bdi.tracker.Patience.new(std.time.seconds(60)))?)
+        let s = look(ark, a, [], OutOfReach {})
+        assert rows(a, s.trees[0]) == "ark-1 .ark-g1 .ark-g2"
+        assert [s.of(.{ project: .{ at: 0 }, at }).ready for at in 0u64..3] == [false, true, false].to_vec()
+    }
+}

@@ -1,0 +1,274 @@
+namespace bdi.model
+
+/// What the first of ark, dun and inn answered, as many as there are lists here. An empty list
+/// is a project that did not.
+priv fn among(held: Vec<Vec<bdi.tracker.Bead>>) -> Answers {
+    let names: Vec<str> = ["ark", "dun", "inn"]
+    answers(config(names.slice(0, held.len())), held)
+}
+
+/// The tree under ark's bead `id`.
+priv fn grown(a: Answers, id: str) -> Assembled {
+    let assert .Some(root) = a.in_project(.{ at: 0 }, id)
+    a.assemble(root)
+}
+
+/// Its rows, each with its project ahead of its id and the edge it hangs by after it.
+priv fn spread(a: Answers, tree: Assembled) -> str {
+    let out: Vec<str> = []
+    tree.each_row { placed =>
+        let bead = tree.beads[placed.bead]
+        let edge = match placed.edge {
+            .Some(.ParentChild) => "^",
+            .Some(.Blocks) => "<",
+            .None => "",
+        }
+        out.push("${std.text.repeat(".", placed.depth)}$edge${a.name(bead.project)}/${a.bead(bead).id}")
+    }
+    std.text.join(out, " ")
+}
+
+priv fn ids_at(a: Answers, tree: Assembled, places: Vec<u64>) -> Vec<str> { [a.bead(tree.beads[at]).id.clone() for at in places] }
+
+priv fn standing(status: bdi.tracker.Status, priority: u8, move b: bdi.tracker.Bead) -> bdi.tracker.Bead { bdi.tracker.Bead { status: status.clone(), priority, ..b } }
+
+test "ids that differ past their numbers, or past ASCII, are ordered too" {
+    for (a, b) in [("t", "t.1"), ("t.1a", "t.1b"), ("t.01", "t.1"), ("é.2", "é.10"), ("a.1", "é.1")] {
+        assert by_number(a, b) == .Less && by_number(b, a) == .Greater
+    }
+    assert by_number("t.10", "t.10") == .Equal
+}
+
+test "a status that is work in hand ranks ahead of one that is finished, and one bd invents comes last" {
+    let ranked: Vec<bdi.tracker.Status> = [.InProgress, .Hooked, .Blocked, .Open, .Deferred, .Pinned, .Closed, .Other("moored")]
+    for i in 1..ranked.len() { assert ranked[i - 1].rank() < ranked[i].rank() }
+    assert ranked.filter({ status => status.is_finished() }) == [bdi.tracker.Status.Pinned, .Closed].to_vec()
+}
+
+test "siblings are ordered by status, then by priority, then by the number in their id" {
+    let beads: Vec<bdi.tracker.Bead> = [
+        bead("t", "", []), standing(.Open, 1, bead("t.a", "t", [])), standing(.Open, 1, bead("t.b", "t", [])), standing(.Open, 0, bead("t.c", "t", [])),
+        standing(.InProgress, 9, bead("t.d", "t", [])), standing(.Closed, 0, bead("t.e", "t", [])), standing(.Blocked, 5, bead("t.f", "t", [])),
+    ]
+    assert of_ark(beads) == ["t .t.d .t.f .t.c .t.a .t.b .t.e"]
+    assert of_ark([bead("t", "", []), bead("t.10", "t", []), bead("t.100", "t", []), bead("t.2", "t", [])]) == ["t .t.2 .t.10 .t.100"]
+}
+
+test "a bead is held once however many ways down there are, and its first is the one first walked" {
+    let a = among([[bead("r", "", []), bead("r.1", "r", ["r.2"]), bead("r.2", "r", [])]])
+    let tree = grown(a, "r")
+    assert spread(a, tree) == "ark/r .^ark/r.1 ..<ark/r.2 .^ark/r.2"
+    assert ids_at(a, tree, [0, 1, 2]) == ["r", "r.1", "r.2"] && tree.beads.len() == 3
+    assert tree.under[0] == [Link { to: 1, edge: .ParentChild, first: true }, Link { to: 2, edge: .ParentChild, first: false }]
+    assert tree.under[1] == [Link { to: 2, edge: .Blocks, first: true }] && tree.under[2].is_empty()
+}
+
+test "a finished blocker is a leaf under what waited on it, and under its own parent" {
+    let a = among([[bead("r", "", []), bead("a", "r", ["done"]), bead("b", "r", ["done"]), closed(bead("done", "r", []))]])
+    assert spread(a, grown(a, "r")) == "ark/r .^ark/a ..<ark/done .^ark/b ..<ark/done .^ark/done"
+}
+
+test "a bead both the child and the blocker of another hangs under it once, as its child" {
+    let a = among([[bead("r", "", ["r.1"]), bead("r.1", "r", [])]])
+    assert spread(a, grown(a, "r")) == "ark/r .^ark/r.1"
+}
+
+test "an edge that says nothing of what finishes first nests nothing" {
+    let odd = bead("r.1", "r", [])
+    odd.dependencies.push(bdi.tracker.Dependency { on: "r.2", project: .None, edge: .None })
+    let a = among([[bead("r", "", []), odd, bead("r.2", "r", [])]])
+    let tree = grown(a, "r")
+    assert spread(a, tree) == "ark/r .^ark/r.1 .^ark/r.2" && tree.with_orphaned.is_empty()
+}
+
+test "a tree draws what its root reaches and nothing of another's" {
+    let a = among([[bead("one", "", []), bead("one.1", "one", []), bead("two", "", []), bead("two.1", "two", []), closed(bead("lost", "gone", []))]])
+    for (root, said) in [("one", "ark/one .^ark/one.1"), ("two", "ark/two .^ark/two.1")] {
+        let tree = grown(a, root)
+        assert spread(a, tree) == said && tree.with_orphaned.is_empty() && tree.cycles.is_empty()
+    }
+    let lost = grown(a, "lost")
+    assert spread(a, lost) == "ark/lost" && lost.with_orphaned == [0] && lost.cycles.is_empty()
+}
+
+// Loops.
+
+test "a way back up is held and is no way down" {
+    let a = among([[bead("r", "", []), bead("r.1", "r", ["r"])]])
+    let tree = grown(a, "r")
+    assert tree.under[1].len() == 1 && links_from(tree.under, 1, [0]).is_empty()
+    assert beneath(tree.under, 1, [0]).is_empty() && beneath(tree.under, 0, []) == [1]
+    assert spread(a, tree) == "ark/r .^ark/r.1" && ids_at(a, tree, tree.cycles) == ["r"]
+}
+
+/// Where drawing every way down comes back on itself, found by walking every one of them.
+priv fn walked(under: Vec<Vec<Link>>, at: u64, mut above: Vec<u64>, mut cut: Set<u64>) {
+    above.push(at)
+    for link in under[at] {
+        if above.contains(link.to) { let _ = cut.insert(link.to) } else { walked(under, link.to, mut above, mut cut) }
+    }
+    let _ = (try above.pop()).ok()
+}
+
+priv fn cut_by_walking(tree: Assembled) -> Vec<u64> {
+    let above: Vec<u64> = []
+    let cut: Set<u64> = Set.new()
+    walked(tree.under, 0, mut above, mut cut)
+    let places = cut.items_view().to_vec()
+    places.sort()
+    places
+}
+
+test "a loop is told at the beads a walk down every way would cut it at" {
+    let shapes: Vec<(Vec<bdi.tracker.Bead>, Vec<str>)> = [
+        // Met from above, a loop is cut at the one met first.
+        ([bead("r", "", []), bead("x", "r", ["c"]), bead("c", "", ["x"])], ["x"]),
+        // Met at both, it is cut at each.
+        ([bead("r", "", []), bead("a", "r", ["b"]), bead("b", "r", ["a"])], ["a", "b"]),
+        // Under two beads that share it, it is cut at the one they share.
+        ([bead("r", "", []), bead("p", "r", ["m"]), bead("q", "r", ["m"]), bead("m", "", ["n"]), bead("n", "", ["m"])], ["m"]),
+        ([bead("r", "", []), bead("s", "r", ["s"])], ["s"]),
+        ([bead("r", "", []), bead("a", "r", ["b"]), bead("b", "r", [])], []),
+    ]
+    for (beads, told) in shapes {
+        let a = among([beads.clone()])
+        let tree = grown(a, "r")
+        assert ids_at(a, tree, tree.cycles) == told && tree.cycles == cut_by_walking(tree)
+    }
+}
+
+/// The next number under `bound`, of a run that is the same every time.
+priv fn drawn_lot(mut state: u64, bound: u64) -> u64 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    state % bound
+}
+
+test "loops in small trackers drawn at random are cut where a walk down every way cuts them" {
+    let state: u64 = 0x2545_f491_4f6c_dd1d
+    let looped: u64 = 0
+    for _round in 0u64..1000 {
+        let size = 2 + drawn_lot(mut state, 7)
+        let beads: Vec<bdi.tracker.Bead> = [bead("r", "", [])]
+        for at in 0..size {
+            let parent = if drawn_lot(mut state, 3) != 0 { "r" } else if at > 0 { "b${drawn_lot(mut state, at)}" } else { "" }
+            let blockers: Vec<str> = ["b${drawn_lot(mut state, size)}" for _i in 0..drawn_lot(mut state, 4)]
+            beads.push(bead("b$at", parent, blockers))
+        }
+        let tree = grown(among([beads]), "r")
+        assert tree.cycles == cut_by_walking(tree)
+        if !tree.cycles.is_empty() { looped += 1 }
+    }
+    assert looped > 100
+}
+
+/// `depth` beads one under another, every one blocked by the first.
+priv fn chained(depth: u64) -> Vec<bdi.tracker.Bead> {
+    let beads: Vec<bdi.tracker.Bead> = [bead("n0", "", [])]
+    for at in 1..depth { beads.push(bead("n$at", "n${at - 1}", ["n0"])) }
+    beads
+}
+
+test "a long nesting whose every bead is blocked by its root is drawn to the bottom, and costs no walk of every way" {
+    let a = among([chained(6000)])
+    let tree = grown(a, "n0")
+    assert tree.beads.len() == 6000 && ids_at(a, tree, tree.cycles) == ["n0"]
+    let deepest: u64 = 0
+    tree.each_row { placed => deepest = std.num.max(deepest, placed.depth) }
+    assert deepest == 5999
+}
+
+// Across projects.
+
+test "a bead waiting on another project's holds it and all it holds, on into a third" {
+    let a = among([[bead("ark-1", "", ["dun-7"])], [bead("dun-7", "", ["inn-2"]), bead("dun-7.1", "dun-7", [])], [bead("inn-2", "", [])]])
+    let tree = grown(a, "ark-1")
+    assert spread(a, tree) == "ark/ark-1 .<dun/dun-7 ..^dun/dun-7.1 ..<inn/inn-2" && tree.with_orphaned.is_empty()
+}
+
+test "an id its own project holds is that project's, and one two others hold is neither's" {
+    let own = among([[bead("ark-1", "", ["x-1"]), bead("x-1", "", [])], [bead("x-1", "", [])]])
+    assert spread(own, grown(own, "ark-1")) == "ark/ark-1 .<ark/x-1"
+    let two = among([[bead("ark-1", "", ["x-1"])], [bead("x-1", "", [])], [bead("x-1", "", [])]])
+    let tree = grown(two, "ark-1")
+    assert spread(two, tree) == "ark/ark-1" && tree.with_orphaned == [0]
+    let orphaned = two.orphaned(tree.beads[0])
+    assert orphaned.len() == 1 && orphaned[0].why == .HeldBySeveral([.{ at: 1 }, .{ at: 2 }])
+}
+
+test "an edge that names a project means that project's bead, whoever else holds the id" {
+    let holds: Vec<Vec<bdi.tracker.Bead>> = [[bead("ark-1", "", ["inn:sh-1"]), closed(bead("sh-1", "", []))], [closed(bead("sh-1", "", []))], [claimed(bead("sh-1", "", []), "")]]
+    let a = among(holds)
+    assert spread(a, grown(a, "ark-1")) == "ark/ark-1 .<inn/sh-1"
+    // Two edges naming one id in two projects are a bead of each.
+    let both = among([[bead("ark-1", "", ["dun:sh-1", "inn:sh-1"])], [bead("sh-1", "", [])], [closed(bead("sh-1", "", []))]])
+    assert spread(both, grown(both, "ark-1")) == "ark/ark-1 .<dun/sh-1 .<inn/sh-1"
+    // Its own project named is its own bead still.
+    let own = among([[bead("ark-1", "", ["ark:ark-2"]), bead("ark-2", "", [])], [bead("ark-2", "", [])]])
+    assert spread(own, grown(own, "ark-1")) == "ark/ark-1 .<ark/ark-2"
+}
+
+test "an edge that names a project is not answered by another that holds the id" {
+    let a = among([[bead("ark-1", "", ["inn:sh-1"]), closed(bead("sh-1", "", []))], [bead("sh-1", "", [])], [bead("inn-7", "", [])]])
+    let tree = grown(a, "ark-1")
+    assert spread(a, tree) == "ark/ark-1" && tree.with_orphaned == [0]
+    let orphaned = a.orphaned(tree.beads[0])
+    assert orphaned.len() == 1 && orphaned[0].id == "sh-1" && orphaned[0].why == .NotHeld([.{ at: 2 }])
+}
+
+test "only what blocks a bead is drawn from another project, and a parent there is told missing" {
+    let a = among([[bead("ark-1", "dun-7", [])], [bead("dun-7", "", [])]])
+    let tree = grown(a, "ark-1")
+    assert spread(a, tree) == "ark/ark-1" && tree.with_orphaned == [0] && a.orphaned(tree.beads[0]).is_empty()
+    // Nor is a bead there of the name of one here its parent here.
+    let blocker = bead("sh-1", "", [])
+    blocker.dependencies.push(waits_on("inn:ark-1", .ParentChild))
+    let b = among([[bead("ark-1", "", ["sh-1"]), blocker], [], [bead("ark-1", "", [])]])
+    assert spread(b, grown(b, "ark-1")) == "ark/ark-1 .<ark/sh-1"
+}
+
+test "a loop across projects is cut where it comes back round" {
+    let a = among([[bead("ark-1", "", ["dun-7"])], [bead("dun-7", "", ["ark-1"])]])
+    let tree = grown(a, "ark-1")
+    assert spread(a, tree) == "ark/ark-1 .<dun/dun-7" && ids_at(a, tree, tree.cycles) == ["ark-1"]
+}
+
+test "another project's bead takes its place among the siblings" {
+    let a = among([[bead("ark-1", "", ["dun-7"]), closed(bead("ark-1.1", "ark-1", []))], [claimed(bead("dun-7", "", []), "")]])
+    assert spread(a, grown(a, "ark-1")) == "ark/ark-1 .<dun/dun-7 .^ark/ark-1.1"
+}
+
+test "what cannot be drawn under a bead is told on that bead alone, in the order of the ids" {
+    let a = among([[bead("ark-1", "", []), bead("ark-1.1", "ark-1", ["ark-10", "ark-9", "ark-9"])]])
+    let tree = grown(a, "ark-1")
+    assert a.orphaned(tree.beads[0]).is_empty() && tree.with_orphaned == [1]
+    assert [one.id.clone() for one in a.orphaned(tree.beads[1])] == ["ark-9", "ark-10"]
+}
+
+/// Why `blocker` cannot be drawn under a bead of ark, where each other project here was read and
+/// holds one bead, or was not and states a prefix or none.
+priv fn unreached(blocker: str, others: Vec<(str, Option<str>)>) -> Unreachable {
+    let names: Vec<str> = ["ark"]
+    for i in 0..others.len() { names.push("p$i") }
+    let all = config(names)
+    let held: Vec<Vec<bdi.tracker.Bead>> = [[bead("ark-1", "", [blocker.clone()])]]
+    for i in 0..others.len() {
+        all.projects[i + 1].prefix = others[i].1.clone()
+        held.push(if others[i].0.is_empty() { [] } else { [bead(others[i].0, "", [])] })
+    }
+    answers(all, held).orphaned(.{ project: .{ at: 0 }, at: 0 })[0].why.clone()
+}
+
+test "a blocker nobody holds is told as whichever projects could" {
+    // Every project was read, and none carries its prefix.
+    assert unreached("inn-4", [("dun-7", .None)]) == .Unconfigured
+    // One not read states its prefix, whatever one that states none may hold.
+    assert unreached("fer-2", [("", .None), ("", .Some("fer"))]) == .HeldByUnread(.{ at: 2 })
+    assert unreached("fer-2", [("", .None), ("", .Some("fer")), ("", .Some("fer"))]) == .NotRead([.{ at: 2 }, .{ at: 3 }])
+    // One that states another prefix is not named.
+    assert unreached("inn-4", [("", .None), ("", .Some("fer"))]) == .NotRead([.{ at: 1 }])
+    assert unreached("inn-4", [("", .Some("fer"))]) == .Unconfigured
+    // A prefix read outranks one stated.
+    assert unreached("dun-9", [("dun-7", .None), ("", .Some("dun"))]) == .NotHeld([.{ at: 1 }])
+}
