@@ -12,7 +12,7 @@ priv fn reading_dun(states: str) -> bdi.config.Config {
 
 /// One run over these sessions and trackers, as `--json` makes it and as a view first draws it,
 /// which have to come to the same.
-priv fn once(config: bdi.config.Config, sessions: Vec<RunSession>, trackers: Vec<bdi.run.Scripted>) -> bdi.report.Report needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn once(config: bdi.config.Config, sessions: Vec<RunSession>, trackers: Vec<bdi.run.Scripted>) -> bdi.report.Report needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let all = herdr_running(sessions)
     all.append_cloned(trackers)
     once_over(config, all)
@@ -76,14 +76,14 @@ test "a herdr that will not answer, or is not there, costs the agents and nothin
             // It is not said of a claim that nobody is there, when nobody could say who is.
             assert orphans_in(r) == "" && r.snapshot.trees[0].is_shown(.LiveAgents, r.snapshot.provider)
         }
-        let nobody = once(only_ark(), [harbour("")], holding("ark", CLAIMED_IN_P1))?
+        let nobody = once(only_ark(), [harbour("")], holding("ark", CLAIMED_IN_P1))
         assert nobody.snapshot.provider is .Answering(_) && orphans_in(nobody) == "ark-7.1"
     }
 }
 
 test "a session that will not answer is named, and the agents of the others are drawn" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
-        let r = once(only_ark(), [harbour(""), quay("p1"), RunSession { name: "wharf", panes: "!" }], holding("ark", CLAIMED_IN_P1))?
+        let r = once(only_ark(), [harbour(""), quay("p1"), RunSession { name: "wharf", panes: "!" }], holding("ark", CLAIMED_IN_P1))
         assert r.snapshot.provider is .Answering(sessions) && sessions == [bdi.agents.Session { name: "harbour", is_answering: true }, bdi.agents.Session { name: "quay", is_answering: true }, bdi.agents.Session { name: "wharf", is_answering: false }]
         assert staffed(r) == "ark:ark-7.1/p1"
     }
@@ -137,9 +137,9 @@ test "one id in two projects is two beads, and a pane is on the one where it sit
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         let trackers = holding("ark", "x-1")
         trackers.append_cloned(holding("dun", "x-1"))
-        let r = once(configured(), [harbour("p1 :x-1")], trackers)?
+        let r = once(configured(), [harbour("p1 :x-1")], trackers)
         assert staffed(r) == "ark:x-1/p1"
-        let there = once(configured(), [harbour("p1 /srv/dun :x-1")], trackers)?
+        let there = once(configured(), [harbour("p1 /srv/dun :x-1")], trackers)
         assert staffed(there) == "dun:x-1/p1"
         assert [tree.project for tree in r.snapshot.trees] == [ARK, DUN].to_vec()
     }
@@ -152,13 +152,13 @@ test "a pane of a project left out is told of nowhere, in a linked worktree of i
         std.sys.write_text("/tmp/one/.git", "gitdir: /srv/dun/.git/worktrees/one\n")?
         let sessions = [harbour("p1 /srv/dun\np2 /tmp/one\np3 /home")].to_vec()
         // Nothing is staged for dun, which is not asked.
-        let r = once(only_ark(), sessions, holding("ark", OPEN))?
+        let r = once(only_ark(), sessions, holding("ark", OPEN))
         assert r.unread.is_empty() && r.asked == [ARK].to_vec() && r.snapshot.loose.is_empty()
         assert [pane.key.id.clone() for pane in r.snapshot.unconfigured] == ["p3"].to_vec()
         // Read, it has both as its own.
         let trackers = holding("ark", OPEN)
         trackers.append_cloned(holding("dun", "dun-1"))
-        let both = once(configured(), sessions, trackers)?
+        let both = once(configured(), sessions, trackers)
         assert [one.pane.key.id.clone() for one in both.snapshot.loose] == ["p1", "p2"].to_vec() && both.snapshot.loose[1].project == DUN && both.snapshot.loose[1].pane.cwd == "/tmp/one"
     }
 }
@@ -280,11 +280,11 @@ priv fn ark_and_dun(ark: str, dun: str) -> Vec<bdi.run.Scripted> {
 test "a blocker in a project left out is read and drawn, and draws no tree of its own" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         let config = reading_dun("ark")
-        let r = once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, BARGE))?
+        let r = once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, BARGE))
         assert roots_in(r) == "dun-2" && tree_of(r, "dun-2") == "ark-7 ark-7.1 dun-2" && names(config, r.asked) == "ark dun"
         assert r.snapshot.of(.{ project: DUN, at: 0 }).orphaned.is_empty()
         // Nobody waiting on it, it is not read.
-        assert names(config, once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, "dun-2"))?.asked) == "dun"
+        assert names(config, once(config, [harbour("")], ark_and_dun(CLAIMED_IN_P1, "dun-2")).asked) == "dun"
     }
 }
 
@@ -293,21 +293,21 @@ test "a blocker is followed through what blocks it and what is under it, into ea
         let config = reading_dun("ark")
         let trackers = ark_and_dun("ark-1\nark-7 ^ark-1\nark-8 ^ark-7 <inn-1\nark-3", BARGE)
         trackers.append_cloned(holding("inn", "inn-1\ninn-2 ^inn-1\ninn-5 <inn-1\ninn-9"))
-        let r = once(config, [harbour("")], trackers)?
+        let r = once(config, [harbour("")], trackers)
         assert roots_in(r) == "dun-2" && tree_of(r, "dun-2") == "ark-7 ark-8 dun-2 inn-1 inn-2" && names(config, r.asked) == "ark dun inn"
         // Two it waits on itself.
         let each = ark_and_dun("ark-7", "dun-2 <ark-7 <inn-1")
         each.append_cloned(holding("inn", "inn-1"))
-        assert tree_of(once(config, [harbour("")], each)?, "dun-2") == "ark-7 dun-2 inn-1"
+        assert tree_of(once(config, [harbour("")], each), "dun-2") == "ark-7 dun-2 inn-1"
     }
 }
 
 test "a pane in a project read for a blocker shows only on a bead that is drawn" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
-        let r = once(reading_dun("ark"), [harbour("p1 :ark-7\np2 :ark-3\np3 /srv/dun")], ark_and_dun("ark-7\nark-3", BARGE))?
+        let r = once(reading_dun("ark"), [harbour("p1 :ark-7\np2 :ark-3\np3 /srv/dun")], ark_and_dun("ark-7\nark-3", BARGE))
         assert staffed(r) == "ark:ark-7/p1" && [one.pane.key.id.clone() for one in r.snapshot.loose] == ["p3"].to_vec()
         // Nor is it taken to be on a bead of the same id in the project that is read.
-        let r = once(reading_dun("ark"), [harbour("p2 :dun-4")], ark_and_dun("ark-7\ndun-4", "$BARGE\ndun-4"))?
+        let r = once(reading_dun("ark"), [harbour("p2 :dun-4")], ark_and_dun("ark-7\ndun-4", "$BARGE\ndun-4"))
         assert staffed(r) == "" && r.snapshot.conflicts.is_empty() && r.snapshot.loose.is_empty() && roots_in(r) == "dun-2 dun-4"
     }
 }
@@ -316,7 +316,7 @@ test "a blocker no project says it would hold is told, and nobody is asked for i
     provide { std.sys.MemFs, std.sys.Clock.Test, std.tasks.PoolTasks } {
         for (states, blocker, why) in [("", "ark-7", bdi.model.Unreachable.NotRead([ARK])), ("ark", "wharf-1", .Unconfigured)] {
             let config = reading_dun(states)
-            let r = once(config, [harbour("")], ark_and_dun("ark-7", "dun-2 <$blocker"))?
+            let r = once(config, [harbour("")], ark_and_dun("ark-7", "dun-2 <$blocker"))
             let orphaned = r.snapshot.of(.{ project: DUN, at: 0 }).orphaned.clone()
             assert names(config, r.asked) == "dun" && orphaned.len() == 1 && orphaned[0].id == blocker && orphaned[0].why == why
         }

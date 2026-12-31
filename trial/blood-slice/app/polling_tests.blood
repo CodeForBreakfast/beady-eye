@@ -107,7 +107,7 @@ test "a read goes out before the shortest patience has run out" {
     let config = configured()
     config.tui.unanswered_after = std.time.seconds(1)
     let p = Polling.new(config, .Moves, START)
-    let .Some(goes) = p.next(START) else { return }
+    let assert .Some(goes) = p.next(START)
     assert p.sends(goes) == .Some(.Everything) && p.asking(goes) == [bdi.view.Asking.Yes, bdi.view.Asking.Yes].to_vec()
 }
 
