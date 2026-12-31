@@ -238,3 +238,21 @@ test "a dial that will not be answered another way is not made again" {
         }
     }
 }
+
+test "a tracker on a server is read as a checkout's is, from the directory kept for it" {
+    let address = bdi.config.Address { host: "db.example.invalid", port: 3306 }
+    let inn = bdi.config.Project { name: "inn", tracker: .Server { address, database: "inn", user: "reader", kept_in: "/cache/inn" } }
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let calls = commands_reading(inn, .Some("ambient"), [])
+        assert calls.len() == 5
+        for asked in calls {
+            assert asked.cwd == .Some("/cache/inn") && asked.args.slice(0, 3) == ["-C", "/cache/inn", "--readonly"].to_vec()
+            assert asked.env.get("BEADS_DOLT_SERVER_HOST") == .Some("db.example.invalid") && asked.env.get("BEADS_DOLT_SERVER_USER") == .Some("reader") && asked.env.get("BEADS_DOLT_PASSWORD") == .Some("ambient")
+        }
+        // Asked at once, they come in no order.
+        let (here, there): (Vec<str>, Vec<str>) = ([asked.typed().replace("/srv/ark", "") for asked in commands_reading(ark(), .None, [])], [asked.typed().replace("/cache/inn", "") for asked in calls])
+        here.sort()
+        there.sort()
+        assert here == there
+    }
+}

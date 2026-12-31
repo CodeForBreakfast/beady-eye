@@ -142,3 +142,12 @@ test "a child would find a program its own directory supplies" {
         }
     }
 }
+
+test "a child told its tracker by name is told that one" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            let asked = Asked { program: "sh", args: ["-c", "echo \"$$BEADS_DIR\""], env: Env.of([(TRACKER, "/srv/ark/.beads")]) }
+            assert Runner.run(asked)? == "/srv/ark/.beads\n" && Runner.run(Asked { env: Env {}, ..asked })? == "\n"
+        }
+    }
+}
