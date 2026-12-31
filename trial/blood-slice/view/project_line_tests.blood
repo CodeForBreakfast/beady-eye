@@ -72,6 +72,7 @@ test "the mark turns through each of its frames before it comes round, and stand
 
 test "what a project says of itself stands for just as long as the screen says it does" {
     let f = forest("ark-1")
+    f.fit(5)
     for after in [0i64, 1, 37, 79, 80, 500, 960, 999, 1_500, 59_000, 60_000, 61_000, 3_599_000, 3_601_000, 86_400_000, -30_000] {
         for asking in [Asking.No, .Yes, .Unanswered, .Lapsed] {
             let holds = f.holds_for([asking], drawn_later(after)) ?? std.time.millis(0)
