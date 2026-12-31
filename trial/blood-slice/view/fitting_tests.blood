@@ -1,0 +1,56 @@
+/// How the parts of a line give way to one another.
+namespace bdi.view
+
+const DRAWN_REVIEW: str = "awaiting review"
+
+priv fn drawn_review(link: Option<str>) -> Piece { Piece { text: DRAWN_REVIEW, short: .Some("#12"), link: link.clone() } }
+
+test "a piece said shorter keeps its link" {
+    let line = Line { identity: [plain("ark-1")], title: [plain("Tar"), plain("  "), drawn_review(.Some(DRAWN_LINK))] }
+    for (width, said) in [(27u64, DRAWN_REVIEW), (26, "#12")] { assert drawn_run(line, width, said).link == .Some(DRAWN_LINK) }
+}
+
+test "a state with a short form takes it before a piece of the title takes its own" {
+    let line = Line { identity: [plain("ark-1")], title: [plain("Tar"), plain("  "), drawn_review(.None)], state: [plain("splicing the rope")], state_briefly: .Some([plain("splicing")]) }
+    assert at_width(line, 46) == "ark-1  Tar  awaiting review  splicing the rope"
+    assert at_width(line, 45) == "ark-1  Tar  awaiting review          splicing" && at_width(line, 37) == "ark-1  Tar  awaiting review  splicing"
+    assert at_width(line, 36) == "ark-1  Tar  #12    splicing the rope"
+}
+
+test "a piece of what a line is about, or of its state, is said shorter where that has no room" {
+    let identity = Line { identity: [plain("ark-1 "), drawn_review(.None)], title: [plain("Tar")] }
+    assert at_width(identity, 21) == "ark-1 awaiting review" && at_width(identity, 20) == "ark-1 #12  Tar"
+    let state = Line { identity: [plain("ark-1")], title: [plain("Tar")], state: [plain("open "), drawn_review(.None)] }
+    assert at_width(state, 27) == "ark-1  open awaiting review" && at_width(state, 26) == "ark-1  Tar        open #12"
+}
+
+/// The column the one link on the line opens at, and what it is opened around.
+priv fn drawn_opening(line: Line, width: u64) -> (u64, str) {
+    let column: u64 = 0
+    for run in drawn_runs(line, width) {
+        if run.link.is_some() { return (column, run.said.clone()) }
+        column += bdi.grid.width(run.said)
+    }
+    (width, "")
+}
+
+test "a link is opened where its words are drawn, whichever part of the line they are in" {
+    let link = Piece { link: .Some(DRAWN_LINK), ..plain("#12") }
+    assert drawn_opening(Line { identity: [plain("ark-1 "), link.clone()], title: [plain("Tar")] }, 40) == (6, "#12")
+    assert drawn_opening(Line { identity: [plain("ark-1")], title: [plain("Tar")], state: [plain("open "), link.clone()] }, 40) == (37, "#12")
+    let titled = Line { identity: [plain("ark-1")], title: [plain("Tar "), link, plain(" done")] }
+    assert drawn_opening(titled, 40) == (11, "#12")
+    // The cut falls after it, in it, and before it.
+    assert at_width(titled, 17) == "ark-1  Tar #12 d…" && drawn_opening(titled, 17) == (11, "#12")
+    assert at_width(titled, 13) == "ark-1  Tar #…" && drawn_opening(titled, 13) == (11, "#")
+    assert at_width(titled, 12) == "ark-1  Tar …" && drawn_opening(titled, 12) == (12, "")
+}
+
+test "a line is drawn on its own row and looks its own way to the end of it" {
+    let screen = bdi.grid.Screen.blank(.{ columns: 20, rows: 3 })
+    Line { tone: palette.SELECTED, ..tarring() }.draw(mut screen, 1)
+    for row in 0u64..3 {
+        for run in screen.runs(row) { assert run.pen.reversed == (row == 1) }
+    }
+    assert screen.row(0).is_empty() && screen.row(2).is_empty()
+}

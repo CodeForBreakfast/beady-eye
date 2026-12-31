@@ -1,0 +1,66 @@
+/// What a screen looks like, for a test to read.
+namespace bdi.grid
+
+/// Cells side by side that look the same and go to the same place.
+@derive(Eq)
+pub struct Run { pub said: str, pub pen: Pen, pub link: Option<str> }
+
+pub fn Screen.runs(s: Screen, row: u64) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    for column in 0..s.size.columns {
+        let cell: view Cell = s.cells[row * s.size.columns + column]
+        let .Glyph(glyph) = cell.shown else { continue }
+        let link: Option<str> = if cell.link is .Some(to) { .Some(s.links[to].clone()) } else { .None }
+        let count = runs.len()
+        if count > 0 && runs[count - 1].pen == cell.pen && runs[count - 1].link == link {
+            runs[count - 1].said.push(glyph)
+        } else {
+            runs.push(Run { said: glyph.clone(), pen: cell.pen, link })
+        }
+    }
+    runs
+}
+
+const RED: Style = Style { fg: .Some(.Basic(1)) }
+
+test "a run ends where any part of how its cells look changes" {
+    let s = Screen.blank(Size { columns: 4, rows: 1 })
+    let _ = s.write(.{ column: 0, row: 0 }, "a", RED, .None)
+    let _ = s.write(.{ column: 1, row: 0 }, "b", RED, .None)
+    let _ = s.write(.{ column: 2, row: 0 }, "cd", Style { bold: .Some(true), ..RED }, .None)
+    let runs = s.runs(0)
+    assert [run.said.clone() for run in runs] == ["ab", "cd"].to_vec() && !runs[0].pen.bold && runs[1].pen.bold
+}
+
+/// The id the terminal is told `to` by.
+priv fn id_of(to: str) -> str {
+    let s = Screen.blank(SMALL)
+    let _ = s.write(.{ column: 0, row: 0 }, "ab", Style {}, .Some(to.clone()))
+    let out = sent(s, Screen.blank(SMALL))
+    let from = (try out.find("id=")).ok() ?? 0
+    let rest = out[from..].clone()
+    rest[..(try rest.find(";")).ok() ?? 0].clone()
+}
+
+test "each drawing of one link carries one id, and another link another" {
+    let one = id_of("https://example.com/12")
+    assert one.starts_with("id=") && one == id_of("https://example.com/12") && one != id_of("https://example.com/13")
+    let s = Screen.blank(SMALL)
+    let _ = s.write(.{ column: 0, row: 0 }, "a", Style {}, .Some("https://example.com/12"))
+    let _ = s.write(.{ column: 3, row: 1 }, "b", Style {}, .Some("https://example.com/12"))
+    assert sent(s, Screen.blank(SMALL)).split(one).len() == 3
+}
+
+test "a link whose first character alone has changed is not left open" {
+    let was = Screen.blank(SMALL)
+    let _ = was.write(.{ column: 0, row: 0 }, "a12", Style {}, .Some("https://example.com"))
+    let s = Screen.blank(SMALL)
+    let _ = s.write(.{ column: 0, row: 0 }, "b12", Style {}, .Some("https://example.com"))
+    assert sent(s, was).contains(";https://example.com\u{1b}\\b$LINK_ENDS\u{1b}[0m")
+}
+
+test "a link's words are its own, wherever it goes" {
+    let s = Screen.blank(SMALL)
+    let _ = s.write(.{ column: 1, row: 0 }, "甲1", Style {}, .Some("https://example.com"))
+    assert s.row(0) == " 甲1" && s.runs(0)[1] == Run { said: "甲1", pen: Pen {}, link: .Some("https://example.com") }
+}

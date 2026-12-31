@@ -1,0 +1,190 @@
+/// What the row of a bead says, cell by cell, and what it gives up as it narrows.
+namespace bdi.view
+
+const DRAWN_CAPTION: str = "teaching the crew to splice a rope in the dark"
+
+test "a glyph is bd's own for its status, a column wide, and nobody else's" {
+    let all: Set<str> = Set.new()
+    for (status, mark) in [
+        (bdi.tracker.Status.Open, "○"), (.InProgress, "◐"), (.Blocked, "●"), (.Closed, "✓"), (.Deferred, "❄"), (.Hooked, "◇"), (.Pinned, "⊙"), (.Other("moored"), "?"),
+    ] {
+        assert glyph(status) == mark && bdi.grid.width(mark) == 1 && all.insert(mark.clone())
+        // It stays as it is when somebody comes to work.
+        assert drawn_as(status).at(60).starts_with("$DRAWN_BRANCH$mark .20 ") && drawn_as(status).staffed("").at(60).starts_with("$DRAWN_BRANCH$mark .20 ")
+    }
+}
+
+test "an id leaves out its parent's only where it goes on from it" {
+    assert abbreviated("ark-1.20", "ark-1") == ".20" && abbreviated("ark-1.1.4", "ark-1.1") == ".4"
+    for (id, parent) in [("dun-6.3", "ark-1"), ("ark-1x.3", "ark-1"), ("ark-1", "ark-1"), ("ark-12", "ark-1")] { assert abbreviated(id, parent) == id }
+}
+
+test "a bead by itself says no count, and nothing of trouble it does not have" {
+    let line = drawn_as(.Open).line()
+    assert at_width(line, 60) == "  ├── ○ .20   Tar the hull" && line.state.is_empty()
+}
+
+test "a row says how far along it is, who is on it, who is beneath it and then what is wrong" {
+    let d = Drawn { is_shut: true, beneath: .{ total: 7, finished: 2, live_agents: 3, anomalies: 2 }, ..drawn_as(.InProgress).staffed("") }
+    d.facts.anomalies = [.OrphanClaim { refused: .None }, .StaleClaim { days: 58 }]
+    let line = d.line()
+    assert at_width(line, 200).ends_with("  2/8  ◍ p1 · working  ⚠ claimed · no live pane · claimed · untouched for 58 days  ◍ 3 agents beneath  ⚠ 2 beads to check")
+    assert drawn_pen(line, "3 agents beneath").fg == .Basic(2) && drawn_pen(line, "2 beads to check").fg == .Basic(3)
+    // Opened, it leaves what is beneath it to the rows there.
+    assert !Drawn { is_shut: false, ..d }.at(200).contains("beneath")
+}
+
+test "a row shut over nobody and no trouble says only how far along it is" {
+    assert Drawn { is_shut: true, beneath: .{ total: 4, finished: 4 }, ..drawn_as(.InProgress) }.at(60).ends_with("  4/5")
+}
+
+test "a narrow row cuts its note before the agents beneath it" {
+    let d = Drawn { is_shut: true, beneath: .{ total: 21, finished: 0, live_agents: 4 }, ..drawn_as(.Closed) }
+    assert d.at(120).ends_with("  1/22  ◍ 4 agents beneath  21 unfinished beads beneath this")
+    assert d.at(68).ends_with("  1/22  ◍ 4 agents beneath  21 unfinished beads beneath…")
+}
+
+test "an agent is told of by what its pane says, how it stands and how it was found" {
+    for (status, said) in [
+        (bdi.agents.Status.Idle, "idle"), (.Working, "working"), (.Done, "done"), (.Blocked, "waiting at a prompt"), (.Other("compacting"), "“compacting”"),
+    ] {
+        assert pane_state(status) == said && working(bdi.model.Agent { status: status.clone(), ..drawn_agent("tarring") }) == "◍ tarring · $said"
+    }
+    assert working(drawn_agent("")) == "◍ p1 · working"
+    assert working(bdi.model.Agent { source: .DisplayAgent, ..drawn_agent("tarring") }) == "◍ tarring · working · inferred, not confirmed"
+    assert working(bdi.model.Agent { source: .AgentSession, ..drawn_agent("tarring") }) == "◍ tarring · working"
+}
+
+test "a caption goes whole, and then the pane goes, before the id does" {
+    let d = drawn_as(.InProgress).staffed(DRAWN_CAPTION)
+    assert d.at(120).ends_with("  ◍ $DRAWN_CAPTION · working") && d.at(120).contains("Tar the hull")
+    assert d.at(80).contains("Tar the hull") && d.at(80).ends_with("  ◍ p1 · working")
+    for width in 1u64..80 { assert !d.at(width).contains("teach") }
+    for width in 13u64..80 { assert d.at(width).contains(".20") }
+    assert !d.at(15).contains(AGENT_MARK) && d.at(15).contains(".20")
+}
+
+test "a caption shorter than its pane's id keeps no more room than it takes" {
+    let d = drawn_as(.InProgress).staffed("tar")
+    d.facts.agent = .Some(bdi.model.Agent { pane: .{ session: "default", id: "pane-forty" }, ..drawn_agent("tar") })
+    assert d.at(43) == "  ├── ◐ .20   Tar the hull  ◍ tar · working" && d.at(42).contains("…")
+}
+
+test "a row is as wide as it is given and no wider, however long its title" {
+    let d = drawn_as(.Open)
+    d.bead.title = std.text.repeat("tar ", 60)
+    assert d.at(30) == "  ├── ○ .20   tar tar tar tar…"
+}
+
+test "a cell is filled out in columns, not in characters" {
+    let d = Drawn { layout: bdi.config.Layout { identity: [.Glyph, .Badge("kind"), .Id] }, widths: [1, 4, 4], ..drawn_badged([bdi.tracker.Badged { key: "kind", ..badge("甲") }]) }
+    assert d.at(60) == "  ├── ● 甲   .20   Tar the hull"
+}
+
+// Badges.
+
+priv fn drawn_linked(text: str) -> bdi.tracker.Badged { bdi.tracker.Badged { link: .Some(DRAWN_LINK), ..badge(text) } }
+
+test "badges are drawn in the order they come, and only those with a link are underlined" {
+    let line = drawn_badged([drawn_linked("#12"), badge("wet"), bdi.tracker.Badged { colour: .Some(.Status), ..drawn_linked("#13") }]).line()
+    assert at_width(line, 60) == "  ├── ● .20   Tar the hull  #12  wet  #13"
+    let (linked, plain, both) = (drawn_run(line, 60, "#12"), drawn_run(line, 60, "wet"), drawn_run(line, 60, "#13"))
+    assert linked.pen.underlined && linked.link == .Some(DRAWN_LINK) && !plain.pen.underlined && plain.link.is_none()
+    // Neither its colour nor its link costs a badge the other.
+    assert both.pen.underlined && both.pen.fg == drawn_pen(line, ".20").fg && both.pen.fg != linked.pen.fg
+}
+
+test "a badge that names no colour is the colour of the title beside it" {
+    let line = drawn_badged([badge("wet")]).line()
+    assert drawn_pen(line, "wet") == drawn_pen(line, "Tar the hull") && drawn_pen(line, "wet").fg != drawn_pen(line, ".20").fg
+}
+
+test "a badge the colour of its status changes with it" {
+    let coloured = bdi.tracker.Badged { colour: .Some(.Status), ..badge("wet") }
+    let seen: Vec<bdi.grid.Color> = []
+    for status in [bdi.tracker.Status.Blocked, .InProgress] {
+        let d = drawn_as(status)
+        d.bead.badges.drawn.push(coloured.clone())
+        assert drawn_pen(d.line(), "wet").fg == drawn_pen(d.line(), ".20").fg
+        seen.push(drawn_pen(d.line(), "wet").fg)
+    }
+    assert seen[0] != seen[1]
+}
+
+test "where a badge goes takes no columns, and a badge cut short still goes there" {
+    let (linked, plain) = (drawn_badged([drawn_linked("#12")]), drawn_badged([badge("#12")]))
+    assert linked.at(31) == "  ├── ● .20   Tar the hull  #12" && plain.at(31) == linked.at(31)
+    let cut = drawn_run(linked.line(), 30, "#")
+    assert cut.said.starts_with("#") && cut.pen.underlined && cut.link == .Some(DRAWN_LINK)
+    assert !drawn_run(plain.line(), 30, "#").pen.underlined
+}
+
+test "a link that would say more to a terminal is opened at no width, and says so" {
+    for odd in [
+        bdi.tracker.Badged { link: .Some("https://example.com$DRAWN_HOSTILE/12"), ..badge("#12") }, bdi.tracker.Badged { link: .Some("https://example.com/\n12"), ..badge("#12") },
+        bdi.tracker.Badged { key: "#12", ..drawn_linked("#12$DRAWN_HOSTILE") },
+    ] {
+        let line = drawn_badged([odd.clone()]).line()
+        assert at_width(line, 160).ends_with("  no link for #12: it holds a control character")
+        for width in 1u64..120 {
+            for run in drawn_runs(line, width) { assert run.link.is_none() && !run.pen.underlined }
+        }
+    }
+    assert drawn_run(drawn_badged([drawn_linked("#12")]).line(), 60, "#12").link.is_some()
+}
+
+const DRAWN_LONG: str = "pull request 12"
+
+priv fn drawn_shorter(link: Option<str>) -> bdi.tracker.Badged { bdi.tracker.Badged { text: DRAWN_LONG, short: .Some("#12"), link: link.clone(), ..badge("pr") } }
+
+test "a badge is said shorter one column under what it needs, and is cut only when that is too long" {
+    let d = drawn_badged([drawn_shorter(.None)])
+    assert d.at(43) == "  ├── ● .20   Tar the hull  pull request 12" && d.at(42) == "  ├── ● .20   Tar the hull  #12"
+    let never = drawn_badged([bdi.tracker.Badged { short: .None, ..drawn_shorter(.None) }])
+    assert d.at(29) == "  ├── ● .20   Tar the hull  …" && never.at(29) == d.at(29)
+}
+
+test "a badge whose two forms cannot carry one link keeps to the first" {
+    for odd in [
+        bdi.tracker.Badged { short: .Some("#12$DRAWN_HOSTILE"), ..drawn_shorter(.Some(DRAWN_LINK)) }, bdi.tracker.Badged { text: "$DRAWN_LONG$DRAWN_HOSTILE", ..drawn_shorter(.Some(DRAWN_LINK)) },
+    ] {
+        let line = drawn_badged([odd.clone()]).line()
+        assert line.title[2].short.is_none() && at_width(line, 200).contains("no short form for pr: it holds a control character")
+    }
+}
+
+test "a badge that draws all it was asked to leaves no note" {
+    for fine in [badge("wet"), drawn_linked("#12"), drawn_shorter(.Some(DRAWN_LINK)), bdi.tracker.Badged { short: .Some("#$DRAWN_HOSTILE"), ..badge("wet") }] { assert drawn_badged([fine.clone()]).line().state.is_empty() }
+}
+
+test "a badge that fell short of its config says which, in words of their own" {
+    let d = drawn_badged([bdi.tracker.Badged { key: "sail", link: .Some(DRAWN_HOSTILE), ..badge("sail") }])
+    d.bead.badges.undrawn = [.Link { key: "keel" }, .Short { key: "oar" }]
+    assert d.at(300).ends_with("  no link for keel: its value does not fit the link template  no short form for oar: its value does not fit the template  no link for sail: it holds a control character")
+}
+
+test "a badge the config puts in the state is drawn there beside a caption that gave way, link and short form and all" {
+    let layout = bdi.config.Layout { state: [.Badge("pr"), .Agent] }
+    let d = Drawn { layout, ..drawn_badged([drawn_shorter(.Some(DRAWN_LINK))]).staffed(DRAWN_CAPTION) }
+    assert d.at(120).ends_with("  $DRAWN_LONG  ◍ $DRAWN_CAPTION · working")
+    assert d.at(62).ends_with("  $DRAWN_LONG  ◍ p1 · working") && drawn_run(d.line(), 62, DRAWN_LONG).link == .Some(DRAWN_LINK)
+    assert d.at(47) == "  ├── ● .20   Tar the hull  #12  ◍ p1 · working" && drawn_run(d.line(), 47, "#12").link == .Some(DRAWN_LINK)
+}
+
+test "a cell of its own draws every badge on its key" {
+    let layout = bdi.config.Layout { state: [.Badge("pr"), .Agent] }
+    let d = Drawn { layout, ..drawn_badged([bdi.tracker.Badged { key: "pr", ..badge("#11") }, bdi.tracker.Badged { key: "pr", ..drawn_linked("#12") }]).staffed("") }
+    assert d.at(80).ends_with("  #11  #12  ◍ p1 · working") && drawn_run(d.line(), 80, "#12").link == .Some(DRAWN_LINK)
+}
+
+test "a badge in the identity keeps its link, and the rest of the row its order" {
+    let layout = bdi.config.Layout { identity: [.Glyph, .Badge("pr"), .Id], state: [.Agent, .Progress, .Anomalies] }
+    let d = Drawn { layout, widths: [1, 3, 4], beneath: .{ total: 7, finished: 3 }, ..drawn_badged([bdi.tracker.Badged { key: "pr", ..drawn_linked("#12") }, badge("wet")]).staffed("") }
+    assert d.at(70) == "  ├── ● #12 .20   Tar the hull  wet                ◍ p1 · working  3/8" && drawn_run(d.line(), 70, "#12").link == .Some(DRAWN_LINK)
+}
+
+test "a pinned bead over work still open has nothing to note, and a status bd does not list has its word" {
+    assert Drawn { is_shut: true, beneath: .{ total: 3, finished: 1 }, ..drawn_as(.Pinned) }.at(80).ends_with("  2/4")
+    let odd = drawn_as(.Other("moored")).line()
+    assert at_width(odd, 100).ends_with("  a status bdi does not recognise: “moored”") && drawn_pen(odd, "?").fg == drawn_pen(odd, "moored").fg
+}

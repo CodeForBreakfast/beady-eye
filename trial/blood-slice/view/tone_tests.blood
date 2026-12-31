@@ -1,0 +1,129 @@
+/// The colours and weights a line is drawn in.
+namespace bdi.view
+
+priv fn drawn_statuses() -> Vec<bdi.tracker.Status> { [.InProgress, .Hooked, .Blocked, .Open, .Deferred, .Pinned, .Closed, .Other("moored")] }
+
+test "bd's colour for a status is its glyph's and its id's, and no two statuses share one" {
+    let taken: Vec<bdi.grid.Color> = []
+    for status in drawn_statuses() {
+        let line = drawn_as(status).line()
+        let fg = drawn_pen(line, ".20").fg
+        assert drawn_pen(line, glyph(status)).fg == fg
+        assert palette.of_status(status).fg.is_none() == (status == .Open)
+        assert !taken.contains(fg)
+        taken.push(fg)
+    }
+    for (status, fg) in [
+        (bdi.tracker.Status.InProgress, bdi.grid.Color.Rgb { r: 255, g: 180, b: 84 }), (.Blocked, .Rgb { r: 242, g: 109, b: 120 }), (.Closed, .Rgb { r: 128, g: 144, b: 160 }),
+        (.Deferred, .Rgb { r: 108, g: 118, b: 128 }), (.Pinned, .Rgb { r: 210, g: 166, b: 255 }), (.Hooked, .Rgb { r: 89, g: 194, b: 255 }), (.Other("moored"), .Basic(3)),
+    ] { assert palette.of_status(status).fg == .Some(fg) }
+}
+
+test "the id of an open bead alone takes the colour the config names for it" {
+    let layout = bdi.config.Layout { open_id: .Slot(.Identity) }
+    let open = Drawn { layout: layout.clone(), ..drawn_as(.Open) }.line()
+    assert drawn_pen(open, ".20").fg == .Rgb { r: 89, g: 194, b: 255 } && drawn_pen(open, "Tar the hull").fg == .Reset
+    assert drawn_runs(open, 60)[0].said.contains("○") && drawn_pen(drawn_as(.Open).line(), ".20").fg == .Reset
+    for status in [bdi.tracker.Status.InProgress, .Blocked, .Closed] {
+        assert drawn_pen(Drawn { layout: layout.clone(), ..drawn_as(status) }.line(), ".20") == drawn_pen(drawn_as(status).line(), ".20")
+    }
+}
+
+const DRAWN_GROUND: bdi.grid.Pen = bdi.grid.Pen {}
+const DRAWN_WEIGHT: bdi.grid.Pen = bdi.grid.Pen { bold: true }
+const DRAWN_DIM: bdi.grid.Pen = bdi.grid.Pen { fg: .Basic(8) }
+
+priv fn drawn_tone(d: Drawn) -> bdi.grid.Pen { drawn_pen(d.line(), "Tar the hull") }
+
+test "a row somebody is on has a weight, a finished one is dim, and any other is as the terminal draws" {
+    for status in drawn_statuses() {
+        assert drawn_tone(drawn_as(status)) == (if status is .Closed | .Pinned { DRAWN_DIM } else { DRAWN_GROUND })
+        assert drawn_tone(drawn_as(status).staffed("")) == DRAWN_WEIGHT
+        let odd = drawn_as(status)
+        odd.facts.anomalies = [.StalePane]
+        assert drawn_tone(odd) == DRAWN_GROUND && drawn_tone(odd.staffed("")) == DRAWN_WEIGHT
+    }
+    // An open glyph has no colour of its own, so the weight reaches it.
+    assert drawn_runs(drawn_as(.Open).staffed("").line(), 60)[1].said.starts_with("○ .20") && drawn_runs(drawn_as(.Open).staffed("").line(), 60)[1].pen == DRAWN_WEIGHT
+}
+
+test "a reader's theme moves every tone, and only the finished one is a colour of its own" {
+    for tone in [palette.STAFFED, palette.OPEN, palette.FINISHED] { assert tone.fg is .Some(.Reset | .Basic(_)) }
+    assert palette.STAFFED.fg == palette.OPEN.fg && palette.OPEN.bold.is_none() && palette.STAFFED.bold == .Some(true) && palette.FINISHED.fg != palette.OPEN.fg
+}
+
+test "two rows that read alike look alike" {
+    let read: Map<str, bdi.grid.Pen> = Map.new()
+    for status in drawn_statuses() {
+        for is_staffed in [false, true] {
+            for is_odd in [false, true] {
+                let d = drawn_as(status)
+                if is_odd { d.facts.anomalies = [.StaleClaim { days: 58 }] }
+                if is_staffed { d.facts.agent = .Some(drawn_agent("")) }
+                let words = d.at(200)
+                assert (read.lookup(words) ?? drawn_tone(d)) == drawn_tone(d)
+                read.insert(words, drawn_tone(d))
+            }
+        }
+    }
+    assert read.len() == 32
+}
+
+test "the lines that hold a tree together never take the look of the row beside them" {
+    for d in [drawn_as(.Open).staffed(""), drawn_as(.Open), drawn_as(.Closed)] {
+        let runs = drawn_runs(d.line(), 90)
+        assert runs[0].said.starts_with(DRAWN_BRANCH) && runs[0].pen == DRAWN_GROUND
+    }
+}
+
+test "an agent and what is wrong keep colours of their own on any row" {
+    let d = drawn_as(.InProgress).staffed("")
+    d.facts.anomalies = [.StaleClaim { days: 58 }]
+    assert drawn_pen(d.line(), AGENT_MARK).fg == .Basic(2) && drawn_pen(d.line(), WARNING).fg == .Basic(3)
+}
+
+/// How the line that says `words` is drawn, run by run.
+priv fn drawn_line_of(f: Forest, words: str) -> Vec<bdi.grid.Run> {
+    let row = f.laid.first()
+    while row is .Some(on) {
+        let line = f.line(on, [.No for _p in f.ground.seen.read_at], NOON)
+        if at_width(line, 200).contains(words) { return drawn_runs(line, 200) }
+        row = f.laid.after(on)
+    }
+    []
+}
+
+test "a count of finished beads looks as each of them would" {
+    let run = drawn_line_of(forest("ark-1\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed\nark-1.4 ^ark-1 closed"), "more finished")
+    let one = drawn_line_of(forest("ark-1\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed"), "✓ .2")
+    assert run[0].said == "      └─▸ " && run[0].pen == DRAWN_GROUND && run[1].said == "✓" && run[1].pen.fg == .Rgb { r: 128, g: 144, b: 160 } && run[2].pen == DRAWN_DIM
+    assert one[1].pen == run[1].pen && one[2].pen == run[2].pen
+}
+
+test "a finished project's line is no dimmer than any other" {
+    for run in drawn_line_of(Forest.new(look(staged("ark-1 closed\nark-2 pinned <ark-1")), .All), "▾ ark") {
+        assert run.said.contains("0s ago") || run.pen == DRAWN_GROUND
+    }
+}
+
+test "what is wrong is said in the colour of a warning, and the lines before it are not" {
+    let projects = with("ark-1 <ark-9 @p1\nark-2 @p1\nark-3 <ark-4\nark-4 <ark-3", "dun", "!")
+    let config = configured(projects)
+    config.projects[0].explicit_roots = ["ark-7"]
+    let f = Forest.new(look_with(projects, [pane_at("p8", "/srv/ark"), pane_at("p9", "/home")], config), .All)
+    f.apply(.FoldAll(.All(.Open)))
+    for words in [
+        "1 bead depends on", "no such bead in ark", "dependency loop", "no such bead in this tracker", "unclaimed pane", "could not be read", "dun: ", "outside every", "conflicting claim", "is claimed by 2 beads",
+    ] {
+        let runs = drawn_line_of(f, words)
+        assert runs[0].pen == DRAWN_GROUND && !runs[0].said.contains(WARNING) && !runs[0].said.contains(words)
+        assert runs.any { run => run.said.contains(words) && run.pen.fg == .Basic(3) }
+    }
+}
+
+test "what is only so is said without a warning" {
+    let quiet = drawn_line_of(Forest.new(look(staged("ark-1 @p1\nark-2")), .LiveAgents), "no live agent")
+    assert quiet.len() == 1 && quiet[0].pen == DRAWN_GROUND && !quiet[0].said.contains(WARNING)
+    let nothing = drawn_line_of(forest(""), "no unfinished work")
+    assert nothing.len() == 1 && nothing[0].pen == DRAWN_GROUND && !nothing[0].said.contains(WARNING)
+}
