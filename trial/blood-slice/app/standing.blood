@@ -5,6 +5,8 @@ namespace bdi.app
 @derive(Copy, Eq)
 pub enum Ask { Read(Wanted), Look }
 
+pub fn Ask.names(a: Ask, project: bdi.config.ProjectAt) -> bool { if a is .Read(wanted) { wanted.names(project) } else { false } }
+
 /// What the collector has to say.
 pub struct Collected {
     pub to: Ask
@@ -12,8 +14,6 @@ pub struct Collected {
     pub seen: Option<bdi.view.Seen>
     /// When it was asked for, which is what its rows are true of.
     pub asked_at: std.time.Timestamp
-    /// When the agents are next due to be listed, where a listing of them is kept.
-    pub agents_due_at: Option<std.time.Timestamp> = .None
     /// The projects read for it, and when what each says of itself runs out.
     pub read: Vec<(bdi.config.ProjectAt, Option<std.time.Timestamp>)>
     /// When the agents fall due to be listed, or nothing where they were all listed for this.

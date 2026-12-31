@@ -5,7 +5,7 @@ namespace bdi.app
 @derive(Copy, Eq, Show)
 pub enum Wanted { Everything, One(bdi.config.ProjectAt) }
 
-priv fn Wanted.names(w: Wanted, project: bdi.config.ProjectAt) -> bool {
+pub fn Wanted.names(w: Wanted, project: bdi.config.ProjectAt) -> bool {
     match w {
         .Everything => true
         .One(named) => named == project
@@ -76,6 +76,9 @@ pub fn Polling.came_back(mut p: Polling, config: bdi.config.Config, read: Vec<(b
         p.dues[project.at] = .Some(due)
     }
 }
+
+/// Whether a read of `project` has been asked for and is not back.
+pub fn Polling.awaits(p: Polling, project: bdi.config.ProjectAt) -> bool { p.awaited.any { one => one.wanted.names(project) } }
 
 /// Takes the read that was sent off the front.
 pub fn Polling.is_answered(mut p: Polling) {

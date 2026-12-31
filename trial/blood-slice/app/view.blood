@@ -234,7 +234,9 @@ pub fn View.collected(mut v: View, config: bdi.config.Config, move found: Collec
             v.has_looked(found.asked_at, found.agents_due_at, now)
         }
     }
-    v.polling.came_back(config, found.read, now)
+    // One with a read of its own still to come is asked for again by that.
+    let to = found.to
+    v.polling.came_back(config, found.read.filter({ one => to.names(one.0) || !v.polling.awaits(one.0) }), now)
     let is_dated = !found.read.is_empty()
     for (project, _) in found.read { v.forest.ground.seen.read_at[project.at] = .Some(found.asked_at) }
     let .Some(seen) = move found.seen else { return is_dated }
