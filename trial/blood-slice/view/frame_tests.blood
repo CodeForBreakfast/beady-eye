@@ -1,0 +1,96 @@
+/// Whole screens.
+namespace bdi.view
+
+const DRAWN_SMALL: str = "ark-1 #Harbour\nark-1.1 ^ark-1 #Ropes ready\nark-1.2 ^ark-1 #Sails ready"
+
+priv fn drawn_frame(move f: Forest, columns: u64, rows: u64, foot: Foot) -> Vec<str> {
+    let screen = f.draw(.{ columns, rows }, [.No for _p in f.ground.seen.read_at], foot, NOON)
+    let out: Vec<str> = []
+    for row in 0..rows { out.push(screen.row(row)) }
+    out
+}
+
+test "a screen is the forest from its top, and the foot on its last row" {
+    let polled = Foot { notices: [.NotHearingOfChanges] }
+    assert drawn_frame(forest(DRAWN_SMALL), 66, 7, polled) == [
+        "▾ ark  ✓ 0s ago                                                0/3",
+        "  └── ○ ark-1  Harbour                                         0/3",
+        "      ├── ○ .1     Ropes",
+        "      └── ○ .2     Sails",
+        "", "",
+        "⚠ bdi cannot hear about changes · every project is polled instead",
+    ].to_vec()
+    // How fresh the rows are is the projects' to say, and not the foot's.
+    assert drawn_frame(forest(DRAWN_SMALL), 60, 7, Foot {})[6] == KEYS
+}
+
+test "a narrow screen cuts every line and wraps none" {
+    assert drawn_frame(forest(DRAWN_SMALL), 20, 7, Foot {}).slice(0, 6) == ["▾ ark  ✓ 0s ago  0/3", "  └── ○ ark-1    0/3", "      ├── ○ .1     …", "      └── ○ .2     …", "", ""].to_vec()
+}
+
+test "the forest has every row but the last, and the only one where there is one" {
+    for rows in 0u64..12 {
+        let said = drawn_frame(forest(DRAWN_SMALL), 60, rows, Foot {})
+        for row in 0..rows {
+            let is_the_foot = rows >= 2 && row == rows - 1
+            assert (said[row] == KEYS) == is_the_foot && said[row].is_empty() == (row >= 4 && !is_the_foot)
+        }
+    }
+    assert drawn_frame(forest(DRAWN_SMALL), 0, 3, Foot {}) == ["", "", ""].to_vec()
+}
+
+test "the line the reader is on is on the screen wherever they go, and is the only one reversed" {
+    let holds = "ark-1 ready"
+    for i in 1u64..=40 { holds.push("\nark-1.$i ^ark-1 ready") }
+    let f = forest(holds)
+    f.fit(9)
+    for motion in [Motion.Last, .First, .HalfDown, .Down, .Last, .HalfUp, .Up] {
+        f.apply(.Move(motion))
+        let screen = f.draw(.{ columns: 60, rows: 10 }, [.No], Foot {}, NOON)
+        for row in 0u64..10 {
+            for run in screen.runs(row) { assert run.pen.reversed == (f.from + row == f.selected) }
+        }
+        assert f.selected >= f.from && f.selected < f.from + 9
+    }
+}
+
+test "a project counts the trees the filter holds back" {
+    let f = Forest.new(look(staged("ark-1 @p1\nark-1.1 ^ark-1\nark-2")), .LiveAgents)
+    let said = drawn_frame(move f, 60, 8, Foot {})
+    assert said[0].ends_with("  0/3  1 agent") && said.any { line => line.ends_with("1 tree with no live agent") } && !said.any { line => line.contains("The ark-2") }
+}
+
+test "a root nobody holds leaves the panes at work beside it" {
+    let projects = staged("")
+    let config = configured(projects)
+    config.projects[0].explicit_roots = ["ark-7"]
+    assert drawn_frame(Forest.new(look_with(projects, [pane_at("p9", "/srv/ark")], config), .All), 90, 8, Foot {}).slice(0, 4) == [
+        "▾ ark  ⚠ 0s ago", "  ├── ⚠ ark-7  no such bead in this tracker · check the config or command line", "  └── ⚠ 1 unclaimed pane", "      └── ◍ p9 working  /srv/ark",
+    ].to_vec()
+}
+
+// Panes.
+
+priv fn drawn_pane(says: Vec<str>, is_refused: bool) -> Line { pane_line("  └── ", pane_at("p3", "/srv/ark/quay"), says, is_refused) }
+
+test "a pane says what it reported of itself, where it is, and that a claim on it was refused" {
+    for (says, said) in [
+        (["mop"].to_vec(), "mop  /srv/ark/quay"), (["tarring"].to_vec(), "tarring  /srv/ark/quay"), (["mop", "tarring"].to_vec(), "mop · tarring  /srv/ark/quay"),
+    ] { assert at_width(drawn_pane(says, false), 90) == "  └── ◍ p3 working  $said" }
+    assert at_width(drawn_pane([], false), 90) == "  └── ◍ p3 working  /srv/ark/quay"
+    assert at_width(drawn_pane([], true), 90).ends_with("  a claim on this pane was refused") && drawn_pen(drawn_pane([], true), "a claim").fg == .Basic(3)
+    assert drawn_pen(drawn_pane([], false), "◍ p3 working").fg == .Basic(2)
+}
+
+test "a narrow pane gives up where it is before what was refused or what it said" {
+    assert at_width(drawn_pane([], true), 52) == "  └── ◍ p3 working  a claim on this pane was refused"
+    let speaking = drawn_pane(["mop", "tarring the hull"], false)
+    assert at_width(speaking, 43) == "  └── ◍ p3 working  mop · tarring the hull…" && at_width(speaking, 32) == "  └── ◍ p3 working  mop · tarri…" && at_width(speaking, 18) == "  └── ◍ p3 working"
+}
+
+test "only a pane whose claim was refused says so, and never one in no project" {
+    let projects = staged("ark-1 @p1\nark-2 @p1\nark-3 @p5")
+    let f = Forest.new(look_with(projects, [pane_at("p1", "/srv/ark"), pane_at("p2", "/srv/ark"), pane_at("p5", "/home")], configured(projects)), .All)
+    let working = lines(f).filter { line => line.contains(" working  /") }
+    assert working == ["      ├── ◍ p1 working  /srv/ark  a claim on this pane was refused", "      └── ◍ p2 working  /srv/ark", "  └── ◍ p5 working  /home"].to_vec()
+}
