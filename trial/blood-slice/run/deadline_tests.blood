@@ -81,3 +81,13 @@ test "a command that never stops writing is given up on" {
         provide { Runner.Live(inherited()) } { assert is_given_up_on(within("while :; do echo still-talking; done", BRIEFLY)) }
     }
 }
+
+test "all a command and its helpers print is kept, however long or late" {
+    provide { std.sys.Host } {
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(within("(sleep 0.3; echo late) & echo early", ROOM))? == "early\nlate\n"
+            assert Runner.run(within("yes ark | head -n 200000", ROOM))?.len() == 800_000
+            assert failure(within("(sleep 0.3; echo late >&2) & echo early >&2; exit 1", ROOM)) is .Unplaced { said, .. } && said == "early\nlate"
+        }
+    }
+}

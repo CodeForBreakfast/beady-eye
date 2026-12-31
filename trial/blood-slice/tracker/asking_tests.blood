@@ -256,3 +256,15 @@ test "a tracker on a server is read as a checkout's is, from the directory kept 
         assert here == there
     }
 }
+
+test "a slot is given back by every try, however it ended" {
+    let dialled: Vec<bdi.run.Scripted> = [bdi.run.fails_as("bd -C /srv/ark --readonly list", dial(false)) for _i in 0..2]
+    dialled.push(bdi.run.says("bd -C /srv/ark --readonly list", "[]"))
+    dialled.push(bdi.run.fails_as("bd -C /srv/ark --readonly query", .Unplaced { command: "", said: "sealed" }))
+    provide { std.sys.Clock.Test, bdi.run.Runner.InTurn(std.sync.Mutex.new(move dialled)) } {
+        let patience = Patience { slots: std.sync.Semaphore.new(1), deadline: std.time.seconds(60) }
+        let tracker = opened(std.time.seconds(0))
+        assert tracker.asked(patience, ["list"])? == "[]" && patience.slots.available_permits() == 1
+        assert (try tracker.asked(patience, ["query"])).is_err() && patience.slots.available_permits() == 1
+    }
+}

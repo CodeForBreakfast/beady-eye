@@ -195,7 +195,7 @@ test "the last mark gh left on a remote is what it asks about" {
         ("remote.origin.gh-resolved base\n", "me/origin"), ("remote.upstream.gh-resolved x/ground\n", "x/ground"), ("remote.upstream.gh-resolved forge.invalid/x/ground\n", "x/ground"),
         ("remote.upstream.gh-resolved x/ground.git\n", "x/ground.git"), ("remote.upstream.gh-resolved x/ground\nremote.upstream.gh-resolved base\n", "me/upstream"),
         ("remote.upstream.gh-resolved x/ground\nremote.upstream.gh-resolved \n", "me/upstream"), ("remote.origin.gh-resolved x/ground\nremote.origin.gh-resolved base\n", "me/origin"),
-        ("remote.upstream.gh-resolved \nremote.elsewhere.gh-resolved base\n", "me/upstream"),
+        ("remote.upstream.gh-resolved x/ground\nremote.upstream.gh-resolved\n", "me/upstream"), ("remote.upstream.gh-resolved \nremote.elsewhere.gh-resolved base\n", "me/upstream"),
     ] { assert (marks.clone(), repository_gh_asks_about(listed, marks)) == (marks.clone(), .Some(repo.clone())) }
     for mark in ["x/", "/ground", "ground", "a/b/c/d"] { assert repository_gh_asks_about(listed, "remote.upstream.gh-resolved $mark\n").is_none() }
 }
