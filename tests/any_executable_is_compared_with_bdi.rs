@@ -494,12 +494,10 @@ mod a_difference {
     fn is_not_waited_for_in_what_an_executable_leaves_running() {
         let dataset = Dataset::written(Size::Small);
         let mut leaves = Command::new("sh");
-        leaves.args(["-c", "sleep 60 & echo $!"]);
+        leaves.args(["-c", "sleep 60 & echo done"]);
         let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"), 1 << 20);
-        let printed = ran.finished_in(Duration::from_secs(30)).stdout;
-        let left = String::from_utf8(printed).expect("a process id is text");
-        let left = left.trim().parse().expect("a process id is a number");
-        assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0, "it had gone");
+        let printed = ran.finished_in(Duration::from_secs(30));
+        assert_eq!(printed.stdout, b"done\n");
     }
 
     #[test]
@@ -707,6 +705,7 @@ mod a_screen {
     #[test]
     fn names_what_it_was_told_and_does_not_know() {
         for unknown in [
+            "\x1b]4;1;rgb:00/ff/00;2;?\x07",
             "\x1b[5L",
             "\x1b[4:3m",
             "\x1b[38:2:0:255:0:0m",

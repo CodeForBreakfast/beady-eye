@@ -509,7 +509,9 @@ impl Screen {
                 true
             }
             "0" | "1" | "2" | "52" => true,
-            "4" | "10" | "11" | "12" => rest.ends_with('?'),
+            // Asked for, and none of them set.
+            "4" => rest.split(';').skip(1).step_by(2).all(|to| to == "?"),
+            "10" | "11" | "12" => rest.split(';').all(|to| to == "?"),
             _ => false,
         }
     }

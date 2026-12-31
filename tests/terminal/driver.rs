@@ -292,6 +292,7 @@ impl Driven {
         let giving_up = Instant::now() + patience;
         while Instant::now() < giving_up {
             self.hear_what_is_waiting();
+            assert!(!self.has_said_too_much(), "bdi never stops drawing");
             if satisfied(self) {
                 return;
             }
@@ -812,8 +813,8 @@ fn the_answer(said: &[u8], whole_screen: bool) -> Option<&[u8]> {
     ends_a_frame(answer).then_some(answer)
 }
 
-/// Whether nothing but the cursor's move follows the cursor being hidden or
-/// shown, which is the last thing a frame writes.
+/// Whether a frame's last bytes are there: the cursor hidden, or shown and
+/// then moved.
 fn ends_a_frame(said: &[u8]) -> bool {
     let Some(toggled) = said
         .windows(THE_CURSOR_HIDDEN.len())
@@ -822,7 +823,7 @@ fn ends_a_frame(said: &[u8]) -> bool {
         return false;
     };
     match &said[toggled + THE_CURSOR_HIDDEN.len()..] {
-        [] => true,
+        [] => said[toggled..].starts_with(THE_CURSOR_HIDDEN),
         [b'\x1b', b'[', at @ .., b'H'] => at.iter().all(|b| b.is_ascii_digit() || *b == b';'),
         _ => false,
     }

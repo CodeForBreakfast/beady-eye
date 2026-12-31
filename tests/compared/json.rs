@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
@@ -77,6 +77,7 @@ pub struct Printing {
     named: &'static str,
     ran: Child,
     started: Instant,
+    is_stopped: bool,
     stdout: PathBuf,
     stderr: PathBuf,
 }
@@ -108,6 +109,7 @@ impl Printing {
             named,
             ran,
             started: Instant::now(),
+            is_stopped: false,
             stdout,
             stderr,
         }
@@ -116,8 +118,8 @@ impl Printing {
     pub fn finished_in(mut self, patience: Duration) -> Output {
         let giving_up = self.started + patience;
         let status = loop {
-            if let Some(status) = self.ran.try_wait().expect("it is ours to wait for") {
-                break status;
+            if self.has_exited() {
+                break self.stopped();
             }
             assert!(
                 Instant::now() < giving_up,
@@ -133,6 +135,30 @@ impl Printing {
             stdout,
             stderr,
         }
+    }
+
+    /// Whether it has exited, which is asked without waiting for it. Until it
+    /// is waited for its id is no other process's, nor its group's another
+    /// group's.
+    fn has_exited(&self) -> bool {
+        let mut exited: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let asked = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                self.ran.id(),
+                &mut exited,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(asked, 0, "{}", std::io::Error::last_os_error());
+        exited.si_signo != 0
+    }
+
+    /// How it exited, with whatever it started stopped too.
+    fn stopped(&mut self) -> ExitStatus {
+        unsafe { libc::kill(-(self.ran.id() as libc::pid_t), libc::SIGKILL) };
+        self.is_stopped = true;
+        self.ran.wait().expect("it is ours to wait for")
     }
 }
 
@@ -155,12 +181,9 @@ fn print_no_more_than(bytes: u64) -> std::io::Result<()> {
 }
 
 impl Drop for Printing {
-    /// Stop a run given up on, with whatever it started. One that has been
-    /// waited for has given up its id, which may be another's by now.
     fn drop(&mut self) {
-        if self.ran.try_wait().is_ok_and(|exited| exited.is_none()) {
-            unsafe { libc::kill(-(self.ran.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = self.ran.wait();
+        if !self.is_stopped {
+            self.stopped();
         }
     }
 }

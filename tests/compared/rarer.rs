@@ -42,6 +42,9 @@ impl Dataset {
         });
         self.rewrites_the_bead("Retire the tidal mooring", |bead| {
             bead["status"] = json!("pinned");
+            let row = bead.as_object_mut().expect("a bead is an object");
+            row.remove("closed_at");
+            row.remove("close_reason");
         });
         self.has_a_project_inside_another();
         self.adds_to_the_config(A_BADGE_LOWER_IN_A_CHAIN);
