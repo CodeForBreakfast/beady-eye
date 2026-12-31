@@ -2,7 +2,7 @@
 
 `bdi` joins a beads tracker to a herdr session and draws one tree of work per
 root, annotated with the live agent on each node. It writes to a tracker only
-to carry a person's light-touch write and to settle gates, as the next two
+to carry a light-touch write and to settle gates, as the next two
 sections say. Every other bd command line `bdi` spells is a read, and
 `collect/` spells all of them.
 `docs/design.md`'s *Reading a tracker is not leaving it alone* has the
@@ -13,13 +13,15 @@ measurements.
 - `bdi`, the terminal view that joins a beads tracker to a herdr session.
 - The reading side: which `bd`, `herdr`, `hc`, `herdr-app` and `gh` command lines it
   spells, and how it parses what they print.
-- The light-touch writes, which carry a person's small decision to the right
-  tracker: a comment, a close, a reopen, a response to a
-  human-needed bead or its dismissal, a deferral, releasing the claim of an
-  agent that is gone, a priority, and setting or clearing the A2UI surface
-  under the one key `[a2ui] surface_key` names. `bdi bd` passes each one, the
-  bead window offers each but the surface by a key, and a writable `bdi web`
-  offers each but the release and the surface as a form, all through one
+- The light-touch writes, which carry a person's small decision, or a fact a
+  script records with no person present, to the right tracker: a comment, a
+  close, a reopen, a response to a human-needed bead or its dismissal, a
+  deferral, releasing the claim of an agent that is gone, a priority, and
+  setting or clearing a metadata key the config allows: the A2UI surface's,
+  which `[a2ui] surface_key` names, and those `[bd] writable_metadata` lists.
+  `bdi bd` passes each one, the
+  bead window offers each but the metadata by a key, and a writable `bdi web`
+  offers each but the release and the metadata as a form, all through one
   write path. `PASSED_THROUGH` in `collect/bd.rs` lists them.
 - A writable `bdi web`'s guards: writes only under `--writes`, as the one
   `[web] actor`, and refused from another site by origin and a per-form token.
