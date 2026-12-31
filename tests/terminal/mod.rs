@@ -299,6 +299,7 @@ pub fn bdi_on(
         .env("PATH", a_path_with_no_herdr_on_it())
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR")
         .envs(environment.iter().map(|(named, value)| (named, value)));
     drawing_on(theirs, bdi)
@@ -333,6 +334,7 @@ pub fn bdi_on_pipes(home: &Path) -> Command {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR");
     bdi
 }

@@ -49,6 +49,12 @@ case $executable in
   /*) ;;
   *) executable=$PWD/$executable ;;
 esac
+case $executable in
+  *=*)
+    echo "$0: env would set a variable from $executable, so nothing is run" >&2
+    exit 126
+    ;;
+esac
 shift
 
 # A search passes over a stand-in it cannot run, and would then find the

@@ -720,6 +720,33 @@ fn a_dataset_whose_stand_ins_cannot_be_found_runs_nothing() {
     assert!(said.contains("bin/bd"), "run said {said:?}");
 }
 
+/// `env` reads such a path as a variable to set, and then runs something else.
+#[test]
+fn an_executable_whose_path_reads_as_a_variable_is_refused() {
+    let directory = a_path_of_our_own("a=b");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    let program = directory.join("program");
+    std::fs::write(&program, "#!/bin/sh\necho started\n").expect("the program is ours to write");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("the program is ours to change");
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = run_against(Size::Small)
+        .arg(&program)
+        .output()
+        .expect("the run starts");
+    cleared(&directory);
+    assert_eq!(status.code(), Some(126));
+    assert_eq!(stdout, b"");
+    let said = String::from_utf8_lossy(&stderr);
+    assert!(
+        said.contains(program.to_str().expect("the path is text")),
+        "run said {said:?}"
+    );
+}
+
 fn generated_at(snapshot: &Value) -> DateTime<Utc> {
     snapshot["generated_at"]
         .as_str()

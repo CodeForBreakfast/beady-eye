@@ -34,6 +34,7 @@ fn bdi_in(cwd: &Path, args: &[&str], environment: &[(String, String)]) -> Output
         .env("HOME", cwd)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         // A real bd's metrics flusher outlives it and writes under HOME, which
         // each test here removes. beads' own test suite turns it off the same way.
         .env("BD_DISABLE_METRICS", "1")
