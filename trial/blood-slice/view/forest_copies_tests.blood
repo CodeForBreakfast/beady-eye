@@ -1,0 +1,154 @@
+/// A bead drawn on more than one line: which opens, and which a reader is on.
+namespace bdi.view
+
+/// Goes to the bead's `nth` line from the top.
+priv fn forest_go_to_copy(mut f: Forest, id: str, nth: u64) { forest_step_to(mut f, forest_lines_of(f, id)[nth]) }
+
+/// Both halves of the tree open, so that the bead they share is drawn under each.
+priv fn forest_both_halves() -> Forest {
+    let f = forest_on(FOREST_TWICE, ["dun-9.1"])
+    assert forest_beads(f) == "dun-8 dun-8.1 dun-9 dun-9.1 dun-8.2"
+    forest_press_on(mut f, "dun-8.2", .Fold)
+    f
+}
+
+test "a reader stepping down passes both lines of a bead in two trees, a look between each step or not" {
+    for looks_between in [false, true] {
+        let f = forest_on(FOREST_QUAY, ["qua-1.2", "wha-2.1"])
+        assert forest_lines_of(f, "qua-1.2").len() == 2
+        f.apply(.Move(.First))
+        for at in 1..f.laid.rows {
+            f.apply(.Move(.Down))
+            if looks_between { f.refresh(forest_look(staged(FOREST_QUAY), ["qua-1.2", "wha-2.1"])) }
+            assert f.selected == at
+        }
+    }
+}
+
+test "a bead in two trees folds in one without the other" {
+    let f = forest_on(FOREST_QUAY, ["qua-1.2.1", "wha-2.1"])
+    let folds = [forest_fold_at(f, at) for at in forest_lines_of(f, "qua-1.2")]
+    assert folds == [Option<Fold>.Some(.Open), .Some(.Open)].to_vec()
+    forest_go_to_copy(mut f, "qua-1.2", 1)
+    f.apply(.Fold)
+    assert [forest_fold_at(f, at) for at in forest_lines_of(f, "qua-1.2")] == [Option<Fold>.Some(.Open), .Some(.Shut)].to_vec()
+}
+
+test "a second line of a bead in one tree opens onto the same beads, and is shut again when folds are let go" {
+    let f = forest_both_halves()
+    assert [forest_fold_at(f, at) for at in forest_lines_of(f, "dun-9")] == [Option<Fold>.Some(.Open), .Some(.Shut)].to_vec()
+    forest_go_to_copy(mut f, "dun-9", 1)
+    f.apply(.Fold)
+    assert forest_lines_of(f, "dun-9.1").len() == 2
+    forest_go_to_copy(mut f, "dun-9", 0)
+    f.apply(.Fold)
+    assert [forest_fold_at(f, at) for at in forest_lines_of(f, "dun-9")] == [Option<Fold>.Some(.Shut), .Some(.Open)].to_vec()
+    f.apply(.FoldAll(.AsTheyRest))
+    assert forest_lines_of(f, "dun-9").len() == 1
+}
+
+test "of four ways down of four lengths the longest is the one that opens" {
+    let f = forest_on("bel-1\nbel-1.1 ^bel-1 <bel-1.1.2.1\nbel-1.1.1 ^bel-1.1 <bel-1.1.2.1\nbel-1.1.2 ^bel-1.1\nbel-1.1.2.1 ^bel-1.1.2\nbel-1.1.3 ^bel-1.1\nbel-1.1.3.1 ^bel-1.1.3 <bel-1.1.2.1", ["bel-1.1.2.1"])
+    let open: Vec<str> = []
+    for at in 0..f.laid.rows {
+        if forest_bead_at(f, at) is .Some(id) && forest_fold_at(f, at) == .Some(.Open) { open.push(id) }
+    }
+    assert open == ["bel-1", "bel-1.1", "bel-1.1.3", "bel-1.1.3.1"]
+}
+
+test "the way to somebody at work is open where a bead's own parent hangs beneath it" {
+    let f = forest_on("cyc-2\ncyc-2.1 ^cyc-2 <cyc-2.2\ncyc-2.2 ^cyc-2.3 <cyc-2.3\ncyc-2.3", ["cyc-2.3"])
+    assert !forest_lines_of(f, "cyc-2.3").is_empty()
+}
+
+/// Two halves that wait on one bead, by ways down as long as each other.
+const FOREST_BOTH_WAIT: str = "dun-2\ndun-2.1 ^dun-2 <dun-1\ndun-2.2 ^dun-2 <dun-1\ndun-2.2.1 ^dun-2.2\ndun-1\ndun-1.1 ^dun-1"
+
+test "of two ways as long the first opens, the other says who it is shut over, and both follow the agent" {
+    let f = forest_on(FOREST_BOTH_WAIT, ["dun-1.1"])
+    assert forest_lines_of(f, "dun-1").len() == 1 && forest_fold(f, "dun-2.1") == .Some(.Open) && forest_fold(f, "dun-2.2") == .Some(.Shut)
+    assert forest_says(f, "dun-2.2").ends_with("◍ 1 agent beneath")
+    f.refresh(forest_look(staged(FOREST_BOTH_WAIT), ["dun-2.2.1"]))
+    assert forest_fold(f, "dun-2.1") == .Some(.Shut) && forest_fold(f, "dun-2.2") == .Some(.Open)
+}
+
+test "each shut line of a finished bead says what work it is shut over" {
+    let f = forest_on("dun-5\ndun-5.1 ^dun-5\ndun-5.1.1 ^dun-5.1\ndun-4 ^dun-5.1 closed\ndun-4.1 ^dun-4\ndun-5.2 ^dun-5 <dun-4\ndun-5.2.1 ^dun-5.2", ["dun-5.1.1", "dun-5.2.1"])
+    let copies = forest_lines_of(f, "dun-4")
+    assert copies.len() == 2
+    for at in copies { assert forest_told_at(f, at).ends_with("1 unfinished bead beneath this") }
+}
+
+/// The drawing of a forest focused on the `nth` line of the bead both halves share, a level deeper.
+priv fn forest_focused_on_copy(nth: u64) -> Forest {
+    let f = forest_on("dun-3\ndun-3.1 ^dun-3\ndun-3.2 ^dun-3 <dun-6\ndun-6 ^dun-3.1\ndun-6.1 ^dun-6\ndun-6.1.1 ^dun-6.1", ["dun-6.1.1"])
+    forest_press_on(mut f, "dun-3.2", .Fold)
+    forest_go_to_copy(mut f, "dun-6", nth)
+    f.apply(.FocusOrNot)
+    f
+}
+
+test "a focus on either line of a bead draws the same, open down to who is at work" {
+    let first = forest_focused_on_copy(0)
+    assert forest_beads(first) == "dun-6 dun-6.1 dun-6.1.1" && forest_shape(forest_focused_on_copy(1)) == forest_shape(first)
+}
+
+test "a focus on the second line of a bead leads to it and what is under it by that line" {
+    let f = forest_both_halves()
+    f.apply(.FoldAll(.All(.Open)))
+    forest_go_to_copy(mut f, "dun-9", 1)
+    f.apply(.FocusOrNot)
+    for id in ["dun-9", "dun-9.1"] {
+        let place = f.ground.place_of(.{ project: "ark", id: id.clone() })
+        assert place is .Some(place) && place.steps[0].id == "dun-8.2" && f.ground.is_there(.Bead(place))
+    }
+    // The other line of it is drawn nowhere, so no search counts it.
+    assert sought(mut f, "dun-9") == "dun-9 1/2" && stepped(mut f, true) == "dun-9.1 2/2" && stepped(mut f, true) == "dun-9 1/2"
+}
+
+test "each line of a bead is a match, and a step goes on from the line the reader is on" {
+    let f = forest_on(FOREST_TWICE, ["dun-9.1"])
+    assert sought(mut f, "dun-9") == "dun-9 1/4"
+    assert stepped(mut f, true) == "dun-9.1 2/4" && stepped(mut f, true) == "dun-9 3/4" && stepped(mut f, true) == "dun-9.1 4/4"
+    let g = forest_both_halves()
+    g.apply(.FoldAll(.All(.Open)))
+    let _ = sought(mut g, "dun-9")
+    forest_go_to_copy(mut g, "dun-9", 1)
+    assert stepped(mut g, true) == "dun-9.1 4/4"
+}
+
+test "forty forks one under another are counted, and stepped round either way" {
+    let holds = "a0 <b1 <c1"
+    for i in 1u64..40 { holds.push("\nb$i <b${i + 1} <c${i + 1}\nc$i <b${i + 1} <c${i + 1}") }
+    // Two ways into each of the last pair for every way into the pair before.
+    holds.push("\nb40 #Keystone\nc40")
+    let f = forest(holds)
+    let of = 1u64 << 39
+    assert sought(mut f, "keystone") == "b40 1/$of" && stepped(mut f, false) == "b40 $of/$of" && stepped(mut f, true) == "b40 1/$of"
+}
+
+test "a bead is gone to on the line drawn above a run, not on the one in it" {
+    let f = forest_on("twn-1\ntwn-1.1 ^twn-1 closed\ntwn-1.2 ^twn-1 closed\ntwn-1.3 ^twn-1 closed\ntwn-1.4 ^twn-1 <twn-9 closed\ntwn-9 ^twn-1.1 closed", ["twn-1.4"])
+    assert count(f, "4 more finished") == 1
+    let place = f.ground.place_of(.{ project: "ark", id: "twn-9" })
+    assert place is .Some(place) && [step.id.clone() for step in place.steps] == ["twn-1.4", "twn-9"].to_vec()
+}
+
+test "a bead in a run is gone to by the line it is counted under" {
+    let f = forest_on(FOREST_STATION, ["ark-7"])
+    let place = f.ground.place_of(.{ project: "ark", id: "ark-7.3" })
+    assert place is .Some(place) && f.ground.folds_over(place)[0] == .Run(f.ground.root(0))
+}
+
+test "a focus chooses its own way down, whichever the whole tree opened" {
+    let f = forest_on("ark-1\nark-2 ^ark-1 <ark-5\nark-3 ^ark-1\nark-4 ^ark-3 <ark-5\nark-5\nark-6 ^ark-5", ["ark-6"])
+    assert forest_beads(f) == "ark-1 ark-2 ark-3 ark-4 ark-5 ark-6"
+    forest_press_on(mut f, "ark-2", .FocusOrNot)
+    assert forest_beads(f) == "ark-2 ark-5 ark-6"
+}
+
+test "a bead on a loop is drawn with what each way down to it leaves" {
+    let f = forest("lop-1 <lop-2 <lop-3 <lop-5\nlop-2 <lop-3\nlop-3 <lop-4\nlop-4 <lop-2\nlop-5 <lop-2")
+    f.apply(.FoldAll(.All(.Open)))
+    assert forest_beads(f) == "lop-1 lop-2 lop-3 lop-4 lop-3 lop-4 lop-2 lop-5 lop-2 lop-3 lop-4"
+}

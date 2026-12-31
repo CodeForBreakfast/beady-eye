@@ -1,0 +1,207 @@
+/// The groups under a project and below them all, and a reader standing on one or in one.
+namespace bdi.view
+
+/// Goes to the first tree of the first group of quiet trees, which it opens.
+priv fn forest_go_to_a_quiet_tree(mut f: Forest) {
+    forest_step_to(mut f, forest_line_of(f, "with no live agent"))
+    press(mut f, [.OpenOrGoDown, .OpenOrGoDown])
+    assert forest_bead_at(f, f.selected).is_some()
+}
+
+/// The line the reader is on and every line under it.
+priv fn forest_beneath(f: Forest) -> str {
+    let .Some(row) = f.laid.row(f.selected) else { return "" }
+    std.text.join(forest_shape(f).lines().slice(f.selected, f.selected + f.laid.blocks[row.block()].rows), "\n")
+}
+
+const FOREST_QUIET_SLIP: str = "hbr-3\nhbr-3.1 ^hbr-3 <hbr-9"
+
+test "a reader on a group that empties goes back to the first root, or to the project it was in" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_step_to(mut f, forest_line_of(f, "1 project could not be read"))
+    let read: Vec<Staged> = [Staged { name: "ark", holds: FOREST_STATION }, Staged { name: "fer", holds: "" }, Staged { name: "hbr", holds: FOREST_HARBOUR }]
+    let config = configured(read)
+    f.refresh(look_with(read, forest_panes(read, ["ark-7"]), config))
+    assert on(f) == "ark-7"
+
+    for what in ["1 unclaimed pane", "◍ p9 working"] {
+        let g = Forest.new(forest_everything(), .LiveAgents)
+        forest_step_to(mut g, forest_line_of(g, what))
+        let projects = with(FOREST_STATION, "fer", "fer-1")
+        g.refresh(look_with(projects, forest_panes(projects, ["ark-7"]), configured(projects)))
+        assert forest_told_at(g, g.selected).starts_with("▾ fer")
+    }
+}
+
+test "a reader on a pane stays on it as the panes about it come and go, and goes to their group once it has gone" {
+    let projects = staged(FOREST_HARBOUR)
+    let config = configured(projects)
+    let (one, two, three) = (pane_at("p1", "/srv/ark"), pane_at("p2", "/srv/ark"), pane_at("p3", "/srv/ark"))
+    let f = Forest.new(look_with(projects, [one.clone(), two.clone()], config), .All)
+    forest_step_to(mut f, forest_line_of(f, "◍ p2"))
+    f.refresh(look_with(projects, [three, two, one.clone()], config))
+    assert forest_told_at(f, f.selected).contains("◍ p2")
+    f.refresh(look_with(projects, [one], config))
+    assert forest_told_at(f, f.selected).contains("1 unclaimed pane")
+}
+
+test "every line of every group can be stood on" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    for what in ["◍ p3", "◍ p4", "◍ p9", "fer: this project's", "◍ pF", "claimed by 2 panes"] {
+        forest_step_to(mut f, forest_line_of(f, what))
+        assert forest_told_at(f, f.selected).contains(what)
+    }
+}
+
+test "a group folds over each thing in it and over no other project's" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_step_to(mut f, forest_line_of(f, "2 unclaimed panes"))
+    f.apply(.Fold)
+    assert count(f, "◍ p") == 2 && forest_line_of(f, "◍ p9") > 0
+    f.apply(.Fold)
+    assert count(f, "◍ p") == 4
+}
+
+test "what is wrong in a quiet tree is counted for its own project, whatever another calls its root" {
+    let f = Forest.new(look(with(FOREST_HARBOUR, "dun", FOREST_QUIET_SLIP)), .LiveAgents)
+    assert forest_shape(f) == "▾ ark  ✓ 0s ago  0/2\n  └─▸ 1 tree with no live agent\n▾ dun  ✓ 0s ago  0/2\n  └─▸ 1 tree with no live agent · 1 with findings\n"
+    // Opening one project's quiet trees opens nobody else's.
+    forest_go_to_a_quiet_tree(mut f)
+    assert forest_shape(f).ends_with("▾ dun  ✓ 0s ago  0/2\n  └─▸ 1 tree with no live agent · 1 with findings\n") && forest_beads(f) == "hbr-3"
+}
+
+test "only the group of quiet trees owns to hiding anything" {
+    let f = Forest.new(forest_everything_of(FOREST_STATION, FOREST_QUIET_SLIP), .LiveAgents)
+    let owns = forest_told(f).filter { line => line.contains("with findings") }
+    assert owns.len() == 1 && owns[0].contains("with no live agent")
+}
+
+test "a quiet tree is drawn in its group as its project would draw it, and keeps the fold it is given" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    forest_go_to_a_quiet_tree(mut f)
+    assert forest_beneath(f) == "      └─▸ ○ hbr-3"
+    f.apply(.OpenOrGoDown)
+    let opened = "      └── ○ hbr-3\n          └── ○ .1"
+    assert forest_beneath(f) == opened
+    f.refresh(forest_everything())
+    assert on(f) == "hbr-3" && forest_beneath(f) == opened
+    f.apply(.ShowOrHideQuietTrees)
+    assert on(f) == "hbr-3" && forest_beneath(f) == "  └── ○ hbr-3\n      └── ○ .1"
+    // Letting every fold go shuts the group, and the tree in it.
+    press(mut f, [.ShowOrHideQuietTrees, .FoldAll(.AsTheyRest)])
+    assert count(f, "1 tree with no live agent") == 1 && forest_lines_of(f, "hbr-3").is_empty()
+    forest_go_to_a_quiet_tree(mut f)
+    assert forest_beneath(f) == "      └─▸ ○ hbr-3"
+}
+
+test "a quiet tree that is only its root has no fold, and nothing to open onto" {
+    let f = Forest.new(look(staged("hbr-1")), .LiveAgents)
+    forest_go_to_a_quiet_tree(mut f)
+    let was = forest_shape(f)
+    assert forest_fold_at(f, f.selected).is_none() && forest_beneath(f) == "      └── ○ hbr-1"
+    f.apply(.OpenOrGoDown)
+    assert forest_shape(f) == was && on(f) == "hbr-1"
+}
+
+test "opening the group of quiet trees reaches the foot of a deep one, which stays open once it is shown or focused on" {
+    for how in ["shown", "focused"] {
+        let f = Forest.new(look(staged(FOREST_TOWER)), .LiveAgents)
+        forest_step_to(mut f, forest_line_of(f, "with no live agent"))
+        press(mut f, [.FoldBeneath(.All(.Open))])
+        assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.1.1.1 tow-1.2 tow-1.2.1"
+        if how == "shown" { f.apply(.ShowOrHideQuietTrees) } else { forest_press_on(mut f, "tow-1", .FocusOrNot) }
+        assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.1.1.1 tow-1.2 tow-1.2.1" && count(f, "no live agent") == 0
+    }
+}
+
+test "what is put back in the group of quiet trees rests once they are shown" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    f.apply(.FoldAll(.All(.Open)))
+    forest_step_to(mut f, forest_line_of(f, "with no live agent"))
+    press(mut f, [.FoldBeneath(.AsTheyRest), .ShowOrHideQuietTrees])
+    assert forest_fold(f, "hbr-3") == .Some(.Shut)
+}
+
+test "a look that takes the agent off the reader's tree takes them to the group it went into" {
+    let idle = pane_at("p8", "/srv/ark")
+    let projects = staged(FOREST_TOWER)
+    let panes = forest_panes(projects, ["tow-1.1"])
+    panes.push(idle.clone())
+    let f = Forest.new(look_with(projects, panes, configured(projects)), .LiveAgents)
+    forest_step_to(mut f, forest_lines_of(f, "tow-1.1")[0])
+    f.refresh(look_with(projects, [idle], configured(projects)))
+    assert forest_told_at(f, f.selected).contains("1 tree with no live agent")
+}
+
+test "with the group open the reader goes into it with their tree, or with its root where that shuts over them" {
+    let f = Forest.new(forest_everything(), .All)
+    f.ground.folds.set(.Group(.HiddenTrees(.{ at: 2 })), .Open)
+    forest_press_on(mut f, "hbr-3", .ShowOrHideQuietTrees)
+    assert on(f) == "hbr-3" && f.ground.filter == .LiveAgents
+    let g = forest("hbr-3\nhbr-3.1 ^hbr-3 ready")
+    g.ground.folds.set(.Group(.HiddenTrees(.{ at: 0 })), .Open)
+    forest_press_on(mut g, "hbr-3.1", .ShowOrHideQuietTrees)
+    assert on(g) == "hbr-3" && g.ground.filter == .LiveAgents
+}
+
+test "a fold that shuts over the reader leaves them in their tree, not in the group of quiet ones" {
+    let f = Forest.new(forest_look(staged("$FOREST_TOWER$FOREST_HARBOUR"), ["tow-1.1"]), .LiveAgents)
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    f.apply(.Move(.Down))
+    assert on(f) == "tow-1.1.1"
+    f.apply(.FoldAll(.AsTheyRest))
+    assert on(f) == "tow-1.2"
+}
+
+test "panes on no bead come after the quiet trees, at their own depth" {
+    let projects = staged(FOREST_TOWER)
+    let f = Forest.new(look_with(projects, [pane_at("p8", "/srv/ark")], configured(projects)), .LiveAgents)
+    forest_go_to_a_quiet_tree(mut f)
+    assert forest_shape(f) == "▾ ark  ✓ 0s ago  0/6\n  ├── 1 tree with no live agent\n  │   └─▸ ○ tow-1\n  └── ⚠ 1 unclaimed pane\n      └── ◍ p8 working  /srv/ark\n"
+}
+
+test "a project counts its own trees and no other's, shown or not" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    let counted = forest_told(f).filter { line => line.starts_with("▾ ark") || line.starts_with("▾ hbr") }
+    assert counted[0].contains("4/9") && counted[1].contains("0/2")
+    f.apply(.ShowOrHideQuietTrees)
+    assert forest_told(f).filter({ line => line.starts_with("▾ ark") || line.starts_with("▾ hbr") }) == counted
+}
+
+test "a project that refused has a line where a pane works in it, and where that is all there is the reader keeps it" {
+    let projects = staged("!")
+    let f = Forest.new(look_with(projects, [pane_at("p1", "/srv/ark")], configured(projects)), .LiveAgents)
+    assert forest_told(f).slice(1, 4) == ["  └── ⚠ 1 unclaimed pane", "      └── ◍ p1 working  /srv/ark", "▾ ⚠ 1 project could not be read"].to_vec()
+    assert forest_told_at(f, f.selected) == "  └── ⚠ 1 unclaimed pane"
+    for action in [Action.ShowOrHideQuietTrees, .FoldAll(.AsTheyRest)] {
+        f.apply(action)
+        assert forest_told_at(f, f.selected) == "  └── ⚠ 1 unclaimed pane"
+    }
+}
+
+/// Ark holding one bead, with a root named in its config that it does not hold.
+priv fn forest_with_a_missing_root(ark: str, dun: str, named: str) -> Seen {
+    let projects = with(ark, "dun", dun)
+    let config = configured(projects)
+    config.projects[1].explicit_roots.push(named.clone())
+    look_with(projects, [], config)
+}
+
+test "a root nobody holds has no fold and can be stood on, stays under the reader, and roots nothing" {
+    let f = Forest.new(forest_with_a_missing_root("ark-1", "dun-1", "dun-7"), .All)
+    let at = forest_line_of(f, "dun-7")
+    forest_step_to(mut f, at)
+    assert forest_fold_at(f, at).is_none()
+    let was = forest_shape(f)
+    press(mut f, [.Fold, .OpenOrGoDown, .FocusOrNot])
+    assert f.selected == at && forest_shape(f) == was && !f.is_focused()
+    f.refresh(forest_with_a_missing_root("ark-0\nark-1", "dun-1", "dun-7"))
+    assert f.selected == at + 1 && forest_told_at(f, f.selected).contains("dun-7")
+}
+
+test "a reader whose tree and project have gone goes to the first root, though nobody holds it" {
+    let f = Forest.new(forest_with_a_missing_root("ark-1", "", "dun-7"), .All)
+    forest_step_to(mut f, forest_lines_of(f, "ark-1")[0])
+    f.refresh(forest_with_a_missing_root("", "", "dun-7"))
+    assert forest_told_at(f, f.selected).contains("dun-7")
+}

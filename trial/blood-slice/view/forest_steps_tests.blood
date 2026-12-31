@@ -1,0 +1,211 @@
+/// Stepping from match to match, what each step opens and shuts, and the part of the forest shown.
+namespace bdi.view
+
+priv fn forest_all() -> Forest { Forest.new(forest_everything(), .LiveAgents) }
+
+/// One way through the three beads called a survey, from the first, which is drawn. The second is
+/// in a run and the third in the group of quiet trees, so each step opens one of those.
+priv struct ForestWalk { is_forward: bool, first: str, first_folds: Vec<str>, second: str, came_to: str }
+
+priv fn forest_walks() -> Vec<ForestWalk> {
+    [
+        ForestWalk { is_forward: true, first: "Survey-mast", first_folds: ["3 more finished"], second: "Survey-silt", came_to: "hbr-3.1 3/3" },
+        ForestWalk { is_forward: false, first: "Survey-silt", first_folds: ["with no live agent", "○ hbr-3"], second: "Survey-mast", came_to: "ark-7.2 2/3" },
+    ]
+}
+
+test "a step shuts what the step before it opened, and leaves open what its own match needs" {
+    for walk in forest_walks() {
+        let f = forest_all()
+        assert sought(mut f, "survey") == "ark-7.7 1/3"
+        let _ = stepped(mut f, walk.is_forward)
+        assert count(f, walk.first) == 1
+        assert stepped(mut f, walk.is_forward) == walk.came_to && count(f, walk.first) == 0 && count(f, walk.second) == 1
+    }
+}
+
+test "anything the reader does, going nowhere too, keeps open what a step opened" {
+    for walk in forest_walks() {
+        for by in [Action.Move(if walk.is_forward { .Down } else { .Up }), .FoldBeneath(.All(.Open))] {
+            let f = forest_all()
+            let _ = sought(mut f, "survey")
+            let _ = stepped(mut f, walk.is_forward)
+            f.apply(by)
+            assert stepped(mut f, walk.is_forward) == walk.came_to && count(f, walk.first) == 1
+        }
+    }
+}
+
+test "a fold the reader opened is not shut by the steps past it" {
+    for walk in forest_walks() {
+        let f = forest_all()
+        for fold in walk.first_folds {
+            forest_step_to(mut f, forest_line_of(f, fold))
+            f.apply(.Fold)
+        }
+        assert count(f, walk.first) == 1
+        f.apply(.Move(.First))
+        let _ = sought(mut f, "survey")
+        let _ = stepped(mut f, walk.is_forward)
+        assert stepped(mut f, walk.is_forward) == walk.came_to && count(f, walk.first) == 1
+    }
+}
+
+test "what the search itself opened is shut by the step after it, or by the next search" {
+    for is_forward in [true, false] {
+        let f = forest_all()
+        assert sought(mut f, "survey-s") == "hbr-3.1 1/1" && sought(mut f, "survey-ma") == "ark-7.7 1/2"
+        assert count(f, "Survey-silt") == 0 && stepped(mut f, is_forward) == "ark-7.2 2/2" && count(f, "Survey-mast") == 1
+        let _ = stepped(mut f, is_forward)
+        assert count(f, "Survey-mast") == 0
+        // Two under one shut line: the step between them leaves it open.
+        assert sought(mut f, "ark-7.1.") == "ark-7.1.1 1/2" && stepped(mut f, is_forward) == "ark-7.1.2 2/2" && forest_lines_of(f, "ark-7.1.1").len() == 1
+    }
+}
+
+test "a search that finds nothing leaves the forest and what a step had opened alone" {
+    let f = forest_all()
+    let (was, selected) = (forest_shape(f), f.selected)
+    assert sought(mut f, "ark-404") == "nowhere" && forest_shape(f) == was && f.selected == selected
+    assert stepped(mut f, false) == "nowhere" && stepped(mut f, true) == "nowhere"
+    let _ = sought(mut f, "survey-mast")
+    assert sought(mut f, "ark-404") == "nowhere" && count(f, "Survey-mast") == 1
+}
+
+test "a step from below the last bead goes on round, and back to the last" {
+    for (is_forward, to) in [(true, "ark-7.1 1/3"), (false, "ark-7.1.2 3/3")] {
+        let f = forest_all()
+        let _ = sought(mut f, "ark-7.1")
+        f.apply(.Move(.Last))
+        assert stepped(mut f, is_forward) == to
+    }
+}
+
+test "a step goes on from the bead the reader has gone to, whether it is a match or not" {
+    let f = forest_all()
+    let _ = sought(mut f, "ark-7.1")
+    forest_step_to(mut f, forest_lines_of(f, "ark-7")[0])
+    assert stepped(mut f, true) == "ark-7.1 1/3"
+    f.apply(.FoldBeneath(.All(.Open)))
+    forest_step_to(mut f, forest_lines_of(f, "ark-7.1.1")[0])
+    assert stepped(mut f, true) == "ark-7.1.2 3/3"
+}
+
+test "a search finds an id by the part of it the row draws" {
+    let f = forest_all()
+    assert forest_says(f, "ark-7.1").starts_with("  │   ├─▸ ○ .1") && sought(mut f, ".1") == "ark-7.1 1/4"
+}
+
+test "a search lands on the first match after where it began, and comes round to the first" {
+    let f = forest_all()
+    forest_step_to(mut f, forest_lines_of(f, "ark-7.7")[0])
+    let origin = f.origin()
+    assert came_to(f.seek("survey-s", origin)) == "hbr-3.1 1/1" && count(f, "Survey-silt") == 1
+    // Taking letters back widens it, from where it began and not from where it had got to.
+    assert came_to(f.seek("survey", origin)) == "ark-7.2 2/3" && count(f, "Survey-silt") == 0
+    let _ = sought(mut f, "survey-silt")
+    assert sought(mut f, "survey") == "ark-7.7 1/3"
+}
+
+test "going back to where a search began puts back the scroll, what was open and what was sought before it" {
+    let f = forest_all()
+    f.fit(4)
+    let _ = sought(mut f, "survey-mast")
+    let origin = f.origin()
+    let (was, selected, from) = (forest_shape(f), f.selected, f.from)
+    let _ = f.seek("survey-silt", origin)
+    assert forest_shape(f) != was && f.from != from
+    f.restore(origin)
+    assert forest_shape(f) == was && f.selected == selected && f.from == from
+    assert stepped(mut f, true) == "ark-7.2 1/1"
+    // What the earlier step opened is still that step's to be shut.
+    let _ = sought(mut f, "survey-silt")
+    assert count(f, "Survey-mast") == 0
+}
+
+test "a whole id goes to its bead past a longer one drawn over it" {
+    let f = forest("ark-6 ready\nark-6.1 ^ark-6 <ark-6.2.1\nark-6.2 ^ark-6\nark-6.2.1 ^ark-6.2")
+    assert sought(mut f, "ark-6.2") == "ark-6.2 2/3"
+    let g = forest("ark-6 ready\nark-6.1 ^ark-6 #before-ark-6.2\nark-6.2 ^ark-6")
+    assert sought(mut g, "ARK-6.2") == "ark-6.2 2/2" && on(g) == "ark-6.2"
+}
+
+test "a finished bead somebody is on is a match where it is drawn, ahead of the run" {
+    let f = forest_all()
+    let found: Vec<str> = [sought(mut f, "ark-7.")]
+    for _i in 0..8 { found.push(stepped(mut f, true)) }
+    assert found == ["ark-7.1 1/8", "ark-7.1.1 2/8", "ark-7.1.2 3/8", "ark-7.7 4/8", "ark-7.4 5/8", "ark-7.2 6/8", "ark-7.3 7/8", "ark-7.5 8/8", "ark-7.1 1/8"]
+}
+
+test "a step from a root nobody holds, or from the project over it, goes on below it" {
+    for what in ["dun-7", "▾ dun"] {
+        let projects: Vec<Staged> = [Staged { name: "ark", holds: "ark-1 #Rope ready" }, Staged { name: "dun", holds: "" }, Staged { name: "inn", holds: "inn-1 #Rope ready" }]
+        let config = configured(projects)
+        config.projects[1].explicit_roots.push("dun-7")
+        let f = Forest.new(look_with(projects, [], config), .All)
+        let _ = sought(mut f, "rope")
+        forest_step_to(mut f, forest_line_of(f, what))
+        assert stepped(mut f, true) == "inn-1 2/2"
+    }
+}
+
+test "the screen scrolls by the least that shows each line stepped to, down and then up" {
+    let f = forest_all()
+    f.fit(4)
+    f.apply(.Move(.First))
+    while f.selected < f.laid.rows - 1 {
+        let was = f.selected
+        f.apply(.Move(.Down))
+        assert f.selected > was && f.from == if f.selected < 4 { 0 } else { f.selected - 3 }
+    }
+    assert f.from > 0
+    while f.selected > 0 {
+        let from = f.from
+        f.apply(.Move(.Up))
+        assert f.from == std.num.min(from, f.selected)
+    }
+}
+
+test "every motion leaves the reader on the screen, and one to where they are moves nothing" {
+    for motion in [Motion.Up, .Down, .HalfUp, .HalfDown, .First, .Last] {
+        let f = forest_all()
+        f.fit(4)
+        press(mut f, [.Move(.Last), .Move(.Up), .Move(motion)])
+        assert f.selected >= f.from && f.selected < f.from + 4
+    }
+    for end in [Motion.First, .Last] {
+        let f = forest_all()
+        f.apply(.Move(end))
+        let at = f.selected
+        f.apply(.Move(end))
+        assert f.selected == at && at == if end == .First { 0 } else { f.laid.rows - 1 }
+    }
+}
+
+test "a later look keeps the scroll the reader set" {
+    let f = forest_all()
+    f.fit(4)
+    f.apply(.Move(.Last))
+    let from = f.from
+    f.refresh(forest_everything())
+    f.fit(4)
+    assert from > 0 && f.from == from
+}
+
+test "a reader stays on their bead when showing the quiet trees moves it" {
+    let f = Forest.new(look(with(FOREST_HARBOUR, "dun", "dun-7 @p1")), .LiveAgents)
+    forest_go_to_a_quiet_tree(mut f)
+    forest_step_to(mut f, forest_lines_of(f, "dun-7")[0])
+    let was = f.selected
+    f.apply(.ShowOrHideQuietTrees)
+    assert on(f) == "dun-7" && f.selected == was - 1
+}
+
+test "an open run stays open under a reader on it, and a tree that has moved is counted again" {
+    let f = forest_all()
+    forest_step_to(mut f, forest_line_of(f, "3 more finished"))
+    f.apply(.Fold)
+    f.refresh(forest_everything_of(forest_marked(FOREST_STATION, "ark-7.1.1", "closed"), FOREST_HARBOUR))
+    assert forest_told_at(f, f.selected) == "  │   └── ✓ 3 more finished beads with no agent" && forest_lines_of(f, "ark-7.5").len() == 1
+    assert forest_says(f, "ark-7.1").ends_with("1/3")
+}

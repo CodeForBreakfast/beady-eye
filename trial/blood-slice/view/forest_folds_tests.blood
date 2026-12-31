@@ -1,0 +1,317 @@
+/// The folds a reader sets: what each key reaches, and how long what it said stands.
+namespace bdi.view
+
+const FOREST_ALL_OF_TOWER: str = "tow-1 tow-1.1 tow-1.1.1 tow-1.1.1.1 tow-1.2 tow-1.2.1"
+
+/// The spine open and the branch beside it shut, as with somebody at its foot.
+const FOREST_SPINE: str = "tow-1 tow-1.1 tow-1.1.1 tow-1.1.1.1 tow-1.2"
+
+priv fn forest_tower(on: Vec<str>) -> Forest { forest_on(FOREST_TOWER, on) }
+
+priv fn forest_tower_again(mut f: Forest, on: Vec<str>) { f.refresh(forest_look(staged(FOREST_TOWER), on)) }
+
+test "a root shut by hand loses its beads and keeps what is wrong with its tree, wherever the reader goes" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    let rows = f.laid.rows
+    f.apply(.Fold)
+    // Three beads and the run.
+    assert forest_beads(f) == "ark-7" && f.laid.rows == rows - 4
+    assert forest_shape(f).contains("  ├─▸ ○ ark-7\n  │   └── ⚠ 1 bead depends on a bead not in this tree\n  └── ⚠ 2 unclaimed panes\n")
+    let shut = forest_shape(f)
+    press(mut f, [.Move(.Last), .Move(.First)])
+    assert forest_shape(f) == shut
+}
+
+test "moving, and showing the quiet trees, leave every fold as it rests" {
+    let f = Forest.new(forest_everything(), .LiveAgents)
+    let rests = forest_shape(f)
+    press(mut f, [.Move(.Last)])
+    assert forest_shape(f) == rests
+    press(mut f, [.ShowOrHideQuietTrees])
+    let to: Option<u64> = try rests.find("▾ hbr")
+    assert to is .Some(to) && forest_shape(f).starts_with(rests[..to]) && forest_shape(f).contains("  └─▸ ○ hbr-3\n")
+}
+
+test "a shut fold stays shut when the work under it goes" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    forest_tower_again(mut f, ["tow-1.2.1"])
+    assert forest_beads(f) == "tow-1 tow-1.1 tow-1.2 tow-1.2.1"
+}
+
+test "a shut fold is given up to who arrives while a search has it open" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    let _ = sought(mut f, "tow-1.1.1")
+    forest_tower_again(mut f, ["tow-1.1.1.1", "tow-1.1.1"])
+    let _ = sought(mut f, "tow-1.2")
+    assert on(f) == "tow-1.2" && forest_fold(f, "tow-1.1") == .Some(.Open)
+}
+
+test "what was opened to the bottom stays open when who was under it has gone, as one thing said" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    press(mut f, [.FoldBeneath(.All(.Open))])
+    assert forest_beads(f) == FOREST_ALL_OF_TOWER && f.ground.folds.said.len() == 1
+    forest_tower_again(mut f, ["tow-1.2.1"])
+    assert forest_beads(f) == FOREST_ALL_OF_TOWER
+    let all = Forest.new(forest_everything(), .All)
+    press(mut all, [.FoldAll(.All(.Open))])
+    // One for each project and each group below them.
+    assert all.ground.folds.said.len() == 6 && forest_told(all).filter({ line => line.contains("▸") }).is_empty()
+}
+
+test "a scope shut over many opens only on the way to who arrived, and is shut again under them" {
+    let f = forest_tower(["tow-1.1.1.1", "tow-1.2.1"])
+    press(mut f, [.FoldBeneath(.All(.Shut))])
+    assert forest_beads(f) == "tow-1"
+    forest_tower_again(mut f, ["tow-1.1.1", "tow-1.1.1.1", "tow-1.2.1"])
+    assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.2"
+    // A line the reader opened under it stays open, and what is under that is given up the same.
+    let g = forest_tower(["tow-1.1.1.1", "tow-1.2.1"])
+    press(mut g, [.FoldBeneath(.All(.Shut)), .Fold])
+    assert forest_beads(g) == "tow-1 tow-1.1 tow-1.2"
+    forest_tower_again(mut g, ["tow-1.1.1", "tow-1.1.1.1", "tow-1.2.1"])
+    assert forest_beads(g) == "tow-1 tow-1.1 tow-1.1.1 tow-1.2"
+    // Theirs outlasts everybody under it.
+    forest_tower_again(mut g, [])
+    assert forest_beads(g) == "tow-1 tow-1.1 tow-1.2"
+}
+
+test "putting back what is under one line leaves what was said over its siblings" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    press(mut f, [.FoldBeneath(.All(.Shut)), .Fold])
+    forest_press_on(mut f, "tow-1.1", .FoldBeneath(.AsTheyRest))
+    assert forest_beads(f) == FOREST_SPINE
+    let g = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut g, "tow-1.1", .Fold)
+    forest_press_on(mut g, "tow-1.2", .Fold)
+    forest_press_on(mut g, "tow-1.2", .FoldBeneath(.AsTheyRest))
+    assert forest_beads(g) == "tow-1 tow-1.1 tow-1.2"
+    forest_press_on(mut g, "tow-1.1", .FoldBeneath(.AsTheyRest))
+    assert forest_beads(g) == FOREST_SPINE
+}
+
+test "putting back what is under a line reaches a fold out of sight" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut f, "tow-1.1.1", .Fold)
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    forest_press_on(mut f, "tow-1.1", .FoldBeneath(.AsTheyRest))
+    assert forest_beads(f) == FOREST_SPINE
+}
+
+test "a line shut by hand in a scope that opened it rests once it is given up" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    press(mut f, [.FoldBeneath(.All(.Open))])
+    forest_press_on(mut f, "tow-1.2", .Fold)
+    assert forest_beads(f) == FOREST_SPINE
+    forest_tower_again(mut f, ["tow-1.1.1.1", "tow-1.2.1"])
+    assert forest_beads(f) == FOREST_ALL_OF_TOWER
+    forest_tower_again(mut f, ["tow-1.1.1.1"])
+    assert forest_beads(f) == FOREST_SPINE
+}
+
+test "giving up a shut scope leaves what a nearer one opened open" {
+    let f = forest_tower(["tow-1.2.1"])
+    press(mut f, [.FoldBeneath(.All(.Shut)), .Fold])
+    forest_press_on(mut f, "tow-1.1", .FoldBeneath(.All(.Open)))
+    assert forest_beads(f) == FOREST_SPINE
+    forest_tower_again(mut f, ["tow-1.1.1.1", "tow-1.2.1"])
+    forest_tower_again(mut f, ["tow-1.2.1"])
+    assert forest_beads(f) == FOREST_SPINE
+}
+
+test "opening a scope takes in a fold whose line has nothing under it today" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut f, "tow-1.1.1", .Fold)
+    f.refresh(look(staged(forest_without(FOREST_TOWER, "tow-1.1.1.1"))))
+    assert forest_beads(f) == "tow-1"
+    forest_press_on(mut f, "tow-1", .FoldBeneath(.All(.Open)))
+    forest_tower_again(mut f, ["tow-1.1.1.1"])
+    assert forest_beads(f) == FOREST_ALL_OF_TOWER
+}
+
+test "what was opened from a run is put back in it, and stays open once the run has gone or is left" {
+    for how in ["put back", "gone", "focused"] {
+        let f = forest_on(FOREST_DEPOT, ["dep-1.1"])
+        forest_step_to(mut f, forest_line_of(f, "6 more finished"))
+        press(mut f, [.FoldBeneath(.All(.Open))])
+        assert forest_beads(f).contains("dep-1.2.1") && f.selected == forest_line_of(f, "6 more finished")
+        match how {
+            "put back" => {
+                forest_press_on(mut f, "dep-1.2", .FoldBeneath(.AsTheyRest))
+                assert forest_beads(f) == "dep-1 dep-1.1 dep-1.2 dep-1.3 dep-1.4"
+            }
+            "gone" => {
+                f.refresh(forest_look(staged(forest_without(FOREST_DEPOT, "dep-1.4")), ["dep-1.1"]))
+                assert count(f, "6 more") == 0 && forest_beads(f) == "dep-1 dep-1.1 dep-1.2 dep-1.2.1 dep-1.2.2 dep-1.2.3 dep-1.3"
+            }
+            _ => {
+                forest_press_on(mut f, "dep-1.2", .FocusOrNot)
+                assert forest_beads(f) == "dep-1.2 dep-1.2.1 dep-1.2.2 dep-1.2.3"
+            }
+        }
+    }
+}
+
+test "a shut scope is given up beneath the bead focused on, and once the forest is back" {
+    let f = forest_tower(["tow-1.1.1.1", "tow-1.2.1"])
+    press(mut f, [.FoldBeneath(.All(.Shut)), .Fold])
+    forest_press_on(mut f, "tow-1.1", .FocusOrNot)
+    assert forest_beads(f) == "tow-1.1"
+    forest_tower_again(mut f, ["tow-1.1.1", "tow-1.1.1.1", "tow-1.2.1"])
+    assert forest_beads(f) == "tow-1.1 tow-1.1.1"
+    press(mut f, [.FocusOrNot])
+    assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.2"
+}
+
+test "opening a root leaves nothing shut under it, and shutting it leaves nothing open but its project" {
+    for (holds, _) in forest_trees() {
+        let f = forest(holds)
+        press(mut f, [.FoldBeneath(.All(.Open))])
+        let project = f.laid.blocks[f.laid.tops[0]].under[0]
+        let to = f.selected + f.laid.blocks[project].rows
+        for at in f.selected..to { assert forest_fold_at(f, at) != .Some(.Shut) }
+        press(mut f, [.FoldBeneath(.All(.Shut))])
+        assert forest_fold_at(f, f.selected) == .Some(.Shut) && forest_lines_of(f, on(f)).len() == 1 && forest_fold_at(f, 0) == .Some(.Open)
+        let more = std.text.split_whitespace(forest_beads(f)).filter { id => holds.contains("$id ") && holds.contains("^${on(f)}\n") && id.starts_with("${on(f)}.") }
+        assert more.is_empty()
+    }
+}
+
+test "the whole forest is opened and shut from any line of it" {
+    let f = Forest.new(forest_everything(), .All)
+    forest_step_to(mut f, forest_line_of(f, "▾ hbr"))
+    press(mut f, [.FoldAll(.All(.Open))])
+    for at in 0..f.laid.rows { assert forest_fold_at(f, at) != .Some(.Shut) }
+    press(mut f, [.FoldAll(.All(.Shut))])
+    assert f.laid.rows == 6
+    for at in 0..f.laid.rows { assert forest_fold_at(f, at) == .Some(.Shut) }
+}
+
+test "a key on one line leaves the lines beside it where they were" {
+    let f = forest_tower([])
+    press(mut f, [.Fold])
+    forest_press_on(mut f, "tow-1.1", .FoldBeneath(.All(.Open)))
+    assert forest_beads(f) == FOREST_SPINE
+    // A shut line is opened itself, and not only what is under it.
+    let g = forest_tower([])
+    press(mut g, [.Fold])
+    forest_press_on(mut g, "tow-1.2", .FoldBeneath(.All(.Open)))
+    assert forest_beads(g) == "tow-1 tow-1.1 tow-1.2 tow-1.2.1"
+    let h = forest_tower([])
+    press(mut h, [.FoldBeneath(.All(.Open))])
+    forest_press_on(mut h, "tow-1.1", .FoldBeneath(.All(.Shut)))
+    assert forest_beads(h) == "tow-1 tow-1.1 tow-1.2 tow-1.2.1"
+    // Nothing beside it is opened on the way.
+    let i = forest_tower([])
+    press(mut i, [.Fold])
+    forest_press_on(mut i, "tow-1.1", .Fold)
+    forest_press_on(mut i, "tow-1.1", .FoldBeneath(.All(.Shut)))
+    assert forest_beads(i) == "tow-1 tow-1.1 tow-1.2"
+}
+
+test "shutting one project leaves the others as they were" {
+    let f = Forest.new(look(with(FOREST_TOWER, "dun", "dun-1\ndun-1.1 ^dun-1")), .All)
+    press(mut f, [.FoldAll(.All(.Open)), .Move(.First), .FoldBeneath(.All(.Shut))])
+    assert forest_beads(f) == "dun-1 dun-1.1"
+}
+
+test "opening or shutting from a line with no fold, or one open already, changes nothing" {
+    let f = forest_tower([])
+    press(mut f, [.FoldBeneath(.All(.Open))])
+    for action in [Action.FoldBeneath(.All(.Open)), .FoldBeneath(.All(.Shut)), .Fold, .OpenOrGoDown] {
+        forest_press_on(mut f, "tow-1.1.1.1", action)
+        assert forest_beads(f) == FOREST_ALL_OF_TOWER && on(f) == "tow-1.1.1.1"
+    }
+    forest_press_on(mut f, "tow-1", .FoldBeneath(.All(.Open)))
+    assert forest_beads(f) == FOREST_ALL_OF_TOWER && on(f) == "tow-1"
+}
+
+test "shutting reaches a fold out of sight" {
+    let f = forest_tower(["tow-1.1.1.1"])
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    forest_press_on(mut f, "tow-1", .FoldBeneath(.All(.Shut)))
+    forest_press_on(mut f, "tow-1", .Fold)
+    forest_press_on(mut f, "tow-1.1", .Fold)
+    assert forest_beads(f) == "tow-1 tow-1.1 tow-1.1.1 tow-1.2"
+}
+
+test "putting everything back goes by who is there now, and brings back who the reader shut away" {
+    let f = forest_tower(["tow-1.1.1.1", "tow-1.2.1"])
+    press(mut f, [.FoldBeneath(.All(.Shut))])
+    forest_tower_again(mut f, ["tow-1.2.1"])
+    assert forest_beads(f) == "tow-1"
+    press(mut f, [.FoldAll(.AsTheyRest)])
+    assert forest_shape(f) == forest_shape(forest_tower(["tow-1.2.1"])) && forest_beads(f).contains("tow-1.2.1")
+}
+
+test "what a key folded stands through a look that brings nothing new" {
+    for way in [Fold.Open, .Shut] {
+        let f = forest_tower(["tow-1.1.1.1"])
+        press(mut f, [.FoldBeneath(.All(way))])
+        let was = forest_shape(f)
+        forest_tower_again(mut f, ["tow-1.1.1.1"])
+        assert forest_shape(f) == was
+    }
+}
+
+test "no fold key and no later look puts back the trees a reader asked to see" {
+    for action in [Action.FoldBeneath(.All(.Open)), .FoldBeneath(.All(.Shut)), .FoldBeneath(.AsTheyRest), .FoldAll(.All(.Open)), .FoldAll(.All(.Shut)), .FoldAll(.AsTheyRest)] {
+        let f = Forest.new(forest_everything(), .LiveAgents)
+        press(mut f, [.ShowOrHideQuietTrees, action])
+        let was = forest_shape(f)
+        assert f.ground.filter == .All
+        f.refresh(forest_everything())
+        assert f.ground.filter == .All && forest_shape(f) == was
+    }
+}
+
+test "every key leaves the lines as laying them out afresh would, and the reader on the one they hold" {
+    let all: Vec<Action> = [
+        .Move(.Down), .ShutOrGoUp, .OpenOrGoDown, .Fold, .FoldBeneath(.All(.Open)), .FoldBeneath(.All(.Shut)), .FoldBeneath(.AsTheyRest),
+        .FoldAll(.All(.Open)), .FoldAll(.All(.Shut)), .FoldAll(.AsTheyRest), .ShowOrHideQuietTrees, .FocusOrNot,
+    ]
+    for action in all {
+        let is_any_change = false
+        for shut_first in [false, true] {
+            let f = Forest.new(forest_everything(), .All)
+            f.fit(4)
+            if shut_first { press(mut f, [.FoldBeneath(.All(.Shut))]) }
+            let (was, selected) = (forest_told(f), f.selected)
+            f.apply(action)
+            if forest_told(f) != was || f.selected != selected { is_any_change = true }
+            let afresh = f.ground.lay(false)
+            assert afresh.rows == f.laid.rows
+            for at in 0..f.laid.rows {
+                let (.Some(one), .Some(other)) = (f.laid.row(at), afresh.row(at)) else { continue }
+                assert f.ground.handle(f.laid, one) == f.ground.handle(afresh, other) && f.laid.blocks[one.block()].fold == afresh.blocks[other.block()].fold
+            }
+            assert f.laid.row(f.selected) is .Some(row) && f.ground.handle(f.laid, row) == f.cursor
+        }
+        assert is_any_change
+    }
+}
+
+test "nothing that is wrong goes unsaid however the folds stand" {
+    let f = Forest.new(forest_everything_of(FOREST_STATION, "hbr-3\nhbr-3.1 ^hbr-3 <hbr-9"), .LiveAgents)
+    let handles: Vec<Handle> = [.Bead(f.ground.root(0)), .Project(.{ at: 2 })]
+    for id in ["ark-7.1"] { handles.push(.Bead(f.ground.root(0).step(.{ project: "ark", id: id.clone() }))) }
+    for group in f.ground.groups() {
+        if !f.ground.held_by(group).is_empty() { handles.push(.Group(group)) }
+    }
+    assert handles.len() == 9
+    for state in 0u64..512 {
+        f.ground.folds = Folds {}
+        let bits = state
+        for handle in handles {
+            f.ground.folds.set(handle, if bits % 2 == 0 { .Open } else { .Shut })
+            bits /= 2
+        }
+        f.refresh(forest_everything_of(FOREST_STATION, "hbr-3\nhbr-3.1 ^hbr-3 <hbr-9"))
+        let said = std.text.join(forest_told(f), "\n")
+        for always in ["2 unclaimed panes", "1 unclaimed pane\n", "1 project could not be read", "1 pane working outside", "1 conflicting claim"] { assert "$said\n".contains(always) }
+        assert said.contains("  ├── ⚠ 1 bead depends") || said.contains("  │   └── ⚠ 1 bead depends") || said.contains("  │   ├── ⚠ 1 bead depends")
+        // A quiet tree's own is counted on the line it is shut under.
+        assert said.contains("1 tree with no live agent · 1 with findings") || said.contains("▸ hbr")
+    }
+}
