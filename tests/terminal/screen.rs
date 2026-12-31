@@ -211,6 +211,13 @@ impl Screen {
         for cells in std::iter::once(&mut self.cells).chain(beneath) {
             cells.resize(self.rows, Vec::new());
             for row in cells {
+                // A wide character loses its first cell with its second.
+                if row
+                    .get(self.columns)
+                    .is_some_and(|cell| cell.text.is_empty())
+                {
+                    row[self.columns - 1].text = " ".into();
+                }
                 row.resize(self.columns, Cell::erased(&PLAIN));
             }
         }

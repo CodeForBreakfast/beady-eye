@@ -102,6 +102,9 @@ pub struct Mark {
 const THE_CURSOR_HIDDEN: &[u8] = b"\x1b[?25l";
 const THE_CURSOR_SHOWN: &[u8] = b"\x1b[?25h";
 
+/// More bytes than showing the cursor and moving it take.
+const THE_END_OF_A_FRAME: usize = 32;
+
 /// What ratatui writes first when the terminal has changed size, flushed on
 /// its own before it paints anything.
 const THE_SCREEN_CLEARS: &[u8] = b"\x1b[2J";
@@ -574,7 +577,20 @@ impl Driven {
 
     /// Whether what [`Driven::answer_to`] waits for has arrived.
     pub fn has_answered(&self, since: Mark) -> bool {
-        the_answer(&self.said_since(since), since.whole_screen).is_some()
+        if since.whole_screen {
+            return the_answer(&self.said_since(since), true).is_some();
+        }
+        // The end of a frame is in the last of what was said, so a wait that
+        // asks this again and again copies no more than that.
+        let said = self.said.lock().expect("the drain is running");
+        let mut last = Vec::new();
+        for run in said[since.at..].iter().rev() {
+            last.splice(0..0, run.bytes.iter().copied());
+            if last.len() >= THE_END_OF_A_FRAME {
+                break;
+            }
+        }
+        ends_a_frame(&last)
     }
 
     /// Everything `bdi` wrote after `since`, as it stands now.

@@ -634,6 +634,14 @@ mod a_screen {
     }
 
     #[test]
+    fn cut_through_a_wide_character_loses_the_whole_of_it() {
+        let mut cut = after("灯");
+        cut.resize(3, 1);
+        cut.resize(3, 10);
+        assert_eq!(cut.seen().rows, after("").seen().rows);
+    }
+
+    #[test]
     fn half_written_over_loses_the_whole_of_a_wide_character() {
         assert_alike("灯\x1b[1;2Ha", " a");
         assert_alike("灯\x1b[1;1Ha\x1b[1;3H", "a ");

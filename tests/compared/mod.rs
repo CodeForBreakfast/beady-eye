@@ -102,12 +102,12 @@ impl Dataset {
     /// need not show in anything an executable goes on to print or draw.
     #[track_caller]
     pub fn assert_every_call_was_answered(&self) {
-        let unanswered = std::fs::read_to_string(self.directory.join("bd-unanswered"));
-        let unanswered = unanswered.unwrap_or_default();
-        assert_eq!(
-            unanswered, "",
-            "bd was asked what the dataset cannot answer"
-        );
+        let unanswered = self.directory.join("bd-unanswered");
+        if unanswered.exists() {
+            let asked = std::fs::read(&unanswered).expect("the log is ours to read");
+            let asked = String::from_utf8_lossy(&asked);
+            panic!("bd was asked what the dataset cannot answer:\n{asked}");
+        }
     }
 
     /// Put `change` through the file at `path`, which holds JSON.
