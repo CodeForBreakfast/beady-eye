@@ -126,7 +126,7 @@ fn written(
         &RealRunner,
         project,
         asked,
-        None,
+        &[],
         None,
         watcher,
         |argv, env| made("bd", argv, Some(&project.path), env).map(|()| Utc::now()),

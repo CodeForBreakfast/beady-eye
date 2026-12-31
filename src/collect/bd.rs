@@ -1528,7 +1528,7 @@ fn shared(beads: Vec<Bead>) -> Vec<Arc<Bead>> {
 struct Passed {
     command: &'static [&'static str],
     /// Each takes the word after it as its value, whatever the word looks
-    /// like. A value of one of `METADATA_FLAGS` names only the surface key.
+    /// like. A metadata flag names only a key the config allows.
     flags: &'static [&'static str],
     /// Whether the command is refused unless one of its flags is given.
     flag_required: bool,
@@ -1603,28 +1603,31 @@ fn metadata_key_named<'a>(flag: &str, value: &'a str) -> Option<&'a str> {
     }
 }
 
-/// Refuse a metadata write naming any key but `surface_key`, the one the
-/// config names under `[a2ui]`, and every metadata write where it names none.
-fn only_the_surface_key(flag: &str, value: &str, surface_key: Option<&str>) -> anyhow::Result<()> {
+/// Refuse a metadata write naming a key that is not among `writable`, the
+/// ones the config allows.
+fn only_a_writable_key(flag: &str, value: &str, writable: &[&str]) -> anyhow::Result<()> {
     let Some(named) = metadata_key_named(flag, value) else {
         return Ok(());
     };
-    match surface_key {
-        Some(surface_key) if named == surface_key => {
-            if flag == SET_METADATA && !value.contains('=') {
-                anyhow::bail!("{flag} takes `{surface_key}=<value>`, so it refuses `{value}`");
-            }
-            Ok(())
+    if writable.contains(&named) {
+        if flag == SET_METADATA && !value.contains('=') {
+            anyhow::bail!("{flag} takes `{named}=<value>`, so it refuses `{value}`");
         }
-        Some(surface_key) => anyhow::bail!(
-            "bdi bd sets or clears only `{surface_key}`, the metadata key [a2ui] surface_key \
-             names, so it refuses {flag} for `{named}`"
-        ),
-        None => anyhow::bail!(
-            "bdi bd sets or clears a metadata key only where the config names it under \
-             [a2ui] surface_key, and it names none, so it refuses {flag} for `{named}`"
-        ),
+        return Ok(());
     }
+    if writable.is_empty() {
+        anyhow::bail!(
+            "bdi bd sets or clears a metadata key only where the config names it under \
+             [a2ui] surface_key or [bd] writable_metadata, and it names none, so it refuses \
+             {flag} for `{named}`"
+        );
+    }
+    let allowed: Vec<String> = writable.iter().map(|key| format!("`{key}`")).collect();
+    anyhow::bail!(
+        "bdi bd sets or clears only the metadata keys [a2ui] surface_key and \
+         [bd] writable_metadata name, here {}, so it refuses {flag} for `{named}`",
+        allowed.join(", ")
+    )
 }
 
 /// Every command `bdi bd` passes through, as a refusal names them.
@@ -1662,12 +1665,11 @@ fn joined<'a>(word: &'a str, flag: &str) -> Option<&'a str> {
 /// flag but the command's own is refused, so one bd adds later is refused
 /// too.
 ///
-/// `surface_key` is the one metadata key the write may set or clear, where
-/// the caller allows one.
+/// `writable` is the metadata keys the write may set or clear.
 pub fn passed_through(
     path: &Path,
     asked: &[String],
-    surface_key: Option<&str>,
+    writable: &[&str],
 ) -> anyhow::Result<Vec<String>> {
     let Some(passed) = PASSED_THROUGH.iter().find(|passed| {
         asked
@@ -1696,7 +1698,7 @@ pub fn passed_through(
         if let Some((flag, value)) = given {
             flag_given = true;
             let value = value.or_else(|| words.next()).unwrap_or_default();
-            only_the_surface_key(flag, value, surface_key)?;
+            only_a_writable_key(flag, value, writable)?;
             continue;
         }
         match word {
@@ -1752,20 +1754,20 @@ pub fn passed_through(
 /// entering the project gives. Where none is given, bd records the actor the
 /// environment names.
 ///
-/// `surface_key` is the one metadata key the write may set or clear. Only
-/// `bdi bd` names one.
+/// `writable` is the metadata keys the write may set or clear. Only `bdi bd`
+/// names any.
 #[allow(clippy::too_many_arguments)]
 pub fn make<T>(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
-    surface_key: Option<&str>,
+    writable: &[&str],
     actor: Option<&str>,
     watcher: Option<&Path>,
     run: impl FnOnce(&[&str], &Env) -> anyhow::Result<T>,
     took: impl FnOnce(&T) -> bool,
 ) -> anyhow::Result<T> {
-    let (argv, env) = writing(runner, project, asked, surface_key, actor)?;
+    let (argv, env) = writing(runner, project, asked, writable, actor)?;
     let (argv, handed) =
         with_the_response_in_a_file(runner, project, &env, asked, argv, &std::env::temp_dir());
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -1782,13 +1784,13 @@ fn writing(
     runner: &dyn Runner,
     project: &Project,
     asked: &[String],
-    surface_key: Option<&str>,
+    writable: &[&str],
     actor: Option<&str>,
 ) -> anyhow::Result<(Vec<String>, Env)> {
     let argv = actor
         .map(|actor| format!("--actor={actor}"))
         .into_iter()
-        .chain(passed_through(&project.path, asked, surface_key)?)
+        .chain(passed_through(&project.path, asked, writable)?)
         .collect();
     Ok((argv, entered(runner, project)?))
 }
@@ -4734,13 +4736,12 @@ mod tests {
     }
 
     fn passed(line: &str) -> anyhow::Result<String> {
-        passed_naming(line, None)
+        passed_naming(line, &[])
     }
 
-    /// `line` passed through where the config names `surface_key` under
-    /// `[a2ui]`.
-    fn passed_naming(line: &str, surface_key: Option<&str>) -> anyhow::Result<String> {
-        passed_through(&project_dir(), &words(line), surface_key).map(|argv| argv.join(" "))
+    /// `line` passed through where the config allows the `writable` keys.
+    fn passed_naming(line: &str, writable: &[&str]) -> anyhow::Result<String> {
+        passed_through(&project_dir(), &words(line), writable).map(|argv| argv.join(" "))
     }
 
     /// The tracker is named outright and first, and nothing refuses the
@@ -4928,7 +4929,7 @@ mod tests {
             &["comments", "add", "--", ""],
         ] {
             let asked: Vec<String> = asked.iter().copied().map(String::from).collect();
-            let refused = passed_through(&project_dir(), &asked, None).expect_err(&asked.join(" "));
+            let refused = passed_through(&project_dir(), &asked, &[]).expect_err(&asked.join(" "));
 
             assert!(
                 refused.to_string().contains("naming a bead"),
@@ -5086,12 +5087,12 @@ mod tests {
         }
     }
 
-    // ---- the surface-key write ------------------------------------------------
+    // ---- the metadata writes --------------------------------------------------
 
-    const SURFACE_KEY: Option<&str> = Some("layout");
+    const WRITABLE: &[&str] = &["layout", "berth"];
 
     #[test]
-    fn the_surface_key_the_config_names_is_set_and_cleared_as_written() {
+    fn a_key_the_config_allows_is_set_and_cleared_as_written() {
         for line in [
             r#"update dun-7 --set-metadata layout={"version":"1.0"}"#,
             "update dun-7 --set-metadata=layout=-1",
@@ -5099,16 +5100,17 @@ mod tests {
             "update dun-7 --unset-metadata layout",
             "update --unset-metadata=layout -- dun-7",
             "update dun-7 -p 1 --set-metadata layout=x",
+            "update dun-7 dun-8 --set-metadata berth=3 --unset-metadata layout",
         ] {
             assert_eq!(
-                passed_naming(line, SURFACE_KEY).expect(line),
+                passed_naming(line, WRITABLE).expect(line),
                 format!("-C {} {line}", project_dir().display())
             );
         }
     }
 
     #[test]
-    fn a_metadata_write_to_any_other_key_is_refused_and_names_the_surface_key() {
+    fn a_metadata_write_to_any_other_key_is_refused_and_names_the_keys_allowed() {
         for (line, key) in [
             ("update dun-7 --set-metadata agent_pane=w:p1", "agent_pane"),
             ("update dun-7 --set-metadata=layouts=x", "layouts"),
@@ -5125,10 +5127,11 @@ mod tests {
             ),
             ("update --unset-metadata -- dun-7", "`--`"),
         ] {
-            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+            let refused = passed_naming(line, WRITABLE).expect_err(line);
 
             assert!(
-                refused.to_string().contains(key) && refused.to_string().contains("`layout`"),
+                refused.to_string().contains(key)
+                    && refused.to_string().contains("`layout`, `berth`"),
                 "{line:?} got: {refused}"
             );
         }
@@ -5137,23 +5140,23 @@ mod tests {
     /// bd sets a key only from `key=value`, so a set with no `=` never
     /// reaches it, while `layout=` sets an empty value and does.
     #[test]
-    fn a_set_of_the_surface_key_with_no_value_is_refused_as_bd_would() {
+    fn a_set_of_an_allowed_key_with_no_value_is_refused_as_bd_would() {
         for line in [
             "update dun-7 --set-metadata layout",
             "update dun-7 --set-metadata=layout",
         ] {
-            let refused = passed_naming(line, SURFACE_KEY).expect_err(line);
+            let refused = passed_naming(line, WRITABLE).expect_err(line);
 
             assert!(
                 refused.to_string().contains("`layout=<value>`"),
                 "{line:?} got: {refused}"
             );
         }
-        assert!(passed_naming("update dun-7 --set-metadata layout=", SURFACE_KEY).is_ok());
+        assert!(passed_naming("update dun-7 --set-metadata layout=", WRITABLE).is_ok());
     }
 
     #[test]
-    fn with_no_surface_key_configured_every_metadata_write_is_refused_saying_why() {
+    fn with_no_key_allowed_every_metadata_write_is_refused_saying_why() {
         for line in [
             "update dun-7 --set-metadata layout=x",
             "update dun-7 --unset-metadata layout",
@@ -5161,7 +5164,8 @@ mod tests {
             let refused = passed(line).expect_err(line);
 
             assert!(
-                refused.to_string().contains("[a2ui] surface_key"),
+                refused.to_string().contains("[a2ui] surface_key")
+                    && refused.to_string().contains("[bd] writable_metadata"),
                 "{line:?} got: {refused}"
             );
         }
@@ -5169,8 +5173,8 @@ mod tests {
 
     /// bd's `--metadata` replaces every key at once.
     #[test]
-    fn metadata_written_whole_is_refused_whatever_key_is_configured() {
-        let refused = passed_naming(r#"update dun-7 --metadata {"layout":"x"}"#, SURFACE_KEY)
+    fn metadata_written_whole_is_refused_whatever_keys_are_allowed() {
+        let refused = passed_naming(r#"update dun-7 --metadata {"layout":"x"}"#, WRITABLE)
             .expect_err("--metadata is refused");
 
         assert!(refused.to_string().contains("--metadata"), "got: {refused}");
@@ -5197,7 +5201,7 @@ mod tests {
             let asked = write.asked("dun-7", "nyarlathotep");
 
             assert!(
-                passed_through(&project_dir(), &asked, None).is_ok(),
+                passed_through(&project_dir(), &asked, &[]).is_ok(),
                 "{write:?} spelled {asked:?}"
             );
         }
@@ -5217,7 +5221,7 @@ mod tests {
         );
         for write in EVERY_WRITE {
             let asked = write.asked("dun-7", "--global");
-            let passed = passed_through(&project_dir(), &asked, None).expect("passed through");
+            let passed = passed_through(&project_dir(), &asked, &[]).expect("passed through");
             let flags = passed.split(|word| word == "--").next().unwrap_or_default();
 
             assert!(!flags.contains(&"--global".to_string()), "{passed:?}");
@@ -5278,7 +5282,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
-            None,
+            &[],
             None,
             Some(&watcher),
             |argv, _| Ok(argv.join(" ")),
@@ -5303,7 +5307,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
-            None,
+            &[],
             None,
             Some(&watcher),
             |_, _| Ok(1),
@@ -5313,7 +5317,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
-            None,
+            &[],
             None,
             Some(&watcher),
             |_, _| -> anyhow::Result<()> { anyhow::bail!("bd is not on the path") },
@@ -5335,7 +5339,7 @@ mod tests {
                 &FakeRunner::default(),
                 &arkham(),
                 &commenting(),
-                None,
+                &[],
                 None,
                 watcher,
                 |_, _| Ok("✓"),
@@ -5358,7 +5362,7 @@ mod tests {
             &FakeRunner::default(),
             &arkham(),
             &commenting(),
-            None,
+            &[],
             None,
             Some(&wedged),
             |_, _| Ok("✓"),
@@ -5433,7 +5437,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", &answer),
-            None,
+            &[],
             None,
             None,
             |argv, _| Ok(read_from_its_file(argv)),
@@ -5452,7 +5456,7 @@ Flags:
         let runner = FakeRunner::default().with(&asking_for_help(), HELP_TAKING_A_FILE);
         let asked = Write::Respond.asked("ark-1", "yes");
         let (argv, env) =
-            writing(&runner, &arkham(), &asked, None, None).expect("the write is spelled");
+            writing(&runner, &arkham(), &asked, &[], None).expect("the write is spelled");
         let nowhere = std::env::temp_dir().join(format!("bdi-nowhere-{}", std::process::id()));
 
         let (argv, handed) =
@@ -5490,7 +5494,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", &answer),
-            None,
+            &[],
             None,
             None,
             |argv, _| {
@@ -5528,7 +5532,7 @@ Flags:
                 &runner,
                 &arkham(),
                 &asked,
-                None,
+                &[],
                 None,
                 None,
                 |argv, _| Ok(read_from_its_file(argv)),
@@ -5549,7 +5553,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", "yes"),
-            None,
+            &[],
             None,
             None,
             |argv, _| {
@@ -5652,7 +5656,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", "yes"),
-            None,
+            &[],
             None,
             None,
             |argv, _| {
@@ -5677,7 +5681,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", "use OAuth2"),
-            None,
+            &[],
             None,
             None,
             |argv, _| Ok(read_from_its_file(argv)),
@@ -5699,7 +5703,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", "use OAuth2"),
-            None,
+            &[],
             None,
             None,
             |argv, _| Ok(read_from_its_file(argv)),
@@ -5722,7 +5726,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Respond.asked("ark-1", "use OAuth2"),
-            None,
+            &[],
             None,
             None,
             |argv, _| Ok(read_from_its_file(argv)),
@@ -5744,7 +5748,7 @@ Flags:
             &runner,
             &arkham(),
             &Write::Close.asked("ark-1", "-r done"),
-            None,
+            &[],
             None,
             None,
             |argv, _| Ok(argv.join(" ")),
