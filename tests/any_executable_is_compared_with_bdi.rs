@@ -463,7 +463,7 @@ mod a_difference {
         let dataset = Dataset::written(Size::Small);
         let mut waits = Command::new("sh");
         waits.args(["-c", "sleep 60"]);
-        let ran = json::Printing::by("it", waits, &dataset.path().join("printed"));
+        let ran = json::Printing::by("it", waits, &dataset.path().join("printed"), 1 << 20);
         let told = told_by(move || {
             ran.finished_in(Duration::from_millis(100));
         });
@@ -471,11 +471,21 @@ mod a_difference {
     }
 
     #[test]
+    fn in_printing_without_end_is_told() {
+        let dataset = Dataset::written(Size::Small);
+        let mut prints = Command::new("sh");
+        prints.args(["-c", "exec yes"]);
+        let ran = json::Printing::by("it", prints, &dataset.path().join("printed"), 1 << 20);
+        let printed = ran.finished_in(Duration::from_secs(30));
+        assert!(!printed.status.success(), "{}", printed.status);
+    }
+
+    #[test]
     fn is_not_waited_for_in_what_an_executable_leaves_running() {
         let dataset = Dataset::written(Size::Small);
         let mut leaves = Command::new("sh");
         leaves.args(["-c", "sleep 60 & echo done"]);
-        let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"));
+        let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"), 1 << 20);
         let printed = ran.finished_in(Duration::from_secs(30));
         assert_eq!(printed.stdout, b"done\n");
     }

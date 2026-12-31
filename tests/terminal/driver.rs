@@ -399,6 +399,14 @@ impl Driven {
         }
     }
 
+    /// The place before anything `bdi` has said.
+    pub fn start(&self) -> Mark {
+        Mark {
+            at: 0,
+            whole_screen: false,
+        }
+    }
+
     /// Read until `bdi` has died, and hand back everything it wrote after
     /// `since`.
     ///
@@ -528,6 +536,18 @@ impl Driven {
             }
         });
         answer
+    }
+
+    /// What `bdi` has written after `since`, with `since` moved on past it, so
+    /// that a test keeping up with a long run copies each byte once.
+    pub fn heard_since(&self, since: &mut Mark) -> Vec<u8> {
+        let said = self.said.lock().expect("the drain is running");
+        let heard = said[since.at..]
+            .iter()
+            .flat_map(|said| said.bytes.iter().copied())
+            .collect();
+        since.at = said.len();
+        heard
     }
 
     /// Whether what [`Driven::answer_to`] waits for has arrived.

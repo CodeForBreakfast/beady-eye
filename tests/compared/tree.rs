@@ -24,6 +24,9 @@ const ANSWERING: Duration = Duration::from_secs(30);
 
 const A_GLANCE: Duration = Duration::from_millis(5);
 
+/// Many times what any of these runs draws.
+const TOO_MUCH: usize = 1 << 28;
+
 /// How many rows that differ are told before the rest are only counted.
 const TOLD: usize = 8;
 
@@ -52,8 +55,9 @@ struct Drawing {
     named: &'static str,
     driven: Driven,
     screen: Screen,
-    /// How much of what it has written `screen` holds.
-    taken: usize,
+    /// Where in what it writes `screen` has got to, and how much that was.
+    heard: Mark,
+    written: usize,
     shows: Seen,
 }
 
@@ -62,23 +66,30 @@ impl Drawing {
         let run = dataset.run(executable, &[]);
         let screen = Screen::new(rows, COLUMNS);
         let _alone = alone();
+        let driven = Driven::started_by(run, rows, COLUMNS);
         Self {
             named,
-            driven: Driven::started_by(run, rows, COLUMNS),
+            heard: driven.start(),
+            driven,
             shows: screen.seen(),
             screen,
-            taken: 0,
+            written: 0,
         }
     }
 
     /// Bring what is shown up to what has been written.
     fn look(&mut self) {
-        let written = self.driven.everything();
-        if written.len() == self.taken {
+        let heard = self.driven.heard_since(&mut self.heard);
+        if heard.is_empty() {
             return;
         }
-        self.screen.take(&written[self.taken..]);
-        self.taken = written.len();
+        self.written += heard.len();
+        assert!(
+            self.written < TOO_MUCH,
+            "{} never stops drawing",
+            self.named
+        );
+        self.screen.take(&heard);
         let unknown = self.screen.not_understood();
         assert!(
             unknown.is_empty(),

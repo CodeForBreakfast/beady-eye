@@ -11,6 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::{alone, Dataset};
+use crate::terminal::die_with;
 
 /// Long enough for a debug build to read the large size on a busy machine.
 const PRINTING: Duration = Duration::from_secs(120);
@@ -35,7 +36,12 @@ pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &
     let [bdi, other] = [("bdi", bdi), ("it", other)].map(|(named, executable)| {
         let printing = dataset.path().join(format!("printed-by-{named}"));
         let _alone = alone();
-        Printing::by(named, dataset.run(executable, arguments), &printing)
+        Printing::by(
+            named,
+            dataset.run(executable, arguments),
+            &printing,
+            TOO_MUCH,
+        )
     });
     let [bdi, other] = [bdi, other].map(|ran| ran.finished_in(PRINTING));
     let found = differences(&bdi, &other);
@@ -60,16 +66,22 @@ pub struct Printing {
 }
 
 impl Printing {
-    pub fn by(named: &'static str, mut command: Command, to: &Path) -> Self {
+    pub fn by(named: &'static str, mut command: Command, to: &Path, at_most: u64) -> Self {
         let [stdout, stderr] = ["stdout", "stderr"].map(|stream| to.with_extension(stream));
         let file = |path| File::create(path).expect("the file is ours to make");
-        let ran = command
+        let spawned_by = std::process::id();
+        command
             .stdin(Stdio::null())
             .stdout(file(&stdout))
             .stderr(file(&stderr))
-            .process_group(0)
-            .spawn()
-            .expect("the run starts");
+            .process_group(0);
+        unsafe {
+            command.pre_exec(move || {
+                die_with(spawned_by)?;
+                print_no_more_than(at_most)
+            });
+        }
+        let ran = command.spawn().expect("the run starts");
         Self {
             named,
             ran,
@@ -84,18 +96,10 @@ impl Printing {
             if let Some(status) = self.ran.try_wait().expect("it is ours to wait for") {
                 break status;
             }
-            let printed: u64 = [&self.stdout, &self.stderr]
-                .map(|path| path.metadata().expect("the file is there").len())
-                .iter()
-                .sum();
-            let named = self.named;
-            assert!(
-                printed < TOO_MUCH,
-                "{named} was still printing at {printed} bytes"
-            );
             assert!(
                 Instant::now() < giving_up,
-                "{named} had not finished in {patience:?}"
+                "{} had not finished in {patience:?}",
+                self.named
             );
             std::thread::sleep(Duration::from_millis(5));
         };
@@ -107,6 +111,18 @@ impl Printing {
             stderr,
         }
     }
+}
+
+/// Have the kernel stop this process once a file it writes is this long.
+fn print_no_more_than(bytes: u64) -> std::io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl Drop for Printing {
