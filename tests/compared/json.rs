@@ -1,10 +1,10 @@
 //! What two executables print and exit with, held against each other.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs::File;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Child, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
@@ -14,6 +14,9 @@ use super::{alone, Dataset};
 
 /// Long enough for a debug build to read the large size on a busy machine.
 const PRINTING: Duration = Duration::from_secs(120);
+
+/// Several times what the large size prints.
+const TOO_MUCH: u64 = 1 << 30;
 
 /// How many differences are told before the rest are only counted.
 const TOLD: usize = 12;
@@ -29,27 +32,12 @@ const TOLD_OF_A_VALUE: usize = 200;
 /// stands.
 #[track_caller]
 pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &[&str]) {
-    let [bdi, other] = [bdi, other].map(|executable| {
+    let [bdi, other] = [("bdi", bdi), ("it", other)].map(|(named, executable)| {
+        let printing = dataset.path().join(format!("printed-by-{named}"));
         let _alone = alone();
-        dataset
-            .run(executable, arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .expect("the run starts")
+        Printing::by(named, dataset.run(executable, arguments), &printing)
     });
-    // Both are read at once, so that neither waits on a full pipe.
-    let [bdi, other] = std::thread::scope(|scope| {
-        [("bdi", bdi), ("it", other)]
-            .map(|(named, ran)| scope.spawn(move || printed_in_time(named, ran, PRINTING)))
-            .map(|printed| {
-                printed
-                    .join()
-                    .unwrap_or_else(|why| std::panic::resume_unwind(why))
-            })
-    });
+    let [bdi, other] = [bdi, other].map(|ran| ran.finished_in(PRINTING));
     let found = differences(&bdi, &other);
     let told = found[..found.len().min(TOLD)].join("\n  ");
     assert!(
@@ -59,40 +47,74 @@ pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &
     );
 }
 
-/// All that `ran` prints, or a failure once it has taken too long. It has to
-/// lead a process group, because whatever it started can hold its pipes open
-/// after it has gone.
-pub fn printed_in_time(named: &str, mut ran: Child, patience: Duration) -> Output {
-    let mut stdout = ran.stdout.take().expect("stdout is piped");
-    let mut stderr = ran.stderr.take().expect("stderr is piped");
-    let giving_up = Instant::now() + patience;
-    std::thread::scope(|scope| {
-        let read = |from: &mut dyn Read| {
-            let mut read = Vec::new();
-            from.read_to_end(&mut read).expect("a pipe is ours to read");
-            read
-        };
-        let stdout = scope.spawn(move || read(&mut stdout));
-        let stderr = scope.spawn(move || read(&mut stderr));
-        let mut exited = None;
+/// An executable on its way to printing something and exiting.
+///
+/// It prints to files rather than to pipes. A pipe is read until everything
+/// holding it has let go, which something the executable started and left
+/// running may never do.
+pub struct Printing {
+    named: &'static str,
+    ran: Child,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+impl Printing {
+    pub fn by(named: &'static str, mut command: Command, to: &Path) -> Self {
+        let [stdout, stderr] = ["stdout", "stderr"].map(|stream| to.with_extension(stream));
+        let file = |path| File::create(path).expect("the file is ours to make");
+        let ran = command
+            .stdin(Stdio::null())
+            .stdout(file(&stdout))
+            .stderr(file(&stderr))
+            .process_group(0)
+            .spawn()
+            .expect("the run starts");
+        Self {
+            named,
+            ran,
+            stdout,
+            stderr,
+        }
+    }
+
+    pub fn finished_in(mut self, patience: Duration) -> Output {
+        let giving_up = Instant::now() + patience;
         let status = loop {
-            exited = exited.or_else(|| ran.try_wait().expect("it is ours to wait for"));
-            if let Some(status) = exited.filter(|_| stdout.is_finished() && stderr.is_finished()) {
+            if let Some(status) = self.ran.try_wait().expect("it is ours to wait for") {
                 break status;
             }
-            if Instant::now() >= giving_up {
-                unsafe { libc::kill(-(ran.id() as libc::pid_t), libc::SIGKILL) };
-                ran.wait().expect("it is ours to wait for");
-                panic!("{named} had not finished in {patience:?}");
-            }
+            let printed: u64 = [&self.stdout, &self.stderr]
+                .map(|path| path.metadata().expect("the file is there").len())
+                .iter()
+                .sum();
+            let named = self.named;
+            assert!(
+                printed < TOO_MUCH,
+                "{named} was still printing at {printed} bytes"
+            );
+            assert!(
+                Instant::now() < giving_up,
+                "{named} had not finished in {patience:?}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         };
+        let [stdout, stderr] = [&self.stdout, &self.stderr]
+            .map(|path| std::fs::read(path).expect("the file is there"));
         Output {
             status,
-            stdout: stdout.join().expect("stdout is read"),
-            stderr: stderr.join().expect("stderr is read"),
+            stdout,
+            stderr,
         }
-    })
+    }
+}
+
+impl Drop for Printing {
+    /// Stop it with whatever it started.
+    fn drop(&mut self) {
+        unsafe { libc::kill(-(self.ran.id() as libc::pid_t), libc::SIGKILL) };
+        let _ = self.ran.wait();
+    }
 }
 
 fn differences(bdi: &Output, other: &Output) -> Vec<String> {

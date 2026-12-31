@@ -420,16 +420,10 @@ impl Screen {
     }
 
     fn look_like(&mut self, inside: &str) -> bool {
-        // A setting's own parts may be parted by colons. A colour then has a
-        // place for a colour space, which is empty, and an underline may name
-        // a style, which this keeps no record of.
-        if inside.split(';').any(|setting| setting.starts_with("4:")) {
-            return false;
-        }
-        let Some(settings) = numbers(&inside.replace(":2::", ":2:").replace(':', ";")) else {
+        let Some(settings) = each_setting(inside) else {
             return false;
         };
-        let mut settings = settings.into_iter().map(|number| number.unwrap_or(0));
+        let mut settings = settings.into_iter();
         while let Some(setting) = settings.next() {
             match setting {
                 0 => {
@@ -507,6 +501,31 @@ fn numbers(inside: &str) -> Option<Vec<Option<usize>>> {
             number => number.parse().ok().map(Some),
         })
         .collect()
+}
+
+/// The numbers a look is set by. A colour may be one setting whose parts are
+/// parted by colons, with an empty place for a colour space. Any other setting
+/// with parts, such as a style of underline, is not one this knows.
+fn each_setting(inside: &str) -> Option<Vec<usize>> {
+    let mut settings = Vec::new();
+    for setting in inside.split(';') {
+        let parts: Vec<&str> = setting.split(':').collect();
+        let parts = match parts[..] {
+            [_] | ["38" | "48" | "58", "5", _] | ["38" | "48" | "58", "2", _, _, _] => parts,
+            [of @ ("38" | "48" | "58"), "2", "", red, green, blue] => {
+                vec![of, "2", red, green, blue]
+            }
+            _ => return None,
+        };
+        for part in parts {
+            settings.push(if part.is_empty() {
+                0
+            } else {
+                part.parse().ok()?
+            });
+        }
+    }
+    Some(settings)
 }
 
 fn a_colour(settings: &mut impl Iterator<Item = usize>) -> Option<Color> {

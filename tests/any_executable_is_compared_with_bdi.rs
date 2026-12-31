@@ -17,8 +17,8 @@ mod invented;
 mod terminal;
 
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use compared::tree::{SideBySide, Step};
@@ -459,20 +459,25 @@ mod a_difference {
     }
 
     #[test]
-    fn in_never_finishing_is_told_whatever_else_it_started() {
-        for does in ["sleep 60 & wait", "sleep 60 &"] {
-            let started = std::process::Command::new("sh")
-                .args(["-c", does])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .process_group(0)
-                .spawn()
-                .expect("the shell starts");
-            let told = told_by(move || {
-                json::printed_in_time("it", started, Duration::from_millis(500));
-            });
-            assert!(told.contains("it had not finished in 500ms"), "{told}");
-        }
+    fn in_never_finishing_is_told() {
+        let dataset = Dataset::written(Size::Small);
+        let mut waits = Command::new("sh");
+        waits.args(["-c", "sleep 60"]);
+        let ran = json::Printing::by("it", waits, &dataset.path().join("printed"));
+        let told = told_by(move || {
+            ran.finished_in(Duration::from_millis(100));
+        });
+        assert!(told.contains("it had not finished in 100ms"), "{told}");
+    }
+
+    #[test]
+    fn is_not_waited_for_in_what_an_executable_leaves_running() {
+        let dataset = Dataset::written(Size::Small);
+        let mut leaves = Command::new("sh");
+        leaves.args(["-c", "sleep 60 & echo done"]);
+        let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"));
+        let printed = ran.finished_in(Duration::from_secs(30));
+        assert_eq!(printed.stdout, b"done\n");
     }
 
     #[test]
@@ -520,6 +525,7 @@ mod a_screen {
             ("\x1b[31ma", "\x1b[38;5;1ma"),
             ("\x1b[91ma", "\x1b[38;5;9ma"),
             ("\x1b[38;2;1;2;3ma", "\x1b[38:2::1:2:3ma"),
+            ("\x1b[38;2;1;2;3;1ma", "\x1b[38:2:1:2:3;1ma"),
             ("\x1b[1;31ma", "\x1b[1m\x1b[31ma"),
             // What is written over, erased, or never seen.
             ("xyz\x1b[1;1Habc", "abc"),
@@ -648,7 +654,14 @@ mod a_screen {
 
     #[test]
     fn names_what_it_was_told_and_does_not_know() {
-        for unknown in ["\x1b[5L", "\x1b[4:3m", "\x1b[?7l", "\x1bPq\x1b\\", "\x1b(0"] {
+        for unknown in [
+            "\x1b[5L",
+            "\x1b[4:3m",
+            "\x1b[38:2:0:255:0:0m",
+            "\x1b[?7l",
+            "\x1bPq\x1b\\",
+            "\x1b(0",
+        ] {
             let mut screen = Screen::new(3, 10);
             screen.take(unknown.as_bytes());
             let named = unknown.as_bytes().escape_ascii().to_string();

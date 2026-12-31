@@ -197,8 +197,10 @@ impl SideBySide {
         let is_back = |drawing: &Drawing| words_above_the_foot(&drawing.shows) != focused;
         self.wait(ANSWERING, "both have put the forest back", |bdi, other| {
             let foot = |drawing: &Drawing| drawing.shows.rows.last().cloned();
+            // Wherever each is scrolled to, the same forest fills as many rows.
             is_back(bdi)
                 && is_back(other)
+                && blank_rows(&bdi.shows) == blank_rows(&other.shows)
                 && foot(bdi) == foot(other)
                 && bdi.shows.cursor == other.shows.cursor
         });
@@ -268,6 +270,11 @@ impl SideBySide {
             differences(bdi.1, other.1).join("\n")
         );
     }
+}
+
+fn blank_rows(seen: &Seen) -> usize {
+    let rows = words_above_the_foot(seen);
+    rows.iter().filter(|row| row.is_empty()).count()
 }
 
 fn words_above_the_foot(seen: &Seen) -> Vec<String> {
