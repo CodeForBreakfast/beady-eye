@@ -449,6 +449,20 @@ mod a_difference {
     }
 
     #[test]
+    fn in_a_key_written_twice_is_told_whatever_the_second_says() {
+        let dataset = Dataset::written(Size::Small);
+        let other = a_bdi_that(
+            &dataset,
+            r#""$bdi" "$@" | sed 's/"filter": /"filter": "none", "filter": /'"#,
+        );
+        let told = told_by(|| prints_the_same(&other, &dataset));
+        assert!(
+            told.contains(".filter: it writes this more than once"),
+            "{told}"
+        );
+    }
+
+    #[test]
     fn in_what_bd_is_asked_is_told_though_the_json_is_the_same() {
         let dataset = Dataset::written(Size::Small);
         let other = a_bdi_that(

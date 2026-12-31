@@ -696,6 +696,10 @@ impl Drop for Driven {
     /// to empty, and the only handle to the far end is the one this holds:
     /// stopping first is a `wait` for a child that cannot finish dying.
     fn drop(&mut self) {
+        // It leads a group of its own, so whatever it started goes with it.
+        if let Ok(None) = self.child.try_wait() {
+            unsafe { libc::kill(-self.pid(), libc::SIGKILL) };
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.draining.store(false, Ordering::Relaxed);

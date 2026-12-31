@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
@@ -230,7 +231,11 @@ fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Found) {
     };
     match (bdi.get().as_bytes()[0], other.get().as_bytes()[0]) {
         (b'{', b'{') => {
-            let [bdi, other]: [BTreeMap<String, &RawValue>; 2] = [bdi, other].map(read);
+            let [bdi, other]: [Fields; 2] = [bdi, other].map(read);
+            for key in &other.repeated {
+                found.push(|| format!("{at}.{key}: it writes this more than once"));
+            }
+            let [bdi, other] = [bdi.held, other.held];
             for (key, value) in &bdi {
                 let at = format!("{at}.{key}");
                 match other.get(key) {
@@ -262,7 +267,43 @@ fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Found) {
     }
 }
 
-fn read<'a, T: serde::Deserialize<'a>>(value: &'a RawValue) -> T {
+/// An object's fields, and the keys it writes more than once, of which a reader
+/// may take any.
+struct Fields<'a> {
+    held: BTreeMap<String, &'a RawValue>,
+    repeated: Vec<String>,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Fields<'a> {
+    fn deserialize<D: Deserializer<'de>>(object: D) -> Result<Self, D::Error> {
+        struct EachField;
+
+        impl<'de> Visitor<'de> for EachField {
+            type Value = Fields<'de>;
+
+            fn expecting(&self, wanted: &mut std::fmt::Formatter) -> std::fmt::Result {
+                wanted.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Fields<'de>, A::Error> {
+                let mut fields = Fields {
+                    held: BTreeMap::new(),
+                    repeated: Vec::new(),
+                };
+                while let Some((key, value)) = object.next_entry::<String, &RawValue>()? {
+                    if fields.held.insert(key.clone(), value).is_some() {
+                        fields.repeated.push(key);
+                    }
+                }
+                Ok(fields)
+            }
+        }
+
+        object.deserialize_map(EachField)
+    }
+}
+
+fn read<'a, T: Deserialize<'a>>(value: &'a RawValue) -> T {
     serde_json::from_str(value.get()).expect("it was read as JSON once")
 }
 
