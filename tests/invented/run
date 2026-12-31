@@ -18,8 +18,28 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
+# The file a PATH finds for `$1`. `command -v` answers with a bare name for one
+# the shell has a meaning of its own for, such as `time`.
+found_on_the_path() {
+  rest=$PATH:
+  while [ -n "$rest" ]; do
+    directory=${rest%%:*}
+    rest=${rest#*:}
+    candidate=${directory:-.}/$1
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
 # Looked for before the directory and the PATH below change what it names.
-if ! executable=$(command -v "$1"); then
+case $1 in
+  */*) executable=$1 ;;
+  *) executable=$(found_on_the_path "$1") || executable= ;;
+esac
+if ! [ -f "$executable" ] || ! [ -x "$executable" ]; then
   echo "$0: there is no executable $1" >&2
   exit 127
 fi

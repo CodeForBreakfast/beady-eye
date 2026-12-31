@@ -48,7 +48,8 @@ An executable run against the dataset has to do three things with it:
   fifth of a second so that a burst of requests makes one read. Under a held
   clock it sends each read at once, so the time a collection takes in the tree
   leaves that wait out. The tree, `bdi web` and `bdi watch` do not poll a
-  project again, and a read is never said to have gone unanswered.
+  project again or look for a change to the config, `bdi gates` does not wait
+  for a timer's deadline, and a read is never said to have gone unanswered.
 - **Leave every other clock running.** Timeouts, input, redraws and the round
   `bdi gates` makes of its gates are measured by a clock that only counts
   forward, and that one is not held.

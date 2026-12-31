@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::clock;
+
 /// The instant `gap` after `answered`, or nothing where that is further
 /// ahead than an instant can reach.
 ///
@@ -23,7 +25,13 @@ use chrono::{DateTime, TimeDelta, Utc};
 /// clock advances — it was 1.8 billion seconds longer at the epoch than it
 /// is now — so the only literal safe at every instant is one no measurement
 /// gives.
+///
+/// Nothing falls due by a clock that stands still. A gap of no length would
+/// otherwise be due the moment it was answered, and again at every answer.
 pub fn due_after(answered: DateTime<Utc>, gap: Duration) -> Option<DateTime<Utc>> {
+    if clock::stands_still() {
+        return None;
+    }
     TimeDelta::from_std(gap)
         .ok()
         .and_then(|gap| answered.checked_add_signed(gap))

@@ -185,7 +185,9 @@ pub(super) fn settle(
             hear(&mut kept, &heard, Instant::now());
             kept.changed(&trackers, &cfg.gates)
         } else {
-            let wake = deadline.map_or(next_look, |deadline| instant_of(deadline).min(next_look));
+            let wake = deadline
+                .and_then(instant_of)
+                .map_or(next_look, |deadline| deadline.min(next_look));
             let waiting = if change_waiting.waiting() {
                 Duration::ZERO
             } else {
@@ -469,9 +471,10 @@ fn waited_out(resets: Option<DateTime<Utc>>) -> Instant {
     })
 }
 
-/// The instant the clock reads `at`, or now where that has passed.
-fn instant_of(at: DateTime<Utc>) -> Instant {
-    Instant::now() + until(at, clock::now())
+/// The instant the clock reads `at`, or now where that has passed, and
+/// nothing by a clock that stands still, which never comes to read it.
+fn instant_of(at: DateTime<Utc>) -> Option<Instant> {
+    (!clock::stands_still()).then(|| Instant::now() + until(at, clock::now()))
 }
 
 fn until(at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {

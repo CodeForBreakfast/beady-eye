@@ -8,9 +8,11 @@ mod invented;
 mod terminal;
 
 use std::collections::{BTreeSet, HashMap};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ static WRITTEN: LazyLock<HashMap<Size, PathBuf>> = LazyLock::new(|| {
     let datasets = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .canonicalize()
         .expect("cargo made the directory");
+    let _writing = held_alone(&datasets.join("invented.lock"));
     Size::ALL
         .into_iter()
         .map(|size| (size, published(size, &datasets)))
@@ -45,18 +48,28 @@ static WRITTEN: LazyLock<HashMap<Size, PathBuf>> = LazyLock::new(|| {
 /// earlier figure and recorded output one of a different dataset.
 fn recorded(size: Size) -> &'static str {
     match size {
-        Size::Small => "cd432e51537c43a550a95e321d659f19b0a3f9ede69335d6128e35868a00198f",
-        Size::Typical => "2a2b8fac8e22ab00f013191a0dddd01aff14295e48956e9c2cb88a8d1dc59331",
-        Size::Large => "869f871781ebd29cf6fac94183e4ceed31e3e26428438f6754f681854df7955b",
+        Size::Small => "1649176bc6fb79b6436b550bf609875cdcdd2c97d7501b2737f4b635a4f77ce0",
+        Size::Typical => "15da65996044388e59594a1cf08d9ebb77a6deec624a7caa24acc1904dce4767",
+        Size::Large => "d7d0c09a1c0fef1a319de06023a9684738a9b7c10946acf7749a212ea94175a9",
     }
+}
+
+/// The lock at `path`, once no other process holds it. It is let go when the
+/// file is closed, however the process holding it ends.
+fn held_alone(path: &Path) -> std::fs::File {
+    let lock = std::fs::File::create(path).expect("the lock is ours to make");
+    let held = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+    assert_eq!(held, 0, "{}", std::io::Error::last_os_error());
+    lock
 }
 
 /// The dataset at `size` in a directory named for what it holds, so that an
 /// earlier run's is used again while it is still the same.
 ///
 /// A runner may give each test a process of its own, and those start
-/// together. Each writes the dataset aside and renames it into place, so none
-/// sees one half written, and all but the first to arrive drop theirs.
+/// together, so this is called under a lock and the first of them writes for
+/// them all. It is written aside and renamed into place, so that a run
+/// stopped partway leaves nothing that looks whole.
 fn published(size: Size, datasets: &Path) -> PathBuf {
     let name = format!(
         "invented-{}-{}-{}",
@@ -74,14 +87,11 @@ fn published(size: Size, datasets: &Path) -> PathBuf {
         "the {} size has changed, so record its new hash",
         size.name()
     );
-    let aside = datasets.join(format!("{name}-{}", std::process::id()));
+    let aside = datasets.join(format!("{name}-unfinished"));
     cleared(&aside);
     std::fs::create_dir(&aside).expect("the directory is ours to make");
     invented::fill(size, &aside, &place).expect("the dataset is ours to write");
-    if let Err(refused) = std::fs::rename(&aside, &place) {
-        assert!(place.exists(), "publishing the dataset: {refused}");
-        cleared(&aside);
-    }
+    std::fs::rename(&aside, &place).expect("the dataset is ours to publish");
     place
 }
 
@@ -325,8 +335,44 @@ fn nothing_happens_to_a_bead_before_it_is_created() {
     }
 }
 
+#[test]
+fn a_dependency_is_made_once_both_of_its_beads_are() {
+    for size in Size::ALL {
+        let beads: Vec<Value> = listings(size)
+            .into_iter()
+            .flat_map(|(_, beads)| beads)
+            .collect();
+        let created: HashMap<&str, &str> = beads
+            .iter()
+            .filter_map(|bead| Some((bead["id"].as_str()?, bead["created_at"].as_str()?)))
+            .collect();
+        let dependencies = beads
+            .iter()
+            .filter_map(|bead| bead["dependencies"].as_array())
+            .flatten();
+        for dependency in dependencies {
+            let made = dependency["created_at"].as_str().expect("it is dated");
+            for end in ["issue_id", "depends_on_id"] {
+                let end = dependency[end].as_str().expect("it has two ends");
+                assert!(
+                    created.get(end).is_none_or(|created| made >= *created),
+                    "{end} is newer than {dependency}"
+                );
+            }
+        }
+    }
+}
+
 /// A program that is killed and reaped when the test is done with it.
 struct Running(Child);
+
+impl Running {
+    fn started_by(mut command: Command) -> Self {
+        let spawned_by = std::process::id();
+        unsafe { command.pre_exec(move || die_with(spawned_by)) };
+        Self(command.spawn().expect("the run starts"))
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -338,22 +384,61 @@ impl Drop for Running {
 #[test]
 fn a_watcher_reads_its_trackers_by_a_clock_that_stands_still() {
     let called = a_path_of_our_own("called");
-    let spawned_by = std::process::id();
+    let socket = socket_temp_dir().join(format!("bdi-invented-{}.sock", std::process::id()));
     let mut run = run_against(Size::Small);
     run.arg("env")
         .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
         .args([env!("CARGO_BIN_EXE_bdi"), "watch", "--socket"])
-        .arg(socket_temp_dir().join(format!("bdi-invented-{spawned_by}.sock")));
-    unsafe { run.pre_exec(move || die_with(spawned_by)) };
-    let watcher = Running(run.spawn().expect("the watcher starts"));
-
-    let giving_up = Instant::now() + PATIENCE;
-    while !std::fs::read_to_string(&called).is_ok_and(|calls| calls.contains("list --all")) {
-        assert!(Instant::now() < giving_up, "the watcher read no tracker");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        .arg(&socket);
+    let watcher = Running::started_by(run);
+    until_the_trackers_are_listed(&called);
     drop(watcher);
     cleared(&called);
+    cleared(&socket);
+}
+
+/// The shortest interval a config can name is none at all, which by a clock
+/// that stands still would be over as soon as it began.
+#[test]
+fn nothing_is_polled_by_a_clock_that_stands_still_however_short_the_interval() {
+    let directory = a_path_of_our_own("polling");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+    let config = directory.join("home/.config/beady-eye/config.toml");
+    let named = std::fs::read_to_string(&config).expect("the dataset has a config");
+    std::fs::write(
+        &config,
+        format!("{named}\n[tui]\nrefresh_seconds = 0\nagent_refresh_seconds = 0\n"),
+    )
+    .expect("the config is ours to write");
+
+    let called = directory.join("called");
+    let mut run = Command::new("sh");
+    run.arg(directory.join("run"))
+        .arg("env")
+        .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
+        .args([env!("CARGO_BIN_EXE_bdi"), "web", "--listen", "127.0.0.1:0"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let web = Running::started_by(run);
+    until_the_trackers_are_listed(&called);
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(web);
+    let calls = std::fs::read_to_string(&called).expect("the calls are kept");
+    cleared(&directory);
+    assert_eq!(
+        calls.matches("list --all").count(),
+        1,
+        "bd was asked {calls}"
+    );
+}
+
+fn until_the_trackers_are_listed(called: &Path) {
+    let giving_up = Instant::now() + PATIENCE;
+    while !std::fs::read_to_string(called).is_ok_and(|calls| calls.contains("list --all")) {
+        assert!(Instant::now() < giving_up, "no tracker was read");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -376,6 +461,27 @@ fn a_run_reaches_no_program_of_the_machines_own() {
             dataset(Size::Small).join("bin").join(program)
         );
     }
+}
+
+/// A shell answers for some names itself, and `time` is one people put before
+/// what they run.
+#[test]
+fn a_program_is_run_from_the_path_where_the_shell_has_one_of_the_same_name() {
+    let directory = a_path_of_our_own("path");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    let path = std::env::var("PATH").expect("the tests have a PATH");
+    for name in ["time", "printf"] {
+        let program = directory.join(name);
+        std::fs::write(&program, format!("#!/bin/sh\necho our own {name}\n"))
+            .expect("the program is ours to write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the program is ours to change");
+        let mut run = run_against(Size::Small);
+        run.arg(name)
+            .env("PATH", format!("{}:{path}", directory.display()));
+        assert_eq!(written_by(run), format!("our own {name}\n").into_bytes());
+    }
+    cleared(&directory);
 }
 
 /// A dataset whose stand-ins a `PATH` cannot name. An executable started on it

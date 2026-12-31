@@ -168,6 +168,7 @@ pub fn data(size: Size, directory: &str) -> Vec<File> {
     }
     beads::wait_across_projects(&mut trackers);
     let agents = seats::seated(&mut trackers, holds.agents, directory);
+    beads::date_the_dependencies(&mut trackers);
 
     let mut files = vec![
         File::holding("clock", format!("{CLOCK}\n")),

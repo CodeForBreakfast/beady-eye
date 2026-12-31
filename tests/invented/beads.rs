@@ -769,6 +769,29 @@ pub fn wait_across_projects(trackers: &mut [Tracker]) {
     }
 }
 
+/// Date each dependency from when the later of its two beads was created. A
+/// bead can be planted before one that it comes to wait on.
+pub fn date_the_dependencies(trackers: &mut [Tracker]) {
+    let created: HashMap<String, String> = trackers
+        .iter()
+        .flat_map(|tracker| &tracker.beads)
+        .map(|bead| (bead.id.clone(), bead.created_at.clone()))
+        .collect();
+    let dependencies = trackers
+        .iter_mut()
+        .flat_map(|tracker| &mut tracker.beads)
+        .flat_map(|bead| &mut bead.dependencies);
+    for dependency in dependencies {
+        // Written alike, so the later instant is the greater text.
+        dependency.created_at = [&dependency.issue_id, &dependency.depends_on_id]
+            .into_iter()
+            .filter_map(|end| created.get(end))
+            .max()
+            .expect("the bead that waits is in a tracker")
+            .clone();
+    }
+}
+
 fn leaves_still_open(tracker: &Tracker) -> impl Iterator<Item = &Bead> {
     tracker
         .beads
