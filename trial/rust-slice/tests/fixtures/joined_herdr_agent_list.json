@@ -1,0 +1,168 @@
+{
+  "id": "cli:agent:list",
+  "result": {
+    "agents": [
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "b6c1490e-7f23-4a58-91d6-05e837ba24c1"
+        },
+        "agent_status": "idle",
+        "cwd": "/tmp/bdi-ground/lander",
+        "display_agent": "kadath-update",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/lander",
+        "pane_id": "wK:p1",
+        "revision": 2,
+        "state_change_seq": 49,
+        "state_labels": {
+          "idle": "/kadath-update run (wisp lnd-wisp-2rk)",
+          "working": "/kadath-update run (wisp lnd-wisp-2rk)"
+        },
+        "tab_id": "wK:t1",
+        "terminal_id": "term_65abb88ca064e52",
+        "terminal_title": "✳ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "workspace_id": "wK"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "4a29e7b5-c081-4d63-8fa7-1e60c94db372"
+        },
+        "agent_status": "working",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "display_agent": "orch: v1",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wM:p1",
+        "revision": 2,
+        "state_change_seq": 50,
+        "tab_id": "wM:t1",
+        "terminal_id": "term_65abb88ca4dd653",
+        "terminal_title": "◑ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "title": "orchestrating dun-9fw",
+        "workspace_id": "wM"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "0e6a54c9-38d7-4b02-95e1-c7f42a08bd63"
+        },
+        "agent_status": "working",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "display_agent": "dep-tree shape",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wM:pG",
+        "revision": 2,
+        "state_change_seq": 52,
+        "tab_id": "wM:t1",
+        "terminal_id": "term_65abb890c8b3a62",
+        "terminal_title": "◑ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "title": "dun-9fw.12: retiring the dep-tree row shape from fixtures",
+        "workspace_id": "wM"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "39b072e5-4c81-49fa-b7d3-a6e0f18c25d9"
+        },
+        "agent_status": "working",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "display_agent": "watcher-shortcut",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wM:pK",
+        "revision": 2,
+        "state_change_seq": 54,
+        "tab_id": "wM:t1",
+        "terminal_id": "term_65abb8911c71765",
+        "terminal_title": "◑ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "title": "dun-9fw.22: run dunwich under a file watcher",
+        "workspace_id": "wM"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "7d3f8021-b5a6-4e19-a04c-8f21e6c5307b"
+        },
+        "agent_status": "working",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wM:pC",
+        "revision": 2,
+        "state_change_seq": 51,
+        "tab_id": "wM:t1",
+        "terminal_id": "term_65abb88fd1ae95e",
+        "terminal_title": "◑ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "workspace_id": "wM"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "f251c8a4-6b09-4d37-82ea-9c05b71fe480"
+        },
+        "agent_status": "idle",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "display_agent": "push-gate-doc",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wM:pH",
+        "revision": 2,
+        "state_change_seq": 53,
+        "tab_id": "wM:t1",
+        "terminal_id": "term_65abb890cce2b63",
+        "terminal_title": "✳ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "title": "dun-9fw.30: document the behind-signature in CLAUDE.md",
+        "workspace_id": "wM"
+      },
+      {
+        "agent": "claude",
+        "agent_session": {
+          "agent": "claude",
+          "kind": "id",
+          "source": "herdr:claude",
+          "value": "8c40d9f2-15b7-4e60-a3c8-2b95740fe1a6"
+        },
+        "agent_status": "idle",
+        "cwd": "/tmp/bdi-ground/dunwich",
+        "focused": false,
+        "foreground_cwd": "/tmp/bdi-ground/dunwich",
+        "pane_id": "wN:p1",
+        "revision": 2,
+        "state_change_seq": 55,
+        "tab_id": "wN:t1",
+        "terminal_id": "term_65abb89120c3a66",
+        "terminal_title": "✳ Claude Code",
+        "terminal_title_stripped": "Claude Code",
+        "workspace_id": "wN"
+      }
+    ],
+    "type": "agent_list"
+  }
+}

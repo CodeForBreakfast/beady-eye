@@ -1,0 +1,182 @@
+[
+  {
+    "id": "ark-b4f",
+    "title": "Which quarry?",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "task",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:47Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:47Z",
+    "labels": [
+      "human"
+    ],
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-ih0",
+    "title": "Raise the lighthouse",
+    "status": "open",
+    "priority": 1,
+    "issue_type": "epic",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:45Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:45Z",
+    "dependencies": [
+      {
+        "issue_id": "ark-ih0",
+        "depends_on_id": "ark-ek9",
+        "type": "blocks",
+        "created_at": "2026-12-19T06:36:49Z",
+        "created_by": "seat",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "ark-ih0",
+        "depends_on_id": "ark-ddr",
+        "type": "blocks",
+        "created_at": "2026-12-19T06:36:47Z",
+        "created_by": "seat",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 2,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-e94",
+    "title": "Gate: timer",
+    "description": "Ad-hoc gate blocking ark-bk7",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "gate",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:49Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:49Z",
+    "await_type": "timer",
+    "timeout": 7200000000000,
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-ek9",
+    "title": "Merge the lighthouse",
+    "description": "Ad-hoc gate blocking ark-ih0",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "gate",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:49Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:49Z",
+    "await_type": "gh:pr",
+    "await_id": "9",
+    "dependency_count": 0,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-bk7",
+    "title": "Cut the granite",
+    "status": "in_progress",
+    "priority": 2,
+    "issue_type": "task",
+    "assignee": "seat",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:46Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:49Z",
+    "started_at": "2026-12-19T06:36:49Z",
+    "lease_expires_at": "2026-12-19T06:41:49Z",
+    "heartbeat_at": "2026-12-19T06:36:49Z",
+    "dependencies": [
+      {
+        "issue_id": "ark-bk7",
+        "depends_on_id": "ark-e94",
+        "type": "blocks",
+        "created_at": "2026-12-19T06:36:49Z",
+        "created_by": "seat",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 1,
+    "dependent_count": 1,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-ddr",
+    "title": "Lay the foundation stones",
+    "description": "Granite from the quarry",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:46Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:49Z",
+    "metadata": {
+      "agent_pane": "w1:p1",
+      "agent_session": "s-1"
+    },
+    "dependencies": [
+      {
+        "issue_id": "ark-ddr",
+        "depends_on_id": "ark-b4f",
+        "type": "blocks",
+        "created_at": "2026-12-19T06:36:48Z",
+        "created_by": "seat",
+        "metadata": "{}"
+      },
+      {
+        "issue_id": "ark-ddr",
+        "depends_on_id": "ark-bk7",
+        "type": "blocks",
+        "created_at": "2026-12-19T06:36:47Z",
+        "created_by": "seat",
+        "metadata": "{}"
+      }
+    ],
+    "dependency_count": 2,
+    "dependent_count": 1,
+    "comment_count": 1,
+    "comments_omitted": true
+  },
+  {
+    "id": "ark-07k",
+    "title": "Survey the headland",
+    "status": "closed",
+    "priority": 3,
+    "issue_type": "task",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:50Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:50Z",
+    "closed_at": "2026-12-19T06:36:50Z",
+    "close_reason": "surveyed",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  },
+  {
+    "id": "ark-z06",
+    "title": "Paint the lamp room",
+    "status": "deferred",
+    "priority": 4,
+    "issue_type": "task",
+    "owner": "seat@example.invalid",
+    "created_at": "2026-12-19T06:36:50Z",
+    "created_by": "seat",
+    "updated_at": "2026-12-19T06:36:51Z",
+    "defer_until": "2027-01-01T00:00:00Z",
+    "dependency_count": 0,
+    "dependent_count": 0,
+    "comment_count": 0
+  }
+]
