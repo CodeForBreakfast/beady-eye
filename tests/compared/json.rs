@@ -74,8 +74,10 @@ pub fn printed_in_time(named: &str, mut ran: Child, patience: Duration) -> Outpu
         };
         let stdout = scope.spawn(move || read(&mut stdout));
         let stderr = scope.spawn(move || read(&mut stderr));
+        let mut exited = None;
         let status = loop {
-            if let Some(status) = ran.try_wait().expect("it is ours to wait for") {
+            exited = exited.or_else(|| ran.try_wait().expect("it is ours to wait for"));
+            if let Some(status) = exited.filter(|_| stdout.is_finished() && stderr.is_finished()) {
                 break status;
             }
             if Instant::now() >= giving_up {
@@ -145,6 +147,7 @@ fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Vec<String>
                 in_values(&format!("{at}[{index}]"), value, it, found);
             }
         }
+        (b'{' | b'[', _) | (_, b'{' | b'[') => found.push(differ(Some(bdi), Some(other), at)),
         _ => {
             let [value, it]: [Value; 2] = [bdi, other].map(read);
             if value != it {

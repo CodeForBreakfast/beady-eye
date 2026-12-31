@@ -106,6 +106,9 @@ pub struct Screen {
     saved: Saved,
     look: Look,
     cursor_shown: bool,
+    /// What was shown when a frame was begun that is to be shown whole, until
+    /// it is.
+    held: Option<Seen>,
     /// The start of a sequence or character whose end has not arrived.
     unfinished: Vec<u8>,
     not_understood: BTreeSet<String>,
@@ -132,12 +135,10 @@ const AT_THE_START: Saved = Saved {
 
 const ESC: u8 = 0x1b;
 
-/// The modes that change what a terminal reports or when it paints, and
-/// nothing about what is on it: blinking the cursor, the mouse's, focus,
-/// pasting, and holding a frame until it is whole.
-const MODES_THAT_DRAW_NOTHING: [&str; 9] = [
-    "12", "1000", "1002", "1003", "1004", "1006", "1015", "2004", "2026",
-];
+/// The modes that change what a terminal reports, and nothing about what is on
+/// it: blinking the cursor, the mouse's, focus and pasting.
+const MODES_THAT_DRAW_NOTHING: [&str; 8] =
+    ["12", "1000", "1002", "1003", "1004", "1006", "1015", "2004"];
 
 impl Screen {
     pub fn new(rows: u16, columns: u16) -> Self {
@@ -152,12 +153,16 @@ impl Screen {
             saved: AT_THE_START,
             look: PLAIN,
             cursor_shown: true,
+            held: None,
             unfinished: Vec::new(),
             not_understood: BTreeSet::new(),
         }
     }
 
     pub fn seen(&self) -> Seen {
+        if let Some(held) = &self.held {
+            return held.clone();
+        }
         Seen {
             is_alternate: self.beneath.is_some(),
             rows: self
@@ -391,6 +396,8 @@ impl Screen {
     fn mode(&mut self, mode: &str, on: bool) -> bool {
         match (mode, on) {
             ("25", _) => self.cursor_shown = on,
+            ("2026", true) => self.held = Some(self.seen()),
+            ("2026", false) => self.held = None,
             ("1049", true) if self.beneath.is_none() => {
                 let fresh = blank(self.rows, self.columns);
                 self.beneath = Some(Beneath {

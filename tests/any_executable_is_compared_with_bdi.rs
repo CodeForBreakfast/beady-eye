@@ -220,9 +220,13 @@ fn bdi() -> &'static Path {
 fn the_executable_named() -> PathBuf {
     let named = std::env::var_os(COMPARED)
         .unwrap_or_else(|| panic!("set {COMPARED} to the executable to compare with bdi"));
-    PathBuf::from(&named)
-        .canonicalize()
-        .unwrap_or_else(|why| panic!("{COMPARED} names {named:?}: {why}"))
+    // A link is kept, because an executable can go by the name it is run by.
+    let executable = std::path::absolute(&named).expect("the path can be made whole");
+    assert!(
+        executable.is_file(),
+        "{COMPARED} names {named:?}, which is not there"
+    );
+    executable
 }
 
 fn draws_the_same(other: &Path, size: Size, dataset: &Dataset, steps: &[Step], quits: &str) {
@@ -456,17 +460,19 @@ mod a_difference {
 
     #[test]
     fn in_never_finishing_is_told_whatever_else_it_started() {
-        let waits = std::process::Command::new("sh")
-            .args(["-c", "sleep 60 & wait"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .expect("the shell starts");
-        let told = told_by(move || {
-            json::printed_in_time("it", waits, Duration::from_millis(100));
-        });
-        assert!(told.contains("it had not finished in 100ms"), "{told}");
+        for does in ["sleep 60 & wait", "sleep 60 &"] {
+            let started = std::process::Command::new("sh")
+                .args(["-c", does])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .expect("the shell starts");
+            let told = told_by(move || {
+                json::printed_in_time("it", started, Duration::from_millis(500));
+            });
+            assert!(told.contains("it had not finished in 500ms"), "{told}");
+        }
     }
 
     #[test]
@@ -614,6 +620,12 @@ mod a_screen {
     fn says_what_it_is_still_waiting_for_the_end_of() {
         assert_eq!(after("a\x1b]0;tit").unfinished(), b"\x1b]0;tit");
         assert_eq!(after("a\x1b]0;title\x07").unfinished(), b"");
+    }
+
+    #[test]
+    fn begun_as_one_frame_is_shown_only_once_it_is_whole() {
+        assert_alike("a\x1b[?2026h\rb", "a");
+        assert_alike("a\x1b[?2026h\rb\x1b[?2026l", "b");
     }
 
     #[test]

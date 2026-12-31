@@ -196,7 +196,11 @@ impl SideBySide {
         }
         let is_back = |drawing: &Drawing| words_above_the_foot(&drawing.shows) != focused;
         self.wait(ANSWERING, "both have put the forest back", |bdi, other| {
-            is_back(bdi) && is_back(other)
+            let foot = |drawing: &Drawing| drawing.shows.rows.last().cloned();
+            is_back(bdi)
+                && is_back(other)
+                && foot(bdi) == foot(other)
+                && bdi.shows.cursor == other.shows.cursor
         });
     }
 
