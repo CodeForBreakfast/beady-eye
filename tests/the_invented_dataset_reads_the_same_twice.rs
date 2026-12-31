@@ -163,14 +163,35 @@ fn assert_two_runs_write_the_same(size: Size, asked: &str) {
     assert!(first == second, "two runs of {asked} wrote differently");
 }
 
+/// The mark of a project whose read is on its way. It turns by the clock, so
+/// one that stands still leaves it at this.
+const BEING_READ: &str = "⠋";
+
+/// The whole screen, once no project on it is being read and `bdi` has drawn
+/// the last of what it read.
+fn drawn_once_all_is_read(bdi: &mut Driven) -> Vec<u8> {
+    bdi.read_until(BEING_READ.as_bytes(), PATIENCE);
+    let mut drawn_at = |rows| {
+        bdi.settle(Duration::from_millis(500), PATIENCE);
+        let resized = bdi.resize(rows, COLS);
+        bdi.answer_to(resized, PATIENCE)
+    };
+    let giving_up = Instant::now() + PATIENCE;
+    loop {
+        let drawn = terminal::rows_drawn(&drawn_at(ROWS - 2)).join("\n");
+        let screen = drawn_at(ROWS - 1);
+        if !drawn.contains(BEING_READ) {
+            return screen;
+        }
+        assert!(Instant::now() < giving_up, "still being read: {drawn}");
+    }
+}
+
 /// The screen once every project is read, and again after folding, moving,
 /// searching and opening a bead.
 fn screens(size: Size) -> [Vec<u8>; 2] {
     let mut bdi = Driven::started_by(bdi_against(size, &[]), ROWS, COLS);
-    bdi.read_until("✓".as_bytes(), PATIENCE);
-    bdi.settle(Duration::from_millis(500), PATIENCE);
-    let resized = bdi.resize(ROWS - 1, COLS);
-    let read = bdi.answer_to(resized, PATIENCE);
+    let read = drawn_once_all_is_read(&mut bdi);
 
     // Each of these draws a frame at every size: the first tree has beads
     // beneath it to fold away and open again. The last opens the bead found.
@@ -452,26 +473,30 @@ fn what_lapsed_before_the_clock_was_stopped_is_drawn_as_lapsed() {
     );
     std::fs::write(&config, watched).expect("the config is ours to write");
 
-    let called = directory.join("called");
     let clock: DateTime<Utc> = CLOCK.parse().expect("it is an instant");
     let standing_at = |at: DateTime<Utc>, arguments: &[&str]| {
         let mut run = Command::new("sh");
         run.arg(directory.join("run"))
             .arg("env")
             .arg(format!("BDI_CLOCK_STANDS_AT={}", at.to_rfc3339()))
-            .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
             .arg(env!("CARGO_BIN_EXE_bdi"))
             .args(arguments);
         run
     };
-    let watcher = Running::started_by(standing_at(clock - chrono::TimeDelta::days(1), &["watch"]));
-    until_the_trackers_are_listed(&called);
-    std::thread::sleep(Duration::from_secs(1));
+    let yesterday = clock - chrono::TimeDelta::days(1);
+    let watcher = Running::started_by(standing_at(yesterday, &["watch"]));
+    // A snapshot the watcher made carries the watcher's time.
+    let giving_up = Instant::now() + PATIENCE;
+    let made_at = || {
+        let written = written_by(standing_at(clock, &["--json"]));
+        generated_at(&serde_json::from_slice(&written).expect("bdi writes JSON"))
+    };
+    while made_at() != yesterday {
+        assert!(Instant::now() < giving_up, "the watcher never answered");
+    }
 
     let mut tree = Driven::started_by(standing_at(clock, &[]), ROWS, COLS);
-    tree.settle(Duration::from_secs(1), PATIENCE);
-    let resized = tree.resize(ROWS - 1, COLS);
-    let drawn = terminal::rows_drawn(&tree.answer_to(resized, PATIENCE)).join("\n");
+    let drawn = terminal::rows_drawn(&drawn_once_all_is_read(&mut tree)).join("\n");
     drop(tree);
     drop(watcher);
     cleared(&directory);
@@ -636,6 +661,19 @@ fn a_program_is_run_from_the_path_where_the_shell_has_one_of_the_same_name() {
     cleared(&directory);
 }
 
+/// A shell told where else to look for a directory says which one it found.
+#[test]
+fn a_dataset_named_from_where_it_sits_runs_whatever_the_shell_searches() {
+    let dataset = dataset(Size::Small);
+    let named = dataset.file_name().expect("the dataset has a name");
+    let mut run = Command::new("sh");
+    run.arg(Path::new(named).join("run"))
+        .args(["sh", "-c", "echo started"])
+        .current_dir(dataset.parent().expect("the dataset is in a directory"))
+        .env("CDPATH", ".");
+    assert_eq!(written_by(run), b"started\n");
+}
+
 #[test]
 fn a_stand_in_run_by_name_is_the_datasets_and_not_the_machines_own() {
     let directory = a_path_of_our_own("stand-ins");
@@ -714,20 +752,22 @@ fn a_clock_told_nothing_is_the_machines_own() {
 
 #[test]
 fn a_clock_told_to_stand_at_no_instant_stops_the_run() {
-    let mut told = run_against(Size::Small);
-    told.args(["env", "BDI_CLOCK_STANDS_AT=teatime"])
-        .arg(env!("CARGO_BIN_EXE_bdi"))
-        .arg("--json");
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = told.output().expect("the run starts");
-    assert!(!status.success());
-    assert_eq!(stdout, b"");
-    let said = String::from_utf8_lossy(&stderr);
-    assert!(
-        said.contains("BDI_CLOCK_STANDS_AT") && said.contains("teatime"),
-        "bdi said {said:?}"
-    );
+    for told in ["teatime", "2026-06-01", "+262142-12-31T23:59:59Z"] {
+        let mut run = run_against(Size::Small);
+        run.args(["env", &format!("BDI_CLOCK_STANDS_AT={told}")])
+            .arg(env!("CARGO_BIN_EXE_bdi"))
+            .arg("--json");
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = run.output().expect("the run starts");
+        assert!(!status.success(), "bdi ran at {told}");
+        assert_eq!(stdout, b"");
+        let said = String::from_utf8_lossy(&stderr);
+        assert!(
+            said.contains("BDI_CLOCK_STANDS_AT") && said.contains(told),
+            "bdi said {said:?}"
+        );
+    }
 }

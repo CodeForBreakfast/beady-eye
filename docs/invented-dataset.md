@@ -54,9 +54,11 @@ An executable run against the dataset has to do three things with it:
   leaves that wait out. The tree, `bdi web` and `bdi watch` do not poll a
   project again, look for a change to the config or wait for a deferral or a
   claim's lease to run out. The tree does not look at the agents again or turn
-  the mark of a read on its way. `bdi gates` does not wait for a timer's
-  deadline. A read is said to have gone unanswered only where
-  `[tui] unanswered_after_seconds` is 0, which allows it no time at all.
+  the mark of a read on its way. It reads a pane for the tail once, when a bead
+  on it is selected, so a tail given more rows afterwards does not fill them.
+  `bdi gates` does not wait for a timer's deadline. A read is said to have gone
+  unanswered only where `[tui] unanswered_after_seconds` is 0, which allows it
+  no time at all.
 - **Leave every other clock running.** Timeouts and the round `bdi gates` makes
   of its gates are measured by a clock that only counts forward, and that one
   is not held. Input is answered as it comes.

@@ -11,7 +11,8 @@
 # Plain `sh`, and POSIX, for the reason the bd stand-in beside it gives.
 set -eu
 
-dataset=$(cd "$(dirname "$0")" && pwd)
+# With a CDPATH, `cd` would say which directory it found.
+dataset=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 
 if [ "$#" -eq 0 ]; then
   echo "usage: sh $0 <executable> [argument...]" >&2

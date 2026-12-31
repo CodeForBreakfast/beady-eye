@@ -37,9 +37,8 @@ pub fn stop_where_the_environment_says() -> anyhow::Result<()> {
         return Ok(());
     };
     let written = written.to_string_lossy();
-    let at = written
-        .parse()
+    let at = DateTime::parse_from_rfc3339(&written)
         .with_context(|| format!("{STANDS_AT} holds {written:?}, which is not an RFC 3339 time"))?;
-    STANDING_AT.get_or_init(|| at);
+    STANDING_AT.get_or_init(|| at.to_utc());
     Ok(())
 }
