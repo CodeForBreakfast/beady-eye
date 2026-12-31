@@ -1,0 +1,67 @@
+namespace bdi.pattern
+
+priv fn took_of(source: str, text: str) -> Option<str> fails { NoPattern } {
+    let .Some(found) = Pattern.new(source)?.find(text) else { return .None }
+    let (from, to) = found.span()
+    .Some(text[from..to].clone())
+}
+
+test "literals, classes and repeats match where they stand" {
+    assert took_of("b+", "abbbc")? == .Some("bbb")
+    assert took_of("[a-c]{2}", "xabcab")? == .Some("ab")
+    assert took_of(r"\d+", "pr 418 of 12")? == .Some("418")
+    assert took_of("[^/]+$", "owner/name")? == .Some("name")
+    assert took_of("x", "abc")? == .None
+    assert took_of("", "abc")? == .Some("")
+}
+
+test "the first way through wins, and a lazy repeat takes the least" {
+    assert took_of("a|ab", "ab")? == .Some("a")
+    assert took_of("<.+?>", "<a><b>")? == .Some("<a>")
+    assert took_of("<.+>", "<a><b>")? == .Some("<a><b>")
+    assert took_of("(?:ab|a)(?:c|bcd)", "abcd")? == .Some("abc")
+}
+
+test "a repeat over nothing ends" {
+    assert took_of("(?:a*)*b", "aab")? == .Some("aab")
+    assert took_of("(a|b*)*$", "abab")? == .Some("abab")
+}
+
+test "anchors hold to the text, or to a line under the flag" {
+    assert took_of("^b", "a\nb")? == .None
+    assert took_of("(?m)^b", "a\nb")? == .Some("b")
+    assert took_of(r"\bpr\b", "spr pr")? == .Some("pr")
+}
+
+test "case is folded only where the flag asks" {
+    assert took_of("(?i)passw", "a PassWord")? == .Some("PassW")
+    assert took_of("(?i:a)b", "Ab")? == .Some("Ab")
+    assert took_of("(?i:a)b", "AB")? == .None
+}
+
+test "a capture is read back by its name" {
+    let p = Pattern.new(r"^(?:https://(?P<host>[^/]+)/(?<owner>[^/]+)/(\d+))$")?
+    let text = "https://example.invalid/ark/42"
+    let .Some(found) = p.find(text) else { fail NoPattern { why: "no match" } }
+    assert found.named(text, "host") == .Some("example.invalid")
+    assert found.named(text, "owner") == .Some("ark")
+    assert found.named(text, "nobody") == .None
+}
+
+test "a capture an abandoned way took is let go" {
+    let p = Pattern.new("(?:(?<a>x)y|xz)")?
+    let .Some(found) = p.find("xz") else { fail NoPattern { why: "no match" } }
+    assert found.named("xz", "a") == .None
+}
+
+test "characters past ASCII are one character each" {
+    assert took_of("^.$", "灯")? == .Some("灯")
+    assert took_of("[灯-灰]", "a灯")? == .Some("灯")
+}
+
+priv fn refused(source: str) -> bool { (try Pattern.new(source)).is_err() }
+
+test "what is no pattern is refused" {
+    let sources: Vec<str> = ["(", ")", "[a", "*a", "a{3,1}", "a{2000}", "(?<a>x)(?<a>y)", r"\", r"\q", "[z-a]", "(?k)", "(?<>x)"]
+    for source in sources { assert refused(source) }
+}

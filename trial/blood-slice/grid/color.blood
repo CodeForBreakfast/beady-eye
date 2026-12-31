@@ -1,0 +1,65 @@
+namespace bdi.grid
+
+/// One of a terminal's first sixteen colours, by its number.
+pub type Sixteen = u8 where self < 16
+
+@derive(Copy, Eq)
+pub enum Color {
+    /// The terminal's own.
+    Reset
+    Basic(Sixteen)
+    Indexed(u8)
+    Rgb { r: u8, g: u8, b: u8 }
+}
+
+/// What each of the sixteen is called when it is written out, in the order of their numbers.
+const NAMES: [str; 16] = [
+    "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "Gray",
+    "DarkGray", "LightRed", "LightGreen", "LightYellow", "LightBlue", "LightMagenta", "LightCyan", "White",
+]
+
+/// Spellings read as another, taken in this order. Terminals and themes disagree about which
+/// grey is which.
+const READ_AS: [(str, str); 9] = [
+    (" ", ""), ("-", ""), ("_", ""), ("bright", "light"), ("grey", "gray"), ("silver", "gray"),
+    ("lightblack", "darkgray"), ("lightwhite", "white"), ("lightgray", "white"),
+]
+
+/// The colour a config names: one of the sixteen, a number up to 255, or `#rrggbb`.
+pub fn Color.named(written: str) -> Option<Color> {
+    let name = std.text.lower(written)
+    for (spelling, meant) in READ_AS { name = name.replace(spelling, meant) }
+    if name == "reset" { return .Some(.Reset) }
+    for i in 0..NAMES.len() {
+        if std.text.ascii_lower_str(NAMES[i]) == name { return .Some(.Basic(Sixteen(i.to_u8()))) }
+    }
+    let number: Option<u64> = try std.num.parse_u64(written)
+    if number is .Some(number) && number <= 255 { return .Some(.Indexed(number.to_u8())) }
+    hexadecimal(written)
+}
+
+priv fn hexadecimal(written: str) -> Option<Color> {
+    if written.len() != 7 || !written.starts_with("#") { return .None }
+    let value: u32 = 0
+    let bytes: [u8] = written
+    for b in bytes[1..] {
+        if !std.text.is_ascii_hexdigit(b) { return .None }
+        let digit = if std.text.is_ascii_digit(b) { b - '0' } else { std.text.ascii_lower(b) - 'a' + 10 }
+        value = (value << 4) | digit.to_u32()
+    }
+    .Some(.Rgb { r: (value >> 16).to_u8(), g: (value >> 8).to_u8(), b: value.to_u8() })
+}
+
+/// The colour as a config could write it back.
+pub fn Color.written(c: Color) -> str {
+    match c {
+        .Reset => "Reset",
+        .Basic(n) => NAMES[n].clone(),
+        .Indexed(n) => "$n",
+        .Rgb { r, g, b } => {
+            let out = std.text.Builder.from_str("#")
+            for part in [r, g, b] { out.push_hex(part.to_u64(), 2, .Upper) }
+            out.finish()
+        }
+    }
+}

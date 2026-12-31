@@ -1,0 +1,16 @@
+namespace bdi.grid
+
+test "a colour is read however it is spelt, and written one way" {
+    let spelt: Vec<(str, str)> = [
+        ("light-blue", "LightBlue"), ("bright black", "DarkGray"), ("Grey", "Gray"), ("lightgrey", "White"),
+        ("RED", "Red"), ("reset", "Reset"), ("208", "208"), ("#0a1B2c", "#0A1B2C"),
+    ]
+    for (spelling, written) in spelt {
+        let assert .Some(color) = Color.named(spelling)
+        assert color.written() == written
+    }
+}
+
+test "what names no colour is not one" {
+    for spelling in ["", "puce", "256", "-1", "#12345", "#12345g"] { assert Color.named(spelling).is_none() }
+}

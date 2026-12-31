@@ -1,0 +1,80 @@
+namespace bdi.toml
+
+/// A document written out again on one line, so that a test can say what one holds.
+priv fn shown(source: str) -> str fails { Unread } {
+    let d = parse(source)?
+    table_shown(d, d.root())
+}
+
+priv fn table_shown(d: Document, t: TableAt) -> str {
+    let parts: Vec<str> = []
+    for entry in d.entries(t) { parts.push("${entry.key}=${value_shown(d, entry.value)}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+priv fn value_shown(d: Document, v: Value) -> str {
+    match v {
+        .Text(text) => std.text.fmt_quoted(text),
+        .Whole(n) => "$n",
+        .Flag(b) => "$b",
+        .Table(t) => table_shown(d, t),
+        .List(l) => {
+            let parts: Vec<str> = []
+            for item in d.items(l) { parts.push(value_shown(d, item)) }
+            "[${std.text.join(parts, ",")}]"
+        }
+    }
+}
+
+test "keys, strings, numbers and booleans" {
+    assert shown("a = 1\nb-2 = \"x # y\"  # said\n\"c d\" = 'C:\\n'\ne = true\n")? == r#"{a=1,b-2="x # y",c d="C:\\n",e=true}"#
+    assert shown("a = -1_000\nb = 0x1F\nc = +7\nd = -9223372036854775808\n")? == "{a=-1000,b=31,c=7,d=-9223372036854775808}"
+    assert shown(r#"a = "tab\tquote\"é\u00e9""#)? == "{a=${std.text.fmt_quoted("tab\tquote\"éé")}}"
+    assert shown("\r\n# nothing\r\na = 1\r\n")? == "{a=1}"
+}
+
+test "tables, lists of them, and the tables inside each" {
+    let source = "[[projects]]\nname = \"ark\"\n[[projects.badges]]\nkey = \"k\"\n[projects.badges.when]\nid = \"x\"\n[[projects]]\nname = \"dun\"\n[tui]\nrefresh_seconds = 5\n"
+    assert shown(source)? == r#"{projects=[{name="ark",badges=[{key="k",when={id="x"}}]},{name="dun"}],tui={refresh_seconds=5}}"#
+    assert shown("[a.b]\nc = 1\n[a]\nd = 2\n")? == "{a={b={c=1},d=2}}"
+}
+
+test "arrays over several lines, inline tables and dotted keys" {
+    assert shown("a = [\n  \"x\", # one\n  \"y\",\n]\nb = { c = 1, d.e = 2 }\nf.g = 3\nf.h = 4\n")? == r#"{a=["x","y"],b={c=1,d={e=2}},f={g=3,h=4}}"#
+    assert shown("a = []\nb = {}\n")? == "{a=[],b={}}"
+}
+
+priv fn why(source: str) -> str {
+    match (try parse(source)) {
+        .Ok(_) => "it reads",
+        .Err(unread) => unread.why.clone(),
+    }
+}
+
+test "what TOML forbids is refused" {
+    assert why("a = 1\na = 2\n") == "duplicate key `a`"
+    assert why("[a]\n[a]\n") == "duplicate key `a`"
+    assert why("a = { b = 1 }\n[a]\n") == "duplicate key `a`"
+    assert why("a = { b = 1 }\na.c = 2\n") == "duplicate key `a`"
+    assert why("a = []\n[[a]]\n") == "duplicate key `a`"
+    assert why("a.b = 1\n[a]\n") == "duplicate key `a`"
+    assert why("a = x\n").starts_with("string values must be quoted")
+    assert why("a\n") == "key with no value, expected `=`"
+    assert why("a = \"x\n").starts_with("invalid basic string")
+    assert why("a = 1 b = 2\n").starts_with("unexpected content")
+    assert why("[a\n") == "unclosed table, expected `]`"
+    assert why("a = [1\n") == "unclosed array, expected `]`"
+    assert why("a = 99999999999999999999\n") == "integer number overflowed"
+}
+
+test "what no setting takes is refused by name" {
+    assert why("a = 1.5\n") == NOT_TAKEN
+    assert why("a = 2026-06-01T12:00:00Z\n") == NOT_TAKEN
+    assert why("a = \"\"\"x\"\"\"\n") == "bdi reads no string written over several lines"
+}
+
+test "a refusal points at where it stands, counted in characters" {
+    let source = "[tui]\n  name = 'é' x\n"
+    let assert .Err(unread) = (try parse(source))
+    assert unread.told(source) == "TOML parse error at line 2, column 14\n  |\n2 |   name = 'é' x\n  |              ^\nunexpected content, expected a newline\n"
+}
