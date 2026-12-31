@@ -6,7 +6,7 @@
         --side rust EXECUTABLE FRAME_END --side blood EXECUTABLE FRAME_END
     held.py compare held.csv
 
-Every run opens the tree four ways:
+Every run opens the tree five ways:
 
 nothing to read   on a copy of the dataset whose config names one project, in a
                   directory that is not there, so what is held is the program, its
@@ -14,12 +14,15 @@ nothing to read   on a copy of the dataset whose config names one project, in a
 as it is          on the dataset, as `speed.py` does
 one arena         on the dataset, with glibc told to keep one pool of memory for
                   all threads, where it otherwise gives threads pools of their own
+blocks apart      on the dataset, with glibc told to map every block of 128 KiB or
+                  more by itself, and so to give it back as soon as it is freed
 counted           on the dataset, with `who-allocates.c` counting what malloc gave
                   and was not handed back, by the thread that asked for it
 
-The first three read from the kernel, once the tree has settled, the peak, what is
-held, and how much of that is private memory (heap and stacks) and how much is
-files (the executable and its libraries, which other processes may share).
+All but the last read from the kernel, once the tree has settled, the peak, what
+is held, and how much of that is private memory (heap and stacks) and how much is
+files (the executable and its libraries, which other processes may share). They
+then take the peak of one `--json` run in the same way.
 
 The last tells three kinds of thread apart. The main thread draws. The thread that
 builds the trees is the one still there at the end which has most to its name. All
@@ -62,6 +65,7 @@ def held(side, environment, directory):
             yield what, timings.status_kib(terminal.pid, field) / 1024
     finally:
         terminal.stop()
+    yield from speed.memory_run(side, environment, directory)
 
 
 # As `struct counts` in who-allocates.c begins.
@@ -102,6 +106,7 @@ def take(opts):
         ways = {"nothing to read": (held, *timings.environment_of(bare)),
                 "as it is": (held, environment, directory),
                 "one arena": (held, {**environment, b"MALLOC_ARENA_MAX": b"1"}, directory),
+                "blocks apart": (held, {**environment, b"MALLOC_MMAP_THRESHOLD_": b"131072"}, directory),
                 "counted": (counted, environment, directory, os.path.realpath(opts.counter))}
         new = not os.path.exists(opts.out)
         with open(opts.out, "a", newline="") as kept:

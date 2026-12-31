@@ -1,37 +1,42 @@
 // Counts the memory a program has asked malloc for and not given back, by the
-// thread that asked, and keeps the count as it stood at its highest, with every
-// block of 256 KiB or more there was then.
+// thread that asked, and keeps the count as it stood at its highest.
 //
 //   gcc -O2 -shared -fPIC who-allocates.c -o who-allocates.so
 //   LD_PRELOAD=./who-allocates.so WHO_ALLOCATES=counts <executable>
 //
 // `counts` is a file it writes as it goes, so that a program that is killed
-// still leaves it. held.py's `threads` reads it. Sizes are what malloc set
-// aside for each block, which is a little more than was asked for.
+// still leaves it. held.py reads it. Sizes are what malloc set aside for each
+// block, which is a little more than was asked for.
+//
+// With LARGE_BLOCKS=log as well, `log` gets a line for each block of 256 KiB or
+// more as it comes and goes: + or -, the thread, the size, what was live just
+// before, and the calls that led there. large-blocks.py reads that.
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <malloc.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
-enum { THREADS = 256, BLOCKS = 1 << 23, BIG = 1 << 18, BIGS = 512 };
+enum { THREADS = 256, BLOCKS = 1 << 23, LARGE = 1 << 18, CALLS = 16 };
 
 struct counts {
     int64_t threads, live, peak;
     struct { int64_t id, live, at_peak, total; } by[THREADS];
-    struct { int64_t size, thread; } big[BIGS], big_at_peak[BIGS];
 };
 
 static struct counts *counts;
 static struct { uintptr_t block; uint32_t size; int32_t thread; } *blocks;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static __thread int me = -1;
+static int large_blocks = -1;
+static __thread int me = -1, logging;
 static void *(*real_malloc)(size_t), *(*real_calloc)(size_t, size_t), *(*real_realloc)(void *, size_t);
 static void (*real_free)(void *);
 
@@ -51,6 +56,8 @@ __attribute__((constructor)) static void start(void) {
     if (counts || !path) return;
     // The commands it runs are not counted.
     unsetenv("LD_PRELOAD");
+    const char *log = getenv("LARGE_BLOCKS");
+    if (log && (large_blocks = open(log, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600)) < 0) _exit(126);
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || ftruncate(fd, sizeof *counts)) _exit(126);
     blocks = mmap(0, BLOCKS * sizeof *blocks, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -59,14 +66,22 @@ __attribute__((constructor)) static void start(void) {
     close(fd);
 }
 
-static void big(int64_t size, int64_t with, int64_t thread) {
-    if (size < BIG && with < BIG) return;
-    for (int i = 0; i < BIGS; i++)
-        if (counts->big[i].size == size && (!size || counts->big[i].thread == thread)) {
-            counts->big[i].size = with, counts->big[i].thread = thread;
-            return;
-        }
-    _exit(126);
+static void log_large(char what, size_t size) {
+    if (large_blocks < 0 || size < LARGE || logging) return;
+    // backtrace may itself ask for memory.
+    logging = 1;
+    void *calls[CALLS];
+    char line[4096];
+    int found = backtrace(calls, CALLS), used = snprintf(line, sizeof line, "%c %ld %zu %ld", what,
+                                                       (long)syscall(SYS_gettid), size, (long)counts->live);
+    for (int i = 0; i < found; i++) {
+        Dl_info in;
+        if (dladdr(calls[i], &in) && used < (int)sizeof line - 300)
+            used += snprintf(line + used, 300, " %s+%lx", in.dli_fname, (long)((char *)calls[i] - (char *)in.dli_fbase));
+    }
+    line[used++] = '\n';
+    if (write(large_blocks, line, used) != used) _exit(126);
+    logging = 0;
 }
 
 static size_t slot(uintptr_t block) { return (block >> 4) * 0x9E3779B97F4A7C15u >> 41; }
@@ -74,6 +89,7 @@ static size_t slot(uintptr_t block) { return (block >> 4) * 0x9E3779B97F4A7C15u 
 static void took(void *p) {
     if (!p || !counts) return;
     uint32_t size = malloc_usable_size(p);
+    log_large('+', size);
     pthread_mutex_lock(&lock);
     if (me < 0) {
         if (counts->threads == THREADS) _exit(126);
@@ -84,11 +100,9 @@ static void took(void *p) {
     while (blocks[at].block > 1) at = (at + 1) % BLOCKS;
     blocks[at].block = (uintptr_t)p, blocks[at].size = size, blocks[at].thread = me;
     counts->by[me].live += size, counts->by[me].total += size, counts->live += size;
-    big(0, size, me);
     if (counts->live > counts->peak) {
         counts->peak = counts->live;
         for (int i = 0; i < counts->threads; i++) counts->by[i].at_peak = counts->by[i].live;
-        memcpy(counts->big_at_peak, counts->big, sizeof counts->big);
     }
     pthread_mutex_unlock(&lock);
 }
@@ -96,12 +110,12 @@ static void took(void *p) {
 // 0 is a slot never used, and 1 one whose block has gone.
 static void gave(void *p) {
     if (!p || !counts) return;
+    log_large('-', malloc_usable_size(p));
     pthread_mutex_lock(&lock);
     size_t at = slot((uintptr_t)p);
     while (blocks[at].block && blocks[at].block != (uintptr_t)p) at = (at + 1) % BLOCKS;
     if (blocks[at].block) {
         counts->by[blocks[at].thread].live -= blocks[at].size, counts->live -= blocks[at].size;
-        big(blocks[at].size, 0, blocks[at].thread);
         blocks[at].block = 1;
     }
     pthread_mutex_unlock(&lock);

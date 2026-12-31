@@ -1,0 +1,961 @@
+size,part,side,run,what,value
+typical,nothing to read,rust,1,"held at the first frame, MiB",6.699
+typical,nothing to read,rust,1,"peak, MiB",7.383
+typical,nothing to read,rust,1,"held, MiB",7.383
+typical,nothing to read,rust,1,"held in private memory, MiB",1.543
+typical,nothing to read,rust,1,"held in files, MiB",5.840
+typical,nothing to read,rust,1,"peak memory of a --json run, MiB",5.836
+typical,nothing to read,blood,1,"held at the first frame, MiB",4.805
+typical,nothing to read,blood,1,"peak, MiB",5.098
+typical,nothing to read,blood,1,"held, MiB",5.098
+typical,nothing to read,blood,1,"held in private memory, MiB",1.578
+typical,nothing to read,blood,1,"held in files, MiB",3.520
+typical,nothing to read,blood,1,"peak memory of a --json run, MiB",4.535
+typical,as it is,rust,1,"held at the first frame, MiB",6.832
+typical,as it is,rust,1,"peak, MiB",40.887
+typical,as it is,rust,1,"held, MiB",38.324
+typical,as it is,rust,1,"held in private memory, MiB",32.492
+typical,as it is,rust,1,"held in files, MiB",5.832
+typical,as it is,rust,1,"peak memory of a --json run, MiB",40.141
+typical,as it is,blood,1,"held at the first frame, MiB",5.117
+typical,as it is,blood,1,"peak, MiB",39.637
+typical,as it is,blood,1,"held, MiB",38.648
+typical,as it is,blood,1,"held in private memory, MiB",35.070
+typical,as it is,blood,1,"held in files, MiB",3.578
+typical,as it is,blood,1,"peak memory of a --json run, MiB",65.754
+typical,one arena,rust,1,"held at the first frame, MiB",6.719
+typical,one arena,rust,1,"peak, MiB",39.527
+typical,one arena,rust,1,"held, MiB",36.586
+typical,one arena,rust,1,"held in private memory, MiB",30.781
+typical,one arena,rust,1,"held in files, MiB",5.805
+typical,one arena,rust,1,"peak memory of a --json run, MiB",38.246
+typical,one arena,blood,1,"held at the first frame, MiB",5.004
+typical,one arena,blood,1,"peak, MiB",37.102
+typical,one arena,blood,1,"held, MiB",26.621
+typical,one arena,blood,1,"held in private memory, MiB",23.039
+typical,one arena,blood,1,"held in files, MiB",3.582
+typical,one arena,blood,1,"peak memory of a --json run, MiB",58.766
+typical,blocks apart,rust,1,"held at the first frame, MiB",6.816
+typical,blocks apart,rust,1,"peak, MiB",40.598
+typical,blocks apart,rust,1,"held, MiB",37.590
+typical,blocks apart,rust,1,"held in private memory, MiB",31.758
+typical,blocks apart,rust,1,"held in files, MiB",5.832
+typical,blocks apart,rust,1,"peak memory of a --json run, MiB",39.672
+typical,blocks apart,blood,1,"held at the first frame, MiB",5.086
+typical,blocks apart,blood,1,"peak, MiB",31.723
+typical,blocks apart,blood,1,"held, MiB",18.242
+typical,blocks apart,blood,1,"held in private memory, MiB",14.664
+typical,blocks apart,blood,1,"held in files, MiB",3.578
+typical,blocks apart,blood,1,"peak memory of a --json run, MiB",34.410
+typical,counted,rust,1,"live at the peak, MiB",38.011
+typical,counted,rust,1,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,1,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,rust,1,"live at the peak, asked for by the threads that read, MiB",37.088
+typical,counted,rust,1,"live once settled, MiB",28.598
+typical,counted,rust,1,"live once settled, asked for by the main thread, MiB",1.788
+typical,counted,rust,1,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,1,"live once settled, asked for by the threads that read, MiB",22.069
+typical,counted,blood,1,"live at the peak, MiB",55.443
+typical,counted,blood,1,"live at the peak, asked for by the main thread, MiB",0.501
+typical,counted,blood,1,"live at the peak, asked for by the thread that builds the trees, MiB",0.025
+typical,counted,blood,1,"live at the peak, asked for by the threads that read, MiB",54.917
+typical,counted,blood,1,"live once settled, MiB",9.948
+typical,counted,blood,1,"live once settled, asked for by the main thread, MiB",0.671
+typical,counted,blood,1,"live once settled, asked for by the thread that builds the trees, MiB",9.104
+typical,counted,blood,1,"live once settled, asked for by the threads that read, MiB",0.174
+typical,nothing to read,blood,2,"held at the first frame, MiB",4.625
+typical,nothing to read,blood,2,"peak, MiB",5.098
+typical,nothing to read,blood,2,"held, MiB",5.098
+typical,nothing to read,blood,2,"held in private memory, MiB",1.578
+typical,nothing to read,blood,2,"held in files, MiB",3.520
+typical,nothing to read,blood,2,"peak memory of a --json run, MiB",4.582
+typical,nothing to read,rust,2,"held at the first frame, MiB",6.695
+typical,nothing to read,rust,2,"peak, MiB",7.379
+typical,nothing to read,rust,2,"held, MiB",7.379
+typical,nothing to read,rust,2,"held in private memory, MiB",1.539
+typical,nothing to read,rust,2,"held in files, MiB",5.840
+typical,nothing to read,rust,2,"peak memory of a --json run, MiB",5.773
+typical,as it is,blood,2,"held at the first frame, MiB",5.098
+typical,as it is,blood,2,"peak, MiB",42.203
+typical,as it is,blood,2,"held, MiB",42.203
+typical,as it is,blood,2,"held in private memory, MiB",38.621
+typical,as it is,blood,2,"held in files, MiB",3.582
+typical,as it is,blood,2,"peak memory of a --json run, MiB",65.945
+typical,as it is,rust,2,"held at the first frame, MiB",6.754
+typical,as it is,rust,2,"peak, MiB",40.609
+typical,as it is,rust,2,"held, MiB",38.355
+typical,as it is,rust,2,"held in private memory, MiB",32.539
+typical,as it is,rust,2,"held in files, MiB",5.816
+typical,as it is,rust,2,"peak memory of a --json run, MiB",39.668
+typical,one arena,blood,2,"held at the first frame, MiB",5.000
+typical,one arena,blood,2,"peak, MiB",39.039
+typical,one arena,blood,2,"held, MiB",21.668
+typical,one arena,blood,2,"held in private memory, MiB",18.086
+typical,one arena,blood,2,"held in files, MiB",3.582
+typical,one arena,blood,2,"peak memory of a --json run, MiB",52.453
+typical,one arena,rust,2,"held at the first frame, MiB",6.820
+typical,one arena,rust,2,"peak, MiB",39.902
+typical,one arena,rust,2,"held, MiB",36.617
+typical,one arena,rust,2,"held in private memory, MiB",30.781
+typical,one arena,rust,2,"held in files, MiB",5.836
+typical,one arena,rust,2,"peak memory of a --json run, MiB",38.180
+typical,blocks apart,blood,2,"held at the first frame, MiB",5.082
+typical,blocks apart,blood,2,"peak, MiB",38.188
+typical,blocks apart,blood,2,"held, MiB",17.770
+typical,blocks apart,blood,2,"held in private memory, MiB",14.188
+typical,blocks apart,blood,2,"held in files, MiB",3.582
+typical,blocks apart,blood,2,"peak memory of a --json run, MiB",34.879
+typical,blocks apart,rust,2,"held at the first frame, MiB",6.770
+typical,blocks apart,rust,2,"peak, MiB",40.605
+typical,blocks apart,rust,2,"held, MiB",37.707
+typical,blocks apart,rust,2,"held in private memory, MiB",31.852
+typical,blocks apart,rust,2,"held in files, MiB",5.855
+typical,blocks apart,rust,2,"peak memory of a --json run, MiB",39.699
+typical,counted,blood,2,"live at the peak, MiB",54.445
+typical,counted,blood,2,"live at the peak, asked for by the main thread, MiB",0.500
+typical,counted,blood,2,"live at the peak, asked for by the thread that builds the trees, MiB",0.024
+typical,counted,blood,2,"live at the peak, asked for by the threads that read, MiB",53.921
+typical,counted,blood,2,"live once settled, MiB",9.949
+typical,counted,blood,2,"live once settled, asked for by the main thread, MiB",0.670
+typical,counted,blood,2,"live once settled, asked for by the thread that builds the trees, MiB",9.105
+typical,counted,blood,2,"live once settled, asked for by the threads that read, MiB",0.174
+typical,counted,rust,2,"live at the peak, MiB",38.006
+typical,counted,rust,2,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,2,"live at the peak, asked for by the thread that builds the trees, MiB",0.067
+typical,counted,rust,2,"live at the peak, asked for by the threads that read, MiB",37.073
+typical,counted,rust,2,"live once settled, MiB",28.599
+typical,counted,rust,2,"live once settled, asked for by the main thread, MiB",1.788
+typical,counted,rust,2,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,2,"live once settled, asked for by the threads that read, MiB",22.070
+typical,nothing to read,rust,3,"held at the first frame, MiB",6.645
+typical,nothing to read,rust,3,"peak, MiB",7.387
+typical,nothing to read,rust,3,"held, MiB",7.387
+typical,nothing to read,rust,3,"held in private memory, MiB",1.535
+typical,nothing to read,rust,3,"held in files, MiB",5.852
+typical,nothing to read,rust,3,"peak memory of a --json run, MiB",5.812
+typical,nothing to read,blood,3,"held at the first frame, MiB",4.727
+typical,nothing to read,blood,3,"peak, MiB",5.148
+typical,nothing to read,blood,3,"held, MiB",5.148
+typical,nothing to read,blood,3,"held in private memory, MiB",1.566
+typical,nothing to read,blood,3,"held in files, MiB",3.582
+typical,nothing to read,blood,3,"peak memory of a --json run, MiB",4.449
+typical,as it is,rust,3,"held at the first frame, MiB",6.582
+typical,as it is,rust,3,"peak, MiB",41.867
+typical,as it is,rust,3,"held, MiB",38.379
+typical,as it is,rust,3,"held in private memory, MiB",32.539
+typical,as it is,rust,3,"held in files, MiB",5.840
+typical,as it is,rust,3,"peak memory of a --json run, MiB",40.082
+typical,as it is,blood,3,"held at the first frame, MiB",5.195
+typical,as it is,blood,3,"peak, MiB",37.797
+typical,as it is,blood,3,"held, MiB",37.625
+typical,as it is,blood,3,"held in private memory, MiB",34.043
+typical,as it is,blood,3,"held in files, MiB",3.582
+typical,as it is,blood,3,"peak memory of a --json run, MiB",66.004
+typical,one arena,rust,3,"held at the first frame, MiB",6.820
+typical,one arena,rust,3,"peak, MiB",39.484
+typical,one arena,rust,3,"held, MiB",36.633
+typical,one arena,rust,3,"held in private memory, MiB",30.793
+typical,one arena,rust,3,"held in files, MiB",5.840
+typical,one arena,rust,3,"peak memory of a --json run, MiB",38.555
+typical,one arena,blood,3,"held at the first frame, MiB",5.059
+typical,one arena,blood,3,"peak, MiB",36.680
+typical,one arena,blood,3,"held, MiB",26.043
+typical,one arena,blood,3,"held in private memory, MiB",22.398
+typical,one arena,blood,3,"held in files, MiB",3.645
+typical,one arena,blood,3,"peak memory of a --json run, MiB",50.078
+typical,blocks apart,rust,3,"held at the first frame, MiB",6.824
+typical,blocks apart,rust,3,"peak, MiB",40.652
+typical,blocks apart,rust,3,"held, MiB",37.660
+typical,blocks apart,rust,3,"held in private memory, MiB",31.820
+typical,blocks apart,rust,3,"held in files, MiB",5.840
+typical,blocks apart,rust,3,"peak memory of a --json run, MiB",39.789
+typical,blocks apart,blood,3,"held at the first frame, MiB",5.113
+typical,blocks apart,blood,3,"peak, MiB",33.129
+typical,blocks apart,blood,3,"held, MiB",18.195
+typical,blocks apart,blood,3,"held in private memory, MiB",14.613
+typical,blocks apart,blood,3,"held in files, MiB",3.582
+typical,blocks apart,blood,3,"peak memory of a --json run, MiB",34.773
+typical,counted,rust,3,"live at the peak, MiB",38.005
+typical,counted,rust,3,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,3,"live at the peak, asked for by the thread that builds the trees, MiB",0.067
+typical,counted,rust,3,"live at the peak, asked for by the threads that read, MiB",37.072
+typical,counted,rust,3,"live once settled, MiB",28.598
+typical,counted,rust,3,"live once settled, asked for by the main thread, MiB",1.788
+typical,counted,rust,3,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,3,"live once settled, asked for by the threads that read, MiB",22.069
+typical,counted,blood,3,"live at the peak, MiB",39.705
+typical,counted,blood,3,"live at the peak, asked for by the main thread, MiB",0.501
+typical,counted,blood,3,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,blood,3,"live at the peak, asked for by the threads that read, MiB",39.149
+typical,counted,blood,3,"live once settled, MiB",9.948
+typical,counted,blood,3,"live once settled, asked for by the main thread, MiB",0.670
+typical,counted,blood,3,"live once settled, asked for by the thread that builds the trees, MiB",9.110
+typical,counted,blood,3,"live once settled, asked for by the threads that read, MiB",0.168
+typical,nothing to read,blood,4,"held at the first frame, MiB",4.926
+typical,nothing to read,blood,4,"peak, MiB",5.207
+typical,nothing to read,blood,4,"held, MiB",5.152
+typical,nothing to read,blood,4,"held in private memory, MiB",1.570
+typical,nothing to read,blood,4,"held in files, MiB",3.582
+typical,nothing to read,blood,4,"peak memory of a --json run, MiB",4.590
+typical,nothing to read,rust,4,"held at the first frame, MiB",6.695
+typical,nothing to read,rust,4,"peak, MiB",7.375
+typical,nothing to read,rust,4,"held, MiB",7.375
+typical,nothing to read,rust,4,"held in private memory, MiB",1.543
+typical,nothing to read,rust,4,"held in files, MiB",5.832
+typical,nothing to read,rust,4,"peak memory of a --json run, MiB",5.922
+typical,as it is,blood,4,"held at the first frame, MiB",5.090
+typical,as it is,blood,4,"peak, MiB",37.754
+typical,as it is,blood,4,"held, MiB",37.504
+typical,as it is,blood,4,"held in private memory, MiB",33.922
+typical,as it is,blood,4,"held in files, MiB",3.582
+typical,as it is,blood,4,"peak memory of a --json run, MiB",67.449
+typical,as it is,rust,4,"held at the first frame, MiB",6.656
+typical,as it is,rust,4,"peak, MiB",40.652
+typical,as it is,rust,4,"held, MiB",38.371
+typical,as it is,rust,4,"held in private memory, MiB",32.531
+typical,as it is,rust,4,"held in files, MiB",5.840
+typical,as it is,rust,4,"peak memory of a --json run, MiB",39.586
+typical,one arena,blood,4,"held at the first frame, MiB",5.055
+typical,one arena,blood,4,"peak, MiB",36.406
+typical,one arena,blood,4,"held, MiB",21.660
+typical,one arena,blood,4,"held in private memory, MiB",18.078
+typical,one arena,blood,4,"held in files, MiB",3.582
+typical,one arena,blood,4,"peak memory of a --json run, MiB",61.953
+typical,one arena,rust,4,"held at the first frame, MiB",6.629
+typical,one arena,rust,4,"peak, MiB",39.664
+typical,one arena,rust,4,"held, MiB",36.641
+typical,one arena,rust,4,"held in private memory, MiB",30.801
+typical,one arena,rust,4,"held in files, MiB",5.840
+typical,one arena,rust,4,"peak memory of a --json run, MiB",38.516
+typical,blocks apart,blood,4,"held at the first frame, MiB",5.082
+typical,blocks apart,blood,4,"peak, MiB",33.473
+typical,blocks apart,blood,4,"held, MiB",18.145
+typical,blocks apart,blood,4,"held in private memory, MiB",14.562
+typical,blocks apart,blood,4,"held in files, MiB",3.582
+typical,blocks apart,blood,4,"peak memory of a --json run, MiB",33.844
+typical,blocks apart,rust,4,"held at the first frame, MiB",6.652
+typical,blocks apart,rust,4,"peak, MiB",40.824
+typical,blocks apart,rust,4,"held, MiB",37.695
+typical,blocks apart,rust,4,"held in private memory, MiB",31.855
+typical,blocks apart,rust,4,"held in files, MiB",5.840
+typical,blocks apart,rust,4,"peak memory of a --json run, MiB",39.891
+typical,counted,blood,4,"live at the peak, MiB",51.171
+typical,counted,blood,4,"live at the peak, asked for by the main thread, MiB",0.501
+typical,counted,blood,4,"live at the peak, asked for by the thread that builds the trees, MiB",0.060
+typical,counted,blood,4,"live at the peak, asked for by the threads that read, MiB",50.611
+typical,counted,blood,4,"live once settled, MiB",9.948
+typical,counted,blood,4,"live once settled, asked for by the main thread, MiB",0.671
+typical,counted,blood,4,"live once settled, asked for by the thread that builds the trees, MiB",9.109
+typical,counted,blood,4,"live once settled, asked for by the threads that read, MiB",0.169
+typical,counted,rust,4,"live at the peak, MiB",38.697
+typical,counted,rust,4,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,4,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,rust,4,"live at the peak, asked for by the threads that read, MiB",37.774
+typical,counted,rust,4,"live once settled, MiB",28.598
+typical,counted,rust,4,"live once settled, asked for by the main thread, MiB",1.788
+typical,counted,rust,4,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,4,"live once settled, asked for by the threads that read, MiB",22.069
+typical,nothing to read,rust,5,"held at the first frame, MiB",6.453
+typical,nothing to read,rust,5,"peak, MiB",7.262
+typical,nothing to read,rust,5,"held, MiB",7.262
+typical,nothing to read,rust,5,"held in private memory, MiB",1.547
+typical,nothing to read,rust,5,"held in files, MiB",5.715
+typical,nothing to read,rust,5,"peak memory of a --json run, MiB",6.027
+typical,nothing to read,blood,5,"held at the first frame, MiB",4.867
+typical,nothing to read,blood,5,"peak, MiB",5.223
+typical,nothing to read,blood,5,"held, MiB",5.223
+typical,nothing to read,blood,5,"held in private memory, MiB",1.578
+typical,nothing to read,blood,5,"held in files, MiB",3.645
+typical,nothing to read,blood,5,"peak memory of a --json run, MiB",4.320
+typical,as it is,rust,5,"held at the first frame, MiB",6.766
+typical,as it is,rust,5,"peak, MiB",41.215
+typical,as it is,rust,5,"held, MiB",38.461
+typical,as it is,rust,5,"held in private memory, MiB",32.605
+typical,as it is,rust,5,"held in files, MiB",5.855
+typical,as it is,rust,5,"peak memory of a --json run, MiB",39.617
+typical,as it is,blood,5,"held at the first frame, MiB",5.191
+typical,as it is,blood,5,"peak, MiB",37.531
+typical,as it is,blood,5,"held, MiB",37.531
+typical,as it is,blood,5,"held in private memory, MiB",33.949
+typical,as it is,blood,5,"held in files, MiB",3.582
+typical,as it is,blood,5,"peak memory of a --json run, MiB",66.379
+typical,one arena,rust,5,"held at the first frame, MiB",6.820
+typical,one arena,rust,5,"peak, MiB",43.754
+typical,one arena,rust,5,"held, MiB",36.633
+typical,one arena,rust,5,"held in private memory, MiB",30.793
+typical,one arena,rust,5,"held in files, MiB",5.840
+typical,one arena,rust,5,"peak memory of a --json run, MiB",38.672
+typical,one arena,blood,5,"held at the first frame, MiB",4.926
+typical,one arena,blood,5,"peak, MiB",35.520
+typical,one arena,blood,5,"held, MiB",27.180
+typical,one arena,blood,5,"held in private memory, MiB",23.598
+typical,one arena,blood,5,"held in files, MiB",3.582
+typical,one arena,blood,5,"peak memory of a --json run, MiB",49.141
+typical,blocks apart,rust,5,"held at the first frame, MiB",6.781
+typical,blocks apart,rust,5,"peak, MiB",40.926
+typical,blocks apart,rust,5,"held, MiB",37.680
+typical,blocks apart,rust,5,"held in private memory, MiB",31.840
+typical,blocks apart,rust,5,"held in files, MiB",5.840
+typical,blocks apart,rust,5,"peak memory of a --json run, MiB",39.914
+typical,blocks apart,blood,5,"held at the first frame, MiB",5.133
+typical,blocks apart,blood,5,"peak, MiB",32.539
+typical,blocks apart,blood,5,"held, MiB",18.023
+typical,blocks apart,blood,5,"held in private memory, MiB",14.441
+typical,blocks apart,blood,5,"held in files, MiB",3.582
+typical,blocks apart,blood,5,"peak memory of a --json run, MiB",31.887
+typical,counted,rust,5,"live at the peak, MiB",38.347
+typical,counted,rust,5,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,5,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,rust,5,"live at the peak, asked for by the threads that read, MiB",37.424
+typical,counted,rust,5,"live once settled, MiB",28.602
+typical,counted,rust,5,"live once settled, asked for by the main thread, MiB",1.787
+typical,counted,rust,5,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,5,"live once settled, asked for by the threads that read, MiB",22.073
+typical,counted,blood,5,"live at the peak, MiB",51.144
+typical,counted,blood,5,"live at the peak, asked for by the main thread, MiB",0.500
+typical,counted,blood,5,"live at the peak, asked for by the thread that builds the trees, MiB",0.059
+typical,counted,blood,5,"live at the peak, asked for by the threads that read, MiB",50.584
+typical,counted,blood,5,"live once settled, MiB",9.949
+typical,counted,blood,5,"live once settled, asked for by the main thread, MiB",0.670
+typical,counted,blood,5,"live once settled, asked for by the thread that builds the trees, MiB",9.109
+typical,counted,blood,5,"live once settled, asked for by the threads that read, MiB",0.170
+typical,nothing to read,blood,6,"held at the first frame, MiB",4.723
+typical,nothing to read,blood,6,"peak, MiB",5.152
+typical,nothing to read,blood,6,"held, MiB",5.152
+typical,nothing to read,blood,6,"held in private memory, MiB",1.570
+typical,nothing to read,blood,6,"held in files, MiB",3.582
+typical,nothing to read,blood,6,"peak memory of a --json run, MiB",4.316
+typical,nothing to read,rust,6,"held at the first frame, MiB",6.766
+typical,nothing to read,rust,6,"peak, MiB",7.375
+typical,nothing to read,rust,6,"held, MiB",7.375
+typical,nothing to read,rust,6,"held in private memory, MiB",1.539
+typical,nothing to read,rust,6,"held in files, MiB",5.836
+typical,nothing to read,rust,6,"peak memory of a --json run, MiB",5.840
+typical,as it is,blood,6,"held at the first frame, MiB",5.105
+typical,as it is,blood,6,"peak, MiB",38.117
+typical,as it is,blood,6,"held, MiB",37.699
+typical,as it is,blood,6,"held in private memory, MiB",34.117
+typical,as it is,blood,6,"held in files, MiB",3.582
+typical,as it is,blood,6,"peak memory of a --json run, MiB",66.016
+typical,as it is,rust,6,"held at the first frame, MiB",6.578
+typical,as it is,rust,6,"peak, MiB",40.652
+typical,as it is,rust,6,"held, MiB",38.344
+typical,as it is,rust,6,"held in private memory, MiB",32.504
+typical,as it is,rust,6,"held in files, MiB",5.840
+typical,as it is,rust,6,"peak memory of a --json run, MiB",39.648
+typical,one arena,blood,6,"held at the first frame, MiB",4.949
+typical,one arena,blood,6,"peak, MiB",38.426
+typical,one arena,blood,6,"held, MiB",25.445
+typical,one arena,blood,6,"held in private memory, MiB",21.863
+typical,one arena,blood,6,"held in files, MiB",3.582
+typical,one arena,blood,6,"peak memory of a --json run, MiB",43.516
+typical,one arena,rust,6,"held at the first frame, MiB",6.812
+typical,one arena,rust,6,"peak, MiB",39.766
+typical,one arena,rust,6,"held, MiB",36.637
+typical,one arena,rust,6,"held in private memory, MiB",30.797
+typical,one arena,rust,6,"held in files, MiB",5.840
+typical,one arena,rust,6,"peak memory of a --json run, MiB",38.621
+typical,blocks apart,blood,6,"held at the first frame, MiB",5.285
+typical,blocks apart,blood,6,"peak, MiB",31.559
+typical,blocks apart,blood,6,"held, MiB",18.082
+typical,blocks apart,blood,6,"held in private memory, MiB",14.500
+typical,blocks apart,blood,6,"held in files, MiB",3.582
+typical,blocks apart,blood,6,"peak memory of a --json run, MiB",31.172
+typical,blocks apart,rust,6,"held at the first frame, MiB",6.723
+typical,blocks apart,rust,6,"peak, MiB",41.102
+typical,blocks apart,rust,6,"held, MiB",37.613
+typical,blocks apart,rust,6,"held in private memory, MiB",31.816
+typical,blocks apart,rust,6,"held in files, MiB",5.797
+typical,blocks apart,rust,6,"peak memory of a --json run, MiB",39.676
+typical,counted,blood,6,"live at the peak, MiB",54.524
+typical,counted,blood,6,"live at the peak, asked for by the main thread, MiB",0.499
+typical,counted,blood,6,"live at the peak, asked for by the thread that builds the trees, MiB",0.057
+typical,counted,blood,6,"live at the peak, asked for by the threads that read, MiB",53.968
+typical,counted,blood,6,"live once settled, MiB",9.948
+typical,counted,blood,6,"live once settled, asked for by the main thread, MiB",0.669
+typical,counted,blood,6,"live once settled, asked for by the thread that builds the trees, MiB",9.111
+typical,counted,blood,6,"live once settled, asked for by the threads that read, MiB",0.168
+typical,counted,rust,6,"live at the peak, MiB",38.009
+typical,counted,rust,6,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,6,"live at the peak, asked for by the thread that builds the trees, MiB",0.067
+typical,counted,rust,6,"live at the peak, asked for by the threads that read, MiB",37.076
+typical,counted,rust,6,"live once settled, MiB",28.602
+typical,counted,rust,6,"live once settled, asked for by the main thread, MiB",1.788
+typical,counted,rust,6,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,6,"live once settled, asked for by the threads that read, MiB",22.073
+typical,nothing to read,rust,7,"held at the first frame, MiB",6.730
+typical,nothing to read,rust,7,"peak, MiB",7.402
+typical,nothing to read,rust,7,"held, MiB",7.402
+typical,nothing to read,rust,7,"held in private memory, MiB",1.547
+typical,nothing to read,rust,7,"held in files, MiB",5.855
+typical,nothing to read,rust,7,"peak memory of a --json run, MiB",5.633
+typical,nothing to read,blood,7,"held at the first frame, MiB",4.734
+typical,nothing to read,blood,7,"peak, MiB",5.250
+typical,nothing to read,blood,7,"held, MiB",5.250
+typical,nothing to read,blood,7,"held in private memory, MiB",1.668
+typical,nothing to read,blood,7,"held in files, MiB",3.582
+typical,nothing to read,blood,7,"peak memory of a --json run, MiB",4.410
+typical,as it is,rust,7,"held at the first frame, MiB",6.688
+typical,as it is,rust,7,"peak, MiB",40.754
+typical,as it is,rust,7,"held, MiB",38.383
+typical,as it is,rust,7,"held in private memory, MiB",32.543
+typical,as it is,rust,7,"held in files, MiB",5.840
+typical,as it is,rust,7,"peak memory of a --json run, MiB",39.883
+typical,as it is,blood,7,"held at the first frame, MiB",5.012
+typical,as it is,blood,7,"peak, MiB",38.273
+typical,as it is,blood,7,"held, MiB",37.727
+typical,as it is,blood,7,"held in private memory, MiB",34.148
+typical,as it is,blood,7,"held in files, MiB",3.578
+typical,as it is,blood,7,"peak memory of a --json run, MiB",65.891
+typical,one arena,rust,7,"held at the first frame, MiB",6.797
+typical,one arena,rust,7,"peak, MiB",40.281
+typical,one arena,rust,7,"held, MiB",36.633
+typical,one arena,rust,7,"held in private memory, MiB",30.793
+typical,one arena,rust,7,"held in files, MiB",5.840
+typical,one arena,rust,7,"peak memory of a --json run, MiB",38.430
+typical,one arena,blood,7,"held at the first frame, MiB",5.012
+typical,one arena,blood,7,"peak, MiB",33.914
+typical,one arena,blood,7,"held, MiB",21.625
+typical,one arena,blood,7,"held in private memory, MiB",18.043
+typical,one arena,blood,7,"held in files, MiB",3.582
+typical,one arena,blood,7,"peak memory of a --json run, MiB",60.012
+typical,blocks apart,rust,7,"held at the first frame, MiB",6.832
+typical,blocks apart,rust,7,"peak, MiB",42.012
+typical,blocks apart,rust,7,"held, MiB",37.645
+typical,blocks apart,rust,7,"held in private memory, MiB",31.805
+typical,blocks apart,rust,7,"held in files, MiB",5.840
+typical,blocks apart,rust,7,"peak memory of a --json run, MiB",39.812
+typical,blocks apart,blood,7,"held at the first frame, MiB",5.035
+typical,blocks apart,blood,7,"peak, MiB",34.160
+typical,blocks apart,blood,7,"held, MiB",18.070
+typical,blocks apart,blood,7,"held in private memory, MiB",14.488
+typical,blocks apart,blood,7,"held in files, MiB",3.582
+typical,blocks apart,blood,7,"peak memory of a --json run, MiB",36.793
+typical,counted,rust,7,"live at the peak, MiB",38.006
+typical,counted,rust,7,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,7,"live at the peak, asked for by the thread that builds the trees, MiB",0.067
+typical,counted,rust,7,"live at the peak, asked for by the threads that read, MiB",37.073
+typical,counted,rust,7,"live once settled, MiB",28.599
+typical,counted,rust,7,"live once settled, asked for by the main thread, MiB",1.787
+typical,counted,rust,7,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,7,"live once settled, asked for by the threads that read, MiB",22.070
+typical,counted,blood,7,"live at the peak, MiB",54.424
+typical,counted,blood,7,"live at the peak, asked for by the main thread, MiB",0.499
+typical,counted,blood,7,"live at the peak, asked for by the thread that builds the trees, MiB",0.060
+typical,counted,blood,7,"live at the peak, asked for by the threads that read, MiB",53.865
+typical,counted,blood,7,"live once settled, MiB",9.948
+typical,counted,blood,7,"live once settled, asked for by the main thread, MiB",0.669
+typical,counted,blood,7,"live once settled, asked for by the thread that builds the trees, MiB",9.109
+typical,counted,blood,7,"live once settled, asked for by the threads that read, MiB",0.170
+typical,nothing to read,blood,8,"held at the first frame, MiB",4.742
+typical,nothing to read,blood,8,"peak, MiB",5.250
+typical,nothing to read,blood,8,"held, MiB",5.250
+typical,nothing to read,blood,8,"held in private memory, MiB",1.668
+typical,nothing to read,blood,8,"held in files, MiB",3.582
+typical,nothing to read,blood,8,"peak memory of a --json run, MiB",4.449
+typical,nothing to read,rust,8,"held at the first frame, MiB",6.594
+typical,nothing to read,rust,8,"peak, MiB",7.340
+typical,nothing to read,rust,8,"held, MiB",7.340
+typical,nothing to read,rust,8,"held in private memory, MiB",1.539
+typical,nothing to read,rust,8,"held in files, MiB",5.801
+typical,nothing to read,rust,8,"peak memory of a --json run, MiB",5.773
+typical,as it is,blood,8,"held at the first frame, MiB",5.098
+typical,as it is,blood,8,"peak, MiB",43.660
+typical,as it is,blood,8,"held, MiB",42.125
+typical,as it is,blood,8,"held in private memory, MiB",38.543
+typical,as it is,blood,8,"held in files, MiB",3.582
+typical,as it is,blood,8,"peak memory of a --json run, MiB",61.387
+typical,as it is,rust,8,"held at the first frame, MiB",6.832
+typical,as it is,rust,8,"peak, MiB",40.855
+typical,as it is,rust,8,"held, MiB",38.402
+typical,as it is,rust,8,"held in private memory, MiB",32.566
+typical,as it is,rust,8,"held in files, MiB",5.836
+typical,as it is,rust,8,"peak memory of a --json run, MiB",39.820
+typical,one arena,blood,8,"held at the first frame, MiB",4.965
+typical,one arena,blood,8,"peak, MiB",38.289
+typical,one arena,blood,8,"held, MiB",23.562
+typical,one arena,blood,8,"held in private memory, MiB",19.980
+typical,one arena,blood,8,"held in files, MiB",3.582
+typical,one arena,blood,8,"peak memory of a --json run, MiB",48.141
+typical,one arena,rust,8,"held at the first frame, MiB",6.762
+typical,one arena,rust,8,"peak, MiB",39.406
+typical,one arena,rust,8,"held, MiB",36.633
+typical,one arena,rust,8,"held in private memory, MiB",30.793
+typical,one arena,rust,8,"held in files, MiB",5.840
+typical,one arena,rust,8,"peak memory of a --json run, MiB",38.262
+typical,blocks apart,blood,8,"held at the first frame, MiB",5.234
+typical,blocks apart,blood,8,"peak, MiB",38.500
+typical,blocks apart,blood,8,"held, MiB",18.094
+typical,blocks apart,blood,8,"held in private memory, MiB",14.512
+typical,blocks apart,blood,8,"held in files, MiB",3.582
+typical,blocks apart,blood,8,"peak memory of a --json run, MiB",31.043
+typical,blocks apart,rust,8,"held at the first frame, MiB",6.789
+typical,blocks apart,rust,8,"peak, MiB",40.938
+typical,blocks apart,rust,8,"held, MiB",37.629
+typical,blocks apart,rust,8,"held in private memory, MiB",31.781
+typical,blocks apart,rust,8,"held in files, MiB",5.848
+typical,blocks apart,rust,8,"peak memory of a --json run, MiB",39.852
+typical,counted,blood,8,"live at the peak, MiB",39.672
+typical,counted,blood,8,"live at the peak, asked for by the main thread, MiB",0.500
+typical,counted,blood,8,"live at the peak, asked for by the thread that builds the trees, MiB",0.025
+typical,counted,blood,8,"live at the peak, asked for by the threads that read, MiB",39.146
+typical,counted,blood,8,"live once settled, MiB",9.949
+typical,counted,blood,8,"live once settled, asked for by the main thread, MiB",0.670
+typical,counted,blood,8,"live once settled, asked for by the thread that builds the trees, MiB",9.104
+typical,counted,blood,8,"live once settled, asked for by the threads that read, MiB",0.175
+typical,counted,rust,8,"live at the peak, MiB",38.006
+typical,counted,rust,8,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,8,"live at the peak, asked for by the thread that builds the trees, MiB",0.067
+typical,counted,rust,8,"live at the peak, asked for by the threads that read, MiB",37.072
+typical,counted,rust,8,"live once settled, MiB",28.598
+typical,counted,rust,8,"live once settled, asked for by the main thread, MiB",1.787
+typical,counted,rust,8,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,8,"live once settled, asked for by the threads that read, MiB",22.069
+typical,nothing to read,rust,9,"held at the first frame, MiB",6.449
+typical,nothing to read,rust,9,"peak, MiB",7.254
+typical,nothing to read,rust,9,"held, MiB",7.254
+typical,nothing to read,rust,9,"held in private memory, MiB",1.543
+typical,nothing to read,rust,9,"held in files, MiB",5.711
+typical,nothing to read,rust,9,"peak memory of a --json run, MiB",5.867
+typical,nothing to read,blood,9,"held at the first frame, MiB",4.738
+typical,nothing to read,blood,9,"peak, MiB",5.152
+typical,nothing to read,blood,9,"held, MiB",5.152
+typical,nothing to read,blood,9,"held in private memory, MiB",1.570
+typical,nothing to read,blood,9,"held in files, MiB",3.582
+typical,nothing to read,blood,9,"peak memory of a --json run, MiB",4.523
+typical,as it is,rust,9,"held at the first frame, MiB",6.727
+typical,as it is,rust,9,"peak, MiB",40.957
+typical,as it is,rust,9,"held, MiB",38.305
+typical,as it is,rust,9,"held in private memory, MiB",32.500
+typical,as it is,rust,9,"held in files, MiB",5.805
+typical,as it is,rust,9,"peak memory of a --json run, MiB",40.008
+typical,as it is,blood,9,"held at the first frame, MiB",5.258
+typical,as it is,blood,9,"peak, MiB",38.406
+typical,as it is,blood,9,"held, MiB",37.816
+typical,as it is,blood,9,"held in private memory, MiB",34.172
+typical,as it is,blood,9,"held in files, MiB",3.645
+typical,as it is,blood,9,"peak memory of a --json run, MiB",65.637
+typical,one arena,rust,9,"held at the first frame, MiB",6.707
+typical,one arena,rust,9,"peak, MiB",39.508
+typical,one arena,rust,9,"held, MiB",36.582
+typical,one arena,rust,9,"held in private memory, MiB",30.789
+typical,one arena,rust,9,"held in files, MiB",5.793
+typical,one arena,rust,9,"peak memory of a --json run, MiB",38.723
+typical,one arena,blood,9,"held at the first frame, MiB",5.023
+typical,one arena,blood,9,"peak, MiB",34.953
+typical,one arena,blood,9,"held, MiB",21.609
+typical,one arena,blood,9,"held in private memory, MiB",18.027
+typical,one arena,blood,9,"held in files, MiB",3.582
+typical,one arena,blood,9,"peak memory of a --json run, MiB",48.141
+typical,blocks apart,rust,9,"held at the first frame, MiB",6.742
+typical,blocks apart,rust,9,"peak, MiB",41.133
+typical,blocks apart,rust,9,"held, MiB",37.598
+typical,blocks apart,rust,9,"held in private memory, MiB",31.797
+typical,blocks apart,rust,9,"held in files, MiB",5.801
+typical,blocks apart,rust,9,"peak memory of a --json run, MiB",39.961
+typical,blocks apart,blood,9,"held at the first frame, MiB",5.238
+typical,blocks apart,blood,9,"peak, MiB",38.789
+typical,blocks apart,blood,9,"held, MiB",18.172
+typical,blocks apart,blood,9,"held in private memory, MiB",14.527
+typical,blocks apart,blood,9,"held in files, MiB",3.645
+typical,blocks apart,blood,9,"peak memory of a --json run, MiB",31.176
+typical,counted,rust,9,"live at the peak, MiB",38.389
+typical,counted,rust,9,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,9,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,rust,9,"live at the peak, asked for by the threads that read, MiB",37.466
+typical,counted,rust,9,"live once settled, MiB",28.597
+typical,counted,rust,9,"live once settled, asked for by the main thread, MiB",1.787
+typical,counted,rust,9,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,9,"live once settled, asked for by the threads that read, MiB",22.069
+typical,counted,blood,9,"live at the peak, MiB",51.220
+typical,counted,blood,9,"live at the peak, asked for by the main thread, MiB",0.499
+typical,counted,blood,9,"live at the peak, asked for by the thread that builds the trees, MiB",0.060
+typical,counted,blood,9,"live at the peak, asked for by the threads that read, MiB",50.660
+typical,counted,blood,9,"live once settled, MiB",9.948
+typical,counted,blood,9,"live once settled, asked for by the main thread, MiB",0.669
+typical,counted,blood,9,"live once settled, asked for by the thread that builds the trees, MiB",9.109
+typical,counted,blood,9,"live once settled, asked for by the threads that read, MiB",0.169
+typical,nothing to read,blood,10,"held at the first frame, MiB",5.141
+typical,nothing to read,blood,10,"peak, MiB",5.148
+typical,nothing to read,blood,10,"held, MiB",5.148
+typical,nothing to read,blood,10,"held in private memory, MiB",1.566
+typical,nothing to read,blood,10,"held in files, MiB",3.582
+typical,nothing to read,blood,10,"peak memory of a --json run, MiB",4.418
+typical,nothing to read,rust,10,"held at the first frame, MiB",6.441
+typical,nothing to read,rust,10,"peak, MiB",7.250
+typical,nothing to read,rust,10,"held, MiB",7.250
+typical,nothing to read,rust,10,"held in private memory, MiB",1.543
+typical,nothing to read,rust,10,"held in files, MiB",5.707
+typical,nothing to read,rust,10,"peak memory of a --json run, MiB",5.836
+typical,as it is,blood,10,"held at the first frame, MiB",5.094
+typical,as it is,blood,10,"peak, MiB",40.559
+typical,as it is,blood,10,"held, MiB",38.781
+typical,as it is,blood,10,"held in private memory, MiB",35.199
+typical,as it is,blood,10,"held in files, MiB",3.582
+typical,as it is,blood,10,"peak memory of a --json run, MiB",66.008
+typical,as it is,rust,10,"held at the first frame, MiB",6.648
+typical,as it is,rust,10,"peak, MiB",40.988
+typical,as it is,rust,10,"held, MiB",38.520
+typical,as it is,rust,10,"held in private memory, MiB",32.727
+typical,as it is,rust,10,"held in files, MiB",5.793
+typical,as it is,rust,10,"peak memory of a --json run, MiB",39.754
+typical,one arena,blood,10,"held at the first frame, MiB",5.008
+typical,one arena,blood,10,"peak, MiB",35.328
+typical,one arena,blood,10,"held, MiB",21.957
+typical,one arena,blood,10,"held in private memory, MiB",18.375
+typical,one arena,blood,10,"held in files, MiB",3.582
+typical,one arena,blood,10,"peak memory of a --json run, MiB",55.328
+typical,one arena,rust,10,"held at the first frame, MiB",6.777
+typical,one arena,rust,10,"peak, MiB",39.598
+typical,one arena,rust,10,"held, MiB",36.641
+typical,one arena,rust,10,"held in private memory, MiB",30.801
+typical,one arena,rust,10,"held in files, MiB",5.840
+typical,one arena,rust,10,"peak memory of a --json run, MiB",38.523
+typical,blocks apart,blood,10,"held at the first frame, MiB",5.027
+typical,blocks apart,blood,10,"peak, MiB",32.719
+typical,blocks apart,blood,10,"held, MiB",18.059
+typical,blocks apart,blood,10,"held in private memory, MiB",14.477
+typical,blocks apart,blood,10,"held in files, MiB",3.582
+typical,blocks apart,blood,10,"peak memory of a --json run, MiB",38.043
+typical,blocks apart,rust,10,"held at the first frame, MiB",6.766
+typical,blocks apart,rust,10,"peak, MiB",40.707
+typical,blocks apart,rust,10,"held, MiB",37.691
+typical,blocks apart,rust,10,"held in private memory, MiB",31.852
+typical,blocks apart,rust,10,"held in files, MiB",5.840
+typical,blocks apart,rust,10,"peak memory of a --json run, MiB",39.555
+typical,counted,blood,10,"live at the peak, MiB",55.007
+typical,counted,blood,10,"live at the peak, asked for by the main thread, MiB",0.500
+typical,counted,blood,10,"live at the peak, asked for by the thread that builds the trees, MiB",0.023
+typical,counted,blood,10,"live at the peak, asked for by the threads that read, MiB",54.484
+typical,counted,blood,10,"live once settled, MiB",9.950
+typical,counted,blood,10,"live once settled, asked for by the main thread, MiB",0.670
+typical,counted,blood,10,"live once settled, asked for by the thread that builds the trees, MiB",9.104
+typical,counted,blood,10,"live once settled, asked for by the threads that read, MiB",0.176
+typical,counted,rust,10,"live at the peak, MiB",38.404
+typical,counted,rust,10,"live at the peak, asked for by the main thread, MiB",0.866
+typical,counted,rust,10,"live at the peak, asked for by the thread that builds the trees, MiB",0.056
+typical,counted,rust,10,"live at the peak, asked for by the threads that read, MiB",37.482
+typical,counted,rust,10,"live once settled, MiB",28.598
+typical,counted,rust,10,"live once settled, asked for by the main thread, MiB",1.787
+typical,counted,rust,10,"live once settled, asked for by the thread that builds the trees, MiB",4.741
+typical,counted,rust,10,"live once settled, asked for by the threads that read, MiB",22.069
+large,nothing to read,rust,1,"held at the first frame, MiB",6.590
+large,nothing to read,rust,1,"peak, MiB",7.430
+large,nothing to read,rust,1,"held, MiB",7.430
+large,nothing to read,rust,1,"held in private memory, MiB",1.641
+large,nothing to read,rust,1,"held in files, MiB",5.789
+large,nothing to read,rust,1,"peak memory of a --json run, MiB",6.078
+large,nothing to read,blood,1,"held at the first frame, MiB",4.883
+large,nothing to read,blood,1,"peak, MiB",5.227
+large,nothing to read,blood,1,"held, MiB",5.227
+large,nothing to read,blood,1,"held in private memory, MiB",1.645
+large,nothing to read,blood,1,"held in files, MiB",3.582
+large,nothing to read,blood,1,"peak memory of a --json run, MiB",4.727
+large,as it is,rust,1,"held at the first frame, MiB",6.695
+large,as it is,rust,1,"peak, MiB",111.953
+large,as it is,rust,1,"held, MiB",107.258
+large,as it is,rust,1,"held in private memory, MiB",101.461
+large,as it is,rust,1,"held in files, MiB",5.797
+large,as it is,rust,1,"peak memory of a --json run, MiB",267.309
+large,as it is,blood,1,"held at the first frame, MiB",5.863
+large,as it is,blood,1,"peak, MiB",124.105
+large,as it is,blood,1,"held, MiB",114.285
+large,as it is,blood,1,"held in private memory, MiB",110.703
+large,as it is,blood,1,"held in files, MiB",3.582
+large,as it is,blood,1,"peak memory of a --json run, MiB",289.535
+large,one arena,rust,1,"held at the first frame, MiB",6.727
+large,one arena,rust,1,"peak, MiB",104.953
+large,one arena,rust,1,"held, MiB",102.883
+large,one arena,rust,1,"held in private memory, MiB",97.086
+large,one arena,rust,1,"held in files, MiB",5.797
+large,one arena,rust,1,"peak memory of a --json run, MiB",258.258
+large,one arena,blood,1,"held at the first frame, MiB",5.832
+large,one arena,blood,1,"peak, MiB",127.734
+large,one arena,blood,1,"held, MiB",45.059
+large,one arena,blood,1,"held in private memory, MiB",41.414
+large,one arena,blood,1,"held in files, MiB",3.645
+large,one arena,blood,1,"peak memory of a --json run, MiB",209.465
+large,blocks apart,rust,1,"held at the first frame, MiB",6.844
+large,blocks apart,rust,1,"peak, MiB",108.324
+large,blocks apart,rust,1,"held, MiB",104.430
+large,blocks apart,rust,1,"held in private memory, MiB",98.590
+large,blocks apart,rust,1,"held in files, MiB",5.840
+large,blocks apart,rust,1,"peak memory of a --json run, MiB",242.016
+large,blocks apart,blood,1,"held at the first frame, MiB",5.828
+large,blocks apart,blood,1,"peak, MiB",97.242
+large,blocks apart,blood,1,"held, MiB",46.391
+large,blocks apart,blood,1,"held in private memory, MiB",42.809
+large,blocks apart,blood,1,"held in files, MiB",3.582
+large,blocks apart,blood,1,"peak memory of a --json run, MiB",152.926
+large,counted,rust,1,"live at the peak, MiB",111.238
+large,counted,rust,1,"live at the peak, asked for by the main thread, MiB",0.872
+large,counted,rust,1,"live at the peak, asked for by the thread that builds the trees, MiB",0.144
+large,counted,rust,1,"live at the peak, asked for by the threads that read, MiB",110.222
+large,counted,rust,1,"live once settled, MiB",91.495
+large,counted,rust,1,"live once settled, asked for by the main thread, MiB",3.949
+large,counted,rust,1,"live once settled, asked for by the thread that builds the trees, MiB",14.183
+large,counted,rust,1,"live once settled, asked for by the threads that read, MiB",73.362
+large,counted,blood,1,"live at the peak, MiB",180.270
+large,counted,blood,1,"live at the peak, asked for by the main thread, MiB",0.529
+large,counted,blood,1,"live at the peak, asked for by the thread that builds the trees, MiB",0.040
+large,counted,blood,1,"live at the peak, asked for by the threads that read, MiB",179.701
+large,counted,blood,1,"live once settled, MiB",33.577
+large,counted,blood,1,"live once settled, asked for by the main thread, MiB",1.515
+large,counted,blood,1,"live once settled, asked for by the thread that builds the trees, MiB",31.660
+large,counted,blood,1,"live once settled, asked for by the threads that read, MiB",0.401
+large,nothing to read,blood,2,"held at the first frame, MiB",4.773
+large,nothing to read,blood,2,"peak, MiB",5.227
+large,nothing to read,blood,2,"held, MiB",5.227
+large,nothing to read,blood,2,"held in private memory, MiB",1.645
+large,nothing to read,blood,2,"held in files, MiB",3.582
+large,nothing to read,blood,2,"peak memory of a --json run, MiB",4.570
+large,nothing to read,rust,2,"held at the first frame, MiB",6.605
+large,nothing to read,rust,2,"peak, MiB",7.449
+large,nothing to read,rust,2,"held, MiB",7.449
+large,nothing to read,rust,2,"held in private memory, MiB",1.641
+large,nothing to read,rust,2,"held in files, MiB",5.809
+large,nothing to read,rust,2,"peak memory of a --json run, MiB",6.086
+large,as it is,blood,2,"held at the first frame, MiB",6.305
+large,as it is,blood,2,"peak, MiB",104.035
+large,as it is,blood,2,"held, MiB",94.402
+large,as it is,blood,2,"held in private memory, MiB",90.820
+large,as it is,blood,2,"held in files, MiB",3.582
+large,as it is,blood,2,"peak memory of a --json run, MiB",325.379
+large,as it is,rust,2,"held at the first frame, MiB",6.781
+large,as it is,rust,2,"peak, MiB",108.809
+large,as it is,rust,2,"held, MiB",108.555
+large,as it is,rust,2,"held in private memory, MiB",102.715
+large,as it is,rust,2,"held in files, MiB",5.840
+large,as it is,rust,2,"peak memory of a --json run, MiB",268.051
+large,one arena,blood,2,"held at the first frame, MiB",5.617
+large,one arena,blood,2,"peak, MiB",115.148
+large,one arena,blood,2,"held, MiB",74.391
+large,one arena,blood,2,"held in private memory, MiB",70.809
+large,one arena,blood,2,"held in files, MiB",3.582
+large,one arena,blood,2,"peak memory of a --json run, MiB",220.746
+large,one arena,rust,2,"held at the first frame, MiB",6.828
+large,one arena,rust,2,"peak, MiB",103.219
+large,one arena,rust,2,"held, MiB",102.910
+large,one arena,rust,2,"held in private memory, MiB",97.070
+large,one arena,rust,2,"held in files, MiB",5.840
+large,one arena,rust,2,"peak memory of a --json run, MiB",258.035
+large,blocks apart,blood,2,"held at the first frame, MiB",6.055
+large,blocks apart,blood,2,"peak, MiB",102.414
+large,blocks apart,blood,2,"held, MiB",46.379
+large,blocks apart,blood,2,"held in private memory, MiB",42.797
+large,blocks apart,blood,2,"held in files, MiB",3.582
+large,blocks apart,blood,2,"peak memory of a --json run, MiB",153.012
+large,blocks apart,rust,2,"held at the first frame, MiB",6.801
+large,blocks apart,rust,2,"peak, MiB",105.367
+large,blocks apart,rust,2,"held, MiB",104.418
+large,blocks apart,rust,2,"held in private memory, MiB",98.562
+large,blocks apart,rust,2,"held in files, MiB",5.855
+large,blocks apart,rust,2,"peak memory of a --json run, MiB",241.441
+large,counted,blood,2,"live at the peak, MiB",176.613
+large,counted,blood,2,"live at the peak, asked for by the main thread, MiB",0.529
+large,counted,blood,2,"live at the peak, asked for by the thread that builds the trees, MiB",0.040
+large,counted,blood,2,"live at the peak, asked for by the threads that read, MiB",176.044
+large,counted,blood,2,"live once settled, MiB",33.577
+large,counted,blood,2,"live once settled, asked for by the main thread, MiB",1.515
+large,counted,blood,2,"live once settled, asked for by the thread that builds the trees, MiB",31.660
+large,counted,blood,2,"live once settled, asked for by the threads that read, MiB",0.402
+large,counted,rust,2,"live at the peak, MiB",113.419
+large,counted,rust,2,"live at the peak, asked for by the main thread, MiB",0.872
+large,counted,rust,2,"live at the peak, asked for by the thread that builds the trees, MiB",0.130
+large,counted,rust,2,"live at the peak, asked for by the threads that read, MiB",112.417
+large,counted,rust,2,"live once settled, MiB",91.491
+large,counted,rust,2,"live once settled, asked for by the main thread, MiB",3.949
+large,counted,rust,2,"live once settled, asked for by the thread that builds the trees, MiB",14.183
+large,counted,rust,2,"live once settled, asked for by the threads that read, MiB",73.358
+large,nothing to read,rust,3,"held at the first frame, MiB",6.699
+large,nothing to read,rust,3,"peak, MiB",7.477
+large,nothing to read,rust,3,"held, MiB",7.477
+large,nothing to read,rust,3,"held in private memory, MiB",1.641
+large,nothing to read,rust,3,"held in files, MiB",5.836
+large,nothing to read,rust,3,"peak memory of a --json run, MiB",5.754
+large,nothing to read,blood,3,"held at the first frame, MiB",4.680
+large,nothing to read,blood,3,"peak, MiB",5.227
+large,nothing to read,blood,3,"held, MiB",5.227
+large,nothing to read,blood,3,"held in private memory, MiB",1.648
+large,nothing to read,blood,3,"held in files, MiB",3.578
+large,nothing to read,blood,3,"peak memory of a --json run, MiB",4.445
+large,as it is,rust,3,"held at the first frame, MiB",6.836
+large,as it is,rust,3,"peak, MiB",116.852
+large,as it is,rust,3,"held, MiB",106.992
+large,as it is,rust,3,"held in private memory, MiB",101.164
+large,as it is,rust,3,"held in files, MiB",5.828
+large,as it is,rust,3,"peak memory of a --json run, MiB",267.000
+large,as it is,blood,3,"held at the first frame, MiB",6.070
+large,as it is,blood,3,"peak, MiB",123.922
+large,as it is,blood,3,"held, MiB",114.133
+large,as it is,blood,3,"held in private memory, MiB",110.555
+large,as it is,blood,3,"held in files, MiB",3.578
+large,as it is,blood,3,"peak memory of a --json run, MiB",331.199
+large,one arena,rust,3,"held at the first frame, MiB",6.832
+large,one arena,rust,3,"peak, MiB",105.227
+large,one arena,rust,3,"held, MiB",102.910
+large,one arena,rust,3,"held in private memory, MiB",97.070
+large,one arena,rust,3,"held in files, MiB",5.840
+large,one arena,rust,3,"peak memory of a --json run, MiB",258.121
+large,one arena,blood,3,"held at the first frame, MiB",5.664
+large,one arena,blood,3,"peak, MiB",104.102
+large,one arena,blood,3,"held, MiB",43.871
+large,one arena,blood,3,"held in private memory, MiB",40.289
+large,one arena,blood,3,"held in files, MiB",3.582
+large,one arena,blood,3,"peak memory of a --json run, MiB",203.258
+large,blocks apart,rust,3,"held at the first frame, MiB",6.844
+large,blocks apart,rust,3,"peak, MiB",112.754
+large,blocks apart,rust,3,"held, MiB",104.387
+large,blocks apart,rust,3,"held in private memory, MiB",98.547
+large,blocks apart,rust,3,"held in files, MiB",5.840
+large,blocks apart,rust,3,"peak memory of a --json run, MiB",241.746
+large,blocks apart,blood,3,"held at the first frame, MiB",6.074
+large,blocks apart,blood,3,"peak, MiB",87.008
+large,blocks apart,blood,3,"held, MiB",45.465
+large,blocks apart,blood,3,"held in private memory, MiB",41.883
+large,blocks apart,blood,3,"held in files, MiB",3.582
+large,blocks apart,blood,3,"peak memory of a --json run, MiB",152.629
+large,counted,rust,3,"live at the peak, MiB",111.340
+large,counted,rust,3,"live at the peak, asked for by the main thread, MiB",0.872
+large,counted,rust,3,"live at the peak, asked for by the thread that builds the trees, MiB",0.166
+large,counted,rust,3,"live at the peak, asked for by the threads that read, MiB",110.302
+large,counted,rust,3,"live once settled, MiB",91.490
+large,counted,rust,3,"live once settled, asked for by the main thread, MiB",3.949
+large,counted,rust,3,"live once settled, asked for by the thread that builds the trees, MiB",14.183
+large,counted,rust,3,"live once settled, asked for by the threads that read, MiB",73.358
+large,counted,blood,3,"live at the peak, MiB",146.210
+large,counted,blood,3,"live at the peak, asked for by the main thread, MiB",0.529
+large,counted,blood,3,"live at the peak, asked for by the thread that builds the trees, MiB",0.070
+large,counted,blood,3,"live at the peak, asked for by the threads that read, MiB",145.610
+large,counted,blood,3,"live once settled, MiB",33.577
+large,counted,blood,3,"live once settled, asked for by the main thread, MiB",1.516
+large,counted,blood,3,"live once settled, asked for by the thread that builds the trees, MiB",31.664
+large,counted,blood,3,"live once settled, asked for by the threads that read, MiB",0.397
+large,nothing to read,blood,4,"held at the first frame, MiB",5.023
+large,nothing to read,blood,4,"peak, MiB",5.219
+large,nothing to read,blood,4,"held, MiB",5.219
+large,nothing to read,blood,4,"held in private memory, MiB",1.641
+large,nothing to read,blood,4,"held in files, MiB",3.578
+large,nothing to read,blood,4,"peak memory of a --json run, MiB",4.539
+large,nothing to read,rust,4,"held at the first frame, MiB",6.633
+large,nothing to read,rust,4,"peak, MiB",7.492
+large,nothing to read,rust,4,"held, MiB",7.492
+large,nothing to read,rust,4,"held in private memory, MiB",1.637
+large,nothing to read,rust,4,"held in files, MiB",5.855
+large,nothing to read,rust,4,"peak memory of a --json run, MiB",6.277
+large,as it is,blood,4,"held at the first frame, MiB",5.984
+large,as it is,blood,4,"peak, MiB",129.984
+large,as it is,blood,4,"held, MiB",114.051
+large,as it is,blood,4,"held in private memory, MiB",110.469
+large,as it is,blood,4,"held in files, MiB",3.582
+large,as it is,blood,4,"peak memory of a --json run, MiB",331.012
+large,as it is,rust,4,"held at the first frame, MiB",6.746
+large,as it is,rust,4,"peak, MiB",107.094
+large,as it is,rust,4,"held, MiB",107.094
+large,as it is,rust,4,"held in private memory, MiB",101.289
+large,as it is,rust,4,"held in files, MiB",5.805
+large,as it is,rust,4,"peak memory of a --json run, MiB",268.262
+large,one arena,blood,4,"held at the first frame, MiB",5.684
+large,one arena,blood,4,"peak, MiB",117.852
+large,one arena,blood,4,"held, MiB",44.891
+large,one arena,blood,4,"held in private memory, MiB",41.312
+large,one arena,blood,4,"held in files, MiB",3.578
+large,one arena,blood,4,"peak memory of a --json run, MiB",233.215
+large,one arena,rust,4,"held at the first frame, MiB",6.828
+large,one arena,rust,4,"peak, MiB",103.312
+large,one arena,rust,4,"held, MiB",102.910
+large,one arena,rust,4,"held in private memory, MiB",97.070
+large,one arena,rust,4,"held in files, MiB",5.840
+large,one arena,rust,4,"peak memory of a --json run, MiB",258.184
+large,blocks apart,blood,4,"held at the first frame, MiB",6.062
+large,blocks apart,blood,4,"peak, MiB",99.883
+large,blocks apart,blood,4,"held, MiB",45.523
+large,blocks apart,blood,4,"held in private memory, MiB",41.941
+large,blocks apart,blood,4,"held in files, MiB",3.582
+large,blocks apart,blood,4,"peak memory of a --json run, MiB",153.000
+large,blocks apart,rust,4,"held at the first frame, MiB",6.770
+large,blocks apart,rust,4,"peak, MiB",105.270
+large,blocks apart,rust,4,"held, MiB",104.430
+large,blocks apart,rust,4,"held in private memory, MiB",98.617
+large,blocks apart,rust,4,"held in files, MiB",5.812
+large,blocks apart,rust,4,"peak memory of a --json run, MiB",236.160
+large,counted,blood,4,"live at the peak, MiB",168.484
+large,counted,blood,4,"live at the peak, asked for by the main thread, MiB",0.527
+large,counted,blood,4,"live at the peak, asked for by the thread that builds the trees, MiB",0.076
+large,counted,blood,4,"live at the peak, asked for by the threads that read, MiB",167.880
+large,counted,blood,4,"live once settled, MiB",33.575
+large,counted,blood,4,"live once settled, asked for by the main thread, MiB",1.514
+large,counted,blood,4,"live once settled, asked for by the thread that builds the trees, MiB",31.665
+large,counted,blood,4,"live once settled, asked for by the threads that read, MiB",0.396
+large,counted,rust,4,"live at the peak, MiB",112.420
+large,counted,rust,4,"live at the peak, asked for by the main thread, MiB",0.872
+large,counted,rust,4,"live at the peak, asked for by the thread that builds the trees, MiB",0.120
+large,counted,rust,4,"live at the peak, asked for by the threads that read, MiB",111.428
+large,counted,rust,4,"live once settled, MiB",91.490
+large,counted,rust,4,"live once settled, asked for by the main thread, MiB",3.949
+large,counted,rust,4,"live once settled, asked for by the thread that builds the trees, MiB",14.184
+large,counted,rust,4,"live once settled, asked for by the threads that read, MiB",73.357
+large,nothing to read,rust,5,"held at the first frame, MiB",6.691
+large,nothing to read,rust,5,"peak, MiB",7.465
+large,nothing to read,rust,5,"held, MiB",7.465
+large,nothing to read,rust,5,"held in private memory, MiB",1.637
+large,nothing to read,rust,5,"held in files, MiB",5.828
+large,nothing to read,rust,5,"peak memory of a --json run, MiB",5.742
+large,nothing to read,blood,5,"held at the first frame, MiB",4.738
+large,nothing to read,blood,5,"peak, MiB",5.285
+large,nothing to read,blood,5,"held, MiB",5.285
+large,nothing to read,blood,5,"held in private memory, MiB",1.641
+large,nothing to read,blood,5,"held in files, MiB",3.645
+large,nothing to read,blood,5,"peak memory of a --json run, MiB",4.391
+large,as it is,rust,5,"held at the first frame, MiB",6.715
+large,as it is,rust,5,"peak, MiB",111.223
+large,as it is,rust,5,"held, MiB",106.902
+large,as it is,rust,5,"held in private memory, MiB",101.105
+large,as it is,rust,5,"held in files, MiB",5.797
+large,as it is,rust,5,"peak memory of a --json run, MiB",267.453
+large,as it is,blood,5,"held at the first frame, MiB",5.809
+large,as it is,blood,5,"peak, MiB",113.816
+large,as it is,blood,5,"held, MiB",107.324
+large,as it is,blood,5,"held in private memory, MiB",103.742
+large,as it is,blood,5,"held in files, MiB",3.582
+large,as it is,blood,5,"peak memory of a --json run, MiB",305.887
+large,one arena,rust,5,"held at the first frame, MiB",6.781
+large,one arena,rust,5,"peak, MiB",107.230
+large,one arena,rust,5,"held, MiB",102.941
+large,one arena,rust,5,"held in private memory, MiB",97.086
+large,one arena,rust,5,"held in files, MiB",5.855
+large,one arena,rust,5,"peak memory of a --json run, MiB",258.207
+large,one arena,blood,5,"held at the first frame, MiB",5.789
+large,one arena,blood,5,"peak, MiB",123.406
+large,one arena,blood,5,"held, MiB",56.285
+large,one arena,blood,5,"held in private memory, MiB",52.703
+large,one arena,blood,5,"held in files, MiB",3.582
+large,one arena,blood,5,"peak memory of a --json run, MiB",185.730
+large,blocks apart,rust,5,"held at the first frame, MiB",6.793
+large,blocks apart,rust,5,"peak, MiB",105.547
+large,blocks apart,rust,5,"held, MiB",104.492
+large,blocks apart,rust,5,"held in private memory, MiB",98.652
+large,blocks apart,rust,5,"held in files, MiB",5.840
+large,blocks apart,rust,5,"peak memory of a --json run, MiB",233.828
+large,blocks apart,blood,5,"held at the first frame, MiB",5.926
+large,blocks apart,blood,5,"peak, MiB",85.082
+large,blocks apart,blood,5,"held, MiB",46.523
+large,blocks apart,blood,5,"held in private memory, MiB",42.879
+large,blocks apart,blood,5,"held in files, MiB",3.645
+large,blocks apart,blood,5,"peak memory of a --json run, MiB",153.277
+large,counted,rust,5,"live at the peak, MiB",113.052
+large,counted,rust,5,"live at the peak, asked for by the main thread, MiB",0.872
+large,counted,rust,5,"live at the peak, asked for by the thread that builds the trees, MiB",0.144
+large,counted,rust,5,"live at the peak, asked for by the threads that read, MiB",112.036
+large,counted,rust,5,"live once settled, MiB",91.493
+large,counted,rust,5,"live once settled, asked for by the main thread, MiB",3.949
+large,counted,rust,5,"live once settled, asked for by the thread that builds the trees, MiB",14.183
+large,counted,rust,5,"live once settled, asked for by the threads that read, MiB",73.361
+large,counted,blood,5,"live at the peak, MiB",166.223
+large,counted,blood,5,"live at the peak, asked for by the main thread, MiB",0.528
+large,counted,blood,5,"live at the peak, asked for by the thread that builds the trees, MiB",0.036
+large,counted,blood,5,"live at the peak, asked for by the threads that read, MiB",165.660
+large,counted,blood,5,"live once settled, MiB",33.576
+large,counted,blood,5,"live once settled, asked for by the main thread, MiB",1.514
+large,counted,blood,5,"live once settled, asked for by the thread that builds the trees, MiB",31.660
+large,counted,blood,5,"live once settled, asked for by the threads that read, MiB",0.402
