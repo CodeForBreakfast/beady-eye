@@ -485,10 +485,12 @@ mod a_difference {
     fn is_not_waited_for_in_what_an_executable_leaves_running() {
         let dataset = Dataset::written(Size::Small);
         let mut leaves = Command::new("sh");
-        leaves.args(["-c", "sleep 5 & echo done"]);
+        leaves.args(["-c", "sleep 60 & echo $!"]);
         let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"), 1 << 20);
-        let printed = ran.finished_in(Duration::from_secs(30));
-        assert_eq!(printed.stdout, b"done\n");
+        let printed = ran.finished_in(Duration::from_secs(30)).stdout;
+        let left = String::from_utf8(printed).expect("a process id is text");
+        let left = left.trim().parse().expect("a process id is a number");
+        assert_eq!(unsafe { libc::kill(left, libc::SIGKILL) }, 0, "it had gone");
     }
 
     #[test]
@@ -542,6 +544,7 @@ mod a_screen {
             ("xyz\x1b[1;1Habc", "abc"),
             ("abc\x1b[2D\x1b[K\x1b[1;4H", "a  "),
             ("a\x1b[31;1m ", "a "),
+            ("\x1b[7;41m ", "\x1b[7;42m "),
             ("\x1b[58;5;1ma", "a"),
             // A row filled to its end, and the one after it.
             ("0123456789a", "0123456789\r\na"),

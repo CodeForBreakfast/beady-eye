@@ -44,12 +44,28 @@ pub fn assert_the_same(dataset: &Dataset, bdi: &Path, other: &Path, arguments: &
     });
     let [bdi, other] = [bdi, other].map(|ran| ran.finished_in(PRINTING));
     let found = differences(&bdi, &other);
-    let told = found[..found.len().min(TOLD)].join("\n  ");
     assert!(
-        found.is_empty(),
-        "what {arguments:?} writes differs in {} places:\n  {told}",
-        found.len()
+        found.count == 0,
+        "what {arguments:?} writes differs in {} places:\n  {}",
+        found.count,
+        found.told.join("\n  ")
     );
+}
+
+/// The differences there are, and what the first few of them were.
+#[derive(Default)]
+struct Found {
+    told: Vec<String>,
+    count: usize,
+}
+
+impl Found {
+    fn push(&mut self, difference: impl FnOnce() -> String) {
+        if self.told.len() < TOLD {
+            self.told.push(difference());
+        }
+        self.count += 1;
+    }
 }
 
 /// An executable on its way to printing something and exiting.
@@ -67,7 +83,12 @@ pub struct Printing {
 impl Printing {
     pub fn by(named: &'static str, mut command: Command, to: &Path, at_most: u64) -> Self {
         let [stdout, stderr] = ["stdout", "stderr"].map(|stream| to.with_extension(stream));
-        let file = |path| File::create(path).expect("the file is ours to make");
+        // A new file each time, because something an earlier run left behind
+        // can still be writing to the last one.
+        let file = |path: &PathBuf| {
+            let _ = std::fs::remove_file(path);
+            File::create_new(path).expect("the file is ours to make")
+        };
         let spawned_by = std::process::id();
         command
             .stdin(Stdio::null())
@@ -136,10 +157,10 @@ impl Drop for Printing {
     }
 }
 
-fn differences(bdi: &Output, other: &Output) -> Vec<String> {
-    let mut found = Vec::new();
+fn differences(bdi: &Output, other: &Output) -> Found {
+    let mut found = Found::default();
     if bdi.status != other.status {
-        found.push(format!("bdi: {}, it: {}", bdi.status, other.status));
+        found.push(|| format!("bdi: {}, it: {}", bdi.status, other.status));
     }
     if bdi.stderr != other.stderr {
         let from = first_apart(&bdi.stderr, &other.stderr);
@@ -147,14 +168,12 @@ fn differences(bdi: &Output, other: &Output) -> Vec<String> {
             let told = ran.stderr[from..].iter().take(TOLD_OF_A_VALUE).copied();
             String::from_utf8_lossy(&told.collect::<Vec<u8>>()).into_owned()
         });
-        found.push(format!(
-            "on stderr from byte {from}, bdi: {bdi:?}, it: {it:?}"
-        ));
+        found.push(|| format!("on stderr from byte {from}, bdi: {bdi:?}, it: {it:?}"));
     }
     let wrote = serde_json::from_slice(&bdi.stdout).expect("bdi writes JSON");
     match serde_json::from_slice(&other.stdout) {
         Ok(it_wrote) => in_values("", wrote, it_wrote, &mut found),
-        Err(why) => found.push(format!("it wrote no JSON: {why}")),
+        Err(why) => found.push(|| format!("it wrote no JSON: {why}")),
     }
     found
 }
@@ -171,7 +190,7 @@ fn first_apart(one: &[u8], other: &[u8]) -> usize {
 ///
 /// Each is read a level at a time, and no further where both are written the
 /// same, because a large snapshot takes gigabytes once it is read whole.
-fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Vec<String>) {
+fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Found) {
     if bdi.get() == other.get() {
         return;
     }
@@ -185,28 +204,28 @@ fn in_values(at: &str, bdi: &RawValue, other: &RawValue, found: &mut Vec<String>
                 let at = format!("{at}.{key}");
                 match other.get(key) {
                     Some(it) => in_values(&at, value, it, found),
-                    None => found.push(differ(Some(value), None, &at)),
+                    None => found.push(|| differ(Some(value), None, &at)),
                 }
             }
             for (key, value) in other.iter().filter(|(key, _)| !bdi.contains_key(*key)) {
-                found.push(differ(None, Some(value), &format!("{at}.{key}")));
+                found.push(|| differ(None, Some(value), &format!("{at}.{key}")));
             }
         }
         (b'[', b'[') => {
             let [bdi, other]: [Vec<&RawValue>; 2] = [bdi, other].map(read);
             if bdi.len() != other.len() {
                 let (long, it) = (bdi.len(), other.len());
-                found.push(format!("{at}: bdi: {long} long, it: {it}"));
+                found.push(|| format!("{at}: bdi: {long} long, it: {it}"));
             }
             for (index, (value, it)) in bdi.iter().zip(other).enumerate() {
                 in_values(&format!("{at}[{index}]"), value, it, found);
             }
         }
-        (b'{' | b'[', _) | (_, b'{' | b'[') => found.push(differ(Some(bdi), Some(other), at)),
+        (b'{' | b'[', _) | (_, b'{' | b'[') => found.push(|| differ(Some(bdi), Some(other), at)),
         _ => {
             let [value, it]: [Value; 2] = [bdi, other].map(read);
             if value != it {
-                found.push(differ(Some(bdi), Some(other), at));
+                found.push(|| differ(Some(bdi), Some(other), at));
             }
         }
     }

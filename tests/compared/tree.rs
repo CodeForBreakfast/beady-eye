@@ -73,14 +73,14 @@ impl Drawing {
     /// Bring what is shown up to what has been written.
     fn look(&mut self) {
         let heard = self.driven.heard_since(&mut self.heard);
-        if heard.is_empty() {
-            return;
-        }
         assert!(
             !self.driven.has_said_too_much(),
             "{} never stops drawing",
             self.named
         );
+        if heard.is_empty() {
+            return;
+        }
         self.screen.take(&heard);
         let unknown = self.screen.not_understood();
         assert!(

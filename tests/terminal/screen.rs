@@ -62,9 +62,14 @@ impl Cell {
     fn as_seen(&self) -> Self {
         let mut seen = self.clone();
         let look = &mut seen.look;
-        if seen.text == " " && !look.attributes.intersects(SHOWN_WITHOUT_TEXT) {
+        let shows = look.attributes.intersection(SHOWN_WITHOUT_TEXT);
+        if seen.text == " " && shows.is_empty() {
             look.text = Color::Reset;
             look.attributes = Modifier::empty();
+        }
+        // Reversed, it is filled with the colour its text would have had.
+        if seen.text == " " && shows == Modifier::REVERSED {
+            look.background = Color::Reset;
         }
         if !look.attributes.contains(Modifier::UNDERLINED) {
             look.underline = Color::Reset;
