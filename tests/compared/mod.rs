@@ -104,7 +104,10 @@ impl Dataset {
     pub fn assert_every_call_was_answered(&self) {
         let unanswered = std::fs::read_to_string(self.directory.join("bd-unanswered"));
         let unanswered = unanswered.unwrap_or_default();
-        assert_eq!(unanswered, "", "bd was asked what bdi does not ask it");
+        assert_eq!(
+            unanswered, "",
+            "bd was asked what the dataset cannot answer"
+        );
     }
 
     /// Put `change` through the file at `path`, which holds JSON.

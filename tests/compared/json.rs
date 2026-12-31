@@ -138,12 +138,18 @@ impl Printing {
 
 /// Have the kernel stop this process once a file it writes is this long.
 fn print_no_more_than(bytes: u64) -> std::io::Result<()> {
-    let limit = libc::rlimit {
-        rlim_cur: bytes,
-        rlim_max: bytes,
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
-    if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) } == -1 {
-        return Err(std::io::Error::last_os_error());
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        limit.rlim_cur = limit.rlim_cur.min(bytes);
+        if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     Ok(())
 }

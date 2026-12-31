@@ -56,8 +56,9 @@ adds what no size of the dataset holds:
   `--json --all`, from the environment the dataset's `run` script gives it.
   [The invented dataset](invented-dataset.md#holding-the-clock-still) says what
   to do about the clock.
-- **Ask `bd` and `herdr` what `bdi` asks them.** The dataset refuses any other
-  call, and the suite fails an executable that asked `bd` one. Where a tracker cannot be read, the command that failed is in the JSON
+- **Ask `bd` and `herdr` what `bdi` asks them.** The dataset has no answer to
+  anything else, and an executable that asks `bd` for what it cannot answer
+  fails. Where a tracker cannot be read, the command that failed is in the JSON
   and on the screen, so it has to be spelt the same.
 - **Draw on the alternate screen,** opened with `CSI ? 1049 h`, and draw again
   when the terminal changes size.
@@ -101,6 +102,8 @@ adds what no size of the dataset holds:
 - **What is drawn while projects are being read,** and anything that needs the
   clock to move: marks that turn, ages that grow, polling and reads that go
   unanswered.
+- **Calls that come to nothing,** such as asking `bd` twice, asking it for SQL,
+  or asking herdr for something the dataset refuses.
 - **A key that does nothing.** Every key typed changes `bdi`'s screen, because
   that is how the suite knows `bdi` has answered it.
 - **What the dataset and that copy do not hold.** An answer that would differ
