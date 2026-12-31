@@ -28,6 +28,7 @@ fn bdi(home: &Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .output()
         .expect("bdi runs")
 }
@@ -70,6 +71,7 @@ fn assert_reader_gone_is_not_a_failure(named: &str, args: &[&str]) {
         .env("HOME", &home)
         .env_remove("BEADS_DIR")
         .env_remove("BDI_PROJECT")
+        .env_remove("BDI_CLOCK_STANDS_AT")
         .stdout(writer)
         .stderr(Stdio::piped())
         .output()

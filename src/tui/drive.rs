@@ -17,6 +17,7 @@ use crate::app::{
     reads_under, Arming, Asked, Awaited, CameBack, Focused, Looked, Outstanding, Reading, Reload,
     Reloaded, Wanted,
 };
+use crate::clock;
 use crate::collect::changes::Heard;
 use crate::collect::comments::Commented;
 use crate::collect::panes::Answer;
@@ -490,7 +491,7 @@ pub(super) fn drive(
     mut reload: Option<Reload>,
 ) -> anyhow::Result<()> {
     let mut showing = Showing::Forest;
-    let mut drawn_at = Utc::now();
+    let mut drawn_at = clock::now();
     // The collector starts focused where the view does.
     let mut focus = Focus::starting(view.focused_on());
     view.draw(showing, drawn_at)?;
@@ -504,7 +505,7 @@ pub(super) fn drive(
             &focus,
             reload.as_ref(),
             drawn_at,
-            Utc::now(),
+            clock::now(),
         ),
     ) {
         let woken = match waited {
@@ -516,7 +517,7 @@ pub(super) fn drive(
             // read leaving once its window is out, the band reading its pane
             // again — change nothing on the screen by themselves, and what
             // each of them does about the screen it says below.
-            Waited::Aged => ran_out(view, drawn_at, Utc::now()),
+            Waited::Aged => ran_out(view, drawn_at, clock::now()),
             Waited::Event(event) => {
                 let Some(changed) = answered(
                     view,
@@ -537,7 +538,7 @@ pub(super) fn drive(
         // the band's next read of its pane. Done in one place rather than on
         // each arm, so that the loop cannot answer an event and forget to
         // look.
-        let now = Utc::now();
+        let now = clock::now();
         let told = asks_for_what_is_due(view, &mut outstanding, &mut reading, now);
         let lapsed = view.lapsed(&reading.lapsed(now));
         focus.refocused(view, ask);
@@ -686,7 +687,7 @@ fn sleeps_for(
         .holds_for(drawn_at)
         .map(|held| held.saturating_sub(since_drawn));
 
-    [
+    let due_in = [
         holds_for,
         outstanding.sends_in(now),
         view.rereads_in(now),
@@ -696,7 +697,8 @@ fn sleeps_for(
     ]
     .into_iter()
     .flatten()
-    .min()
+    .min();
+    clock::sleeps_for(due_in)
 }
 
 /// Whether an event makes whatever the last search step opened the reader's,
@@ -954,11 +956,11 @@ fn answered(
         }
         Event::Taking(stopped) => view.taking(stopped),
         Event::Covered(covered) => {
-            reading.covered(&covered, Utc::now());
+            reading.covered(&covered, clock::now());
             false
         }
         Event::Vouched { project, as_of } => {
-            let now = Utc::now();
+            let now = clock::now();
             let as_of = as_of.unwrap_or(now);
             // The rows on the screen are not the ones vouched for while the
             // redraw for a new focus is on its way, which brings the date.
@@ -968,7 +970,7 @@ fn answered(
         }
         Event::Collected(snapshot) => {
             let read = outstanding.came_back();
-            let now = Utc::now();
+            let now = clock::now();
             reading.read_unasked(&snapshot, |project| outstanding.awaits(project), now);
             reading.came_back(
                 read,
@@ -995,14 +997,14 @@ fn answered(
             shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
         }
         Event::Looked(CameBack::Anew(snapshot)) => {
-            focus.look_came_back(snapshot.generated_at, snapshot.agents_due_at, Utc::now());
+            focus.look_came_back(snapshot.generated_at, snapshot.agents_due_at, clock::now());
             shows_unasked(view, showing, outstanding, reading, focus, *snapshot)
         }
         Event::Looked(CameBack::AsBefore(looked)) => {
-            focus.look_came_back(looked.at, looked.agents_due_at, Utc::now());
+            focus.look_came_back(looked.at, looked.agents_due_at, clock::now());
             focus.is_answered() && view.looked(looked)
         }
-        Event::Tailed(answer) => view.tailed(answer, Utc::now()),
+        Event::Tailed(answer) => view.tailed(answer, clock::now()),
         Event::DrawsPictures(draws) => view.draws_pictures(draws),
         Event::Fetched(fetched) => view.fetched(fetched),
         Event::HoldsPicture(id, holds) => view.holds_picture(id, holds),
@@ -1036,7 +1038,7 @@ fn shows_unasked(
     snapshot: Snapshot,
 ) -> bool {
     let is_awaited = |project: &str| outstanding.awaits(project);
-    let now = Utc::now();
+    let now = clock::now();
     reading.read_unasked(&snapshot, is_awaited, now);
     let snapshot = reading.as_vouched_for(snapshot, is_awaited, now);
     focus.is_answered() && shows(view, showing, snapshot)
@@ -1177,7 +1179,7 @@ fn shows(view: &mut dyn View, showing: &mut Showing, snapshot: Snapshot) -> bool
 /// to remember. A message on the inbound channel, `^R`, and a project asking
 /// for itself are the three; a fourth belongs on this call and not beside it.
 fn asked_for(view: &mut dyn View, outstanding: &mut Outstanding, wanted: Wanted) -> bool {
-    outstanding.ask(wanted, Utc::now()) && view.collecting(outstanding.awaited())
+    outstanding.ask(wanted, clock::now()) && view.collecting(outstanding.awaited())
 }
 
 #[cfg(test)]

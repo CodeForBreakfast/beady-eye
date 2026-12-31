@@ -17,6 +17,7 @@ use crate::app::{
     Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
+use crate::clock;
 use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes;
@@ -335,6 +336,19 @@ enum Passing {
     },
 }
 
+impl Passing {
+    /// What it is called on the command line, where it goes on running and so
+    /// needs a clock that moves.
+    fn goes_on_running(&self) -> Option<&'static str> {
+        match self {
+            Self::Watch { .. } => Some("watch"),
+            Self::Web { .. } => Some("web"),
+            Self::Gates { .. } => Some("gates"),
+            Self::Bd { .. } | Self::Read { .. } => None,
+        }
+    }
+}
+
 /// What `bdi read` reads.
 #[derive(Subcommand)]
 enum ReadCommand {
@@ -501,6 +515,10 @@ struct Settled {
 
 pub fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
+    clock::stop_where_the_environment_says()?;
+    if let Some(command) = cli.passing.as_ref().and_then(Passing::goes_on_running) {
+        clock::refuse_to_stand_still_for(command)?;
+    }
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match &cli.passing {
@@ -590,7 +608,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     .caching_environments(EnvironmentCache::here()),
             ),
             filter,
-            Utc::now(),
+            clock::now(),
         );
         snapshot.narrow_to(&cfg.roots.named_beads());
         say_what_is_behind(&snapshot);
@@ -604,7 +622,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             where_this_machine_watches(&cfg).as_deref(),
             &RealRunner,
             EnvironmentCache::here(),
-            Utc::now(),
+            clock::now(),
         );
         say_what_is_behind(&snapshot);
         print_document(&beads_document(
@@ -654,7 +672,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 Reading::asked_for(&cli.view),
                 cli.view.beads.clone(),
             ),
-            Utc::now(),
+            clock::now(),
         )
     });
     let mut collection = crate::app::Collection::default();
@@ -718,15 +736,15 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     trackers.asks_again();
                 }
                 let collected =
-                    collection.collect(&cfg, &listing, &*trackers, &wanted, filter, Utc::now());
+                    collection.collect(&cfg, &listing, &*trackers, &wanted, filter, clock::now());
                 Some(collected.into())
             }
             Asked::Focused(focused) => {
                 collection.told(focused);
-                let redrawn = collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now());
+                let redrawn = collection.redraw(&cfg, &listing, &*trackers, filter, clock::now());
                 Some(redrawn.into())
             }
-            Asked::Look => Some(collection.look(&cfg, &listing, &*trackers, filter, Utc::now())),
+            Asked::Look => Some(collection.look(&cfg, &listing, &*trackers, filter, clock::now())),
         }),
         commenting,
         reload,

@@ -1,0 +1,87 @@
+#!/bin/sh
+# Run an executable against the invented dataset this file sits in.
+#
+#   sh <dataset>/run <executable> [argument...]
+#
+# The executable is handed the dataset's home, the bd and herdr that answer
+# from its files, the clock held at one instant, and nothing else of the
+# environment this was called from. docs/invented-dataset.md says what the
+# executable has to do about the clock.
+#
+# Plain `sh`, and POSIX, for the reason the bd stand-in beside it gives.
+set -eu
+
+# With a CDPATH, `cd` would say which directory it found.
+dataset=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: sh $0 <executable> [argument...]" >&2
+  exit 2
+fi
+
+# The file a PATH finds for `$1`, a stand-in before any program of the machine's
+# own. `command -v` answers with a bare name for one the shell has a meaning of
+# its own for, such as `time`.
+found_on_the_path() {
+  rest=$dataset/bin:$PATH:
+  while [ -n "$rest" ]; do
+    directory=${rest%%:*}
+    rest=${rest#*:}
+    candidate=${directory:-.}/$1
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
+# Looked for before the directory and the PATH below change what it names.
+case $1 in
+  */*) executable=$1 ;;
+  *) executable=$(found_on_the_path "$1") || executable= ;;
+esac
+if ! [ -f "$executable" ] || ! [ -x "$executable" ]; then
+  echo "$0: there is no executable $1" >&2
+  exit 127
+fi
+case $executable in
+  /*) ;;
+  *) executable=$PWD/$executable ;;
+esac
+case $executable in
+  *=*)
+    echo "$0: env would set a variable from $executable, so nothing is run" >&2
+    exit 126
+    ;;
+esac
+shift
+
+# A search passes over a stand-in it cannot run, and would then find the
+# machine's own.
+PATH=$dataset/bin:$PATH
+for stand_in in bd herdr direnv gh; do
+  if [ "$(command -v "$stand_in")" != "$dataset/bin/$stand_in" ] ||
+    ! [ -x "$dataset/bin/$stand_in" ]; then
+    echo "$0: $dataset/bin/$stand_in cannot be found and run from a PATH, so nothing is run" >&2
+    exit 126
+  fi
+done
+
+# Outside every project, so an executable that reads the project it was
+# started in reads them all.
+cd "$dataset/home"
+
+exec env -i \
+  HOME="$dataset/home" \
+  PATH="$PATH" \
+  TERM=xterm-256color \
+  LANG=C.UTF-8 \
+  TZ=UTC \
+  BDI_CLOCK_STANDS_AT="$(cat "$dataset/clock")" \
+  BDI_SHIM_BD_ANSWERS="$dataset/bd" \
+  BDI_SHIM_BD_UNANSWERED="$dataset/bd-unanswered" \
+  BDI_SHIM_HERDR_SESSIONS="$dataset/herdr/sessions.json" \
+  BDI_SHIM_HERDR_AGENTS="$dataset/herdr/agents" \
+  BDI_SHIM_HERDR_VISIBLE="$dataset/herdr/pane.txt" \
+  "$executable" "$@"
