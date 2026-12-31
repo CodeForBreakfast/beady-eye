@@ -1,0 +1,144 @@
+/// Which program a child would find and start, and what is said where it cannot.
+namespace bdi.run
+
+/// A directory with what `script`, run in it, puts there.
+priv fn arranged(script: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("search")?
+    errdefer dir.close_quiet()
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-ec", script.clone()]
+    command.cwd = dir.path().clone()
+    let out = std.sys.run_bytes(command, 0)?
+    assert out.status == .Code(0)
+    dir
+}
+
+const PROGRAMS: str = """
+mkdir open locked beyond entered entered/bin entered/shut
+echo '#!/bin/sh' > open/unrunnable
+cp open/unrunnable entered/bin/unrunnable
+cp open/unrunnable entered/unrunnable
+echo '#!/no/such/interpreter' > open/uninterpreted
+ln -s nothing open/dangling
+ln -s looping open/looping
+for name in unrunnable uninterpreted looping; do printf '#!/bin/sh\necho further along\n' > beyond/$$name; done
+for at in open entered/bin; do printf '#!/bin/sh\necho "$$0"\n' > $$at/says; chmod 755 $$at/says; done
+chmod 755 open/uninterpreted beyond/*
+touch file
+ln -s b a
+ln -s a b
+chmod 644 locked entered/shut
+"""
+
+/// What came of starting `asked`, in brief.
+priv fn outcome(asked: Asked) -> str needs { Runner } {
+    match (try Runner.run(asked)) {
+        .Ok(_) => "it ran",
+        .Err(.NotInstalled { .. }) => "nothing is installed",
+        .Err(.InstalledUnstartable { .. }) => "it is installed and broken",
+        .Err(.Unstartable { .. }) => "nothing is said of the program",
+        .Err(_) => "it failed",
+    }
+}
+
+priv fn on_path(program: str, path: str) -> Asked { Asked { program: program.clone(), env: Env.of([("PATH", path.clone())]) } }
+
+test "a program is said to be missing only where a whole search found nothing under its name" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        provide { Runner.Live(inherited()) } {
+            for (program, path, said) in [
+                ("absent", "$d/open", "nothing is installed"),
+                ("absent", "$d/file:$d/open", "nothing is installed"),
+                ("absent", "$d/open:$d/file", "nothing is installed"),
+                ("absent", "$d/locked", "nothing is said of the program"),
+                ("absent", "$d/a", "nothing is said of the program"),
+                ("unrunnable", "$d/open", "it is installed and broken"),
+                ("unrunnable", "$d/locked:$d/open", "it is installed and broken"),
+                ("uninterpreted", "$d/open", "it is installed and broken"),
+                ("dangling", "$d/open", "it is installed and broken"),
+                ("$d/open/uninterpreted", "", "it is installed and broken"),
+            ] { assert (path.clone(), outcome(on_path(program, path))) == (path.clone(), said.clone()) }
+        }
+    }
+}
+
+test "a search is made from the directory the child is in, and is none where it cannot be entered" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        provide { Runner.Live(inherited()) } {
+            for (program, path, cwd, said) in [
+                ("unrunnable", "bin", "$d/entered", "it is installed and broken"),
+                ("unrunnable", "", "$d/entered", "it is installed and broken"),
+                ("absent", "bin", "$d/entered", "nothing is installed"),
+                ("absent", "shut", "$d/entered", "nothing is said of the program"),
+                ("absent", "$d/open", "$d/locked", "nothing is said of the program"),
+                ("absent", "$d/open", "$d/gone", "nothing is said of the program"),
+                ("absent", "$d/open", "", "nothing is said of the program"),
+            ] { assert (cwd.clone(), outcome(Asked { cwd: .Some(cwd.clone()), ..on_path(program, path) })) == (cwd.clone(), said.clone()) }
+        }
+    }
+}
+
+test "a call that could not be made says nothing of the program" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let open = "${dir.path()}/open"
+        provide { Runner.Live(inherited()) } {
+            for program in ["absent", "unrunnable", "says"] {
+                assert outcome(Asked { args: ["a\0b"], ..on_path(program, open) }) == "nothing is said of the program"
+                let told = on_path(program, open)
+                told.env.set("NUL", "a\0b")
+                assert outcome(told) == "nothing is said of the program"
+            }
+            // One nothing can place is answered by the search, which was made and found nothing.
+            let long = std.text.repeat("x", 128 * 1024)
+            assert outcome(Asked { args: [long.clone() for _i in 0..40], ..on_path("absent", open) }) == "nothing is installed"
+        }
+        // A machine out of descriptors is what failed, and the program is as it was.
+        for code in [23i32, 24] {
+            assert not_started(on_path("says", open), Env.of([("PATH", open.clone())]), .None, .Other(code)) is .Unstartable { .. }
+        }
+    }
+}
+
+test "a program that will not run is passed over for one further along, and a loop of links ends the search" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/open:${dir.path()}/beyond"
+        provide { Runner.Live(inherited()) } {
+            for program in ["unrunnable", "uninterpreted"] { assert Runner.run(on_path(program, path))? == "further along\n" }
+            assert outcome(on_path("looping", path)) == "it is installed and broken"
+        }
+    }
+}
+
+test "a script is told the path its entry gives it, spelt as the entry spells it" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d = dir.path().clone()
+        provide { Runner.Live(inherited()) } {
+            assert Runner.run(Asked { cwd: .Some("$d/entered"), ..on_path("says", "bin") })? == "bin/says\n"
+            assert Runner.run(on_path("says", "$d/open/"))? == "$d/open//says\n"
+        }
+    }
+}
+
+test "a child would find a program its own directory supplies" {
+    provide { std.sys.Host } {
+        let dir = arranged(PROGRAMS)?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = inherited()
+        env.set("PATH", ":/nowhere")
+        provide { Runner.Live(env) } {
+            assert Runner.finds("says", "${dir.path()}/open") && !Runner.finds("says", dir.path())
+        }
+    }
+}
