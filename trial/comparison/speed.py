@@ -8,8 +8,11 @@
 Each run times every side once, one straight after the other, and the side that
 goes first changes from run to run. The parts are those of
 `../baseline/timings.py`, whose code does the timing, less the refresh, which
-neither slice has a key for. There is one more:
+neither slice has a key for. There are two more:
 
+memory  peak memory of one `--json` run, as GNU time gives it. That is the larger
+        of the executable's and any command's it ran, and no stand-in for bd or
+        herdr takes more than a few MiB
 idle    the tree left alone for two seconds once it has settled: processor time
         and how often a thread was woken
 
@@ -23,8 +26,11 @@ import collections
 import csv
 import os
 import random
+import shutil
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../baseline"))
@@ -32,6 +38,7 @@ import timings  # noqa: E402
 
 LEFT_ALONE = 2
 RESAMPLES = 20_000
+COLUMNS = ["size", "part", "side", "run", "what", "value"]
 
 
 def times_woken(pid):
@@ -41,6 +48,15 @@ def times_woken(pid):
             woken += next(int(line.split()[1]) for line in status
                           if line.startswith("voluntary_ctxt_switches:"))
     return woken
+
+
+def memory_run(opts, environment, directory):
+    gnu_time = shutil.which("time") or sys.exit("GNU time is not on the PATH")
+    with tempfile.NamedTemporaryFile("r") as said:
+        subprocess.run([gnu_time, "-f", "%M", "-o", said.name, opts.executable, "--json"],
+                       env=environment, cwd=directory, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, check=True)
+        yield "peak memory of a --json run, MiB", int(said.read()) / 1024
 
 
 def idle_run(opts, environment, directory):
@@ -57,20 +73,24 @@ def idle_run(opts, environment, directory):
         terminal.stop()
 
 
-PARTS = {**timings.PARTS, "idle": idle_run}
+PARTS = {**timings.PARTS, "memory": memory_run, "idle": idle_run}
+
+
+def sides_of(opts):
+    return [(name, argparse.Namespace(executable=os.path.realpath(path), frame_end=ends,
+                                      argument=[], refresh="", key="j",
+                                      presses=opts.presses, show=False))
+            for name, path, ends in opts.side]
 
 
 def take(opts):
     environment, directory = timings.environment_of(os.path.realpath(opts.dataset))
-    sides = [(name, argparse.Namespace(executable=os.path.realpath(path), frame_end=ends,
-                                       argument=[], refresh="", key="j",
-                                       presses=opts.presses, show=False))
-             for name, path, ends in opts.side]
+    sides = sides_of(opts)
     new = not os.path.exists(opts.out)
     with open(opts.out, "a", newline="") as kept:
         rows = csv.writer(kept, lineterminator="\n")
         if new:
-            rows.writerow(["size", "part", "side", "run", "what", "value"])
+            rows.writerow(COLUMNS)
         # The first run finds the files cold, so nothing is kept from it.
         for run in range(opts.runs + 1):
             turn = sides if run % 2 else sides[::-1]
@@ -123,8 +143,8 @@ def compare(opts):
         print(f"| {size} | {part} | {what} | {len(a)} | {said[0]} | {said[1]} | {ratio} |")
 
 
-def main():
-    parse = argparse.ArgumentParser(description=__doc__,
+def main(take=take, said=__doc__, also=lambda taking: None):
+    parse = argparse.ArgumentParser(description=said,
                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parse.add_subparsers(required=True)
     taking = commands.add_parser("take")
@@ -136,6 +156,7 @@ def main():
     taking.add_argument("--part", action="append", choices=PARTS)
     taking.add_argument("--runs", type=int, default=10)
     taking.add_argument("--presses", type=int, default=100)
+    also(taking)
     taking.set_defaults(do=take)
     comparing = commands.add_parser("compare")
     comparing.add_argument("readings")
