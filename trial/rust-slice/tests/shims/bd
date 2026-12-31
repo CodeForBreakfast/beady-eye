@@ -1,0 +1,239 @@
+#!/bin/sh
+# A `bd` a test can answer for and hold up: it says what a file tells it to
+# say, and stops answering while a flag file is there — a tracker that hangs
+# rather than fails.
+#
+# `bdi` reaches bd by a PATH lookup (src/collect/run.rs), so this directory
+# first on PATH is enough to give a machine with no tracker a project to
+# read, and to inject any delay, without touching `bdi` at all. That is what
+# makes a hung tracker reachable — it is otherwise a state only a broken
+# network produces.
+#
+#   BDI_SHIM_BD_ANSWERS      directory holding one file per call, named by the
+#                            call as bdi asks it past whatever flags open it:
+#                            `list --all --include-gates --limit 0 --json`,
+#                            `blocked --json`, `where --json`. A call with a file there is
+#                            answered with it; any other is refused. A file in
+#                            a directory under it named for the last component
+#                            of the tracker `-C` names answers for that
+#                            tracker alone, ahead of one beside it, or for
+#                            the database BEADS_DOLT_SERVER_DATABASE names
+#                            where that is set. A file
+#                            named for the call with `.refused` after it
+#                            refuses the call instead, for every tracker or,
+#                            in a tracker's directory, for that one: it goes
+#                            to stderr and the shim exits 1, as bd does.
+#   BDI_SHIM_BD_UNANSWERED   file this appends each call it had no answer for
+#                            to, so a reader can tell a capture that was not
+#                            served from one that was served wrongly.
+#   BDI_SHIM_BD_CALLED       file this appends every call to, answered or not,
+#                            so a reader can say bd was never asked about a
+#                            project at all. That is a different question from
+#                            the one above: a project bdi declined to open
+#                            refuses nothing and answers nothing, so an empty
+#                            unanswered file is what both a served capture and
+#                            a tracker nobody touched leave behind.
+#   BDI_SHIM_BD_CALLED_FOR   directory holding one file per tracker, named as
+#                            the answers directory names it, that this
+#                            appends every call made to that tracker to. A
+#                            call naming no tracker is in none of them.
+#   BDI_SHIM_BD_ARGUMENTS    file this appends each argument of every call to,
+#                            on a line of its own, so a reader can tell one
+#                            argument holding spaces from several.
+#   BDI_SHIM_BD_JOURNALLED   file this appends every call made with
+#                            BD_EVENTS_JOURNAL set to, after the value it was
+#                            set to, so a reader can say bd was told to keep
+#                            its events journal.
+#   BDI_SHIM_BD_ACTED        file this appends every call to, after the actor
+#                            bd would record it under: the `--actor=` the call
+#                            opens with, or else BEADS_ACTOR, or else BD_ACTOR,
+#                            which is bd's own order, and `-` where none is.
+#   BDI_SHIM_BD_SERVER       file this appends every call to, after the server
+#                            bd was told the tracker sits on: `host:port mode`
+#                            from BEADS_DOLT_SERVER_HOST, _PORT and _MODE, each
+#                            `-` where it is unset.
+#   BDI_SHIM_BD_HANGS_WHILE  path to the flag. Touch it and every bd call from
+#                            then on waits until it goes away; write a call's
+#                            opening words into it and only the calls starting
+#                            that way wait, each until the flag goes away or
+#                            names other words.
+#   BDI_SHIM_BD_HOLDING      path this writes while it is holding a call, so a
+#                            reader can wait for the hang to have started
+#                            rather than sleeping and hoping.
+#
+# Unset, it has no answer to give and refuses every call.
+#
+# Plain `sh`, and POSIX. A nix build sandbox holds `/bin/sh` and nothing else
+# — no `/usr/bin/env`, no `bash` — and the suite runs in one. What decides
+# whether that reaches you is who supplies the interpreter: nix does for a
+# `writeShellScriptBin` or a `runCommand` builder, and those are safe. A
+# script file the repository ships is executed as it stands, so its shebang
+# is resolved against that filesystem. These are.
+set -u
+
+GIVING_UP=1200 # 60s at 50ms, so a leaked shim dies on its own.
+
+# The subcommand and everything after it. Most calls from bdi open with flags
+# naming the tracker (src/collect/bd.rs), so the subcommand is not $1 and a
+# shim that tested $1 would key each of those by a flag, find nothing written
+# down under that name, and refuse the lot. Scanned rather than counted, so
+# one more leading flag does not put the shim back in that state.
+asked() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -C) shift 2 ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$*"
+}
+asked=$(asked "$@")
+
+# The last component of the directory `-C` names, or nothing where no `-C`
+# opens the call. `BEADS_DOLT_SERVER_DATABASE` outranks it, as it outranks
+# the tracker's own config in bd.
+tracker() {
+  if [ -n "${BEADS_DOLT_SERVER_DATABASE:-}" ]; then
+    printf '%s' "$BEADS_DOLT_SERVER_DATABASE"
+    return
+  fi
+  while [ $# -gt 1 ]; do
+    case $1 in
+      -C) printf '%s' "${2##*/}"; return ;;
+      -*) shift ;;
+      *) return ;;
+    esac
+  done
+}
+tracker=$(tracker "$@")
+
+# The `--actor=` among the flags that open the call, or nothing.
+flagged_actor() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --actor=*) printf '%s' "${1#--actor=}"; return ;;
+      -C) shift 2 ;;
+      -*) shift ;;
+      *) return ;;
+    esac
+  done
+}
+actor=$(flagged_actor "$@")
+actor=${actor:-${BEADS_ACTOR:-${BD_ACTOR:--}}}
+
+# Written down before anything below can hold, refuse or answer the call, so
+# the record is of what bd was asked rather than of how asking it went.
+if [ -n "${BDI_SHIM_BD_CALLED:-}" ]; then
+  printf '%s\n' "$asked" >>"$BDI_SHIM_BD_CALLED"
+fi
+if [ -n "${BDI_SHIM_BD_CALLED_FOR:-}" ] && [ -n "$tracker" ]; then
+  mkdir -p "$BDI_SHIM_BD_CALLED_FOR"
+  printf '%s\n' "$asked" >>"$BDI_SHIM_BD_CALLED_FOR/$tracker"
+fi
+if [ -n "${BDI_SHIM_BD_ARGUMENTS:-}" ]; then
+  printf '%s\n' "$@" >>"$BDI_SHIM_BD_ARGUMENTS"
+fi
+if [ -n "${BDI_SHIM_BD_JOURNALLED:-}" ] && [ -n "${BD_EVENTS_JOURNAL+set}" ]; then
+  printf '%s %s\n' "$BD_EVENTS_JOURNAL" "$asked" >>"$BDI_SHIM_BD_JOURNALLED"
+fi
+
+if [ -n "${BDI_SHIM_BD_ACTED:-}" ]; then
+  printf '%s %s\n' "$actor" "$asked" >>"$BDI_SHIM_BD_ACTED"
+fi
+
+if [ -n "${BDI_SHIM_BD_SERVER:-}" ]; then
+  printf '%s:%s %s %s\n' "${BEADS_DOLT_SERVER_HOST:--}" "${BEADS_DOLT_SERVER_PORT:--}" \
+    "${BEADS_DOLT_SERVER_MODE:--}" "$asked" >>"$BDI_SHIM_BD_SERVER"
+fi
+
+# Held after the call has been read rather than before, so the flag can name
+# which call to hold: its first line is a prefix of the call, and an empty
+# flag holds every one. A run with no config file asks `bd where` before it
+# has a screen at all, so a hang that cannot tell one call from another can
+# only hold that one — and the frames drawn while a *collection* is
+# outstanding are then unreachable for a project discovery found.
+if [ -n "${BDI_SHIM_BD_HANGS_WHILE:-}" ] && [ -e "$BDI_SHIM_BD_HANGS_WHILE" ]; then
+  held=$(head -n 1 "$BDI_SHIM_BD_HANGS_WHILE" 2>/dev/null)
+  case "$asked" in
+    "$held"*)
+      if [ -n "${BDI_SHIM_BD_HOLDING:-}" ]; then : >"$BDI_SHIM_BD_HOLDING"; fi
+      waited=0
+      while [ -e "$BDI_SHIM_BD_HANGS_WHILE" ] && [ "$waited" -lt "$GIVING_UP" ]; do
+        case "$asked" in
+          "$(head -n 1 "$BDI_SHIM_BD_HANGS_WHILE" 2>/dev/null)"*) ;;
+          *) break ;;
+        esac
+        sleep 0.05
+        waited=$((waited + 1))
+      done
+      if [ -n "${BDI_SHIM_BD_HOLDING:-}" ]; then rm -f "$BDI_SHIM_BD_HOLDING"; fi
+      ;;
+  esac
+fi
+
+# `sql` is never answered from a file, whatever is there. bdi asks it whether
+# the tracker has moved and skips the whole read when the answer says not
+# (src/app/tracker.rs), so a fixed answer would have the first read
+# stand for every refresh after it: a test changing what the tracker holds
+# would see nothing change and nothing go red. Refused, bdi has no hash to
+# compare the next read against and reads in full each time, which is the
+# degradation it was built to take. An answer that moved with the files above
+# would be safe; a constant is not.
+#
+# The one statement answered from a file like any other call is where the
+# events journal ends (src/collect/bd.rs), which decides only where the next
+# read of the journal starts and never whether the beads are read.
+case $asked in
+  "sql --csv SELECT next_seq AS head FROM bd_events_seq WHERE id = 0") ;;
+  sql\ *)
+    printf 'bd: the shim refuses "%s" rather than answer it or hand it on. The probe is the one answer that would stop bdi reading in full; the comment above this case says why.\n' "$*" >&2
+    exit 127
+    ;;
+esac
+
+if [ -n "${BDI_SHIM_BD_ANSWERS:-}" ] && [ -f "$BDI_SHIM_BD_ANSWERS/$asked.refused" ]; then
+  cat "$BDI_SHIM_BD_ANSWERS/$asked.refused" >&2
+  exit 1
+fi
+
+if [ -n "${BDI_SHIM_BD_ANSWERS:-}" ] && [ -n "$tracker" ] &&
+  [ -f "$BDI_SHIM_BD_ANSWERS/$tracker/$asked.refused" ]; then
+  cat "$BDI_SHIM_BD_ANSWERS/$tracker/$asked.refused" >&2
+  exit 1
+fi
+
+if [ -n "${BDI_SHIM_BD_ANSWERS:-}" ] && [ -n "$tracker" ] &&
+  [ -f "$BDI_SHIM_BD_ANSWERS/$tracker/$asked" ]; then
+  exec cat "$BDI_SHIM_BD_ANSWERS/$tracker/$asked"
+fi
+
+if [ -n "${BDI_SHIM_BD_ANSWERS:-}" ] && [ -f "$BDI_SHIM_BD_ANSWERS/$asked" ]; then
+  exec cat "$BDI_SHIM_BD_ANSWERS/$asked"
+fi
+
+if [ -n "${BDI_SHIM_BD_UNANSWERED:-}" ]; then
+  printf '%s\n' "$asked" >>"$BDI_SHIM_BD_UNANSWERED"
+fi
+
+# Anything not answered above is refused rather than handed to the bd this
+# shadows. One call carries no `-C`: `bd where --json`, which
+# src/collect/discovery.rs asks to decide whether a directory is one beads
+# tracks. bdi strips BEADS_DIR from every child, so a handed-on one resolves
+# the tracker by walking up from the working directory — which under this
+# repository is the maintainer's own, and it answers exit 0. Answering is
+# what decides the directory is a project, so the hand-on did not read the
+# wrong tracker quietly: it gave the run a success no test wrote down, on the
+# machine somebody runs the suite by hand on and on no other. The machine
+# that has no tracker is the machine `nix flake check` runs on, which is why
+# passing calls through read as safe: the safety was present where nothing
+# could go wrong and absent where everything could.
+#
+# What a person reads is the line BDI_SHIM_BD_UNANSWERED holds, not this one.
+# bdi captures a child's stderr and drops it once the failure is classified
+# (src/collect/run.rs), so this reaches whoever runs the shim by hand and
+# nobody else. 127 is what the shims beside this one exit with, and a
+# non-zero exit is what bdi already took from a bd that could not open the
+# tracker: FailureKind::Unavailable either way.
+printf 'bd: the shim was asked "%s", which nothing wrote an answer for and which it will not hand on to the bd it shadows. An answer for it is a file named "%s" under $BDI_SHIM_BD_ANSWERS.\n' "$*" "$asked" >&2
+exit 127
