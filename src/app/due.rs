@@ -32,9 +32,15 @@ pub fn due_after(answered: DateTime<Utc>, gap: Duration) -> Option<DateTime<Utc>
     if clock::stands_still() {
         return None;
     }
+    instant_after(answered, gap)
+}
+
+/// The instant `gap` after `from` by any clock, as [`due_after`] reaches it.
+/// For what may be over already, which a clock that stands still can say.
+pub(super) fn instant_after(from: DateTime<Utc>, gap: Duration) -> Option<DateTime<Utc>> {
     TimeDelta::from_std(gap)
         .ok()
-        .and_then(|gap| answered.checked_add_signed(gap))
+        .and_then(|gap| from.checked_add_signed(gap))
 }
 
 #[cfg(test)]

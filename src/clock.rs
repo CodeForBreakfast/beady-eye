@@ -2,10 +2,10 @@
 //!
 //! It can be told to stand at one instant, so that two runs over the same
 //! input write the same output. Only the time `bdi` reads stands still.
-//! Timeouts, input and redraws run on `std::time::Instant` and go on as
-//! they were.
+//! Timeouts run on `std::time::Instant` and go on as they were.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
@@ -22,6 +22,13 @@ pub fn now() -> DateTime<Utc> {
 /// Whether the clock stands still, so that a wait measured by it never ends.
 pub fn stands_still() -> bool {
     STANDING_AT.get().is_some()
+}
+
+/// How long to sleep for something the clock reaches in `due_in`. A clock that
+/// stands still never reaches what is ahead of it, so a loop sleeping for that
+/// would find the same time left whenever it woke.
+pub fn sleeps_for(due_in: Option<Duration>) -> Option<Duration> {
+    due_in.filter(|wait| wait.is_zero() || !stands_still())
 }
 
 /// Stop the clock at the instant the environment names, where it names one.

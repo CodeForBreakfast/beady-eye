@@ -687,7 +687,7 @@ fn sleeps_for(
         .holds_for(drawn_at)
         .map(|held| held.saturating_sub(since_drawn));
 
-    [
+    let due_in = [
         holds_for,
         outstanding.sends_in(now),
         view.rereads_in(now),
@@ -697,7 +697,8 @@ fn sleeps_for(
     ]
     .into_iter()
     .flatten()
-    .min()
+    .min();
+    clock::sleeps_for(due_in)
 }
 
 /// Whether an event makes whatever the last search step opened the reader's,

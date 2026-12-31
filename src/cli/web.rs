@@ -176,7 +176,8 @@ impl Latest {
                         .to_std()
                         .ok()
                 });
-            let wait = unanswered_in.map_or(left, |unanswered_in| left.min(unanswered_in));
+            let wait = clock::sleeps_for(unanswered_in)
+                .map_or(left, |unanswered_in| left.min(unanswered_in));
             held = self
                 .changed
                 .wait_timeout(held, wait)

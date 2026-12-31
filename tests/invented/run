@@ -18,10 +18,11 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-# The file a PATH finds for `$1`. `command -v` answers with a bare name for one
-# the shell has a meaning of its own for, such as `time`.
+# The file a PATH finds for `$1`, a stand-in before any program of the machine's
+# own. `command -v` answers with a bare name for one the shell has a meaning of
+# its own for, such as `time`.
 found_on_the_path() {
-  rest=$PATH:
+  rest=$dataset/bin:$PATH:
   while [ -n "$rest" ]; do
     directory=${rest%%:*}
     rest=${rest#*:}

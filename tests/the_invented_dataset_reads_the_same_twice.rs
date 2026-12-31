@@ -433,6 +433,149 @@ fn nothing_is_polled_by_a_clock_that_stands_still_however_short_the_interval() {
     );
 }
 
+/// A project that never polls is vouched for only by the watcher, whose clock
+/// here stands a day before the tree's.
+#[test]
+fn what_lapsed_before_the_clock_was_stopped_is_drawn_as_lapsed() {
+    let directory = a_path_of_our_own("lapsed");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+    let sockets = ["watcher", "changes"]
+        .map(|heard| socket_temp_dir().join(format!("bdi-{heard}-{}.sock", std::process::id())));
+    let config = directory.join("home/.config/beady-eye/config.toml");
+    let named = std::fs::read_to_string(&config).expect("the dataset has a config");
+    let unpolled = named.replacen("prefix = ", "poll = false\nprefix = ", 1);
+    assert_ne!(unpolled, named, "the project is told not to poll");
+    let watched = format!(
+        "{unpolled}\n[watcher]\nsocket = {:?}\n\n[changes]\nsocket = {:?}\n",
+        sockets[0], sockets[1]
+    );
+    std::fs::write(&config, watched).expect("the config is ours to write");
+
+    let called = directory.join("called");
+    let clock: DateTime<Utc> = CLOCK.parse().expect("it is an instant");
+    let standing_at = |at: DateTime<Utc>, arguments: &[&str]| {
+        let mut run = Command::new("sh");
+        run.arg(directory.join("run"))
+            .arg("env")
+            .arg(format!("BDI_CLOCK_STANDS_AT={}", at.to_rfc3339()))
+            .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
+            .arg(env!("CARGO_BIN_EXE_bdi"))
+            .args(arguments);
+        run
+    };
+    let watcher = Running::started_by(standing_at(clock - chrono::TimeDelta::days(1), &["watch"]));
+    until_the_trackers_are_listed(&called);
+    std::thread::sleep(Duration::from_secs(1));
+
+    let mut tree = Driven::started_by(standing_at(clock, &[]), ROWS, COLS);
+    tree.settle(Duration::from_secs(1), PATIENCE);
+    let resized = tree.resize(ROWS - 1, COLS);
+    let drawn = terminal::rows_drawn(&tree.answer_to(resized, PATIENCE)).join("\n");
+    drop(tree);
+    drop(watcher);
+    cleared(&directory);
+    sockets.iter().for_each(|socket| cleared(socket));
+    assert!(
+        drawn.lines().any(|row| row.contains("kadath  ? 1d")),
+        "{drawn}"
+    );
+}
+
+/// A deferral a millisecond ahead of the clock is always a millisecond ahead,
+/// so a wait for it would never be the last.
+#[cfg(target_os = "linux")]
+mod asleep {
+    use super::*;
+
+    const WATCHED_FOR: Duration = Duration::from_secs(3);
+
+    /// A run whose clock stands just short of the next deferral or lease to
+    /// run out.
+    fn just_short_of_an_expiry(arguments: &[&str], called: &Path) -> Command {
+        let next = listings(Size::Small)
+            .into_iter()
+            .flat_map(|(_, beads)| beads)
+            .flat_map(|bead| {
+                [
+                    bead["defer_until"].clone(),
+                    bead["lease_expires_at"].clone(),
+                ]
+            })
+            .filter_map(|until| until.as_str()?.parse::<DateTime<Utc>>().ok())
+            .filter(|until| *until > CLOCK.parse::<DateTime<Utc>>().expect("it is an instant"))
+            .min()
+            .expect("a bead is held back");
+        let just_short = next - chrono::TimeDelta::milliseconds(1);
+        let mut run = run_against(Size::Small);
+        run.arg("env")
+            .arg(format!("BDI_CLOCK_STANDS_AT={}", just_short.to_rfc3339()))
+            .arg(format!("BDI_SHIM_BD_CALLED={}", called.display()))
+            .arg(env!("CARGO_BIN_EXE_bdi"))
+            .args(arguments);
+        run
+    }
+
+    /// How often every thread of `pid` has given up the processor to wait.
+    fn times_it_has_slept(pid: u32) -> u64 {
+        std::fs::read_dir(format!("/proc/{pid}/task"))
+            .expect("bdi is running")
+            .filter_map(|thread| std::fs::read_to_string(thread.ok()?.path().join("status")).ok())
+            .filter_map(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                    .and_then(|count| count.trim().parse::<u64>().ok())
+            })
+            .sum()
+    }
+
+    fn assert_it_sleeps(pid: u32) {
+        std::thread::sleep(Duration::from_secs(2));
+        let before = times_it_has_slept(pid);
+        std::thread::sleep(WATCHED_FOR);
+        let woken = times_it_has_slept(pid) - before;
+        assert!(woken < 60, "bdi woke {woken} times in {WATCHED_FOR:?}");
+    }
+
+    #[test]
+    fn a_tree_does_not_wait_for_an_expiry_its_clock_never_reaches() {
+        let called = a_path_of_our_own("tree-called");
+        let run = just_short_of_an_expiry(&[], &called);
+        let mut bdi = Driven::started_by(run, ROWS, COLS);
+        bdi.read_until("✓".as_bytes(), PATIENCE);
+        assert_it_sleeps(bdi.pid() as u32);
+        drop(bdi);
+        cleared(&called);
+    }
+
+    #[test]
+    fn a_web_server_does_not_wait_for_an_expiry_its_clock_never_reaches() {
+        let called = a_path_of_our_own("web-called");
+        let mut run = just_short_of_an_expiry(&["web", "--listen", "127.0.0.1:0"], &called);
+        run.stdout(Stdio::null()).stderr(Stdio::null());
+        let web = Running::started_by(run);
+        until_the_trackers_are_listed(&called);
+        assert_it_sleeps(web.0.id());
+        drop(web);
+        cleared(&called);
+    }
+
+    #[test]
+    fn a_watcher_does_not_wait_for_an_expiry_its_clock_never_reaches() {
+        let called = a_path_of_our_own("watch-called");
+        let socket = socket_temp_dir().join(format!("bdi-asleep-{}.sock", std::process::id()));
+        let path = socket.to_str().expect("the path is text");
+        let run = just_short_of_an_expiry(&["watch", "--socket", path], &called);
+        let watcher = Running::started_by(run);
+        until_the_trackers_are_listed(&called);
+        assert_it_sleeps(watcher.0.id());
+        drop(watcher);
+        cleared(&called);
+        cleared(&socket);
+    }
+}
+
 fn until_the_trackers_are_listed(called: &Path) {
     let giving_up = Instant::now() + PATIENCE;
     while !std::fs::read_to_string(called).is_ok_and(|calls| calls.contains("list --all")) {
@@ -480,6 +623,32 @@ fn a_program_is_run_from_the_path_where_the_shell_has_one_of_the_same_name() {
         run.arg(name)
             .env("PATH", format!("{}:{path}", directory.display()));
         assert_eq!(written_by(run), format!("our own {name}\n").into_bytes());
+    }
+    cleared(&directory);
+}
+
+#[test]
+fn a_stand_in_run_by_name_is_the_datasets_and_not_the_machines_own() {
+    let directory = a_path_of_our_own("stand-ins");
+    let (invented, machine) = (directory.join("invented"), directory.join("machine"));
+    std::fs::create_dir_all(&invented).expect("the directory is ours to make");
+    std::fs::create_dir(&machine).expect("the directory is ours to make");
+    invented::fill(Size::Small, &invented, &invented).expect("the dataset is ours to write");
+    let path = std::env::var("PATH").expect("the tests have a PATH");
+    let ran = directory.join("ran");
+    for name in ["bd", "herdr", "direnv", "gh"] {
+        let program = machine.join(name);
+        std::fs::write(&program, format!("#!/bin/sh\n: >'{}'\n", ran.display()))
+            .expect("the program is ours to write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the program is ours to change");
+        Command::new("sh")
+            .arg(invented.join("run"))
+            .arg(name)
+            .env("PATH", format!("{}:{path}", machine.display()))
+            .output()
+            .expect("the run starts");
+        assert!(!ran.exists(), "run started the machine's own {name}");
     }
     cleared(&directory);
 }

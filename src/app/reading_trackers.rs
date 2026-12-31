@@ -138,7 +138,7 @@ impl Refreshing {
         .into_iter()
         .flatten()
         .min();
-        let heard = match wakes_in {
+        let heard = match clock::sleeps_for(wakes_in) {
             Some(wait) => match self.heard.recv_timeout(wait) {
                 Ok(heard) => heard,
                 Err(RecvTimeoutError::Timeout) => return true,
@@ -494,7 +494,7 @@ impl ReadingTrackers {
             .into_iter()
             .flatten()
             .min();
-        match wakes_in {
+        match clock::sleeps_for(wakes_in) {
             Some(wait) => self.woken.recv_timeout(wait).ok(),
             None => self.woken.recv().ok(),
         }
