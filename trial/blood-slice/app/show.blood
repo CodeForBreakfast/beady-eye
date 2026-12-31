@@ -145,24 +145,20 @@ pub fn View.run(mut v: View, config: bdi.config.Config, asks: std.sync.Channel<A
     fails { std.sys.IoError }
 {
     let typing = bdi.terminal.Typing {}
-    let looks_at: Option<std.time.Timestamp> = .None
     let ready: Vec<std.sys.PollEvent> = []
     let is_new = true
     loop {
         let now = v.clock.now()
         v.polling.ask_for_what_is_due(now)
         if v.polling.sends(now) is .Some(wanted) { let _ = asks.try_send(.Read(wanted)) }
-        if looks_at is .Some(at) && at.ns <= now.ns {
-            let _ = asks.try_send(.Look)
-            looks_at = .None
-        }
+        if v.is_to_look(now) { let _ = asks.try_send(.Look) }
         let size = bdi.terminal.size() ?? v.screen.size
         if v.redraws_at() is .Some(at) && at.ns <= now.ns { is_new = true }
         if is_new || size != v.screen.size { v.draw(size, now)? }
         is_new = false
 
         let wait = if typing.is_partial() { KEY_TAKES } else { MEASURES_EVERY }
-        if v.next(looks_at) is .Some(at) && until(at, now).ns < wait.ns { wait = until(at, now) }
+        if v.next(now) is .Some(at) && until(at, now).ns < wait.ns { wait = until(at, now) }
         let _ = std.sys.Poll.wait(mut poller, mut ready, .Some(wait.ns.to_u64()))?
 
         let is_typed = false
@@ -185,9 +181,7 @@ pub fn View.run(mut v: View, config: bdi.config.Config, asks: std.sync.Channel<A
             match move event {
                 .Signalled => return
                 .Came(found) => {
-                    let now = v.clock.now()
-                    looks_at = .Some(later(now, LOOKS_EVERY))
-                    if v.collected(config, move found, now) { is_new = true }
+                    if v.collected(config, move found, v.clock.now()) { is_new = true }
                 }
             }
         }

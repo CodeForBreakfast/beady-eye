@@ -48,10 +48,22 @@ pub fn Forest.draw(mut f: Forest, size: bdi.grid.Size, asking: Vec<Asking>, foot
     screen
 }
 
+/// The projects whose lines are on the screen.
+priv fn Forest.in_view(f: Forest) -> Vec<bdi.config.ProjectAt> {
+    let projects: Vec<bdi.config.ProjectAt> = []
+    let row = f.laid.row(f.from)
+    for _y in 0..f.room {
+        let .Some(on) = row else { break }
+        if f.laid.what(on) is .Project(project) { projects.push(project) }
+        row = f.laid.after(on)
+    }
+    projects
+}
+
 /// How long what is drawn at `now` stays true.
 pub fn Forest.holds_for(f: Forest, asking: Vec<Asking>, now: std.time.Timestamp) -> Option<std.time.Duration> {
     let soonest: Option<std.time.Duration> = .None
-    for project in f.ground.seen.report.asked {
+    for project in f.in_view() {
         let waits: Vec<std.time.Duration> = []
         if asking[project.at] == .Yes { waits.push(std.time.millis(FRAME - now.ns / 1_000_000 % FRAME)) }
         if f.ground.seen.read_at[project.at] is .Some(at) { waits.push(age(at, now).1) }

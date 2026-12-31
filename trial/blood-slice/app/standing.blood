@@ -12,6 +12,8 @@ pub struct Collected {
     pub seen: Option<bdi.view.Seen>
     /// When it was asked for, which is what its rows are true of.
     pub asked_at: std.time.Timestamp
+    /// When the agents are next due to be listed, where a listing of them is kept.
+    pub agents_due_at: Option<std.time.Timestamp> = .None
     /// The projects read for it, and when what each says of itself runs out.
     pub read: Vec<(bdi.config.ProjectAt, Option<std.time.Timestamp>)>
 }

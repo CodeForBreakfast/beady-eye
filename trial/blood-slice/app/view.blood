@@ -8,6 +8,9 @@ pub struct View {
     polling: Polling
     search: Option<Search> = .None
     said: Option<str> = .None
+    looked: Option<Looked> = .None
+    /// A look has been asked for and is not back.
+    is_looking: bool = false
     /// The notice of what could not be set up at the start, and when it has stood long enough.
     settled_at: Option<std.time.Timestamp>
     screen: bdi.grid.Screen = bdi.grid.Screen.blank(.{ columns: 0, rows: 0 })
@@ -16,6 +19,10 @@ pub struct View {
 
 /// A search being typed, and where it was begun.
 pub struct Search { query: bdi.view.Query, origin: bdi.view.Origin }
+
+/// When the agents were last looked at, and when they are to be again.
+@derive(Copy, Eq)
+priv struct Looked { at: std.time.Timestamp, next: std.time.Timestamp }
 
 /// What there is to do once a key has been answered.
 @derive(Copy, Eq)
@@ -68,19 +75,44 @@ pub fn View.draw(mut v: View, size: bdi.grid.Size, now: std.time.Timestamp) need
 
 /// The next moment at which there is something to do though nothing is typed and nothing comes.
 /// None ever comes while the clock stands still.
-pub fn View.next(v: View, looks_at: Option<std.time.Timestamp>) -> Option<std.time.Timestamp> {
-    let now = v.drawn_at
+pub fn View.next(v: View, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
     let moments: Vec<std.time.Timestamp> = []
     if v.polling.next(now) is .Some(at) { moments.push(at) }
     if v.redraws_at() is .Some(at) { moments.push(at) }
-    if looks_at is .Some(at) { moments.push(at) }
+    if v.looks_at(now) is .Some(at) { moments.push(at) }
     soonest(moments)
+}
+
+/// When the agents are to be looked at: at once where the clock has been put back, because what it
+/// says of the last look is then no guide.
+pub fn View.looks_at(v: View, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    if v.is_looking { return .None }
+    let .Some(looked) = v.looked else { return .None }
+    .Some(if now.ns < looked.at.ns { now } else { looked.next })
+}
+
+/// Whether to look at the agents now. The look is then on its way.
+pub fn View.is_to_look(mut v: View, now: std.time.Timestamp) -> bool {
+    let is_due = if v.looks_at(now) is .Some(at) { at.ns <= now.ns } else { false }
+    if is_due { v.is_looking = true }
+    is_due
+}
+
+/// Takes note of a look at the agents asked for `at` and back `now`. The next is timed from the
+/// ask, unless answering took so long that it would follow at once.
+priv fn View.has_looked(mut v: View, at: std.time.Timestamp, due: Option<std.time.Timestamp>, now: std.time.Timestamp) {
+    let is_slow = now.ns - at.ns >= LOOKS_EVERY.ns
+    let from = if is_slow { now } else { at }
+    let next = later(from, LOOKS_EVERY)
+    if !is_slow && due is .Some(due) && due.ns < next.ns { next = due }
+    v.looked = .Some(Looked { at: from, next })
 }
 
 /// When what is drawn stops being true by itself.
 pub fn View.redraws_at(v: View) -> Option<std.time.Timestamp> {
     let moments: Vec<std.time.Timestamp> = []
     if v.forest.holds_for(v.polling.asking(v.drawn_at), v.drawn_at) is .Some(stands) { moments.push(.{ ns: v.drawn_at.ns + stands.ns }) }
+    if v.polling.changes_at(v.drawn_at) is .Some(at) { moments.push(at) }
     if v.settled_at is .Some(at) && at.ns > v.drawn_at.ns { moments.push(at) }
     soonest(moments)
 }
@@ -166,12 +198,13 @@ pub fn View.type_at_the_prompt(mut v: View, key: bdi.terminal.Key) -> Then {
         .Control('k') => .DeleteToEnd
         _ => return .Nothing
     }
-    v.edit(edit)
-    .Draw
+    if v.edit(edit) { .Draw } else { .Nothing }
 }
 
-/// Edits what is sought, and goes to what it finds now.
-pub fn View.edit(mut v: View, edit: bdi.view.Edit) {
+/// Edits what is sought, and goes to what it finds now. Answers whether the prompt is any
+/// different.
+pub fn View.edit(mut v: View, edit: bdi.view.Edit) -> bool {
+    let is_different = false
     let search = std.mem.take(mut v.search)
     if search is .Some(typing) {
         let query = typing.query.clone()
@@ -183,13 +216,24 @@ pub fn View.edit(mut v: View, edit: bdi.view.Edit) {
                 v.said = .Some(bdi.view.found(v.forest.seek(query.typed, typing.origin)))
             }
         }
+        is_different = query != typing.query
         v.search = .Some(Search { query, origin: typing.origin.clone() })
     }
+    is_different
 }
 
 /// Takes in what the collector found. Answers whether there is anything new to draw.
 pub fn View.collected(mut v: View, config: bdi.config.Config, move found: Collected, now: std.time.Timestamp) -> bool {
-    if found.to is .Read(_) { v.polling.is_answered() }
+    match found.to {
+        .Read(_) => {
+            v.polling.is_answered()
+            v.has_looked(found.asked_at, found.agents_due_at, found.asked_at)
+        }
+        .Look => {
+            v.is_looking = false
+            v.has_looked(found.asked_at, found.agents_due_at, now)
+        }
+    }
     v.polling.came_back(config, found.read, now)
     let is_dated = !found.read.is_empty()
     for (project, _) in found.read { v.forest.ground.seen.read_at[project.at] = .Some(found.asked_at) }

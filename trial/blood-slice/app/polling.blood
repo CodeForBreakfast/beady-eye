@@ -128,16 +128,22 @@ priv fn Polling.lapses_at(p: Polling, project: bdi.config.ProjectAt) -> Option<s
     if p.dues[project.at] is .Some(due) && due.every.is_none() && due.read_at is .Some(at) { .Some(later(at, VOUCHED_FOR)) } else { .None }
 }
 
+/// The next moment at which how a project stands changes by itself.
+pub fn Polling.changes_at(p: Polling, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    let moments: Vec<std.time.Timestamp> = [later(one.asked_at, p.patience) for one in p.awaited]
+    for i in 0..p.dues.len() {
+        if p.lapses_at(.{ at: i }) is .Some(at) { moments.push(at) }
+    }
+    soonest(moments.filter { at => at.ns > now.ns })
+}
+
 /// The next moment at which any of this has something to do or to say.
 pub fn Polling.next(p: Polling, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
     let moments: Vec<std.time.Timestamp> = []
     if p.sends_at() is .Some(at) { moments.push(at) }
-    for one in p.awaited {
-        if later(one.asked_at, p.patience).ns > now.ns { moments.push(later(one.asked_at, p.patience)) }
-    }
-    for i in 0..p.dues.len() {
-        if p.dues[i] is .Some(due) && due.at is .Some(at) { moments.push(at) }
-        if p.lapses_at(.{ at: i }) is .Some(at) && at.ns > now.ns { moments.push(at) }
+    if p.changes_at(now) is .Some(at) { moments.push(at) }
+    for due in p.dues {
+        if due is .Some(due) && due.at is .Some(at) { moments.push(at) }
     }
     soonest(moments)
 }

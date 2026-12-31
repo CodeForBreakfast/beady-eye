@@ -240,6 +240,7 @@ test "a bead of another project keeps its whole id and hangs where it blocks" {
 
 test "the screen says when it next changes by itself" {
     let f = forest("ark-1")
+    f.fit(5)
     assert f.holds_for([.No], NOON) == .Some(std.time.seconds(1))
     assert f.holds_for([.Yes], NOON) == .Some(std.time.millis(80))
     let later = std.time.Timestamp { ns: NOON.ns + 90 * 1_000_000_000 }

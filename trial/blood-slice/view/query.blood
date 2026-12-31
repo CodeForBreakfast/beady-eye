@@ -1,6 +1,7 @@
 /// The text typed at a prompt.
 namespace bdi.view
 
+@derive(Eq)
 pub struct Query { pub typed: str = "", at: u64 = 0 }
 
 pub enum Edit {
