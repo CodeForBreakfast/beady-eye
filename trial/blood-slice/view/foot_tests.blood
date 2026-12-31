@@ -1,0 +1,47 @@
+/// The foot of the screen: the keys, the notices, and what gives way to what.
+namespace bdi.view
+
+const DRAWN_NOBODY: str = "⚠ no herdr session · agents are not shown"
+const DRAWN_POLLED: str = "⚠ bdi cannot hear about changes · every project is polled instead"
+
+test "every notice is said in full where there is room, and the last of them is the first said shorter" {
+    let f = forest("ark-1")
+    let both = Foot { notices: [.AgentsUnknown, .NotHearingOfChanges] }
+    assert foot_of(f, both, 200).starts_with("$DRAWN_NOBODY  $DRAWN_POLLED") && foot_of(f, both, 200).ends_with(KEYS)
+    assert foot_of(f, both, 80) == "$DRAWN_NOBODY  ⚠ polling for changes"
+    assert foot_of(f, both, 40) == "⚠ agents unknown  ⚠ polling for changes"
+}
+
+test "a notice alone is said shorter too, and in the same colour" {
+    let polled = Foot { notices: [.NotHearingOfChanges] }
+    let f = forest("ark-1")
+    let wide = bdi.grid.width(DRAWN_POLLED)
+    assert foot_of(f, polled, wide) == DRAWN_POLLED && foot_of(f, polled, wide - 1).starts_with("⚠ polling for changes")
+    for width in [wide, 60] { assert drawn_runs(f.foot(polled, width), width)[0].pen.fg == .Basic(3) }
+}
+
+test "the keys are drawn whole beside a notice, or not at all" {
+    let f = forest("ark-1")
+    let foot = Foot { notices: [.AgentsUnknown] }
+    let room = bdi.grid.width(DRAWN_NOBODY) + GAP + bdi.grid.width(KEYS)
+    assert foot_of(f, foot, room) == "$DRAWN_NOBODY  $KEYS" && foot_of(f, foot, room - 1) == DRAWN_NOBODY && foot_of(f, foot, 40) == "⚠ agents unknown"
+}
+
+test "what a key came to is said between a notice and the keys, whole or not at all" {
+    let f = forest("ark-1")
+    let foot = Foot { notices: [.AgentsUnknown], said: .Some("ark · ark-1 · the only match") }
+    let room = bdi.grid.width(DRAWN_NOBODY) + GAP + 28 + GAP + bdi.grid.width(KEYS)
+    assert foot_of(f, foot, room) == "$DRAWN_NOBODY  ark · ark-1 · the only match  $KEYS"
+    assert foot_of(f, foot, room - 1) == "$DRAWN_NOBODY${spaces(room - 1 - bdi.grid.width(DRAWN_NOBODY) - bdi.grid.width(KEYS))}$KEYS"
+}
+
+test "the prompt's cursor is where the reader types, and on the row however long the text" {
+    let f = forest("ark-1")
+    for (typed, edits, width, column) in [("grv-1", 0u64, 60u64, 6u64), ("grv-1", 2, 60, 4), ("grv-1", 5, 60, 1), ("a rope longer than the row", 0, 12, 11)] {
+        let query = Query {}
+        let _ = query.edit(.Insert(typed.clone()))
+        for _i in 0..edits { let _ = query.edit(.Back) }
+        assert f.draw(.{ columns: width, rows: 10 }, [.No], Foot { prompt: .Some(query) }, NOON).cursor == .Some(.{ column, row: 9 })
+    }
+    assert f.draw(.{ columns: 60, rows: 10 }, [.No], Foot {}, NOON).cursor.is_none()
+}

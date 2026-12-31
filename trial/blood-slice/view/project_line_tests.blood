@@ -1,0 +1,112 @@
+/// What the line of a project says of its trees, and of how lately and how well it was read.
+namespace bdi.view
+
+const DRAWN_BUSY: str = "ark-1\nark-1.1 ^ark-1 @p1\nark-1.2 ^ark-1 @p2\nark-1.3 ^ark-1 claimed\nark-1.4 ^ark-1 closed"
+
+priv fn drawn_later(millis: i64) -> std.time.Timestamp { .{ ns: NOON.ns + millis * 1_000_000 } }
+
+/// A forest of ark, holding a root its tracker does not where `is_whole` is false.
+priv fn drawn_ark(holds: str, is_whole: bool) -> Forest {
+    let projects = staged(holds)
+    let config = configured(projects)
+    if !is_whole { config.projects[0].explicit_roots = ["ark-7"] }
+    Forest.new(look_with(projects, [], config), .All)
+}
+
+test "a project says how much is done, how many are on it and how much is wrong, and nothing of none" {
+    assert at_width(first_line(forest(DRAWN_BUSY), .No, NOON), 44) == "▾ ark  ✓ 0s ago           1/5  2 agents  ⚠ 1"
+    assert at_width(first_line(forest("ark-1\nark-1.1 ^ark-1 closed"), .No, NOON), 30) == "▾ ark  ✓ 0s ago            1/2"
+    // A claim nobody is on is trouble, and is not an agent.
+    assert at_width(first_line(forest("ark-1 claimed"), .No, NOON), 60).ends_with("  0/1  ⚠ 1")
+    assert at_width(first_line(forest(DRAWN_BUSY), .No, NOON), 4) == "▾ a…"
+}
+
+test "the mark says what is happening to a project now, and only then how it was read" {
+    for (asking, mark, mark_of_a_refusal) in [(Asking.No, "✓", "⚠"), (.Yes, "⠴", "⠴"), (.Unanswered, "⠿", "⠿"), (.Lapsed, "?", "⚠")] {
+        // Nothing after the mark moves.
+        for (is_whole, shown) in [(true, mark.clone()), (false, mark_of_a_refusal.clone())] {
+            assert at_width(first_line(drawn_ark(DRAWN_BUSY, is_whole), asking, drawn_later(30_000)), 45) == "▾ ark  $shown 30s ago           1/5  2 agents  ⚠ 1"
+        }
+    }
+}
+
+test "a project nobody has heard from says it is being asked, or that nobody answers, over no age" {
+    let unread = Forest.new(look(staged("?")), .All)
+    assert at_width(first_line(unread, .No, NOON), 60) == "▾ ark" && at_width(first_line(unread, .Unanswered, NOON), 60) == "▾ ark  ⠿"
+    assert at_width(first_line(unread, .Yes, NOON), 60) == "▾ ark  ⠋"
+}
+
+test "each project answers for itself" {
+    let projects = with("ark-1", "dun", "dun-1")
+    let config = configured(projects)
+    config.projects[1].explicit_roots = ["dun-7"]
+    let f = Forest.new(look_with(projects, [], config), .All)
+    for (asking, ark, dun) in [([Asking.Unanswered, .No], "⠿", "⚠"), ([.No, .Lapsed], "✓", "⚠"), ([.Yes, .Yes], "⠴", "⠴"), ([.Unanswered, .Unanswered], "⠿", "⠿")] {
+        let screen = f.draw(.{ columns: 40, rows: 10 }, asking.to_vec(), Foot {}, drawn_later(30_000))
+        assert screen.row(0).starts_with("▾ ark  $ark 30s ago") && screen.row(2).starts_with("▾ dun  $dun 30s ago")
+    }
+}
+
+test "how a project was read is dim, and a mark that asks to be looked at is not" {
+    let now = drawn_later(30_000)
+    for (asking, is_whole, mark) in [(Asking.No, true, "✓"), (.Unanswered, true, "⠿"), (.Lapsed, true, "?"), (.No, false, "⚠")] {
+        let runs = drawn_runs(first_line(drawn_ark("ark-1", is_whole), asking, now), 60)
+        let age = runs.filter { run => run.said.contains("30s ago") }
+        assert age.len() == 1 && age[0].pen.fg == .Basic(8)
+        assert runs.any { run => run.said.starts_with(mark) && run.pen.fg == (if mark == "✓" { bdi.grid.Color.Basic(8) } else { .Basic(3) }) }
+    }
+    assert drawn_runs(first_line(drawn_ark("ark-1", true), .Yes, now), 60).any { run => run.said.contains("⠴ 30s ago") && run.pen.fg == .Basic(8) }
+}
+
+priv fn turning_mark(now: std.time.Timestamp) -> str { at_width(first_line(Forest.new(look(staged("?")), .All), .Yes, now), 60)["▾ ark  ".len()..].clone() }
+
+test "the mark turns through each of its frames before it comes round, and stands still within one" {
+    let seen: Set<str> = Set.new()
+    for frame in 0i64..10 {
+        let mark = turning_mark(drawn_later(frame * 80))
+        assert bdi.grid.width(mark) == 1 && seen.insert(mark.clone()) && turning_mark(drawn_later(frame * 80 + 79)) == mark
+    }
+    assert turning_mark(drawn_later(800)) == turning_mark(drawn_later(0))
+    for mark in ["✓", "⠿", "?", WARNING] { assert bdi.grid.width(mark) == 1 }
+}
+
+test "what a project says of itself stands for just as long as the screen says it does" {
+    let f = forest("ark-1")
+    for after in [0i64, 1, 37, 79, 80, 500, 960, 999, 1_500, 59_000, 60_000, 61_000, 3_599_000, 3_601_000, 86_400_000, -30_000] {
+        for asking in [Asking.No, .Yes, .Unanswered, .Lapsed] {
+            let holds = f.holds_for([asking], drawn_later(after)) ?? std.time.millis(0)
+            let millis = holds.ns / 1_000_000
+            assert millis > 0
+            let said = at_width(first_line(f, asking, drawn_later(after)), 60)
+            assert at_width(first_line(f, asking, drawn_later(after + millis - 1)), 60) == said
+            // A clock that has been put back says nothing new until it has caught up.
+            if after >= 0 { assert at_width(first_line(f, asking, drawn_later(after + millis)), 60) != said }
+        }
+    }
+    let day: i64 = 86_400_000
+    assert f.holds_for([.No], drawn_later(day)) == .Some(std.time.millis(day)) && (f.holds_for([.Yes], drawn_later(day)) ?? std.time.millis(day)).ns <= std.time.millis(80).ns
+    assert f.holds_for([.No], drawn_later(960)) == .Some(std.time.millis(40)) && f.holds_for([.Yes], drawn_later(960)) == .Some(std.time.millis(40))
+}
+
+test "a root nobody holds is told where the beads are, its reason under their titles" {
+    let projects = staged("ark-1.10\nark-2")
+    let config = configured(projects)
+    config.projects[0].explicit_roots = ["ark-7"]
+    let f = Forest.new(look_with(projects, [pane_at("p8", "/srv/ark")], config), .All)
+    assert lines_as_drawn(f).slice(1, 5) == [
+        "  ├── ⚠ ark-7     no such bead in this tracker · check the config or command line", "  ├── ○ ark-1.10  The ark-1.10", "  ├── ○ ark-2     The ark-2", "  └── ⚠ 1 unclaimed pane",
+    ].to_vec()
+    let missing = drawn_line_at(f, "ark-7", 24)
+    assert missing.contains("ark-7     no su…") && drawn_line_at(f, "ark-7", 14).contains("ark-7") && !drawn_line_at(f, "ark-7", 200).contains("0/")
+}
+
+/// The line that says `words` with room for all of it, as it is drawn in `width` columns.
+priv fn drawn_line_at(f: Forest, words: str, width: u64) -> str {
+    let row = f.laid.first()
+    while row is .Some(on) {
+        let line = f.line(on, [.No for _p in f.ground.seen.read_at], NOON)
+        if at_width(line, 200).contains(words) { return at_width(line, width) }
+        row = f.laid.after(on)
+    }
+    ""
+}

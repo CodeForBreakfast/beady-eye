@@ -1,0 +1,109 @@
+/// The words for what can go wrong, each told apart from the rest.
+namespace bdi.view
+
+priv fn drawn_differ(said: Vec<str>) -> bool {
+    let all: Set<str> = Set.new()
+    for one in said {
+        if one.trim().is_empty() || !all.insert(one.clone()) { return false }
+    }
+    true
+}
+
+test "each way a tracker is not read is told in words of its own, with the command and what it came to" {
+    let command = "--readonly list --json"
+    let timed_out = "dial tcp 192.0.2.7:3306: i/o timeout"
+    let all: [(bdi.run.Failure, str); 11] = [
+        (.Auth { command: command.clone() }, "the tracker rejected the credential · bd --readonly list --json"),
+        (.Unanswered { command: command.clone(), said: timed_out, at_cap: false }, "the tracker did not answer · bd --readonly list --json · dial tcp 192.0.2.7:3306: i/o timeout"),
+        (.Unplaced { command: command.clone(), said: "Error: the ledger is sealed\n (asked with <redacted>)" }, "bd failed for a reason bdi cannot place · bd --readonly list --json · Error: the ledger is sealed (asked with <redacted>)"),
+        (.Unsupported { command: command.clone() }, "the tracker did not answer · bd --readonly list --json"),
+        (.UnknownFlag { command: command.clone() }, "bd rejected a flag bdi uses · bdi needs bd 1.1.0 or newer · bd --readonly list --json"),
+        (.NotInstalled { command: command.clone(), error: "No such file" }, "bd is not installed · bd --readonly list --json"),
+        (.Unstartable { command: command.clone(), error: "Too many open files (os error 24)" }, "bd could not be started · bd --readonly list --json · Too many open files (os error 24)"),
+        (.InstalledUnstartable { command: command.clone(), error: "Permission denied (os error 13)" }, "bd is installed but could not be started · bd --readonly list --json · Permission denied (os error 13)"),
+        (.Unreadable { read: "list", cause: "invalid type: null, expected a string at line 1 column 25" }, "bdi could not understand bd's answer · bd list · invalid type: null, expected a string at line 1 column 25"),
+        (.Unreadable { read: "", cause: "" }, "bdi could not understand bd's answer"),
+        (.Gone { command: command.clone(), said: "table not found" }, "bd failed for a reason bdi cannot place · bd --readonly list --json · table not found"),
+    ]
+    let told: Vec<str> = []
+    for (failure, said) in all {
+        assert not_read(.Refused(failure.clone())) == said && !said.contains("\n")
+        told.push(said.clone())
+    }
+    told.push(not_read(.Unopened(.NoCredential)))
+    told.push(not_read(.Unopened(.NoEnvironment { error: .None })))
+    told.push(not_read(.Unopened(.NoEnvironment { error: .Some("Too many open files (os error 24)") })))
+    assert drawn_differ(told) && told[13] == "could not set up this project's environment · nothing was read · Too many open files (os error 24)"
+}
+
+test "where no bd was run neither bd nor the tracker is blamed, and no program is named" {
+    for why in [bdi.environment.Unopened.NoCredential, .NoEnvironment { error: .None }] {
+        let said = not_read(.Unopened(why.clone()))
+        assert said.ends_with("nothing was read") && said.contains("this project's")
+        for named in ["bd", "tracker", "direnv", "nix", "mise", "sh ", "bash"] { assert !said.contains(named) }
+    }
+}
+
+priv fn drawn_refused(by: bdi.model.Conflict) -> str { anomalies([.OrphanClaim { refused: .Some(by.clone()) }]) }
+
+test "a claim given no agent says what refused it" {
+    let bead = bdi.model.BeadKey { project: "ark", id: "ark-1" }
+    let two: Vec<bdi.model.BeadKey> = [bead.clone(), bdi.model.BeadKey { project: "ark", id: "ark-2" }]
+    let elsewhere = bdi.model.Conflict.PaneInAnotherProject { bead: bead.clone(), pane: moored("p1"), pane_project: .Some("dun") }
+    let told: Vec<str> = [
+        anomalies([.OrphanClaim { refused: .None }]), drawn_refused(elsewhere),
+        drawn_refused(.PaneInAnotherProject { bead: bead.clone(), pane: moored("p1"), pane_project: .None }),
+        drawn_refused(.SeveralBeadsNameOnePane { pane: moored("p1"), caption: .None, beads: two.clone() }),
+        drawn_refused(.PaneIdInSeveralSessions { bead: bead.clone(), pane_id: "p1", sessions: ["default", "quay"] }),
+        drawn_refused(.SeveralBeadsNameOneAgentSession { agent_session: "s1", pane: moored("p1"), caption: .None, beads: two }),
+        drawn_refused(.AgentSessionInSeveralPanes { bead: bead.clone(), agent_session: "s1", panes: [moored("p1"), moored("p2")] }),
+        drawn_refused(.PaneHoldsAnotherAgentSession { bead, pane: moored("p1"), agent_session: "s1", pane_agent_session: "s2" }),
+    ]
+    assert told == [
+        "⚠ claimed · no live pane", "⚠ claimed · its pane is in dun", "⚠ claimed · its pane is in no configured project", "⚠ claimed · 2 beads claim its pane", "⚠ claimed · its pane id is in 2 sessions",
+        "⚠ claimed · 2 beads claim its agent session", "⚠ claimed · its agent session is in 2 panes", "⚠ claimed · its pane holds another agent session",
+    ].to_vec()
+    assert anomalies([.StaleClaim { days: 1 }]) == "⚠ claimed · untouched for 1 day" && anomalies([.StaleClaim { days: 58 }]) == "⚠ claimed · untouched for 58 days"
+    assert anomalies([.StalePane]) == "⚠ closed · its pane is still open"
+}
+
+test "an agent session claimed twice, or held twice, names each side, and a silent pane is quoted as nothing" {
+    let bead = bdi.model.BeadKey { project: "ark", id: "ark-1" }
+    let two: Vec<bdi.model.BeadKey> = [bead.clone(), bdi.model.BeadKey { project: "dun", id: "dun-1" }]
+    assert conflict(.SeveralBeadsNameOneAgentSession { agent_session: "s1", pane: moored("p1"), caption: .Some("tidying"), beads: two.clone() })
+        == "the agent session in pane p1 in default “tidying” is claimed by 2 beads: ark · ark-1, dun · dun-1 · none is shown on it"
+    assert conflict(.AgentSessionInSeveralPanes { bead: bead.clone(), agent_session: "s1", panes: [moored("p1"), moored("p2")] })
+        == "ark · ark-1: its agent session is in 2 panes: p1 in default, p2 in default · cannot tell which is meant"
+    assert conflict(.SeveralBeadsNameOnePane { pane: moored("p1"), caption: .None, beads: two }) == "pane p1 in default is claimed by 2 beads: ark · ark-1, dun · dun-1 · none is shown on it"
+    assert conflict(.PaneInAnotherProject { bead, pane: moored("p1"), pane_project: .Some("dun") }) == "ark · ark-1: its pane p1 in default is in dun, not this project"
+}
+
+test "each reason a bead waited on is not drawn is said its own way, and names where it may be" {
+    let s = look(with("ark-1", "dun", "?"))
+    let (ark, dun): (bdi.config.ProjectAt, bdi.config.ProjectAt) = (.{ at: 0 }, .{ at: 1 })
+    let told: Vec<str> = [unreachable(s.report.answers, why) for why in [bdi.model.Unreachable.NotHeld([ark, dun]), .HeldBySeveral([ark, dun]), .NotRead([ark, dun]), .HeldByUnread(dun), .Unconfigured]]
+    assert told == [
+        "no such bead in ark, dun", "2 projects have a bead with this id: ark, dun · cannot tell which is meant", "not found · projects not read: ark, dun", "in dun, which was not read", "not in any configured project",
+    ].to_vec()
+}
+
+test "one of a thing is told in the singular, and more in the plural" {
+    for (one, many) in [
+        (projects_not_read(1), projects_not_read(2)), (conflicting(1), conflicting(2)), (hidden_trees(1, 0), hidden_trees(2, 0)), (hidden_trees(1, 1), hidden_trees(2, 1)),
+        (unconfigured(1), unconfigured(2)), (looped(1), looped(2)), (elided(1), elided(2)), (unfinished_beneath(1), unfinished_beneath(2)), (to_check(1), to_check(2)),
+    ] {
+        let is_plural = false
+        for plural in ["projects ", "claims", "trees", "panes", "beads"] {
+            assert !one.contains(plural)
+            if "$many ".contains(plural) { is_plural = true }
+        }
+        assert one.starts_with("1 ") && many.starts_with("2 ") && is_plural
+    }
+    assert hidden_trees(4, 0) == "4 trees with no live agent" && hidden_trees(4, 2) == "4 trees with no live agent · 2 with findings"
+}
+
+test "each notice is told apart from the rest, in full and in brief" {
+    let all: Vec<Notice> = [.AgentsUnknown, .SessionUnanswered("quay"), .NotHearingOfChanges, .NamedWithoutGit]
+    assert drawn_differ([notice(one) for one in all]) && drawn_differ([notice_briefly(one) for one in all])
+    for one in all { assert bdi.grid.width(notice_briefly(one)) < bdi.grid.width(notice(one)) }
+}

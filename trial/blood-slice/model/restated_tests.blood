@@ -1,0 +1,4 @@
+namespace bdi.model
+
+/// Says `facts` of a bead in place of what was made of it, for a test of what is said of them.
+pub fn Snapshot.restate(mut s: Snapshot, b: BeadAt, facts: Facts) { s.facts[b.project.at][b.at] = facts.clone() }
