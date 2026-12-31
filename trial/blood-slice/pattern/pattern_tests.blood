@@ -65,3 +65,5 @@ test "what is no pattern is refused" {
     let sources: Vec<str> = ["(", ")", "[a", "*a", "a{3,1}", "a{2000}", "(?<a>x)(?<a>y)", r"\", r"\q", "[z-a]", "(?k)", "(?<>x)"]
     for source in sources { assert refused(source) }
 }
+
+test "the flag that asks for Unicode is taken and changes nothing" { assert Pattern.new(r"(?-u:\b)ark")?.is_match("an ark") }

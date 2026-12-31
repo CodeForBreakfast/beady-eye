@@ -347,7 +347,8 @@ priv fn flags(mut r: Reader) -> bool fails { NoPattern } {
             r.flags.lazy = on
         } else if c == 'x' {
             r.flags.spaced = on
-        } else {
+        } else if c != 'u' {
+            // `u` is taken and changes nothing, as `regex-lite` has it.
             fail NoPattern { why: "unrecognized inline flag" }
         }
     }
