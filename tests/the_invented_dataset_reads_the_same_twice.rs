@@ -172,10 +172,28 @@ fn assert_two_runs_write_the_same(size: Size, asked: &str) {
 /// one that stands still on the hour leaves it at this.
 const BEING_READ: &str = "⠋";
 
-/// The whole screen, once no project on it is being read and `bdi` has drawn
-/// the last of what it read.
-fn drawn_once_all_is_read(bdi: &mut Driven) -> Vec<u8> {
-    bdi.read_until(BEING_READ.as_bytes(), PATIENCE);
+/// What `bdi` writes to draw a frame that changes nothing, which is also how
+/// every other frame here ends.
+const NOTHING_CHANGED: &[u8] = b"\x1b[39m\x1b[49m\x1b[59m\x1b[0m\x1b[?25l";
+
+/// `screen` without the frames after it that change nothing. A frame `bdi`
+/// was about to draw takes the terminal's new size with it, so the one it
+/// then draws for the resize can be empty.
+fn as_first_drawn(screen: &[u8]) -> Vec<u8> {
+    let mut drawn = screen;
+    while let Some(before) = drawn.strip_suffix(NOTHING_CHANGED) {
+        drawn = before;
+    }
+    drawn.to_vec()
+}
+
+/// The whole screen, once `ready` says a drawing of it shows what was waited
+/// for and `bdi` has drawn the last of what followed.
+///
+/// `bdi` draws a frame for each key, and a loaded machine can hold it between
+/// two of them for longer than any quiet waited for, so quiet alone does not
+/// say that the keys typed have all been answered.
+fn drawn_once(bdi: &mut Driven, waited_for: &str, ready: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     let mut drawn_at = |rows| {
         bdi.settle(Duration::from_millis(500), PATIENCE);
         let resized = bdi.resize(rows, COLS);
@@ -183,13 +201,24 @@ fn drawn_once_all_is_read(bdi: &mut Driven) -> Vec<u8> {
     };
     let giving_up = Instant::now() + PATIENCE;
     loop {
-        let drawn = terminal::rows_drawn(&drawn_at(ROWS - 2)).join("\n");
+        let drawn = drawn_at(ROWS - 2);
         let screen = drawn_at(ROWS - 1);
-        if !drawn.contains(BEING_READ) {
-            return screen;
+        if ready(&drawn) {
+            return as_first_drawn(&screen);
         }
-        assert!(Instant::now() < giving_up, "still being read: {drawn}");
+        assert!(
+            Instant::now() < giving_up,
+            "never {waited_for}: {}",
+            terminal::rows_drawn(&drawn).join("\n")
+        );
     }
+}
+
+fn drawn_once_all_is_read(bdi: &mut Driven) -> Vec<u8> {
+    bdi.read_until(BEING_READ.as_bytes(), PATIENCE);
+    drawn_once(bdi, "read every project", |screen| {
+        !terminal::rows_drawn(screen).join("\n").contains(BEING_READ)
+    })
 }
 
 /// The screen once every project is read, and again after folding, moving,
@@ -204,9 +233,10 @@ fn screens(size: Size) -> [Vec<u8>; 2] {
         let typed = bdi.send(keys.as_bytes());
         bdi.answer_to(typed, PATIENCE);
     }
-    bdi.settle(Duration::from_millis(500), PATIENCE);
-    let resized = bdi.resize(ROWS, COLS);
-    [read, bdi.answer_to(resized, PATIENCE)]
+    let moved = drawn_once(&mut bdi, "opened the bead found", |screen| {
+        terminal::window_over(screen).is_some()
+    });
+    [read, moved]
 }
 
 fn assert_two_trees_are_drawn_the_same(size: Size) {
