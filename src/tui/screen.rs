@@ -23,6 +23,7 @@ use ratatui::layout::Rect;
 use ratatui::{Frame, Terminal};
 
 use crate::app::{Awaited, Focused, Looked};
+use crate::clock;
 use crate::collect::comments::{Commented, Comments};
 use crate::collect::panes::{Answer, Panes};
 use crate::collect::picture::{Fetched, Fetches};
@@ -1631,7 +1632,7 @@ impl Shown {
         let Ok(surface) = show::surface(stored, &node.id, self.show.touched(node, stored)) else {
             return false;
         };
-        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let at = clock::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let operated = surface.operated(&pressed, &at, self.show.words(&bead));
         if operated == Operated::Nothing {
             return true;
@@ -1762,7 +1763,7 @@ impl Shown {
         let Some(typing_at) = typing_at else {
             return;
         };
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let now = clock::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let moved = stored.zip(typing_at).and_then(|(stored, at)| {
             let surface = show::surface(stored, &node.id, self.show.touched(node, stored)).ok()?;
             surface
@@ -1922,7 +1923,7 @@ impl Shown {
     fn view_the_selected(&mut self) {
         self.viewing = self.selected_bead().cloned().map(|bead| Viewing {
             bead,
-            since: Utc::now(),
+            since: clock::now(),
             listed_before: self.forest.snapshot().agents_listed_at,
         });
         self.settle_release();
@@ -1936,7 +1937,7 @@ impl Shown {
             return false;
         };
         let listed_at = self.forest.snapshot().agents_listed_at;
-        let listed = viewing.has_agents_listed(listed_at, Utc::now());
+        let listed = viewing.has_agents_listed(listed_at, clock::now());
         self.unread.agents_listed(listed);
         offered != self.offers_a_release()
     }

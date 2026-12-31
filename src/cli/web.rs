@@ -20,6 +20,7 @@ use crate::app::{
     armed_unread, Arming, Awaited, Collection, Outstanding, Parses, Refreshing, Reload, Reloaded,
     CHECKED_EVERY,
 };
+use crate::clock;
 use crate::collect::agents::{Agents, Unasked};
 use crate::collect::bd::{self, Write};
 use crate::collect::changes::{self, Heard, Report, Reported, Socket};
@@ -156,7 +157,7 @@ impl Latest {
     fn after(&self, seen: Option<DrawnFrom>, until: Instant) -> Option<(Held, DrawnFrom)> {
         let mut held = self.held();
         loop {
-            let now = Utc::now();
+            let now = clock::now();
             let from = held.drawn_from(now);
             if Some(from) != seen {
                 return Some((held.clone(), from));
@@ -325,7 +326,7 @@ pub(super) fn web(
             CHECKED_EVERY,
             cfg.clone(),
             each_addressable(parses_as_launched(cwd, reading(view), view.beads.clone())),
-            Utc::now(),
+            clock::now(),
         )
     });
     let listener = match listen {
@@ -551,7 +552,7 @@ fn keep_reading(
     let mut collection = Collection::default();
     let mut broken = false;
     loop {
-        let now = Utc::now();
+        let now = clock::now();
         if let Some(reload) = &mut reload {
             taken_up(latest, &mut refreshing, reload, arms, &mut broken, now);
         }
@@ -635,7 +636,7 @@ fn read_what_is_due(
         &snapshot.speaks_until,
         &snapshot.vouched_elsewhere,
         &snapshot.failed_projects,
-        Utc::now(),
+        clock::now(),
     );
     latest.change(|held| {
         held.snapshot = Some(snapshot);
@@ -1019,9 +1020,10 @@ fn drawn(
         },
         ..asked.clone()
     };
+    let at = clock::now();
     let drawn = html::Drawn {
-        at: Utc::now(),
-        offset: Local::now().offset().fix(),
+        at,
+        offset: at.with_timezone(&Local).offset().fix(),
         collecting: Vec::from_iter(held.collecting.clone()),
         lapsed: held.lapsed.clone(),
         writes,

@@ -16,6 +16,7 @@
 
 pub mod cli;
 
+mod clock;
 mod tui;
 
 #[cfg(feature = "testing")]

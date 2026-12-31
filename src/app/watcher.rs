@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::clock;
 use crate::collect::changes::{self, Heard, Reported};
 use crate::config::Reach;
 use crate::model::snapshot::TrackerFailure;
@@ -849,13 +850,13 @@ fn serve_until_it_stops_reading(
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|asked| match asked {
-                    Asked::Watch(watch) => locked(hold).watch(consumer, &watch, Utc::now()),
+                    Asked::Watch(watch) => locked(hold).watch(consumer, &watch, clock::now()),
                     Asked::Unwatch { project, id } => locked(hold).unwatch(consumer, &project, &id),
                 })
                 .err()
                 .map(|refusal| watching::refused_line(line, refusal)),
             _ => {
-                let told_at = Utc::now();
+                let told_at = clock::now();
                 // Held while the source is told, so the read a write asks
                 // for cannot come back before the write is recorded.
                 let mut held = locked(hold);

@@ -17,6 +17,7 @@ use crate::app::{
     Hold, Parses, ReadingTrackers, Reload, Watching, CHECKED_EVERY,
 };
 use crate::app::{Asked, Wanted};
+use crate::clock;
 use crate::collect::agents::Agents;
 use crate::collect::bd;
 use crate::collect::changes;
@@ -501,6 +502,7 @@ struct Settled {
 
 pub fn run() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
+    clock::stop_where_the_environment_says()?;
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match &cli.passing {
@@ -590,7 +592,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     .caching_environments(EnvironmentCache::here()),
             ),
             filter,
-            Utc::now(),
+            clock::now(),
         );
         snapshot.narrow_to(&cfg.roots.named_beads());
         say_what_is_behind(&snapshot);
@@ -604,7 +606,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             where_this_machine_watches(&cfg).as_deref(),
             &RealRunner,
             EnvironmentCache::here(),
-            Utc::now(),
+            clock::now(),
         );
         say_what_is_behind(&snapshot);
         print_document(&beads_document(
@@ -654,7 +656,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 Reading::asked_for(&cli.view),
                 cli.view.beads.clone(),
             ),
-            Utc::now(),
+            clock::now(),
         )
     });
     let mut collection = crate::app::Collection::default();
@@ -718,15 +720,15 @@ pub fn run() -> anyhow::Result<ExitCode> {
                     trackers.asks_again();
                 }
                 let collected =
-                    collection.collect(&cfg, &listing, &*trackers, &wanted, filter, Utc::now());
+                    collection.collect(&cfg, &listing, &*trackers, &wanted, filter, clock::now());
                 Some(collected.into())
             }
             Asked::Focused(focused) => {
                 collection.told(focused);
-                let redrawn = collection.redraw(&cfg, &listing, &*trackers, filter, Utc::now());
+                let redrawn = collection.redraw(&cfg, &listing, &*trackers, filter, clock::now());
                 Some(redrawn.into())
             }
-            Asked::Look => Some(collection.look(&cfg, &listing, &*trackers, filter, Utc::now())),
+            Asked::Look => Some(collection.look(&cfg, &listing, &*trackers, filter, clock::now())),
         }),
         commenting,
         reload,

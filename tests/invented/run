@@ -1,0 +1,48 @@
+#!/bin/sh
+# Run an executable against the invented dataset this file sits in.
+#
+#   sh <dataset>/run <executable> [argument...]
+#
+# The executable is handed the dataset's home, the bd and herdr that answer
+# from its files, the clock held at one instant, and nothing else of the
+# environment this was called from. docs/invented-dataset.md says what the
+# executable has to do about the clock.
+#
+# Plain `sh`, and POSIX, for the reason the bd stand-in beside it gives.
+set -eu
+
+dataset=$(cd "$(dirname "$0")" && pwd)
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: sh $0 <executable> [argument...]" >&2
+  exit 2
+fi
+
+# Looked for before the directory and the PATH below change what it names.
+if ! executable=$(command -v "$1"); then
+  echo "$0: there is no executable $1" >&2
+  exit 127
+fi
+case $executable in
+  /*) ;;
+  *) executable=$PWD/$executable ;;
+esac
+shift
+
+# Outside every project, so an executable that reads the project it was
+# started in reads them all.
+cd "$dataset/home"
+
+exec env -i \
+  HOME="$dataset/home" \
+  PATH="$dataset/bin:$PATH" \
+  TERM=xterm-256color \
+  LANG=C.UTF-8 \
+  TZ=UTC \
+  BDI_CLOCK_STANDS_AT="$(cat "$dataset/clock")" \
+  BDI_SHIM_BD_ANSWERS="$dataset/bd" \
+  BDI_SHIM_BD_UNANSWERED="$dataset/bd-unanswered" \
+  BDI_SHIM_HERDR_SESSIONS="$dataset/herdr/sessions.json" \
+  BDI_SHIM_HERDR_AGENTS="$dataset/herdr/agents" \
+  BDI_SHIM_HERDR_VISIBLE="$dataset/herdr/pane.txt" \
+  "$executable" "$@"

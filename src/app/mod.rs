@@ -127,9 +127,9 @@ pub(crate) mod fixtures {
     /// the first time `sends` is called, so a test that drives the loop over a
     /// fixed list of events and stops sees it sent.
     ///
-    /// A window of nothing is a setting `bdi` could be run at rather than a
-    /// stand-in: `WINDOW` is the only value production uses, and the tests
-    /// that are about the window say so by naming one.
+    /// A window of nothing is what `bdi` runs at by a clock that stands
+    /// still, rather than a stand-in, and the tests that are about the window
+    /// say so by naming one.
     pub(crate) fn at_once() -> Outstanding {
         Outstanding::waiting(PATIENCE, TimeDelta::zero())
     }

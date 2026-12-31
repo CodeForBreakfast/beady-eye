@@ -122,6 +122,15 @@ title    = ["title", "badges"]
 state    = ["progress", "agent", "anomalies"]
 ```
 
+## Making a run repeatable
+
+`BDI_CLOCK_STANDS_AT` is an environment variable rather than a key. Set to an
+instant such as `2026-06-01T12:00:00Z`, it is the time `bdi` takes it to be for
+the whole run, so two runs over the same beads and agents write the same
+output. Projects are not polled under it, though `bdi gates` still looks at its
+gates every `[gates] poll_seconds`. [The invented
+dataset](invented-dataset.md#holding-the-clock-still) has the whole of it.
+
 ## Which projects a run reads
 
 With a config naming several projects, the directory you start in decides.

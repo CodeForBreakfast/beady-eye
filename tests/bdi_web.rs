@@ -111,6 +111,28 @@ fn a_web_with_no_socket_to_hear_on_stays_up_and_answering() {
     assert_eq!(get(&address, "/").0, "HTTP/1.1 200 OK");
 }
 
+/// A page drawn at one instant reads the same whatever time of year it is
+/// drawn in, so the offset is the one in force at that instant.
+#[test]
+fn a_page_drawn_by_a_held_clock_gives_times_in_that_instants_own_offset() {
+    let home = a_home_naming_one_project("web-held-clock");
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(THE_DESCRIBED_SUBTREE);
+    for (instant, local) in [
+        ("2026-01-15T12:00:00Z", "07:00:00"),
+        ("2026-07-15T12:00:00Z", "08:00:00"),
+    ] {
+        let exported = [
+            ("BDI_CLOCK_STANDS_AT", instant),
+            ("TZ", "EST5EDT,M3.2.0,M11.1.0"),
+        ];
+        let (_web, address) = bdi_web(&home, &tracker, &[], None, &exported);
+        until_it_has_read(&address);
+        let (_, page) = get(&address, "/");
+        assert!(page.contains(local), "no {local} at {instant} in {page}");
+    }
+}
+
 /// What a reader of a server's stderr relies on: a report that its socket
 /// cannot take connections, waiting on a stderr nobody reads, leaves the
 /// server saying the rest of what it has to say, and reading on after it.

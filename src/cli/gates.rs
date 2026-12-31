@@ -20,6 +20,7 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 
 use crate::app::gates::{Found, Kept, Read};
+use crate::clock;
 use crate::collect::bd;
 use crate::collect::changes;
 use crate::collect::environment::EnvironmentCache;
@@ -173,13 +174,13 @@ pub(super) fn settle(
                 &cfg.gates,
                 &told,
                 now,
-                Utc::now(),
+                clock::now(),
                 cfg.changes.covered_for(),
             );
             next_look = Instant::now() + cfg.gates.poll();
             settling
-        } else if deadline.is_some_and(|deadline| deadline <= Utc::now()) {
-            kept.timers_run_out(&trackers, &cfg.gates, Utc::now())
+        } else if deadline.is_some_and(|deadline| deadline <= clock::now()) {
+            kept.timers_run_out(&trackers, &cfg.gates, clock::now())
         } else if std::mem::take(&mut a_change_is_owed_a_turn) && change_waiting.taken() {
             hear(&mut kept, &heard, Instant::now());
             kept.changed(&trackers, &cfg.gates)
@@ -467,7 +468,7 @@ fn waited_out(resets: Option<DateTime<Utc>>) -> Instant {
 
 /// The instant the clock reads `at`, or now where that has passed.
 fn instant_of(at: DateTime<Utc>) -> Instant {
-    Instant::now() + (at - Utc::now()).to_std().unwrap_or(Duration::ZERO)
+    Instant::now() + (at - clock::now()).to_std().unwrap_or(Duration::ZERO)
 }
 
 /// The secret, from `file` where one is named and from what

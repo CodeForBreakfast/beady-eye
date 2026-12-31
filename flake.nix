@@ -48,8 +48,9 @@
       # tests/shims/ and the fixture surfaces beside the A2UI convention page,
       # whose README stays out. benches/ is here because Cargo.toml declares a
       # bench target, and cargo refuses a manifest whose target file is missing.
+      # examples/ is here so that the checks compile what is in it.
       a2uiFixtures = nixpkgs.lib.fileset.fileFilter (file: file.hasExt "json") ./docs/a2ui-fixtures;
-      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches a2uiFixtures ];
+      source = sourceOf [ ./Cargo.toml ./Cargo.lock ./src ./tests ./benches ./examples a2uiFixtures ];
 
       # The crate names the version once. The release tag is cut from it and
       # this output is compared against it before anything is published, so a

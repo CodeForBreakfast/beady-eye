@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{a_pty, bdi_on, ENTER_ALTERNATE_SCREEN};
+use super::{a_pty, bdi_on, drawing_on, ENTER_ALTERNATE_SCREEN};
 
 /// Long enough that a wait reaching it means something is wrong, and short
 /// enough that the harness above the suite does not give up first. Never
@@ -106,7 +106,9 @@ pub struct Driven {
     terminal: Arc<OwnedFd>,
     /// The far end of `terminal`, which is `bdi`'s.
     their_end: PathBuf,
-    home: PathBuf,
+    /// The home to clear away once the test is done with it, where it was
+    /// made for this run alone.
+    home: Option<PathBuf>,
     started: Instant,
     said: Arc<Mutex<Vec<Said>>>,
     draining: Arc<AtomicBool>,
@@ -151,8 +153,14 @@ impl Driven {
         Self::on_a_pty(rows, cols, home, &[], environment, held_back)
     }
 
-    /// Everything the three above have in common: the pty, the `bdi` on it,
-    /// and the thread draining it from the moment it starts.
+    /// The same, started by a command of the test's own, which says for
+    /// itself what `bdi` runs with. Nothing is cleared away after it.
+    pub fn started_by(command: std::process::Command, rows: u16, cols: u16) -> Self {
+        Self::drained(rows, cols, None, Duration::ZERO, |theirs| {
+            drawing_on(theirs, command)
+        })
+    }
+
     fn on_a_pty(
         rows: u16,
         cols: u16,
@@ -161,9 +169,23 @@ impl Driven {
         environment: &[(String, String)],
         held_back: Duration,
     ) -> Self {
+        Self::drained(rows, cols, Some(home.clone()), held_back, |theirs| {
+            bdi_on(theirs, &home, arguments, environment)
+        })
+    }
+
+    /// Everything the ones above have in common: the pty, the `bdi` on it,
+    /// and the thread draining it from the moment it starts.
+    fn drained(
+        rows: u16,
+        cols: u16,
+        home: Option<PathBuf>,
+        held_back: Duration,
+        start: impl FnOnce(&std::fs::File) -> Child,
+    ) -> Self {
         let (ours, theirs) = a_pty(rows, cols);
         let started = Instant::now();
-        let child = bdi_on(&theirs, &home, arguments, environment);
+        let child = start(&theirs);
         let their_end = the_path_of(&theirs);
         drop(theirs);
 
@@ -610,7 +632,9 @@ impl Drop for Driven {
         if let Some(drain) = self.drain.take() {
             let _ = drain.join();
         }
-        let _ = std::fs::remove_dir_all(&self.home);
+        if let Some(home) = &self.home {
+            let _ = std::fs::remove_dir_all(home);
+        }
     }
 }
 
