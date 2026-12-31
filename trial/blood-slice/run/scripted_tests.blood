@@ -45,3 +45,28 @@ pub fn Scripted.is_for(s: Scripted, asked: Asked) -> bool {
 pub fn Asked.typed(a: Asked) -> str {
     if a.args.is_empty() { a.program.clone() } else { "${a.program} ${std.text.join(a.args, " ")}" }
 }
+
+/// Answers each command from the first line left in a script that is for it, and takes that line
+/// out, so that one command asked twice can be answered two ways.
+pub layer Runner.InTurn(move lines: std.sync.Mutex<Vec<Scripted>>): Runner {
+    fn run(asked: Asked) -> str fails { Failure } {
+        let answer: Result<str, Failure> = lines.with { mut left =>
+            let at = left.find_index({ line => line.is_for(asked) }) ?? left.len()
+            if at < left.len() {
+                left[at].answer.clone()
+            } else {
+                .Err(.Unplaced { command: asked.typed(), said: "nobody staged an answer" })
+            }
+        }
+        lines.with { mut left =>
+            let at = left.find_index({ line => line.is_for(asked) }) ?? left.len()
+            if at < left.len() { let _ = (try left.remove(at)).ok() }
+        }
+        match move answer {
+            .Ok(out) => out
+            .Err(failure) => fail failure
+        }
+    }
+
+    fn finds(_program: str, _cwd: str) -> bool { false }
+}
