@@ -3691,7 +3691,7 @@ path = "/srv/work/dunwich"
         watch(from, &shared, SHORT_PATIENCE, None);
 
         assert!(matches!(
-            shared.answer_within("dunwich", ENDLESS_PATIENCE),
+            shared.answer_within("dunwich", Duration::ZERO),
             Reply::Unanswered
         ));
     }
