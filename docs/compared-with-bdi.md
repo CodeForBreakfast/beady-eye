@@ -102,6 +102,8 @@ adds what no size of the dataset holds:
 - **What is drawn while projects are being read,** and anything that needs the
   clock to move: marks that turn, ages that grow, polling and reads that go
   unanswered.
+- **Which cells a terminal treats as one link.** Where each cell's link goes is
+  compared, and the identifier that joins cells into one is not.
 - **Calls that come to nothing,** such as asking `bd` twice, asking it for SQL,
   or asking herdr for something the dataset refuses.
 - **A key that does nothing.** Every key typed changes `bdi`'s screen, because
