@@ -225,11 +225,17 @@ impl Settling {
     }
 
     /// How many times the thread that settles gates has given up the
-    /// processor to wait.
+    /// processor to wait. The kernel keeps the count of a process that has
+    /// exited, so this refuses to read one.
     #[cfg(target_os = "linux")]
     fn times_it_has_slept(&self) -> u64 {
-        std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
-            .expect("bdi gates is running")
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))
+            .expect("bdi gates has not been waited for");
+        assert!(
+            !status.contains("State:\tZ"),
+            "bdi gates has exited: {status}"
+        );
+        status
             .lines()
             .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
             .and_then(|count| count.trim().parse().ok())

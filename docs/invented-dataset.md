@@ -18,6 +18,10 @@ $ sh /tmp/typical/run target/release/bdi
 
 The second run draws the tree, and needs a terminal.
 
+The dataset answers what `bdi --json`, `bdi --beads`, the tree, `bdi web` and
+`bdi watch` ask of a tracker. It refuses the calls that only `bdi read` and
+`bdi gates` make, and every write.
+
 `run` starts the executable outside every project, so it reads them all. It
 gives it a `HOME` whose config names the projects, a `bd` and a `herdr` that
 answer from the dataset's files, and the held clock below. Nothing else of
@@ -51,10 +55,16 @@ An executable run against the dataset has to do three things with it:
   project again, look for a change to the config or wait for a deferral or a
   claim's lease to run out. The tree does not look at the agents again or turn
   the mark of a read on its way. `bdi gates` does not wait for a timer's
-  deadline, and a read is never said to have gone unanswered.
+  deadline. A read is said to have gone unanswered only where
+  `[tui] unanswered_after_seconds` is 0, which allows it no time at all.
 - **Leave every other clock running.** Timeouts and the round `bdi gates` makes
   of its gates are measured by a clock that only counts forward, and that one
   is not held. Input is answered as it comes.
+
+A browser has a clock of its own, which is not held either. The page `bdi web`
+sends is written at the held instant, and the page's script then rewrites each
+age by the browser's clock. Compare what the server sends, not what a browser
+shows.
 
 Hold it for a run that only reads. `bdi` tells whether a read is newer than a
 write, or than a bead being opened, by the clock that is held. Under it, beads

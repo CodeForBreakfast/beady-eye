@@ -530,11 +530,20 @@ mod asleep {
             .sum()
     }
 
+    /// The kernel keeps the count of a process that has exited until its
+    /// parent asks after it, and that count stands still too.
+    fn assert_it_is_running(pid: u32) {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .expect("bdi has not been waited for");
+        assert!(!status.contains("State:\tZ"), "bdi has exited: {status}");
+    }
+
     fn assert_it_sleeps(pid: u32) {
         std::thread::sleep(Duration::from_secs(2));
         let before = times_it_has_slept(pid);
         std::thread::sleep(WATCHED_FOR);
         let woken = times_it_has_slept(pid) - before;
+        assert_it_is_running(pid);
         assert!(woken < 60, "bdi woke {woken} times in {WATCHED_FOR:?}");
     }
 
