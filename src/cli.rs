@@ -206,8 +206,9 @@ enum Passing {
     /// Run one of bd's light-touch writes against a configured project's
     /// tracker, entered and credentialled as bdi reads it: `human respond`,
     /// `defer --until`, `comments add`, `close`, `reopen`, `human dismiss`,
-    /// `unclaim --if-assignee` or `update --priority`. No other bd command is
-    /// passed, and no flag but the one each write takes.
+    /// `unclaim --if-assignee`, `update --priority`, or `update
+    /// --set-metadata` and `--unset-metadata` on a key the config allows. No
+    /// other bd command is passed, and no flag but those each write takes.
     Bd {
         /// The configured project whose tracker the command is run against.
         project: String,
@@ -215,7 +216,8 @@ enum Passing {
         /// with the response, `defer` with `--until <date>`, `comments add`
         /// with the text, `close` with an optional `--reason`, `reopen`,
         /// `human dismiss` with an optional reason, `unclaim` with
-        /// `--if-assignee <holder>`, or `update` with `--priority <p>`.
+        /// `--if-assignee <holder>`, or `update` with `--priority <p>`,
+        /// `--set-metadata <key>=<value>` or `--unset-metadata <key>`.
         #[arg(
             value_name = "ARGS",
             required = true,
@@ -1123,7 +1125,7 @@ fn passed_to_bd(config: &Path, project: &str, asked: &[String]) -> anyhow::Resul
         &RealRunner,
         &project,
         asked,
-        cfg.a2ui.surface_key.as_deref(),
+        &cfg.writable_metadata(),
         None,
         where_this_machine_watches(&cfg).as_deref(),
         |argv, env| Ok(run::handed_over("bd", argv, Some(&project.path), env)?),

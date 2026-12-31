@@ -60,8 +60,19 @@ fn bdi_exporting(
     args: &str,
     exported: &[(&str, &str)],
 ) -> Output {
+    let args: Vec<&str> = args.split_whitespace().collect();
+    bdi_given(home, tracker, &args, exported)
+}
+
+/// The same, with each argument given whole, so that one can hold spaces.
+fn bdi_given(
+    home: &Path,
+    tracker: &ShimmedTracker,
+    args: &[&str],
+    exported: &[(&str, &str)],
+) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdi"))
-        .args(args.split_whitespace())
+        .args(args)
         .current_dir(home)
         .env("HOME", home)
         .env_remove("BEADS_DIR")
@@ -207,6 +218,75 @@ fn with_no_surface_key_configured_a_metadata_write_never_reaches_bd() {
         said(&out.stderr)
     );
     assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
+/// A config that allows two keys beside the surface key.
+const ALLOWING_TWO_KEYS: &str = "\n[a2ui]\nsurface_key = \"layout\"\n\n\
+     [bd]\nwritable_metadata = [\"berth\", \"tide_note\"]\n";
+
+#[test]
+fn a_key_the_config_allows_is_set_and_cleared_on_every_bead_named() {
+    let home = a_home_naming_two_projects("allowed-key-reaches-kadath", ALLOWING_TWO_KEYS);
+    let tracker = ShimmedTracker::beside(&home);
+    let sentence = "tide_note=Low water at 04:10, so wait; it's \"too shallow\" = no.";
+    let writes = [
+        vec!["update", "kad-1", "kad-2", "--set-metadata", sentence],
+        vec!["update", "kad-1", "kad-2", "--unset-metadata", "tide_note"],
+        vec!["update", "kad-1", "--set-metadata", "layout=x"],
+    ];
+    let spelled: Vec<String> = writes.iter().map(|write| write.join(" ")).collect();
+    for write in &spelled {
+        tracker.answers_for("kadath", write, "✓\n");
+    }
+
+    for write in &writes {
+        let args: Vec<&str> = ["bd", "kadath"].iter().chain(write).copied().collect();
+        let out = bdi_given(&home, &tracker, &args, &[]);
+
+        assert!(out.status.success(), "{write:?}: {}", said(&out.stderr));
+        assert_eq!(said(&out.stdout), "✓\n", "{write:?}");
+    }
+    assert_eq!(tracker.calls(), spelled);
+}
+
+#[test]
+fn a_key_the_config_does_not_allow_never_reaches_bd_and_the_refusal_names_those_it_does() {
+    let home = a_home_naming_two_projects("allowed-key-refuses-another", ALLOWING_TWO_KEYS);
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata tide_note=x --set-metadata agent_pane=w:p1",
+    );
+
+    assert!(!out.status.success());
+    let refused = said(&out.stderr);
+    for named in ["`agent_pane`", "`layout`", "`berth`", "`tide_note`"] {
+        assert!(refused.contains(named), "{named} is not in: {refused}");
+    }
+    assert_eq!(tracker.calls(), Vec::<String>::new());
+}
+
+/// Whoever runs an unattended write has only its exit and its stderr to go
+/// by, so both are bd's own.
+#[test]
+fn a_metadata_write_bd_does_not_take_exits_as_bd_does_and_says_why() {
+    let home = a_home_naming_two_projects("allowed-key-refused-by-bd", ALLOWING_TWO_KEYS);
+    let tracker = ShimmedTracker::beside(&home);
+
+    let out = bdi(
+        &home,
+        &tracker,
+        "bd kadath update kad-1 --set-metadata tide_note=x",
+    );
+
+    assert_eq!(out.status.code(), Some(127), "the shim's own exit code");
+    assert!(
+        said(&out.stderr).contains("which nothing wrote an answer for"),
+        "bd's own words reach the caller: {}",
+        said(&out.stderr)
+    );
 }
 
 /// Whether a tracker keeps the journal is its config's to say, so the

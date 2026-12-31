@@ -102,6 +102,7 @@ stale_claim_days = 30
 
 [bd]
 deadline_seconds = 60
+writable_metadata = ["berth"]
 
 [tui]
 refresh_seconds = 30
@@ -976,9 +977,9 @@ every input. Where no Button in the surface responds, the window draws a
 field under it for a response in the reader's own words, with a button that
 sends it. A Button
 calling `openUrl` opens its link with the system's opener. `bdi bd <project> update` sets it with `--set-metadata` and
-clears it with `--unset-metadata`, and refuses every other metadata key.
-Unset, `bdi` reads a surface from no key, and `bdi bd` refuses every
-metadata write and says why.
+clears it with `--unset-metadata`. The only other metadata keys it writes are
+those [`[bd] writable_metadata`](#bd) names. Unset, `bdi` reads a surface from
+no key.
 
 ## `[changes]`
 
@@ -1083,6 +1084,25 @@ always take longer is never read.
 
 The view, `bdi web`, `bdi watch` and `bdi gates` all use it. Each keeps the
 deadline it started with, so a change takes effect at the next start.
+
+`writable_metadata` lists the metadata keys `bdi bd` may set or clear, beside
+the one `[a2ui] surface_key` names. `bdi` gives them no meaning, and the list
+is empty by default. With `writable_metadata = ["berth"]`, a script or a
+scheduled job can record a fact on a bead in any configured tracker, and clear
+it later:
+
+```console
+$ bdi bd arkham update ark-1 --set-metadata 'berth=Pier 4, until the tide turns.'
+$ bdi bd arkham update ark-1 --unset-metadata berth
+```
+
+Either command takes several beads. bd writes each on its own, so where one
+fails the others keep the write, and bd names each that failed on stderr.
+`bdi` exits as bd exits, which is non-zero unless every bead took the write.
+A key neither setting names is refused before bd runs, and the refusal lists
+the keys the config allows. bd reads a value spelled as a number, `true`,
+`false` or `null` as that type, and any other as text. `bdi bd` reads the list
+each time it runs.
 
 ## `[tui]`
 
@@ -1846,9 +1866,8 @@ hard: `bdi`'s read waits behind the writes, and a read taking longer than
 
 ## Each tracker read by its own bd
 
-`bdi` writes to a tracker only to make a person's light-touch write or to
-settle a gate, but a
-bd older than 1.3.0 also writes when it is asked to read: on finding
+`bdi` writes to a tracker only to make a light-touch write or to settle a
+gate, but a bd older than 1.3.0 also writes when it is asked to read: on finding
 itself newer than the bd that last opened a tracker, it rewrites
 `.beads/.local_version` and migrates the schema, before running whatever
 subcommand it was given. `--readonly` does not stop that, and under `--json` bd
