@@ -543,6 +543,7 @@ mod a_screen {
             ("\x1b[7;41m ", "\x1b[7;42m "),
             ("\x1b[7;31m ", "\x1b[41m "),
             ("\x1b[7;3;31m ", "\x1b[41m "),
+            ("\x1b[7;1m ", "\x1b[7m "),
             ("\x1b[58;5;1ma", "a"),
             // A row filled to its end, and the one after it.
             ("0123456789a", "0123456789\r\na"),

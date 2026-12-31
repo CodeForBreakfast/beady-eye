@@ -74,6 +74,11 @@ impl Cell {
         // a background of that colour fills it.
         if seen.text == " " && shows == Modifier::REVERSED {
             look.background = look.text;
+            // Weight is for what is written, and the terminal's own colour
+            // has no brighter one that it could change this to.
+            if look.text == Color::Reset {
+                look.attributes -= Modifier::BOLD;
+            }
             if look.text != Color::Reset && look.attributes == Modifier::REVERSED {
                 look.attributes = Modifier::empty();
             }
