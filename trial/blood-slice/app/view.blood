@@ -191,7 +191,9 @@ pub fn View.edit(mut v: View, edit: bdi.view.Edit) {
 pub fn View.collected(mut v: View, config: bdi.config.Config, move found: Collected, now: std.time.Timestamp) -> bool {
     if found.to is .Read(_) { v.polling.is_answered() }
     v.polling.came_back(config, found.read, now)
-    let .Some(seen) = move found.seen else { return false }
+    let is_dated = !found.read.is_empty()
+    for (project, _) in found.read { v.forest.ground.seen.read_at[project.at] = .Some(found.asked_at) }
+    let .Some(seen) = move found.seen else { return is_dated }
     v.forest.refresh(move seen)
     true
 }

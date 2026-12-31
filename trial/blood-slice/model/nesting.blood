@@ -54,12 +54,10 @@ pub fn Nesting.of(project: bdi.config.ProjectAt, name: str, move answer: bdi.tra
     let names_the_absent: Vec<bool> = Vec.filled(beads.len(), false)
     let lost_its_parent: Vec<bool> = Vec.filled(beads.len(), false)
     for at in 0..beads.len() {
-        for dependency in mut beads[at].dependencies {
-            // A bead may name its own project, and its own bead is no less its own for that.
-            if dependency.project == .Some(name.clone()) && places.contains(dependency.on) { dependency.project = .None }
-        }
         for dependency in beads[at].dependencies {
-            let named: Option<u64> = if dependency.project.is_none() { places.lookup(dependency.on) } else { .None }
+            // A bead may name its own project, and its own bead is no less its own for that.
+            let is_meant = if dependency.project is .Some(named) { named == name } else { true }
+            let named: Option<u64> = if is_meant { places.lookup(dependency.on) } else { .None }
             let .Some(named) = named else {
                 names_the_absent[at] = true
                 if dependency.edge == .Some(.ParentChild) { lost_its_parent[at] = true }

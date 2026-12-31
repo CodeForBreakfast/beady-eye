@@ -1,0 +1,158 @@
+namespace bdi.view
+
+const HARBOUR: str = """
+ark-1
+ark-1.1 ^ark-1 ready
+ark-1.2 ^ark-1
+ark-1.2.1 ^ark-1.2
+ark-1.3 ^ark-1 <ark-2
+ark-2 @p1
+"""
+
+test "what is worked or could be started stands open, and the rest is one line" {
+    assert shape(forest(HARBOUR)) == spelt("""
+        ▾ ark  ✓ 0s ago  0/6  1 agent
+          └── ○ ark-1
+              ├── ○ .1
+              ├─▸ ○ .2
+              └── ○ .3
+                  └┄┄ ◐ ark-2
+    """)
+}
+
+test "a tree with nothing live or ready in it rests as its root" {
+    assert shape(forest("ark-1\nark-1.1 ^ark-1\nark-1.1.1 ^ark-1.1")) == "▾ ark  ✓ 0s ago  0/3\n  └─▸ ○ ark-1\n"
+}
+
+test "a root with nothing under it has no fold" { assert shape(forest("ark-1")).contains("  └── ○ ark-1\n") }
+
+test "of a bead reached two ways the deepest copy opens, and the other says what it is shut over" {
+    let f = forest("ark-1 <ark-3\nark-2 ^ark-1 <ark-3\nark-3\nark-4 ^ark-3 @p1")
+    assert shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  0/4  1 agent
+          └── ○ ark-1
+              ├── ○ ark-2
+              │   └┄┄ ○ ark-3
+              │       └── ◐ ark-4
+              └┄▸ ○ ark-3
+    """)
+    assert lines(f)[5].ends_with("0/2  ◍ 1 agent beneath")
+}
+
+test "three finished beads or more under one are told as a count of all they hold" {
+    let f = forest("ark-1\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed\nark-1.4 ^ark-1 closed\nark-1.5 ^ark-1.4 closed")
+    assert lines(f)[3] == "      └─▸ ✓ 4 more finished beads with no agent"
+    let two = forest("ark-1\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed")
+    assert shape(two).contains("✓ .2") && shape(two).contains("✓ .3")
+}
+
+test "a finished bead with an agent or unfinished work under it is never told in a count" {
+    let f = forest("ark-1\nark-1.1 ^ark-1 closed\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed\nark-1.4 ^ark-1 closed\nark-1.5 ^ark-1.4\nark-1.6 ^ark-1 ready")
+    assert shape(f).contains("▸ ✓ .4") && lines(f).len() == 5 && lines(f)[4].contains("3 more finished beads")
+}
+
+test "a closed bead shut over unfinished work says how much, and says nothing once it is open" {
+    let f = forest("ark-1\nark-1.1 ^ark-1 closed\nark-1.2 ^ark-1.1\nark-1.3 ^ark-1 ready")
+    let shut = lines(f)[3]
+    assert shut.contains("✓ .1") && shut.ends_with("1/2  1 unfinished bead beneath this")
+    go_to(mut f, "ark-1.1")
+    f.apply(.OpenOrGoDown)
+    assert lines(f)[3].ends_with("1/2")
+}
+
+test "a line shut over agents and over trouble says how many are inside, each once" {
+    let f = forest("ark-1 <ark-2 <ark-3\nark-2 <ark-4\nark-3 <ark-4\nark-4 @p1\nark-5 ^ark-2 claimed")
+    go_to(mut f, "ark-1")
+    f.apply(.ShutOrGoUp)
+    assert lines(f)[1].ends_with("0/5  ◍ 1 agent beneath  ⚠ 1 bead to check")
+}
+
+test "what a bead waits on that nobody holds is told where it would hang, ahead of the finished run" {
+    let f = forest("ark-1 <ark-9 ready\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed\nark-1.4 ^ark-1 closed")
+    assert shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  3/5
+          └── ○ ark-1
+              ├── ⚠ 1 bead depends on a bead not in this tree
+              ├── ○ .1
+              ├┄┄ ⚠ ark-9  no such bead in ark
+              └─▸ ✓ 3 more finished beads with no agent
+    """)
+}
+
+test "a loop is cut and told under the root, and a tree with one draws whatever is open in it" {
+    let f = forest("ark-1\nark-2 ^ark-1 <ark-3\nark-3 <ark-2 @p1")
+    assert shape(f) == spelt("""
+        ▾ ark  ✓ 0s ago  0/3  1 agent
+          └── ○ ark-1
+              ├── ⚠ 1 bead in a dependency loop
+              └── ○ ark-2
+                  └┄┄ ◐ ark-3
+    """)
+}
+
+test "trees nobody is on go under a count, which rests shut" {
+    let f = Forest.new(look(staged("ark-1 @p1\nark-2 ready\nark-3 <ark-9\nark-4 ^ark-3 ready")), .LiveAgents)
+    assert lines(f).slice(2, 3) == ["  └─▸ 2 trees with no live agent · 1 with findings"].to_vec()
+    f.apply(.Move(.Last))
+    f.apply(.OpenOrGoDown)
+    // A tree in the count rests shut even over what would open it outside.
+    assert shape(f).ends_with("  └── 2 trees with no live agent · 1 with findings\n      ├─▸ ○ ark-3\n      │   └── ⚠ 1 bead depends on a bead not in this tree\n      └── ○ ark-2\n")
+}
+
+test "each project has a line from the start, and one with nothing to draw has none once it is read" {
+    let f = Forest.new(look(with("?", "dun", "?")), .All)
+    assert lines(f) == ["▾ ark", "▾ dun"].to_vec()
+    assert lines(Forest.new(look(with("ark-1", "dun", "dun-1 closed")), .All)).len() == 2
+    assert lines(forest("ark-1 closed")) == ["no unfinished work · every tracker was read"].to_vec()
+}
+
+test "a project that refused is told below the trees, and why" {
+    let f = Forest.new(look(with("ark-1", "dun", "!")), .All)
+    assert lines(f).slice(2, 4) == ["▾ ⚠ 1 project could not be read", "  └── dun: this project's credential command failed · nothing was read"].to_vec()
+}
+
+test "a pane on no bead hangs under its project, and one in none is told below" {
+    let projects = staged("ark-1 ready")
+    let idle = bdi.agents.Pane { caption: .Some("tidying"), display_agent: .Some("mop"), ..pane_at("p8", "/srv/ark/quay") }
+    let f = Forest.new(look_with(projects, [idle, pane_at("p9", "/home")], configured(projects)), .All)
+    assert lines(f).slice(2, 6) == [
+        "  └── ⚠ 1 unclaimed pane",
+        "      └── ◍ p8 working  mop · tidying  /srv/ark/quay",
+        "▾ ⚠ 1 pane working outside every configured project",
+        "  └── ◍ p9 working  /home",
+    ].to_vec()
+}
+
+test "claims that disagree are told below, each in its own words" {
+    let f = forest("ark-1 @p1\nark-2 @p1")
+    let said = lines(f)
+    assert said[said.len() - 1] == "  └── pane p1 in default is claimed by 2 beads: ark · ark-1, ark · ark-2 · none is shown on it"
+}
+
+test "a run told by its directory to read one project says so" {
+    let projects = with("ark-1", "dun", "?")
+    let config = configured(projects)
+    config.scope = .Directory(.{ at: 0 })
+    let said = lines(Forest.new(look_with(projects, [], config), .All))
+    assert said.len() == 3 && said[2] == "  reading ark, where bdi was started  --all-projects reads every project"
+}
+
+test "a root the config names and nobody holds is a line of its own" {
+    let projects = staged("ark-1")
+    let config = configured(projects)
+    config.projects[0].explicit_roots.push("ark-7")
+    let said = lines(Forest.new(look_with(projects, [], config), .All))
+    assert said[1].starts_with("  ├── ⚠ ark-7  no such bead in this tracker") && said[0].starts_with("▾ ark  ⚠ 0s ago")
+}
+
+test "a tree whose beads are reached a great many ways costs what its beads cost" {
+    // Each rank waits on both beads of the next, so there are two to the sixtieth ways down.
+    let holds = "a0 ready <b1 <c1"
+    for i in 1u64..60 { holds.push("\nb$i <b${i + 1} <c${i + 1}\nc$i <b${i + 1} <c${i + 1}") }
+    holds.push("\nb60 ready\nc60 ready")
+    let f = forest(holds)
+    f.apply(.FoldAll(.All(.Open)))
+    assert f.laid.rows == MOST_ROWS && f.laid.blocks.len() < 1000
+    f.apply(.Move(.Last))
+    assert f.laid.row(f.selected).is_some()
+}

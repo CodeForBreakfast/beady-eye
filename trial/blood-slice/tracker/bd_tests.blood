@@ -16,7 +16,7 @@ priv fn row(id: str) -> str { "{\"id\":\"$id\",\"title\":\"\",\"status\":\"open\
 priv fn answering(first: Vec<bdi.run.Scripted>) -> Vec<bdi.run.Scripted> {
     let script: Vec<bdi.run.Scripted> = first.clone()
     script.push(bdi.run.says(LIST, "[${row("ark-1")},${row("ark-2")}]"))
-    script.push(bdi.run.says(WISPS, "[${row("ark-w")}]"))
+    script.push(bdi.run.says(WISPS, "[{\"id\":\"ark-w\",\"title\":\"\",\"status\":\"open\",\"ephemeral\":true}]"))
     script.push(bdi.run.says(READY, "[{\"id\":\"ark-1\"}]"))
     script.push(bdi.run.says(GATES, "null"))
     script.push(bdi.run.says(BLOCKED, "[{\"id\":\"ark-2\",\"blocked_by\":[\"ark-1\",3]}]"))

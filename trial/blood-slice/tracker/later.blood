@@ -1,0 +1,224 @@
+/// Reading a tracker again, and only as much of it as has moved.
+namespace bdi.tracker
+
+/// How a tracker stood when it was last read.
+pub struct Stood {
+    /// A hash of each table, by its name, and of each setting.
+    tables: Map<str, str>
+    /// The commit it stood at, where bd could say what had moved since.
+    at: Option<Commit>
+    /// When something its beads say of themselves runs out, which moves no table.
+    speaks_until: Option<std.time.Timestamp>
+    /// A read since came to nothing, so the next is made though no table has moved.
+    is_owed_a_read: bool = false
+}
+
+/// A commit, and the beads that differed from it without being committed.
+priv struct Commit { hash: str, uncommitted: Set<str> }
+
+/// What is kept of a tracker from one read to the next.
+pub struct Kept {
+    /// Its store cannot run what it would be asked, which is so for as long as `bdi` runs.
+    refuses_sql: bool = false
+    stood: Option<Stood> = .None
+}
+
+pub enum Found { Unmoved, Anew(Answer) }
+
+/// What a later read came to, and what to keep for the next.
+pub struct Later { pub kept: Kept, pub found: Result<Found, Unread> }
+
+/// Every table's hash and the commit they stand at. `leases` is left out because it moves with
+/// every heartbeat. Settings are hashed one at a time, in the server, because one may hold a
+/// credential, and what bd keeps for others under `kv.` changes no bead.
+const TABLE_HASHES: str = "SELECT table_name AS name, dolt_hashof_table(table_name) AS h, dolt_hashof('HEAD') AS head FROM information_schema.tables WHERE table_schema = database() AND table_type = 'BASE TABLE' AND table_name NOT IN ('leases', 'config') UNION ALL SELECT CONCAT('config ', MD5(`key`)), MD5(value), dolt_hashof('HEAD') FROM config WHERE `key` NOT LIKE 'kv.%' ORDER BY name"
+
+/// The tables that may move without every bead being read again: the four the diff reads, the
+/// wisps', which are always read whole, and those that hold nothing a bead's row shows.
+const ACCOUNTED_FOR: [str; 23] = [
+    "issues", "labels", "comments", "dependencies",
+    "wisps", "wisp_labels", "wisp_comments", "wisp_dependencies", "wisp_events", "wisp_child_counters", "wisp_id_tombstones",
+    "events", "bd_events_journal", "bd_events_seq", "interactions", "provenance_events", "issue_counter", "child_counters",
+    "local_metadata", "issue_versions", "store_epoch", "epoch_minted_addresses", "id_tombstones",
+]
+
+priv fn is_accounted_for(table: str) -> bool {
+    for one in ACCOUNTED_FOR {
+        if one == table { return true }
+    }
+    false
+}
+
+/// How many beads one listing may name: Linux takes 128 KiB in one argument, and bd's ids run to
+/// 255 characters of up to four bytes, with a comma after each.
+const LISTED_AT_ONCE: u64 = 128 * 1024 / (255 * 4 + 1)
+
+@derive(std.Json)
+priv struct TableHash { name: str, h: str, head: str }
+
+@derive(std.Json)
+priv struct ChangedId { id: Option<str> = .None }
+
+/// How every table stands.
+priv struct Probed { tables: Map<str, str>, head: str }
+
+/// Reads `project`'s tracker again where it has moved since it was `kept`, when it held `held`.
+pub fn read_again(
+    project: bdi.config.Project, join: bdi.config.Join, started: bdi.environment.Started, patience: Patience, kept: Kept, held: Vec<Bead>,
+    now: std.time.Timestamp,
+) -> Later
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let next = kept.clone()
+    let found = try next.read(project, join, started, patience, held, now)
+    if found.is_err() && next.stood is .Some(stood) { next.stood = .Some(Stood { is_owed_a_read: true, ..stood.clone() }) }
+    Later { kept: move next, found: move found }
+}
+
+priv fn Kept.read(
+    mut k: Kept, project: bdi.config.Project, join: bdi.config.Join, started: bdi.environment.Started, patience: Patience, held: Vec<Bead>,
+    now: std.time.Timestamp,
+) -> Found
+    needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+    fails { Unread }
+{
+    let opened = open(project, started)?
+    k.look(opened, patience, reading_of(project, join), held, now) catch { failure => fail .Refused(failure) }
+}
+
+/// What came of asking, or nothing where the tracker could not be asked in a way that says
+/// nothing of whether it can be read. A tracker that was read before by what changed is one that
+/// could be asked, so its refusal is told.
+priv fn settled<T>(move answer: Result<Option<T>, bdi.run.Failure>, was_read_by_what_changed: bool) -> Option<T> fails { bdi.run.Failure } {
+    match move answer {
+        .Ok(said) => said
+        .Err(failure) => {
+            if was_read_by_what_changed || failure is .Unanswered { .. } { fail failure }
+            .None
+        }
+    }
+}
+
+priv fn Kept.look(mut k: Kept, opened: Opened, patience: Patience, reading: Reading, held: Vec<Bead>, now: std.time.Timestamp) -> Found
+    needs { bdi.run.Runner, std.sys.Clock, std.tasks.Tasks }
+    fails { bdi.run.Failure }
+{
+    let was = k.stood.clone()
+    let was_by_what_changed = if was is .Some(stood) { stood.at.is_some() } else { false }
+    let probed = settled(try k.probe(opened, patience), was_by_what_changed)?
+    let .Some(probed) = probed else {
+        let answer = opened.answer(patience, reading, .None)?
+        k.stood = .None
+        return .Anew(move answer)
+    }
+    if was is .Some(stood) && stood.still_stands(probed, now) { return .Unmoved }
+    let (uncommitted, changed) = all {
+        try opened.differing(patience, probed.head),
+        try opened.changed_since(patience, was, probed),
+    }
+    let uncommitted = settled(move uncommitted, was_by_what_changed)?
+    let changed = settled(move changed, was_by_what_changed)?
+    let moved: Option<Moved> = .None
+    if was is .Some(stood) && stood.at is .Some(then) && uncommitted is .Some(apart) && changed is .Some(changed) {
+        let all_changed = changed.clone()
+        for ids in [then.uncommitted.items_view(), apart.items_view()] {
+            for id in ids { all_changed.insert(id.clone()) }
+        }
+        moved = .Some(Moved { held: held.clone(), changed: all_changed })
+    }
+    let answer = opened.answer(patience, reading, moved)?
+    k.stood = .Some(Stood {
+        tables: probed.tables.clone()
+        at: if uncommitted is .Some(apart) { .Some(Commit { hash: probed.head.clone(), uncommitted: apart.clone() }) } else { .None }
+        speaks_until: speaks_until(answer.beads, now)
+    })
+    .Anew(move answer)
+}
+
+priv fn Stood.still_stands(s: Stood, probed: Probed, now: std.time.Timestamp) -> bool {
+    if s.is_owed_a_read || s.tables != probed.tables { return false }
+    if s.speaks_until is .Some(until) { now.ns < until.ns } else { true }
+}
+
+/// The next time after `now` that a deferral or a lease of one of `beads` runs out.
+pub fn speaks_until(beads: Vec<Bead>, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    let first: Option<std.time.Timestamp> = .None
+    for bead in beads {
+        for at in [bead.defer_until, bead.lease_expires_at] {
+            let .Some(at) = at else { continue }
+            if at.ns <= now.ns { continue }
+            let is_sooner = if first is .Some(sooner) { at.ns < sooner.ns } else { true }
+            if is_sooner { first = .Some(at) }
+        }
+    }
+    first
+}
+
+/// How the tables stand, or nothing for a tracker that cannot say.
+priv fn Kept.probe(mut k: Kept, opened: Opened, patience: Patience) -> Option<Probed> needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    if k.refuses_sql { return .None }
+    let printed = opened.asked(patience, ["sql", "--json", TABLE_HASHES]) catch {
+        bdi.run.Failure.Unsupported { .. } => {
+            k.refuses_sql = true
+            return .None
+        }
+        // The store has no function or table the statement names.
+        bdi.run.Failure.Gone { .. } => return .None
+        _ => ?
+    }
+    let rows = std.json.decode<Vec<TableHash>>(printed) catch { bad => fail unreadable("sql", bad, printed) }
+    if rows.is_empty() { fail .Unreadable { read: "sql", cause: "the answer holds no row" } }
+    let tables: Map<str, str> = Map.new()
+    for row in rows { tables.insert(row.name.clone(), row.h.clone()) }
+    .Some(Probed { tables: move tables, head: rows[0].head.clone() })
+}
+
+/// The beads that differ from how they stood, or nothing where something moved that the diff
+/// says nothing of.
+priv fn Opened.changed_since(o: Opened, patience: Patience, was: Option<Stood>, probed: Probed) -> Option<Set<str>> needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let .Some(stood) = was else { return .None }
+    let .Some(then) = stood.at else { return .None }
+    for (one, other) in [(stood.tables.clone(), probed.tables.clone()), (probed.tables.clone(), stood.tables.clone())] {
+        for table in one.keys_view() {
+            if one.lookup(table) != other.lookup(table) && !is_accounted_for(table) { return .None }
+        }
+    }
+    o.differing(patience, then.hash)?
+}
+
+/// The beads whose rows may differ between `commit` and now, or nothing where the store has no
+/// such commit, or none of what the diff names.
+pub fn Opened.differing(o: Opened, patience: Patience, commit: str) -> Option<Set<str>> needs { bdi.run.Runner, std.sys.Clock } fails { bdi.run.Failure } {
+    let .Some(statement) = diff_from(commit) else { return .None }
+    let printed = o.asked(patience, ["sql", "--json", statement]) catch {
+        bdi.run.Failure.Gone { .. } => return .None
+        _ => ?
+    }
+    let rows = std.json.decode<Vec<ChangedId>>(printed) catch { bad => fail unreadable("sql", bad, printed) }
+    let ids: Set<str> = Set.new()
+    for row in rows {
+        // A dependency on something outside the tracker names no bead at its far end.
+        if row.id is .Some(id) { ids.insert(id.clone()) }
+    }
+    .Some(ids)
+}
+
+/// Dolt's diff takes no parameter bound to it, so a commit goes into the statement only where it
+/// is a hash. A dependency moves the rows at both its ends, as each counts it. Nothing commits
+/// `leases`, so every live claim is in its diff.
+priv fn diff_from(commit: str) -> Option<str> {
+    if commit.is_empty() || commit.len() > 64 { return .None }
+    for b in std.bytes.of_str(commit) {
+        if !std.text.is_ascii_alnum(b) { return .None }
+    }
+    let selects: Vec<str> = []
+    for (to, from, table) in [
+        ("to_id", "from_id", "issues"), ("to_issue_id", "from_issue_id", "labels"), ("to_issue_id", "from_issue_id", "comments"),
+        ("to_issue_id", "from_issue_id", "dependencies"), ("to_depends_on_issue_id", "from_depends_on_issue_id", "dependencies"),
+        ("to_issue_id", "from_issue_id", "leases"),
+    ] {
+        let named = if selects.is_empty() { " AS id" } else { "" }
+        selects.push("SELECT COALESCE($to, $from)$named FROM dolt_diff('$commit', 'WORKING', '$table')")
+    }
+    .Some(std.text.join(selects, " UNION "))
+}

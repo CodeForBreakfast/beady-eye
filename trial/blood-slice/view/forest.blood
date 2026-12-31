@@ -16,9 +16,11 @@ pub struct Forest {
     whole: Option<Laid>
 }
 
+@derive(Copy, Eq)
 pub enum Motion { Up, Down, HalfUp, HalfDown, First, Last }
 
 /// What a key asks of the forest.
+@derive(Copy, Eq)
 pub enum Action {
     Move(Motion)
     /// Shuts the line the reader is on, or goes to the one over it where it is shut.

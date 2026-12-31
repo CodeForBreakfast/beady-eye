@@ -1,0 +1,196 @@
+namespace bdi.tracker
+
+const HEAD: str = "0a1b2c"
+
+priv fn asked(what: str) -> str { "bd -C /srv/ark --readonly $what" }
+
+/// What the probe prints for tables whose hashes `standing` gives.
+priv fn hashes(head: str, standing: Vec<(str, str)>) -> str {
+    let rows: Vec<str> = ["{\"name\":\"$name\",\"h\":\"$hash\",\"head\":\"$head\"}" for (name, hash) in standing]
+    "[${std.text.join(rows, ",")}]"
+}
+
+priv fn probed(head: str, issues: str) -> bdi.run.Scripted { bdi.run.says(asked("sql --json $TABLE_HASHES"), hashes(head, [("config a", "s1"), ("issues", issues.clone()), ("labels", "l1")])) }
+
+priv fn differ(from: str, ids: Vec<str>) -> bdi.run.Scripted {
+    let rows: Vec<str> = ["{\"id\":\"$id\"}" for id in ids]
+    bdi.run.says(asked("sql --json ${diff_from(from) ?? ""}"), "[${std.text.join(rows, ",")}]")
+}
+
+priv fn listed(ids: str, rows: Vec<str>) -> bdi.run.Scripted { bdi.run.says(asked("list --id $ids --all --include-gates --limit 0 --json"), "[${std.text.join(rows, ",")}]") }
+
+/// Every answer but the listing of every bead, so that a read of the whole tracker fails.
+priv fn but_the_whole(first: Vec<bdi.run.Scripted>) -> Vec<bdi.run.Scripted> { answering(first).filter { one => one.typed != LIST } }
+
+priv fn again(script: Vec<bdi.run.Scripted>, kept: Kept, held: Vec<Bead>, now: i64) -> Later needs { std.sys.Clock, std.tasks.Tasks } {
+    provide { std.sys.MemFs, bdi.run.Runner.InTurn(std.sync.Mutex.new(script.clone())) } {
+        read_again(ark(), bdi.config.Join {}, started(), Patience.new(std.time.seconds(60)), kept, held, .{ ns: now })
+    }
+}
+
+priv fn beads_of(later: Later) -> Vec<Bead> { if later.found is .Ok(.Anew(answer)) { answer.beads.clone() } else { [] } }
+
+priv fn ids(later: Later) -> Vec<str> {
+    let all: Vec<str> = [bead.id.clone() for bead in beads_of(later)]
+    all.sort()
+    all
+}
+
+priv fn is_unmoved(later: Later) -> bool { later.found is .Ok(.Unmoved) }
+
+/// The first read of a tracker at `HEAD` with nothing uncommitted.
+priv fn first() -> Later needs { std.sys.Clock, std.tasks.Tasks } { again(answering([probed(HEAD, "i1"), differ(HEAD, [])]), Kept {}, [], 0) }
+
+test "a tracker no table of which has moved is read no further" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        assert ids(read) == ["ark-1", "ark-2", "ark-w"].to_vec()
+        let next = again([probed(HEAD, "i1")], read.kept, beads_of(read), 1)
+        assert is_unmoved(next) && is_unmoved(again([probed(HEAD, "i1")], next.kept, beads_of(read), 2))
+    }
+}
+
+test "a tracker that has moved is asked only for the beads that changed, and every wisp" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let script = but_the_whole([probed("ff", "i2"), differ("ff", []), differ(HEAD, ["ark-2", "ark-3"]), listed("ark-2,ark-3", ["{\"id\":\"ark-2\",\"title\":\"new\",\"status\":\"open\"}", row("ark-3")])])
+        let next = again(script, read.kept, beads_of(read), 1)
+        assert ids(next) == ["ark-1", "ark-2", "ark-3", "ark-w"].to_vec()
+        for bead in beads_of(next) {
+            if bead.id == "ark-2" { assert bead.title == "new" }
+        }
+        assert is_unmoved(again([probed("ff", "i2")], next.kept, beads_of(next), 2))
+    }
+}
+
+test "a bead or a wisp the tracker no longer holds goes" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let script = but_the_whole([probed("ff", "i2"), differ("ff", []), differ(HEAD, ["ark-1"]), listed("ark-1", []), bdi.run.says(WISPS, "[]")])
+        assert ids(again(script, read.kept, beads_of(read), 1)) == ["ark-2"].to_vec()
+    }
+}
+
+test "a bead that stood apart from its commit is read again once the tracker moves" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        // Undone since, it is in no diff from the new commit, and what was read of it is out of date.
+        let read = again(answering([probed(HEAD, "i1"), differ(HEAD, ["ark-1"])]), Kept {}, [], 0)
+        let script = but_the_whole([probed(HEAD, "i2"), differ(HEAD, []), differ(HEAD, []), listed("ark-1", [row("ark-1")])])
+        assert ids(again(script, read.kept, beads_of(read), 1)) == ["ark-1", "ark-2", "ark-w"].to_vec()
+    }
+}
+
+test "nothing changed lists the wisps alone" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        assert ids(again(but_the_whole([probed("ff", "i2"), differ("ff", []), differ(HEAD, [])]), read.kept, beads_of(read), 1)) == ["ark-1", "ark-2", "ark-w"].to_vec()
+    }
+}
+
+test "a table the diff does not speak for has the tracker read whole" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        for standing in [
+            [("config a", "s2"), ("issues", "i1"), ("labels", "l1")].to_vec(),
+            [("config a", "s1"), ("custom_statuses", "c1"), ("issues", "i1"), ("labels", "l1")].to_vec(),
+            [("issues", "i1"), ("labels", "l1")].to_vec(),
+        ] {
+            let probe = bdi.run.says(asked("sql --json $TABLE_HASHES"), hashes(HEAD, standing.clone()))
+            // No listing by id is staged, so only a whole read answers.
+            assert ids(again(answering([probe, differ(HEAD, [])]), read.kept, beads_of(read), 1)).len() == 3
+        }
+    }
+}
+
+test "a commit the store has let go of has the tracker read whole" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let gone = bdi.run.fails_as(asked("sql --json ${diff_from(HEAD) ?? ""}"), .Gone { command: "sql", said: "" })
+        let next = again(answering([probed("ff", "i2"), differ("ff", []), gone]), read.kept, beads_of(read), 1)
+        assert ids(next).len() == 3 && is_unmoved(again([probed("ff", "i2")], next.kept, beads_of(next), 2))
+    }
+}
+
+test "a tracker whose diff cannot be read is read whole each time it moves, and not when it does not" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let refused = bdi.run.fails_as(asked("sql --json ${diff_from(HEAD) ?? ""}"), .Unplaced { command: "sql", said: "denied" })
+        let read = again(answering([probed(HEAD, "i1"), refused.clone()]), Kept {}, [], 0)
+        assert ids(read).len() == 3 && is_unmoved(again([probed(HEAD, "i1")], read.kept, beads_of(read), 1))
+        assert ids(again(answering([probed(HEAD, "i2"), refused.clone()]), read.kept, beads_of(read), 1)).len() == 3
+    }
+}
+
+test "a tracker that cannot run the probe is read whole and never probed again" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let probe = asked("sql --json $TABLE_HASHES")
+        let read = again(answering([bdi.run.fails_as(probe, .Unsupported { command: "sql" })]), Kept {}, [], 0)
+        assert ids(read).len() == 3
+        // Were it asked, this would have the read refused.
+        assert ids(again(answering([bdi.run.fails_as(probe, dial(true))]), read.kept, beads_of(read), 1)).len() == 3
+    }
+}
+
+test "a store without the probe's function is read whole, and asked again next time" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = again(answering([bdi.run.fails_as(asked("sql --json $TABLE_HASHES"), .Gone { command: "sql", said: "function: 'dolt_hashof_table' not found" })]), Kept {}, [], 0)
+        assert ids(read).len() == 3 && read.kept.stood.is_none() && !read.kept.refuses_sql
+    }
+}
+
+test "a server that does not answer the probe is not read, and is probed again" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let silent = bdi.run.fails_as(asked("sql --json $TABLE_HASHES"), dial(true))
+        let read = again(answering([silent]), Kept {}, [], 0)
+        assert read.found.err() == .Some(.Refused(dial(true)))
+        assert ids(first()).len() == 3
+    }
+}
+
+test "a refusal over a tracker that was read by what changed ends the read, and one is owed after it" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let odd: bdi.run.Failure = .Unplaced { command: "sql", said: "odd" }
+        let refused = again(answering([bdi.run.fails_as(asked("sql --json $TABLE_HASHES"), odd.clone())]), read.kept, beads_of(read), 1)
+        assert refused.found is .Err(.Refused(said)) && said == odd
+        // Nothing has moved, and it is read all the same, by what changed.
+        let next = again(but_the_whole([probed(HEAD, "i1"), differ(HEAD, []), differ(HEAD, [])]), refused.kept, beads_of(read), 2)
+        assert ids(next) == ["ark-1", "ark-2", "ark-w"].to_vec()
+        assert is_unmoved(again([probed(HEAD, "i1")], next.kept, beads_of(next), 3))
+    }
+}
+
+test "a read stands only until a deferral or a lease in it runs out" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let until = "{\"id\":\"ark-1\",\"title\":\"\",\"status\":\"open\",\"defer_until\":\"1970-01-01T00:00:10Z\"}"
+        let read = again(answering([probed(HEAD, "i1"), differ(HEAD, []), bdi.run.says(LIST, "[$until]")]), Kept {}, [], 0)
+        let ten: i64 = 10_000_000_000
+        assert speaks_until(beads_of(read), .{ ns: 0 }) == .Some(.{ ns: ten }) && speaks_until(beads_of(read), .{ ns: ten }).is_none()
+        assert is_unmoved(again([probed(HEAD, "i1")], read.kept, beads_of(read), ten - 1))
+        assert ids(again(but_the_whole([probed(HEAD, "i1"), differ(HEAD, []), differ(HEAD, [])]), read.kept, beads_of(read), ten)).len() == 2
+    }
+}
+
+test "a probe that answers no row, or something else, is a failure and not a hash" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        for printed in ["[]", "{", "[{\"name\":\"issues\"}]"] {
+            let later = again(answering([bdi.run.says(asked("sql --json $TABLE_HASHES"), printed)]), read.kept, beads_of(read), 1)
+            assert later.found is .Err(.Refused(.Unreadable { read, .. })) && read == "sql"
+        }
+    }
+}
+
+test "more beads than one listing may name are listed in several" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
+        let read = first()
+        let changed: Vec<str> = ["ark-$i" for i in 0..LISTED_AT_ONCE + 1]
+        let named = std.text.join(changed.slice(0, LISTED_AT_ONCE), ",")
+        let script = but_the_whole([probed("ff", "i2"), differ("ff", []), differ(HEAD, changed), listed(named, [row("ark-5")]), listed("ark-$LISTED_AT_ONCE", [row("ark-$LISTED_AT_ONCE")])])
+        assert ids(again(script, read.kept, beads_of(read), 1)) == ["ark-$LISTED_AT_ONCE", "ark-5", "ark-w"].to_vec()
+    }
+}
+
+test "only a hash goes into the statement" {
+    assert diff_from("").is_none() && diff_from("a'; --").is_none() && diff_from("HEAD~1").is_none()
+    assert (diff_from("abc123") ?? "").starts_with("SELECT COALESCE(to_id, from_id) AS id FROM dolt_diff('abc123', 'WORKING', 'issues') UNION SELECT COALESCE(to_issue_id, from_issue_id) FROM dolt_diff('abc123', 'WORKING', 'labels') UNION ")
+}

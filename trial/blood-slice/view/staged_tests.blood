@@ -1,0 +1,152 @@
+/// Trackers a test writes out, and a forest of them.
+namespace bdi.view
+
+/// A project's tracker: a bead a line, its id first, then what it is:
+/// `^x` under x, `<x` blocked by x, `@p` claimed from pane p, `#s` calling itself s, and
+/// `closed`, `claimed`, `pinned` or `ready`. `?` is one not read yet, and `!` one that refused.
+priv struct Staged { name: str, holds: str }
+
+const NOON: std.time.Timestamp = std.time.Timestamp { ns: 1_000_000 * 1_000_000_000 }
+
+priv fn staged(holds: str) -> Vec<Staged> { [Staged { name: "ark", holds: holds.clone() }] }
+
+priv fn with(holds: str, name: str, others: str) -> Vec<Staged> { [Staged { name: "ark", holds: holds.clone() }, Staged { name: name.clone(), holds: others.clone() }] }
+
+priv fn configured(projects: Vec<Staged>) -> bdi.config.Config {
+    bdi.config.Config { projects: [bdi.config.Project { name: p.name.clone(), tracker: .Checkout { path: "/srv/${p.name}", server: .None } } for p in projects] }
+}
+
+priv fn waits_on(id: str, edge: bdi.tracker.Edge) -> bdi.tracker.Dependency { bdi.tracker.Dependency { on: id.clone(), project: .None, edge: .Some(edge) } }
+
+priv fn answered(holds: str, mut panes: Vec<bdi.agents.Pane>, project: str) -> bdi.tracker.Answer {
+    let answer = bdi.tracker.Answer { beads: [], ready: Set.new(), blocked_by: Map.new() }
+    for line in holds.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.is_empty() { continue }
+        let bead = bdi.tracker.Bead { id: words[0].clone(), title: "The ${words[0]}", updated_at: .Some(NOON) }
+        for word in words.slice(1, words.len()) {
+            let rest = word[1..].clone()
+            match word {
+                "closed" => bead.status = .Closed
+                "pinned" => bead.status = .Pinned
+                "claimed" => bead.status = .InProgress
+                "ready" => { answer.ready.insert(bead.id.clone()) }
+                _ => {
+                    if word.starts_with("^") {
+                        bead.parent = .Some(rest.clone())
+                        bead.dependencies.push(waits_on(rest, .ParentChild))
+                    } else if word.starts_with("<") {
+                        bead.dependencies.push(waits_on(rest, .Blocks))
+                    } else if word.starts_with("#") {
+                        bead.title = rest
+                    } else {
+                        bead.status = .InProgress
+                        bead.agent_pane = .Some(rest.clone())
+                        let claimed = pane_at(rest, "/srv/$project")
+                        if !panes.contains(claimed) { panes.push(claimed) }
+                    }
+                }
+            }
+        }
+        answer.beads.push(move bead)
+    }
+    answer
+}
+
+priv fn pane_at(id: str, cwd: str) -> bdi.agents.Pane {
+    bdi.agents.Pane { key: .{ session: "default", id: id.clone() }, cwd: cwd.clone(), agent: .Some("claude"), status: .Working }
+}
+
+priv fn look(projects: Vec<Staged>) -> Seen { look_with(projects, [], configured(projects)) }
+
+/// A look at `projects` with `loose` panes beside the ones their beads claim.
+priv fn look_with(projects: Vec<Staged>, loose: Vec<bdi.agents.Pane>, config: bdi.config.Config) -> Seen {
+    let answers = bdi.model.Answers { of: [bdi.model.Standing { name: p.name.clone(), prefix: .None } for p in config.projects] }
+    let unread: Vec<(bdi.config.ProjectAt, bdi.tracker.Unread)> = []
+    let read_at: Vec<Option<std.time.Timestamp>> = []
+    let panes = loose.clone()
+    for i in 0..projects.len() {
+        let project = bdi.config.ProjectAt { at: i }
+        match projects[i].holds {
+            "?" => {
+                read_at.push(.None)
+                continue
+            }
+            "!" => unread.push((project, .Unopened(.NoCredential)))
+            _ => answers.take(project, answered(projects[i].holds, mut panes, projects[i].name))
+        }
+        read_at.push(.Some(NOON))
+    }
+    let listed = bdi.model.Listed.of(panes, config, bdi.model.OutOfReach {})
+    let provider = bdi.agents.Provider.Answering([bdi.agents.Session { name: "default", is_answering: true }])
+    let snapshot = answers.snapshot(answers.trees(config, listed), provider, listed, config, NOON)
+    Seen.of(bdi.report.Report { asked: config.read(), config: config.clone(), answers: move answers, unread: move unread, snapshot: move snapshot, filter: .LiveAgents }, move read_at)
+}
+
+/// The forest a reader sees first, with every tree shown.
+priv fn forest(holds: str) -> Forest { Forest.new(look(staged(holds)), .All) }
+
+priv const WIDE: u64 = 100
+
+/// `line` with the space before what stands against its far edge closed up.
+priv fn closed_up(line: str) -> str {
+    let from: u64 = 0
+    while from < line.len() && !(line[from..].starts_with("     ") && !line[..from].trim().is_empty()) { from = std.text.next_grapheme(line, from) }
+    if from == line.len() || line[..from].contains("│") && !line[..from].contains("The") { return line.clone() }
+    "${line[..from]}  ${line[from..].trim()}"
+}
+
+/// Every line of the forest as it is drawn, but for the foot.
+priv fn lines(f: Forest) -> Vec<str> {
+    let out: Vec<str> = []
+    let row = f.laid.first()
+    while row is .Some(on) {
+        let screen = bdi.grid.Screen.blank(.{ columns: WIDE, rows: 1 })
+        f.line(on, [Asking.No for _p in f.ground.seen.read_at], NOON).draw(mut screen, 0)
+        out.push(closed_up(screen.row(0)))
+        row = f.laid.after(on)
+    }
+    out
+}
+
+/// The lines, each cut to its shape and what it is about.
+priv fn shape(f: Forest) -> str {
+    let out = ""
+    for line in lines(f) {
+        let at: Option<u64> = try line.find("The ")
+        out.push(if at is .Some(at) { line[..at].trim_end() } else { line.trim_end() })
+        out.push("\n")
+    }
+    out
+}
+
+/// The id of the bead the reader is on, or the whole of what another line says.
+priv fn on(f: Forest) -> str {
+    let .Some(row) = f.laid.row(f.selected) else { return "" }
+    if f.laid.what(row) is .Bead(bead) { return f.ground.seen.report.answers.bead(bead.bead).id.clone() }
+    lines(f)[f.selected].clone()
+}
+
+/// Goes to the first line drawn of the bead.
+priv fn go_to(mut f: Forest, id: str) {
+    f.apply(.Move(.First))
+    for _i in 0..f.laid.rows {
+        if on(f) == id { return }
+        f.apply(.Move(.Down))
+    }
+}
+
+/// `text` without the line break it opens with and the indent of its first line.
+priv fn spelt(text: str) -> str {
+    let out = ""
+    let indent: u64 = 0
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        if out.is_empty() {
+            while line.byte(indent) == ' ' { indent += 1 }
+        }
+        out.push(line[indent..])
+        out.push("\n")
+    }
+    out
+}

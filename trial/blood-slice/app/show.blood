@@ -92,9 +92,10 @@ priv fn collect(asks: std.sync.Channel<Ask>, events: std.sync.Channel<Event>, wa
     needs { bdi.run.Runner, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
 {
     let standing = Standing.new(config)
-    let patience = bdi.tracker.Patience.new(config.deadline)
+    let means = Means { started: started.clone(), patience: bdi.tracker.Patience.new(config.deadline), now: clock.now() }
     while (try asks.recv()) is .Ok(ask) {
-        let _ = events.try_send(.Came(standing.answer(ask, started, patience, clock)))
+        means.now = clock.now()
+        let _ = events.try_send(.Came(standing.answer(ask, means)))
         waker.wake()
     }
 }

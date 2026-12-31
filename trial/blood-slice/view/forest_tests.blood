@@ -1,0 +1,255 @@
+namespace bdi.view
+
+const TALL: bdi.grid.Size = bdi.grid.Size { columns: 100, rows: 40 }
+
+/// Two trees: a branch at work, a branch at rest and a finished run in the first.
+const TWO: str = """
+ark-1
+ark-1.1 ^ark-1
+ark-1.1.1 ^ark-1.1 @p1
+ark-1.2 ^ark-1
+ark-1.2.1 ^ark-1.2
+ark-1.2.2 ^ark-1.2.1
+ark-1.3 ^ark-1 closed
+ark-1.4 ^ark-1 closed
+ark-1.5 ^ark-1 closed
+ark-2
+ark-2.1 ^ark-2 ready
+"""
+
+priv fn press(mut f: Forest, actions: Vec<Action>) {
+    for action in actions { f.apply(action) }
+}
+
+priv fn count(f: Forest, what: str) -> u64 { lines(f).filter({ line => line.contains(what) }).len() }
+
+test "the reader starts on the first root there is, or on the first project before anything is read" {
+    assert on(forest(TWO)) == "ark-1"
+    assert on(Forest.new(look(staged("?")), .All)) == "▾ ark"
+}
+
+test "a reader goes from line to line and stops at either end, passing what nobody can stand on" {
+    let f = forest("ark-1 <ark-9 ready\nark-1.1 ^ark-1 ready")
+    press(mut f, [.Move(.Down)])
+    assert on(f) == "ark-1.1"
+    press(mut f, [.Move(.Down), .Move(.Down)])
+    assert on(f) == "ark-1.1"
+    press(mut f, [.Move(.Up), .Move(.Up), .Move(.Up)])
+    assert f.selected == 0
+    press(mut f, [.Move(.Last)])
+    assert on(f) == "ark-1.1"
+}
+
+test "half a screen is half of what the screen has room for, and at least a line" {
+    let f = forest(TWO)
+    press(mut f, [.Move(.First)])
+    f.fit(6)
+    press(mut f, [.Move(.HalfDown)])
+    assert f.selected == 3
+    press(mut f, [.Move(.HalfDown), .Move(.HalfDown), .Move(.HalfDown)])
+    assert f.selected == f.laid.rows - 1
+    press(mut f, [.Move(.HalfUp)])
+    assert f.selected == f.laid.rows - 4
+    f.fit(1)
+    press(mut f, [.Move(.HalfUp)])
+    assert f.selected == f.laid.rows - 5
+}
+
+test "the screen scrolls by as little as shows the reader, and never past the end" {
+    let f = forest(TWO)
+    press(mut f, [.Move(.First)])
+    f.fit(4)
+    press(mut f, [.Move(.Down), .Move(.Down), .Move(.Down)])
+    assert f.from == 0
+    press(mut f, [.Move(.Down)])
+    assert f.from == 1
+    press(mut f, [.Move(.Up)])
+    assert f.from == 1
+    press(mut f, [.Move(.Last)])
+    assert f.from == f.laid.rows - 4
+    f.fit(100)
+    assert f.from == 0
+}
+
+test "left shuts a line and then goes to the one over it, and right opens it and then goes in" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1.1")
+    press(mut f, [.ShutOrGoUp])
+    assert on(f) == "ark-1.1" && count(f, ".1.1") == 0
+    press(mut f, [.ShutOrGoUp])
+    assert on(f) == "ark-1"
+    press(mut f, [.Move(.Down), .OpenOrGoDown])
+    assert on(f) == "ark-1.1" && lines(f).len() == lines(forest(TWO)).len()
+    press(mut f, [.OpenOrGoDown])
+    assert on(f) == "ark-1.1.1"
+    // One with nothing under it has nowhere to go in to.
+    press(mut f, [.OpenOrGoDown, .Fold])
+    assert on(f) == "ark-1.1.1"
+    press(mut f, [.Move(.Up), .Fold])
+    assert count(f, "The ark-1.1.1") == 0
+    press(mut f, [.Fold])
+    assert count(f, "The ark-1.1.1") == 1
+}
+
+test "one copy of a bead folds without the other" {
+    let f = forest("ark-1 <ark-3 <ark-2\nark-2 <ark-3\nark-3\nark-4 ^ark-3 ready")
+    assert count(f, "The ark-4") == 1
+    go_to(mut f, "ark-4")
+    press(mut f, [.Move(.Last)])
+    assert on(f) == "ark-3" && lines(f)[f.selected].contains("▸")
+    press(mut f, [.Fold])
+    assert count(f, "The ark-4") == 2
+    press(mut f, [.FoldAll(.AsTheyRest)])
+    assert count(f, "The ark-4") == 1
+}
+
+test "a node is opened to the bottom, shut, and put back as it rests, leaving its sibling alone" {
+    let f = forest(TWO)
+    let rests = shape(f)
+    go_to(mut f, "ark-1.2")
+    press(mut f, [.FoldBeneath(.All(.Open))])
+    assert count(f, "The ark-1.2.2") == 1 && count(f, "The ark-1.3") == 0
+    press(mut f, [.FoldBeneath(.All(.Shut)), .Fold])
+    // What is under it was shut too.
+    assert count(f, "The ark-1.2.1") == 1 && count(f, "The ark-1.2.2") == 0
+    press(mut f, [.FoldBeneath(.AsTheyRest)])
+    assert shape(f) == rests
+}
+
+test "the whole forest is opened to the bottom, shut to its projects, and put back" {
+    let f = forest(TWO)
+    let rests = shape(f)
+    press(mut f, [.FoldAll(.All(.Open))])
+    assert lines(f).len() == 13 && count(f, "▸") == 0
+    press(mut f, [.FoldAll(.All(.Shut))])
+    assert lines(f).len() == 1 && on(f).starts_with("▸ ark")
+    press(mut f, [.FoldAll(.AsTheyRest)])
+    assert shape(f) == rests
+}
+
+test "a run is opened and shut, and what was opened from it stays with each bead" {
+    let f = forest("ark-1\nark-1.1 ^ark-1 ready\nark-1.2 ^ark-1 closed\nark-1.3 ^ark-1 closed\nark-1.4 ^ark-1 closed\nark-1.4.1 ^ark-1.4 closed")
+    press(mut f, [.Move(.Last)])
+    assert on(f).contains("4 more finished")
+    press(mut f, [.FoldBeneath(.All(.Open))])
+    assert count(f, "✓ .") == 4
+    press(mut f, [.Fold, .Fold])
+    assert count(f, "✓ .") == 4
+    press(mut f, [.FoldBeneath(.AsTheyRest)])
+    assert count(f, "✓ .") == 0
+}
+
+test "what is opened from the count of quiet trees stays open once the trees are shown" {
+    let f = Forest.new(look(staged("ark-1 @p1\nark-2\nark-2.1 ^ark-2\nark-2.2 ^ark-2.1")), .LiveAgents)
+    press(mut f, [.Move(.Last), .FoldBeneath(.All(.Open)), .ShowOrHideQuietTrees])
+    assert count(f, "The ark-2.2") == 1 && count(f, "no live agent") == 0
+}
+
+test "a tree the filter takes away takes the reader to the count it went into" {
+    let f = Forest.new(look(staged("ark-1 @p1\nark-2\nark-2.1 ^ark-2")), .All)
+    press(mut f, [.Move(.Last), .OpenOrGoDown, .Move(.Last)])
+    assert on(f) == "ark-2.1"
+    press(mut f, [.ShowOrHideQuietTrees])
+    assert on(f).contains("1 tree with no live agent")
+    press(mut f, [.ShowOrHideQuietTrees])
+    assert count(f, "The ark-2") == 1 + count(f, "The ark-2.1")
+}
+
+test "a reader on a line below a project stays on it through a key that lays the lines out again" {
+    let f = forest("ark-1 @p1\nark-2 @p1")
+    press(mut f, [.Move(.Last), .ShowOrHideQuietTrees])
+    assert on(f).contains("claimed by 2 beads") && f.selected == f.laid.rows - 1
+}
+
+test "a bead focused on is the only root, counts what it heads, and gives the forest back" {
+    let f = forest(TWO)
+    let rests = shape(f)
+    go_to(mut f, "ark-1.1")
+    press(mut f, [.FocusOrNot])
+    assert f.is_focused() && lines(f).len() == 3 && lines(f)[0].ends_with("0/2  1 agent") && lines(f)[1] == "  └── ○ ark-1.1  The ark-1.1  0/2"
+    press(mut f, [.Move(.Down), .FocusOrNot])
+    assert !f.is_focused() && shape(f) == rests && on(f) == "ark-1.1"
+    // A line that is no bead roots nothing.
+    press(mut f, [.Move(.First), .FocusOrNot])
+    assert !f.is_focused()
+}
+
+test "leaving a focus opens whatever was shut over its bead" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1.1.1")
+    press(mut f, [.FocusOrNot, .Move(.First), .ShutOrGoUp, .FocusOrNot])
+    assert on(f) == "ark-1.1.1" && count(f, "The ark-1.1.1") == 1
+}
+
+test "a later look keeps the reader and their folds where they were" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1.2")
+    press(mut f, [.Fold, .Move(.Down)])
+    assert on(f) == "ark-1.2.1"
+    f.refresh(look(staged("ark-0 @p9\n$TWO")))
+    assert on(f) == "ark-1.2.1" && count(f, "The ark-0") == 1
+}
+
+test "a reader whose bead has gone is put on the nearest line over it" {
+    let f = forest(TWO)
+    press(mut f, [.FoldAll(.All(.Open))])
+    go_to(mut f, "ark-1.1.1")
+    f.refresh(look(staged(TWO.replace("ark-1.1.1 ^ark-1.1 @p1", ""))))
+    assert on(f) == "ark-1.1"
+    f.refresh(look(staged("ark-2 ready")))
+    assert on(f).starts_with("▾ ark")
+}
+
+test "a fold a reader shut opens for somebody new at work under it, and for nobody else" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1.1")
+    press(mut f, [.ShutOrGoUp])
+    f.refresh(look(staged(TWO)))
+    assert count(f, "The ark-1.1.1") == 0
+    f.refresh(look(staged("$TWO\nark-1.1.2 ^ark-1.1 @p2")))
+    assert count(f, "The ark-1.1.1") == 1 && count(f, "The ark-1.1.2") == 1
+}
+
+test "a scope shut over everything opens only along the way down to who arrived" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1")
+    press(mut f, [.FoldBeneath(.All(.Shut))])
+    f.refresh(look(staged(TWO.replace("ark-1.2.2 ^ark-1.2.1", "ark-1.2.2 ^ark-1.2.1 @p2"))))
+    assert count(f, "The ark-1.2.2") == 1 && count(f, "The ark-1.1.1") == 0
+}
+
+test "a focus outlasts its tracker refusing, follows its bead where it goes, and ends once it is gone" {
+    let f = forest(TWO)
+    go_to(mut f, "ark-1.1")
+    press(mut f, [.FocusOrNot])
+    f.refresh(look(staged("!")))
+    assert f.is_focused() && lines(f)[1] == "  └── ⚠ ark-1.1  this project's credential command failed · nothing was read" && f.selected == 1
+    f.refresh(look(staged("ark-2 ready\nark-1.1 ^ark-2 ready\nark-1.1.1 ^ark-1.1 ready")))
+    assert f.is_focused() && lines(f).len() == 3 && lines(f)[1].contains("ark-1.1")
+    f.refresh(look(staged("ark-2 ready")))
+    assert !f.is_focused() && count(f, "The ark-2") == 1
+}
+
+test "a bead of another project keeps its whole id and hangs where it blocks" {
+    let f = Forest.new(look(with("ark-1 <dun-1 ready", "dun", "dun-1 @p1\ndun-1.1 ^dun-1")), .All)
+    assert lines(f)[2].contains("└┄▸ ◐ dun-1") || lines(f)[2].contains("└┄┄ ◐ dun-1")
+    go_to(mut f, "dun-1")
+    press(mut f, [.FocusOrNot])
+    assert lines(f)[0].starts_with("▾ ark") && lines(f)[1].contains("dun-1")
+}
+
+test "the screen says when it next changes by itself" {
+    let f = forest("ark-1")
+    assert f.holds_for([.No], NOON) == .Some(std.time.seconds(1))
+    assert f.holds_for([.Yes], NOON) == .Some(std.time.millis(80))
+    let later = std.time.Timestamp { ns: NOON.ns + 90 * 1_000_000_000 }
+    assert f.holds_for([.No], later) == .Some(std.time.seconds(30))
+    assert Forest.new(look(staged("?")), .All).holds_for([.No], NOON).is_none()
+}
+
+test "a frame is the lines there is room for and the foot, and one row alone has no foot" {
+    let f = forest(TWO)
+    let screen = f.draw(.{ columns: 60, rows: 4 }, [.No], Foot {}, NOON)
+    assert screen.row(0).starts_with("▾ ark") && screen.row(3) == "a all   ? keys   / find   q quit"
+    assert f.draw(.{ columns: 60, rows: 1 }, [.No], Foot {}, NOON).row(0).starts_with("▾ ark")
+}

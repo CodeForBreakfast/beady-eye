@@ -20,10 +20,11 @@ pub fn Answers.take(mut a: Answers, project: bdi.config.ProjectAt, move answer: 
     a.of[project.at].is_read = true
 }
 
-/// Lets go of what `project` answered before, because now it does not.
-pub fn Answers.lose(mut a: Answers, project: bdi.config.ProjectAt) {
-    a.of[project.at].nesting = Nesting.empty()
+/// Lets go of what `project` answered before, because now it does not, and hands back its beads.
+pub fn Answers.lose(mut a: Answers, project: bdi.config.ProjectAt) -> Vec<bdi.tracker.Bead> {
+    let held = std.mem.replace(mut a.of[project.at].nesting, Nesting.empty())
     a.of[project.at].is_read = false
+    move held.beads
 }
 
 pub fn Answers.nesting(a: Answers, project: bdi.config.ProjectAt) -> view Nesting { a.of[project.at].nesting }

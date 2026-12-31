@@ -61,6 +61,11 @@ pub fn Listing.out_of_reach(l: Listing) -> bdi.model.OutOfReach {
     hidden
 }
 
+/// Whether two listings come to the same, whenever each was heard.
+pub fn Listing.says_as(l: Listing, other: Listing) -> bool {
+    l.provider == other.provider && l.panes() == other.panes() && l.out_of_reach() == other.out_of_reach()
+}
+
 priv fn written_at(place: str) -> Option<std.time.Timestamp> needs { std.sys.Fs } {
     let stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(place)
     if stat is .Some(stat) { .Some(stat.modified) } else { .None }
@@ -151,7 +156,7 @@ priv fn Listing.list_the_sessions(mut l: Listing) needs { bdi.run.Runner, std.sy
     l.held = move held
 }
 
-const NEVER: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+const NEVER: std.time.Timestamp = std.time.Timestamp { ns: std.i64.MIN }
 
 priv fn Held.asked(h: Held, may_be_kept: bool, heard_before: Option<std.time.Timestamp>, now: std.time.Timestamp) -> Held
     needs { bdi.run.Runner, std.sys.Fs }

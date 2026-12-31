@@ -126,7 +126,7 @@ priv fn pane_line(prefix: str, pane: bdi.agents.Pane, says: Vec<str>, is_refused
     }
 }
 
-priv fn Forest.line(f: Forest, row: Row, asking: Vec<Asking>, now: std.time.Timestamp) -> Line {
+pub fn Forest.line(f: Forest, row: Row, asking: Vec<Asking>, now: std.time.Timestamp) -> Line {
     let r: view bdi.report.Report = f.ground.seen.report
     let prefix = f.laid.prefix(row)
     match f.laid.what(row) {
