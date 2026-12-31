@@ -451,6 +451,12 @@ impl Driven {
             ),
             |driven| super::contains(&driven.everything(), ENTER_ALTERNATE_SCREEN),
         );
+        self.send_now(keys)
+    }
+
+    /// The same, for a test that has seen for itself that what is running is
+    /// ready for a key.
+    pub fn send_now(&mut self, keys: &[u8]) -> Mark {
         let mut said = self.said.lock().expect("the drain is running");
         hear_what_is_waiting(&self.terminal, self.started, &mut said);
         let at = Mark {
@@ -522,6 +528,11 @@ impl Driven {
             }
         });
         answer
+    }
+
+    /// Whether what [`Driven::answer_to`] waits for has arrived.
+    pub fn has_answered(&self, since: Mark) -> bool {
+        the_answer(&self.said_since(since), since.whole_screen).is_some()
     }
 
     /// Everything `bdi` wrote after `since`, as it stands now.
