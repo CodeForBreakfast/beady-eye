@@ -1,0 +1,24 @@
+namespace webhook
+
+/// GitHub's own worked example, from *Validating webhook deliveries*.
+const GITHUBS_DIGEST: str = "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+
+test "a signature gives its digest" {
+    let .Some(digest) = digest_of("sha256=$GITHUBS_DIGEST") else { assert false }
+    assert std.enc.hex_str(digest) == GITHUBS_DIGEST
+}
+
+test "a malformed signature is refused" {
+    for written in [
+        "",
+        "sha256=",
+        "sha1=757107ea0eb2509fc211221cce984b8a37570b6d",
+        "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e1",
+        "sha256=zz7107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+        "sha256=+57107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+        "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17ff",
+        "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17",
+    ] {
+        assert digest_of(written) is .None
+    }
+}

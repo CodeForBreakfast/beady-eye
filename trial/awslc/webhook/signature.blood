@@ -1,0 +1,13 @@
+namespace webhook
+
+pub const DIGEST_BYTES: u64 = 32
+
+/// The digest in an `X-Hub-Signature-256` header, or nothing where it is not `sha256=` and the
+/// hexadecimal of one whole digest.
+pub fn digest_of(header: str) -> Option<Vec<u8>> {
+    if !header.starts_with("sha256=") { return .None }
+    let digest = std.enc.hex_decode_vec(header[7..header.len()]) catch {
+        std.Malformed { .. } => return .None,
+    }
+    if digest.len() == DIGEST_BYTES { .Some(digest) } else { .None }
+}

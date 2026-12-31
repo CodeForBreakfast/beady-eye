@@ -1,0 +1,37 @@
+namespace picture
+
+/// A PNG's first bytes, `width` by `height` pixels.
+priv fn png_of(width: u32, height: u32, first_chunk: str = "IHDR") -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    b.push_u32_be(13)
+    b.push_str(first_chunk)
+    b.push_u32_be(width)
+    b.push_u32_be(height)
+    b.push_bytes([8, 6, 0, 0, 0])
+    b
+}
+
+test "a PNG gives its size" {
+    assert drawable_size(png_of(640, 480)) == .Some(Size { width: 640, height: 480 })
+    assert drawable_size(png_of(4096, 4096)) == .Some(Size { width: 4096, height: 4096 })
+}
+
+test "a PNG of no size, or of more pixels than may be drawn, is refused" {
+    for (width, height) in [(0u32, 480u32), (640, 0), (4097, 480), (640, 4097), (640, 0xffff_ffff)] {
+        assert drawable_size(png_of(width, height)) == .None
+    }
+}
+
+test "what is not a whole PNG header is refused" {
+    assert drawable_size([]) == .None
+    assert drawable_size(b"<html>Moorings, and more text than a header has</html>") == .None
+    let whole = png_of(640, 480)
+    for n in 0..24 {
+        assert drawable_size(whole.view_of()[0..n]) == .None
+    }
+    assert drawable_size(png_of(640, 480, "JHDR")) == .None
+    let not_png = png_of(640, 480).view_of().to_vec()
+    not_png[0] = 0x88
+    assert drawable_size(not_png) == .None
+}

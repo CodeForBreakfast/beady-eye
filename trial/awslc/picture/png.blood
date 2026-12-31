@@ -1,0 +1,33 @@
+namespace picture
+
+/// The most pixels a picture may be across and down. A small PNG can say it is enormous, and the
+/// terminal would decode all of it.
+pub const MOST_PIXELS: u64 = 4096
+
+const SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+/// A picture's size in pixels, as its PNG header gives it.
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: u64
+    pub height: u64
+}
+
+/// The size of the PNG in `bytes`, or nothing where they are not a PNG that can be drawn.
+pub fn drawable_size(bytes: [u8]) -> Option<Size> {
+    if bytes.len() < 24 || bytes[0..8] != SIGNATURE || bytes[12..16] != b"IHDR" {
+        return .None
+    }
+    let size = Size { width: big_endian(bytes[16..20]), height: big_endian(bytes[20..24]) }
+    if drawable(size.width) && drawable(size.height) { .Some(size) } else { .None }
+}
+
+priv fn drawable(pixels: u64) -> bool { pixels >= 1 && pixels <= MOST_PIXELS }
+
+priv fn big_endian(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes.len() {
+        n = n << 8 | bytes[i].to_u64()
+    }
+    n
+}
