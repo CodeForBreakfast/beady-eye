@@ -53,6 +53,11 @@ An executable run against the dataset has to do three things with it:
   `bdi gates` makes of its gates are measured by a clock that only counts
   forward, and that one is not held.
 
+Hold it for a run that only reads. `bdi` tells whether a read is newer than a
+write, or than a bead being opened, by the clock that is held. Under it, beads
+can be shown as current before a write to them is read back, and an open bead
+never offers to release the claim of an agent that is gone.
+
 Left unset, it changes nothing. A value that is not an instant stops `bdi`
 before it reads anything.
 

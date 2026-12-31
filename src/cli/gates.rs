@@ -461,14 +461,21 @@ impl SaidUnseen {
 }
 
 /// When GitHub may be asked again after a rate limit that `resets` then, or
-/// that GitHub did not say the end of.
+/// that GitHub did not say the end of. GitHub's reset is by its own clock, so
+/// it is measured from the machine's and never from one held still.
 fn waited_out(resets: Option<DateTime<Utc>>) -> Instant {
-    resets.map_or(Instant::now() + UNSAID_WAIT, instant_of)
+    resets.map_or(Instant::now() + UNSAID_WAIT, |at| {
+        Instant::now() + until(at, Utc::now())
+    })
 }
 
 /// The instant the clock reads `at`, or now where that has passed.
 fn instant_of(at: DateTime<Utc>) -> Instant {
-    Instant::now() + (at - clock::now()).to_std().unwrap_or(Duration::ZERO)
+    Instant::now() + until(at, clock::now())
+}
+
+fn until(at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
+    (at - now).to_std().unwrap_or(Duration::ZERO)
 }
 
 /// The secret, from `file` where one is named and from what

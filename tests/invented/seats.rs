@@ -37,6 +37,7 @@ pub fn seated(trackers: &mut [Tracker], agents: usize, directory: &str) -> Vec<(
         let tracker = &mut trackers[at];
         let id = the_newest_free_bead(tracker, &taken[at]);
         let since = the_clock() - TimeDelta::minutes(chance.between(5, 3 * 24 * 60) as i64);
+        let since = written(since);
         let agent_session = chance.session();
         let bead = tracker
             .beads
@@ -45,8 +46,9 @@ pub fn seated(trackers: &mut [Tracker], agents: usize, directory: &str) -> Vec<(
             .expect("the bead was just chosen");
         bead.status = Status::InProgress;
         bead.assignee = Some("Mira Vance");
-        bead.started_at = Some(written(since));
-        bead.updated_at = written(since);
+        let since = since.max(bead.created_at.clone());
+        bead.started_at = Some(since.clone());
+        bead.updated_at = since;
         bead.metadata.insert("agent_pane", pane.clone());
         bead.metadata.insert("agent_session", agent_session.clone());
         let title = format!("on {id}");

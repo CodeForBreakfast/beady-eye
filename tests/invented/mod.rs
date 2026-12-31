@@ -200,7 +200,7 @@ pub fn data(size: Size, directory: &str) -> Vec<File> {
 
 /// What runs an executable against the data: the script that starts it, and
 /// the stand-ins it finds in place of the programs it would call.
-fn programs() -> Vec<File> {
+pub fn programs() -> Vec<File> {
     vec![
         File::running("run", include_str!("run")),
         File::running("bin/bd", include_str!("../shims/bd")),
@@ -210,20 +210,13 @@ fn programs() -> Vec<File> {
     ]
 }
 
-/// Everything a dataset at `directory` holds.
-pub fn files(size: Size, directory: &str) -> Vec<File> {
-    let mut files = data(size, directory);
-    files.extend(programs());
-    files
-}
-
 /// Write the dataset at `size` into the empty `directory`, to be run once it
 /// has been moved to `place`, an absolute path.
 pub fn fill(size: Size, directory: &Path, place: &Path) -> io::Result<()> {
     let place = place
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the directory is not UTF-8"))?;
-    for file in files(size, place) {
+    for file in data(size, place).into_iter().chain(programs()) {
         let path = directory.join(&file.path);
         std::fs::create_dir_all(path.parent().expect("a file sits in a directory"))?;
         std::fs::write(&path, &file.contents)?;

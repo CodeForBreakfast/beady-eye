@@ -29,13 +29,23 @@ case $executable in
 esac
 shift
 
+# A search passes over a stand-in it cannot run, and would then find the
+# machine's own.
+PATH=$dataset/bin:$PATH
+for stand_in in bd herdr direnv gh; do
+  if [ "$(command -v "$stand_in")" != "$dataset/bin/$stand_in" ]; then
+    echo "$0: $dataset/bin/$stand_in cannot be found and run from a PATH, so nothing is run" >&2
+    exit 126
+  fi
+done
+
 # Outside every project, so an executable that reads the project it was
 # started in reads them all.
 cd "$dataset/home"
 
 exec env -i \
   HOME="$dataset/home" \
-  PATH="$dataset/bin:$PATH" \
+  PATH="$PATH" \
   TERM=xterm-256color \
   LANG=C.UTF-8 \
   TZ=UTC \

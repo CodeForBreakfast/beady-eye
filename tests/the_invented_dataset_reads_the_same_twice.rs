@@ -7,7 +7,7 @@
 mod invented;
 mod terminal;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
@@ -41,6 +41,16 @@ static WRITTEN: LazyLock<HashMap<Size, PathBuf>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The hash of what each size holds. A change to any of these makes every
+/// earlier figure and recorded output one of a different dataset.
+fn recorded(size: Size) -> &'static str {
+    match size {
+        Size::Small => "cd432e51537c43a550a95e321d659f19b0a3f9ede69335d6128e35868a00198f",
+        Size::Typical => "2a2b8fac8e22ab00f013191a0dddd01aff14295e48956e9c2cb88a8d1dc59331",
+        Size::Large => "869f871781ebd29cf6fac94183e4ceed31e3e26428438f6754f681854df7955b",
+    }
+}
+
 /// The dataset at `size` in a directory named for what it holds, so that an
 /// earlier run's is used again while it is still the same.
 ///
@@ -48,23 +58,40 @@ static WRITTEN: LazyLock<HashMap<Size, PathBuf>> = LazyLock::new(|| {
 /// together. Each writes the dataset aside and renames it into place, so none
 /// sees one half written, and all but the first to arrive drop theirs.
 fn published(size: Size, datasets: &Path) -> PathBuf {
-    let holds = hashed(&invented::files(size, "/invented"));
-    let name = format!("invented-{}-{}", size.name(), &holds[..16]);
+    let name = format!(
+        "invented-{}-{}-{}",
+        size.name(),
+        &recorded(size)[..12],
+        &hashed(&invented::programs())[..12]
+    );
     let place = datasets.join(&name);
     if place.exists() {
         return place;
     }
+    assert_eq!(
+        hashed(&invented::data(size, "/invented")),
+        recorded(size),
+        "the {} size has changed, so record its new hash",
+        size.name()
+    );
     let aside = datasets.join(format!("{name}-{}", std::process::id()));
-    if aside.exists() {
-        std::fs::remove_dir_all(&aside).expect("what an earlier process left is ours to clear");
-    }
+    cleared(&aside);
     std::fs::create_dir(&aside).expect("the directory is ours to make");
     invented::fill(size, &aside, &place).expect("the dataset is ours to write");
     if let Err(refused) = std::fs::rename(&aside, &place) {
         assert!(place.exists(), "publishing the dataset: {refused}");
-        std::fs::remove_dir_all(&aside).expect("what this process wrote is its own to clear");
+        cleared(&aside);
     }
     place
+}
+
+/// Clear what this process, or an earlier one of the same id, left at `path`.
+fn cleared(path: &Path) {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path).expect("the directory is ours to clear");
+    } else if path.exists() {
+        std::fs::remove_file(path).expect("the file is ours to clear");
+    }
 }
 
 fn hashed(files: &[invented::File]) -> String {
@@ -126,8 +153,8 @@ fn assert_two_runs_write_the_same(size: Size, asked: &str) {
     assert!(first == second, "two runs of {asked} wrote differently");
 }
 
-/// The screen once every project is read, and again after folding, moving and
-/// searching.
+/// The screen once every project is read, and again after folding, moving,
+/// searching and opening a bead.
 fn screens(size: Size) -> [Vec<u8>; 2] {
     let mut bdi = Driven::started_by(bdi_against(size, &[]), ROWS, COLS);
     bdi.read_until("✓".as_bytes(), PATIENCE);
@@ -136,8 +163,8 @@ fn screens(size: Size) -> [Vec<u8>; 2] {
     let read = bdi.answer_to(resized, PATIENCE);
 
     // Each of these draws a frame at every size: the first tree has beads
-    // beneath it to fold away and open again.
-    for keys in ["j", "h", "l", "jj", "/lantern\r"] {
+    // beneath it to fold away and open again. The last opens the bead found.
+    for keys in ["j", "h", "l", "jj", "/lantern\r", "\r"] {
         let typed = bdi.send(keys.as_bytes());
         bdi.answer_to(typed, PATIENCE);
     }
@@ -160,7 +187,12 @@ fn assert_two_trees_are_drawn_the_same(size: Size) {
         moved == moved_again,
         "the later screens differ in their colours"
     );
-    assert_ne!(drawn(&read), drawn(&moved), "the keys moved something");
+    assert_eq!(terminal::window_over(&read), None);
+    assert!(
+        terminal::window_over(&moved).is_some(),
+        "no bead is open in {}",
+        drawn(&moved)
+    );
 }
 
 macro_rules! at_each_size {
@@ -192,57 +224,105 @@ at_each_size! {
     large: Size::Large,
 }
 
-/// What a figure taken against a size was taken against. A change to any of
-/// these makes every earlier figure and recorded output one of a different
-/// dataset.
 #[test]
 fn each_size_holds_the_same_bytes_it_always_has() {
-    let recorded = [
-        (
-            Size::Small,
-            "93438ba347f39d18573bd316a6c98de320765df54a7ecad8f79a460bd7467db2",
-        ),
-        (
-            Size::Typical,
-            "b28634a14d0563afe9610cb4e6e8d5d31c632476584f974dc90db2598fc08149",
-        ),
-        (
-            Size::Large,
-            "afdfba7d5b145e550ece6728b825cfa620c001f6949690c0cb9efddea864b00c",
-        ),
-    ];
     assert_eq!(
-        recorded.map(|(size, _)| (size, hashed(&invented::data(size, "/invented")))),
-        recorded.map(|(size, hash)| (size, hash.to_string()))
+        Size::ALL.map(|size| hashed(&invented::data(size, "/invented"))),
+        Size::ALL.map(recorded)
     );
 }
 
 #[test]
 fn every_project_is_read_and_every_call_is_answered() {
     for size in Size::ALL {
+        let projects = names_in(&dataset(size).join("bd"));
         for (asked, holding) in [("--json", "trees"), ("--beads", "beads")] {
-            let unanswered = a_file_not_there_yet("unanswered");
+            let unanswered = a_path_of_our_own("unanswered");
+            let called_for = a_path_of_our_own("called-for");
             let mut run = run_against(size);
             run.arg("env")
                 .arg(format!("BDI_SHIM_BD_UNANSWERED={}", unanswered.display()))
+                .arg(format!("BDI_SHIM_BD_CALLED_FOR={}", called_for.display()))
                 .args([env!("CARGO_BIN_EXE_bdi"), asked]);
             let written: Value = serde_json::from_slice(&written_by(run)).expect("bdi writes JSON");
             let at = format!("{asked} at {}", size.name());
+            assert_eq!(names_in(&called_for), projects, "{at}");
             assert_eq!(written["failed_projects"], json!([]), "{at}");
             assert_ne!(written[holding], json!([]), "{at}");
             assert!(!unanswered.exists(), "{at}: {}", unanswered.display());
+            cleared(&called_for);
         }
     }
 }
 
-/// A path for a file of this process's own, with nothing at it.
-fn a_file_not_there_yet(named: &str) -> PathBuf {
+fn names_in(directory: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(directory)
+        .expect("the directory is there")
+        .map(|entry| entry.expect("an entry").file_name())
+        .map(|name| name.into_string().expect("a name is text"))
+        .collect()
+}
+
+/// A path for this process alone, with nothing at it.
+fn a_path_of_our_own(named: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("invented-{named}-{}", std::process::id()));
-    if path.exists() {
-        std::fs::remove_file(&path).expect("what an earlier process left is ours to clear");
-    }
+    cleared(&path);
     path
+}
+
+/// What bd says of each project's beads, whole.
+fn listings(size: Size) -> Vec<(String, Vec<Value>)> {
+    names_in(&dataset(size).join("bd"))
+        .into_iter()
+        .map(|project| {
+            let listed = answer(
+                size,
+                &project,
+                "list --all --include-gates --limit 0 --json",
+            );
+            (project, listed.expect("every project is listed"))
+        })
+        .collect()
+}
+
+fn answer(size: Size, project: &str, asked: &str) -> Option<Vec<Value>> {
+    let said = std::fs::read(dataset(size).join("bd").join(project).join(asked)).ok()?;
+    Some(serde_json::from_slice(&said).expect("bd says rows of JSON"))
+}
+
+#[test]
+fn a_bead_counted_as_commented_on_has_that_many_comments() {
+    for size in Size::ALL {
+        for (project, beads) in listings(size) {
+            for bead in beads {
+                let id = bead["id"].as_str().expect("a bead has an id");
+                let comments = answer(size, &project, &format!("comments {id} --json"));
+                assert_eq!(
+                    bead["comment_count"],
+                    json!(comments.map_or(0, |comments| comments.len())),
+                    "{id}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_happens_to_a_bead_before_it_is_created() {
+    for size in Size::ALL {
+        for (_, beads) in listings(size) {
+            for bead in beads {
+                let at = |key: &str| bead[key].as_str().map(str::to_string);
+                for later in ["started_at", "updated_at", "closed_at"] {
+                    assert!(
+                        at(later).is_none_or(|later| Some(later) >= at("created_at")),
+                        "{later} in {bead}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A program that is killed and reaped when the test is done with it.
@@ -257,7 +337,7 @@ impl Drop for Running {
 
 #[test]
 fn a_watcher_reads_its_trackers_by_a_clock_that_stands_still() {
-    let called = a_file_not_there_yet("called");
+    let called = a_path_of_our_own("called");
     let spawned_by = std::process::id();
     let mut run = run_against(Size::Small);
     run.arg("env")
@@ -273,7 +353,7 @@ fn a_watcher_reads_its_trackers_by_a_clock_that_stands_still() {
         std::thread::sleep(Duration::from_millis(20));
     }
     drop(watcher);
-    std::fs::remove_file(&called).expect("the file is ours to clear");
+    cleared(&called);
 }
 
 #[test]
@@ -296,6 +376,29 @@ fn a_run_reaches_no_program_of_the_machines_own() {
             dataset(Size::Small).join("bin").join(program)
         );
     }
+}
+
+/// A dataset whose stand-ins a `PATH` cannot name. An executable started on it
+/// would reach the machine's own tracker.
+#[test]
+fn a_dataset_whose_stand_ins_cannot_be_found_runs_nothing() {
+    let directory = a_path_of_our_own("in:two");
+    std::fs::create_dir(&directory).expect("the directory is ours to make");
+    invented::fill(Size::Small, &directory, &directory).expect("the dataset is ours to write");
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = Command::new("sh")
+        .arg(directory.join("run"))
+        .args(["cat", "/dev/null"])
+        .output()
+        .expect("the run starts");
+    cleared(&directory);
+    assert!(!status.success());
+    assert_eq!(stdout, b"");
+    let said = String::from_utf8_lossy(&stderr);
+    assert!(said.contains("bin/bd"), "run said {said:?}");
 }
 
 fn generated_at(snapshot: &Value) -> DateTime<Utc> {

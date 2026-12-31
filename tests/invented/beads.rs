@@ -92,7 +92,7 @@ pub struct Bead {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<&'static str>,
     owner: &'static str,
-    created_at: String,
+    pub created_at: String,
     created_by: &'static str,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,8 +118,20 @@ pub struct Bead {
     dependency_count: usize,
     dependent_count: usize,
     comment_count: usize,
+    #[serde(skip)]
+    comments: Vec<Comment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<String>,
+}
+
+/// A row of `bd comments <id> --json`.
+#[derive(Clone, Serialize)]
+struct Comment {
+    id: String,
+    issue_id: String,
+    author: &'static str,
+    text: String,
+    created_at: String,
 }
 
 /// A row of `bd blocked --json`: the bead, and the open beads it waits on.
@@ -433,6 +445,7 @@ impl Tracker {
             dependency_count: 0,
             dependent_count: 0,
             comment_count: 0,
+            comments: Vec::new(),
             parent: None,
         };
         if self.chance.percent(27) {
@@ -450,6 +463,7 @@ impl Tracker {
         }
         if self.chance.percent(20) {
             bead.comment_count = self.chance.between(1, 6);
+            bead.comments = self.comments_on(&bead, created, updated);
         }
         match status {
             Status::Closed => {
@@ -465,6 +479,33 @@ impl Tracker {
             Status::Open | Status::Blocked => {}
         }
         bead
+    }
+
+    /// As many comments as `bead` counts, spread evenly between `created` and
+    /// `updated`. They are drawn from the bead's own seed, so that what they
+    /// say moves nothing else in the tracker.
+    fn comments_on(
+        &mut self,
+        bead: &Bead,
+        created: DateTime<Utc>,
+        updated: DateTime<Utc>,
+    ) -> Vec<Comment> {
+        let trackers = std::mem::replace(&mut self.chance, Chance::seeded(&bead.id));
+        let count = bead.comment_count as i32;
+        let comments = (1..=count)
+            .map(|nth| {
+                let length = self.chance.between(40, 800);
+                Comment {
+                    id: self.chance.session(),
+                    issue_id: bead.id.clone(),
+                    author: self.chance.one_of(&PEOPLE),
+                    text: self.prose(length),
+                    created_at: written(created + (updated - created) * nth / (count + 1)),
+                }
+            })
+            .collect();
+        self.chance = trackers;
+        comments
     }
 
     fn is_claimed(&mut self, bead: &mut Bead, at: DateTime<Utc>) {
@@ -596,7 +637,7 @@ impl Tracker {
     }
 
     /// The calls bdi makes to read a tracker, each with what bd says to it.
-    pub fn answers(&self) -> Vec<(&'static str, Vec<u8>)> {
+    pub fn answers(&self) -> Vec<(String, Vec<u8>)> {
         let mut beads = self.beads.clone();
         let mut dependents: HashMap<String, usize> = HashMap::new();
         for bead in &beads {
@@ -634,30 +675,37 @@ impl Tracker {
         let unfinished: Vec<&Bead> = beads.iter().filter(|bead| !bead.is_finished()).collect();
         let briefly: Vec<Bead> = beads.iter().map(Bead::without_its_text).collect();
 
-        vec![
+        let mut answers = vec![
             (
-                "list --all --include-gates --limit 0 --json",
+                "list --all --include-gates --limit 0 --json".to_string(),
                 printed(&beads),
             ),
             (
-                "list --include-gates --limit 0 --json",
+                "list --include-gates --limit 0 --json".to_string(),
                 printed(&unfinished),
             ),
             (
-                "list --all --include-gates --brief --limit 0 --json",
+                "list --all --include-gates --brief --limit 0 --json".to_string(),
                 printed(&briefly),
             ),
             (
-                "query ephemeral=true --all --limit 0 --json",
+                "query ephemeral=true --all --limit 0 --json".to_string(),
                 printed(&self.wisps),
             ),
-            ("ready --brief --limit 0 --json", printed(&work)),
+            ("ready --brief --limit 0 --json".to_string(), printed(&work)),
             (
-                "ready --type gate --brief --limit 0 --json",
+                "ready --type gate --brief --limit 0 --json".to_string(),
                 printed(&gates),
             ),
-            ("blocked --json", printed(&blocked)),
-        ]
+            ("blocked --json".to_string(), printed(&blocked)),
+        ];
+        for bead in beads.iter().filter(|bead| !bead.comments.is_empty()) {
+            answers.push((
+                format!("comments {} --json", bead.id),
+                printed(&bead.comments),
+            ));
+        }
+        answers
     }
 }
 

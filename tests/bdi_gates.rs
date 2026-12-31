@@ -611,6 +611,20 @@ fn a_look_github_refuses_for_a_rate_limit_waits_until_the_limit_resets_and_says_
     );
 }
 
+/// GitHub's reset is by GitHub's clock, which a held one says nothing about.
+#[test]
+fn a_rate_limit_is_waited_out_by_the_machines_clock_while_another_is_held() {
+    let (home, tracker, github) = rate_limited("rate-limited-held-clock");
+    let mut command = gates(&home, &tracker, &github);
+    command.env("BDI_CLOCK_STANDS_AT", "2101-01-01T00:00:00Z");
+
+    let settling = Settling::spawned(&home, command);
+
+    settling.says(WAITING_UNTIL_2100);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(github.calls(), [queried(), "api rate_limit".to_string()]);
+}
+
 #[test]
 fn a_delivery_while_a_rate_limit_is_waited_out_asks_github_nothing() {
     let (home, tracker, github) = rate_limited("rate-limited-delivery");
