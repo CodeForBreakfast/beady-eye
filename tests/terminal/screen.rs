@@ -174,10 +174,10 @@ impl Screen {
         }
     }
 
-    /// The start of a sequence whose end was never written, which goes on
-    /// taking whatever the terminal is sent next.
-    pub fn unfinished(&self) -> &[u8] {
-        &self.unfinished
+    /// Whether a sequence or a frame has been begun and not ended, which has
+    /// yet to change what is shown.
+    pub fn is_unfinished(&self) -> bool {
+        self.held.is_some() || !self.unfinished.is_empty()
     }
 
     /// Every sequence written that this does not know, as Rust would spell it.

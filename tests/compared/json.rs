@@ -126,10 +126,13 @@ fn print_no_more_than(bytes: u64) -> std::io::Result<()> {
 }
 
 impl Drop for Printing {
-    /// Stop it with whatever it started.
+    /// Stop a run given up on, with whatever it started. One that has been
+    /// waited for has given up its id, which may be another's by now.
     fn drop(&mut self) {
-        unsafe { libc::kill(-(self.ran.id() as libc::pid_t), libc::SIGKILL) };
-        let _ = self.ran.wait();
+        if self.ran.try_wait().is_ok_and(|exited| exited.is_none()) {
+            unsafe { libc::kill(-(self.ran.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = self.ran.wait();
+        }
     }
 }
 

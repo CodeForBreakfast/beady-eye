@@ -24,9 +24,6 @@ const ANSWERING: Duration = Duration::from_secs(30);
 
 const A_GLANCE: Duration = Duration::from_millis(5);
 
-/// Many times what any of these runs draws.
-const TOO_MUCH: usize = 1 << 28;
-
 /// How many rows that differ are told before the rest are only counted.
 const TOLD: usize = 8;
 
@@ -53,9 +50,8 @@ struct Drawing {
     named: &'static str,
     driven: Driven,
     screen: Screen,
-    /// Where in what it writes `screen` has got to, and how much that was.
+    /// Where in what it writes `screen` has got to.
     heard: Mark,
-    written: usize,
     shows: Seen,
 }
 
@@ -71,7 +67,6 @@ impl Drawing {
             driven,
             shows: screen.seen(),
             screen,
-            written: 0,
         }
     }
 
@@ -81,9 +76,8 @@ impl Drawing {
         if heard.is_empty() {
             return;
         }
-        self.written += heard.len();
         assert!(
-            self.written < TOO_MUCH,
+            !self.driven.has_said_too_much(),
             "{} never stops drawing",
             self.named
         );
@@ -120,17 +114,21 @@ impl SideBySide {
             done: vec![format!("started on {rows} rows")],
         };
         let foot = usize::from(rows) - 1;
+        let start = both.bdi.driven.start();
         both.wait(reading, "bdi has read every project", |bdi, _| {
-            !bdi.shows.row(foot).is_empty() && !bdi.shows.text().contains(BEING_READ)
+            bdi.driven.has_answered(start)
+                && !bdi.shows.row(foot).is_empty()
+                && !bdi.shows.text().contains(BEING_READ)
         });
         // The band is under the tree, so until it is gone only the top of the
         // screen is the same with a band and without.
         both.wait(reading, "both show the same first row", |bdi, other| {
             bdi.shows.rows[0] == other.shows.rows[0]
         });
+        assert!(shows_the_band(&both.bdi.shows), "bdi draws no band");
         // This takes `bdi`'s band away and gives its rows to the tree. An
         // executable with no band has nothing to do for it.
-        both.press("t", reading, |before, now| before != now);
+        both.press("t", reading, |_, now| !shows_the_band(now));
         let whole = &both.bdi.shows;
         assert!(whole.is_alternate, "bdi draws on the ordinary screen");
         assert!(
@@ -201,11 +199,19 @@ impl SideBySide {
 
     fn wait(&mut self, patience: Duration, until: &str, done: impl Fn(&Drawing, &Drawing) -> bool) {
         let giving_up = Instant::now() + patience;
+        let mut was = false;
         loop {
             self.bdi.look();
             self.other.look();
-            if done(&self.bdi, &self.other) {
+            let is = done(&self.bdi, &self.other);
+            // Twice running, because the end of a frame can be written after
+            // the look and before it is asked for.
+            if is && was {
                 return;
+            }
+            was = is;
+            if is {
+                continue;
             }
             self.fail_if(Instant::now() >= giving_up, until);
             std::thread::sleep(A_GLANCE);
@@ -241,10 +247,9 @@ impl SideBySide {
             let exited = drawing.driven.exited();
             drawing.look();
             if let Some(exited) = exited {
-                let unfinished = drawing.screen.unfinished().escape_ascii();
                 assert!(
-                    unfinished.clone().next().is_none(),
-                    "{} left {unfinished} unfinished",
+                    !drawing.screen.is_unfinished(),
+                    "{} left the terminal waiting for more",
                     drawing.named
                 );
                 break (exited, &drawing.shows);
@@ -264,6 +269,13 @@ impl SideBySide {
             differences(bdi.1, other.1).join("\n")
         );
     }
+}
+
+/// Whether the rule over `bdi`'s band is up, as it is drawn while the
+/// selection is on a project and so names no pane.
+fn shows_the_band(seen: &Seen) -> bool {
+    let is_a_rule = |row: &String| !row.is_empty() && row.chars().all(|drawn| drawn == '─');
+    words_above_the_foot(seen).iter().any(is_a_rule)
 }
 
 fn words_above_the_foot(seen: &Seen) -> Vec<String> {

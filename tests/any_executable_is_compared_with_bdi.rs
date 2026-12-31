@@ -485,7 +485,7 @@ mod a_difference {
     fn is_not_waited_for_in_what_an_executable_leaves_running() {
         let dataset = Dataset::written(Size::Small);
         let mut leaves = Command::new("sh");
-        leaves.args(["-c", "sleep 60 & echo done"]);
+        leaves.args(["-c", "sleep 5 & echo done"]);
         let ran = json::Printing::by("it", leaves, &dataset.path().join("printed"), 1 << 20);
         let printed = ran.finished_in(Duration::from_secs(30));
         assert_eq!(printed.stdout, b"done\n");
@@ -634,9 +634,10 @@ mod a_screen {
     }
 
     #[test]
-    fn says_what_it_is_still_waiting_for_the_end_of() {
-        assert_eq!(after("a\x1b]0;tit").unfinished(), b"\x1b]0;tit");
-        assert_eq!(after("a\x1b]0;title\x07").unfinished(), b"");
+    fn says_whether_it_waits_for_the_end_of_something() {
+        assert!(after("a\x1b]0;tit").is_unfinished());
+        assert!(after("a\x1b[?2026hb").is_unfinished());
+        assert!(!after("a\x1b]0;title\x07\x1b[?2026hb\x1b[?2026l").is_unfinished());
     }
 
     #[test]

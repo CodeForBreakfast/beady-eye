@@ -68,7 +68,13 @@ pub const A_NOTCH_DOWN: &[u8] = b"\x1b[<65;1;1M";
 struct Said {
     at: Duration,
     bytes: Vec<u8>,
+    /// How many bytes it had written with these.
+    so_far: usize,
 }
+
+/// Many times what any run here draws. A run that writes more goes on being
+/// drained, and what it writes from then on is not kept.
+const KEPT: usize = 1 << 28;
 
 /// Where in what `bdi` has said a test is reading from. Handed out by
 /// [`Driven::send`], so what a keystroke was answered with can be asked for
@@ -550,6 +556,12 @@ impl Driven {
         heard
     }
 
+    /// Whether `bdi` has written more than is kept of it.
+    pub fn has_said_too_much(&self) -> bool {
+        let said = self.said.lock().expect("the drain is running");
+        said.last().is_some_and(|last| last.so_far > KEPT)
+    }
+
     /// Whether what [`Driven::answer_to`] waits for has arrived.
     pub fn has_answered(&self, since: Mark) -> bool {
         the_answer(&self.said_since(since), since.whole_screen).is_some()
@@ -707,7 +719,7 @@ fn drain_into(
         let hung_up = polling.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
         let mut said = said.lock().expect("the drain owns what it heard");
         match read_now(terminal, started) {
-            Some(heard) => said.push(heard),
+            Some(heard) => keep(&mut said, heard),
             // Nothing left, on a pty nothing will write to again.
             None if hung_up => return,
             None => {}
@@ -720,7 +732,7 @@ fn drain_into(
 /// unappended: what this leaves behind is a pty a read would find empty.
 fn hear_what_is_waiting(terminal: &OwnedFd, started: Instant, said: &mut Vec<Said>) {
     while let Some(waiting) = read_now(terminal, started) {
-        said.push(waiting);
+        keep(said, waiting);
     }
 }
 
@@ -739,7 +751,20 @@ fn read_now(terminal: &OwnedFd, started: Instant) -> Option<Said> {
     (read > 0).then(|| Said {
         at: started.elapsed(),
         bytes: buffer[..read as usize].to_vec(),
+        so_far: 0,
     })
+}
+
+fn keep(said: &mut Vec<Said>, mut heard: Said) {
+    let before = said.last().map_or(0, |last| last.so_far);
+    if before > KEPT {
+        return;
+    }
+    heard.so_far = before + heard.bytes.len();
+    if heard.so_far > KEPT {
+        heard.bytes.clear();
+    }
+    said.push(heard);
 }
 
 /// Everything said after a mark, or after a resize everything from the last
