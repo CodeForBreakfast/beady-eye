@@ -87,6 +87,8 @@ pub(super) enum Event {
     /// synthesised 'q' arriving while that window is up would close the
     /// window and leave `bdi` running.
     Signalled,
+    /// The terminal `bdi` draws on has gone.
+    TerminalGone,
 }
 
 /// Whatever a writer on the inbound channel said of a project it named.
@@ -1020,7 +1022,7 @@ fn answered(
         // The same `None` 'q' hands back, and for the same reason: it is
         // returning that drops the screen, and dropping the screen is
         // what hands the terminal back.
-        Event::Signalled => return None,
+        Event::Signalled | Event::TerminalGone => return None,
     };
     if had_bead && !matches!(*showing, Showing::Bead | Showing::Writing) {
         view.closed_bead();
