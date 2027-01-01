@@ -13,6 +13,27 @@ use std::time::Duration;
 /// milliseconds, so a run still here at this point is waiting on its terminal.
 const LEAVING_WITHIN: Duration = Duration::from_secs(3);
 
+/// How long one wait for the terminal to go lasts before it is asked again.
+/// macOS does not wake a wait for a hang-up that comes while typed input is
+/// still unread, and answers the next one at once.
+const ASKED_AGAIN_AFTER: Duration = Duration::from_millis(500);
+
+/// Wait until the terminal `bdi` draws on has gone.
+///
+/// The hang-up signal cannot be relied on to say so. Closing a terminal
+/// signals the process leading its session, and where that is a shell
+/// ignoring the signal, `bdi` is never sent one. Crossterm does not say so
+/// either: its read of a terminal that has gone never returns, and spins.
+pub(super) fn wait_for_the_terminal_to_go() {
+    let mut terminal = libc::pollfd {
+        fd: libc::STDOUT_FILENO,
+        events: libc::POLLHUP,
+        revents: 0,
+    };
+    let patience = ASKED_AGAIN_AFTER.as_millis() as libc::c_int;
+    while unsafe { libc::poll(&mut terminal, 1, patience) } <= 0 {}
+}
+
 /// Exit at the deadline if nothing else has, leaving the screen as it is.
 ///
 /// What `bdi` queued for the terminal is discarded first. Darwin's close of a

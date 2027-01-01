@@ -295,7 +295,34 @@ pub fn bdi_on(
     environment: &[(String, String)],
 ) -> Child {
     let mut bdi = Command::new(env!("CARGO_BIN_EXE_bdi"));
-    bdi.args(arguments)
+    bdi.args(arguments);
+    at_home_on(theirs, home, bdi, environment)
+}
+
+/// A `bdi` started by a shell that ignores the hang-up and waits for it. The
+/// shell leads the session, so closing the terminal signals the shell alone.
+/// It exits as `bdi` does.
+pub fn bdi_under_a_shell_ignoring_the_hang_up(
+    theirs: &std::fs::File,
+    home: &Path,
+    environment: &[(String, String)],
+) -> Child {
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", r#"trap "" HUP; "$0"; exit $?"#])
+        .arg(env!("CARGO_BIN_EXE_bdi"));
+    at_home_on(theirs, home, shell, environment)
+}
+
+/// `command` drawing on the far end of a pty, with `home` as its `HOME` and
+/// nothing of the machine's that [`bdi_on`] keeps from a run.
+fn at_home_on(
+    theirs: &std::fs::File,
+    home: &Path,
+    mut command: Command,
+    environment: &[(String, String)],
+) -> Child {
+    command
         .current_dir(home)
         .env("HOME", home)
         .env("TERM", "xterm-256color")
@@ -305,7 +332,7 @@ pub fn bdi_on(
         .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR")
         .envs(environment.iter().map(|(named, value)| (named, value)));
-    drawing_on(theirs, bdi)
+    drawing_on(theirs, command)
 }
 
 /// `command` drawing on the far end of a pty, which is its controlling
