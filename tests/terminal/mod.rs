@@ -294,6 +294,65 @@ pub fn bdi_on(
     arguments: &[&str],
     environment: &[(String, String)],
 ) -> Child {
+    drawing_on(theirs, a_bdi(home, arguments, environment))
+}
+
+/// The same, where the process leading the session ignores the hang-up, as a
+/// shell can, and waits for `bdi`. Closing the terminal signals the leader
+/// alone. The leader is the child handed back, and it exits as a shell would
+/// for what became of `bdi`.
+pub fn bdi_under_a_leader_ignoring_the_hang_up(theirs: &std::fs::File, home: &Path) -> Child {
+    let mut bdi = a_bdi(home, &[], &[]);
+    let spawned_by = std::process::id();
+    unsafe {
+        bdi.pre_exec(move || {
+            own_the_terminal(spawned_by)?;
+            leave_the_session_to_a_leader_ignoring_the_hang_up()
+        });
+    }
+    on_the_far_end(theirs, bdi)
+}
+
+/// Fork, so that what is exec'd next is a child of the session's leader
+/// rather than the leader.
+///
+/// A parent-death signal does not pass to a fork, so the child is armed again
+/// against the leader, which dies with the test.
+///
+/// Runs in the forked child before `exec`, so only async-signal-safe calls
+/// belong here.
+fn leave_the_session_to_a_leader_ignoring_the_hang_up() -> std::io::Result<()> {
+    unsafe {
+        let leader = libc::getpid();
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        match libc::fork() {
+            -1 => Err(std::io::Error::last_os_error()),
+            0 => die_with(leader as u32),
+            bdi => {
+                // `spawn` returns once every copy of a pipe of its own has
+                // closed, and the leader never execs to close the one it has.
+                for fd in libc::STDERR_FILENO + 1..MORE_DESCRIPTORS_THAN_A_TEST_HOLDS {
+                    libc::close(fd);
+                }
+                let mut status = 0;
+                while libc::waitpid(bdi, &mut status, 0) == -1 {}
+                libc::_exit(if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    A_SHELL_REPORTS_A_SIGNAL_FROM + libc::WTERMSIG(status)
+                })
+            }
+        }
+    }
+}
+
+/// A shell exits with this and the signal's number where what it ran died of
+/// a signal.
+pub const A_SHELL_REPORTS_A_SIGNAL_FROM: i32 = 128;
+
+const MORE_DESCRIPTORS_THAN_A_TEST_HOLDS: libc::c_int = 1024;
+
+fn a_bdi(home: &Path, arguments: &[&str], environment: &[(String, String)]) -> Command {
     let mut bdi = Command::new(env!("CARGO_BIN_EXE_bdi"));
     bdi.args(arguments)
         .current_dir(home)
@@ -305,7 +364,7 @@ pub fn bdi_on(
         .env_remove("BDI_CLOCK_STANDS_AT")
         .env_remove("XDG_RUNTIME_DIR")
         .envs(environment.iter().map(|(named, value)| (named, value)));
-    drawing_on(theirs, bdi)
+    bdi
 }
 
 /// `command` drawing on the far end of a pty, which is its controlling
@@ -313,14 +372,18 @@ pub fn bdi_on(
 pub fn drawing_on(theirs: &std::fs::File, mut command: Command) -> Child {
     let spawned_by = std::process::id();
     unsafe {
-        command
-            .stdin(theirs.try_clone().expect("the pty is ours to hand over"))
-            .stdout(theirs.try_clone().expect("the pty is ours to hand over"))
-            .stderr(theirs.try_clone().expect("the pty is ours to hand over"))
-            .pre_exec(move || own_the_terminal(spawned_by))
-            .spawn()
+        command.pre_exec(move || own_the_terminal(spawned_by));
     }
-    .expect("bdi runs")
+    on_the_far_end(theirs, command)
+}
+
+fn on_the_far_end(theirs: &std::fs::File, mut command: Command) -> Child {
+    command
+        .stdin(theirs.try_clone().expect("the pty is ours to hand over"))
+        .stdout(theirs.try_clone().expect("the pty is ours to hand over"))
+        .stderr(theirs.try_clone().expect("the pty is ours to hand over"))
+        .spawn()
+        .expect("bdi runs")
 }
 
 /// A `bdi` for a test that runs it to completion on pipes, given `home` as

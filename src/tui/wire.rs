@@ -127,6 +127,9 @@ pub(super) fn wire(
     let stopping = to_the_loop.clone();
     thread::spawn(move || signalled(asked_to_stop, &stopping));
 
+    let losing_the_terminal = to_the_loop.clone();
+    thread::spawn(move || terminal_gone(&losing_the_terminal));
+
     let (changed, changes) = mpsc::channel();
     // Asked for once, for the life of the run. The socket is a singleton, so
     // a retry cannot make a second channel — it can only move the one there
@@ -281,6 +284,13 @@ fn signalled(mut asked_to_stop: Signals, to: &Sender<Event>) {
         leaving::leave_by_the_deadline();
         let _ = to.send(Event::Signalled);
     }
+}
+
+/// Wait for the terminal to go, and stop the loop as a signal does.
+fn terminal_gone(to: &Sender<Event>) {
+    leaving::wait_for_the_terminal_to_go();
+    leaving::leave_by_the_deadline();
+    let _ = to.send(Event::TerminalGone);
 }
 
 /// Read the terminal until it has nothing more to say.

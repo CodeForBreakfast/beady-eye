@@ -14,7 +14,8 @@ mod terminal;
 use terminal::driver::{Driven, GIVING_UP};
 use terminal::shims::ShimmedTracker;
 use terminal::{
-    a_home_naming_one_project, a_home_naming_one_project_settled, contains, ENTER_ALTERNATE_SCREEN,
+    a_home_naming_one_project, a_home_naming_one_project_settled, contains,
+    A_SHELL_REPORTS_A_SIGNAL_FROM, ENTER_ALTERNATE_SCREEN,
 };
 
 /// The pty the tests draw on.
@@ -42,6 +43,9 @@ const BRACKETED_PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 /// The exit code of a Rust program whose main thread panicked.
 const A_PANIC: i32 = 101;
+
+/// Quiet for this long, `bdi` has drawn what its first collection brought.
+const NOTHING_LEFT_TO_DRAW: Duration = Duration::from_secs(1);
 
 /// Long enough for a process that is going to die to have died.
 const LONG_ENOUGH_TO_DIE: Duration = Duration::from_secs(10);
@@ -74,6 +78,27 @@ fn a_terminal_that_goes_leaves_bdi_to_exit_without_aborting() {
     let mut bdi = Driven::bdi(ROWS, COLS, a_home_naming_one_project("gone"), &[]);
     bdi.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
 
+    assert_exits_once_its_terminal_goes(bdi);
+}
+
+/// Closing a terminal signals only the process leading its session. Where
+/// that is a shell ignoring the signal, `bdi` is never sent one, and has only
+/// the terminal to tell it.
+///
+/// The terminal goes while `bdi` has nothing to draw, since a frame that fails
+/// to draw would end it too.
+#[test]
+fn a_terminal_that_goes_without_a_hangup_reaching_bdi_still_ends_it() {
+    let home = a_home_naming_one_project_settled("gone-unsignalled", NOTHING_ELSE_WILL_COLLECT);
+    let mut bdi = Driven::bdi_under_a_leader_ignoring_the_hang_up(ROWS, COLS, home);
+    bdi.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
+    bdi.settle(NOTHING_LEFT_TO_DRAW, GIVING_UP);
+
+    assert_exits_once_its_terminal_goes(bdi);
+}
+
+/// Take the terminal from `bdi` and assert that it exits of its own accord.
+fn assert_exits_once_its_terminal_goes(mut bdi: Driven) {
     let exited = bdi.hang_up(LEAVES_WITHIN).unwrap_or_else(|| {
         panic!("bdi was still running {LEAVES_WITHIN:?} after its terminal went")
     });
@@ -83,11 +108,12 @@ fn a_terminal_that_goes_leaves_bdi_to_exit_without_aborting() {
         None,
         "bdi died of a signal after its terminal went: {exited}"
     );
-    assert_ne!(
-        exited.code(),
-        Some(A_PANIC),
-        "bdi panicked after its terminal went"
+    let code = exited.code().expect("it exited, so it has a code");
+    assert!(
+        code < A_SHELL_REPORTS_A_SIGNAL_FROM,
+        "bdi died of a signal after its terminal went: {exited}"
     );
+    assert_ne!(code, A_PANIC, "bdi panicked after its terminal went");
 }
 
 /// Run `bdi` on a pty until it is drawing, signal it, and assert it handed

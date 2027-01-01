@@ -36,7 +36,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{a_pty, bdi_on, drawing_on, ENTER_ALTERNATE_SCREEN};
+use super::{
+    a_pty, bdi_on, bdi_under_a_leader_ignoring_the_hang_up, drawing_on, ENTER_ALTERNATE_SCREEN,
+};
 
 /// Long enough that a wait reaching it means something is wrong, and short
 /// enough that the harness above the suite does not give up first. Never
@@ -160,6 +162,14 @@ impl Driven {
         held_back: Duration,
     ) -> Self {
         Self::on_a_pty(rows, cols, home, &[], environment, held_back)
+    }
+
+    /// The same, where the session's leader ignores the hang-up. The
+    /// leader is then the process this drives.
+    pub fn bdi_under_a_leader_ignoring_the_hang_up(rows: u16, cols: u16, home: PathBuf) -> Self {
+        Self::drained(rows, cols, Some(home.clone()), Duration::ZERO, |theirs| {
+            bdi_under_a_leader_ignoring_the_hang_up(theirs, &home)
+        })
     }
 
     /// The same, started by a command of the test's own, which says for
