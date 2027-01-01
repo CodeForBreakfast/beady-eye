@@ -31,7 +31,13 @@ pub(super) fn wait_for_the_terminal_to_go() {
         revents: 0,
     };
     let patience = ASKED_AGAIN_AFTER.as_millis() as libc::c_int;
-    while unsafe { libc::poll(&mut terminal, 1, patience) } <= 0 {}
+    loop {
+        match unsafe { libc::poll(&mut terminal, 1, patience) } {
+            0 => {}
+            gone if gone > 0 => return,
+            _could_not_ask => thread::sleep(ASKED_AGAIN_AFTER),
+        }
+    }
 }
 
 /// Exit at the deadline if nothing else has, leaving the screen as it is.

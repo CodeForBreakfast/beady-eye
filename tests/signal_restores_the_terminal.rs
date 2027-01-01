@@ -14,7 +14,8 @@ mod terminal;
 use terminal::driver::{Driven, GIVING_UP};
 use terminal::shims::ShimmedTracker;
 use terminal::{
-    a_home_naming_one_project, a_home_naming_one_project_settled, contains, ENTER_ALTERNATE_SCREEN,
+    a_home_naming_one_project, a_home_naming_one_project_settled, contains,
+    A_SHELL_REPORTS_A_SIGNAL_FROM, ENTER_ALTERNATE_SCREEN,
 };
 
 /// The pty the tests draw on.
@@ -42,10 +43,6 @@ const BRACKETED_PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 /// The exit code of a Rust program whose main thread panicked.
 const A_PANIC: i32 = 101;
-
-/// A shell exits with this and the signal's number where what it ran died of
-/// a signal.
-const A_SHELL_REPORTS_A_SIGNAL_FROM: i32 = 128;
 
 /// Quiet for this long, `bdi` has drawn what its first collection brought.
 const NOTHING_LEFT_TO_DRAW: Duration = Duration::from_secs(1);
@@ -93,7 +90,7 @@ fn a_terminal_that_goes_leaves_bdi_to_exit_without_aborting() {
 #[test]
 fn a_terminal_that_goes_without_a_hangup_reaching_bdi_still_ends_it() {
     let home = a_home_naming_one_project_settled("gone-unsignalled", NOTHING_ELSE_WILL_COLLECT);
-    let mut bdi = Driven::bdi_under_a_shell_ignoring_the_hang_up(ROWS, COLS, home);
+    let mut bdi = Driven::bdi_under_a_leader_ignoring_the_hang_up(ROWS, COLS, home);
     bdi.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
     bdi.settle(NOTHING_LEFT_TO_DRAW, GIVING_UP);
 
