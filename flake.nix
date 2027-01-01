@@ -4731,18 +4731,18 @@ and a second line"
         effectTscPackages = {
           x86_64-linux = {
             package = "@effect/tsgo-linux-x64";
-            version = "0.79.0";
-            hash = "sha512-gzbCDoTibVHeJwSwgigaK0rwcMnxG13l1o0detpJfZ+82rXRr1qZAPvvXrMJI6AruD2MUUX7YBRDxJ+Lo1JPPA==";
+            version = "0.80.0";
+            hash = "sha512-lTh06tQHK9COeS8RmDa+Jn5aOdVJQqDDo/GrLkpfcFgcyU2U2D407vepJyLOGXtwFw70LDAK8mdJ36bLHLpKBg==";
           };
           aarch64-linux = {
             package = "@effect/tsgo-linux-arm64";
-            version = "0.79.0";
-            hash = "sha512-m0bMIocyDvzofpUtHA27fIV9lz7vjKueb1MNU1PoQOf0Zvm4wdUhiAqo0wRsYMgLnZRwhySn+tEkpan3MzGZhg==";
+            version = "0.80.0";
+            hash = "sha512-ii3pDdGxDJT9e06sD/VJ90Kzlr9yZD71LGX7x9AlxpUQSfrpfHNtKUw0TRqlx1wI7dwyUJH0MhqzeAbRF8jGRw==";
           };
           aarch64-darwin = {
             package = "@effect/tsgo-darwin-arm64";
-            version = "0.79.0";
-            hash = "sha512-8g36Kk9yACuKv4NX6+sZzjv3OdPRkmsE7WFkjZl6K3Y9Rh78AQ6QzoSto3qntpWM7502RbZ2aeGyy88e2ZOhZw==";
+            version = "0.80.0";
+            hash = "sha512-lMd3ZhtsMOOQ01pn9Nn1Sjzf0muKYaMK49oS3AivjMuuGII3KcMjH6TGDTKw7989ebbTXhZQXhKHBoRmpucajQ==";
           };
         };
 
