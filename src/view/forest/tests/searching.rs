@@ -454,6 +454,29 @@ fn going_back_to_where_a_search_began_leaves_a_scrolled_view_where_it_was() {
     assert_eq!(forest.from(), from);
 }
 
+/// And it stays there where a collection that says nothing new has arrived
+/// during the search.
+#[test]
+fn a_collection_during_a_search_leaves_a_scrolled_view_to_go_back_to() {
+    let mut forest = flatten(snapshot());
+    forest.fit(4);
+    forest.scrolled(Notch::Down, 3);
+    let from = forest.from();
+    assert!(
+        forest.selected_line() < from,
+        "the wheel left the selection in the band"
+    );
+    let origin = forest.origin();
+    forest.seek("survey the silt", &origin);
+    forest.fit(4);
+
+    forest.refresh(snapshot());
+    forest.restore(&origin);
+    forest.fit(4);
+
+    assert_eq!(forest.from(), from);
+}
+
 /// What an earlier step opened comes back as that step's, so the next
 /// step still shuts it.
 #[test]

@@ -238,6 +238,101 @@ fn a_collection_keeps_the_scroll_the_reader_set() {
     assert_eq!(forest.from(), scrolled);
 }
 
+/// A forest showing its selection in a band of four, and the collection
+/// that puts a tree above it.
+fn about_to_be_pushed_down() -> (Forest, Snapshot) {
+    let mut without_the_first_tree = overlapping(&[]);
+    without_the_first_tree.trees.remove(0);
+    let mut forest = flatten(without_the_first_tree);
+    forest.fit(4);
+    assert!(
+        forest.selected_line() < 4,
+        "the band never showed the selection"
+    );
+    (forest, overlapping(&[]))
+}
+
+/// What a collection puts above the selection pushes it down the forest,
+/// and a selection the band was showing is still shown.
+#[test]
+fn a_collection_keeps_a_selection_the_band_was_showing_in_the_band() {
+    let (mut forest, collected) = about_to_be_pushed_down();
+
+    forest.refresh(collected);
+    forest.fit(4);
+
+    let selected = forest.selected_line();
+    assert!(selected >= 4, "nothing pushed the selection: {selected}");
+    assert_eq!(forest.from(), selected - 3);
+}
+
+/// The next frame is owed the selection however many collections come before
+/// it.
+#[test]
+fn a_selection_two_collections_move_before_a_frame_is_still_in_the_band() {
+    let (mut forest, collected) = about_to_be_pushed_down();
+
+    forest.refresh(collected);
+    forest.refresh(overlapping(&panes_on(&["qua-1.2"])));
+    forest.fit(4);
+
+    let selected = forest.selected_line();
+    assert!(selected >= 4, "nothing pushed the selection: {selected}");
+    assert_eq!(forest.from(), selected - 3);
+}
+
+/// A longer forest can be given a taller band, and one that has room for the
+/// selection where it now is has no need to scroll to it.
+#[test]
+fn a_collection_scrolls_no_further_than_the_band_it_is_given_needs() {
+    let (mut forest, collected) = about_to_be_pushed_down();
+
+    forest.refresh(collected);
+    let selected = forest.selected_line();
+    assert!(selected >= 4, "nothing pushed the selection: {selected}");
+    forest.fit(selected + 1);
+
+    assert_eq!(forest.from(), 0);
+}
+
+/// A selection the wheel has left just under the band was not being shown,
+/// so a collection leaves the view where the reader put it.
+#[test]
+fn a_collection_leaves_a_selection_just_under_the_band_there() {
+    let mut forest = flatten(overlapping(&[]));
+    forest.fit(4);
+    forest.apply(Action::Move(Motion::LastRow));
+    forest.scrolled(Notch::Up, 1);
+    let from = forest.from();
+    assert_eq!(
+        forest.selected_line(),
+        from + 4,
+        "the band shows the selection"
+    );
+
+    assert!(
+        forest.refresh(overlapping(&panes_on(&["qua-1.2"]))),
+        "the collection says nothing new"
+    );
+    forest.fit(4);
+
+    assert_eq!(forest.from(), from);
+}
+
+/// A collection that says nothing new draws no frame, so the wheel can turn
+/// before the next one, and the view stays where the wheel then leaves it.
+#[test]
+fn the_wheel_turned_after_a_collection_has_the_last_word() {
+    let mut forest = flatten(snapshot());
+    forest.fit(2);
+    forest.refresh(snapshot());
+
+    forest.scrolled(Notch::Down, A_NOTCH);
+    forest.fit(2);
+
+    assert_eq!(forest.from(), A_NOTCH);
+}
+
 /// And a band that has shrunk under it brings the view back inside the
 /// forest, rather than leaving it drawing blank rows past the last line.
 #[test]

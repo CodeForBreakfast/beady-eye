@@ -1211,6 +1211,39 @@ fn a_fold_shut_over_live_work_in_a_tree_the_focus_left_out_stays_shut() {
     }
 }
 
+/// The forest put back while `bdi` holds only the focused tree is short, and
+/// the trees above it arrive with the next collection. The bead is in the
+/// band all the way through.
+#[test]
+fn the_selected_bead_stays_in_the_band_as_the_rest_of_the_forest_comes_back() {
+    let room = 4;
+    let mut forest = flatten(overlapping(&[]));
+    forest.fit(room);
+    focus_on(&mut forest, "qua-1");
+    forest.fit(room);
+    let mut narrowed = overlapping(&[]);
+    narrowed.trees.retain(|tree| tree.root == "qua-1");
+    narrowed.collected.retain(|tree| tree.root == "qua-1");
+    narrowed.out_of_focus = BTreeSet::from([key("dunwich", "wha-2")]).into();
+    forest.refresh(narrowed);
+    forest.fit(room);
+
+    forest.apply(Action::FocusForest);
+    forest.fit(room);
+    assert_eq!(forest.from(), 0);
+    assert!(forest.selected_line() < room, "{:#?}", sketch(&forest));
+
+    forest.refresh(overlapping(&[]));
+    forest.fit(room);
+    assert!(forest.from() > 0, "nothing pushed the bead down");
+    let band = forest.from()..forest.from() + room;
+    assert!(
+        band.contains(&forest.selected_line()),
+        "{} is outside {band:?}",
+        forest.selected_line()
+    );
+}
+
 /// The focused tree was built, so live work arriving in it is arriving,
 /// even on a bead a tree the focus left out shares with it. `qua-1.2` is
 /// open, so it is quiet until the agent arrives on it.

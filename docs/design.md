@@ -5600,7 +5600,9 @@ and the click reads it rather than guessing from the selection — a click after
 the wheel selects the row it lands on. A keyboard motion is the other half of
 that bargain: it brings the selection back into view by the least scroll it
 can, so a reader who wheeled somewhere and then stepped a row keeps what they
-were looking at. A click on
+were looking at. A collection that moves a selection out of view brings it back
+the same way, and leaves the view alone where the wheel had already taken it
+off the selection. A click on
 the tail, on the key row, or on a blank row past the last line selects nothing,
 and neither does one on a row the keyboard cannot rest on — a note. Sliding to
 the neighbour would select something the reader did not point at.

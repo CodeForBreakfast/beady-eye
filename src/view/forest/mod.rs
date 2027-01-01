@@ -89,6 +89,10 @@ pub struct Forest {
     /// never reads a band nobody has measured.
     from: usize,
     room: usize,
+    /// Whether the next frame brings the selection into view. A collection
+    /// can change how tall the band is as well as where the selection is, so
+    /// how far to scroll waits for the frame to say.
+    reveals_when_fitted: bool,
     lines: Drawn,
     selected: usize,
     /// The beads the forest is rooted at, where the reader has asked for any:
@@ -141,6 +145,7 @@ pub fn flatten(snapshot: Snapshot) -> Forest {
         cursor: None,
         from: 0,
         room: 0,
+        reveals_when_fitted: false,
         lines: Drawn::default(),
         selected: 0,
         focused: Vec::new(),
@@ -210,11 +215,14 @@ impl Forest {
 
     /// Take the measure of the band the last frame gave the forest, and come
     /// back inside the forest where a shorter band has left the viewport past
-    /// its end. The renderer is the only thing that knows the band's height,
-    /// so it says.
+    /// its end, or to a selection the last collection moved out of view. The
+    /// renderer is the only thing that knows the band's height, so it says.
     pub fn fit(&mut self, room: usize) {
         self.room = room;
         self.from = self.from.min(self.furthest());
+        if std::mem::take(&mut self.reveals_when_fitted) {
+            self.reveal();
+        }
     }
 
     /// The furthest the viewport can be scrolled and still be full.
@@ -274,6 +282,11 @@ impl Forest {
         self.lay_out();
     }
 
+    /// Whether the selection is on a line the last frame had room to draw.
+    fn shows_the_selection(&self) -> bool {
+        (self.from..self.from + self.room).contains(&self.selected)
+    }
+
     /// Take a freshly collected snapshot, keeping the folds, the filter and
     /// the selection, and report whether it says anything of the work that
     /// the last one did not. When it was read is not of the work, and is
@@ -295,6 +308,11 @@ impl Forest {
         // it, so where the new one has dropped the bead the cursor falls to
         // the nearest of its forebears that survived.
         let ancestry = self.ancestry();
+        // Where the wheel has taken the view off the selection, it stays
+        // where the reader put it. And a collection that says nothing new
+        // moves no line and draws no frame, so the reader may scroll before
+        // the next one.
+        self.reveals_when_fitted |= moved && self.shows_the_selection();
         let folded_over = self.folded_over();
         let out_of_focus = std::mem::take(&mut self.snapshot.out_of_focus);
         self.take(snapshot);
