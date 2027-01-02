@@ -10,7 +10,7 @@ Minor release, **0.57.0 → 0.58.0**.
 
 **The selected bead stays on the screen.** Pressing `F` to go back to the whole forest, or new beads arriving above the one you had selected, could push it out of view. If you have scrolled away from it with the mouse wheel, the view stays where you left it.
 
-**bdi waits only once for a `bdi watch` that does not answer.** It could wait again, for up to a minute each time, on a project it had already waited for.
+**bdi stops waiting for a `bdi watch` that does not answer.** It could go on waiting, for up to a minute each time, on a project it had already waited for. It can still wait more than once, then reads the project itself until `bdi watch` answers.
 
 **You can hold bdi's clock still, so that two runs can be compared.** Set `BDI_CLOCK_STANDS_AT` to a time such as `2026-06-01T12:00:00Z`, and `bdi --json`, `bdi --beads` and the tree take that as the time now. Use it only for runs that read. `bdi watch`, `bdi web` and `bdi gates` do not start while it is set.
 
