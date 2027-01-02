@@ -1,0 +1,16 @@
+namespace picture_awslc
+
+test "a tunnel is asked for by host and port, with the proxy's user and password" {
+    let .Some(open) = picture.proxy_at("http://moorings.test:3128") else { assert false; return }
+    assert asking(open, "picture.test", 443) == "CONNECT picture.test:443 HTTP/1.1\r\nHost: picture.test:443\r\n\r\n"
+    let .Some(locked) = picture.proxy_at("http://harbour:p%40ss@moorings.test") else { assert false; return }
+    assert asking(locked, "picture.test", 443).contains("\r\nProxy-Authorization: Basic aGFyYm91cjpwQHNz\r\n")
+}
+
+test "a proxy's answer gives its status" {
+    assert status_of("HTTP/1.1 200 Connection established\r\n\r\n") == .Some(200)
+    assert status_of("HTTP/1.0 407 Who are you\r\n\r\n") == .Some(407)
+    for said in ["", "HTTP/1.1 20", "SSH-2.0-OpenSSH_10.0\r\n\r\n", "HTTP/1.1 2x0 Odd\r\n\r\n"] {
+        assert status_of(said) == .None
+    }
+}

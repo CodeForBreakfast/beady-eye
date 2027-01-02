@@ -1,0 +1,20 @@
+namespace picture_curl
+
+test "curl is given one proxy for every address, whatever else the environment names" {
+    let inherited: Vec<(str, str)> = [("HOME", "/home/harbour"), ("HTTP_PROXY", "http://pier.test"), ("no_proxy", "a.test")]
+    let proxy = picture.proxy_at("http://moorings.test:3128")
+    assert environment(inherited, proxy, "b.test") == [
+        "HOME=/home/harbour",
+        "http_proxy=http://moorings.test:3128",
+        "https_proxy=http://moorings.test:3128",
+        "no_proxy=b.test",
+    ]
+    assert environment(inherited, .None, "b.test") == ["HOME=/home/harbour"]
+}
+
+test "curl is held to TLS 1.3 either way" {
+    let usual = arguments("https://moorings.test/a.png", .Minimum, .None)
+    assert usual[0] == "--disable" && usual.contains("--tlsv1.3") && !usual.contains("--ciphers")
+    let on_macos = arguments("https://moorings.test/a.png", .Ciphers, .None)
+    assert on_macos.contains("--ciphers") && !on_macos.contains("--tlsv1.3")
+}

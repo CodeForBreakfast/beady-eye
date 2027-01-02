@@ -1,10 +1,12 @@
 """Runs a picture fetcher against servers and proxies on loopback, and says what it got wrong.
 
-    python3 rig.py --certificates <dir> [--sandbox] <program>
+    python3 rig.py --certificates <dir> [--sandbox] [--no-https-proxies] [--system-store] <program>
 
 Each case gives the program an address and an environment, and says what must come of it. Every
 server, proxy and port is this script's own. With --sandbox, on macOS, the program can reach those
-ports and nothing else, and can read nothing under the home directory.
+ports and nothing else, and can read nothing under the home directory. --no-https-proxies expects a
+program that refuses a proxy reached over HTTPS. --system-store leaves the program to find the test
+authority where the system keeps its own, and does not name it in the environment.
 """
 
 import argparse
@@ -163,6 +165,8 @@ def proxy(name, login=None):
             "other.test": "elsewhere",
         }
         to = ports[known[host]] if host in known else int(port)
+        if host not in known and (host != "127.0.0.1" or to not in ports.values()):
+            return answer(conn, "403 Forbidden", {"Content-Length": 0})
         with socket.create_connection(("127.0.0.1", to)) as far:
             if method == "CONNECT":
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -282,7 +286,7 @@ def profile(scratch):
   (subpath "/private/var") (subpath "/Library/Caches") (subpath "/Library/Logs") (subpath "/opt"))
 (allow file-read* (subpath "/private/var/select") (subpath "/private/var/db/timezone"))
 (allow file-read-metadata (path-ancestors "{scratch}"))
-(deny file-read* (regex #"^/dev/tty"))
+(deny file-read* file-ioctl (regex #"^/dev/tty"))
 (deny file-write*)
 (allow file-write* (literal "/dev/null"))
 (allow file-read* (subpath "{scratch}"))
@@ -293,6 +297,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--certificates", required=True)
     parser.add_argument("--sandbox", action="store_true")
+    parser.add_argument("--no-https-proxies", action="store_true")
+    parser.add_argument("--system-store", action="store_true")
     parser.add_argument("--only", default="")
     parser.add_argument("program")
     told = parser.parse_args()
@@ -309,11 +315,24 @@ def main():
 
         def run(case):
             name, address, environment, must = case
-            inherited = {"PATH": os.environ["PATH"], "HOME": scratch, "SSL_CERT_FILE": authority}
+            if told.no_https_proxies and "https://" in environment.get("HTTPS_PROXY", ""):
+                must = "over HTTPS is not supported"
+            inherited = {"PATH": os.environ["PATH"], "HOME": scratch}
+            if not told.system_store:
+                inherited["SSL_CERT_FILE"] = authority
             began = time.monotonic()
-            done = subprocess.run(command + [address], env=inherited | environment, cwd=scratch, capture_output=True, timeout=40)
+            done = subprocess.run(
+                command + [address],
+                env=inherited | environment,
+                cwd=scratch,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                start_new_session=True,
+                timeout=40,
+            )
             took = time.monotonic() - began
             said = done.stderr.decode(errors="replace").strip().replace("\n", " ")
+            said = "".join(c if c.isprintable() else "?" for c in said)
             starts = "fetched" if must == "fetched" else "refused:"
             right = (done.returncode == 0) == (must == "fetched") and said.startswith(starts) and re.search(must, said)
             return name, right and took < 12, took, said

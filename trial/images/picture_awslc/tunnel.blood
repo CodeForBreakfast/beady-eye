@@ -76,7 +76,10 @@ priv fn ends_a_head(said: std.bytes.Bytes) -> bool {
 pub fn status_of(said: [u8]) -> Option<u64> {
     if said.len() < 12 || said[0..7] != b"HTTP/1." || said[8] != ' ' { return .None }
     let digits = std.text.from_utf8_slice(said[9..12]) catch { std.Malformed { .. } => return .None }
-    try { .Some(std.num.parse_u64(digits)?) } catch { _ => .None }
+    try { .Some(std.num.parse_u64(digits)?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
 }
 
 priv fn wait_readable(fd: std.os.Fd, deadline: u64)

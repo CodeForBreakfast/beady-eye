@@ -61,15 +61,15 @@ pub fn proxy_at(address: str) -> Option<Proxy> {
 /// Whether the comma-separated list `unproxied` names `host`. An entry is a host, `*` for every
 /// host, or a host with `*` or a dot at its start, or at its end, for what may stand there.
 pub fn goes_unproxied(host: str, unproxied: str) -> bool {
-    let host = std.text.ascii_lower_str(host)
+    let wanted = std.text.ascii_lower_str(host)
     for entry in unproxied.split(",") {
         let entry = std.text.ascii_lower_str(entry.trim())
         if entry.is_empty() { continue }
-        if entry == "*" || entry == host { return true }
-        if entry.starts_with("*") && host.ends_with(entry[1..entry.len()]) { return true }
-        if entry.starts_with(".") && host.ends_with(entry) { return true }
-        if entry.ends_with(".") && host.starts_with(entry) { return true }
-        if entry.ends_with("*") && host.starts_with(entry[0..entry.len() - 1]) { return true }
+        if entry == "*" || entry == wanted { return true }
+        if entry.starts_with("*") && wanted.ends_with(entry[1..entry.len()]) { return true }
+        if entry.starts_with(".") && wanted.ends_with(entry) { return true }
+        if entry.ends_with(".") && wanted.starts_with(entry) { return true }
+        if entry.ends_with("*") && wanted.starts_with(entry[0..entry.len() - 1]) { return true }
     }
     false
 }
