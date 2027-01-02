@@ -20,5 +20,6 @@ clone https://github.com/P-H-C/phc-winner-argon2.git 20190702 "$argon2" src/argo
 
 for arch in x86_64 aarch64; do
   "$here/sysroot.sh" "$arch" "sysroot-$arch"
+  "$here/kernel.sh" "$arch" "kernel-$arch"
 done
 cp "$here/toolchain.cmake" .

@@ -5,7 +5,9 @@
 # Blood 0.0.28 cannot name a musl archive in a manifest, and its crypto.awslc refuses a target it
 # has no archive for. So this builds from a copy of the workspace that also holds Blood's own crypto
 # and crypto.awslc. Only the second one's manifest is changed, to take AWS-LC from a folder inside it.
-# Needs blood, and BLOOD_CC naming a Clang that links with LLD.
+#
+# Needs blood, clang, ld.lld and patch on PATH, and the packages that `blood pkg fetch` fetches in
+# ../webhook.
 set -eu
 arch=$1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +32,11 @@ chmod -R u+w "$copy"
 mkdir "$copy/crypto_awslc/awslc"
 tar -xzf "$out/awslc-5.19.0-1-$target.tar.gz" -C "$copy/crypto_awslc/awslc" --strip-components 1
 
+# Blood takes only a compiler named clang, and its own choice of linker may not link for Linux.
+mkdir "$copy/cc"
+printf '#!/bin/sh\nexec "%s" -fuse-ld="%s" "$@"\n' "$(command -v clang)" "$(command -v ld.lld)" > "$copy/cc/clang"
+chmod +x "$copy/cc/clang"
+
 cd "$copy/webhook"
-BLOOD_MUSL_SYSROOT="$fetched/sysroot-$arch" \
+BLOOD_CC="$copy/cc/clang" BLOOD_MUSL_SYSROOT="$fetched/sysroot-$arch" \
   blood build webhook.main --target "$arch-unknown-linux-musl" -o "$out/webhook-$target"

@@ -72,5 +72,5 @@ diff -ru a/workspace.blood b/workspace.blood
 --- a/workspace.blood
 +++ b/workspace.blood
 @@ -1 +1 @@
--Workspace { members: ["picture", "webhook"], toolchain: "0.0.28" }
+-Workspace { members: ["webhook"], toolchain: "0.0.28" }
 +Workspace { members: ["webhook", "crypto", "crypto_awslc"], toolchain: "0.0.28" }

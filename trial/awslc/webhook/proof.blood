@@ -49,6 +49,7 @@ pub const TIMED_BYTES: u64 = 4096
 pub const ROUNDS: u64 = 2001
 
 /// How long a comparison takes, in nanoseconds, by where its two values differ.
+@derive(Copy)
 pub struct Taken {
     pub same: u64
     pub first: u64
