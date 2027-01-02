@@ -16,7 +16,7 @@ Two small programs, written for Blood 0.0.28, that fetch a PNG over TLS 1.3, dir
 | macOS arm64 | 52 of 52 | 52 of 52 | A real processor |
 | macOS x86-64 | Only built | Only built | |
 | musl arm64 | 52 of 52 | 52 of 52 | A real processor, in a virtual machine |
-| musl x86-64 | 52 of 52 | 52 of 52 | An emulated processor |
+| musl x86-64 | 52 of 52 | 52 of 52 | A real processor |
 
 Each program refused a certificate that had expired, one not yet valid, one for another host, one from an unknown authority and one that signs itself. Through a proxy, it refused the expired one, the one for another host and the one from an unknown authority. It also refused a server with nothing newer than TLS 1.2.
 
@@ -35,7 +35,7 @@ Each program refused a certificate that had expired, one not yet valid, one for 
 - **`curl` checks a proxy's certificate against its own list of authorities,** even where `SSL_CERT_FILE` names another. `picture_curl` passes the named file on with `--proxy-cacert`.
 - **`curl` shows the picture's address to other users of the machine,** in the list of processes.
 - **Blood targets macOS 14.4 at the oldest.** It does so only with `MACOSX_DEPLOYMENT_TARGET=14.4`. Without that, or with anything older, it targets 15.0 and says nothing. AWS-LC's archives need 14.4 too.
-- **Both programs trust the system's certificate authorities.** On musl they were also run with the test authority in `/etc/ssl/certs/ca-certificates.crt` and named nowhere else.
+- **Both programs trust the system's certificate authorities.** On musl they were also run with the test authority in `/etc/ssl/certs/ca-certificates.crt` and named nowhere else. With no authorities installed, `picture_awslc` refuses every picture over HTTPS unless `SSL_CERT_FILE` names a list.
 
 ## Running it
 
