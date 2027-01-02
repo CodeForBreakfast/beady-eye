@@ -20,7 +20,7 @@ The program builds for all four targets. Each row says how far it was run.
 
 ## The comparison in constant time
 
-`crypto.awslc` offers no comparison, and the one in Blood's standard library is Blood's own unaudited code. Two others work on every target that was run:
+`crypto.awslc` offers no comparison in Blood 0.0.28, and the one in Blood's standard library is Blood's own unaudited code. Blood [has since merged](https://github.com/anomalyco/blood/pull/15139) a `crypto.ct_eq` that calls AWS-LC's. Until a release carries it, two others work on every target that was run:
 
 - **`same` takes the HMAC of both values under a fresh random key and compares the results.** It needs only Blood's packages. `signed` uses it.
 - **`same_by_memcmp` calls AWS-LC's `CRYPTO_memcmp`.** It is simpler and faster, but it needs a one-function binding of our own to a name inside the archive.
