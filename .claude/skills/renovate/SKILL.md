@@ -86,6 +86,19 @@ bdi parses it.
 ```bash
 gh pr checkout <number>
 nix flake update beads
+```
+
+**Then settle thrift.** The flake raises the thrift that beads requires, in
+beads' `go.mod` and `go.sum`, and carries a `vendorHash` for the result.
+
+- **The new tag requires the same old thrift:** set the `vendorHash` again,
+  because the tag's `go.sum` has moved.
+- **The new tag requires thrift v0.25.0 or later:** the build fails at the
+  replacements. Delete them and the `vendorHash`, and beads' own hash applies.
+
+**Push the lock and the thrift change in one commit.**
+
+```bash
 git commit -am 'chore(deps): lock beads to <new tag>' && git push
 ```
 

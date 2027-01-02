@@ -168,9 +168,24 @@
             beads-unwrapped = prev.beads-unwrapped.overrideAttrs (build: {
               # beads' packaging sets go.mod's `go` line to the Go it builds
               # with, and Go refuses a `toolchain` line naming the same one.
+              #
+              # beads requires thrift v0.24.0, whose five High advisories
+              # v0.25.0 fixes. Once beads moves it, these replacements fail,
+              # and they and the vendorHash go.
               postPatch = build.postPatch + ''
                 go mod edit -toolchain=none
+                substituteInPlace go.mod --replace-fail \
+                  'github.com/apache/thrift v0.24.0' \
+                  'github.com/apache/thrift v0.25.0'
+                substituteInPlace go.sum \
+                  --replace-fail \
+                  'github.com/apache/thrift v0.24.0 h1:zy31L1a49QTNB2bG1BBfMXol3yJrTH975G3pPubQVLQ=' \
+                  'github.com/apache/thrift v0.25.0 h1:6LLlvoPjy8Cc/0b5TYRcTR3RZa2W0at3WQRcOkDwVGs=' \
+                  --replace-fail \
+                  'github.com/apache/thrift v0.24.0/go.mod h1:zPt6WxgvTOM6hF92y8C+MkEM5LMxZuk4JcQOiU4Esvs=' \
+                  'github.com/apache/thrift v0.25.0/go.mod h1:4lwyToijD9T70w7GlevFk7FnpY60Wv8I8krMkF6FkAo='
               '';
+              vendorHash = "sha256-M28G8P+YwUz4U/UdqE/bSOjKPlOM6FHUgTUPnJFzmvk=";
             });
           }))).beads;
 
@@ -3746,6 +3761,13 @@ and a second line"
           sh -c 'cat /dev/null'
           if ${pkgs.gnugrep}/bin/grep -- '-openssl-' ${pkgs.writeClosure [ imageRoot ]}; then
             echo "the image carries openssl, and nothing bdi runs there needs it" >&2
+            exit 1
+          fi
+          modules="$(${pkgs.go}/bin/go version -m ${imageRoot}/bin/bd)"
+          thrift="$(${pkgs.gawk}/bin/awk '$2 == "github.com/apache/thrift" { print $3 }' <<< "$modules")"
+          if [ -n "$thrift" ] &&
+            [ "$(printf '%s\n' v0.25.0 "$thrift" | tr - '~' | sort -V | head -n 1)" != v0.25.0 ]; then
+            echo "the image's bd carries thrift $thrift, and v0.25.0 is the first without CVE-2026-63772, CVE-2026-66055, CVE-2026-82458, CVE-2026-83663 and CVE-2026-94637" >&2
             exit 1
           fi
           test -e ${image}
