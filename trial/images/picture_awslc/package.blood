@@ -1,0 +1,12 @@
+Package {
+    name: "picture_awslc"
+    entry: "picture_awslc.main"
+    caps: [.Env, .Process, .Stdio, .Fs, .Net, .Clock, .Random, .Scheduler, .Tty]
+    deps: [
+        Dep { name: "picture", caps: [.Env] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+}

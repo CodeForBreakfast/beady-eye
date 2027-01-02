@@ -1,0 +1,23 @@
+namespace picture
+
+test "an HTTP or HTTPS address is fetchable" {
+    for url in ["http://moorings.test/a.png", "https://moorings.test", "HTTPS://moorings.test:8443/a@b.png?c=@"] {
+        assert fetchable(url)
+    }
+}
+
+test "any other address, or one that names a user, is not fetchable" {
+    for url in [
+        "ftp://moorings.test/a.png",
+        "file:///etc/hosts",
+        "moorings.test/a.png",
+        "/a.png",
+        "",
+        "https://",
+        "https://harbour@moorings.test/a.png",
+        "https://harbour:secret@moorings.test/a.png",
+        "https://@moorings.test/a.png",
+    ] {
+        assert !fetchable(url)
+    }
+}

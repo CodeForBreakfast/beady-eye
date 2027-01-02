@@ -1,0 +1,23 @@
+namespace picture_curl
+
+/// Fetches the picture at the address given, and says what came of it.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.arg(0) else {
+            std.sys.Stdio.eprintln("usage: picture_curl <address>")
+            return 2
+        }
+        let bytes = fetched(url) catch {
+            refused => {
+                std.sys.Stdio.eprintln("refused: $refused")
+                return 1
+            }
+        }
+        let .Some(size) = picture.drawable_size(bytes) else {
+            std.sys.Stdio.eprintln("refused: not a PNG that can be drawn")
+            return 1
+        }
+        std.sys.Stdio.eprintln("fetched ${size.width}x${size.height} in ${bytes.len()} bytes")
+        0
+    }
+}

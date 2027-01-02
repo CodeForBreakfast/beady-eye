@@ -1,0 +1,49 @@
+namespace picture
+
+test "a proxy's address gives how to reach it" {
+    let .Some(plain) = proxy_at("http://moorings.test:3128") else { assert false; return }
+    assert plain.reached == .Http && plain.host == "moorings.test" && plain.port == 3128
+    assert plain.credentials == .None
+    let .Some(bare) = proxy_at("moorings.test:3128") else { assert false; return }
+    assert bare.reached == .Http && bare.port == 3128
+    let .Some(secure) = proxy_at("HTTPS://moorings.test") else { assert false; return }
+    assert secure.reached == .Https && secure.port == 443
+    let .Some(socks) = proxy_at("socks5h://moorings.test") else { assert false; return }
+    assert socks.reached == .Socks && socks.port == 1080
+}
+
+test "a proxy's user and password are decoded" {
+    let .Some(both) = proxy_at("http://harbour:p%40ss@moorings.test") else { assert false; return }
+    assert both.credentials == .Some("harbour:p@ss")
+    let .Some(user) = proxy_at("http://harbour@moorings.test") else { assert false; return }
+    assert user.credentials == .Some("harbour:")
+}
+
+test "what is not a proxy's address is passed over" {
+    for address in ["", "ftp://moorings.test", "http://"] {
+        assert proxy_at(address) == .None
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("ALL_PROXY", "ftp://moorings.test")
+        std.sys.Env.Test.set("http_proxy", "http://harbour.test:81")
+        std.sys.Env.Test.set("HTTP_PROXY", "http://pier.test:82")
+        let .Some(found) = proxy_from_env() else { assert false; return }
+        assert found.host == "pier.test"
+    }
+}
+
+test "a list of hosts to reach without a proxy" {
+    for (host, list) in [
+        ("moorings.test", "*"),
+        ("moorings.test", "pier.test, Moorings.test"),
+        ("north.moorings.test", ".moorings.test"),
+        ("north.moorings.test", "*.test"),
+        ("10.0.0.7", "10.0.*"),
+        ("10.0.0.7", "10.0."),
+    ] {
+        assert goes_unproxied(host, list)
+    }
+    for (host, list) in [("moorings.test", ""), ("moorings.test", ".moorings.test"), ("north.moorings.test", "moorings.test")] {
+        assert !goes_unproxied(host, list)
+    }
+}

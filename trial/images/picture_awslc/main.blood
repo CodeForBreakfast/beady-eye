@@ -1,0 +1,29 @@
+namespace picture_awslc
+
+/// Fetches the picture at the address given, and says what came of it.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(url) = std.sys.Env.arg(0) else {
+            std.sys.Stdio.eprintln("usage: picture_awslc <address>")
+            return 2
+        }
+        let named = std.sys.Env.var_non_empty("SSL_CERT_FILE")
+        let fetching: Result<Vec<u8>, Refused> = provide { Roots(named), http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, http.tls.Live } {
+            try fetched(url, picture.proxy_from_env(), picture.unproxied_from_env())
+        }
+        match fetching {
+            .Err(refused) => {
+                std.sys.Stdio.eprintln("refused: $refused")
+                1
+            }
+            .Ok(bytes) => {
+                let .Some(size) = picture.drawable_size(bytes) else {
+                    std.sys.Stdio.eprintln("refused: not a PNG that can be drawn")
+                    return 1
+                }
+                std.sys.Stdio.eprintln("fetched ${size.width}x${size.height} in ${bytes.len()} bytes")
+                0
+            }
+        }
+    }
+}

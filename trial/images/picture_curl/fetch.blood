@@ -1,0 +1,118 @@
+/// Fetches a picture by running `curl`, which brings its own TLS and proxy support.
+namespace picture_curl
+
+/// Why a picture was not fetched.
+@derive(Eq, Show)
+pub enum Refused {
+    /// The address is not HTTP or HTTPS, or names a user.
+    Address
+    /// There is no `curl` to run.
+    NoCurl
+    /// `curl` gave up, with its exit status and what it said.
+    Curl { code: u8, said: str }
+    /// The fetch ran past `picture.PATIENCE_MS`.
+    TooSlow
+    /// The picture is larger than `picture.MOST_BYTES`.
+    TooLarge
+}
+
+/// `curl`'s exit status where it was built without something it was asked for.
+priv const NOT_BUILT_IN: u8 = 4
+
+/// The bytes at `url`, fetched through the proxy the environment names.
+pub fn fetched(url: str) -> Vec<u8> needs { std.sys.Env, std.sys.Process, std.sys.Clock } fails { Refused } {
+    if !picture.fetchable(url) { fail .Address }
+    let deadline = std.sys.Clock.now() + picture.PATIENCE_MS * 1_000_000
+    let first: Result<Vec<u8>, Refused> = try run(url, .Minimum, deadline)
+    if first is .Err(.Curl { code: NOT_BUILT_IN, .. }) { return run(url, .Ciphers, deadline)? }
+    first?
+}
+
+/// How `curl` is held to TLS 1.3. The one in macOS speaks it but has no minimum to set, so there
+/// it is offered only the ciphers TLS 1.3 has. Other builds refuse those names in that list.
+@derive(Copy)
+pub enum Held { Minimum, Ciphers }
+
+priv fn run(url: str, held: Held, deadline: u64) -> Vec<u8>
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { Refused } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TooSlow }
+    let authorities = match std.sys.Env.var_non_empty("CURL_CA_BUNDLE") {
+        .None => std.sys.Env.var_non_empty("SSL_CERT_FILE")
+        named => named
+    }
+    let command = std.sys.command("curl")
+    command.args = arguments(url, held, authorities)
+    command.env = .Some(environment(std.sys.Env.vars(), picture.proxy_from_env(), picture.unproxied_from_env()))
+    command.timeout_ns = deadline - now
+    let output = std.sys.run_bytes(command, picture.MOST_BYTES) catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { fail .TooSlow } else { fail .NoCurl }
+    }
+    if output.truncated { fail .TooLarge }
+    if output.timed_out { fail .TooSlow }
+    match output.status {
+        .Code { code: 0 } => output.stdout
+        .Code { code: 28 } => fail .TooSlow
+        .Code { code: 63 } => fail .TooLarge
+        .Code { code } => fail .Curl { code, said: std.text.from_utf8_lossy(output.stderr).trim() }
+        _ => fail .Curl { code: 255, said: "ended by a signal" }
+    }
+}
+
+/// What `curl` is told for one fetch. `authorities` is the file of certificate authorities the
+/// environment names, which `curl` would use for servers but not for a proxy. `--disable` comes
+/// first, as `curl` needs it to, and keeps out the user's own settings.
+pub fn arguments(url: str, held: Held, authorities: Option<str>) -> Vec<str> {
+    let arguments = [
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--globoff",
+        "--location",
+        "--max-redirs",
+        "${picture.MOST_REDIRECTS}",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--disallow-username-in-url",
+        "--max-time",
+        "${picture.PATIENCE_MS / 1_000}",
+        "--max-filesize",
+        "${picture.MOST_BYTES}",
+        "--output",
+        "-",
+        "--url",
+        url.clone(),
+    ]
+    match held {
+        .Minimum => arguments.push("--tlsv1.3")
+        .Ciphers => {
+            arguments.push("--ciphers")
+            arguments.push("TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256")
+        }
+    }
+    if authorities is .Some(file) {
+        arguments.push("--proxy-cacert")
+        arguments.push(file.clone())
+    }
+    arguments
+}
+
+/// The environment `curl` runs in: `inherited`, with `proxy` as the one proxy for every address.
+/// `curl` would otherwise choose by each address's scheme, and pass over `HTTP_PROXY`.
+pub fn environment(inherited: Vec<(str, str)>, proxy: Option<picture.Proxy>, unproxied: str) -> Vec<str> {
+    let entries: Vec<str> = []
+    for (name, value) in inherited {
+        let lower = std.text.ascii_lower_str(name)
+        if !lower.ends_with("_proxy") { entries.push("$name=$value") }
+    }
+    if proxy is .Some(chosen) {
+        entries.push("http_proxy=${chosen.address}")
+        entries.push("https_proxy=${chosen.address}")
+        entries.push("no_proxy=$unproxied")
+    }
+    entries
+}

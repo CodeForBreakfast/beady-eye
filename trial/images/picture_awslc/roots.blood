@@ -1,0 +1,11 @@
+namespace picture_awslc
+
+/// The certificate authorities in the PEM file the environment names, or else the system's own.
+pub layer Roots(named: Option<str>): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        match named {
+            .Some(path) => .Pem { bytes: std.bytes.Bytes.from_vec(std.sys.Fs.read(path)?) }
+            .None => std.sys.TlsRoots.system_roots()?
+        }
+    }
+}

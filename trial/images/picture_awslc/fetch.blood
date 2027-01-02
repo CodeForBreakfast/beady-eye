@@ -1,0 +1,124 @@
+/// Fetches a picture with Blood's HTTP client, and TLS 1.3 from AWS-LC.
+namespace picture_awslc
+
+/// Why a picture was not fetched.
+@derive(Eq, Show)
+pub enum Refused {
+    /// The address, or one a redirect gave, is not HTTP or HTTPS, or names a user.
+    Address
+    /// The proxy opened no way through.
+    Proxy { why: str }
+    /// The server's certificate or its TLS was refused.
+    Tls { kind: http.TlsErrorKind, detail: str }
+    /// The server answered with a status that is neither success nor a redirect.
+    Status { status: u16 }
+    TooManyRedirects
+    /// The fetch ran past `picture.PATIENCE_MS`.
+    TooSlow
+    /// The picture is larger than `picture.MOST_BYTES`.
+    TooLarge
+    /// Anything else the HTTP client reports.
+    Http { said: str }
+}
+
+/// The bytes at `url`, fetched through `proxy` where there is one and `unproxied` does not name
+/// the host.
+pub fn fetched(url: str, proxy: Option<picture.Proxy>, unproxied: str) -> Vec<u8>
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { Refused } {
+    let deadline = std.sys.Clock.now() + picture.PATIENCE_MS * 1_000_000
+    if !picture.fetchable(url) { fail .Address }
+    let at = http.parse_url(url) catch { http.BadUrl { .. } => fail .Address }
+    for _ in 0..=picture.MOST_REDIRECTS {
+        let stream = opened(at, proxy, unproxied, deadline)?
+        let answer: Result<Answer, Refused> = try { .Ok(answered(mut stream, at)?) } catch { refused => .Err(refused) }
+        http.HttpStream.close(move stream)
+        match answer {
+            .Ok(.Picture { bytes }) => return bytes
+            .Ok(.Elsewhere { next }) => at = next
+            .Err(refused) => fail refused
+        }
+    }
+    fail .TooManyRedirects
+}
+
+priv enum Answer {
+    Picture { bytes: Vec<u8> }
+    Elsewhere { next: http.Url }
+}
+
+priv fn answered(mut stream: http.HttpStream, at: http.Url) -> Answer
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Refused } {
+    if stream.is_redirect() {
+        let location = stream.header("location") ?? fail .Http { said: "a redirect to nowhere" }
+        let next = http.resolve_location(at, location) catch { _ => fail .Address }
+        return .Elsewhere { next }
+    }
+    if !stream.is_ok() { fail .Status { status: stream.status() } }
+    .Picture { bytes: http.HttpStream.read_all_bytes(mut stream) catch { e => fail refusal(e) } }
+}
+
+/// The start of the answer from `at`.
+priv fn opened(at: http.Url, proxy: Option<picture.Proxy>, unproxied: str, deadline: u64) -> http.HttpStream from {}
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { Refused } {
+    let config = http.StreamConfig {
+        allow_http: true,
+        allow_private_ips: true,
+        max_body_bytes: .Some(picture.MOST_BYTES),
+    }
+    if proxy is .Some(through) {
+        if !(through.reached is .Socks) && !picture.goes_unproxied(at.host, unproxied) {
+            if through.reached is .Https { fail .Proxy { why: "a proxy reached over HTTPS is not supported" } }
+            let fd = tunnel(through, at.host, at.port, deadline)?
+            return through_tunnel(move fd, at, config, deadline)?
+        }
+    }
+    let request = request(at, deadline)?
+    http.HttpStream.open(request, config) catch { e => fail refusal(e) }
+}
+
+priv fn through_tunnel(move fd: std.os.Fd, at: http.Url, config: http.StreamConfig, deadline: u64) -> http.HttpStream from {}
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Refused } {
+    let asked: Result<http.ClientRequest, Refused> = try { .Ok(request(at, deadline)?) } catch { refused => .Err(refused) }
+    let request = match asked {
+        .Ok(request) => request
+        .Err(refused) => {
+            std.sys.Net.close_quiet(move fd)
+            fail refused
+        }
+    }
+    if at.scheme is .Http {
+        return http.HttpStream.open_fd(move fd, request, config) catch { e => fail refusal(e) }
+    }
+    let raw = std.os.into_raw(move fd)
+    let http.TlsOpened { stream, .. } = http.Tls.connect(
+        raw.to_u64(),
+        http.TlsConnectConfig { server_name: at.host.clone(), alpn_h2: false, timeout_ms: request.timeout.total_ms },
+    ) catch {
+        e => {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            fail refusal(e)
+        }
+    }
+    http.HttpStream.open_tls(move stream, request, config) catch { e => fail refusal(e) }
+}
+
+/// A request for `at` that gives up at `deadline`.
+priv fn request(at: http.Url, deadline: u64) -> http.ClientRequest needs { std.sys.Clock } fails { Refused } {
+    let left_ms = left_ns(deadline)? / 1_000_000 + 1
+    let request = http.ClientRequest.get(http.url_text(at))
+    request.timeout = http.ClientTimeout { connect_ms: left_ms, headers_ms: left_ms, total_ms: left_ms, idle_ms: left_ms }
+    request
+}
+
+priv fn refusal(error: http.ClientError) -> Refused {
+    match error {
+        .Request { kind: .Timeout { .. }, .. } => .TooSlow
+        .Request { kind: .Tls { kind, detail }, .. } => .Tls { kind, detail: detail.clone() }
+        .Response { kind: .BodyTooLarge { .. }, .. } => .TooLarge
+        other => .Http { said: "$other" }
+    }
+}

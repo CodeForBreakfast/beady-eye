@@ -1,0 +1,30 @@
+namespace picture
+
+/// The most a picture may be, in bytes, before the fetch gives up on it.
+pub const MOST_BYTES: u64 = 8 * 1024 * 1024
+
+/// How long a fetch may take, from asking to the last byte.
+pub const PATIENCE_MS: u64 = 10_000
+
+/// The most redirects a fetch follows before it gives up.
+pub const MOST_REDIRECTS: u64 = 10
+
+/// Whether `url` is an HTTP or HTTPS address that names no user or password.
+pub fn fetchable(url: str) -> bool {
+    let parts = std.url.parse_view(url) catch { std.Malformed { .. } => return false }
+    let web = parts.scheme.eq_ignore_ascii_case("http") || parts.scheme.eq_ignore_ascii_case("https")
+    web && !parts.host.is_empty() && !names_a_user(url)
+}
+
+/// Whether the host part of `url` holds an `@`, even with no name before it.
+priv fn names_a_user(url: str) -> bool {
+    let start = (url.find("://") ?? return false) + 3
+    for i in start..url.len() {
+        match url.byte(i) {
+            '/' | '?' | '#' => return false
+            '@' => return true
+            _ => {}
+        }
+    }
+    false
+}

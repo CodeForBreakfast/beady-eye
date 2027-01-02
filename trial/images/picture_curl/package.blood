@@ -1,0 +1,6 @@
+Package {
+    name: "picture_curl"
+    entry: "picture_curl.main"
+    caps: [.Env, .Process, .Stdio, .Fs, .Net, .Clock, .Random, .Tty]
+    deps: [Dep { name: "picture", caps: [.Env] }]
+}

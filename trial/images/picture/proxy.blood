@@ -1,0 +1,75 @@
+namespace picture
+
+/// How a proxy is reached.
+@derive(Copy, Eq, Show)
+pub enum Reached { Http, Https, Socks }
+
+/// A proxy the environment names.
+@derive(Eq, Show)
+pub struct Proxy {
+    /// The address as the environment gives it.
+    pub address: str
+    pub reached: Reached
+    pub host: str
+    pub port: u16
+    /// The user and password, decoded and joined by a colon, where the address gives any.
+    pub credentials: Option<str>
+}
+
+/// The first proxy the environment names, whatever the scheme of the picture's address.
+pub fn proxy_from_env() -> Option<Proxy> needs { std.sys.Env } {
+    for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if std.sys.Env.var(name) is .Some(address) {
+            if proxy_at(address) is .Some(proxy) { return .Some(proxy) }
+        }
+    }
+    .None
+}
+
+/// The hosts the environment says to reach without a proxy, as it lists them.
+pub fn unproxied_from_env() -> str needs { std.sys.Env } {
+    std.sys.Env.var("NO_PROXY") ?? std.sys.Env.var("no_proxy") ?? ""
+}
+
+/// The proxy at `address`, which is reached over HTTP where it gives no scheme.
+pub fn proxy_at(address: str) -> Option<Proxy> {
+    let full = if address.contains("://") { address.clone() } else { "http://$address" }
+    let parts = std.url.parse(full) catch { std.Malformed { .. } => return .None }
+    let (reached, usual_port): (Reached, u16) = match parts.scheme {
+        "http" => (.Http, 80)
+        "https" => (.Https, 443)
+        "socks" | "socks4" | "socks4a" | "socks5" | "socks5h" => (.Socks, 1080)
+        _ => return .None
+    }
+    if parts.host.is_empty() { return .None }
+    let credentials: Option<str> = if parts.userinfo.is_empty() {
+        .None
+    } else {
+        let decoded = ""
+        std.url.decode_segment(parts.userinfo, mut decoded) catch { std.Malformed { .. } => return .None }
+        .Some(if decoded.contains(":") { decoded } else { "$decoded:" })
+    }
+    .Some(Proxy {
+        address: full.clone(),
+        reached,
+        host: parts.host.clone(),
+        port: parts.port ?? usual_port,
+        credentials,
+    })
+}
+
+/// Whether the comma-separated list `unproxied` names `host`. An entry is a host, `*` for every
+/// host, or a host with `*` or a dot at its start, or at its end, for what may stand there.
+pub fn goes_unproxied(host: str, unproxied: str) -> bool {
+    let host = std.text.ascii_lower_str(host)
+    for entry in unproxied.split(",") {
+        let entry = std.text.ascii_lower_str(entry.trim())
+        if entry.is_empty() { continue }
+        if entry == "*" || entry == host { return true }
+        if entry.starts_with("*") && host.ends_with(entry[1..entry.len()]) { return true }
+        if entry.starts_with(".") && host.ends_with(entry) { return true }
+        if entry.ends_with(".") && host.starts_with(entry) { return true }
+        if entry.ends_with("*") && host.starts_with(entry[0..entry.len() - 1]) { return true }
+    }
+    false
+}

@@ -1,0 +1,98 @@
+/// Opens a way through an HTTP proxy, which Blood's HTTP client does not do.
+namespace picture_awslc
+
+/// The most a proxy may say before the tunnel opens.
+priv const MOST_REPLY: u64 = 16 * 1024
+
+/// A connection that reaches `host` and `port` through `proxy`, open and ready for the first byte.
+pub fn tunnel(proxy: picture.Proxy, host: str, port: u16, deadline: u64) -> std.os.Fd from {}
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { Refused } {
+    let fd = connected(proxy.host, proxy.port, deadline)?
+    let opened: Result<(), Refused> = try { ask_through(fd, proxy, host, port, deadline)?; .Ok(()) } catch { refused => .Err(refused) }
+    match opened {
+        .Ok(_) => fd
+        .Err(refused) => {
+            std.sys.Net.close_quiet(move fd)
+            fail refused
+        }
+    }
+}
+
+/// A connection to the first address of `host` that answers.
+priv fn connected(host: str, port: u16, deadline: u64) -> std.os.Fd from {}
+    needs { std.sys.Net, std.sys.Clock, http.HostLookup }
+    fails { Refused } {
+    let addresses = http.HostLookup.resolve(host) catch { _ => fail .Proxy { why: "its name has no address" } }
+    for address in addresses {
+        let at = std.sys.SocketAddr.parse_ip(address, port) catch { std.Malformed { .. } => continue }
+        let left = left_ns(deadline)?
+        let wait = std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() }
+        let tried: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(at, .Some(wait))
+        if move tried is .Ok(fd) { return fd }
+    }
+    let _ = left_ns(deadline)?
+    fail .Proxy { why: "it does not answer" }
+}
+
+/// Asks the proxy on `fd` for a tunnel, and reads no further than the end of its answer.
+priv fn ask_through(fd: std.os.Fd, proxy: picture.Proxy, host: str, port: u16, deadline: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { Refused } {
+    std.sys.Net.send(fd, asking(proxy, host, port)) catch { _ => fail broken() }
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail broken() }
+    let said = std.bytes.Bytes.new()
+    while !ends_a_head(said) {
+        if said.len() >= MOST_REPLY { fail .Proxy { why: "its answer is too long" } }
+        wait_readable(fd, deadline)?
+        let got = std.sys.Net.recv_upto(fd, mut said, 1) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue
+            _ => fail broken()
+        }
+        if got == 0 { fail .Proxy { why: "it hung up" } }
+    }
+    let status = status_of(said) ?? fail .Proxy { why: "its answer is not HTTP" }
+    if status < 200 || status > 299 { fail .Proxy { why: "it answered $status" } }
+}
+
+priv fn broken() -> Refused { .Proxy { why: "the connection to it broke" } }
+
+/// The request for a tunnel to `host` and `port`.
+pub fn asking(proxy: picture.Proxy, host: str, port: u16) -> str {
+    let request = "CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n"
+    if proxy.credentials is .Some(credentials) {
+        request.push("Proxy-Authorization: Basic ${std.enc.base64_str(credentials, .Standard)}\r\n")
+    }
+    request.push("\r\n")
+    request
+}
+
+priv fn ends_a_head(said: std.bytes.Bytes) -> bool {
+    let n = said.len()
+    n >= 4 && said.view_of()[n - 4..n] == b"\r\n\r\n"
+}
+
+/// The status in the first line of an HTTP/1 answer.
+pub fn status_of(said: [u8]) -> Option<u64> {
+    if said.len() < 12 || said[0..7] != b"HTTP/1." || said[8] != ' ' { return .None }
+    let digits = std.text.from_utf8_slice(said[9..12]) catch { std.Malformed { .. } => return .None }
+    try { .Some(std.num.parse_u64(digits)?) } catch { _ => .None }
+}
+
+priv fn wait_readable(fd: std.os.Fd, deadline: u64)
+    needs { std.sys.Poll, std.sys.Clock }
+    fails { Refused } {
+    let poller = std.sys.Poll.open() catch { _ => fail broken() }
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { _ => fail broken() }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(left_ns(deadline)?)) catch { _ => fail broken() }
+    let _ = left_ns(deadline)?
+}
+
+/// The nanoseconds left before `deadline`, where there are any.
+pub fn left_ns(deadline: u64) -> u64 needs { std.sys.Clock } fails { Refused } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TooSlow }
+    deadline - now
+}
