@@ -8,7 +8,7 @@ The program builds for all four targets. Each row says how far it was run.
 |---|---|---|
 | macOS arm64 | Blood's published archive | Yes, with its tests |
 | macOS x86-64 | Blood's published archive | No, only built |
-| musl x86-64 | Built here | Yes, on an emulated processor |
+| musl x86-64 | Built here | Yes, on a real processor |
 | musl arm64 | Built here | Yes, in a virtual machine on a real processor |
 
 ## What it does
@@ -25,7 +25,7 @@ The program builds for all four targets. Each row says how far it was run.
 - **`same` takes the HMAC of both values under a fresh random key and compares the results.** It needs only Blood's packages. `signed` uses it.
 - **`same_by_memcmp` calls AWS-LC's `CRYPTO_memcmp`.** It is simpler and faster, but it needs a one-function binding of our own to a name inside the archive.
 
-These are the median nanoseconds for two values of 4,096 bytes, from `webhook time` on macOS arm64. The ordinary comparison is there to show that the measurement can see one that stops early.
+These are the median nanoseconds for two values of 4,096 bytes, from `webhook time` on macOS arm64. An x86-64 processor running Linux showed the same pattern. The ordinary comparison is there to show that the measurement can see one that stops early.
 
 | Comparison | Same | First byte differs | Last byte differs |
 |---|---|---|---|
