@@ -4949,7 +4949,7 @@ and a second line"
           build-plugin-bundle = buildPluginBundle;
           build-surface-script = buildSurfaceScript;
           rebuild-lock-artefacts = rebuildLockArtefacts;
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux { inherit image; };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { inherit image; };
 
         # `nix run github:CodeForBreakfast/beady-eye#web-demo -- --help` says
         # what it does and how long one cycle runs.
@@ -5112,7 +5112,7 @@ and a second line"
           # a socket, and there the sockets go in the build's own directory.
           test = checkOf "test" artifacts.dev
             ([ bd pkgs.git pkgs.jq pkgs.cargo-nextest ] ++ browser)
-            (pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            (pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export BDI_TEST_SOCKET_DIR="$TMPDIR/sockets"
               export FONTCONFIG_FILE=${browserFonts}
             '' + ''
@@ -5137,7 +5137,7 @@ and a second line"
             cargo package --offline --locked 2>&1 | tee package.log
             ! grep -qE "ignoring (library|binary) .* is not included" package.log
           '').overrideAttrs (_: { src = publishedSource; });
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux { image = imageTest; };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux { image = imageTest; };
       }
     ) // {
       # Overlays carry no system, so this sits outside eachSystem. A
