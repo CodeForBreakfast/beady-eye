@@ -65,7 +65,7 @@ package 'crypto.awslc' declares no prebuilt native archive for target 'linux-x64
 
 The published glibc archive does not serve instead. It needs glibc's checked functions, such as `__memcpy_chk`, which musl lacks.
 
-[`musl`](musl) builds the archive from the publisher's own [build script](https://github.com/anomalyco/awslc) with five lines changed. It takes the startup files that musl alone lacks from Alpine's GCC package. Everything fetched is pinned by commit or by SHA-256. These commands work on macOS and Linux:
+[`musl`](musl) builds the archive from the publisher's own [build script](https://github.com/anomalyco/awslc) with six lines changed. It takes the startup files that musl alone lacks from Alpine's GCC package. Everything fetched is pinned by commit or by SHA-256. These commands work on macOS and Linux:
 
 ```bash
 nixpkgs=github:NixOS/nixpkgs/cdaea047fcab9e534ffff5011e32872ec500665d
