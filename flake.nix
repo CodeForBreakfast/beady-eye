@@ -3763,8 +3763,8 @@ and a second line"
             echo "the image carries openssl, and nothing bdi runs there needs it" >&2
             exit 1
           fi
-          thrift="$(${pkgs.go}/bin/go version -m ${imageRoot}/bin/bd |
-            ${pkgs.gawk}/bin/awk '$2 == "github.com/apache/thrift" { print $3 }')"
+          modules="$(${pkgs.go}/bin/go version -m ${imageRoot}/bin/bd)"
+          thrift="$(${pkgs.gawk}/bin/awk '$2 == "github.com/apache/thrift" { print $3 }' <<< "$modules")"
           if [ -n "$thrift" ] &&
             [ "$(printf '%s\n' v0.25.0 "$thrift" | tr - '~' | sort -V | head -n 1)" != v0.25.0 ]; then
             echo "the image's bd carries thrift $thrift, and v0.25.0 is the first without CVE-2026-63772, CVE-2026-66055, CVE-2026-82458, CVE-2026-83663 and CVE-2026-94637" >&2
