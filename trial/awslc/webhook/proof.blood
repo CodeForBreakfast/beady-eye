@@ -1,0 +1,101 @@
+namespace webhook
+
+/// What `digests_of_many_lengths` comes to when `many_lengths.py` works it out with Python's `hmac`.
+pub const PYTHONS_DIGEST: str = "e76c8247f990c8ddc8cf5eaafa96cada3c9625685fc33e22184165318d73eaf1"
+
+/// The HMAC-SHA256 of 2,412 messages, each holding the digest before it, so that one wrong digest
+/// changes the last. Keys run from 0 to 200 bytes, and lengths fall on both sides of each place
+/// where SHA-256 takes another block.
+pub fn digests_of_many_lengths() -> [u8; 32] needs { crypto.Crypto } fails { crypto.Error } {
+    let digest: [u8; 32] = [0; 32]
+    for key_length in 0..201 {
+        for length in [0u64, 1, 31, 55, 56, 63, 64, 65, 127, 128, 129, 1000] {
+            let message = digest.to_vec()
+            for i in 0..length { message.push(((length * 3 + i) & 255).to_u8()) }
+            digest = crypto.hmac.sha256(counting(key_length * 7, key_length), message)?
+        }
+    }
+    digest
+}
+
+priv fn counting(from: u64, length: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i in 0..length { bytes.push(((from + i) & 255).to_u8()) }
+    bytes
+}
+
+/// Each thing a right build does, and whether this build does it.
+pub fn proofs() -> Vec<(str, bool)>
+    needs { crypto.Crypto, Memory, std.sys.Random }
+    fails { crypto.Error, std.os.Errno } {
+    let secret = std.bytes.of_str("It's a Secret to Everybody")
+    let body = std.bytes.of_str("Hello, World!")
+    let right = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+    let wrong = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e18"
+    let digest = crypto.hmac.sha256(secret, body)?
+    let other = digest
+    other[31] ^= 1
+    [
+        ("GitHub's own example is accepted", signed(secret, right, body)?),
+        ("a wrong signature is refused", !signed(secret, wrong, body)?),
+        ("another body is refused", !signed(secret, right, std.bytes.of_str("Hello, World"))?),
+        ("another secret is refused", !signed(std.bytes.of_str("Nobody's"), right, body)?),
+        ("AWS-LC's comparison tells same from different", same_by_memcmp(digest, digest) && !same_by_memcmp(digest, other)),
+        ("many lengths of key and message give Python's digest", std.enc.hex_str(digests_of_many_lengths()?) == PYTHONS_DIGEST),
+    ]
+}
+
+pub const TIMED_BYTES: u64 = 4096
+pub const ROUNDS: u64 = 2001
+
+/// How long a comparison takes, in nanoseconds, by where its two values differ.
+pub struct Taken {
+    pub same: u64
+    pub first: u64
+    pub last: u64
+}
+
+/// How long each comparison takes. The ordinary one is there to show that this can see a
+/// comparison that stops early.
+pub fn comparison_times() -> Vec<(str, Taken)>
+    needs { crypto.Crypto, Memory, std.sys.Random }
+    fails { crypto.Error, std.os.Errno } {
+    [
+        ("ordinary ==", taken_by() { one, other => one == other }),
+        ("AWS-LC's CRYPTO_memcmp", taken_by() { one, other => same_by_memcmp(one, other) }),
+        ("HMACs under a fresh key", taken_by() { one, other => same(one, other)? }?),
+    ]
+}
+
+priv fn taken_by(compare: ([u8], [u8]) -> bool fails E) -> Taken fails E {
+    let value = counting(0, TIMED_BYTES)
+    let first = value.clone()
+    first[0] ^= 1
+    let last = value.clone()
+    last[TIMED_BYTES - 1] ^= 1
+    let copy = value.clone()
+    let times: [Vec<u64>; 3] = [[], [], []]
+    for _ in 0..ROUNDS {
+        times[0].push(time_of(value, copy, compare)?)
+        times[1].push(time_of(value, first, compare)?)
+        times[2].push(time_of(value, last, compare)?)
+    }
+    Taken { same: middle(mut times[0]), first: middle(mut times[1]), last: middle(mut times[2]) }
+}
+
+/// Sixteen comparisons are timed together, because one is too short for some clocks.
+priv fn time_of(one: [u8], other: [u8], compare: ([u8], [u8]) -> bool fails E) -> u64 fails E {
+    let agreed = false
+    let started = std.perf.now_ns()
+    for _ in 0..16 {
+        let length = one.len().black_box()
+        agreed = compare(one[0..length], other[0..length])?.black_box()
+    }
+    let _ = agreed.black_box()
+    (std.perf.now_ns() - started) / 16
+}
+
+priv fn middle(mut times: Vec<u64>) -> u64 {
+    times.sort()
+    times[times.len() / 2]
+}

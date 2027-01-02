@@ -1,0 +1,43 @@
+diff --git a/scripts/build.py b/scripts/build.py
+index 1e7848b..7677021 100755
+--- a/scripts/build.py
++++ b/scripts/build.py
+@@ -29,6 +29,8 @@ from audit_symbols import should_skip_prefix  # noqa: E402
+ TARGETS = (
+     "linux-x64",
+     "linux-arm64",
++    "linux-x64-musl",
++    "linux-arm64-musl",
+     "macos-arm64",
+     "macos-x64",
+     "windows-x64",
+@@ -85,6 +87,8 @@ def target_cmake_args(target: str, baselines: dict) -> tuple[list[str], str]:
+     """Return (extra_cmake_args, read_symbols_obj_format)."""
+     if target in ("linux-x64", "linux-arm64"):
+         return [], "elf"
++    if target in ("linux-x64-musl", "linux-arm64-musl"):
++        return [f"-DCMAKE_TOOLCHAIN_FILE={os.environ['MUSL_TOOLCHAIN_FILE']}"], "elf"
+     if target == "macos-arm64":
+         return [
+             "-DCMAKE_OSX_ARCHITECTURES=arm64",
+diff --git a/scripts/smoke_test.py b/scripts/smoke_test.py
+index 84bd010..fdac2ee 100755
+--- a/scripts/smoke_test.py
++++ b/scripts/smoke_test.py
+@@ -84,7 +84,7 @@ def main() -> int:
+             "bcrypt.lib",
+             "user32.lib",
+         ]
+-    elif target in ("linux-x64", "linux-arm64"):
++    elif target in ("linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl"):
+         exe = args.work_dir / "smoke"
+         cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "clang"
+         cmd = [
+@@ -102,6 +102,7 @@ def main() -> int:
+             "-lanomaly_argon2",
+             "-lpthread",
+             "-ldl",
++            *(["-static"] if target.endswith("-musl") else []),
+             "-o",
+             str(exe),
+         ]

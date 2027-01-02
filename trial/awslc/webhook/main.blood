@@ -1,0 +1,55 @@
+namespace webhook
+
+priv const USAGE: str = "webhook check <secret> <signature>   whether the signature is right for the body on standard input
+webhook hmac <key in hexadecimal>    the HMAC-SHA256 of standard input
+webhook prove                        checks this build against known answers
+webhook time                         how long each comparison takes, by where two values differ
+"
+
+/// Exits with 0 for a right signature or a good build, 1 for a wrong one, and 2 for a bad command.
+pub fn main() -> u8 fails { crypto.Error, std.Malformed, std.os.Errno, std.sys.IoError } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live, crypto.awslc.Sys, crypto.awslc.Live, Memory } {
+        let args = std.os.args()
+        match args.len() {
+            1 if args[0] == "prove" => prove()?
+            1 if args[0] == "time" => time_comparisons()?
+            2 if args[0] == "hmac" => {
+                let body = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+                let digest = crypto.hmac.sha256(std.enc.hex_decode_vec(args[1])?, body)?
+                std.sys.Stdio.write_out("${std.enc.hex_str(digest)}\n")?
+                0
+            }
+            3 if args[0] == "check" => {
+                let body = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+                let right = signed(std.bytes.of_str(args[1]), args[2], body)?
+                std.sys.Stdio.write_out(if right { "accepted\n" } else { "refused\n" })?
+                if right { 0 } else { 1 }
+            }
+            _ => {
+                std.sys.Stdio.eprintln(USAGE)
+                2
+            }
+        }
+    }
+}
+
+priv fn prove() -> u8
+    needs { crypto.Crypto, Memory, std.sys.Random, std.sys.Stdio }
+    fails { crypto.Error, std.os.Errno, std.sys.IoError } {
+    let good = true
+    for (what, holds) in proofs()? {
+        std.sys.Stdio.write_out("${if holds { "ok" } else { "WRONG" }}  $what\n")?
+        good = good && holds
+    }
+    if good { 0 } else { 1 }
+}
+
+priv fn time_comparisons() -> u8
+    needs { crypto.Crypto, Memory, std.sys.Random, std.sys.Stdio }
+    fails { crypto.Error, std.os.Errno, std.sys.IoError } {
+    std.sys.Stdio.write_out("nanoseconds to compare two values of $TIMED_BYTES bytes, the middle of $ROUNDS rounds\n")?
+    for (what, taken) in comparison_times()? {
+        std.sys.Stdio.write_out("$what: same ${taken.same}, first byte differs ${taken.first}, last byte differs ${taken.last}\n")?
+    }
+    0
+}

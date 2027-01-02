@@ -11,3 +11,21 @@ pub fn digest_of(header: str) -> Option<Vec<u8>> {
     }
     if digest.len() == DIGEST_BYTES { .Some(digest) } else { .None }
 }
+
+/// Whether `header` is the signature that `secret` makes over `body`.
+pub fn signed(secret: [u8], header: str, body: [u8]) -> bool
+    needs { crypto.Crypto, std.sys.Random }
+    fails { crypto.Error, std.os.Errno } {
+    let .Some(claimed) = digest_of(header) else { return false }
+    same(crypto.hmac.sha256(secret, body)?, claimed)?
+}
+
+/// Whether two values are the same, compared so that the time taken says nothing useful about
+/// either. Both are hashed under a key that is drawn afresh and then forgotten, so how far the two
+/// hashes agree cannot be steered or learnt from.
+pub fn same(one: [u8], other: [u8]) -> bool
+    needs { crypto.Crypto, std.sys.Random }
+    fails { crypto.Error, std.os.Errno } {
+    let key = std.sys.Random.bytes(DIGEST_BYTES)?
+    crypto.hmac.sha256(key, one)? == crypto.hmac.sha256(key, other)?
+}

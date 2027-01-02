@@ -1,0 +1,12 @@
+namespace webhook
+
+/// AWS-LC's own constant-time comparison, which `crypto.awslc` links but does not offer.
+pub shareable extern service Memory {
+    priv fn memcmp(@ptr one: [u8], @ptr other: [u8], length: std.ffi.CSize) -> i32 = "anomaly_awslc_CRYPTO_memcmp"
+}
+
+/// Whether two values are the same, compared by AWS-LC in constant time. Their lengths are not
+/// kept secret.
+pub fn same_by_memcmp(one: [u8], other: [u8]) -> bool needs { Memory } {
+    one.len() == other.len() && Memory.memcmp(one, other, std.ffi.CSize.from_u64(one.len())) == 0
+}

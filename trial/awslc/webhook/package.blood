@@ -1,4 +1,10 @@
 Package {
     name: "webhook"
-    caps: []
+    entry: "webhook.main"
+    caps: [.Env, .Random, .Stdio]
+    deps: [
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi { symbols: ["anomaly_awslc_CRYPTO_memcmp"] }
 }
